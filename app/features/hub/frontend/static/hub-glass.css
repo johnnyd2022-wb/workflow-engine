@@ -55,7 +55,7 @@ html[data-spa-theme="dark"] .hub {
 .hub :focus-visible { outline: 3px solid var(--hub-ring); outline-offset: 2px; }
 .hub a { color: var(--hub-accent); text-decoration: none; }
 .hub a:hover { text-decoration: underline; }
-.hub a.hub-btn:hover, .hub a.hub-card:hover, .hub a.hub-list__item:hover, .hub a.hub-nav__link:hover, .hub a.hub-pill:hover,
+.hub a.hub-btn:hover, .hub a.hub-card:hover, .hub a.hub-list__item:hover, .hub a.hub-ws__link:hover, .hub a.hub-wslist__link:hover, .hub a.hub-sections__link:hover, .hub a.hub-pill:hover,
 .hub a.hub-attach:hover, .hub a.hub-face:hover, .hub a.hub-avatar:hover, .hub a.hub-icon:hover, .hub a.hub-chip:hover, .hub a.hub-brand:hover { text-decoration: none; }
 .hub [hidden] { display: none !important; }
 
@@ -95,11 +95,6 @@ html[data-spa-theme="dark"] .hub {
 .hub .hub-top { position: sticky; top: 8px; z-index: 20; display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; border-radius: var(--hub-pill); }
 .hub .hub-brand { display: flex; align-items: center; gap: 9px; color: var(--hub-ink); font-weight: 800; font-size: 16px; text-decoration: none; flex: none; padding-right: 4px; min-height: 44px; }
 .hub .hub-brand__mark { width: 26px; height: 26px; border-radius: 50%; background: conic-gradient(from 210deg, var(--hub-accent), #22c3a6, #f59e0b, var(--hub-accent)); box-shadow: inset 0 0 0 5px var(--hub-glass-strong); flex: none; }
-.hub .hub-nav { display: flex; gap: 2px; flex: 1 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; justify-content: center; }
-.hub .hub-nav::-webkit-scrollbar { display: none; }
-.hub .hub-nav__link { position: relative; display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 15px; border-radius: var(--hub-pill); color: var(--hub-muted); font-weight: 700; font-size: 14px; white-space: nowrap; text-decoration: none; transition: background .15s, color .15s; }
-.hub .hub-nav__link:hover { color: var(--hub-ink); background: var(--hub-glass-strong); }
-.hub .hub-nav__link[aria-current="page"] { background: var(--hub-ink); color: var(--hub-base); }
 .hub .hub-top__icons { display: flex; align-items: center; gap: 6px; flex: none; }
 .hub .hub-icon { position: relative; width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; color: var(--hub-text); background: var(--hub-glass-strong); border: 1px solid var(--hub-rim-dim); cursor: pointer; padding: 0; text-decoration: none; flex: none; }
 .hub .hub-icon:hover { background: var(--hub-solid); color: var(--hub-ink); }
@@ -110,15 +105,24 @@ html[data-spa-theme="dark"] .hub {
 .hub .hub-icon .hub-count { position: absolute; top: -4px; right: -4px; box-shadow: 0 0 0 2px var(--hub-solid); }
 
 
-/* The Hub marker is inside the boosted swap. The surrounding shell follows it on entry and exit. */
-.app-layout:has(#page-content > .hub.hub--shell) .sidebar .nav-item--settings,
+/* The Hub shell (spec producer-hub, two-bar glass layout). The Hub marker is inside the boosted swap,
+   so the app chrome around it follows it on entry and exit: on Hub there is no side rail on desktop,
+   no tab bar on a phone and no app top bar. Hub's own two bars replace them. Every selector names
+   .hub.hub--shell, so other pages keep their chrome exactly as it was. */
+.app-layout:has(#page-content > .hub.hub--shell) { --sidebar-w: 0px; background: none; }
+.app-layout:has(#page-content > .hub.hub--shell) > .sidebar,
 .app-layout:has(#page-content > .hub.hub--shell) .bee-topbar-wrap > :is(.main-header, .bee-menu) { display: none !important; }
-#page-content.page-content:has(> .hub.hub--shell) { padding: 0 !important; }
+.app-layout:has(#page-content > .hub.hub--shell) > .main-content { margin-left: 0; padding-bottom: 0; background: none; }
+/* The page container is a scroll container that never scrolls: that would pin bar 1 to it instead of the window. */
+#page-content.page-content:has(> .hub.hub--shell) { padding: 0 !important; overflow: visible; }
 .hub.hub--shell {
-  --hub-shell-gutter: max(12px, env(safe-area-inset-left), env(safe-area-inset-right));
+  --hub-shell-max: 1152px;
+  --hub-shell-gutter: max(16px, env(safe-area-inset-left), env(safe-area-inset-right));
+  --hub-shell-top: 14px;
   min-height: 100dvh;
   margin: 0;
-  padding: 0 var(--hub-shell-gutter) 40px;
+  /* Padding, not the bar's margin: a margin would collapse through the root and uncover the page above. */
+  padding: max(var(--hub-shell-top), env(safe-area-inset-top)) var(--hub-shell-gutter) 48px;
   border-radius: 0;
 }
 .hub.hub--shell > .hub-aurora {
@@ -126,13 +130,75 @@ html[data-spa-theme="dark"] .hub {
   height: min(100%, 110dvh);
   mask-image: linear-gradient(black 70%, transparent);
 }
+.hub.hub--shell > :is(.hub-top, .hub-title, .hub-main) { width: 100%; max-width: var(--hub-shell-max); margin-inline: auto; }
+
+/* Bar 1: a floating glass pill, clear of the top edge. The org, the workspaces, then you. */
 .hub.hub--shell .hub-top {
-  top: 0;
-  margin-inline: calc(-1 * var(--hub-shell-gutter));
-  border-width: 0 0 1px;
-  border-radius: 0 0 24px 24px;
-  padding: max(6px, env(safe-area-inset-top)) var(--hub-shell-gutter) 6px;
+  top: max(var(--hub-shell-top), env(safe-area-inset-top));
+  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 12px;
+  padding: 6px; border-radius: var(--hub-pill);
 }
+.hub .hub-org {
+  display: inline-flex; align-items: center; gap: 10px; min-width: 0; max-width: 100%; min-height: 44px; justify-self: start;
+  padding: 0 12px 0 0; border: 0; border-radius: var(--hub-pill); background: transparent; color: var(--hub-ink);
+  font: inherit; font-weight: 800; font-size: 15px; cursor: pointer; text-align: left;
+}
+.hub .hub-org:hover { background: var(--hub-glass-strong); }
+.hub .hub-org__mark {
+  width: 44px; height: 44px; flex: none; border-radius: 50%; display: grid; place-items: center;
+  background: linear-gradient(135deg, #3b6e8f, #1e3a5f); color: #fff; font-weight: 800; font-size: 13.5px; letter-spacing: .02em;
+}
+.hub .hub-org__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hub .hub-org__here, .hub .hub-org__more { display: none; }
+.hub .hub-org__more { width: 16px; height: 16px; flex: none; color: var(--hub-muted); }
+.hub .hub-ws { display: flex; align-items: center; gap: 4px; }
+.hub .hub-ws__link {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px; border-radius: var(--hub-pill);
+  color: var(--hub-muted); font-weight: 700; font-size: 14.5px; white-space: nowrap; text-decoration: none; transition: background .15s, color .15s;
+}
+.hub .hub-ws__link svg, .hub .hub-wslist__link svg { width: 18px; height: 18px; flex: none; }
+.hub .hub-ws__link:hover { color: var(--hub-ink); background: var(--hub-glass-strong); }
+.hub .hub-ws__link[aria-current="page"] { background: var(--hub-ink); color: var(--hub-base); box-shadow: 0 8px 20px -10px rgba(13, 20, 36, .6); }
+.hub.hub--shell .hub-top__icons { justify-self: end; }
+
+/* The app's dark theme tints every icon in the page mustard; the shell's icons follow their text. */
+html[data-spa-theme="dark"] #page-content .hub.hub--shell :is(.hub-top, .hub-sheet--ws) svg { color: inherit; }
+
+/* The page title, then bar 2: Hub's own sections as a smaller glass pill. */
+.hub .hub-title:empty { display: none; }
+.hub .hub-title { margin-top: 26px; }
+.hub .hub-title .hub-head { margin: 0 4px; }
+.hub .hub-title > div:first-child:not(.hub-head) { margin-bottom: 8px; }
+.hub .hub-sections {
+  display: flex; width: fit-content; max-width: min(100%, var(--hub-shell-max)); gap: 2px; padding: 4px; margin: 16px auto 0;
+  border-radius: var(--hub-pill); overflow-x: auto; scrollbar-width: none;
+}
+.hub .hub-sections::-webkit-scrollbar { display: none; }
+@media (min-width: 768px) {
+  /* Left-aligned with the title above it, inside the centred column. */
+  .hub.hub--shell .hub-sections { margin-left: max(0px, (100% - var(--hub-shell-max)) / 2); }
+}
+.hub .hub-sections__link {
+  position: relative; display: inline-flex; align-items: center; gap: 6px; flex: none; min-height: 40px; padding: 0 16px;
+  border-radius: var(--hub-pill); color: var(--hub-muted); font-weight: 700; font-size: 14px; white-space: nowrap; text-decoration: none;
+}
+.hub .hub-sections__link:hover { color: var(--hub-ink); }
+.hub .hub-sections__link[aria-current="page"] { background: var(--hub-solid); color: var(--hub-ink); box-shadow: 0 1px 2px rgba(13, 20, 36, .1), inset 0 1px 0 var(--hub-rim); }
+.hub.hub--shell .hub-main { margin-top: 22px; }
+.hub .hub-title:empty + .hub-sections { margin-top: 24px; }
+
+/* The workspace sheet (the org button opens it; on a phone it is how you leave Hub). */
+.hub .hub-sheet--ws .hub-sheet__head h2 { font-size: 17px; }
+.hub .hub-wslist { display: grid; gap: 4px; padding-bottom: 4px; }
+.hub .hub-wslist__link {
+  display: flex; align-items: center; gap: 14px; min-height: 56px; padding: 0 16px; border-radius: 18px;
+  color: var(--hub-ink); font-weight: 700; font-size: 16px; text-decoration: none; background: var(--hub-glass-strong);
+}
+.hub .hub-wslist__link svg { width: 22px; height: 22px; color: var(--hub-muted); }
+.hub .hub-wslist__link:hover { background: var(--hub-accent-soft); }
+.hub .hub-wslist__link[aria-current="page"] { background: var(--hub-ink); color: var(--hub-base); }
+.hub .hub-wslist__link[aria-current="page"] svg { color: inherit; }
+.hub .hub-wslist__link[aria-current="page"]::after { content: "You're here" / ""; margin-left: auto; font-size: 12.5px; font-weight: 700; opacity: .75; }
 
 /* Layout */
 .hub .hub-main { max-width: 1180px; margin: 18px auto 0; min-width: 0; }
@@ -209,6 +275,7 @@ html[data-spa-theme="dark"] .hub {
 .hub .hub-react span { white-space: nowrap; }
 .hub .hub-react[aria-pressed="true"] { background: var(--hub-accent-soft); color: var(--hub-accent); border-color: transparent; }
 .hub .hub-attach { display: flex; align-items: center; gap: 12px; margin-top: 12px; padding: 12px 14px; border-radius: 18px; background: var(--hub-glass-strong); border: 1px solid var(--hub-rim-dim); color: inherit; text-decoration: none; }
+.hub .hub-attach > svg { width: 22px; height: 22px; flex: none; color: var(--hub-accent); }
 .hub .hub-comments { margin-top: 12px; display: grid; gap: 10px; }
 .hub .hub-comment { display: flex; gap: 10px; align-items: flex-start; }
 .hub .hub-comment__bubble { flex: 1 1 auto; min-width: 0; padding: 10px 14px; border-radius: 18px; background: var(--hub-glass-strong); border: 1px solid var(--hub-rim-dim); }
@@ -313,7 +380,15 @@ html[data-spa-theme="dark"] .hub {
 /* Laptop */
 @media (max-width: 1279px) {
   .hub .hub-grid { grid-template-columns: minmax(0, 1fr) 280px; }
-  .hub .hub-nav__link { padding: 0 12px; }
+}
+/* Narrow laptops and tablets: the org keeps its mark, the inactive workspaces their icons. */
+@media (max-width: 1100px) {
+  .hub.hub--shell .hub-org__name { display: none; }
+  .hub.hub--shell .hub-org { padding-right: 0; }
+}
+@media (max-width: 960px) {
+  .hub .hub-ws__link:not([aria-current="page"]) { padding: 0 13px; }
+  .hub .hub-ws__link:not([aria-current="page"]) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 /* Tablet */
 @media (max-width: 960px) {
@@ -324,10 +399,27 @@ html[data-spa-theme="dark"] .hub {
 @media (max-width: 767px) {
   .hub { --hub-pad: 18px; --hub-dock-h: 76px; border-radius: 0; margin: 0 calc(-1 * var(--spa-column-inset, 0px)); padding: 8px 12px calc(110px + env(safe-area-inset-bottom)); min-height: 100vh; }
   .hub .hub-top { flex-wrap: wrap; border-radius: 26px; padding: 6px 6px 6px 12px; top: 6px; }
-  .hub .hub-nav { order: 3; flex: 1 1 100%; flex-wrap: wrap; justify-content: center; overflow: visible; margin: 2px -2px 0; }
   .hub .hub-top__icons { margin-left: auto; }
-  .hub.hub--shell { padding-bottom: calc(110px + env(safe-area-inset-bottom)); }
-  .hub.hub--shell .hub-nav__link { min-height: 44px; }
+  .hub.hub--shell { --hub-shell-top: 12px; --hub-shell-gutter: max(12px, env(safe-area-inset-left), env(safe-area-inset-right)); padding-bottom: calc(96px + env(safe-area-inset-bottom)); padding-top: max(var(--hub-shell-top), env(safe-area-inset-top)); }
+  /* Bar 1 on a phone: the org button (it opens the workspaces) and the icons. */
+  .hub.hub--shell .hub-top { display: flex; flex-wrap: nowrap; padding: 6px; border-radius: var(--hub-pill); }
+  .hub.hub--shell .hub-ws { display: none; }
+  .hub.hub--shell .hub-org { gap: 8px; padding-right: 10px; background: var(--hub-glass-strong); box-shadow: inset 0 0 0 1px var(--hub-rim-dim); }
+  .hub.hub--shell .hub-org__here, .hub.hub--shell .hub-org__more { display: block; }
+  .hub.hub--shell .hub-org__name { display: none; }
+  .hub.hub--shell .hub-top__icons { margin-left: auto; }
+  .hub .hub-title { margin-top: 20px; }
+  /* Bar 2 on a phone: one row that scrolls sideways, fading at the edge that has more. */
+  .hub .hub-sections {
+    width: auto; margin: 14px 0 0; max-width: none;
+    -webkit-mask-image: linear-gradient(to right, transparent 0, #000 var(--hub-fade-l, 0px), #000 calc(100% - var(--hub-fade-r, 28px)), transparent 100%);
+    mask-image: linear-gradient(to right, transparent 0, #000 var(--hub-fade-l, 0px), #000 calc(100% - var(--hub-fade-r, 28px)), transparent 100%);
+  }
+  .hub .hub-sections[data-scroll-start] { --hub-fade-l: 0px; }
+  .hub .hub-sections:not([data-scroll-start]) { --hub-fade-l: 28px; }
+  .hub .hub-sections[data-scroll-end] { --hub-fade-r: 0px; }
+  .hub .hub-sections__link { min-height: 44px; padding: 0 15px; }
+  .hub.hub--shell .hub-main { margin-top: 18px; }
 
   .hub .hub-h1 { font-size: 24px; }
   .hub .hub-head .hub-head__actions { display: none; }
@@ -339,7 +431,7 @@ html[data-spa-theme="dark"] .hub {
   .hub .hub-thread { max-height: none; }
   .hub .hub-dock:not([hidden]) {
     display: flex; position: fixed; z-index: 40; left: 12px; right: 12px;
-    bottom: calc(var(--spa-mobile-bottom-tab-height, 66px) + 10px + env(safe-area-inset-bottom));
+    bottom: calc(12px + env(safe-area-inset-bottom));
     gap: 6px; padding: 7px; border-radius: 26px; align-items: stretch; flex-wrap: wrap;
   }
   .hub .hub-dock .hub-btn { flex: 1 1 auto; min-width: 0; max-width: 100%; padding: 4px 10px; gap: 6px; text-align: center; white-space: normal; }

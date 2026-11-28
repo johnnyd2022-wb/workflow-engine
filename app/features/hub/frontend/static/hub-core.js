@@ -382,6 +382,36 @@
     return first;
   }
 
+  /* ---------- the shell: the workspace sheet and the section bar ---------- */
+  function workspaces(root) {
+    var open = root.querySelector('[data-hub-workspaces-open]');
+    var sheet = root.querySelector('[data-hub-workspaces]');
+    if (!open || !sheet) return;
+    open.addEventListener('click', function () {
+      if (!sheet.open) sheet.showModal();
+      open.setAttribute('aria-expanded', 'true');
+      var here = sheet.querySelector('[aria-current="page"]');
+      if (here) here.focus();
+    });
+    sheet.querySelector('[data-hub-workspaces-close]').addEventListener('click', function () { sheet.close(); });
+    sheet.addEventListener('click', function (e) { if (e.target === sheet) sheet.close(); });
+    sheet.addEventListener('close', function () { open.setAttribute('aria-expanded', 'false'); });
+  }
+  function sections(root) {
+    var bar = root.querySelector('[data-hub-sections]');
+    if (!bar) return;
+    var mark = function () {
+      bar.toggleAttribute('data-scroll-start', bar.scrollLeft <= 1);
+      bar.toggleAttribute('data-scroll-end', bar.scrollLeft + bar.clientWidth >= bar.scrollWidth - 1);
+    };
+    var here = bar.querySelector('[aria-current="page"]');
+    if (here && bar.scrollWidth > bar.clientWidth) bar.scrollLeft = Math.max(0, here.getBoundingClientRect().left - bar.getBoundingClientRect().left - (bar.clientWidth - here.offsetWidth) / 2);
+    bar.addEventListener('scroll', mark, { passive: true });
+    window.addEventListener('resize', mark);
+    root.addEventListener('htmx:beforeCleanupElement', function (e) { if (e.target === root) window.removeEventListener('resize', mark); });
+    mark();
+  }
+
   /* ---------- mount ---------- */
   Hub.pages = Hub.pages || {};
   Hub.mount = function () {
@@ -400,6 +430,8 @@
       root.addEventListener('click', function () {
         root.querySelectorAll('.hub-menu__list:not([hidden])').forEach(function (l) { l.hidden = true; });
       });
+      workspaces(root);
+      sections(root);
       var pageName = root.getAttribute('data-hub-page');
       var page = Hub.pages[pageName];
       if (pageName === 'conversation') ctx.pendingMessages = [];

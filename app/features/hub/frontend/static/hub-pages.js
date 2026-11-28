@@ -15,7 +15,16 @@
   var GROUP_CATS = [['industry', 'Industry'], ['region', 'Region'], ['interest', 'Interest'], ['collaboration', 'Collaboration']];
   var STATE_CHIP = { live: 'ok', scheduled: 'accent', expired: 'warn', withdrawn: 'bad', draft: '', removed: 'bad' };
 
-  function render(ctx) { Hub.clear(ctx.main); for (var i = 1; i < arguments.length; i++) if (arguments[i]) ctx.main.appendChild(arguments[i]); }
+  /* The page's title (and the back link before it) sits above the section bar, in [data-hub-title];
+     everything after it goes in main. A page with no title of its own leaves the slot empty. */
+  function render(ctx) {
+    var parts = Array.prototype.slice.call(arguments, 1).filter(Boolean);
+    var title = Hub.clear(ctx.root.querySelector('[data-hub-title]'));
+    var cut = -1;
+    parts.some(function (el, i) { if (el.classList && el.classList.contains('hub-head')) { cut = i; return true; } return false; });
+    Hub.clear(ctx.main);
+    parts.forEach(function (el, i) { (i <= cut ? title : ctx.main).appendChild(el); });
+  }
   function chip(text, tone) { return h('span', { class: 'hub-chip' + (tone ? ' hub-chip--' + tone : '') }, text); }
   function back(href, label) { return h('a', { class: 'hub-btn hub-btn--ghost hub-btn--sm', href: href }, Hub.icon('back'), label); }
 

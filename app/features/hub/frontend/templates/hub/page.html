@@ -11,6 +11,24 @@
 {% block section_tabs %}{% endblock %}
 {% block breadcrumbs %}{% endblock %}
 {% block workspace_links %}{% endblock %}
+{# The workspaces this person can open: the same rules as the side rail (shared/sidebar-v2.html). #}
+{% macro workspaces(cls) -%}
+  {%- set icons = {
+    'home': '<path d="M3.5 11 12 4l8.5 7"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5h4v5"/>',
+    'production': '<path d="M3 20V10l5 3V10l5 3V6h3l1 7h4v7z"/><path d="M3 20h18"/>',
+    'compliance': '<path d="M12 3 5 6v5c0 4.6 3 8 7 10 4-2 7-5.4 7-10V6z"/><path d="m9 12 2 2 4-4"/>',
+    'sales': '<path d="M5.5 8h13l-1 12h-11z"/><path d="M9 10V7a3 3 0 0 1 6 0v3"/>',
+    'hub': '<circle cx="12" cy="12" r="3"/><circle cx="5" cy="5" r="2"/><circle cx="19" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M6.5 6.5l3.4 3.4M17.5 6.5l-3.4 3.4M6.5 17.5l3.4-3.4M17.5 17.5l-3.4-3.4"/>',
+  } -%}
+  {%- set items = [('home', 'Home', '/core/dashboard')] -%}
+  {%- if can('production.view', 'inventory.view', 'sales.view') %}{% set items = items + [('production', 'Production', section_home('production'))] %}{% endif -%}
+  {%- if compliant_subscribed and can('compliance.view') %}{% set items = items + [('compliance', 'Compliance', section_home('compliance'))] %}{% endif -%}
+  {%- if crm_enabled and can('sales.view') %}{% set items = items + [('sales', 'Sales', section_home('sales'))] %}{% endif -%}
+  {%- set items = items + [('hub', 'Hub', '/hub')] -%}
+  {%- for key, label, href in items %}
+  <a href="{{ href }}" class="{{ cls }}" data-hub-workspace="{{ key }}"{% if key == 'hub' %} aria-current="page"{% endif %}{% if key == 'compliance' %} hx-boost="false"{% endif %}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{{ icons[key] | safe }}</svg><span>{{ label }}</span></a>
+  {%- endfor %}
+{%- endmacro %}
 {% block content %}
 <div class="hub hub--shell" data-hub-root
      data-hub-page="{{ hub_page }}"
@@ -19,16 +37,16 @@
      data-hub-admin="{{ 'true' if hub_viewer.is_platform_admin else 'false' }}">
   <div class="hub-aurora" aria-hidden="true"><div><i></i><i></i><i></i><i></i></div></div>
 
+  {# Bar 1: the org, the workspaces (the same ones the side rail shows) and you. Hub has no side rail
+     or phone tab bar: on a phone the workspaces move into the sheet the org button opens. #}
   <header class="hub-top hub-glass" role="banner" data-hub-top>
-    <a class="hub-brand" href="/hub" aria-label="Producer Hub home">
-      <span class="hub-brand__mark" aria-hidden="true"></span>
-      <span class="hub-brand__text">Hub</span>
-    </a>
-    <nav class="hub-nav" aria-label="Hub">
-      {% for item in hub_nav %}
-      <a href="{{ item.href }}" class="hub-nav__link"{% if item.active %} aria-current="page"{% endif %} data-hub-nav="{{ item.key }}">{{ item.label }}{% if item.key == 'dms' %}<span class="hub-count" data-hub-unread-messages hidden></span>{% endif %}</a>
-      {% endfor %}
-    </nav>
+    <button type="button" class="hub-org" data-hub-workspaces-open aria-haspopup="dialog" aria-controls="hub-workspaces" aria-expanded="false" aria-label="Switch workspace. {{ hub_org_name }}, Hub">
+      <span class="hub-org__mark" aria-hidden="true">{{ hub_org_initials }}</span>
+      <span class="hub-org__name">{{ hub_org_name }}</span>
+      <span class="hub-org__here" aria-hidden="true">Hub</span>
+      <svg class="hub-org__more" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+    </button>
+    <nav class="hub-ws" aria-label="Workspaces">{{ workspaces('hub-ws__link') }}</nav>
     <div class="hub-top__icons">
       <a class="hub-icon" href="/core/settings" aria-label="Settings" title="Settings">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
@@ -43,6 +61,16 @@
       <a class="hub-avatar" href="/hub/profile" aria-label="Your Hub profile" data-hub-me>{{ (hub_viewer.member.display_name or '?')[:1] | upper }}</a>
     </div>
   </header>
+
+  {# The page's title; the page script fills it (and empties it on pages that carry their own). #}
+  <div class="hub-title" data-hub-title>{% if not hub_entity_id %}<div class="hub-head"><div><h1 class="hub-h1">{{ hub_title }}</h1></div></div>{% endif %}</div>
+
+  {# Bar 2: Hub's own sections. #}
+  <nav class="hub-sections hub-glass" aria-label="Hub" data-hub-sections>
+    {% for item in hub_nav %}
+    <a href="{{ item.href }}" class="hub-sections__link"{% if item.active %} aria-current="page"{% endif %} data-hub-nav="{{ item.key }}">{{ item.label }}{% if item.key == 'dms' %}<span class="hub-count" data-hub-unread-messages hidden></span>{% endif %}</a>
+    {% endfor %}
+  </nav>
 
   <main class="hub-main" data-hub-main aria-live="polite" aria-busy="true">
     <div class="hub-loading"><span class="hub-spinner" aria-hidden="true"></span>Loading…</div>
@@ -60,6 +88,19 @@
       </button>
     </div>
     <div class="hub-sheet__body" data-hub-sheet-body></div>
+  </dialog>
+  <dialog class="hub-sheet hub-sheet--ws" id="hub-workspaces" data-hub-workspaces aria-labelledby="hub-workspaces-title">
+    <div class="hub-sheet__grab" aria-hidden="true"></div>
+    <div class="hub-sheet__head">
+      <div class="hub-row">
+        <span class="hub-org__mark" aria-hidden="true">{{ hub_org_initials }}</span>
+        <div class="hub-who"><h2 id="hub-workspaces-title">Switch workspace</h2><small>{{ hub_org_name }}</small></div>
+      </div>
+      <button type="button" class="hub-icon hub-icon--sm" data-hub-workspaces-close aria-label="Close">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <nav class="hub-wslist" aria-label="Workspaces">{{ workspaces('hub-wslist__link') }}</nav>
   </dialog>
   <div class="hub-toast" data-hub-toast role="status" aria-live="polite" hidden></div>
 </div>

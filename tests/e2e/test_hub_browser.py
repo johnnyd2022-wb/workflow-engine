@@ -7,6 +7,7 @@ member-written markup renders as text. One flow runs at phone size through the d
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -256,9 +257,15 @@ def test_ac35_phone_pillar_navigation_and_group_actions_fit(two_members):
     _api(page, "PUT", f"{group_path}/membership")
     page.goto(f"/hub{group_path}")
 
+    # Bar 2 is one row that scrolls sideways inside itself, never the page; Groups is scrolled into view.
     nav = page.get_by_role("navigation", name="Hub", exact=True)
-    expect(nav.get_by_role("link", name="Stories")).to_be_visible()
-    assert nav.evaluate("el => el.scrollWidth <= el.clientWidth")
+    expect(nav.get_by_role("link", name="Groups")).to_have_attribute("aria-current", "page")
+    expect(nav.get_by_role("link", name="Groups")).to_be_in_viewport()
+    stories = nav.get_by_role("link", name="Stories")
+    stories.scroll_into_view_if_needed()
+    expect(stories).to_be_in_viewport()
+    assert stories.bounding_box()["height"] >= 44
+    assert page.locator("#sidebar").is_hidden(), "no bottom tab bar on Hub"
     dock = page.locator("[data-hub-dock]")
     for name in ("Post in group", "Leave group", "Archive"):
         button = dock.get_by_role("button", name=name)
@@ -270,34 +277,82 @@ def test_ac35_phone_pillar_navigation_and_group_actions_fit(two_members):
 
 @pytest.mark.parametrize("size", [(1440, 900), (1280, 800), (390, 844)])
 def test_ac42_hub_shell_replaces_topbar_without_changing_settings(two_members, size):
+    """Hub's two bars replace the app's chrome: no top bar, no side rail on desktop, no tab bar on a phone."""
     page, _ = two_members
+    phone = size[0] == 390
     page.set_viewport_size({"width": size[0], "height": size[1]})
     page.goto("/core/dashboard")
     legacy = page.locator(".bee-topbar-wrap > .main-header")
+    rail = page.locator("#sidebar")
     expect(legacy).to_be_visible()
+    expect(rail).to_be_visible()
     page.locator("a[data-nav-hub]").click()
     page.wait_for_url("**/hub")
     top = page.locator("[data-hub-top]")
     expect(top).to_be_visible()
     expect(legacy).to_be_hidden()
-    assert top.bounding_box()["y"] < 2
-    assert page.locator("[data-hub-root]").bounding_box()["y"] < 2
-    expect(page.locator(".sidebar .nav-item--settings")).to_be_hidden()
+    expect(rail).to_be_hidden()
+    assert page.locator("[data-hub-root]").bounding_box()["y"] < 2, "the glass runs edge to edge"
+    bar = top.bounding_box()
+    assert 10 <= bar["y"] <= 20, "bar 1 floats clear of the top edge"
+    root = page.locator("[data-hub-root]").bounding_box()
+    assert bar["x"] - root["x"] >= 12 and root["x"] + root["width"] - bar["x"] - bar["width"] >= 12
+
+    # Bar 1: the workspaces (Hub current) on desktop; bar 2 below it: Hub's sections (Feed current).
+    workspaces = top.get_by_role("navigation", name="Workspaces")
+    sections = page.get_by_role("navigation", name="Hub", exact=True)
+    expect(sections.get_by_role("link", name="Feed")).to_have_attribute("aria-current", "page")
+    assert sections.bounding_box()["y"] > bar["y"] + bar["height"]
+    expect(top.locator("[data-hub-nav]")).to_have_count(0)
+    if phone:
+        expect(workspaces).to_be_hidden()
+    else:
+        expect(workspaces.get_by_role("link", name="Hub")).to_have_attribute("aria-current", "page")
+        expect(workspaces.get_by_role("link", name="Home")).to_be_visible()
 
     settings = top.get_by_role("link", name="Settings")
     icon = settings.bounding_box()
     assert icon["width"] >= 44 and icon["height"] >= 44
-    if size[0] == 390:
-        bar = top.bounding_box()
-        left = top.get_by_role("link", name="Producer Hub home").bounding_box()
-        right = top.get_by_role("link", name="Your Hub profile").bounding_box()
-        assert abs((left["x"] - bar["x"]) - (bar["x"] + bar["width"] - right["x"] - right["width"])) <= 1
     settings.click()
     page.wait_for_url("**/core/settings")
     expect(legacy).to_be_visible()
     expect(top).to_have_count(0)
+    expect(rail).to_be_visible()
     if size[0] > 768:
         expect(page.locator(".sidebar .nav-item--settings")).to_be_visible()
+
+
+def test_hub_phone_switches_workspace_from_the_top_bar(two_members):
+    page, _ = two_members
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto("/hub")
+    switch = page.locator("[data-hub-top]").get_by_role("button", name=re.compile("Switch workspace"))
+    box = switch.bounding_box()
+    assert box["height"] >= 44
+    expect(switch).to_have_attribute("aria-expanded", "false")
+    switch.click()
+    sheet = page.get_by_role("dialog", name="Switch workspace")
+    expect(sheet).to_be_visible()
+    expect(switch).to_have_attribute("aria-expanded", "true")
+    page.wait_for_timeout(400)  # let the rise animation finish
+    sheet_box = sheet.bounding_box()
+    assert abs(sheet_box["y"] + sheet_box["height"] - 844) < 2, "dialogs are bottom sheets"
+    workspaces = sheet.get_by_role("navigation", name="Workspaces")
+    here = workspaces.get_by_role("link", name="Hub")
+    expect(here).to_have_attribute("aria-current", "page")
+    expect(here).to_be_focused()
+    for link in workspaces.get_by_role("link").all():
+        assert link.bounding_box()["height"] >= 44
+    page.keyboard.press("Escape")
+    expect(sheet).to_be_hidden()
+    expect(switch).to_have_attribute("aria-expanded", "false")
+
+    switch.click()
+    workspaces.get_by_role("link", name="Home").click()
+    page.wait_for_url("**/core/dashboard")
+    expect(page.locator("[data-hub-top]")).to_have_count(0)
+    expect(page.locator("#sidebar")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
 
 
 def test_ac44_open_conversation_receives_new_message_without_reload(two_members):

@@ -49,6 +49,12 @@ NAV = (
 )
 
 
+def _initials(name: str) -> str:
+    """Up to two letters for the org's avatar in Hub's top bar."""
+    letters = [word[0] for word in name.split() if word[:1].isalnum()]
+    return ("".join(letters[:2]) or "?").upper()
+
+
 def _render(page: str, title: str, *, active: str, entity_id=None, pillar: str | None = None, story_embeds=False):
     v = viewer()
     if pillar is not None and not v.pillar(pillar):
@@ -68,6 +74,8 @@ def _render(page: str, title: str, *, active: str, entity_id=None, pillar: str |
         hub_nav=nav,
         hub_pillars={k: val for k, val in v.switches.items() if k != "hub"},
         hub_viewer=v,
+        hub_org_name=getattr(g, "org_name", None) or "Your business",
+        hub_org_initials=_initials(getattr(g, "org_name", None) or ""),
         active_page="hub",
         robots=NOINDEX,
     )
