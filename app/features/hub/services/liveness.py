@@ -120,14 +120,19 @@ def publishers_of(db, org_id) -> list:
 
 
 def pillar_on_clause(org_id_column, pillar: str):
-    """``pillar`` is switched on for the org that owns a row (A23): its content is hidden otherwise."""
+    """``pillar`` is switched on for the org that owns a row (A23)."""
+    return and_(org_live_clause(org_id_column), pillar_switch_clause(org_id_column, pillar))
+
+
+def pillar_switch_clause(org_id_column, pillar: str):
+    """Check the pillar's setting independently of Hub eligibility (AC4's historical posts)."""
     override = (
         select(getattr(HubOrgSettings, pillar))
         .where(HubOrgSettings.org_id == org_id_column)
         .correlate_except(HubOrgSettings)
     ).scalar_subquery()
     default = true() if platform_default(pillar) else false()
-    return and_(org_live_clause(org_id_column), func.coalesce(override, default).is_(True))
+    return func.coalesce(override, default).is_(True)
 
 
 def pillar_on_for(db, org_id, pillar: str) -> bool:

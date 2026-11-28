@@ -230,10 +230,9 @@ def test_ac4_cut_off_is_immediate(hub, how, platform_admin):
         other = hub.login("b_staff")
     assert not _listed(hub, other, me["id"]), how
     assert other.post("/api/hub/conversations", json={"member_id": me["id"]}).status_code == 403, how
-    if how not in ("revoke_entitlement", "hub_switched_off", "org_suspended"):
-        feed = other.get("/api/hub/feed").get_json()["posts"]
-        mine = [p for p in feed if p["id"] == post["id"]]
-        assert mine and mine[0]["author"]["name"] == "Former member" and mine[0]["author"]["id"] is None, how
+    feed = other.get("/api/hub/feed").get_json()["posts"]
+    mine = [p for p in feed if p["id"] == post["id"]]
+    assert mine and mine[0]["author"]["name"] == "Former member" and mine[0]["author"]["id"] is None, how
 
 
 def test_ac4_restoring_makes_them_a_member_again(hub):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -12,20 +13,31 @@ from tests.hub.conftest import offer_payload
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_ac34_no_operational_data_from_another_org_in_any_hub_get(hub, flask_app):
-    """Seed org A's operational records, then walk every Hub GET as a member of org B."""
+def test_ac34_no_operational_data_from_another_org_in_any_hub_get(hub, flask_app, platform_admin):
+    """Walk the real route map with org A records as an ordinary viewer from org B."""
     from tests.factories import ExecutionFactory, InventoryItemFactory, ProcessFactory
+    from tests.hub.test_hub_stories import _published
 
     org_a = hub.orgs["a"].id
     secret_item = InventoryItemFactory(org_id=org_a, name="Secret Botanical Blend ZX9")
     process = ProcessFactory(org_id=org_a, name="Secret Recipe Workflow QQ7")
     execution = ExecutionFactory(org_id=org_a, process_id=process.id)
     hub.db.commit()
-    a = hub.login("a_admin")
-    a.post("/api/hub/offers", json=offer_payload())
-    a.post("/api/hub/posts", json={"kind": "update", "body": "Public news"})
-    a.post("/api/hub/events", json={"title": "Open day", "kind": "visit", "starts_at": "2030-01-01T10:00:00+00:00"})
-    b = hub.login("b_staff")
+
+    a, b = hub.login("a_admin"), hub.login("b_staff")
+    moderator = hub.login(platform_admin)
+    member = hub.member(a)
+    offer = _created(a, "/offers", offer_payload())
+    _created(b, "/offers", offer_payload(title="A different business's offer"))
+    post = _created(a, "/posts", {"kind": "update", "body": "Public news"})
+    event = _created(a, "/events", {"title": "Open day", "kind": "visit", "starts_at": "2030-01-01T10:00:00+00:00"})
+    group = _created(a, "/groups", {"name": f"Bottling {uuid4()}", "category": "interest"})
+    assert moderator.post(f"/api/hub/groups/{group['id']}/decision", json={"approve": True}).status_code == 200
+    colleague = hub.member(hub.login("a_sales"))
+    conversation = _created(a, "/conversations", {"member_id": colleague["id"]})
+    _created(a, f"/conversations/{conversation['id']}/messages", {"body": "Private order planning"})
+    story = _published(hub, platform_admin)
+
     needles = [
         secret_item.name,
         process.name,
@@ -34,28 +46,54 @@ def test_ac34_no_operational_data_from_another_org_in_any_hub_get(hub, flask_app
         str(execution.id),
         str(org_a),
         hub.users["a_admin"].email,
+        "Private order planning",
     ]
-    rules = [
-        r
-        for r in flask_app.url_map.iter_rules()
-        if r.endpoint.startswith(("hub_api.", "hub_pages.")) and "GET" in r.methods
-    ]
-    seen = 0
-    for rule in rules:
-        if rule.arguments:
+    ids = {
+        "business_id": member["business"]["id"],
+        "member_id": member["id"],
+        "offer_id": offer["id"],
+        "post_id": post["id"],
+        "event_id": event["id"],
+        "group_id": group["id"],
+        "story_id": story["id"],
+        "slug": story["slug"],
+        "conversation_id": conversation["id"],
+    }
+    refused = {
+        "hub_api.list_business_members": 403,
+        "hub_api.get_conversation": 404,
+        "hub_api.list_moderation_reports": 403,
+        "hub_api.list_moderation_audit": 403,
+        "hub_pages.moderation_page": 404,
+    }
+    used_ids = set()
+    for rule in flask_app.url_map.iter_rules():
+        is_hub = rule.endpoint.startswith(("hub_api.", "hub_pages.")) or rule.endpoint == "hub_public.public_story_page"
+        if not is_hub or "GET" not in rule.methods:
             continue
-        body = b.get(rule.rule).data.decode()
-        seen += 1
+        assert rule.arguments <= ids.keys(), rule
+        used_ids.update(rule.arguments)
+        path = _route_path(rule, ids)
+        response = b.get(path)
+        assert response.status_code == refused.get(rule.endpoint, 200), (path, response.status_code)
         for needle in needles:
-            assert needle not in body, (rule.rule, needle)
-    # Detail routes with real ids too.
-    biz = b.get("/api/hub/businesses").get_json()["businesses"]
-    a_biz = [x for x in biz if x["id"] != b.get("/api/hub/business").get_json()["id"]][0]
-    for path in (f"/api/hub/businesses/{a_biz['id']}", f"/api/hub/offers?business={a_biz['id']}"):
-        body = b.get(path).data.decode()
-        for needle in needles:
-            assert needle not in body, (path, needle)
-    assert seen > 20
+            assert needle not in response.get_data(as_text=True), (path, needle)
+    assert used_ids == ids.keys()
+    filtered = b.get("/api/hub/offers", query_string={"business": ids["business_id"]})
+    assert filtered.status_code == 200
+    assert [row["id"] for row in filtered.get_json()["offers"]] == [offer["id"]]
+    for needle in needles:
+        assert needle not in filtered.get_data(as_text=True), needle
+
+
+def _route_path(rule, ids):
+    return re.sub(r"<(?:[^:>]+:)?([^>]+)>", lambda m: ids[m[1]], rule.rule)
+
+
+def _created(client, path, body):
+    response = client.post(f"/api/hub{path}", json=body)
+    assert response.status_code == 201, response.get_json()
+    return response.get_json()
 
 
 def test_ac6_member_cards_have_no_account_fields(hub):
@@ -82,14 +120,20 @@ def test_ac5_business_profile_edit_is_own_org_and_https_only(hub):
     assert a.get(f"/api/hub/businesses/{b_biz}").get_json()["can_edit"] is False
 
 
-def test_ac33_csrf_enforced_on_writes(hub):
-    hub.app.config["WTF_CSRF_ENABLED"] = True
-    try:
-        c = hub.login("a_staff")
-        assert c.post("/api/hub/posts", json={"kind": "update", "body": "x"}).status_code == 400
-        assert c.post("/api/hub/reports", json={}).status_code == 400
-    finally:
-        hub.app.config["WTF_CSRF_ENABLED"] = False
+def test_ac33_csrf_enforced_on_every_write(hub, monkeypatch):
+    client = hub.login("a_admin")
+    monkeypatch.setitem(hub.app.config, "WTF_CSRF_ENABLED", True)
+    writes = {"POST", "PATCH", "PUT", "DELETE"}
+    for rule in hub.app.url_map.iter_rules():
+        if not rule.endpoint.startswith(("hub_api.", "hub_pages.", "hub_public.")):
+            continue
+        if not rule.methods & writes:
+            continue
+        path = _route_path(rule, dict.fromkeys(rule.arguments, str(uuid4())))
+        for method in sorted(rule.methods & writes):
+            response = client.open(path, method=method, json={})
+            assert response.status_code == 400, (method, path, response.status_code)
+            assert response.get_json()["code"] == "csrf", (method, path)
 
 
 def test_ac33_every_write_route_reads_a_typed_body_or_takes_none():
@@ -98,25 +142,58 @@ def test_ac33_every_write_route_reads_a_typed_body_or_takes_none():
     assert "read_service_json" not in source
 
 
-def test_ac32_rate_limits_are_declared_and_enforced(hub):
+RATE_CASES = {
+    "create_post": ("/posts", "LIMIT_POST", 30, 201, 201),
+    "toggle_post_reaction": ("/posts/{post_id}/reactions", "LIMIT_COMMENT", 60, 200, 200),
+    "create_post_comment": ("/posts/{post_id}/comments", "LIMIT_COMMENT", 60, 201, 201),
+    "start_conversation": ("/conversations", "LIMIT_DM", 60, 201, 201),
+    "send_message": ("/conversations/{conversation_id}/messages", "LIMIT_DM", 60, 201, 201),
+    "create_order_request": ("/offers/{offer_id}/order-requests", "LIMIT_ORDER", 20, 201, 201),
+    "create_event": ("/events", "LIMIT_POST", 30, 201, 201),
+    "create_group": ("/groups", "LIMIT_PROPOSAL", 5, 201, 409),
+    "create_report": ("/reports", "LIMIT_REPORT", 20, 201, 409),
+}
+
+
+def test_ac32_covers_all_declared_limits():
+    source = (ROOT / "app/features/hub/routes/api.py").read_text()
+    # Compare pairs since multiple endpoints intentionally share a quota size.
+    assert set(re.findall(r"@limiter.limit\((LIMIT_\w+),[^\n]*\)\ndef (\w+)", source)) == {
+        (case[1], name) for name, case in RATE_CASES.items()
+    }
+
+
+@pytest.mark.parametrize("endpoint", RATE_CASES)
+def test_ac32_rate_limits_are_enforced(hub, endpoint):
     from app.features.hub.routes import api
 
-    for name, limit in (
-        ("create_post", api.LIMIT_POST),
-        ("create_post_comment", api.LIMIT_COMMENT),
-        ("send_message", api.LIMIT_DM),
-        ("create_report", api.LIMIT_REPORT),
-        ("create_order_request", api.LIMIT_ORDER),
-        ("create_group", api.LIMIT_PROPOSAL),
-    ):
-        assert limit
+    client, other = hub.login("a_staff"), hub.login("b_staff")
+    member = hub.member(other)
+    post = _created(other, "/posts", {"kind": "update", "body": "Open day"})
+    offer = _created(other, "/offers", offer_payload())
+    conversation = _created(client, "/conversations", {"member_id": member["id"]})
+    bodies = {
+        "create_post": {"kind": "update", "body": "Open day"},
+        "toggle_post_reaction": {"kind": "like"},
+        "create_post_comment": {"body": "Count me in"},
+        "start_conversation": {"member_id": member["id"]},
+        "send_message": {"body": "Hello"},
+        "create_order_request": {"quantity": 1},
+        "create_event": {"title": "Open day", "kind": "visit", "starts_at": "2030-01-01T10:00:00+00:00"},
+        "create_group": {"name": f"Bottling {uuid4()}", "category": "interest"},
+        "create_report": {"target_type": "post", "target_id": post["id"], "reason": "spam"},
+    }
+    path, limit, quota, created, repeated = RATE_CASES[endpoint]
+    assert getattr(api, limit).split()[0] == str(quota)
+    path = path.format(post_id=post["id"], offer_id=offer["id"], conversation_id=conversation["id"])
     api.limiter.enabled = True
     try:
-        c = hub.login("a_staff")
-        statuses = [c.post("/api/hub/posts", json={"kind": "update", "body": f"p{i}"}).status_code for i in range(31)]
-        assert statuses[:30] == [201] * 30 and statuses[30] == 429
-        other = hub.login("a_sales")  # per person, not per business
-        assert other.post("/api/hub/posts", json={"kind": "update", "body": "ok"}).status_code == 201
+        statuses = [client.post(f"/api/hub{path}", json=bodies[endpoint]).status_code for _ in range(quota + 1)]
+        assert statuses == [created, *([repeated] * (quota - 1)), 429]
+        if endpoint == "create_post":
+            another = hub.login("a_sales")
+            another.environ_base["REMOTE_ADDR"] = client.environ_base["REMOTE_ADDR"]
+            assert another.post(f"/api/hub{path}", json=bodies[endpoint]).status_code == 201
     finally:
         api.limiter.enabled = False
         api.limiter.reset()

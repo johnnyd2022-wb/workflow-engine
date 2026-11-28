@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import func, or_
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from app.core.utils.time import utc_now
@@ -19,7 +19,7 @@ from app.features.hub.services.common import (
     notify,
     parse_id,
 )
-from app.features.hub.services.liveness import pillar_on_clause
+from app.features.hub.services.liveness import pillar_on_clause, pillar_on_for, pillar_switch_clause
 from app.features.hub.services.membership import Viewer
 from app.observability import get_logger
 
@@ -30,7 +30,14 @@ def _visible_posts(db: Session, viewer: Viewer, query):
     """Posts this viewer may see: not removed, not from a blocked member, from an org whose feed is
     on, and outside groups unless the viewer is in the group (A23, AC17, AC22)."""
     hidden = blocked_ids(db, viewer.id)
-    query = query.filter(HubPost.removed_at.is_(None), pillar_on_clause(HubPost.org_id, "feed"))
+    # Ordinary historical posts survive their author's departure, with a former-member card (AC4).
+    query = query.filter(
+        HubPost.removed_at.is_(None),
+        or_(
+            and_(HubPost.kind.notin_(("offer", "story")), pillar_switch_clause(HubPost.org_id, "feed")),
+            pillar_on_clause(HubPost.org_id, "feed"),
+        ),
+    )
     if hidden:
         query = query.filter(HubPost.author_id.notin_(hidden))
     if not viewer.pillar("offers"):
@@ -145,10 +152,10 @@ def feed(db: Session, viewer: Viewer, *, after=None, group_id=None, limit=20) ->
     return {"posts": serialize_posts(db, viewer, rows), "next": nxt}
 
 
-def _readable_post(db: Session, viewer: Viewer, post_id) -> HubPost:
+def _readable_post(db: Session, viewer: Viewer, post_id, *, for_interaction: bool = False) -> HubPost:
     post_id = parse_id(post_id)
     post = _visible_posts(db, viewer, db.query(HubPost).filter(HubPost.id == post_id)).first()
-    if post is None:
+    if post is None or (for_interaction and not pillar_on_for(db, post.org_id, "feed")):
         raise NotFoundError("Post not found.")
     if post.group_id is not None:
         from app.features.hub.services import groups as groups_service
@@ -224,7 +231,7 @@ def delete_post(db: Session, viewer: Viewer, post_id) -> None:
 
 
 def toggle_reaction(db: Session, viewer: Viewer, post_id, kind: str) -> dict:
-    post = _readable_post(db, viewer, post_id)
+    post = _readable_post(db, viewer, post_id, for_interaction=True)
     existing = (
         db.query(HubReaction)
         .filter(HubReaction.post_id == post.id, HubReaction.member_id == viewer.id, HubReaction.kind == kind)
@@ -274,7 +281,7 @@ def list_comments(db: Session, viewer: Viewer, post_id) -> dict:
 
 
 def add_comment(db: Session, viewer: Viewer, post_id, body: str) -> dict:
-    post = _readable_post(db, viewer, post_id)
+    post = _readable_post(db, viewer, post_id, for_interaction=True)
     comment = HubComment(org_id=viewer.org_id, post_id=post.id, author_id=viewer.id, body=body)
     db.add(comment)
     if post.author_id != viewer.id:
