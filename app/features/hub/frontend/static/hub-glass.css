@@ -121,6 +121,11 @@ html[data-spa-theme="dark"] .hub {
   padding: 0 var(--hub-shell-gutter) 40px;
   border-radius: 0;
 }
+.hub.hub--shell > .hub-aurora {
+  bottom: auto;
+  height: min(100%, 110dvh);
+  mask-image: linear-gradient(black 70%, transparent);
+}
 .hub.hub--shell .hub-top {
   top: 0;
   margin-inline: calc(-1 * var(--hub-shell-gutter));

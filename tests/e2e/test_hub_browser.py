@@ -353,7 +353,12 @@ def test_ac43_public_story_can_copy_and_call_native_share(two_members):
     editor.goto("/hub/profile")
     _grant_hub_admin(editor)
     business_id = _api(producer, "GET", "/business")["id"]
-    story = _api(editor, "POST", "/stories", {"business_id": business_id, "title": "A story worth sharing"})
+    story = _api(
+        editor,
+        "POST",
+        "/stories",
+        {"business_id": business_id, "title": "A story worth sharing", "visibility": "public"},
+    )
     url = f"/stories/{story['id']}"
     _api(editor, "POST", f"{url}/request-approval")
     _api(producer, "POST", f"{url}/decision", {"approve": True})

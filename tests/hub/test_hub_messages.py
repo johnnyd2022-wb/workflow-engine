@@ -109,7 +109,9 @@ def test_ac44_global_updates_respect_participation_switches_blocks_and_display_a
     initial = recipient.get(poll_url)
     assert initial.status_code == 200
     cursor = initial.get_json()["cursor"]
-    assert recipient.get(poll_url, query_string={"since": cursor}).status_code == 204
+    unchanged = recipient.get(poll_url, query_string={"since": cursor})
+    assert unchanged.status_code == 200
+    assert unchanged.get_json() == {**initial.get_json(), "messages": [], "has_more": False}
 
     first = sender.post(f"{url}/messages", json={"body": "First update"}).get_json()
     second = second_sender.post(

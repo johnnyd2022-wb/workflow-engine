@@ -27,7 +27,7 @@ def _conversations(viewer: Viewer):
     )
 
 
-def poll(db: Session, viewer: Viewer, *, since: str | None) -> dict | None:
+def poll(db: Session, viewer: Viewer, *, since: str | None) -> dict:
     position = "begin"
     if since is not None:
         position, sep, counts = since.partition(".")
@@ -82,8 +82,6 @@ def poll(db: Session, viewer: Viewer, *, since: str | None) -> dict | None:
         last = page[-1]
         position = cursor.encode(last.created_at, last.id)
     next_cursor = f"{position}.{counts['messages']}-{counts['notifications']}"
-    if since == next_cursor and not page:
-        return None
     return {
         "cursor": next_cursor,
         "unread": counts,

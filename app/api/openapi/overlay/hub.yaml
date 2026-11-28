@@ -907,7 +907,6 @@ operations:
                 mine: *id001
                 created_at: {type: string, format: date-time}
       description: Unread counts and up to 50 new messages from the viewer's visible conversations.
-    empty_response: Unread counts and messages are unchanged since the supplied cursor.
     errors: [400]
   hub_api_get_unread:
     summary: Unread counts

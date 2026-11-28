@@ -145,8 +145,7 @@ def list_notifications():
 @requires_auth
 def get_updates():
     """Poll for new messages and unread counts across Hub."""
-    data = updates.poll(_db(), viewer(), since=query_text("since", max_length=200) or None)
-    return ("", 204) if data is None else jsonify(data)
+    return jsonify(updates.poll(_db(), viewer(), since=query_text("since", max_length=200) or None))
 
 
 @hub_api.route("/unread", methods=["GET"])

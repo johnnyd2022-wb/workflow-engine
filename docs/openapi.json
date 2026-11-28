@@ -24285,9 +24285,6 @@
             },
             "description": "Unread counts and up to 50 new messages from the viewer's visible conversations."
           },
-          "204": {
-            "description": "Unread counts and messages are unchanged since the supplied cursor."
-          },
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
