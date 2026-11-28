@@ -42,14 +42,22 @@ def _frame_ancestors(framable: bool) -> str:
     return "frame-ancestors 'self'" if framable else "frame-ancestors 'none'"
 
 
-def _shared(framable: bool) -> list[str]:
+def realtime_connect_sources() -> tuple[str, ...]:
+    """Pulse's origin, when real time is on here (spec .agents/specs/pulse.md, AC20)."""
+    from app.core.realtime.settings import realtime_settings
+
+    origin = realtime_settings().origin
+    return (origin,) if origin else ()
+
+
+def _shared(framable: bool, connect: tuple[str, ...] = ()) -> list[str]:
     """Everything but script: the same in the enforced and the target policy."""
     return [
         "default-src 'self'",
         "style-src 'self' 'unsafe-inline'",
         "font-src 'self'",
         "img-src 'self' data:",
-        f"connect-src 'self' {_CF_CONNECT}",
+        " ".join(["connect-src 'self'", _CF_CONNECT, *connect]),
         # PostHog's vendored session-recording bundle starts its rrweb compression worker
         # from a data: URI; without this no recording snapshots are captured.
         "worker-src 'self' data: blob:",
@@ -59,22 +67,22 @@ def _shared(framable: bool) -> list[str]:
     ]
 
 
-def enforced_policy(nonce: str, *, framable: bool = False) -> str:
+def enforced_policy(nonce: str, *, framable: bool = False, connect: tuple[str, ...] = ()) -> str:
     """Only first-party scripts and inline blocks with this response's nonce may run."""
     return "; ".join(
         [
-            *_shared(framable),
+            *_shared(framable, connect),
             f"script-src 'self' 'nonce-{nonce}' {_CF_SCRIPT}",
             "script-src-attr 'none'",
         ]
     )
 
 
-def report_only_policy(nonce: str, *, framable: bool = False) -> str:
+def report_only_policy(nonce: str, *, framable: bool = False, connect: tuple[str, ...] = ()) -> str:
     """The target: script only from our own files or a nonce, no handlers in attributes, no eval."""
     return "; ".join(
         [
-            *_shared(framable),
+            *_shared(framable, connect),
             # report-sample: a report carries the first 40 characters of what was blocked.
             f"script-src 'self' 'nonce-{nonce}' 'report-sample' {_CF_SCRIPT}",
             "script-src-attr 'none' 'report-sample'",

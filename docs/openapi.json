@@ -19154,6 +19154,156 @@
           "schema_status": "skeleton"
         }
       }
+    },
+    "/api/realtime/ping": {
+      "post": {
+        "description": "Publishes a pulse.ping hint, with no ids, to your own user topic, so you can check that real time reaches your browser. Where real time is switched off it answers {\"enabled\": false, \"sent\": false}.",
+        "operationId": "realtime_ping",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "cursor": {
+                      "description": "The hint's cursor, milliseconds since 1970.",
+                      "type": "string"
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "sent": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "enabled",
+                    "sent"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The hint was queued."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Send a test hint to your own real-time stream",
+        "tags": [
+          "platform"
+        ],
+        "x-bize": {
+          "domain": "platform",
+          "mcp": false,
+          "permission": "signed_in",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/realtime/ticket": {
+      "post": {
+        "description": "Returns a 60-second, single-use ticket for Pulse, the real-time service, and its URL. The ticket grants your own user topic and any topics features grant you in this organisation. Send {\"topics\": [...]} to ask for fewer; a topic you are not granted is refused with 403. Where real time is switched off it answers {\"enabled\": false} and nothing else, and the page keeps polling.",
+        "operationId": "realtime_issue_ticket",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "topics": {
+                    "items": {
+                      "description": "A topic such as user:<id> or org:<org_id>:<channel>.",
+                      "type": "string"
+                    },
+                    "maxItems": 32,
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "description": "Optional. Leave it out to be granted every topic you may hear.",
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "expires_at": {
+                      "description": "Unix time the ticket expires.",
+                      "type": "integer"
+                    },
+                    "ticket": {
+                      "description": "Single use, valid for 60 seconds.",
+                      "type": "string"
+                    },
+                    "topics": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "url": {
+                      "description": "Pulse's origin, where the stream is opened.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "enabled"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "A ticket to open the stream with, at <url>/sse?ticket=… or <url>/ws?ticket=…; or only {\"enabled\": false} where real time is switched off."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Get a ticket for the real-time stream",
+        "tags": [
+          "platform"
+        ],
+        "x-bize": {
+          "domain": "platform",
+          "mcp": false,
+          "permission": "signed_in",
+          "schema_status": "documented"
+        }
+      }
     }
   },
   "servers": [

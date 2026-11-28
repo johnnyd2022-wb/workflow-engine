@@ -33,6 +33,9 @@ os.environ.setdefault("FLASK_SECRET_KEY", secrets.token_urlsafe(48))
 # is mocked. Isolated tests must not depend on a customer's live Google client.
 os.environ.setdefault("GOOGLE_CLIENT_ID", "pytest.apps.googleusercontent.com")
 os.environ.setdefault("GOOGLE_CLIENT_SECRET", "pytest-only-secret")
+# Real time is off unless a test turns it on (tests/test_realtime.py, tests/e2e/test_pulse_realtime.py):
+# local.ini enables it, and a developer's KeePassXC secret must not change CSP headers under test.
+os.environ.setdefault("PULSE_ENABLED", "0")
 
 # --------------------------------------------------------------------------------------
 # live-server gate (owned by suite-warden)

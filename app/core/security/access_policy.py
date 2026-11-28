@@ -221,6 +221,10 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("oauth.revoke", None, PUBLIC),
     ("oauth.authorize", None, SIGNED_IN),
     ("oauth.authorize_decision", None, SIGNED_IN),
+    # Real time (spec .agents/specs/pulse.md): a ticket grants only your own topic plus what
+    # feature providers decide for you, so no permission is needed to ask for one.
+    ("realtime.issue_ticket", None, SIGNED_IN),
+    ("realtime.ping", None, SIGNED_IN),
     ("mcp.get_me", _READ, SIGNED_IN),
     ("mcp.get_settings", _READ, "users.manage"),
     ("mcp.update_settings", None, "users.manage"),
