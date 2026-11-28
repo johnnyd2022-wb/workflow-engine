@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+{# An approved, published, public producer story (spec AC27). Indexable on purpose. Shows the
+   business's public name only: no offers, prices or member data. All text is autoescaped and
+   embeds are server-built URLs on the allow-listed hosts (A16, A17). #}
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{ story.title }} · Producer stories · biz-e</title>
+  {% if story.summary %}<meta name="description" content="{{ story.summary }}">{% endif %}
+  <script nonce="{{ csp_nonce() }}">
+    try { if (window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-spa-theme', 'dark'); } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="/static/css/fonts.css">
+  <link rel="stylesheet" href="{{ url_for('hub_public.static', filename='hub-glass.css') }}">
+  <style nonce="{{ csp_nonce() }}">html, body { margin: 0; }</style>
+</head>
+<body class="hub-public-body">
+<div class="hub hub--public">
+  <div class="hub-aurora" aria-hidden="true"><div><i></i><i></i><i></i><i></i></div></div>
+  <header class="hub-top hub-glass">
+    <a class="hub-brand" href="/"><span class="hub-brand__mark" aria-hidden="true"></span><span class="hub-brand__text">Producer stories</span></a>
+    <div class="hub-top__icons"><a class="hub-btn hub-btn--primary" href="/hub">Open Hub</a></div>
+  </header>
+  <main class="hub-main hub-main--narrow">
+    <article class="hub-card hub-story">
+      <p class="hub-eyebrow">{{ story.business.name if story.business else 'Producer story' }}</p>
+      <h1 class="hub-h1">{{ story.title }}</h1>
+      {% if story.summary %}<p class="hub-lede">{{ story.summary }}</p>{% endif %}
+      {% for media in story.media %}
+      <figure class="hub-embed">
+        <iframe src="{{ media.embed }}" title="{{ media.title or media.kind }}" loading="lazy"
+                sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
+                referrerpolicy="strict-origin-when-cross-origin" allow="encrypted-media; picture-in-picture; fullscreen"></iframe>
+        {% if media.title %}<figcaption class="hub-cap">{{ media.title }}</figcaption>{% endif %}
+      </figure>
+      {% endfor %}
+      <div class="hub-prose">
+        {% for paragraph in story.paragraphs %}<p>{{ paragraph }}</p>{% endfor %}
+      </div>
+    </article>
+    <aside class="hub-card hub-cta">
+      <h2 class="hub-h2">Make it, sell it, meet the makers</h2>
+      <p class="hub-cap">Producer Hub is the private network for producers on biz-e. Members see this producer's member offers and can message them directly.</p>
+      <a class="hub-btn hub-btn--primary" href="/hub">Sign in to Hub</a>
+    </aside>
+  </main>
+</div>
+</body>
+</html>

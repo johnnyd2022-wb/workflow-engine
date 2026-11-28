@@ -1,0 +1,64 @@
+{% extends "shared/base_spa.html" %}
+{# Producer Hub page shell (spec producer-hub). Every Hub page is this shell plus static/hub-*.js,
+   which fetches from /api/hub and renders with textContent only (A16). The glass look is
+   hub-glass.css, every rule scoped under .hub (AC9): nothing outside this root changes. #}
+{% block title %}{{ hub_title }} · Hub{% endblock %}
+{% block head_extras %}
+<meta name="robots" content="{{ robots }}">
+<link rel="stylesheet" href="{{ url_for('hub_public.static', filename='hub-glass.css') }}">
+{% endblock %}
+{% block body_class %}hub-body{% endblock %}
+{% block section_tabs %}{% endblock %}
+{% block breadcrumbs %}{% endblock %}
+{% block workspace_links %}{% endblock %}
+{% block content %}
+<div class="hub" data-hub-root
+     data-hub-page="{{ hub_page }}"
+     data-hub-id="{{ hub_entity_id or '' }}"
+     data-hub-pillars="{{ hub_pillars | tojson | forceescape }}"
+     data-hub-admin="{{ 'true' if hub_viewer.is_platform_admin else 'false' }}">
+  <div class="hub-aurora" aria-hidden="true"><div><i></i><i></i><i></i><i></i></div></div>
+
+  <header class="hub-top hub-glass" data-hub-top>
+    <a class="hub-brand" href="/hub" aria-label="Producer Hub home">
+      <span class="hub-brand__mark" aria-hidden="true"></span>
+      <span class="hub-brand__text">Hub</span>
+    </a>
+    <nav class="hub-nav" aria-label="Hub">
+      {% for item in hub_nav %}
+      <a href="{{ item.href }}" class="hub-nav__link"{% if item.active %} aria-current="page"{% endif %} data-hub-nav="{{ item.key }}">{{ item.label }}{% if item.key == 'dms' %}<span class="hub-count" data-hub-unread-messages hidden></span>{% endif %}</a>
+      {% endfor %}
+    </nav>
+    <div class="hub-top__icons">
+      <a class="hub-icon" href="/hub/notifications" aria-label="Notifications" data-hub-bell>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
+        <span class="hub-count" data-hub-unread-notifications hidden></span>
+      </a>
+      <a class="hub-avatar" href="/hub/profile" aria-label="Your Hub profile" data-hub-me>{{ (hub_viewer.member.display_name or '?')[:1] | upper }}</a>
+    </div>
+  </header>
+
+  <main class="hub-main" data-hub-main aria-live="polite" aria-busy="true">
+    <div class="hub-loading"><span class="hub-spinner" aria-hidden="true"></span>Loading…</div>
+  </main>
+
+  {# Thumb-reach action bar on phones; the page script fills it. #}
+  <div class="hub-dock hub-glass" data-hub-dock hidden></div>
+
+  <dialog class="hub-sheet" data-hub-sheet aria-labelledby="hub-sheet-title">
+    <div class="hub-sheet__grab" aria-hidden="true"></div>
+    <div class="hub-sheet__head">
+      <h2 id="hub-sheet-title" data-hub-sheet-title></h2>
+      <button type="button" class="hub-icon hub-icon--sm" data-hub-sheet-close aria-label="Close">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="hub-sheet__body" data-hub-sheet-body></div>
+  </dialog>
+  <div class="hub-toast" data-hub-toast role="status" aria-live="polite" hidden></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('hub_public.static', filename='hub-core.js') }}"></script>
+<script src="{{ url_for('hub_public.static', filename='hub-pages.js') }}"></script>
+{% endblock %}
