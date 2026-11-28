@@ -60,6 +60,7 @@ hub_dms_enabled = false
 hub_groups_enabled = false
 hub_events_enabled = false
 hub_stories_enabled = false
+hub_anonymous_enabled = false
 
 [observability]
 log_level = INFO

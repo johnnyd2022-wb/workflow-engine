@@ -460,7 +460,7 @@ class Config:
         """Platform default for a Producer Hub switch (spec producer-hub A14).
 
         ``switch`` is ``"hub"`` (the master switch) or a pillar: offers, feed, dms, groups, events,
-        stories. Off unless the ini says otherwise: prod.ini leaves them off, local/test turn them on.
+        stories, or the anonymous writing switch. Off unless the ini says otherwise: prod.ini leaves them off, local/test turn them on.
         A per-org override in ``hub_org_settings`` beats this default either way.
         """
         key = "hub_enabled" if switch == "hub" else f"hub_{switch}_enabled"

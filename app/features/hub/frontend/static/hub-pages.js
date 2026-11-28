@@ -24,6 +24,28 @@
 
   /* ================= feed ================= */
 
+  var anonymousNote = "Posted anonymously (only you and moderators can see it's you)";
+
+  function anonymousToggle() {
+    return h('label', { class: 'hub-anonymous-toggle' },
+      h('input', { type: 'checkbox', name: 'anonymous' }), 'Post anonymously');
+  }
+
+  function blockAnonymous(ctx, type, id) {
+    Hub.sheet(ctx.root, 'Block anonymous member?', function (close) {
+      var block = h('button', { class: 'hub-btn hub-btn--danger', type: 'button', onclick: function () {
+        block.disabled = true;
+        Hub.api('PUT', '/blocks/anonymous', { target_type: type, target_id: id })
+          .then(function () { location.reload(); })
+          .catch(function (err) { block.disabled = false; Hub.fail(ctx.root, err); });
+      } }, 'Block');
+      return h('div', { class: 'hub-form' },
+        h('p', null, 'Their anonymous posts and comments will be hidden for you.'),
+        h('div', { class: 'hub-form__actions' },
+          h('button', { class: 'hub-btn', type: 'button', onclick: close }, 'Cancel'), block));
+    });
+  }
+
   function composer(ctx, opts, done) {
     opts = opts || {};
     Hub.sheet(ctx.root, opts.groupName ? 'Post in ' + opts.groupName : 'Share with Hub', function (close) {
@@ -33,9 +55,11 @@
       var kindSelect = Hub.select('kind', kinds.concat(ctx.pillars.offers && me && me.can_publish ? [['offer', 'Offer']] : []), opts.kind || 'update');
       form.appendChild(Hub.field('What kind of post?', kindSelect));
       var offerField = h('div', { hidden: true });
+      var anon = ctx.pillars.anonymous ? anonymousToggle() : null;
       form.appendChild(offerField);
       kindSelect.addEventListener('change', function () {
         offerField.hidden = kindSelect.value !== 'offer';
+        if (anon) anon.hidden = !offerField.hidden;
         if (!offerField.hidden && !offerPick) {
           Hub.api('GET', '/offers?mine=1').then(function (data) {
             var live = data.offers.filter(function (o) { return o.state === 'live'; });
@@ -45,6 +69,10 @@
         }
       });
       form.appendChild(Hub.field('Your post', Hub.textarea('body', { rows: '5', maxlength: '5000', required: true, placeholder: 'Share news, a launch, or ask the community…', 'data-testid': 'hub-post-body' })));
+      if (anon) {
+        anon.hidden = kindSelect.value === 'offer';
+        form.appendChild(anon);
+      }
       form.appendChild(h('div', { class: 'hub-form__actions' }, h('button', { type: 'button', class: 'hub-btn', onclick: close }, 'Cancel'),
         h('button', { type: 'submit', class: 'hub-btn hub-btn--primary', 'data-testid': 'hub-post-submit' }, Hub.icon('send'), 'Post')));
       form.addEventListener('submit', function (e) {
@@ -53,6 +81,7 @@
         var payload = { kind: data.kind, body: data.body };
         if (data.kind === 'offer' && data.offer_id) payload.offer_id = data.offer_id;
         if (opts.groupId) payload.group_id = opts.groupId;
+        if (anon && !anon.hidden) payload.anonymous = anon.querySelector('input').checked;
         Hub.submitting(form, true);
         Hub.api('POST', '/posts', payload).then(function (post) { close(); done(post); })
           .catch(function (err) { Hub.showErrors(form, err); Hub.submitting(form, false); });
@@ -73,11 +102,14 @@
     }
     if (!post.mine) {
       menuItems.push({ label: 'Report post', run: function () { Hub.report(ctx.root, 'post', post.id); } });
+      if (post.anonymous) menuItems.push({ label: 'Block anonymous member', danger: true, run: function () { blockAnonymous(ctx, 'post', post.id); } });
       if (post.author && post.author.id) menuItems.push({ label: 'Block ' + post.author.name, danger: true, run: function () { Hub.block(ctx.root, post.author, function () { card.remove(); }); } });
     }
     var tags = [chip(KIND_LABEL[post.kind] || post.kind, post.kind === 'offer' ? 'accent' : post.kind === 'launch' ? 'ok' : post.kind === 'question' ? 'warn' : '')];
     if (post.group) tags.push(h('a', { class: 'hub-chip', href: '/hub/groups/' + post.group.id }, post.group.name));
-    card.appendChild(h('div', { class: 'hub-row hub-row--top' }, Hub.face(post.author), h('div', { class: 'hub-grow' }, Hub.who(post.author, Hub.when(post.created_at) + (post.edited ? ' · edited' : ''))),
+    card.appendChild(h('div', { class: 'hub-row hub-row--top' }, post.anonymous ? null : Hub.face(post.author),
+      h('div', { class: 'hub-grow' }, Hub.who(post.author, post.anonymous ? (post.mine ? anonymousNote : '') :
+        Hub.when(post.created_at) + (post.edited ? ' · edited' : ''))),
       h('div', { class: 'hub-row' }, tags), menuItems.length ? Hub.menu(menuItems) : null));
     card.appendChild(h('p', { class: 'hub-post__body' }, post.body));
     if (post.offer) {
@@ -133,12 +165,16 @@
       Hub.clear(box);
       data.comments.forEach(function (c) { box.appendChild(commentRow(ctx, c)); });
       var input = Hub.textarea('body', { rows: '1', maxlength: '5000', placeholder: 'Write a comment…', 'aria-label': 'Write a comment', 'data-testid': 'hub-comment-input' });
-      var form = h('form', { class: 'hub-compose', novalidate: true }, input,
+      var anon = ctx.pillars.anonymous ? anonymousToggle() : null;
+      var form = h('form', { class: 'hub-compose hub-compose--comment', novalidate: true },
+        h('div', { class: 'hub-compose__text' }, input, anon),
         h('button', { type: 'submit', class: 'hub-btn hub-btn--primary', 'aria-label': 'Send comment', 'data-testid': 'hub-comment-send' }, Hub.icon('send')));
       form.addEventListener('submit', function (e) {
         e.preventDefault();
         if (!input.value.trim()) return;
-        Hub.api('POST', '/posts/' + post.id + '/comments', { body: input.value }).then(function (c) {
+        Hub.api('POST', '/posts/' + post.id + '/comments', {
+          body: input.value, anonymous: Boolean(anon && anon.querySelector('input').checked)
+        }).then(function (c) {
           box.insertBefore(commentRow(ctx, c), form);
           input.value = '';
         }).catch(function (err) { Hub.fail(ctx.root, err); });
@@ -148,12 +184,33 @@
   }
 
   function commentRow(ctx, c) {
-    var row = h('div', { class: 'hub-comment' }, Hub.face(c.author));
+    var row = h('div', { class: 'hub-comment' }, c.anonymous ? null : Hub.face(c.author));
     var items = c.mine
       ? [{ label: 'Delete', danger: true, run: function () { Hub.api('DELETE', '/comments/' + c.id).then(function () { row.remove(); }); } }]
       : [{ label: 'Report comment', run: function () { Hub.report(ctx.root, 'comment', c.id); } }];
-    row.appendChild(h('div', { class: 'hub-comment__bubble' }, h('div', { class: 'hub-row' }, h('div', { class: 'hub-grow' }, Hub.who(c.author, Hub.when(c.created_at))), Hub.menu(items)), h('p', null, c.body)));
+    if (c.anonymous && c.mine) items.unshift({ label: 'Edit', run: function () { editAnonymousComment(ctx, c, row); } });
+    if (c.anonymous && !c.mine) items.push({ label: 'Block anonymous member', danger: true, run: function () { blockAnonymous(ctx, 'comment', c.id); } });
+    var meta = c.anonymous ? (c.mine ? anonymousNote : '') : Hub.when(c.created_at);
+    row.appendChild(h('div', { class: 'hub-comment__bubble' }, h('div', { class: 'hub-row' }, h('div', { class: 'hub-grow' }, Hub.who(c.author, meta)), Hub.menu(items)), h('p', null, c.body)));
     return row;
+  }
+
+  function editAnonymousComment(ctx, comment, row) {
+    Hub.sheet(ctx.root, 'Edit comment', function (close) {
+      var input = Hub.textarea('body', { rows: '3', maxlength: '5000', value: comment.body });
+      var form = h('form', { class: 'hub-form' }, Hub.field('Your comment', input),
+        h('div', { class: 'hub-form__actions' },
+          h('button', { class: 'hub-btn', type: 'button', onclick: close }, 'Cancel'),
+          h('button', { class: 'hub-btn hub-btn--primary', type: 'submit' }, 'Save')));
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        Hub.api('PATCH', '/comments/' + comment.id, { body: input.value }).then(function (updated) {
+          close();
+          row.replaceWith(commentRow(ctx, Object.assign({}, comment, updated)));
+        }).catch(function (err) { Hub.showErrors(form, err); });
+      });
+      return form;
+    });
   }
 
   function feedList(ctx, path, list, opts) {
@@ -488,34 +545,50 @@
   P.conversation = function (ctx) {
     return Hub.api('GET', '/conversations/' + ctx.id).then(function (c) {
       var thread = h('div', { class: 'hub-thread', 'data-hub-thread': true });
+      var rendered = new Set();
+      var hint;
       function bubble(m) {
         var report = m.mine ? null : h('button', {
           class: 'hub-msg__report', type: 'button', 'aria-label': 'Report message',
           onclick: function () { Hub.report(ctx.root, 'message', m.id); }
         }, 'Report');
-        return h('div', { class: 'hub-msg' + (m.mine ? ' hub-msg--mine' : ''), 'data-hub-message': true },
+        return h('div', { class: 'hub-msg' + (m.mine ? ' hub-msg--mine' : ''), 'data-hub-message': true,
+          'data-message-id': m.id, 'data-message-at': m.created_at },
           h('div', null, m.body), h('div', { class: 'hub-msg__meta' }, h('small', null, Hub.when(m.created_at)), report));
       }
-      c.messages.forEach(function (m) { thread.appendChild(bubble(m)); });
+      function addMessage(m) {
+        if (rendered.has(m.id)) return;
+        rendered.add(m.id);
+        if (hint) { hint.remove(); hint = null; }
+        var previous = thread.lastElementChild;
+        while (previous && (previous.dataset.messageAt > m.created_at ||
+          (previous.dataset.messageAt === m.created_at && previous.dataset.messageId > m.id))) {
+          previous = previous.previousElementSibling;
+        }
+        thread.insertBefore(bubble(m), previous ? previous.nextSibling : thread.firstChild);
+      }
+      c.messages.forEach(addMessage);
       var cursor = c.next_cursor;
       var older = h('button', { type: 'button', class: 'hub-btn hub-btn--sm', onclick: function () {
         older.disabled = true;
         Hub.api('GET', '/conversations/' + c.id + '?after=' + encodeURIComponent(cursor)).then(function (page) {
-          thread.prepend.apply(thread, page.messages.map(bubble));
+          page.messages.forEach(addMessage);
           thread.scrollTop = 0;
           cursor = page.next_cursor;
           if (!cursor) older.remove();
         }).catch(function (err) { Hub.fail(ctx.root, err); }).finally(function () { older.disabled = false; });
       } }, 'Load older messages');
-      if (!c.messages.length) thread.appendChild(h('p', { class: 'hub-cap', style: 'text-align:center;padding:20px 0' }, 'Say hello.'));
+      if (!c.messages.length) {
+        hint = h('p', { class: 'hub-cap', style: 'text-align:center;padding:20px 0' }, 'Say hello.');
+        thread.appendChild(hint);
+      }
       var input = Hub.textarea('body', { rows: '2', maxlength: '2000', placeholder: 'Write a message…', 'aria-label': 'Write a message', 'data-testid': 'hub-dm-input' });
       var form = h('form', { class: 'hub-compose', novalidate: true }, input, h('button', { type: 'submit', class: 'hub-btn hub-btn--primary', 'aria-label': 'Send', 'data-testid': 'hub-dm-send' }, Hub.icon('send'), 'Send'));
       form.addEventListener('submit', function (e) {
         e.preventDefault();
         if (!input.value.trim()) return;
         Hub.api('POST', '/conversations/' + c.id + '/messages', { body: input.value }).then(function (m) {
-          var hint = thread.querySelector('p.hub-cap'); if (hint) hint.remove();
-          thread.appendChild(bubble(m)); input.value = ''; thread.scrollTop = thread.scrollHeight;
+          addMessage(m); input.value = ''; thread.scrollTop = thread.scrollHeight;
         }).catch(function (err) { Hub.fail(ctx.root, err); });
       });
       var head = h('div', { class: 'hub-row', style: 'margin-bottom:12px' }, Hub.face(c.with), h('div', { class: 'hub-grow' }, Hub.who(c.with)),
@@ -524,6 +597,17 @@
       render(ctx, h('div', { class: 'hub-main--narrow', style: 'margin:0 auto' }, h('div', { style: 'margin-bottom:8px' }, back('/hub/messages', 'Messages')),
         h('div', { class: 'hub-card' }, head, cursor ? older : null, thread, c.can_reply ? form : h('p', { class: 'hub-cap', style: 'margin-top:12px' }, 'You can’t reply to this conversation.'))));
       thread.scrollTop = thread.scrollHeight;
+      ctx.onMessages = function (messages) {
+        var here = messages.filter(function (m) { return m.conversation_id === c.id; });
+        if (!here.length) return;
+        var atEnd = thread.scrollHeight - thread.scrollTop - thread.clientHeight <= 24;
+        here.forEach(addMessage);
+        if (atEnd) thread.scrollTop = thread.scrollHeight;
+        return Hub.api('PUT', '/conversations/' + c.id + '/read', { message_id: here[here.length - 1].id });
+      };
+      var buffered = ctx.pendingMessages;
+      ctx.pendingMessages = null;
+      if (buffered && buffered.length) ctx.onMessages(buffered).catch(function () {});
     });
   };
 

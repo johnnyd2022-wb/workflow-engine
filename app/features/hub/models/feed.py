@@ -1,6 +1,17 @@
 """Newsfeed posts, comments and reactions."""
 
-from sqlalchemy import CheckConstraint, Column, DateTime, ForeignKey, Index, String, Text, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Column,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+    false,
+)
 from sqlalchemy.dialects.postgresql import UUID
 
 from app.core.db.models.models import Base
@@ -21,6 +32,7 @@ class HubPost(Base):
     id = pk()
     org_id = org_fk()
     author_id = member_fk()
+    anonymous = Column(Boolean, nullable=False, default=False, server_default=false())
     group_id = Column(UUID(as_uuid=True), ForeignKey("hub_groups.id", ondelete="CASCADE"), nullable=True, index=True)
     kind = Column(String(20), nullable=False)
     body = Column(Text, nullable=False)
@@ -39,6 +51,7 @@ class HubComment(Base):
     org_id = org_fk()
     post_id = Column(UUID(as_uuid=True), ForeignKey("hub_posts.id", ondelete="CASCADE"), nullable=False, index=True)
     author_id = member_fk()
+    anonymous = Column(Boolean, nullable=False, default=False, server_default=false())
     body = Column(Text, nullable=False)
     edited_at = Column(DateTime(timezone=True), nullable=True)
     removed_at = Column(DateTime(timezone=True), nullable=True)

@@ -15,7 +15,7 @@ from app.core.security.permissions import requires_auth
 from app.features.hub.routes import gate
 from app.features.hub.routes import payloads as p
 from app.features.hub.routes.gate import pillar, rate_key, viewer
-from app.features.hub.services import events, feed, groups, messages, moderation, offers, profiles, stories
+from app.features.hub.services import events, feed, groups, messages, moderation, offers, profiles, stories, updates
 from app.features.hub.services.common import InvalidError
 from app.utils.request_validation import query_int, query_text, read_json
 
@@ -139,6 +139,14 @@ def set_business_member_suspension(member_id):
 def list_notifications():
     """Your Hub notifications, newest first."""
     return jsonify(profiles.notifications(_db(), viewer()))
+
+
+@hub_api.route("/updates", methods=["GET"])
+@requires_auth
+def get_updates():
+    """Poll for new messages and unread counts across Hub."""
+    data = updates.poll(_db(), viewer(), since=query_text("since", max_length=200) or None)
+    return ("", 204) if data is None else jsonify(data)
 
 
 @hub_api.route("/unread", methods=["GET"])
@@ -267,7 +275,13 @@ def create_post():
     """Post an update, launch, question or offer to the feed (or to a group you're in)."""
     data = read_json(p.PostInput)
     post = feed.create_post(
-        _db(), viewer(), kind=data.kind, body=data.body, offer_id=data.offer_id, group_id=data.group_id
+        _db(),
+        viewer(),
+        kind=data.kind,
+        body=data.body,
+        offer_id=data.offer_id,
+        group_id=data.group_id,
+        anonymous=data.anonymous,
     )
     return jsonify(post), 201
 
@@ -320,7 +334,8 @@ def list_post_comments(post_id):
 @limiter.limit(LIMIT_COMMENT, key_func=rate_key)
 def create_post_comment(post_id):
     """Comment on a post."""
-    return jsonify(feed.add_comment(_db(), viewer(), post_id, read_json(p.CommentInput).body)), 201
+    data = read_json(p.CommentCreateInput)
+    return jsonify(feed.add_comment(_db(), viewer(), post_id, data.body, anonymous=data.anonymous)), 201
 
 
 @hub_api.route("/comments/<comment_id>", methods=["PATCH"])
@@ -367,6 +382,15 @@ def start_conversation():
 def get_conversation(conversation_id):
     """Page through a conversation, starting with the newest messages."""
     return jsonify(messages.messages(_db(), viewer(), conversation_id, after=_cursor()))
+
+
+@hub_api.route("/conversations/<conversation_id>/read", methods=["PUT"])
+@requires_auth
+@pillar("dms")
+def mark_conversation_read(conversation_id):
+    """Acknowledge the last message shown by a live conversation."""
+    data = read_json(p.MessageReadInput)
+    return jsonify(messages.mark_read(_db(), viewer(), conversation_id, data.message_id))
 
 
 @hub_api.route("/conversations/<conversation_id>/messages", methods=["POST"])
@@ -608,6 +632,15 @@ def list_blocks():
 def block_member(member_id):
     """Block a member: their content is hidden both ways and you can't message each other."""
     return jsonify(moderation.block(_db(), viewer(), member_id))
+
+
+@hub_api.route("/blocks/anonymous", methods=["PUT"])
+@requires_auth
+@pillar("feed")
+def block_anonymous_author():
+    """Hide anonymous content from the author of this post or comment."""
+    data = read_json(p.AnonymousBlockInput)
+    return jsonify(moderation.block_anonymous(_db(), viewer(), data.target_type, data.target_id))
 
 
 @hub_api.route("/blocks/<member_id>", methods=["DELETE"])

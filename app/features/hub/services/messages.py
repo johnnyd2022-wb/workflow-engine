@@ -179,24 +179,46 @@ def start(db: Session, viewer: Viewer, member_id) -> dict:
     return {"id": str(conv.id)}
 
 
-def messages(db: Session, viewer: Viewer, conversation_id, *, after: str | None = None) -> dict:
+def _visible_conversation(db: Session, viewer: Viewer, conversation_id) -> tuple[HubConversation, str]:
     conv, side = _conversation(db, viewer, conversation_id)
     other_id = _other(conv, side)
     other = db.get(HubMember, other_id)
     if other_id in blocked_ids(db, viewer.id) or other is None or not pillar_on_for(db, other.org_id, "dms"):
         raise NotFoundError("Conversation not found.")
+    return conv, side
+
+
+def _advance_read_at(db: Session, conv: HubConversation, side: str, latest) -> None:
+    read_at = HubConversation.low_last_read_at if side == "low" else HubConversation.high_last_read_at
+    # A concurrent request may already have read a newer page.
+    db.query(HubConversation).filter(HubConversation.id == conv.id, or_(read_at.is_(None), read_at < latest)).update(
+        {read_at: latest}, synchronize_session=False
+    )
+    db.commit()
+
+
+def mark_read(db: Session, viewer: Viewer, conversation_id, message_id) -> dict:
+    conv, side = _visible_conversation(db, viewer, conversation_id)
+    timestamp = (
+        db.query(HubMessage.created_at)
+        .filter(HubMessage.conversation_id == conv.id, HubMessage.id == parse_id(message_id))
+        .scalar()
+    )
+    if timestamp is None:
+        raise NotFoundError("Message not found.")
+    _advance_read_at(db, conv, side, timestamp)
+    return {"read": True}
+
+
+def messages(db: Session, viewer: Viewer, conversation_id, *, after: str | None = None) -> dict:
+    conv, side = _visible_conversation(db, viewer, conversation_id)
+    other_id = _other(conv, side)
     limit = 50
     query = db.query(HubMessage).filter(HubMessage.conversation_id == conv.id, HubMessage.removed_at.is_(None))
     rows = cursor.older_than(query, HubMessage, after).order_by(HubMessage.created_at.desc(), HubMessage.id.desc())
     page, next_cursor = cursor.page(rows.limit(limit + 1).all(), limit)
     if page:
-        latest = page[0].created_at
-        read_at = HubConversation.low_last_read_at if side == "low" else HubConversation.high_last_read_at
-        # A concurrent request may already have read a newer page.
-        db.query(HubConversation).filter(
-            HubConversation.id == conv.id, or_(read_at.is_(None), read_at < latest)
-        ).update({read_at: latest}, synchronize_session=False)
-        db.commit()
+        _advance_read_at(db, conv, side, page[0].created_at)
     cards = cards_for(db, {viewer.id, other_id})
     return {
         "id": str(conv.id),

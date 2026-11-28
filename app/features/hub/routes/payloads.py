@@ -194,6 +194,7 @@ class PostInput(JsonInput):
     body: para(5000)
     offer_id: Id | None = None
     group_id: Id | None = None
+    anonymous: bool = False
 
 
 class PostEditInput(JsonInput):
@@ -202,6 +203,10 @@ class PostEditInput(JsonInput):
 
 class CommentInput(JsonInput):
     body: para(5000)
+
+
+class CommentCreateInput(CommentInput):
+    anonymous: bool = False
 
 
 class ReactionInput(JsonInput):
@@ -217,6 +222,10 @@ class StartConversationInput(JsonInput):
 
 class MessageInput(JsonInput):
     body: para(2000)
+
+
+class MessageReadInput(JsonInput):
+    message_id: Id
 
 
 # --- groups -------------------------------------------------------------------------------------
@@ -304,6 +313,11 @@ class NoteInput(JsonInput):
 
 
 # --- safety -------------------------------------------------------------------------------------
+
+
+class AnonymousBlockInput(JsonInput):
+    target_type: Literal["post", "comment"]
+    target_id: Id
 
 
 class ReportInput(JsonInput):

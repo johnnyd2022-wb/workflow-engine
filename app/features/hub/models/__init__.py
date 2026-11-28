@@ -6,11 +6,12 @@ from app.features.hub.models.groups import HubGroup, HubGroupMember
 from app.features.hub.models.members import HubBusinessProfile, HubMember, HubOrgSettings, HubPlatformAdmin
 from app.features.hub.models.messages import HubConversation, HubMessage
 from app.features.hub.models.offers import HubOffer, HubOrderRequest
-from app.features.hub.models.safety import HubAuditEvent, HubBlock, HubNotification, HubReport
+from app.features.hub.models.safety import HubAnonymousBlock, HubAuditEvent, HubBlock, HubNotification, HubReport
 from app.features.hub.models.stories import HubStory
 
 __all__ = [
     "HubAuditEvent",
+    "HubAnonymousBlock",
     "HubBlock",
     "HubBusinessProfile",
     "HubComment",

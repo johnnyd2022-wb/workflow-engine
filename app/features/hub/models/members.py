@@ -82,5 +82,6 @@ class HubOrgSettings(Base):
     groups = Column(Boolean, nullable=True)
     events = Column(Boolean, nullable=True)
     stories = Column(Boolean, nullable=True)
+    anonymous = Column(Boolean, nullable=True)
     updated_by = Column(String(120), nullable=True)
     updated_at = updated_at()

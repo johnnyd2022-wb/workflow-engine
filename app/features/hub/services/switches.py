@@ -12,7 +12,7 @@ from flask import has_request_context, request
 from sqlalchemy.orm import Session
 
 PILLARS = ("offers", "feed", "dms", "groups", "events", "stories")
-SWITCHES = ("hub", *PILLARS)
+SWITCHES = ("hub", *PILLARS, "anonymous")
 # Which notification kinds belong to which pillar, so a switched-off pillar leaves no trace.
 PILLAR_OF_KIND = {
     "comment": "feed",
@@ -44,7 +44,7 @@ def switches_for(db: Session, org_id) -> dict[str, bool]:
     for switch in SWITCHES:
         override = getattr(row, switch, None) if row is not None else None
         values[switch] = platform_default(switch) if override is None else bool(override)
-    for pillar in PILLARS:
+    for pillar in (*PILLARS, "anonymous"):
         values[pillar] = values["hub"] and values[pillar]
     if cache is not None:
         cache[key] = values

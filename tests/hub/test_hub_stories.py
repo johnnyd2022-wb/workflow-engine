@@ -294,3 +294,39 @@ def test_ac37_business_profile_includes_only_enabled_published_stories(hub, plat
         assert client.get(url).get_json()["stories"] == []
         hub.switch(org, "stories", None)
     assert [s["id"] for s in client.get(url).get_json()["stories"]] == [story["id"]]
+
+
+def test_ac43_only_public_stories_include_social_links_and_metadata(hub, platform_admin):
+    from html import unescape
+    from re import search
+    from urllib.parse import parse_qs, urlsplit
+
+    private = _published(hub, platform_admin, visibility="members")
+    assert hub.client().get(f"/stories/{private['slug']}").status_code == 404
+    private_page = hub.login("b_staff").get(f"/hub/stories/{private['id']}")
+    assert b"og:title" not in private_page.data
+    assert b"data-story-share" not in private_page.data
+
+    story = _published(hub, platform_admin)
+    page = hub.client().get(f"/stories/{story['slug']}")
+    assert page.status_code == 200
+    html = page.get_data(as_text=True)
+    canonical = unescape(search(r'<link rel="canonical" href="([^"]+)"', html)[1])
+    assert urlsplit(canonical).path == f"/stories/{story['slug']}"
+    assert f'<meta property="og:url" content="{canonical}">' in html
+    assert '<meta property="og:title" content="Meet the makers of Autumn Gin">' in html
+    assert '<meta property="og:description" content="A distillery in the hills">' in html
+    assert urlsplit(search(r'<meta property="og:image" content="([^"]+)"', html)[1]).scheme == "https"
+    assert '<meta name="twitter:card" content="summary_large_image">' in html
+    assert "data-story-share" in html
+    assert ">Copy link</button>" in html and ">Share</button>" in html
+    for label, host, param in (
+        ("LinkedIn", "www.linkedin.com", "url"),
+        ("Facebook", "www.facebook.com", "u"),
+        ("X", "twitter.com", "url"),
+    ):
+        url = urlsplit(unescape(search(r'<a [^>]*href="([^"]+)"[^>]*>' + label + r"</a>", html)[1]))
+        assert url.scheme == "https" and url.netloc == host
+        assert parse_qs(url.query)[param] == [canonical]
+    assert search(r'<a [^>]*href="mailto:[^"]+"[^>]*>Email</a>', html)
+    assert f'href="{YOUTUBE}"' in html and ">Watch on YouTube</a>" in html

@@ -80,8 +80,8 @@
     var meta = document.querySelector('meta[name="csrf-token"]');
     return meta ? meta.getAttribute('content') : '';
   }
-  Hub.api = function (method, path, body) {
-    var opts = { method: method, credentials: 'same-origin', headers: { Accept: 'application/json' } };
+  Hub.api = function (method, path, body, signal) {
+    var opts = { method: method, signal: signal, credentials: 'same-origin', headers: { Accept: 'application/json' } };
     if (method !== 'GET') {
       opts.headers['X-CSRFToken'] = csrf();
       if (body !== undefined) {
@@ -302,21 +302,84 @@
     });
   };
 
-  /* ---------- unread counts, polled while the page is open (A9) ---------- */
+  /* One update stream per mounted Hub page, including badges and open conversations. */
   function setCount(el, n) {
     if (!el) return;
     el.hidden = !n;
     el.textContent = n > 99 ? '99+' : String(n || '');
   }
-  function poll(root) {
-    if (!root.isConnected) return;
-    if (document.visibilityState === 'visible') {
-      Hub.api('GET', '/unread').then(function (data) {
-        setCount(root.querySelector('[data-hub-unread-notifications]'), data.notifications);
-        setCount(root.querySelector('[data-hub-unread-messages]'), data.messages);
-      }).catch(function () {});
+  function startUpdates(ctx) {
+    var root = ctx.root;
+    var cursor = '';
+    var lastActivity = Date.now();
+    var timer;
+    var request;
+    var stopped = false;
+    var ready;
+    var first = new Promise(function (resolve) { ready = resolve; });
+    var activities = ['pointerdown', 'pointermove', 'keydown', 'scroll'];
+
+    function active() { return Date.now() - lastActivity < 60000; }
+
+    function schedule(delay) {
+      clearTimeout(timer);
+      if (stopped || !root.isConnected || document.hidden) return;
+      timer = setTimeout(refresh, delay === undefined ? (active() ? 5000 : 30000) : delay);
     }
-    setTimeout(function () { poll(root); }, 60000);
+
+    function refresh() {
+      if (stopped || !root.isConnected || document.hidden || request) return;
+      request = new AbortController();
+      var signal = request.signal;
+      var more = false;
+      Hub.api('GET', '/updates' + (cursor ? '?since=' + encodeURIComponent(cursor) : ''), undefined, signal)
+        .then(function (data) {
+          if (stopped || document.hidden || !root.isConnected || signal.aborted || !data.cursor) return;
+          more = data.has_more;
+          setCount(root.querySelector('[data-hub-unread-notifications]'), data.unread.notifications);
+          setCount(root.querySelector('[data-hub-unread-messages]'), data.unread.messages);
+          if (ctx.pendingMessages) ctx.pendingMessages.push.apply(ctx.pendingMessages, data.messages);
+          return Promise.resolve(ctx.onMessages && data.messages.length ? ctx.onMessages(data.messages) : null)
+            .then(function () { cursor = data.cursor; });
+        }).catch(function () {})
+        .finally(function () {
+          request = null;
+          if (!document.hidden) ready();
+          schedule(more ? 0 : undefined);
+        });
+    }
+
+    function visibility() {
+      clearTimeout(timer);
+      if (document.hidden) {
+        if (request) request.abort();
+      } else {
+        lastActivity = Date.now();
+        refresh();
+      }
+    }
+
+    function activity() {
+      var wasIdle = !active();
+      lastActivity = Date.now();
+      if (wasIdle && !request) schedule(0);
+    }
+
+    function stop(e) {
+      if (e.target !== root) return;
+      stopped = true;
+      clearTimeout(timer);
+      if (request) request.abort();
+      document.removeEventListener('visibilitychange', visibility);
+      activities.forEach(function (name) { document.removeEventListener(name, activity, true); });
+      ready();
+    }
+
+    document.addEventListener('visibilitychange', visibility);
+    activities.forEach(function (name) { document.addEventListener(name, activity, { capture: true, passive: true }); });
+    root.addEventListener('htmx:beforeCleanupElement', stop);
+    refresh();
+    return first;
   }
 
   /* ---------- mount ---------- */
@@ -337,13 +400,15 @@
       root.addEventListener('click', function () {
         root.querySelectorAll('.hub-menu__list:not([hidden])').forEach(function (l) { l.hidden = true; });
       });
-      var page = Hub.pages[root.getAttribute('data-hub-page')];
+      var pageName = root.getAttribute('data-hub-page');
+      var page = Hub.pages[pageName];
+      if (pageName === 'conversation') ctx.pendingMessages = [];
+      var updatesReady = startUpdates(ctx);
       ctx.main.setAttribute('aria-busy', 'true');
-      Promise.resolve()
-        .then(function () { return page ? page(ctx) : null; })
+      Promise.resolve(pageName === 'conversation' ? updatesReady : undefined)
+        .then(function () { return page && root.isConnected ? page(ctx) : null; })
         .catch(function (err) { clear(ctx.main).appendChild(Hub.errorCard(err)); })
         .then(function () { ctx.main.setAttribute('aria-busy', 'false'); });
-      poll(root);
     });
   };
 })();

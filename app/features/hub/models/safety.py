@@ -26,6 +26,17 @@ class HubBlock(Base):
     created_at = created_at()
 
 
+class HubAnonymousBlock(Base):
+    """Hides only anonymous content for this viewer without exposing the author's identity."""
+
+    __tablename__ = "hub_anonymous_blocks"
+    __table_args__ = (CheckConstraint("blocker_id <> author_id", name="ck_hub_anonymous_blocks_not_self"),)
+
+    org_id = org_fk()
+    blocker_id = Column(UUID(as_uuid=True), ForeignKey("hub_members.id", ondelete="CASCADE"), primary_key=True)
+    author_id = Column(UUID(as_uuid=True), ForeignKey("hub_members.id", ondelete="CASCADE"), primary_key=True)
+
+
 class HubReport(Base):
     __tablename__ = "hub_reports"
     __table_args__ = (

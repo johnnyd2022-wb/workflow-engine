@@ -6,7 +6,9 @@ which pillar it belongs to, so a switched-off pillar's pages are 404 (spec A14, 
 
 from __future__ import annotations
 
-from flask import Blueprint, abort, g, redirect, render_template
+from urllib.parse import quote, urlencode
+
+from flask import Blueprint, abort, g, redirect, render_template, url_for
 
 from app.core.db import db_session
 from app.core.security.permissions import requires_auth
@@ -206,6 +208,9 @@ def moderation_page():
     return _render("moderation", "Moderation", active="")
 
 
+_PUBLIC_ORIGIN = "https://biz-e.app"
+
+
 @hub_public.route("/stories/<slug>", methods=["GET"])  # nosemgrep: route-missing-requires-auth -- public story (AC27)
 def public_story_page(slug):
     """An approved, published, public producer story. Indexable; holds no offers or member data."""
@@ -218,4 +223,24 @@ def public_story_page(slug):
     except HubError:
         abort(404)
     g.csp_frame_src = EMBED_HOSTS
-    return render_template("hub/public_story.html", story=story)
+    canonical_url = _PUBLIC_ORIGIN + url_for("hub_public.public_story_page", slug=story["slug"])
+    image = _PUBLIC_ORIGIN + "/static/img/hero-wave.jpg"
+    video = next((m for m in story["media"] if m.get("watch_url")), None)
+    if video:
+        video_id = video["embed"].rsplit("/", 1)[-1]
+        image = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+    description = story["summary"] or (story["paragraphs"][0][:240] if story["paragraphs"] else story["title"])
+    share = {
+        "LinkedIn": "https://www.linkedin.com/sharing/share-offsite/?" + urlencode({"url": canonical_url}),
+        "Facebook": "https://www.facebook.com/sharer/sharer.php?" + urlencode({"u": canonical_url}),
+        "X": "https://twitter.com/intent/tweet?" + urlencode({"url": canonical_url, "text": story["title"]}),
+        "Email": "mailto:?" + urlencode({"subject": story["title"], "body": canonical_url}, quote_via=quote),
+    }
+    return render_template(
+        "hub/public_story.html",
+        story=story,
+        canonical_url=canonical_url,
+        image=image,
+        description=description,
+        share=share,
+    )

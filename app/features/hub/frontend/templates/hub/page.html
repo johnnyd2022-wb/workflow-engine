@@ -12,14 +12,14 @@
 {% block breadcrumbs %}{% endblock %}
 {% block workspace_links %}{% endblock %}
 {% block content %}
-<div class="hub" data-hub-root
+<div class="hub hub--shell" data-hub-root
      data-hub-page="{{ hub_page }}"
      data-hub-id="{{ hub_entity_id or '' }}"
      data-hub-pillars="{{ hub_pillars | tojson | forceescape }}"
      data-hub-admin="{{ 'true' if hub_viewer.is_platform_admin else 'false' }}">
   <div class="hub-aurora" aria-hidden="true"><div><i></i><i></i><i></i><i></i></div></div>
 
-  <header class="hub-top hub-glass" data-hub-top>
+  <header class="hub-top hub-glass" role="banner" data-hub-top>
     <a class="hub-brand" href="/hub" aria-label="Producer Hub home">
       <span class="hub-brand__mark" aria-hidden="true"></span>
       <span class="hub-brand__text">Hub</span>
@@ -30,6 +30,12 @@
       {% endfor %}
     </nav>
     <div class="hub-top__icons">
+      <a class="hub-icon" href="/core/settings" aria-label="Settings" title="Settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10.3 3h3.4l.5 2.4 1.9 1.1 2.3-.8 1.7 3-1.8 1.6v2.2l1.8 1.6-1.7 3-2.3-.8-1.9 1.1-.5 2.4h-3.4l-.5-2.4-1.9-1.1-2.3.8-1.7-3 1.8-1.6v-2.2L3.9 8.7l1.7-3 2.3.8 1.9-1.1z"/>
+          <circle cx="12" cy="12" r="2.8"/>
+        </svg>
+      </a>
       <a class="hub-icon" href="/hub/notifications" aria-label="Notifications" data-hub-bell>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
         <span class="hub-count" data-hub-unread-notifications hidden></span>

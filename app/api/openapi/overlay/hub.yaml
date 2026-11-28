@@ -26,6 +26,26 @@ operations:
                 name: &id003
                   type: string
       description: Members you've blocked.
+  hub_api_block_anonymous_author:
+    summary: Block the anonymous author of a post or comment
+    request_body:
+      required: true
+      schema:
+        type: object
+        additionalProperties: false
+        required: [target_type, target_id]
+        properties:
+          target_type: {type: string, enum: [post, comment]}
+          target_id: {type: string, format: uuid}
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required: [blocked]
+        properties:
+          blocked: {type: boolean}
+      description: Future posts and comments by this anonymous author are hidden from you.
+    errors: [400, 404]
   hub_api_block_member:
     summary: Block a member
     response:
@@ -211,6 +231,25 @@ operations:
     errors:
     - 400
     - 404
+  hub_api_mark_conversation_read:
+    summary: Acknowledge a message displayed in an open conversation
+    request_body:
+      required: true
+      schema:
+        type: object
+        additionalProperties: false
+        required: [message_id]
+        properties:
+          message_id: *id002
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required: [read]
+        properties:
+          read: *id001
+      description: The read watermark has advanced as far as this message.
+    errors: [400, 404]
   hub_api_send_message:
     summary: Send a message
     response:
@@ -634,6 +673,21 @@ operations:
     - 404
   hub_api_create_post:
     summary: Post to the feed
+    request_body:
+      required: true
+      schema:
+        type: object
+        additionalProperties: false
+        required: [kind, body]
+        properties:
+          kind: {type: string, enum: [update, launch, question, offer]}
+          body: {type: string, minLength: 1, maxLength: 5000}
+          offer_id: *id006
+          group_id: *id006
+          anonymous:
+            type: boolean
+            default: false
+            description: Available when anonymous writing is switched on. Offer posts always show the author.
     response:
       schema:
         $ref: '#/components/schemas/HubPost'
@@ -689,6 +743,18 @@ operations:
     - 404
   hub_api_create_post_comment:
     summary: Comment on a post
+    request_body:
+      required: true
+      schema:
+        type: object
+        additionalProperties: false
+        required: [body]
+        properties:
+          body: {type: string, minLength: 1, maxLength: 5000}
+          anonymous:
+            type: boolean
+            default: false
+            description: Available when anonymous writing is switched on.
     response:
       schema:
         $ref: '#/components/schemas/HubComment'
@@ -811,6 +877,38 @@ operations:
     errors:
     - 404
     - 409
+  hub_api_get_updates:
+    summary: Poll for Hub messages and unread counts
+    parameters:
+      - name: since
+        in: query
+        description: The cursor from the last response. Omit on the first request to get counts and a starting cursor.
+        schema: {type: string, maxLength: 200}
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required: [cursor, unread, has_more, messages]
+        properties:
+          cursor: *id003
+          unread:
+            $ref: '#/components/schemas/HubUnread'
+          has_more: *id001
+          messages:
+            type: array
+            items:
+              type: object
+              additionalProperties: false
+              required: [id, conversation_id, body, mine, created_at]
+              properties:
+                id: *id002
+                conversation_id: *id002
+                body: *id003
+                mine: *id001
+                created_at: {type: string, format: date-time}
+      description: Unread counts and up to 50 new messages from the viewer's visible conversations.
+    empty_response: Unread counts and messages are unchanged since the supplied cursor.
+    errors: [400]
   hub_api_get_unread:
     summary: Unread counts
     response:
@@ -981,6 +1079,7 @@ schemas:
     - kind
     - body
     - author
+    - anonymous
     - mine
     - group
     - offer
@@ -1001,8 +1100,15 @@ schemas:
         - offer
         - story
       body: *id003
+      anonymous: *id001
       author:
-        $ref: '#/components/schemas/HubMemberCard'
+        oneOf:
+          - $ref: '#/components/schemas/HubMemberCard'
+          - type: object
+            additionalProperties: false
+            required: [name]
+            properties:
+              name: {const: "Anonymous member"}
       mine: *id001
       group:
         type:
@@ -1030,14 +1136,22 @@ schemas:
     - id
     - body
     - author
+    - anonymous
     - mine
     - edited
     - created_at
     properties:
       id: *id002
       body: *id003
+      anonymous: *id001
       author:
-        $ref: '#/components/schemas/HubMemberCard'
+        oneOf:
+          - $ref: '#/components/schemas/HubMemberCard'
+          - type: object
+            additionalProperties: false
+            required: [name]
+            properties:
+              name: {const: "Anonymous member"}
       mine: *id001
       edited: *id001
       created_at: *id007
@@ -1298,4 +1412,4 @@ schemas:
         type: array
         items:
           $ref: '#/components/schemas/HubPost'
-      next: *id005
+      next: {type: [string, 'null'], format: uuid}

@@ -15,6 +15,7 @@ what the query string accepts or what the body looks like, so those live here, k
           description: ...
           schema: {...}         # inline, or {$ref: '#/components/schemas/Name'}
           example: {...}
+        empty_response: ...     # description of an optional 204 response with no body
         errors: [400, 404]      # extra documented failures (the 401 and 403 are added to every route)
         request_body: {...}     # {description, required, schema, example}
         x-bize:
@@ -44,7 +45,9 @@ import yaml
 
 OVERLAY_DIR = Path(__file__).parent / "overlay"
 
-OPERATION_KEYS = frozenset({"summary", "description", "parameters", "response", "errors", "request_body", "x-bize"})
+OPERATION_KEYS = frozenset(
+    {"summary", "description", "parameters", "response", "empty_response", "errors", "request_body", "x-bize"}
+)
 XBIZE_KEYS = frozenset(
     {"kind", "mcp", "concepts", "related_operations", "domain", "complete", "app_page", "outside_text"}
 )

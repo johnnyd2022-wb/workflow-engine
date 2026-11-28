@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
-from sqlalchemy import and_, func, or_
+from uuid import UUID
+
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.utils.time import utc_now
-from app.features.hub.models import HubComment, HubGroup, HubGroupMember, HubMember, HubOffer, HubPost, HubReaction
+from app.features.hub.models import (
+    HubAnonymousBlock,
+    HubComment,
+    HubGroup,
+    HubGroupMember,
+    HubMember,
+    HubOffer,
+    HubPost,
+    HubReaction,
+)
 from app.features.hub.models.feed import REACTION_KINDS
-from app.features.hub.services import cursor
 from app.features.hub.services.common import (
     ForbiddenError,
     InvalidError,
@@ -26,7 +36,30 @@ from app.observability import get_logger
 logger = get_logger(__name__)
 
 
-def _visible_posts(db: Session, viewer: Viewer, query):
+def _anonymous_visibility(viewer: Viewer, model):
+    concealed = (
+        select(HubAnonymousBlock.author_id)
+        .where(
+            HubAnonymousBlock.blocker_id == viewer.id,
+            HubAnonymousBlock.author_id == model.author_id,
+        )
+        .exists()
+    )
+    return or_(model.anonymous.is_(False), ~concealed)
+
+
+def _author_fields(row, cards: dict) -> dict:
+    if row.anonymous:
+        return {"anonymous": True, "author": {"name": "Anonymous member"}, "created_at": None}
+    return {"anonymous": False, "author": cards[row.author_id], "created_at": iso(row.created_at)}
+
+
+def _allow_anonymous(viewer: Viewer, anonymous: bool) -> None:
+    if anonymous and not viewer.pillar("anonymous"):
+        raise NotFoundError("Anonymous posting is switched off.")
+
+
+def _visible_posts(db: Session, viewer: Viewer, query, *, include_concealed: bool = False):
     """Posts this viewer may see: not removed, not from a blocked member, from an org whose feed is
     on, and outside groups unless the viewer is in the group (A23, AC17, AC22)."""
     hidden = blocked_ids(db, viewer.id)
@@ -40,6 +73,8 @@ def _visible_posts(db: Session, viewer: Viewer, query):
     )
     if hidden:
         query = query.filter(HubPost.author_id.notin_(hidden))
+    if not include_concealed:
+        query = query.filter(_anonymous_visibility(viewer, HubPost))
     if not viewer.pillar("offers"):
         query = query.filter(HubPost.kind != "offer")
     else:
@@ -49,8 +84,6 @@ def _visible_posts(db: Session, viewer: Viewer, query):
     else:
         # A story post follows its story: gone when the featured business switches stories off,
         # leaves Hub, or withdraws the story (the post is authored by Biz-e, so its own org can't say).
-        from sqlalchemy import select
-
         from app.features.hub.models import HubStory
 
         live_stories = select(HubStory.id).where(
@@ -61,8 +94,6 @@ def _visible_posts(db: Session, viewer: Viewer, query):
 
 
 def _visible_offer_ids():
-    from sqlalchemy import select
-
     from app.features.hub.services.offers import _visible_to_members
 
     return _visible_to_members(select(HubOffer.id), utc_now())
@@ -78,7 +109,10 @@ def serialize_posts(db: Session, viewer: Viewer, posts: list) -> list[dict]:
     ids = [p.id for p in posts]
     hidden = blocked_ids(db, viewer.id)
     comment_q = db.query(HubComment.post_id, func.count(HubComment.id)).filter(
-        HubComment.post_id.in_(ids), HubComment.removed_at.is_(None), pillar_on_clause(HubComment.org_id, "feed")
+        HubComment.post_id.in_(ids),
+        HubComment.removed_at.is_(None),
+        pillar_on_clause(HubComment.org_id, "feed"),
+        _anonymous_visibility(viewer, HubComment),
     )
     reaction_q = db.query(HubReaction.post_id, HubReaction.kind, HubReaction.member_id).filter(
         HubReaction.post_id.in_(ids)
@@ -93,7 +127,7 @@ def serialize_posts(db: Session, viewer: Viewer, posts: list) -> list[dict]:
         reactions.setdefault(post_id, {k: 0 for k in REACTION_KINDS})[kind] += 1
         if member_id == viewer.id:
             mine.setdefault(post_id, []).append(kind)
-    cards = cards_for(db, {p.author_id for p in posts})
+    cards = cards_for(db, {p.author_id for p in posts if not p.anonymous})
     offers = {}
     offer_ids = {p.offer_id for p in posts if p.offer_id}
     if offer_ids and viewer.pillar("offers"):
@@ -120,7 +154,7 @@ def serialize_posts(db: Session, viewer: Viewer, posts: list) -> list[dict]:
             "id": str(p.id),
             "kind": p.kind,
             "body": p.body,
-            "author": cards[p.author_id],
+            **_author_fields(p, cards),
             "mine": p.author_id == viewer.id,
             "group": groups.get(p.group_id),
             "offer": offers.get(p.offer_id),
@@ -129,7 +163,6 @@ def serialize_posts(db: Session, viewer: Viewer, posts: list) -> list[dict]:
             "reactions": reactions.get(p.id, {k: 0 for k in REACTION_KINDS}),
             "my_reactions": mine.get(p.id, []),
             "edited": p.edited_at is not None,
-            "created_at": iso(p.created_at),
         }
         for p in posts
     ]
@@ -146,15 +179,36 @@ def feed(db: Session, viewer: Viewer, *, after=None, group_id=None, limit=20) ->
         query = query.filter(or_(HubPost.group_id.is_(None), HubPost.group_id.in_(_my_groups(db, viewer))))
     else:
         query = query.filter(HubPost.group_id.is_(None))
-    query = cursor.older_than(query, HubPost, after)
+    if after:
+        # The opaque post ID never publishes the internal timestamp of anonymous content.
+        try:
+            anchor_id = UUID(after)
+        except ValueError:
+            raise InvalidError("That page link isn't valid.") from None
+        anchor = query.with_entities(HubPost.created_at, HubPost.id).filter(HubPost.id == anchor_id).first()
+        if anchor is None:
+            return {"posts": [], "next": None}
+        query = query.filter(
+            or_(
+                HubPost.created_at < anchor.created_at,
+                and_(HubPost.created_at == anchor.created_at, HubPost.id < anchor.id),
+            )
+        )
     rows = query.order_by(HubPost.created_at.desc(), HubPost.id.desc()).limit(limit + 1).all()
-    rows, nxt = cursor.page(rows, limit)
-    return {"posts": serialize_posts(db, viewer, rows), "next": nxt}
+    page = rows[:limit]
+    return {
+        "posts": serialize_posts(db, viewer, page),
+        "next": str(page[-1].id) if len(rows) > limit else None,
+    }
 
 
-def _readable_post(db: Session, viewer: Viewer, post_id, *, for_interaction: bool = False) -> HubPost:
+def _readable_post(
+    db: Session, viewer: Viewer, post_id, *, for_interaction: bool = False, include_concealed: bool = False
+) -> HubPost:
     post_id = parse_id(post_id)
-    post = _visible_posts(db, viewer, db.query(HubPost).filter(HubPost.id == post_id)).first()
+    post = _visible_posts(
+        db, viewer, db.query(HubPost).filter(HubPost.id == post_id), include_concealed=include_concealed
+    ).first()
     if post is None or (for_interaction and not pillar_on_for(db, post.org_id, "feed")):
         raise NotFoundError("Post not found.")
     if post.group_id is not None:
@@ -170,7 +224,12 @@ def get_post(db: Session, viewer: Viewer, post_id) -> dict:
     return serialize_posts(db, viewer, [_readable_post(db, viewer, post_id)])[0]
 
 
-def create_post(db: Session, viewer: Viewer, *, kind: str, body: str, offer_id=None, group_id=None) -> dict:
+def create_post(
+    db: Session, viewer: Viewer, *, kind: str, body: str, offer_id=None, group_id=None, anonymous: bool = False
+) -> dict:
+    _allow_anonymous(viewer, anonymous)
+    if anonymous and kind == "offer":
+        raise InvalidError("An offer post can't be anonymous.")
     offer = None
     if kind == "offer":
         if not viewer.pillar("offers"):
@@ -194,6 +253,7 @@ def create_post(db: Session, viewer: Viewer, *, kind: str, body: str, offer_id=N
     post = HubPost(
         org_id=viewer.org_id,
         author_id=viewer.id,
+        anonymous=anonymous,
         kind=kind,
         body=body,
         offer_id=offer.id if offer else None,
@@ -255,47 +315,54 @@ def _notify_author(db: Session, viewer: Viewer, post: HubPost, kind: str, title:
         notify(db, author, kind, title, f"/hub/posts/{post.id}", actor=viewer.id)
 
 
-def list_comments(db: Session, viewer: Viewer, post_id) -> dict:
-    post = _readable_post(db, viewer, post_id)
+def _visible_comments(db: Session, viewer: Viewer, query, *, include_concealed: bool = False):
+    query = query.filter(HubComment.removed_at.is_(None), pillar_on_clause(HubComment.org_id, "feed"))
     hidden = blocked_ids(db, viewer.id)
-    query = db.query(HubComment).filter(
-        HubComment.post_id == post.id, HubComment.removed_at.is_(None), pillar_on_clause(HubComment.org_id, "feed")
-    )
     if hidden:
         query = query.filter(HubComment.author_id.notin_(hidden))
-    rows = query.order_by(HubComment.created_at.asc()).limit(500).all()
-    cards = cards_for(db, {c.author_id for c in rows})
-    return {
-        "comments": [
-            {
-                "id": str(c.id),
-                "body": c.body,
-                "author": cards[c.author_id],
-                "mine": c.author_id == viewer.id,
-                "edited": c.edited_at is not None,
-                "created_at": iso(c.created_at),
-            }
-            for c in rows
-        ]
-    }
+    if not include_concealed:
+        query = query.filter(_anonymous_visibility(viewer, HubComment))
+    return query
 
 
-def add_comment(db: Session, viewer: Viewer, post_id, body: str) -> dict:
-    post = _readable_post(db, viewer, post_id, for_interaction=True)
-    comment = HubComment(org_id=viewer.org_id, post_id=post.id, author_id=viewer.id, body=body)
-    db.add(comment)
-    if post.author_id != viewer.id:
-        _notify_author(db, viewer, post, "comment", f"{viewer.member.display_name} commented on your post")
-    db.commit()
-    logger.info("hub.comment_created", comment_id=str(comment.id), post_id=str(post.id))
+def readable_comment(db: Session, viewer: Viewer, comment_id, *, include_concealed: bool = False) -> HubComment:
+    query = db.query(HubComment).filter(HubComment.id == parse_id(comment_id))
+    comment = _visible_comments(db, viewer, query, include_concealed=include_concealed).first()
+    if comment is None:
+        raise NotFoundError("Comment not found.")
+    _readable_post(db, viewer, comment.post_id, include_concealed=include_concealed)
+    return comment
+
+
+def _serialize_comment(comment: HubComment, viewer: Viewer, cards: dict) -> dict:
     return {
         "id": str(comment.id),
         "body": comment.body,
-        "author": cards_for(db, [viewer.id])[viewer.id],
-        "mine": True,
-        "edited": False,
-        "created_at": iso(comment.created_at),
+        **_author_fields(comment, cards),
+        "mine": comment.author_id == viewer.id,
+        "edited": comment.edited_at is not None,
     }
+
+
+def list_comments(db: Session, viewer: Viewer, post_id) -> dict:
+    post = _readable_post(db, viewer, post_id)
+    query = db.query(HubComment).filter(HubComment.post_id == post.id)
+    rows = _visible_comments(db, viewer, query).order_by(HubComment.created_at.asc()).limit(500).all()
+    cards = cards_for(db, {c.author_id for c in rows if not c.anonymous})
+    return {"comments": [_serialize_comment(c, viewer, cards) for c in rows]}
+
+
+def add_comment(db: Session, viewer: Viewer, post_id, body: str, *, anonymous: bool = False) -> dict:
+    _allow_anonymous(viewer, anonymous)
+    post = _readable_post(db, viewer, post_id, for_interaction=True)
+    comment = HubComment(org_id=viewer.org_id, post_id=post.id, author_id=viewer.id, body=body, anonymous=anonymous)
+    db.add(comment)
+    # A notification would reveal the anonymous author's identity or when they posted.
+    if not anonymous and post.author_id != viewer.id:
+        _notify_author(db, viewer, post, "comment", f"{viewer.member.display_name} commented on your post")
+    db.commit()
+    logger.info("hub.comment_created", comment_id=str(comment.id), post_id=str(post.id))
+    return _serialize_comment(comment, viewer, {} if anonymous else cards_for(db, {viewer.id}))
 
 
 def _own_comment(db: Session, viewer: Viewer, comment_id) -> HubComment:

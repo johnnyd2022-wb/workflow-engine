@@ -45,6 +45,7 @@ hub_dms_enabled = true
 hub_groups_enabled = true
 hub_events_enabled = true
 hub_stories_enabled = true
+hub_anonymous_enabled = true
 
 [observability]
 log_level = DEBUG

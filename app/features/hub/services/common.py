@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sqlalchemy import or_
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.features.hub.models import HubBlock, HubBusinessProfile, HubMember, HubNotification
@@ -62,18 +62,21 @@ def blocked_ids(db: Session, member_id) -> set:
     return {blocked if blocker == member_id else blocker for blocker, blocked in rows}
 
 
-def is_blocked_between(db: Session, a, b) -> bool:
+def block_exists(a, b):
     return (
-        db.query(HubBlock.id)
-        .filter(
+        select(HubBlock.id)
+        .where(
             or_(
                 (HubBlock.blocker_id == a) & (HubBlock.blocked_id == b),
                 (HubBlock.blocker_id == b) & (HubBlock.blocked_id == a),
             )
         )
-        .first()
-        is not None
+        .exists()
     )
+
+
+def is_blocked_between(db: Session, a, b) -> bool:
+    return db.query(block_exists(a, b)).scalar()
 
 
 def initials(name: str) -> str:

@@ -364,7 +364,11 @@ def public_story(db: Session, slug: str) -> dict:
         or not pillar_on_for(db, story.org_id, "stories")
     ):
         raise NotFoundError("Story not found.")
-    return serialize(db, story, public=True) | {
+    data = serialize(db, story, public=True)
+    for media, source in zip(data["media"], story.media or [], strict=True):
+        if media["embed"].startswith("https://www.youtube-nocookie.com/embed/"):
+            media["watch_url"] = source["url"]
+    return data | {
         "offers_enabled": pillar_on_for(db, story.org_id, "offers"),
         "dms_enabled": pillar_on_for(db, story.org_id, "dms"),
     }

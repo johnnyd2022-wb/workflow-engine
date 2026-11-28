@@ -274,8 +274,27 @@
       "HubComment": {
         "additionalProperties": false,
         "properties": {
+          "anonymous": {
+            "type": "boolean"
+          },
           "author": {
-            "$ref": "#/components/schemas/HubMemberCard"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HubMemberCard"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "const": "Anonymous member"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              }
+            ]
           },
           "body": {
             "type": "string"
@@ -302,6 +321,7 @@
           "id",
           "body",
           "author",
+          "anonymous",
           "mine",
           "edited",
           "created_at"
@@ -945,8 +965,27 @@
       "HubPost": {
         "additionalProperties": false,
         "properties": {
+          "anonymous": {
+            "type": "boolean"
+          },
           "author": {
-            "$ref": "#/components/schemas/HubMemberCard"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HubMemberCard"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "const": "Anonymous member"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              }
+            ]
           },
           "body": {
             "type": "string"
@@ -1018,6 +1057,7 @@
           "kind",
           "body",
           "author",
+          "anonymous",
           "mine",
           "group",
           "offer",
@@ -1034,6 +1074,7 @@
         "additionalProperties": false,
         "properties": {
           "next": {
+            "format": "uuid",
             "type": [
               "string",
               "null"
@@ -19944,6 +19985,89 @@
         }
       }
     },
+    "/api/hub/blocks/anonymous": {
+      "put": {
+        "operationId": "hub_api_block_anonymous_author",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "target_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "target_type": {
+                    "enum": [
+                      "post",
+                      "comment"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "target_type",
+                  "target_id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "blocked": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "blocked"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Future posts and comments by this anonymous author are hidden from you."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Block the anonymous author of a post or comment",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
     "/api/hub/blocks/{member_id}": {
       "delete": {
         "operationId": "hub_api_unblock_member",
@@ -20746,6 +20870,90 @@
           }
         ],
         "summary": "Send a message",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/conversations/{conversation_id}/read": {
+      "put": {
+        "operationId": "hub_api_mark_conversation_read",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "message_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "message_id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "read": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "read"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The read watermark has advanced as far as this message."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Acknowledge a message displayed in an open conversation",
         "tags": [
           "hub"
         ],
@@ -22695,6 +22903,56 @@
       "post": {
         "operationId": "hub_api_create_post",
         "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "anonymous": {
+                    "default": false,
+                    "description": "Available when anonymous writing is switched on. Offer posts always show the author.",
+                    "type": "boolean"
+                  },
+                  "body": {
+                    "maxLength": 5000,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "group_id": {
+                    "format": "uuid",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "kind": {
+                    "enum": [
+                      "update",
+                      "launch",
+                      "question",
+                      "offer"
+                    ],
+                    "type": "string"
+                  },
+                  "offer_id": {
+                    "format": "uuid",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "body"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -22973,6 +23231,32 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "anonymous": {
+                    "default": false,
+                    "description": "Available when anonymous writing is switched on.",
+                    "type": "boolean"
+                  },
+                  "body": {
+                    "maxLength": 5000,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "body"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -23647,6 +23931,114 @@
           }
         ],
         "summary": "Unread counts",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/updates": {
+      "get": {
+        "operationId": "hub_api_get_updates",
+        "parameters": [
+          {
+            "description": "The cursor from the last response. Omit on the first request to get counts and a starting cursor.",
+            "in": "query",
+            "name": "since",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "cursor": {
+                      "type": "string"
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "messages": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "body": {
+                            "type": "string"
+                          },
+                          "conversation_id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "created_at": {
+                            "format": "date-time",
+                            "type": "string"
+                          },
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "mine": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "conversation_id",
+                          "body",
+                          "mine",
+                          "created_at"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "unread": {
+                      "$ref": "#/components/schemas/HubUnread"
+                    }
+                  },
+                  "required": [
+                    "cursor",
+                    "unread",
+                    "has_more",
+                    "messages"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unread counts and up to 50 new messages from the viewer's visible conversations."
+          },
+          "204": {
+            "description": "Unread counts and messages are unchanged since the supplied cursor."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Poll for Hub messages and unread counts",
         "tags": [
           "hub"
         ],

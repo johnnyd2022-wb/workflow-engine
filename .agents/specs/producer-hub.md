@@ -386,3 +386,34 @@ HUB-GROUPS, HUB-EVENTS, HUB-STORIES, HUB-SAFETY.
 - An admin web UI to grant platform Hub admin (CLI only, A4).
 - Short clips for social channels, reusable promotional assets and any asset export; a weekly
   series cadence. Stories hold embeds of media made elsewhere.
+
+## Founder follow-up (2026-11-29)
+
+- AC42: On Hub pages the glass bar occupies the top of the viewport, with a continuous themed
+  background and a Settings icon in the bar. Hub omits Settings from the rail. On phones the home
+  link sits left, action buttons sit right with symmetric insets, and each target is at least 44px.
+  Direct and boosted visits to non-Hub pages use their existing shell and navigation.
+- AC43: A published public story has its own canonical URL, Open Graph and Twitter card metadata,
+  and copy-link, LinkedIn, Facebook, X and email actions. On a supported browser the native share
+  sheet can open apps installed on that device, including Instagram where the OS supports it.
+  Instagram has no web share URL for this flow. YouTube embeds also link to their source video.
+  Private stories and offers never get these public sharing surfaces.
+- AC44: One `/api/hub/updates` poll per visible Hub page returns new messages from the viewer's
+  visible conversations and both unread counts from one indexed database statement. It runs
+  every five seconds while active, every thirty seconds while idle, and pauses when hidden.
+  A cursor with no changes returns an empty body. The open conversation appends its own messages
+  and acknowledges the last one inserted. Blocks and pillar switches also apply to polling.
+- AC45: Members can opt into anonymous feed posts, group posts and comments with their current
+  login. Offers, offer posts, DMs, events and stories always have a real sender.
+- AC46: Other members see “Anonymous member” without a name, business, avatar or profile link.
+  The JSON identifies the content, without the author or precise timestamps. Pagination uses
+  post IDs, and anonymous comments skip notifications that could expose the author or posting time.
+- AC47: The author can edit and delete their anonymous posts and comments. Their own views show
+  “Posted anonymously (only you and moderators can see it's you)”.
+- AC48: A platform moderator sees the original author in the report queue. Reports, ordinary
+  blocks, rate limits and suspensions still apply to the stored author. A block from anonymous
+  content hides that author's anonymous posts and comments for the blocker. Named content and
+  directory entries remain visible under the existing rules so the block cannot identify them.
+- AC49: The `anonymous` rollout switch follows the master Hub switch and supports the normal
+  organisation override. It defaults on in local and test and off in production. A disabled
+  switch prevents new anonymous writing without changing the visibility of existing authors.

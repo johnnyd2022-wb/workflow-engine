@@ -156,6 +156,8 @@ def _responses(op: Operation, entry: dict) -> dict:
         }
     else:
         responses["200"] = {"description": "The request succeeded. The response body is not described yet."}
+    if "empty_response" in entry:
+        responses["204"] = {"description": entry["empty_response"]}
     codes = set(entry.get("errors", []))
     if op.requirement != PUBLIC:
         codes |= {401, 403}

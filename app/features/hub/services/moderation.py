@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.core.utils.time import utc_now
 from app.features.hub.models import (
+    HubAnonymousBlock,
     HubAuditEvent,
     HubBlock,
     HubComment,
@@ -64,6 +65,28 @@ def block(db: Session, viewer, member_id) -> dict:
     return {"blocked": True}
 
 
+def block_anonymous(db: Session, viewer, target_type: str, target_id) -> dict:
+    from sqlalchemy.dialects.postgresql import insert
+
+    from app.features.hub.services.feed import _readable_post, readable_comment
+
+    if target_type == "post":
+        row = _readable_post(db, viewer, target_id, include_concealed=True)
+    else:
+        row = readable_comment(db, viewer, target_id, include_concealed=True)
+    if not row.anonymous:
+        raise NotFoundError("Anonymous content not found.")
+    if row.author_id == viewer.id:
+        raise InvalidError("You can't block yourself.")
+    db.execute(
+        insert(HubAnonymousBlock)
+        .values(org_id=viewer.org_id, blocker_id=viewer.id, author_id=row.author_id)
+        .on_conflict_do_nothing()
+    )
+    db.commit()
+    return {"blocked": True}
+
+
 def unblock(db: Session, viewer, member_id) -> dict:
     db.query(HubBlock).filter(HubBlock.blocker_id == viewer.id, HubBlock.blocked_id == parse_id(member_id)).delete(
         synchronize_session=False
@@ -93,14 +116,12 @@ def _target_text(db: Session, viewer, target_type: str, target_id, *, for_admin:
             row = _readable_post(db, viewer, target_id)
         return (row.author_id, row.body) if row else (None, None)
     if target_type == "comment":
-        row = db.get(HubComment, target_id)
-        if row is not None and not for_admin:
-            from app.features.hub.services.common import blocked_ids
-            from app.features.hub.services.feed import _readable_post
+        if for_admin:
+            row = db.get(HubComment, target_id)
+        else:
+            from app.features.hub.services.feed import readable_comment
 
-            if row.removed_at is not None or row.author_id in blocked_ids(db, viewer.id):
-                raise NotFoundError("We couldn't find that.")
-            _readable_post(db, viewer, row.post_id)
+            row = readable_comment(db, viewer, target_id)
         return (row.author_id, row.body) if row else (None, None)
     if target_type == "message":
         if for_admin:

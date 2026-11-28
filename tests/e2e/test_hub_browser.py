@@ -266,3 +266,109 @@ def test_ac35_phone_pillar_navigation_and_group_actions_fit(two_members):
         assert button.evaluate("el => el.scrollWidth <= el.clientWidth")
         assert button.locator("span").evaluate("el => el.scrollWidth <= el.clientWidth"), name
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+@pytest.mark.parametrize("size", [(1440, 900), (1280, 800), (390, 844)])
+def test_ac42_hub_shell_replaces_topbar_without_changing_settings(two_members, size):
+    page, _ = two_members
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    page.goto("/core/dashboard")
+    legacy = page.locator(".bee-topbar-wrap > .main-header")
+    expect(legacy).to_be_visible()
+    page.locator("a[data-nav-hub]").click()
+    page.wait_for_url("**/hub")
+    top = page.locator("[data-hub-top]")
+    expect(top).to_be_visible()
+    expect(legacy).to_be_hidden()
+    assert top.bounding_box()["y"] < 2
+    assert page.locator("[data-hub-root]").bounding_box()["y"] < 2
+    expect(page.locator(".sidebar .nav-item--settings")).to_be_hidden()
+
+    settings = top.get_by_role("link", name="Settings")
+    icon = settings.bounding_box()
+    assert icon["width"] >= 44 and icon["height"] >= 44
+    if size[0] == 390:
+        bar = top.bounding_box()
+        left = top.get_by_role("link", name="Producer Hub home").bounding_box()
+        right = top.get_by_role("link", name="Your Hub profile").bounding_box()
+        assert abs((left["x"] - bar["x"]) - (bar["x"] + bar["width"] - right["x"] - right["width"])) <= 1
+    settings.click()
+    page.wait_for_url("**/core/settings")
+    expect(legacy).to_be_visible()
+    expect(top).to_have_count(0)
+    if size[0] > 768:
+        expect(page.locator(".sidebar .nav-item--settings")).to_be_visible()
+
+
+def test_ac44_open_conversation_receives_new_message_without_reload(two_members):
+    sender, recipient = two_members
+    for page in (sender, recipient):
+        page.goto("/hub/messages")
+    member_id = _api(recipient, "GET", "/me")["id"]
+    conversation = _api(sender, "POST", "/conversations", {"member_id": member_id})
+    url = f"/hub/messages/{conversation['id']}"
+    requested = []
+    recipient.on("request", lambda r: requested.append(r.url) if r.method == "GET" else None)
+    recipient.goto(url)
+    expect(recipient.get_by_text("Say hello.", exact=True)).to_be_visible()
+    sender.goto(url)
+    sender.get_by_role("textbox", name="Write a message").fill("An update for your open conversation")
+    sender.get_by_role("button", name="Send", exact=True).click()
+    expect(recipient.get_by_text("An update for your open conversation", exact=True)).to_be_visible(timeout=15_000)
+    assert sum("/api/hub/updates" in path for path in requested) >= 2
+    assert sum(f"/api/hub/conversations/{conversation['id']}" in path for path in requested) == 1
+    assert not any("/api/hub/unread" in path for path in requested)
+
+
+def test_ac45_post_and_comment_anonymously_from_hub(two_members):
+    author, reader = two_members
+    author.goto("/hub")
+    author.get_by_test_id("hub-new-post").click()
+    author.get_by_test_id("hub-post-body").fill("Question for the bottling crew")
+    author.get_by_label("Post anonymously").check()
+    author.get_by_test_id("hub-post-submit").click()
+    own_post = author.locator("article", has_text="Question for the bottling crew")
+    expect(own_post.get_by_text("Posted anonymously (only you and moderators can see it's you)")).to_be_visible()
+
+    reader.goto("/hub")
+    post = reader.locator("article", has_text="Question for the bottling crew")
+    expect(post.get_by_text("Anonymous member", exact=True)).to_be_visible()
+    expect(post.locator('a[href^="/hub/members/"]')).to_have_count(0)
+    post.get_by_test_id("hub-comments-toggle").click()
+    post.get_by_test_id("hub-comment-input").fill("A note from the cellar")
+    post.get_by_label("Post anonymously").check()
+    post.get_by_test_id("hub-comment-send").click()
+    comment = post.locator(".hub-comment", has_text="A note from the cellar")
+    expect(comment.get_by_text("Anonymous member", exact=True)).to_be_visible()
+
+    post.get_by_role("button", name="More actions", exact=True).first.click()
+    post.get_by_role("menuitem", name="Block anonymous member").click()
+    reader.get_by_role("button", name="Block", exact=True).click()
+    expect(post).to_have_count(0)
+
+
+def test_ac43_public_story_can_copy_and_call_native_share(two_members):
+    producer, editor = two_members
+    producer.goto("/hub/profile")
+    editor.goto("/hub/profile")
+    _grant_hub_admin(editor)
+    business_id = _api(producer, "GET", "/business")["id"]
+    story = _api(editor, "POST", "/stories", {"business_id": business_id, "title": "A story worth sharing"})
+    url = f"/stories/{story['id']}"
+    _api(editor, "POST", f"{url}/request-approval")
+    _api(producer, "POST", f"{url}/decision", {"approve": True})
+    _api(editor, "POST", f"{url}/publish")
+    editor.set_viewport_size({"width": 390, "height": 844})
+    editor.add_init_script(
+        """Object.defineProperties(navigator, {
+          share: {value: async (data) => { window.storyShared = data; }},
+          clipboard: {value: {writeText: async (url) => { window.storyCopied = url; }}}
+        });"""
+    )
+    editor.goto(f"/stories/{story['slug']}")
+    editor.get_by_role("button", name="Copy link", exact=True).click()
+    expect(editor.get_by_role("status")).to_have_text("Link copied.")
+    canonical = editor.locator('link[rel="canonical"]').get_attribute("href")
+    assert editor.evaluate("window.storyCopied") == canonical
+    editor.get_by_role("button", name="Share", exact=True).click()
+    assert editor.evaluate("window.storyShared") == {"title": "A story worth sharing", "url": canonical}

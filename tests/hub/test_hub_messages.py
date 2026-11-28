@@ -94,3 +94,79 @@ def test_ac20_long_history_and_older_pages_preserve_new_unread_messages(hub):
         bodies.update(chunk)
     assert bodies == {f"Message {i}" for i in range(503)}
     assert recipient.get("/api/hub/unread").get_json()["messages"] == 1
+
+
+def test_ac44_global_updates_respect_participation_switches_blocks_and_display_ack(hub):
+    sender, recipient = hub.login("a_staff"), hub.login("b_staff")
+    member_id = hub.member(recipient)["id"]
+    conv = _start(sender, member_id)
+    second_sender = hub.login("b_admin")
+    second_conv = _start(second_sender, member_id)
+    other = hub.login("a_admin")
+    hidden_conv = _start(sender, hub.member(other)["id"])
+    url = f"/api/hub/conversations/{conv}"
+    poll_url = "/api/hub/updates"
+    initial = recipient.get(poll_url)
+    assert initial.status_code == 200
+    cursor = initial.get_json()["cursor"]
+    assert recipient.get(poll_url, query_string={"since": cursor}).status_code == 204
+
+    first = sender.post(f"{url}/messages", json={"body": "First update"}).get_json()
+    second = second_sender.post(
+        f"/api/hub/conversations/{second_conv}/messages", json={"body": "Another conversation"}
+    ).get_json()
+    sender.post(f"/api/hub/conversations/{hidden_conv}/messages", json={"body": "Not for the viewer"})
+    response = recipient.get(poll_url, query_string={"since": cursor})
+    data = response.get_json()
+    assert [(m["conversation_id"], m["id"]) for m in data["messages"]] == [
+        (conv, first["id"]),
+        (second_conv, second["id"]),
+    ]
+    assert data["unread"] == {"messages": 2, "notifications": 2}
+    assert other.put(f"{url}/read", json={"message_id": first["id"]}).status_code == 404
+    assert recipient.put(f"{url}/read", json={"message_id": second["id"]}).status_code == 404
+    assert recipient.put(f"{url}/read", json={"message_id": first["id"]}).status_code == 200
+    acked = recipient.get(poll_url, query_string={"since": data["cursor"]}).get_json()
+    assert acked["messages"] == [] and acked["unread"]["messages"] == 1
+
+    hub.switch("a", "dms", False)
+    filtered = recipient.get(poll_url, query_string={"since": cursor}).get_json()
+    assert [m["id"] for m in filtered["messages"]] == [second["id"]]
+    assert filtered["unread"] == {"messages": 1, "notifications": 1}
+    hub.switch("a", "dms", None)
+    sender.put(f"/api/hub/blocks/{member_id}")
+    filtered = recipient.get(poll_url, query_string={"since": cursor}).get_json()
+    assert [m["id"] for m in filtered["messages"]] == [second["id"]]
+    assert filtered["unread"] == {"messages": 1, "notifications": 1}
+
+
+def test_ac44_global_updates_use_one_query_regardless_of_conversation_count(hub):
+    from sqlalchemy import event
+
+    from app.features.hub.services.membership import resolve_viewer
+    from app.features.hub.services.updates import poll
+
+    recipient = hub.login("b_staff")
+    member_id = hub.member(recipient)["id"]
+
+    def query_count():
+        viewer = resolve_viewer(hub.db, hub.users["b_staff"])
+        engine = hub.db.get_bind()
+        queries = []
+
+        def count(_conn, _cursor, statement, *_args):
+            queries.append(statement)
+
+        event.listen(engine, "before_cursor_execute", count)
+        try:
+            result = poll(hub.db, viewer, since=None)
+        finally:
+            event.remove(engine, "before_cursor_execute", count)
+        return len(queries), result["unread"]["messages"]
+
+    assert query_count() == (1, 0)
+    for who in ("a_admin", "a_staff", "a_sales", "b_admin"):
+        sender = hub.login(who)
+        conv = _start(sender, member_id)
+        assert sender.post(f"/api/hub/conversations/{conv}/messages", json={"body": "New"}).status_code == 201
+    assert query_count() == (1, 4)

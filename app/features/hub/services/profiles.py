@@ -12,6 +12,7 @@ from app.features.hub.services.common import (
     ForbiddenError,
     InvalidError,
     NotFoundError,
+    block_exists,
     blocked_ids,
     business_card,
     business_map,
@@ -235,7 +236,7 @@ def set_org_suspension(db: Session, viewer: Viewer, member_id, *, suspended: boo
 # --- notifications ------------------------------------------------------------------------------
 
 
-def _visible_notifications(db: Session, viewer: Viewer, query):
+def notification_visibility(viewer: Viewer):
     # The actor may be from another org. Use the same visibility for history, the badge and mark-read.
     permitted = [
         and_(HubNotification.kind == kind, pillar_on_clause(HubMember.org_id, PILLAR_OF_KIND[kind]))
@@ -244,14 +245,17 @@ def _visible_notifications(db: Session, viewer: Viewer, query):
     visible_actor = (
         select(HubMember.id).where(HubMember.id == HubNotification.actor_id, or_(False, *permitted)).exists()
     )
-    query = query.filter(HubNotification.member_id == viewer.id, visible_actor)
-    hidden = blocked_ids(db, viewer.id)
-    return query.filter(HubNotification.actor_id.notin_(hidden)) if hidden else query
+    return and_(
+        HubNotification.member_id == viewer.id,
+        visible_actor,
+        ~block_exists(viewer.id, HubNotification.actor_id),
+    )
 
 
 def notifications(db: Session, viewer: Viewer) -> dict:
     rows = (
-        _visible_notifications(db, viewer, db.query(HubNotification))
+        db.query(HubNotification)
+        .filter(notification_visibility(viewer))
         .order_by(HubNotification.created_at.desc())
         .limit(50)
         .all()
@@ -273,7 +277,8 @@ def notifications(db: Session, viewer: Viewer) -> dict:
 
 def unread_counts(db: Session, viewer: Viewer) -> dict:
     count = (
-        _visible_notifications(db, viewer, db.query(func.count(HubNotification.id)))
+        db.query(func.count(HubNotification.id))
+        .filter(notification_visibility(viewer))
         .filter(HubNotification.read_at.is_(None))
         .scalar()
     )
@@ -286,7 +291,7 @@ def unread_counts(db: Session, viewer: Viewer) -> dict:
 
 
 def mark_read(db: Session, viewer: Viewer, notification_id=None) -> dict:
-    query = _visible_notifications(db, viewer, db.query(HubNotification)).filter(HubNotification.read_at.is_(None))
+    query = db.query(HubNotification).filter(notification_visibility(viewer)).filter(HubNotification.read_at.is_(None))
     if notification_id is not None:
         query = query.filter(HubNotification.id == parse_id(notification_id))
     query.update({HubNotification.read_at: utc_now()}, synchronize_session=False)
