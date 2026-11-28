@@ -99,7 +99,7 @@ class BusinessProfileInput(JsonInput):
 
 
 class MemberProfileInput(JsonInput):
-    display_name: txt(120) | None = None
+    display_name: txt(120) = Field(default_factory=lambda: None, validate_default=False)
     job_title: txt(120, required=False) | None = None
     bio: para(1000, min_length=0) | None = None
 
@@ -287,11 +287,11 @@ class StoryInput(JsonInput):
 
 
 class StoryUpdateInput(JsonInput):
-    title: txt(160) | None = None
+    title: txt(160) = Field(default_factory=lambda: None, validate_default=False)
     summary: txt(400, required=False) | None = None
     body: para(20000, min_length=0) | None = None
     media: list[MediaInput] | None = Field(default=None, max_length=6)
-    visibility: Literal["members", "public"] | None = None
+    visibility: Literal["members", "public"] = Field(default_factory=lambda: None, validate_default=False)
 
 
 class StoryDecisionInput(JsonInput):

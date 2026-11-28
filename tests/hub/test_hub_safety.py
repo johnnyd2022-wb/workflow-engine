@@ -108,3 +108,74 @@ def test_ac31_resolve_removes_content_and_suspends_with_audit(hub, platform_admi
         b.put(f"/api/hub/moderation/members/{hub.member(b)['id']}/suspension", json={"suspended": True}).status_code
         == 403
     )
+
+
+@pytest.mark.parametrize("blocker", ["actor", "viewer"])
+def test_ac29_block_hides_existing_notifications_and_participation_counts(hub, platform_admin, blocker):
+    from datetime import timedelta
+
+    from app.core.utils.time import utc_now
+
+    viewer, actor = hub.login(platform_admin), hub.login("a_staff")
+    viewer_id, actor_id = hub.member(viewer)["id"], hub.member(actor)["id"]
+    group = viewer.post("/api/hub/groups", json={"name": "Members together", "category": "interest"})
+    assert group.status_code == 201
+    group_url = f"/api/hub/groups/{group.get_json()['id']}"
+    assert actor.put(f"{group_url}/membership").status_code == 200
+    event = viewer.post(
+        "/api/hub/events",
+        json={"title": "Producer meetup", "kind": "social", "starts_at": (utc_now() + timedelta(days=1)).isoformat()},
+    )
+    assert event.status_code == 201
+    event_url = f"/api/hub/events/{event.get_json()['id']}"
+    assert actor.put(f"{event_url}/rsvp", json={"status": "going"}).status_code == 200
+    assert viewer.get(event_url).get_json()["counts"]["going"] == 1
+    group_before = viewer.get(group_url).get_json()["member_count"]
+    assert actor_id in {m["id"] for m in viewer.get(group_url).get_json()["members"]}
+    assert viewer.get("/api/hub/unread").get_json()["notifications"] == 1
+
+    client, target = (actor, viewer_id) if blocker == "actor" else (viewer, actor_id)
+    assert client.put(f"/api/hub/blocks/{target}").status_code == 200
+    assert viewer.get("/api/hub/notifications").get_json()["notifications"] == []
+    assert viewer.get("/api/hub/unread").get_json()["notifications"] == 0
+    event_after = viewer.get(event_url).get_json()
+    assert event_after["counts"]["going"] == 0
+    assert event_after["going"] == []
+    assert (
+        next(e for e in viewer.get("/api/hub/events").get_json()["events"] if e["id"] == event_after["id"])["counts"][
+            "going"
+        ]
+        == 0
+    )
+    group_after = viewer.get(group_url).get_json()
+    assert group_after["member_count"] == group_before - 1
+    assert actor_id not in {m["id"] for m in group_after["members"]}
+    assert (
+        next(g for g in viewer.get("/api/hub/groups").get_json()["groups"] if g["id"] == group_after["id"])[
+            "member_count"
+        ]
+        == group_before - 1
+    )
+
+
+def test_ac37_order_history_and_notifications_follow_both_organisations(hub):
+    from tests.hub.conftest import offer_payload
+
+    seller, buyer = hub.login("a_admin"), hub.login("b_staff")
+    offer = seller.post("/api/hub/offers", json=offer_payload())
+    assert offer.status_code == 201
+    request = buyer.post(f"/api/hub/offers/{offer.get_json()['id']}/order-requests", json={"quantity": 1})
+    assert request.status_code == 201
+    url = f"/api/hub/order-requests/{request.get_json()['id']}"
+    assert seller.patch(url, json={"status": "accepted"}).status_code == 200
+    for org, client, side in (("a", buyer, "sent"), ("b", seller, "received")):
+        history = f"/api/hub/order-requests?side={side}"
+        assert len(client.get(history).get_json()["requests"]) == 1
+        assert client.get("/api/hub/unread").get_json()["notifications"] == 1
+        hub.switch(org, "offers", False)
+        assert client.get(history).get_json()["requests"] == []
+        assert client.get("/api/hub/notifications").get_json()["notifications"] == []
+        assert client.get("/api/hub/unread").get_json()["notifications"] == 0
+        if org == "b":
+            assert seller.patch(url, json={"status": "accepted"}).status_code == 404
+        hub.switch(org, "offers", None)

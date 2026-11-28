@@ -59,7 +59,7 @@ def get_me():
 @requires_auth
 def update_me():
     """Change your Hub display name, job title or bio."""
-    data = read_json(p.MemberProfileInput).model_dump(exclude_unset=True)
+    data = read_json(p.MemberProfileInput, validation_status=422).model_dump(exclude_unset=True)
     return jsonify(profiles.update_me(_db(), viewer(), data))
 
 
@@ -365,8 +365,8 @@ def start_conversation():
 @requires_auth
 @pillar("dms")
 def get_conversation(conversation_id):
-    """The messages in one of your conversations; marks it read."""
-    return jsonify(messages.messages(_db(), viewer(), conversation_id))
+    """Page through a conversation, starting with the newest messages."""
+    return jsonify(messages.messages(_db(), viewer(), conversation_id, after=_cursor()))
 
 
 @hub_api.route("/conversations/<conversation_id>/messages", methods=["POST"])
@@ -548,7 +548,7 @@ def get_story(story_id):
 @pillar("stories")
 def update_story(story_id):
     """Edit a story (Hub admins); a change after approval needs approval again."""
-    data = read_json(p.StoryUpdateInput).model_dump(exclude_unset=True)
+    data = read_json(p.StoryUpdateInput, validation_status=422).model_dump(exclude_unset=True)
     return jsonify(stories.update(_db(), viewer(), story_id, data))
 
 

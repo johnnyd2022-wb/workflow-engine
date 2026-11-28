@@ -35,13 +35,16 @@ def _visible(db: Session, viewer: Viewer, query):
     return query
 
 
-def _counts(db: Session, ids) -> dict:
-    rows = (
-        db.query(HubEventRsvp.event_id, HubEventRsvp.status, func.count(HubEventRsvp.id))
-        .filter(HubEventRsvp.event_id.in_(ids or [None]))
-        .group_by(HubEventRsvp.event_id, HubEventRsvp.status)
-        .all()
+def _visible_rsvps(db: Session, viewer: Viewer, query):
+    hidden = blocked_ids(db, viewer.id)
+    return query.filter(HubEventRsvp.member_id.notin_(hidden)) if hidden else query
+
+
+def _counts(db: Session, viewer: Viewer, ids) -> dict:
+    query = db.query(HubEventRsvp.event_id, HubEventRsvp.status, func.count(HubEventRsvp.id)).filter(
+        HubEventRsvp.event_id.in_(ids)
     )
+    rows = _visible_rsvps(db, viewer, query).group_by(HubEventRsvp.event_id, HubEventRsvp.status).all()
     out: dict = {}
     for event_id, status, n in rows:
         out.setdefault(event_id, {"going": 0, "maybe": 0, "not_going": 0})[status] = n
@@ -50,7 +53,7 @@ def _counts(db: Session, ids) -> dict:
 
 def serialize(db: Session, viewer: Viewer, events: list) -> list[dict]:
     ids = [e.id for e in events]
-    counts = _counts(db, ids)
+    counts = _counts(db, viewer, ids)
     mine = dict(
         db.query(HubEventRsvp.event_id, HubEventRsvp.status).filter(
             HubEventRsvp.event_id.in_(ids or [None]), HubEventRsvp.member_id == viewer.id
@@ -102,14 +105,8 @@ def _readable(db: Session, viewer: Viewer, event_id) -> HubEvent:
 def get(db: Session, viewer: Viewer, event_id) -> dict:
     event = _readable(db, viewer, event_id)
     data = serialize(db, viewer, [event])[0]
-    going = [
-        m
-        for (m,) in db.query(HubEventRsvp.member_id)
-        .filter(HubEventRsvp.event_id == event.id, HubEventRsvp.status == "going")
-        .limit(60)
-    ]
-    hidden = blocked_ids(db, viewer.id)
-    cards = cards_for(db, [m for m in going if m not in hidden])
+    query = db.query(HubEventRsvp.member_id).filter(HubEventRsvp.event_id == event.id, HubEventRsvp.status == "going")
+    cards = cards_for(db, [m for (m,) in _visible_rsvps(db, viewer, query).limit(60)])
     data["going"] = [c for c in cards.values() if c["active"]][:40]
     return data
 
@@ -202,6 +199,7 @@ def rsvp(db: Session, viewer: Viewer, event_id, status: str) -> dict:
             "event",
             f"{viewer.member.display_name} is going to {event.title}",
             f"/hub/events/{event.id}",
+            actor=viewer.id,
         )
     db.commit()
     return serialize(db, viewer, [event])[0]

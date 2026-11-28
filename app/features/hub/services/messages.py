@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.utils.time import utc_now
 from app.features.hub.models import HubConversation, HubMember, HubMessage
+from app.features.hub.services import cursor
 from app.features.hub.services.common import (
     ForbiddenError,
     InvalidError,
@@ -178,33 +179,33 @@ def start(db: Session, viewer: Viewer, member_id) -> dict:
     return {"id": str(conv.id)}
 
 
-def messages(db: Session, viewer: Viewer, conversation_id) -> dict:
+def messages(db: Session, viewer: Viewer, conversation_id, *, after: str | None = None) -> dict:
     conv, side = _conversation(db, viewer, conversation_id)
     other_id = _other(conv, side)
     other = db.get(HubMember, other_id)
     if other_id in blocked_ids(db, viewer.id) or other is None or not pillar_on_for(db, other.org_id, "dms"):
         raise NotFoundError("Conversation not found.")
-    rows = (
-        db.query(HubMessage)
-        .filter(HubMessage.conversation_id == conv.id, HubMessage.removed_at.is_(None))
-        .order_by(HubMessage.created_at.asc())
-        .limit(500)
-        .all()
-    )
-    now = utc_now()
-    if side == "low":
-        conv.low_last_read_at = now
-    else:
-        conv.high_last_read_at = now
-    db.commit()
+    limit = 50
+    query = db.query(HubMessage).filter(HubMessage.conversation_id == conv.id, HubMessage.removed_at.is_(None))
+    rows = cursor.older_than(query, HubMessage, after).order_by(HubMessage.created_at.desc(), HubMessage.id.desc())
+    page, next_cursor = cursor.page(rows.limit(limit + 1).all(), limit)
+    if page:
+        latest = page[0].created_at
+        read_at = HubConversation.low_last_read_at if side == "low" else HubConversation.high_last_read_at
+        # A concurrent request may already have read a newer page.
+        db.query(HubConversation).filter(
+            HubConversation.id == conv.id, or_(read_at.is_(None), read_at < latest)
+        ).update({read_at: latest}, synchronize_session=False)
+        db.commit()
     cards = cards_for(db, {viewer.id, other_id})
     return {
         "id": str(conv.id),
         "with": cards[other_id],
         "can_reply": can_message(db, viewer, other_id),
+        "next_cursor": next_cursor,
         "messages": [
             {"id": str(m.id), "body": m.body, "mine": m.sender_id == viewer.id, "created_at": iso(m.created_at)}
-            for m in rows
+            for m in reversed(page)
         ],
     }
 
@@ -215,12 +216,7 @@ def send(db: Session, viewer: Viewer, conversation_id, body: str) -> dict:
     _require_can_message(db, viewer, other_id)
     msg = HubMessage(org_id=viewer.org_id, conversation_id=conv.id, sender_id=viewer.id, body=body)
     db.add(msg)
-    now = utc_now()
-    conv.last_message_at = now
-    if side == "low":
-        conv.low_last_read_at = now
-    else:
-        conv.high_last_read_at = now
+    conv.last_message_at = utc_now()
     notify(
         db,
         db.get(HubMember, other_id),

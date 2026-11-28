@@ -180,6 +180,11 @@ operations:
     - 403
   hub_api_get_conversation:
     summary: Messages in a conversation
+    parameters:
+      - name: after
+        in: query
+        description: The next_cursor from the previous page. Omit to load the newest messages.
+        schema: {type: string, maxLength: 200}
     response:
       schema:
         type: object
@@ -189,6 +194,7 @@ operations:
         - with
         - can_reply
         - messages
+        - next_cursor
         properties:
           id: *id002
           with:
@@ -198,8 +204,12 @@ operations:
             type: array
             items:
               $ref: '#/components/schemas/HubMessage'
-      description: Messages in a conversation.
+          next_cursor:
+            type: [string, 'null']
+            description: Cursor for the next older page, or null at the beginning of the conversation.
+      description: Up to 50 messages in chronological order, starting with the newest page.
     errors:
+    - 400
     - 404
   hub_api_send_message:
     summary: Send a message
@@ -386,6 +396,7 @@ operations:
       description: Edit your Hub profile.
     errors:
     - 400
+    - 422
   hub_api_update_notification_preferences:
     summary: Notification preferences
     response:
@@ -735,6 +746,7 @@ operations:
       description: Write a producer story.
     errors:
     - 400
+    - 404
   hub_api_get_story:
     summary: One producer story
     response:
@@ -753,6 +765,7 @@ operations:
     - 400
     - 404
     - 409
+    - 422
   hub_api_decide_story:
     summary: Approve a story or ask for changes
     response:
@@ -779,6 +792,7 @@ operations:
       description: Reopen a withdrawn story.
     errors:
     - 404
+    - 409
   hub_api_request_story_approval:
     summary: Send a story for approval
     response:
@@ -796,6 +810,7 @@ operations:
       description: Withdraw a story.
     errors:
     - 404
+    - 409
   hub_api_get_unread:
     summary: Unread counts
     response:
@@ -1261,6 +1276,17 @@ schemas:
         type: array
         items:
           $ref: '#/components/schemas/HubMemberCard'
+      stories:
+        type: array
+        description: Published stories featuring this business, when both organisations have Stories on.
+        items:
+          type: object
+          additionalProperties: false
+          required: [id, title, summary]
+          properties:
+            id: *id002
+            title: *id003
+            summary: *id005
   HubPostPage:
     type: object
     additionalProperties: false

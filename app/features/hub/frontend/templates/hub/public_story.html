@@ -41,7 +41,10 @@
     </article>
     <aside class="hub-card hub-cta">
       <h2 class="hub-h2">Make it, sell it, meet the makers</h2>
-      <p class="hub-cap">Producer Hub is the private network for producers on biz-e. Members see this producer's member offers and can message them directly.</p>
+      <p class="hub-cap">Producer Hub is the private network for producers on biz-e.
+        {% if story.offers_enabled %}Members can see this producer's member offers.{% endif %}
+        {% if story.dms_enabled %}Members can message them directly.{% endif %}
+      </p>
       <a class="hub-btn hub-btn--primary" href="/hub">Sign in to Hub</a>
     </aside>
   </main>

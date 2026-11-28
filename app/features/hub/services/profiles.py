@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import func, or_
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.utils.time import utc_now
@@ -20,7 +20,12 @@ from app.features.hub.services.common import (
     member_card,
     parse_id,
 )
-from app.features.hub.services.liveness import business_live_clause, live_member_ids, member_live_clause
+from app.features.hub.services.liveness import (
+    business_live_clause,
+    live_member_ids,
+    member_live_clause,
+    pillar_on_clause,
+)
 from app.features.hub.services.membership import Viewer
 from app.features.hub.services.switches import PILLAR_OF_KIND
 from app.observability import get_logger
@@ -56,6 +61,9 @@ def get_business(db: Session, viewer: Viewer, business_id) -> dict:
     data["mine"] = profile.org_id == viewer.org_id
     data["can_edit"] = data["mine"] and viewer.can("hub.manage") and viewer.speaks_for_business
     data["members"] = [member_card(m, businesses) for m in members if m.id not in hidden]
+    from app.features.hub.services.stories import for_business
+
+    data["stories"] = for_business(db, viewer, profile.org_id)
     return data
 
 
@@ -227,11 +235,23 @@ def set_org_suspension(db: Session, viewer: Viewer, member_id, *, suspended: boo
 # --- notifications ------------------------------------------------------------------------------
 
 
+def _visible_notifications(db: Session, viewer: Viewer, query):
+    # The actor may be from another org. Use the same visibility for history, the badge and mark-read.
+    permitted = [
+        and_(HubNotification.kind == kind, pillar_on_clause(HubMember.org_id, PILLAR_OF_KIND[kind]))
+        for kind in visible_kinds(viewer)
+    ]
+    visible_actor = (
+        select(HubMember.id).where(HubMember.id == HubNotification.actor_id, or_(False, *permitted)).exists()
+    )
+    query = query.filter(HubNotification.member_id == viewer.id, visible_actor)
+    hidden = blocked_ids(db, viewer.id)
+    return query.filter(HubNotification.actor_id.notin_(hidden)) if hidden else query
+
+
 def notifications(db: Session, viewer: Viewer) -> dict:
-    kinds = visible_kinds(viewer)
     rows = (
-        db.query(HubNotification)
-        .filter(HubNotification.member_id == viewer.id, HubNotification.kind.in_(kinds or [""]))
+        _visible_notifications(db, viewer, db.query(HubNotification))
         .order_by(HubNotification.created_at.desc())
         .limit(50)
         .all()
@@ -252,14 +272,9 @@ def notifications(db: Session, viewer: Viewer) -> dict:
 
 
 def unread_counts(db: Session, viewer: Viewer) -> dict:
-    kinds = visible_kinds(viewer)
     count = (
-        db.query(func.count(HubNotification.id))
-        .filter(
-            HubNotification.member_id == viewer.id,
-            HubNotification.read_at.is_(None),
-            HubNotification.kind.in_(kinds or [""]),
-        )
+        _visible_notifications(db, viewer, db.query(func.count(HubNotification.id)))
+        .filter(HubNotification.read_at.is_(None))
         .scalar()
     )
     data = {"notifications": count}
@@ -271,7 +286,7 @@ def unread_counts(db: Session, viewer: Viewer) -> dict:
 
 
 def mark_read(db: Session, viewer: Viewer, notification_id=None) -> dict:
-    query = db.query(HubNotification).filter(HubNotification.member_id == viewer.id, HubNotification.read_at.is_(None))
+    query = _visible_notifications(db, viewer, db.query(HubNotification)).filter(HubNotification.read_at.is_(None))
     if notification_id is not None:
         query = query.filter(HubNotification.id == parse_id(notification_id))
     query.update({HubNotification.read_at: utc_now()}, synchronize_session=False)

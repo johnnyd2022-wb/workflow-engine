@@ -46,13 +46,21 @@ def readable_group(db: Session, viewer: Viewer, group_id) -> HubGroup:
     raise NotFoundError("Group not found.")
 
 
+def _visible_members(db: Session, viewer: Viewer, query):
+    hidden = blocked_ids(db, viewer.id)
+    return query.filter(HubGroupMember.member_id.notin_(hidden)) if hidden else query
+
+
+def _counts(db: Session, viewer: Viewer, ids: list) -> dict:
+    query = db.query(HubGroupMember.group_id, func.count(HubGroupMember.id)).filter(HubGroupMember.group_id.in_(ids))
+    return dict(_visible_members(db, viewer, query).group_by(HubGroupMember.group_id).all())
+
+
 def serialize(
     db: Session, viewer: Viewer, group: HubGroup, counts: dict | None = None, mine: set | None = None
 ) -> dict:
     if counts is None:
-        counts = {
-            group.id: db.query(func.count(HubGroupMember.id)).filter(HubGroupMember.group_id == group.id).scalar()
-        }
+        counts = _counts(db, viewer, [group.id])
     if mine is None:
         mine = {group.id} if is_member(db, viewer, group.id) else set()
     return {
@@ -80,12 +88,7 @@ def list_groups(db: Session, viewer: Viewer, *, status: str = "active") -> dict:
         query = query.filter(HubGroup.status == "active")
     rows = query.order_by(HubGroup.name.asc()).limit(200).all()
     ids = [g.id for g in rows]
-    counts = dict(
-        db.query(HubGroupMember.group_id, func.count(HubGroupMember.id))
-        .filter(HubGroupMember.group_id.in_(ids or [None]))
-        .group_by(HubGroupMember.group_id)
-        .all()
-    )
+    counts = _counts(db, viewer, ids)
     mine = {
         gid
         for (gid,) in db.query(HubGroupMember.group_id).filter(
@@ -148,6 +151,7 @@ def decide(db: Session, viewer: Viewer, group_id, *, approve: bool, note: str | 
         "group",
         f"Your group {group.name} was {'approved' if approve else 'not approved'}",
         f"/hub/groups/{group.id}",
+        actor=viewer.id,
     )
     audit(db, viewer, "group_approved" if approve else "group_rejected", "group", group.id, {"note": note})
     db.commit()
@@ -188,12 +192,8 @@ def leave(db: Session, viewer: Viewer, group_id) -> dict:
 def get(db: Session, viewer: Viewer, group_id) -> dict:
     group = readable_group(db, viewer, group_id)
     data = serialize(db, viewer, group)
-    hidden = blocked_ids(db, viewer.id)
-    member_ids = [
-        m
-        for (m,) in db.query(HubGroupMember.member_id).filter(HubGroupMember.group_id == group.id).limit(60)
-        if m not in hidden
-    ]
+    query = db.query(HubGroupMember.member_id).filter(HubGroupMember.group_id == group.id)
+    member_ids = [m for (m,) in _visible_members(db, viewer, query).limit(60)]
     cards = cards_for(db, member_ids)
     data["members"] = [c for c in cards.values() if c["active"]][:30]
     return data

@@ -50,8 +50,30 @@ _RESPONSES = {
     "Forbidden": {"description": "Signed in, but the person's role does not hold the required permission."},
     "NotFound": {"description": "No such record in this organisation."},
     "Conflict": {"description": "Not possible in the current state; the error says why and what to do."},
+    "ValidationError": {
+        "description": "The request body contains invalid fields.",
+        "content": {
+            "application/json": {
+                "schema": {
+                    "type": "object",
+                    "required": ["error", "errors"],
+                    "properties": {
+                        "error": {"type": "string"},
+                        "errors": {"type": "object", "additionalProperties": {"type": "string"}},
+                    },
+                }
+            }
+        },
+    },
 }
-_ERROR_RESPONSES = {400: "BadRequest", 401: "Unauthorized", 403: "Forbidden", 404: "NotFound", 409: "Conflict"}
+_ERROR_RESPONSES = {
+    400: "BadRequest",
+    401: "Unauthorized",
+    403: "Forbidden",
+    404: "NotFound",
+    409: "Conflict",
+    422: "ValidationError",
+}
 
 _ERROR_SCHEMA = {
     "type": "object",

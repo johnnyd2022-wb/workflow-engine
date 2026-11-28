@@ -15,6 +15,31 @@
       },
       "Unauthorized": {
         "description": "Not signed in, or the access token is invalid, expired or revoked."
+      },
+      "ValidationError": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "properties": {
+                "error": {
+                  "type": "string"
+                },
+                "errors": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                }
+              },
+              "required": [
+                "error",
+                "errors"
+              ],
+              "type": "object"
+            }
+          }
+        },
+        "description": "The request body contains invalid fields."
       }
     },
     "schemas": {
@@ -157,6 +182,34 @@
           },
           "name": {
             "type": "string"
+          },
+          "stories": {
+            "description": "Published stories featuring this business, when both organisations have Stories on.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "summary": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "title",
+                "summary"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           },
           "website": {
             "type": [
@@ -20564,6 +20617,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "The next_cursor from the previous page. Omit to load the newest messages.",
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -20586,6 +20648,13 @@
                       },
                       "type": "array"
                     },
+                    "next_cursor": {
+                      "description": "Cursor for the next older page, or null at the beginning of the conversation.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
                     "with": {
                       "$ref": "#/components/schemas/HubMemberCard"
                     }
@@ -20594,13 +20663,17 @@
                     "id",
                     "with",
                     "can_reply",
-                    "messages"
+                    "messages",
+                    "next_cursor"
                   ],
                   "type": "object"
                 }
               }
             },
-            "description": "Messages in a conversation."
+            "description": "Up to 50 messages in chronological order, starting with the newest page."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -21579,6 +21652,9 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
           }
         },
         "security": [
@@ -23134,6 +23210,9 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         },
         "security": [
@@ -23242,6 +23321,9 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
           }
         },
         "security": [
@@ -23404,6 +23486,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         },
         "security": [
@@ -23511,6 +23596,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         },
         "security": [

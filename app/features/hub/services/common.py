@@ -142,17 +142,21 @@ def cards_for(db: Session, member_ids) -> dict:
     return {mid: member_card(members.get(mid), businesses, mid in live) for mid in member_ids}
 
 
-def notify(db: Session, member: HubMember, kind: str, title: str, link: str | None = None, *, actor=None) -> None:
+def notify(db: Session, member: HubMember, kind: str, title: str, link: str | None = None, *, actor) -> None:
     """Create an in-app notification unless the member switched this kind off (AC28), or the member
     and the ``actor`` (the member whose action caused it) have blocked each other (AC29)."""
     if member is None or not member.is_active:
         return
-    if actor is not None and actor != member.id and is_blocked_between(db, actor, member.id):
+    if actor != member.id and is_blocked_between(db, actor, member.id):
         return
     prefs = member.notification_prefs or {}
     if prefs.get(kind) is False:
         return
-    db.add(HubNotification(org_id=member.org_id, member_id=member.id, kind=kind, title=title[:200], link=link))
+    db.add(
+        HubNotification(
+            org_id=member.org_id, member_id=member.id, actor_id=actor, kind=kind, title=title[:200], link=link
+        )
+    )
 
 
 def iso(value) -> str | None:

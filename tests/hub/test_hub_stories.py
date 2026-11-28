@@ -183,3 +183,114 @@ def test_ac41_hub_story_page_csp(hub, platform_admin):
     assert page.status_code == 200
     assert "frame-src " + " ".join(EMBED_HOSTS) in page.headers["Content-Security-Policy"]
     assert "frame-src" not in hub.login("b_staff").get("/hub/offers").headers["Content-Security-Policy"]
+
+
+@pytest.mark.parametrize("change", ["withdraw", "edit"])
+def test_ac26_concurrent_change_invalidates_publication(hub, platform_admin, monkeypatch, change):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, get_ident
+
+    from sqlalchemy.orm import Session
+
+    from app.features.hub.models import HubStory
+
+    admin = hub.login(platform_admin)
+    publisher = hub.login(platform_admin)
+    featured = hub.login("a_admin")
+    story = _story(hub, admin)
+    url = f"/api/hub/stories/{story['id']}"
+    assert admin.post(f"{url}/request-approval").status_code == 200
+    assert featured.post(f"{url}/decision", json={"approve": True}).status_code == 200
+
+    main_thread = get_ident()
+    read_approved = Event()
+    changed = Event()
+    original_get = Session.get
+
+    def pause_after_read(self, entity, ident, *args, **kwargs):
+        row = original_get(self, entity, ident, *args, **kwargs)
+        if entity is HubStory and get_ident() != main_thread and not read_approved.is_set():
+            assert row.status == "approved"
+            read_approved.set()
+            assert changed.wait(10)
+        return row
+
+    monkeypatch.setattr(Session, "get", pause_after_read)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(publisher.post, f"{url}/publish")
+        try:
+            assert read_approved.wait(10)
+            if change == "withdraw":
+                assert featured.post(f"{url}/withdraw", json={}).status_code == 200
+            else:
+                assert admin.patch(url, json={"summary": "Revised copy"}).status_code == 200
+                # Even a newly approved revision cannot be published by the earlier request.
+                assert featured.post(f"{url}/decision", json={"approve": True}).status_code == 200
+        finally:
+            changed.set()
+        assert result.result(timeout=10).status_code == 409
+    assert hub.client().get(f"/stories/{story['slug']}").status_code == 404
+
+
+def test_ac26_republished_feed_post_uses_new_summary(hub, platform_admin):
+    story = _published(hub, platform_admin)
+    admin = hub.login(platform_admin)
+    featured = hub.login("a_admin")
+    url = f"/api/hub/stories/{story['id']}"
+    assert admin.patch(url, json={"summary": "An updated summary"}).status_code == 200
+    assert featured.post(f"{url}/decision", json={"approve": True}).status_code == 200
+    assert admin.post(f"{url}/publish").status_code == 200
+    posts = featured.get("/api/hub/feed").get_json()["posts"]
+    assert [p["body"] for p in posts if p["story_id"] == story["id"]] == ["An updated summary"]
+
+
+@pytest.mark.parametrize("field", ["title", "visibility"])
+def test_ac33_story_patch_rejects_required_null(hub, platform_admin, field):
+    admin = hub.login(platform_admin)
+    story = _story(hub, admin)
+    response = admin.patch(f"/api/hub/stories/{story['id']}", json={field: None})
+    assert response.status_code == 422
+    assert field in response.get_json()["errors"]
+
+
+def test_ac33_member_patch_rejects_required_null(hub):
+    client = hub.login("a_staff")
+    response = client.patch("/api/hub/me", json={"display_name": None})
+    assert response.status_code == 422
+    assert "display_name" in response.get_json()["errors"]
+
+
+def test_ac37_story_admin_and_public_cta_observe_featured_switches(hub, platform_admin):
+    story = _published(hub, platform_admin)
+    admin = hub.login(platform_admin)
+    url = f"/api/hub/stories/{story['id']}"
+    public_url = f"/stories/{story['slug']}"
+    hub.switch("a", "offers", False)
+    hub.switch("a", "dms", False)
+    page = hub.client().get(public_url)
+    assert page.status_code == 200
+    assert b"member offers" not in page.data.lower()
+    assert b"can message them" not in page.data.lower()
+    hub.switch("a", "stories", False)
+    assert story["id"] not in {s["id"] for s in admin.get("/api/hub/stories").get_json()["stories"]}
+    assert admin.get(url).status_code == 404
+    assert admin.patch(url, json={"title": "Hidden"}).status_code == 404
+    assert admin.post(f"{url}/withdraw", json={}).status_code == 404
+    assert (
+        admin.post("/api/hub/stories", json={"business_id": _business_id(hub, "a_admin"), "title": "New"}).status_code
+        == 404
+    )
+
+
+def test_ac37_business_profile_includes_only_enabled_published_stories(hub, platform_admin):
+    draft = _story(hub, hub.login(platform_admin))
+    story = _published(hub, platform_admin)
+    client = hub.login("b_staff")
+    url = f"/api/hub/businesses/{_business_id(hub, 'a_admin')}"
+    assert [s["id"] for s in client.get(url).get_json()["stories"]] == [story["id"]]
+    assert draft["id"] != story["id"]
+    for org in ("a", "b"):
+        hub.switch(org, "stories", False)
+        assert client.get(url).get_json()["stories"] == []
+        hub.switch(org, "stories", None)
+    assert [s["id"] for s in client.get(url).get_json()["stories"]] == [story["id"]]

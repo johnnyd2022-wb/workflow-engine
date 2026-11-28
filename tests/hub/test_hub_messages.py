@@ -57,3 +57,40 @@ def test_ac20_inbox_unread_and_read(hub):
     assert b.get("/api/hub/unread").get_json()["messages"] == 2
     b.get(f"/api/hub/conversations/{conv}")
     assert [c for c in b.get("/api/hub/conversations").get_json()["conversations"] if c["id"] == conv][0]["unread"] == 0
+
+
+def test_ac20_long_history_and_older_pages_preserve_new_unread_messages(hub):
+    from datetime import timedelta
+    from uuid import UUID
+
+    from app.core.utils.time import utc_now
+    from app.features.hub.models import HubMessage
+
+    sender, recipient = hub.login("a_staff"), hub.login("b_staff")
+    conversation_id = _start(sender, hub.member(recipient)["id"])
+    url = f"/api/hub/conversations/{conversation_id}"
+    start = utc_now() - timedelta(minutes=20)
+    sender_id = UUID(hub.member(sender)["id"])
+    hub.db.add_all(
+        HubMessage(
+            org_id=hub.orgs["a"].id,
+            conversation_id=UUID(conversation_id),
+            sender_id=sender_id,
+            body=f"Message {i}",
+            created_at=start + timedelta(seconds=i // 2),
+        )
+        for i in range(503)
+    )
+    hub.db.commit()
+    page = recipient.get(url).get_json()
+    bodies = {m["body"] for m in page["messages"]}
+    assert "Message 502" in bodies and "Message 0" not in bodies
+    assert page["next_cursor"]
+    assert sender.post(f"{url}/messages", json={"body": "Arrived after first page"}).status_code == 201
+    while page["next_cursor"]:
+        page = recipient.get(url, query_string={"after": page["next_cursor"]}).get_json()
+        chunk = {m["body"] for m in page["messages"]}
+        assert not bodies.intersection(chunk)
+        bodies.update(chunk)
+    assert bodies == {f"Message {i}" for i in range(503)}
+    assert recipient.get("/api/hub/unread").get_json()["messages"] == 1

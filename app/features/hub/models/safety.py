@@ -1,6 +1,6 @@
 """Blocks, reports, in-app notifications and the moderation audit trail."""
 
-from sqlalchemy import CheckConstraint, Column, DateTime, Index, String, Text, UniqueConstraint
+from sqlalchemy import CheckConstraint, Column, DateTime, ForeignKey, Index, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from app.core.db.models.models import Base
@@ -58,6 +58,11 @@ class HubNotification(Base):
     id = pk()
     org_id = org_fk()  # the recipient's org
     member_id = member_fk(index=False)
+    actor_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("hub_members.id", name="fk_hub_notifications_actor", ondelete="CASCADE"),
+        nullable=True,
+    )
     kind = Column(String(20), nullable=False)
     title = Column(String(200), nullable=False)
     link = Column(String(300), nullable=True)

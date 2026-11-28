@@ -272,9 +272,13 @@ def list_requests(db: Session, viewer: Viewer, *, side: str) -> dict:
     if side == "received":
         if not viewer.can("hub.publish"):
             raise ForbiddenError("Your role can't handle your business's order requests.")
-        query = query.filter(HubOrderRequest.seller_org_id == viewer.org_id)
+        query = query.filter(
+            HubOrderRequest.seller_org_id == viewer.org_id, pillar_on_clause(HubOrderRequest.org_id, "offers")
+        )
     else:
-        query = query.filter(HubOrderRequest.requester_id == viewer.id)
+        query = query.filter(
+            HubOrderRequest.requester_id == viewer.id, pillar_on_clause(HubOrderRequest.seller_org_id, "offers")
+        )
     rows = query.order_by(HubOrderRequest.created_at.desc()).limit(100).all()
     offers = (
         {o.id: o for o in db.query(HubOffer).filter(HubOffer.id.in_({r.offer_id for r in rows})).all()} if rows else {}
@@ -288,7 +292,7 @@ def list_requests(db: Session, viewer: Viewer, *, side: str) -> dict:
 
 def update_request(db: Session, viewer: Viewer, request_id, status: str, note: str | None) -> dict:
     req = db.get(HubOrderRequest, parse_id(request_id))
-    if req is None or req.seller_org_id != viewer.org_id:
+    if req is None or req.seller_org_id != viewer.org_id or not pillar_on_for(db, req.org_id, "offers"):
         raise NotFoundError("Order request not found.")
     _require_publisher(viewer)
     req.status = status

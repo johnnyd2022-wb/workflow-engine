@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import secrets
+from datetime import timedelta
 from urllib.parse import parse_qs, quote, urlsplit
 
 from sqlalchemy import or_
@@ -141,28 +142,41 @@ def serialize(db: Session, story: HubStory, viewer=None, *, public: bool = False
     return data
 
 
-def _readable(db: Session, viewer, story_id) -> HubStory:
+def _available(db: Session, story_id) -> HubStory:
     story = db.get(HubStory, parse_id(story_id))
-    if story is None:
+    if story is None or not pillar_on_for(db, story.org_id, "stories"):
         raise NotFoundError("Story not found.")
-    if viewer.is_platform_admin or _is_manager_of(viewer, story):
-        return story
-    if story.status == "published" and pillar_on_for(db, story.org_id, "stories"):
+    return story
+
+
+def _readable(db: Session, viewer, story_id) -> HubStory:
+    story = _available(db, story_id)
+    if story.status == "published" or viewer.is_platform_admin or _is_manager_of(viewer, story):
         return story
     raise NotFoundError("Story not found.")
 
 
 def list_stories(db: Session, viewer) -> dict:
-    query = db.query(HubStory)
-    visible = (HubStory.status == "published") & pillar_on_clause(HubStory.org_id, "stories")
-    if viewer.is_platform_admin:
-        pass
-    elif viewer.can("hub.manage"):
-        query = query.filter(or_(visible, HubStory.org_id == viewer.org_id))
-    else:
+    query = db.query(HubStory).filter(pillar_on_clause(HubStory.org_id, "stories"))
+    if not viewer.is_platform_admin:
+        visible = HubStory.status == "published"
+        if viewer.can("hub.manage"):
+            visible = or_(visible, HubStory.org_id == viewer.org_id)
         query = query.filter(visible)
     rows = query.order_by(HubStory.published_at.desc().nullsfirst(), HubStory.created_at.desc()).limit(100).all()
     return {"stories": [serialize(db, s, viewer) for s in rows], "is_admin": viewer.is_platform_admin}
+
+
+def for_business(db: Session, viewer, org_id) -> list[dict]:
+    if not viewer.pillar("stories") or not pillar_on_for(db, org_id, "stories"):
+        return []
+    rows = (
+        db.query(HubStory.id, HubStory.title, HubStory.summary)
+        .filter(HubStory.org_id == org_id, HubStory.status == "published")
+        .order_by(HubStory.published_at.desc(), HubStory.id.desc())
+        .limit(50)
+    )
+    return [{"id": str(row.id), "title": row.title, "summary": row.summary} for row in rows]
 
 
 def get(db: Session, viewer, story_id) -> dict:
@@ -177,6 +191,8 @@ def _require_admin(viewer) -> None:
 def create(db: Session, viewer, values: dict) -> dict:
     _require_admin(viewer)
     profile = _featured(db, values["business_id"])
+    if not pillar_on_for(db, profile.org_id, "stories"):
+        raise NotFoundError("Business not found.")
     story = HubStory(
         org_id=profile.org_id,
         slug=_slugify(values["title"]),
@@ -197,14 +213,13 @@ def create(db: Session, viewer, values: dict) -> dict:
 
 def update(db: Session, viewer, story_id, values: dict) -> dict:
     _require_admin(viewer)
-    story = db.get(HubStory, parse_id(story_id))
-    if story is None:
-        raise NotFoundError("Story not found.")
+    story = _available(db, story_id)
     if story.status == "withdrawn":
         raise ConflictError("The business withdrew this story. Reopen it as a draft first.")
     if story.status == "awaiting_approval":
         # The business must approve the version it was shown, not one changed under it.
         raise ConflictError("The business is reviewing this story. Wait for their answer before changing it.")
+    _lock_revision(db, story)
     for key in ("title", "summary", "body", "visibility"):
         if key in values:
             setattr(story, key, values[key])
@@ -216,7 +231,7 @@ def update(db: Session, viewer, story_id, values: dict) -> dict:
         story.approved_at = None
         story.approved_by_user_id = None
         _hide_post(db, story)
-        _notify_managers(db, story, f"Biz-e changed the story about you: {story.title}. Please review it.")
+        _notify_managers(db, viewer, story, f"Biz-e changed the story about you: {story.title}. Please review it.")
     audit(db, viewer, "story_updated", "story", story.id, {})
     db.commit()
     return serialize(db, story, viewer)
@@ -228,28 +243,27 @@ def _managers(db: Session, org_id):
     return managers_of(db, org_id)
 
 
-def _notify_managers(db: Session, story: HubStory, title: str) -> None:
+def _notify_managers(db: Session, viewer, story: HubStory, title: str) -> None:
     for member in _managers(db, story.org_id):
-        notify(db, member, "story", title, f"/hub/stories/{story.id}")
+        notify(db, member, "story", title, f"/hub/stories/{story.id}", actor=viewer.id)
 
 
 def request_approval(db: Session, viewer, story_id) -> dict:
     _require_admin(viewer)
-    story = db.get(HubStory, parse_id(story_id))
-    if story is None:
-        raise NotFoundError("Story not found.")
+    story = _available(db, story_id)
     if story.status not in ("draft", "changes_requested"):
         raise ConflictError("Only a draft can be sent for approval.")
+    _lock_revision(db, story)
     story.status = "awaiting_approval"
-    _notify_managers(db, story, f"Biz-e wrote a story about your business: {story.title}. Please review it.")
+    _notify_managers(db, viewer, story, f"Biz-e wrote a story about your business: {story.title}. Please review it.")
     audit(db, viewer, "story_sent_for_approval", "story", story.id, {})
     db.commit()
     return serialize(db, story, viewer)
 
 
 def _require_featured_manager(db: Session, viewer, story_id) -> HubStory:
-    story = db.get(HubStory, parse_id(story_id))
-    if story is None or story.org_id != viewer.org_id:
+    story = _available(db, story_id)
+    if story.org_id != viewer.org_id:
         raise NotFoundError("Story not found.")
     if not viewer.can("hub.manage"):
         raise ForbiddenError("Your role can't approve stories for your business.")
@@ -262,6 +276,7 @@ def decide(db: Session, viewer, story_id, *, approve: bool, note: str | None) ->
     story = _require_featured_manager(db, viewer, story_id)
     if story.status != "awaiting_approval":
         raise ConflictError("This story isn't waiting for approval.")
+    _lock_revision(db, story)
     story.status = "approved" if approve else "changes_requested"
     story.approval_note = note
     if approve:
@@ -273,11 +288,8 @@ def decide(db: Session, viewer, story_id, *, approve: bool, note: str | None) ->
 
 
 def withdraw(db: Session, viewer, story_id, note: str | None) -> dict:
-    story = db.get(HubStory, parse_id(story_id))
-    if story is None:
-        raise NotFoundError("Story not found.")
-    if not viewer.is_platform_admin:
-        story = _require_featured_manager(db, viewer, story_id)
+    story = _available(db, story_id) if viewer.is_platform_admin else _require_featured_manager(db, viewer, story_id)
+    _lock_revision(db, story)
     story.status = "withdrawn"
     story.approval_note = note
     _hide_post(db, story)
@@ -288,9 +300,10 @@ def withdraw(db: Session, viewer, story_id, note: str | None) -> dict:
 
 def reopen(db: Session, viewer, story_id) -> dict:
     _require_admin(viewer)
-    story = db.get(HubStory, parse_id(story_id))
-    if story is None or story.status != "withdrawn":
+    story = _available(db, story_id)
+    if story.status != "withdrawn":
         raise NotFoundError("Story not found.")
+    _lock_revision(db, story)
     story.status = "draft"
     story.approved_at = story.approved_by_user_id = None
     audit(db, viewer, "story_reopened", "story", story.id, {})
@@ -300,11 +313,10 @@ def reopen(db: Session, viewer, story_id) -> dict:
 
 def publish(db: Session, viewer, story_id) -> dict:
     _require_admin(viewer)
-    story = db.get(HubStory, parse_id(story_id))
-    if story is None:
-        raise NotFoundError("Story not found.")
+    story = _available(db, story_id)
     if story.status != "approved":
         raise ConflictError("The featured business must approve this story before it is published.")
+    _lock_revision(db, story)
     story.status = "published"
     story.published_at = story.published_at or utc_now()
     existing = db.query(HubPost).filter(HubPost.story_id == story.id).first()
@@ -319,11 +331,22 @@ def publish(db: Session, viewer, story_id) -> dict:
             )
         )
     else:
+        existing.body = story.summary or story.title
         existing.removed_at = None
     audit(db, viewer, "story_published", "story", story.id, {"visibility": story.visibility})
     db.commit()
     logger.info("hub.story_published", story_id=str(story.id), visibility=story.visibility)
     return serialize(db, story, viewer)
+
+
+def _lock_revision(db: Session, story: HubStory) -> None:
+    """Lock the story and ensure consent still applies to the revision this request read."""
+    revision = story.updated_at
+    status = story.status
+    db.refresh(story, with_for_update=True)
+    if story.updated_at != revision or story.status != status:
+        raise ConflictError("This story changed. Reload it and try again.")
+    story.updated_at = max(utc_now(), revision + timedelta(microseconds=1))
 
 
 def _hide_post(db: Session, story: HubStory) -> None:
@@ -341,4 +364,7 @@ def public_story(db: Session, slug: str) -> dict:
         or not pillar_on_for(db, story.org_id, "stories")
     ):
         raise NotFoundError("Story not found.")
-    return serialize(db, story, public=True)
+    return serialize(db, story, public=True) | {
+        "offers_enabled": pillar_on_for(db, story.org_id, "offers"),
+        "dms_enabled": pillar_on_for(db, story.org_id, "dms"),
+    }
