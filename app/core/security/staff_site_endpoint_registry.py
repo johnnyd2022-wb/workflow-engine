@@ -336,6 +336,10 @@ ENDPOINT_COVERAGE = {
     ("go_live.create_opening_stock", "POST"): "blocked",
     ("go_live.get_go_live", "GET"): "blocked",
     ("go_live.go_live_page", "GET"): "blocked",
+    # Real time (spec .agents/specs/pulse.md): a ticket binds a principal to topics; blocked for
+    # selected staff until their subject/projection audit decides which topics they may hear.
+    ("realtime.issue_ticket", "POST"): "blocked",
+    ("realtime.ping", "POST"): "blocked",
     ("data_export.download_records", "GET"): "blocked",
     ("getting_started.get_getting_started", "GET"): "blocked",
     ("recalls.open_recall", "POST"): "blocked",
