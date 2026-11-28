@@ -1,0 +1,1275 @@
+# OpenAPI overlay: the hub domain. Producer Hub (spec .agents/specs/producer-hub.md).
+# Every Hub route is closed to assistant tokens (no x-bize.mcp entry), and every response carries only
+# Hub profile fields: never another organisation's operational data.
+operations:
+  hub_api_list_blocks:
+    summary: Members you've blocked
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required:
+        - blocked
+        properties:
+          blocked:
+            type: array
+            items:
+              type: object
+              additionalProperties: false
+              required:
+              - id
+              - name
+              properties:
+                id: &id002
+                  type: string
+                  format: uuid
+                name: &id003
+                  type: string
+      description: Members you've blocked.
+  hub_api_block_member:
+    summary: Block a member
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required:
+        - blocked
+        properties:
+          blocked: &id001
+            type: boolean
+      description: Block a member.
+    errors:
+    - 400
+    - 404
+  hub_api_unblock_member:
+    summary: Unblock a member
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required:
+        - blocked
+        properties:
+          blocked: *id001
+      description: Unblock a member.
+  hub_api_get_my_business:
+    summary: Your business's Hub profile
+    response:
+      schema:
+        $ref: '#/components/schemas/HubBusiness'
+      description: Your business's Hub profile.
+  hub_api_update_my_business:
+    summary: Edit your business's Hub profile
+    response:
+      schema:
+        $ref: '#/components/schemas/HubBusiness'
+      description: Edit your business's Hub profile.
+    errors:
+    - 400
+  hub_api_list_business_members:
+    summary: Your business's people in Hub
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required:
+        - members
+        properties:
+          members:
+            type: array
+            items:
+              type: object
+              additionalProperties: true
+      description: Your business's people in Hub.
+  hub_api_set_business_member_suspension:
+    summary: Suspend or restore a colleague's Hub access
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required:
+        - id
+        - suspended
+        properties:
+          id: *id002
+          suspended: *id001
+      description: Suspend or restore a colleague's Hub access.
+    errors:
+    - 400
+    - 404
+  hub_api_list_businesses:
+    summary: Businesses in Hub
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required:
+        - businesses
+        properties:
+          businesses:
+            type: array
+            items:
+              $ref: '#/components/schemas/HubBusinessCard'
+      description: Businesses in Hub.
+  hub_api_get_business:
+    summary: A business's Hub profile
+    response:
+      schema:
+        $ref: '#/components/schemas/HubBusiness'
+      description: A business's Hub profile.
+    errors:
+    - 404
+  hub_api_update_comment:
+    summary: Edit your comment
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required:
+        - id
+        - body
+        - edited
+        properties:
+          id: *id002
+          body: *id003
+          edited: *id001
+      description: Edit your comment.
+    errors:
+    - 400
+    - 404
+  hub_api_delete_comment:
+    summary: Delete your comment
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required:
+        - deleted
+        properties:
+          deleted: *id001
+      description: Delete your comment.
+    errors:
+    - 404
+  hub_api_list_conversations:
+    summary: Your conversations
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required:
+        - conversations
+        properties:
+          conversations:
+            type: array
+            items:
+              $ref: '#/components/schemas/HubConversation'
+      description: Your conversations.
+  hub_api_start_conversation:
+    summary: Start a conversation
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required:
+        - id
+        properties:
+          id: *id002
+      description: Start a conversation.
+    errors:
+    - 400
+    - 403
+  hub_api_get_conversation:
+    summary: Messages in a conversation
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required:
+        - id
+        - with
+        - can_reply
+        - messages
+        properties:
+          id: *id002
+          with:
+            $ref: '#/components/schemas/HubMemberCard'
+          can_reply: *id001
+          messages:
+            type: array
+            items:
+              $ref: '#/components/schemas/HubMessage'
+      description: Messages in a conversation.
+    errors:
+    - 404
+  hub_api_send_message:
+    summary: Send a message
+    response:
+      schema:
+        $ref: '#/components/schemas/HubMessage'
+      description: Send a message.
+    errors:
+    - 400
+    - 403
+    - 404
+  hub_api_list_events:
+    summary: Upcoming events
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required:
+        - events
+        properties:
+          events:
+            type: array
+            items:
+              $ref: '#/components/schemas/HubEvent'
+      description: Upcoming events.
+  hub_api_create_event:
+    summary: Create an event
+    response:
+      schema:
+        $ref: '#/components/schemas/HubEvent'
+      description: Create an event.
+    errors:
+    - 400
+  hub_api_get_event:
+    summary: One event
+    response:
+      schema:
+        $ref: '#/components/schemas/HubEvent'
+      description: One event.
+    errors:
+    - 404
+  hub_api_update_event:
+    summary: Edit your event
+    response:
+      schema:
+        $ref: '#/components/schemas/HubEvent'
+      description: Edit your event.
+    errors:
+    - 400
+    - 404
+  hub_api_cancel_event:
+    summary: Cancel your event
+    response:
+      schema:
+        $ref: '#/components/schemas/HubEvent'
+      description: Cancel your event.
+    errors:
+    - 404
+  hub_api_rsvp_event:
+    summary: RSVP to an event
+    response:
+      schema:
+        $ref: '#/components/schemas/HubEvent'
+      description: RSVP to an event.
+    errors:
+    - 400
+    - 404
+    - 409
+  hub_api_get_feed:
+    summary: The newsfeed
+    response:
+      schema:
+        $ref: '#/components/schemas/HubPostPage'
+      description: The newsfeed.
+    errors:
+    - 400
+  hub_api_list_groups:
+    summary: Groups
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required:
+        - groups
+        - is_admin
+        properties:
+          groups:
+            type: array
+            items:
+              $ref: '#/components/schemas/HubGroup'
+          is_admin: *id001
+      description: Groups.
+  hub_api_create_group:
+    summary: Propose or create a group
+    response:
+      schema:
+        $ref: '#/components/schemas/HubGroup'
+      description: Propose or create a group.
+    errors:
+    - 400
+    - 409
+  hub_api_get_group:
+    summary: One group
+    response:
+      schema:
+        $ref: '#/components/schemas/HubGroup'
+      description: One group.
+    errors:
+    - 404
+  hub_api_archive_group:
+    summary: Archive a group
+    response:
+      schema:
+        $ref: '#/components/schemas/HubGroup'
+      description: Archive a group.
+    errors:
+    - 404
+  hub_api_decide_group:
+    summary: Approve or reject a group
+    response:
+      schema:
+        $ref: '#/components/schemas/HubGroup'
+      description: Approve or reject a group.
+    errors:
+    - 400
+    - 404
+  hub_api_join_group:
+    summary: Join a group
+    response:
+      schema:
+        $ref: '#/components/schemas/HubGroup'
+      description: Join a group.
+    errors:
+    - 404
+    - 409
+  hub_api_leave_group:
+    summary: Leave a group
+    response:
+      schema:
+        $ref: '#/components/schemas/HubGroup'
+      description: Leave a group.
+    errors:
+    - 404
+  hub_api_list_group_posts:
+    summary: Posts in a group
+    response:
+      schema:
+        $ref: '#/components/schemas/HubPostPage'
+      description: Posts in a group.
+    errors:
+    - 404
+  hub_api_list_my_groups:
+    summary: Groups you belong to
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required:
+        - groups
+        properties:
+          groups:
+            type: array
+            items:
+              type: object
+              additionalProperties: false
+              required:
+              - id
+              - name
+              properties:
+                id: *id002
+                name: *id003
+      description: Groups you belong to.
+  hub_api_get_me:
+    summary: Your Hub profile
+    response:
+      schema:
+        $ref: '#/components/schemas/HubMe'
+      description: Your Hub profile.
+  hub_api_update_me:
+    summary: Edit your Hub profile
+    response:
+      schema:
+        $ref: '#/components/schemas/HubMe'
+      description: Edit your Hub profile.
+    errors:
+    - 400
+  hub_api_update_notification_preferences:
+    summary: Notification preferences
+    response:
+      schema:
+        $ref: '#/components/schemas/HubMe'
+      description: Notification preferences.
+    errors:
+    - 400
+  hub_api_list_members:
+    summary: The member directory
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required:
+        - members
+        - page
+        - pages
+        - total
+        properties:
+          members:
+            type: array
+            items:
+              $ref: '#/components/schemas/HubMemberCard'
+          page: &id004
+            type: integer
+          pages: *id004
+          total: *id004
+      description: The member directory.
+    errors:
+    - 400
+  hub_api_get_member:
+    summary: One member
+    response:
+      schema:
+        type: object
+        additionalProperties: true
+        required:
+        - id
+        - name
+        properties:
+          id: &id006
+            type:
+            - string
+            - 'null'
+            format: uuid
+          name: *id003
+          bio: &id005
+            type:
+            - string
+            - 'null'
+          me: *id001
+          can_message: *id001
+      description: One member.
+    errors:
+    - 404
+  hub_api_list_moderation_audit:
+    summary: Hub admin actions
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required:
+        - events
+        properties:
+          events:
+            type: array
+            items:
+              type: object
+              additionalProperties: true
+      description: Hub admin actions.
+  hub_api_set_platform_suspension:
+    summary: Suspend or restore a member across Hub
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required:
+        - id
+        - suspended
+        properties:
+          id: *id002
+          suspended: *id001
+      description: Suspend or restore a member across Hub.
+    errors:
+    - 400
+    - 404
+  hub_api_list_moderation_reports:
+    summary: The moderation queue
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required:
+        - reports
+        properties:
+          reports:
+            type: array
+            items:
+              type: object
+              additionalProperties: true
+      description: The moderation queue.
+    errors:
+    - 400
+  hub_api_resolve_moderation_report:
+    summary: Resolve a report
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required:
+        - id
+        - status
+        properties:
+          id: *id002
+          status: *id003
+      description: Resolve a report.
+    errors:
+    - 400
+    - 404
+    - 409
+  hub_api_list_notifications:
+    summary: Your notifications
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required:
+        - notifications
+        properties:
+          notifications:
+            type: array
+            items:
+              $ref: '#/components/schemas/HubNotification'
+      description: Your notifications.
+  hub_api_mark_notification_read:
+    summary: Mark a notification read
+    response:
+      schema:
+        $ref: '#/components/schemas/HubUnread'
+      description: Mark a notification read.
+  hub_api_mark_notifications_read:
+    summary: Mark all notifications read
+    response:
+      schema:
+        $ref: '#/components/schemas/HubUnread'
+      description: Mark all notifications read.
+  hub_api_list_offers:
+    summary: Member offers
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required:
+        - offers
+        - next
+        properties:
+          offers:
+            type: array
+            items:
+              $ref: '#/components/schemas/HubOffer'
+          next: *id005
+      description: Member offers.
+    errors:
+    - 400
+  hub_api_create_offer:
+    summary: Publish a member offer
+    response:
+      schema:
+        $ref: '#/components/schemas/HubOffer'
+      description: Publish a member offer.
+    errors:
+    - 400
+  hub_api_get_offer:
+    summary: One member offer
+    response:
+      schema:
+        $ref: '#/components/schemas/HubOffer'
+      description: One member offer.
+    errors:
+    - 404
+  hub_api_update_offer:
+    summary: Edit your offer
+    response:
+      schema:
+        $ref: '#/components/schemas/HubOffer'
+      description: Edit your offer.
+    errors:
+    - 400
+    - 404
+  hub_api_create_order_request:
+    summary: Request to order
+    response:
+      schema:
+        $ref: '#/components/schemas/HubOrderRequest'
+      description: Request to order.
+    errors:
+    - 400
+    - 404
+    - 409
+  hub_api_set_offer_status:
+    summary: List, withdraw or draft an offer
+    response:
+      schema:
+        $ref: '#/components/schemas/HubOffer'
+      description: List, withdraw or draft an offer.
+    errors:
+    - 400
+    - 404
+    - 409
+  hub_api_list_order_requests:
+    summary: Order requests
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required:
+        - requests
+        properties:
+          requests:
+            type: array
+            items:
+              $ref: '#/components/schemas/HubOrderRequest'
+      description: Order requests.
+    errors:
+    - 400
+  hub_api_update_order_request:
+    summary: Answer an order request
+    response:
+      schema:
+        $ref: '#/components/schemas/HubOrderRequest'
+      description: Answer an order request.
+    errors:
+    - 400
+    - 404
+  hub_api_create_post:
+    summary: Post to the feed
+    response:
+      schema:
+        $ref: '#/components/schemas/HubPost'
+      description: Post to the feed.
+    errors:
+    - 400
+    - 403
+  hub_api_get_post:
+    summary: One post
+    response:
+      schema:
+        $ref: '#/components/schemas/HubPost'
+      description: One post.
+    errors:
+    - 404
+  hub_api_update_post:
+    summary: Edit your post
+    response:
+      schema:
+        $ref: '#/components/schemas/HubPost'
+      description: Edit your post.
+    errors:
+    - 400
+    - 404
+  hub_api_delete_post:
+    summary: Delete your post
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required:
+        - deleted
+        properties:
+          deleted: *id001
+      description: Delete your post.
+    errors:
+    - 404
+  hub_api_list_post_comments:
+    summary: Comments on a post
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required:
+        - comments
+        properties:
+          comments:
+            type: array
+            items:
+              $ref: '#/components/schemas/HubComment'
+      description: Comments on a post.
+    errors:
+    - 404
+  hub_api_create_post_comment:
+    summary: Comment on a post
+    response:
+      schema:
+        $ref: '#/components/schemas/HubComment'
+      description: Comment on a post.
+    errors:
+    - 400
+    - 404
+  hub_api_toggle_post_reaction:
+    summary: React to a post
+    response:
+      schema:
+        $ref: '#/components/schemas/HubPost'
+      description: React to a post.
+    errors:
+    - 400
+    - 404
+  hub_api_create_report:
+    summary: Report something to Hub admins
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required:
+        - id
+        - status
+        properties:
+          id: *id002
+          status: *id003
+      description: Report something to Hub admins.
+    errors:
+    - 400
+    - 404
+    - 409
+  hub_api_list_stories:
+    summary: Producer stories
+    response:
+      schema:
+        type: object
+        additionalProperties: false
+        required:
+        - stories
+        - is_admin
+        properties:
+          stories:
+            type: array
+            items:
+              $ref: '#/components/schemas/HubStory'
+          is_admin: *id001
+      description: Producer stories.
+  hub_api_create_story:
+    summary: Write a producer story
+    response:
+      schema:
+        $ref: '#/components/schemas/HubStory'
+      description: Write a producer story.
+    errors:
+    - 400
+  hub_api_get_story:
+    summary: One producer story
+    response:
+      schema:
+        $ref: '#/components/schemas/HubStory'
+      description: One producer story.
+    errors:
+    - 404
+  hub_api_update_story:
+    summary: Edit a story
+    response:
+      schema:
+        $ref: '#/components/schemas/HubStory'
+      description: Edit a story.
+    errors:
+    - 400
+    - 404
+    - 409
+  hub_api_decide_story:
+    summary: Approve a story or ask for changes
+    response:
+      schema:
+        $ref: '#/components/schemas/HubStory'
+      description: Approve a story or ask for changes.
+    errors:
+    - 404
+    - 409
+  hub_api_publish_story:
+    summary: Publish an approved story
+    response:
+      schema:
+        $ref: '#/components/schemas/HubStory'
+      description: Publish an approved story.
+    errors:
+    - 404
+    - 409
+  hub_api_reopen_story:
+    summary: Reopen a withdrawn story
+    response:
+      schema:
+        $ref: '#/components/schemas/HubStory'
+      description: Reopen a withdrawn story.
+    errors:
+    - 404
+  hub_api_request_story_approval:
+    summary: Send a story for approval
+    response:
+      schema:
+        $ref: '#/components/schemas/HubStory'
+      description: Send a story for approval.
+    errors:
+    - 404
+    - 409
+  hub_api_withdraw_story:
+    summary: Withdraw a story
+    response:
+      schema:
+        $ref: '#/components/schemas/HubStory'
+      description: Withdraw a story.
+    errors:
+    - 404
+  hub_api_get_unread:
+    summary: Unread counts
+    response:
+      schema:
+        $ref: '#/components/schemas/HubUnread'
+      description: Unread counts.
+schemas:
+  HubBusinessCard:
+    type:
+    - object
+    - 'null'
+    additionalProperties: false
+    required:
+    - id
+    - name
+    - initials
+    - active
+    properties:
+      id: *id002
+      name: *id003
+      tagline: *id005
+      region: *id005
+      industry: *id005
+      initials: *id003
+      active: *id001
+    description: 'A business as Hub shows it: only fields it published to Hub, never operational data.'
+  HubMemberCard:
+    type: object
+    additionalProperties: false
+    required:
+    - id
+    - name
+    - initials
+    - active
+    - business
+    properties:
+      id: *id006
+      name: *id003
+      job_title: *id005
+      initials: *id003
+      active: *id001
+      business:
+        $ref: '#/components/schemas/HubBusinessCard'
+  HubOffer:
+    type: object
+    additionalProperties: false
+    required:
+    - id
+    - title
+    - kind
+    - state
+    - product_name
+    - product_details
+    - pack_size
+    - price
+    - currency
+    - regular_price
+    - availability
+    - quantity_available
+    - eligibility
+    - eligibility_note
+    - starts_at
+    - expires_at
+    - ordering_terms
+    - delivery_terms
+    - order_mode
+    - checkout_url
+    - business
+    - mine
+    - created_at
+    properties:
+      id: *id002
+      title: *id003
+      kind:
+        type: string
+        enum:
+        - member_price
+        - surplus
+        - limited_release
+        - early_access
+        - bundle
+      state:
+        type: string
+        enum:
+        - draft
+        - live
+        - scheduled
+        - expired
+        - withdrawn
+        - removed
+      product_name: *id003
+      product_details: *id005
+      pack_size: *id005
+      price:
+        type: string
+        description: Decimal string.
+      currency: *id003
+      regular_price: *id005
+      availability: *id005
+      quantity_available:
+        type:
+        - integer
+        - 'null'
+      eligibility: *id003
+      eligibility_note: *id005
+      starts_at: &id007
+        type:
+        - string
+        - 'null'
+        format: date-time
+      expires_at: *id007
+      ordering_terms: *id005
+      delivery_terms: *id005
+      order_mode:
+        type: string
+        enum:
+        - checkout_link
+        - order_request
+      checkout_url: *id005
+      business:
+        $ref: '#/components/schemas/HubBusinessCard'
+      mine: *id001
+      created_at: *id007
+  HubOrderRequest:
+    type: object
+    additionalProperties: false
+    required:
+    - id
+    - offer
+    - requester
+    - quantity
+    - message
+    - status
+    - seller_note
+    - created_at
+    properties:
+      id: *id002
+      offer:
+        type: object
+        additionalProperties: false
+        required:
+        - id
+        - title
+        - business
+        properties:
+          id: *id002
+          title: *id003
+          business:
+            $ref: '#/components/schemas/HubBusinessCard'
+      requester:
+        $ref: '#/components/schemas/HubMemberCard'
+      quantity: *id004
+      message: *id005
+      status:
+        type: string
+        enum:
+        - new
+        - accepted
+        - declined
+        - fulfilled
+      seller_note: *id005
+      created_at: *id007
+  HubPost:
+    type: object
+    additionalProperties: false
+    required:
+    - id
+    - kind
+    - body
+    - author
+    - mine
+    - group
+    - offer
+    - story_id
+    - comment_count
+    - reactions
+    - my_reactions
+    - edited
+    - created_at
+    properties:
+      id: *id002
+      kind:
+        type: string
+        enum:
+        - update
+        - launch
+        - question
+        - offer
+        - story
+      body: *id003
+      author:
+        $ref: '#/components/schemas/HubMemberCard'
+      mine: *id001
+      group:
+        type:
+        - object
+        - 'null'
+      offer:
+        type:
+        - object
+        - 'null'
+      story_id: *id006
+      comment_count: *id004
+      reactions:
+        type: object
+        additionalProperties:
+          type: integer
+      my_reactions:
+        type: array
+        items: *id003
+      edited: *id001
+      created_at: *id007
+  HubComment:
+    type: object
+    additionalProperties: false
+    required:
+    - id
+    - body
+    - author
+    - mine
+    - edited
+    - created_at
+    properties:
+      id: *id002
+      body: *id003
+      author:
+        $ref: '#/components/schemas/HubMemberCard'
+      mine: *id001
+      edited: *id001
+      created_at: *id007
+  HubGroup:
+    type: object
+    additionalProperties: false
+    required:
+    - id
+    - name
+    - category
+    - status
+    - member_count
+    - joined
+    properties:
+      id: *id002
+      name: *id003
+      category:
+        type: string
+        enum:
+        - industry
+        - region
+        - interest
+        - collaboration
+      description: *id005
+      status:
+        type: string
+        enum:
+        - proposed
+        - active
+        - rejected
+        - archived
+      member_count: *id004
+      joined: *id001
+      proposed_by_me: *id001
+      decision_note: *id005
+      created_at: *id007
+      members:
+        type: array
+        items:
+          $ref: '#/components/schemas/HubMemberCard'
+  HubEvent:
+    type: object
+    additionalProperties: false
+    required:
+    - id
+    - title
+    - kind
+    - starts_at
+    - cancelled
+    - host
+    - counts
+    properties:
+      id: *id002
+      title: *id003
+      kind:
+        type: string
+        enum:
+        - tasting
+        - visit
+        - workshop
+        - social
+        - other
+      description: *id005
+      starts_at: *id007
+      ends_at: *id007
+      location: *id005
+      capacity:
+        type:
+        - integer
+        - 'null'
+      cancelled: *id001
+      host:
+        $ref: '#/components/schemas/HubMemberCard'
+      mine: *id001
+      group:
+        type:
+        - object
+        - 'null'
+      counts:
+        type: object
+        additionalProperties: false
+        required:
+        - going
+        - maybe
+        - not_going
+        properties:
+          going: *id004
+          maybe: *id004
+          not_going: *id004
+      my_rsvp: *id005
+      going:
+        type: array
+        items:
+          $ref: '#/components/schemas/HubMemberCard'
+  HubStory:
+    type: object
+    additionalProperties: true
+    required:
+    - id
+    - slug
+    - title
+    - visibility
+    properties:
+      id: *id002
+      slug: *id003
+      title: *id003
+      summary: *id005
+      paragraphs:
+        type: array
+        items: *id003
+      media:
+        type: array
+        items:
+          type: object
+          additionalProperties: false
+          required:
+          - kind
+          - title
+          - embed
+          properties:
+            kind: *id003
+            title: *id005
+            embed: *id003
+      visibility:
+        type: string
+        enum:
+        - members
+        - public
+      status: *id003
+      published_at: *id007
+      business:
+        $ref: '#/components/schemas/HubBusinessCard'
+      can_edit: *id001
+      can_approve: *id001
+  HubConversation:
+    type: object
+    additionalProperties: false
+    required:
+    - id
+    - with
+    - can_reply
+    - last_message
+    - last_from_me
+    - last_message_at
+    - unread
+    properties:
+      id: *id002
+      with:
+        $ref: '#/components/schemas/HubMemberCard'
+      can_reply: *id001
+      last_message: *id005
+      last_from_me: *id001
+      last_message_at: *id007
+      unread: *id004
+  HubMessage:
+    type: object
+    additionalProperties: false
+    required:
+    - id
+    - body
+    - mine
+    - created_at
+    properties:
+      id: *id002
+      body: *id003
+      mine: *id001
+      created_at: *id007
+  HubNotification:
+    type: object
+    additionalProperties: false
+    required:
+    - id
+    - kind
+    - title
+    - link
+    - read
+    - created_at
+    properties:
+      id: *id002
+      kind: *id003
+      title: *id003
+      link: *id005
+      read: *id001
+      created_at: *id007
+  HubUnread:
+    type: object
+    additionalProperties: false
+    required:
+    - notifications
+    properties:
+      notifications: *id004
+      messages: *id004
+  HubMe:
+    type: object
+    additionalProperties: true
+    required:
+    - id
+    - display_name
+    - notification_prefs
+    - can_publish
+    - is_platform_admin
+    - pillars
+    properties:
+      id: *id002
+      display_name: *id003
+      job_title: *id005
+      bio: *id005
+      initials: *id003
+      business:
+        $ref: '#/components/schemas/HubBusinessCard'
+      notification_prefs:
+        type: object
+        additionalProperties: *id001
+      can_publish: *id001
+      can_manage_business: *id001
+      can_manage_members: *id001
+      is_platform_admin: *id001
+      pillars:
+        type: object
+        additionalProperties: *id001
+        description: Which Hub pillars are switched on for your business.
+  HubBusiness:
+    type: object
+    additionalProperties: true
+    required:
+    - id
+    - name
+    properties:
+      id: *id002
+      name: *id003
+      about: *id005
+      website: *id005
+      mine: *id001
+      can_edit: *id001
+      members:
+        type: array
+        items:
+          $ref: '#/components/schemas/HubMemberCard'
+  HubPostPage:
+    type: object
+    additionalProperties: false
+    required:
+    - posts
+    - next
+    properties:
+      posts:
+        type: array
+        items:
+          $ref: '#/components/schemas/HubPost'
+      next: *id005
