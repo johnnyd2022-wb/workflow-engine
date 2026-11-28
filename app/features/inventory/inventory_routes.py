@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
-from flask import g, jsonify, render_template, request
+from flask import g, jsonify, render_template, request, url_for
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
 
@@ -19,6 +19,7 @@ from app.core.db.models.execution import Execution
 from app.core.db.models.execution_step import ExecutionStep
 from app.core.db.models.inventory_item import InventoryItem, InventoryType
 from app.core.db.repositories.inventory_repo import InventoryRepository
+from app.core.db.repositories.product_image_repo import ProductImageRepository
 from app.core.domain.inventory_quantity_guard import (
     InventoryQuantityWriteReason,
     allow_inventory_quantity_write,
@@ -206,6 +207,14 @@ def register_routes(bp):
                     "next_cursor": next_cursor,
                 }
             ), 200
+
+        images = ProductImageRepository(db_session).inventory_images(
+            g.current_org_id, [item.id for item in items if item.inventory_type == InventoryType.FINAL_PRODUCT.value]
+        )
+        image_urls = {
+            item_id: url_for("core.get_inventory_product_image", item_id=item_id, v=version)
+            for item_id, (_, version) in images.items()
+        }
 
         # System findings per item (all checks) for UI: red border + reasons in dropdown
         findings_by_id = corechecks.get_system_findings_by_item(org_id, db_session)
@@ -615,6 +624,8 @@ def register_routes(bp):
                     "quantity": quantity_to_api_str(item.quantity),
                     "unit": item.unit,
                     "inventory_type": item.inventory_type,
+                    "product_image_url": image_urls.get(item.id),
+                    "product_image_id": str(images[item.id][0]) if item.id in images else None,
                     "barcode": item.barcode,
                     "supplier": item.supplier,
                     "purchase_date": item.purchase_date.isoformat() if item.purchase_date else None,
