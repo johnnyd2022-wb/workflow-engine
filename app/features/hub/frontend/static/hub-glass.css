@@ -212,7 +212,10 @@ html[data-spa-theme="dark"] .hub {
 .hub .hub-thread { display: flex; flex-direction: column; gap: 8px; padding: 6px 2px; max-height: min(60vh, 620px); overflow-y: auto; }
 .hub .hub-msg { max-width: min(78%, 560px); padding: 10px 14px; border-radius: 20px 20px 20px 6px; background: var(--hub-glass-strong); border: 1px solid var(--hub-rim-dim); color: var(--hub-ink); white-space: pre-wrap; overflow-wrap: anywhere; }
 .hub .hub-msg--mine { align-self: flex-end; border-radius: 20px 20px 6px 20px; background: var(--hub-accent); color: var(--hub-accent-ink); border-color: transparent; }
-.hub .hub-msg small { display: block; margin-top: 4px; font-size: 11.5px; opacity: .75; }
+.hub .hub-msg__meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; }
+.hub .hub-msg__meta small { font-size: 11.5px; opacity: .75; }
+.hub .hub-msg__report { min-height: 28px; padding: 0 4px; border: 0; background: none; color: var(--hub-muted); font: inherit; font-size: 12px; text-decoration: underline; cursor: pointer; }
+.hub .hub-msg__report:hover { color: var(--hub-ink); }
 
 /* Events */
 .hub .hub-date { width: 56px; flex: none; text-align: center; border-radius: 16px; padding: 6px 0; background: var(--hub-glass-strong); border: 1px solid var(--hub-rim-dim); }
@@ -289,7 +292,7 @@ html[data-spa-theme="dark"] .hub {
 @media (max-width: 720px) {
   .hub { --hub-pad: 18px; --hub-dock-h: 76px; border-radius: 0; margin: 0 calc(-1 * var(--spa-column-inset, 0px)); padding: 8px 12px calc(110px + env(safe-area-inset-bottom)); min-height: 100vh; }
   .hub .hub-top { flex-wrap: wrap; border-radius: 26px; padding: 6px 6px 6px 12px; top: 6px; }
-  .hub .hub-nav { order: 3; flex: 1 1 100%; justify-content: flex-start; margin: 2px -2px 0; }
+  .hub .hub-nav { order: 3; flex: 1 1 100%; flex-wrap: wrap; justify-content: center; overflow: visible; margin: 2px -2px 0; }
   .hub .hub-top__icons { margin-left: auto; }
   .hub .hub-h1 { font-size: 24px; }
   .hub .hub-head .hub-head__actions { display: none; }
@@ -302,10 +305,9 @@ html[data-spa-theme="dark"] .hub {
   .hub .hub-dock:not([hidden]) {
     display: flex; position: fixed; z-index: 40; left: 12px; right: 12px;
     bottom: calc(var(--spa-mobile-bottom-tab-height, 66px) + 10px + env(safe-area-inset-bottom));
-    gap: 8px; padding: 7px; border-radius: 26px; align-items: center;
+    gap: 6px; padding: 7px; border-radius: 26px; align-items: stretch; flex-wrap: wrap;
   }
-  .hub .hub-dock .hub-btn { flex: 1 1 0; min-width: 0; }
-  .hub .hub-dock .hub-btn span { overflow: hidden; text-overflow: ellipsis; }
+  .hub .hub-dock .hub-btn { flex: 1 1 auto; min-width: 0; max-width: 100%; padding: 4px 10px; gap: 6px; text-align: center; white-space: normal; }
   .hub.hub--public { padding-bottom: 40px; }
 }
 @media (max-width: 380px) {

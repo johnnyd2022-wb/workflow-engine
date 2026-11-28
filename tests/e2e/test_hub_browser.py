@@ -179,3 +179,90 @@ def test_phone_dock_posts_and_no_sideways_scroll(two_members):
     a.locator("[data-testid='hub-post-submit']").click()
     expect(a.locator(".hub-post", has_text="From my phone")).to_be_visible()
     assert a.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+def _api(page, method, path, body=None):
+    return page.evaluate("([method, path, body]) => Hub.api(method, path, body ?? undefined)", [method, path, body])
+
+
+def _grant_hub_admin(page):
+    from uuid import UUID
+
+    from app.core.db import db_session
+    from app.features.hub.models import HubMember, HubPlatformAdmin
+
+    member_id = UUID(_api(page, "GET", "/me")["id"])
+    db = db_session()
+    member = db.get(HubMember, member_id)
+    db.add(HubPlatformAdmin(user_id=member.user_id, org_id=member.org_id, granted_by="test"))
+    db.commit()
+
+
+def test_ac20_load_older_messages_and_report_the_selected_message(two_members):
+    first, second = two_members
+    for page in (first, second):
+        page.goto("/hub/messages")
+    recipient = _api(second, "GET", "/me")
+    conversation = _api(first, "POST", "/conversations", {"member_id": recipient["id"]})
+    url = f"/conversations/{conversation['id']}/messages"
+    original = _api(first, "POST", url, {"body": "The older message I want to report"})
+    first.evaluate(
+        """async ([url, count]) => {
+          for (let i = 0; i < count; i++) await Hub.api('POST', url, {body: 'A newer message ' + i});
+        }""",
+        [url, 50],
+    )
+
+    second.goto(f"/hub/messages/{conversation['id']}")
+    expect(second.get_by_text("A newer message 49", exact=True)).to_be_visible()
+    expect(second.get_by_text(original["body"], exact=True)).to_have_count(0)
+    second.get_by_role("button", name="Load older messages").click()
+    message = second.locator("[data-hub-message]", has_text=original["body"])
+    expect(message).to_be_visible()
+    message.get_by_role("button", name="Report message").click()
+    with second.expect_request("**/api/hub/reports") as sent:
+        second.get_by_role("button", name="Send report").click()
+    assert sent.value.post_data_json["target_id"] == original["id"]
+    expect(second.locator("[data-hub-toast]")).to_contain_text("A Hub admin will take a look")
+
+
+def test_ac37_business_and_published_story_link_to_each_other(two_members):
+    producer, editor = two_members
+    producer.goto("/hub/profile")
+    editor.goto("/hub/profile")
+    _grant_hub_admin(editor)
+    business_id = _api(producer, "GET", "/business")["id"]
+    story = _api(editor, "POST", "/stories", {"business_id": business_id, "title": "The makers of Ridge Gin"})
+    url = f"/stories/{story['id']}"
+    _api(editor, "POST", f"{url}/request-approval")
+    _api(producer, "POST", f"{url}/decision", {"approve": True})
+    _api(editor, "POST", f"{url}/publish")
+
+    editor.goto(f"/hub/businesses/{business_id}")
+    editor.get_by_role("link", name=story["title"]).click()
+    editor.wait_for_url(f"**/hub{url}")
+    business_link = editor.get_by_role("link").and_(editor.locator(f'a[href="/hub/businesses/{business_id}"]'))
+    business_link.click()
+    editor.wait_for_url(f"**/hub/businesses/{business_id}")
+
+
+def test_ac35_phone_pillar_navigation_and_group_actions_fit(two_members):
+    page, _ = two_members
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto("/hub/groups")
+    _grant_hub_admin(page)
+    group = _api(page, "POST", "/groups", {"name": "Shared bottling", "category": "interest"})
+    group_path = f"/groups/{group['id']}"
+    _api(page, "PUT", f"{group_path}/membership")
+    page.goto(f"/hub{group_path}")
+
+    nav = page.get_by_role("navigation", name="Hub", exact=True)
+    expect(nav.get_by_role("link", name="Stories")).to_be_visible()
+    assert nav.evaluate("el => el.scrollWidth <= el.clientWidth")
+    dock = page.locator("[data-hub-dock]")
+    for name in ("Post in group", "Leave group", "Archive"):
+        button = dock.get_by_role("button", name=name)
+        expect(button).to_be_visible()
+        assert button.evaluate("el => el.scrollWidth <= el.clientWidth")
+        assert button.locator("span").evaluate("el => el.scrollWidth <= el.clientWidth"), name
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")

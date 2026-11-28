@@ -450,6 +450,13 @@
       b.members.forEach(function (m) { people.appendChild(h('a', { class: 'hub-list__item', href: '/hub/members/' + m.id }, Hub.face(m, { href: false }), Hub.who(m))); });
       var rail = h('aside', { class: 'hub-rail' }, people);
       var mainCol = h('div', { class: 'hub-stack' }, info);
+      if (b.stories.length) {
+        mainCol.appendChild(h('div', { class: 'hub-card' }, h('h2', { class: 'hub-h2' }, 'Producer stories'),
+          b.stories.map(function (story) {
+            return h('a', { class: 'hub-list__item', href: '/hub/stories/' + story.id },
+              h('div', { class: 'hub-who hub-grow' }, h('b', null, story.title), story.summary ? h('small', null, story.summary) : null));
+          })));
+      }
       if (ctx.pillars.offers) {
         Hub.api('GET', '/offers?business=' + encodeURIComponent(b.id)).then(function (data) {
           var card = h('div', { class: 'hub-card' }, h('h2', { class: 'hub-h2' }, 'Member offers'));
@@ -481,8 +488,25 @@
   P.conversation = function (ctx) {
     return Hub.api('GET', '/conversations/' + ctx.id).then(function (c) {
       var thread = h('div', { class: 'hub-thread', 'data-hub-thread': true });
-      function bubble(m) { return h('div', { class: 'hub-msg' + (m.mine ? ' hub-msg--mine' : '') }, m.body, h('small', null, Hub.when(m.created_at))); }
+      function bubble(m) {
+        var report = m.mine ? null : h('button', {
+          class: 'hub-msg__report', type: 'button', 'aria-label': 'Report message',
+          onclick: function () { Hub.report(ctx.root, 'message', m.id); }
+        }, 'Report');
+        return h('div', { class: 'hub-msg' + (m.mine ? ' hub-msg--mine' : ''), 'data-hub-message': true },
+          h('div', null, m.body), h('div', { class: 'hub-msg__meta' }, h('small', null, Hub.when(m.created_at)), report));
+      }
       c.messages.forEach(function (m) { thread.appendChild(bubble(m)); });
+      var cursor = c.next_cursor;
+      var older = h('button', { type: 'button', class: 'hub-btn hub-btn--sm', onclick: function () {
+        older.disabled = true;
+        Hub.api('GET', '/conversations/' + c.id + '?after=' + encodeURIComponent(cursor)).then(function (page) {
+          thread.prepend.apply(thread, page.messages.map(bubble));
+          thread.scrollTop = 0;
+          cursor = page.next_cursor;
+          if (!cursor) older.remove();
+        }).catch(function (err) { Hub.fail(ctx.root, err); }).finally(function () { older.disabled = false; });
+      } }, 'Load older messages');
       if (!c.messages.length) thread.appendChild(h('p', { class: 'hub-cap', style: 'text-align:center;padding:20px 0' }, 'Say hello.'));
       var input = Hub.textarea('body', { rows: '2', maxlength: '2000', placeholder: 'Write a message…', 'aria-label': 'Write a message', 'data-testid': 'hub-dm-input' });
       var form = h('form', { class: 'hub-compose', novalidate: true }, input, h('button', { type: 'submit', class: 'hub-btn hub-btn--primary', 'aria-label': 'Send', 'data-testid': 'hub-dm-send' }, Hub.icon('send'), 'Send'));
@@ -495,13 +519,10 @@
         }).catch(function (err) { Hub.fail(ctx.root, err); });
       });
       var head = h('div', { class: 'hub-row', style: 'margin-bottom:12px' }, Hub.face(c.with), h('div', { class: 'hub-grow' }, Hub.who(c.with)),
-        c.with.id ? Hub.menu([{ label: 'Report a message', run: function () {
-          var last = c.messages.filter(function (m) { return !m.mine; }).pop();
-          if (last) Hub.report(ctx.root, 'message', last.id); else Hub.toast(ctx.root, 'There’s no message from them to report.');
-        } }, { label: 'Block ' + c.with.name, danger: true, run: function () { Hub.block(ctx.root, c.with, function () { location.href = '/hub/messages'; }); } }]) : null);
+        c.with.id ? Hub.menu([{ label: 'Block ' + c.with.name, danger: true, run: function () { Hub.block(ctx.root, c.with, function () { location.href = '/hub/messages'; }); } }]) : null);
       Hub.actions(ctx.root, []);
       render(ctx, h('div', { class: 'hub-main--narrow', style: 'margin:0 auto' }, h('div', { style: 'margin-bottom:8px' }, back('/hub/messages', 'Messages')),
-        h('div', { class: 'hub-card' }, head, thread, c.can_reply ? form : h('p', { class: 'hub-cap', style: 'margin-top:12px' }, 'You can’t reply to this conversation.'))));
+        h('div', { class: 'hub-card' }, head, cursor ? older : null, thread, c.can_reply ? form : h('p', { class: 'hub-cap', style: 'margin-top:12px' }, 'You can’t reply to this conversation.'))));
       thread.scrollTop = thread.scrollHeight;
     });
   };
