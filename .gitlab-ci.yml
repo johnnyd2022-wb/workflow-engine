@@ -163,6 +163,46 @@ backend_size:
     - main
   allow_failure: false
 
+# Pulse, the Go real-time service (services/pulse/, spec .agents/specs/pulse.md): vet, staticcheck,
+# the race-detected tests (with the Postgres NOTIFY integration tests against the service DB) and a
+# govulncheck gate. Runs only when the service changes; the Flask and browser sides of real time are
+# in relevant_tests (scripts/select_relevant_tests.py, rule "Real time (Pulse)").
+pulse_go:
+  stage: test
+  image: golang:1.27.4-bookworm
+  services:
+    - name: postgres:16
+      alias: postgres
+  variables:
+    POSTGRES_DB: pulse-test
+    POSTGRES_USER: pulse
+    POSTGRES_PASSWORD: ci-only-pulse
+    POSTGRES_HOST_AUTH_METHOD: trust
+    PULSE_TEST_DATABASE_URL: postgres://pulse:ci-only-pulse@postgres:5432/pulse-test?sslmode=disable
+    GOFLAGS: -mod=readonly
+    STATICCHECK_VERSION: "2026.2.2"
+    GOVULNCHECK_VERSION: "v1.10.0"
+  script:
+    - cd services/pulse
+    - go mod verify
+    - test -z "$(gofmt -l .)" || { gofmt -l .; echo "run gofmt -w services/pulse"; exit 1; }
+    - go vet ./...
+    - go install "honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION}"
+    - go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
+    - "$(go env GOPATH)/bin/staticcheck ./..."
+    - go test -race -count=1 ./...
+    - "$(go env GOPATH)/bin/govulncheck ./..."
+  rules:
+    - if: $E2E_NIGHTLY == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - services/pulse/**/*
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes:
+        - services/pulse/**/*
+  allow_failure: false
+
 # Plan 0.3e: GitLab's "Pipelines must succeed" setting checks the MR pipeline, not
 # the latest main pipeline. Read its status with the job token and fail closed.
 main_green:
