@@ -191,3 +191,20 @@ and the factories, not the `tests/unit/<slug>/` shape in `new-feature`'s SKILL.m
   control characters.
 - **An absent optional dependency is a skip, not a failure.** The MCP tests `importorskip("mcp")`; CI's
   `relevant_tests` and `unit_tests` jobs install `--extra mcp`, so they run there.
+
+## 10. A cross-organisation feature keeps its own tables and its own read rules (Producer Hub)
+
+- **Don't inherit `TenantScoped` on a deliberately cross-org table**; the global filter would hide other
+  businesses' rows. Give every row an `org_id` anyway (the test purge and org admins need it) and make every
+  repository/service read take the *viewer*, applying the feature's own rules (`app/features/hub/services/`).
+- **Another org's account status is read through Core `table()` objects**, never the tenant-scoped ORM
+  entity, and only the status columns (`app/features/hub/services/liveness.py`). That keeps the tenant filter
+  out of it and makes the narrow read auditable in one place.
+- **Evaluate membership live per request** (`services/membership.py`) and evaluate *other* people's
+  liveness in SQL on read; a flush hook (`services/membership_hook.py`) is only a belt. A cut-off that
+  depends on a hook misses the writes the hook can't see (an access end date passing).
+- **Never `NOT IN (NULL)`**: `col.notin_(ids or {None})` matches nothing. Only add the filter when the
+  set is non-empty (`services/feed.py`, caught by `tests/hub/test_hub_feed.py`).
+- **A page-scoped look is a stylesheet whose every selector sits under one root class**, with a test that
+  parses it (`tests/hub/test_hub_boundary.py::test_ac9_*`); a per-response CSP addition goes through
+  `g.csp_frame_src`, popped by the app's after_request.
