@@ -369,7 +369,7 @@ def register_routes(bp):
         if has_more:
             executions = executions[:page_limit]
 
-        image_ids = ProductImageRepository(db_session).workflow_ids_with_image(
+        image_versions = ProductImageRepository(db_session).workflow_image_versions(
             g.current_org_id, {execution.process_id for execution in executions}
         )
 
@@ -445,7 +445,7 @@ def register_routes(bp):
                     "status": execution.status.value,
                     "started_at": execution.started_at.isoformat() if execution.started_at else None,
                     "completed_at": execution.completed_at.isoformat() if execution.completed_at else None,
-                    "product_image_url": workflow_image_url(execution.process_id, image_ids),
+                    "product_image_url": workflow_image_url(execution.process_id, image_versions),
                     "current_step": current_step,
                     "progress": progress,
                     "total_steps": total_steps,
@@ -506,14 +506,16 @@ def register_routes(bp):
             )
 
         evidence_list = list_evidence_for_execution(execution_uuid, org_id, execution=execution)
-        image_ids = ProductImageRepository(db_session).workflow_ids_with_image(g.current_org_id, [execution.process_id])
+        image_versions = ProductImageRepository(db_session).workflow_image_versions(
+            g.current_org_id, [execution.process_id]
+        )
 
         return (
             jsonify(
                 {
                     "id": str(execution.id),
                     "process_id": str(execution.process_id),
-                    "product_image_url": workflow_image_url(execution.process_id, image_ids),
+                    "product_image_url": workflow_image_url(execution.process_id, image_versions),
                     "status": execution.status.value,
                     "started_at": execution.started_at.isoformat() if execution.started_at else None,
                     "completed_at": execution.completed_at.isoformat() if execution.completed_at else None,
@@ -592,10 +594,10 @@ def register_routes(bp):
                 }
             )
 
-        image_ids = ProductImageRepository(db_session).workflow_ids_with_image(g.current_org_id, [process.id])
+        image_versions = ProductImageRepository(db_session).workflow_image_versions(g.current_org_id, [process.id])
         process_payload = {
             "id": str(process.id),
-            "product_image_url": workflow_image_url(process.id, image_ids),
+            "product_image_url": workflow_image_url(process.id, image_versions),
             "name": process.name,
             "description": None if minimal else process.description,
             "category": None if minimal else (process.category.value if process.category else None),

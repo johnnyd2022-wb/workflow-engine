@@ -113,10 +113,10 @@ def register_routes(bp):
         if step is None or step.status != ExecutionStepStatus.COMPLETED:
             return jsonify({"error": "Completed step not found"}), 404
         process_id = step.execution.process_id
-        image_ids = ProductImageRepository(db_session).workflow_ids_with_image(org_id, [process_id])
+        image_versions = ProductImageRepository(db_session).workflow_image_versions(org_id, [process_id])
         return render_template(
             "processes/execution-step-record.html",
-            product_image_url=workflow_image_url(process_id, image_ids),
+            product_image_url=workflow_image_url(process_id, image_versions),
             execution_id=str(execution_uuid),
             execution_step_id=str(step_uuid),
             step_name=step.step.name if step.step else f"Step {step.step_number}",

@@ -2318,7 +2318,7 @@
     function loadCoreHubDashboardData() {
       loadCore2Overview();
       var tab = core2CurrentMainTab();
-      if (tab === 'inventory') loadCore2InventoryTab(true);
+      if (tab === 'inventory' || document.getElementById('core2-inv-items-grid')) loadCore2InventoryTab(true);
       else if (tab === 'workflows') loadCore2WorkflowsTab(true);
     }
     window.loadCoreHubDashboardData = loadCoreHubDashboardData;

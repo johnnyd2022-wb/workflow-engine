@@ -50,6 +50,7 @@ def test_ac1_ac2_ac3_ac4_ac5_product_image_journey(strict_csp_page, fresh_user, 
     add.click()
     sheet = page.get_by_role("dialog", name="Final product image")
     expect(sheet).to_be_visible()
+    expect(sheet.get_by_label("Photo")).to_have_attribute("accept", "image/jpeg,image/png,image/webp")
     expect(sheet.get_by_role("button", name="Remove image")).not_to_be_visible()
     sheet.get_by_label("Photo").set_input_files(
         {"name": "invalid.jpg", "mimeType": "image/jpeg", "buffer": b"not an image"}
@@ -161,3 +162,67 @@ def test_ac1_ac2_ac3_ac4_ac5_product_image_journey(strict_csp_page, fresh_user, 
     sheet.get_by_role("button", name="Remove image").click()
     expect(add).to_be_visible()
     assert page.request.get(lot_url).status == 404
+
+
+def test_ac2_stock_refreshes_workflow_photo_without_navigation(strict_csp_page):
+    stock = strict_csp_page
+    output = f"Finished blend {uuid4().hex[:6]}"
+    stock.goto("/core/processes")
+    headers = csrf_headers(stock)
+    process = stock.request.post("/api/core/processes", headers=headers, data={"name": output})
+    assert process.status == 201, process.text()
+    pid = process.json()["id"]
+    step = stock.request.post(
+        f"/api/core/processes/{pid}/steps",
+        headers=headers,
+        data={"name": "Bottle", "step_number": 1, "outputs": [{"name": output, "quantity": 1, "unit": "L"}]},
+    )
+    assert step.status == 201, step.text()
+    batch = stock.request.post("/api/core/executions", headers=headers, data={"process_id": pid})
+    assert batch.status == 201, batch.text()
+    eid = batch.json()["id"]
+    execution = stock.request.get(f"/api/core/executions/{eid}").json()
+    step_id = execution["execution_steps"][0]["id"]
+    recorded = stock.request.post(
+        f"/api/core/executions/{eid}/steps/{step_id}/complete",
+        headers=headers,
+        data={"actual_inputs": [], "actual_outputs": [{"name": output, "quantity": 1, "unit": "L"}]},
+    )
+    assert recorded.status == 200, recorded.text()
+
+    with stock.expect_response(lambda response: response.url.endswith("/api/core/changes")):
+        stock.goto("/core/inventory/view")
+    lot = stock.get_by_role("row", name=output, exact=False)
+    expect(lot).to_be_visible()
+    photo = lot.locator("img")
+    expect(photo).to_have_count(0)
+    stock.evaluate("window.stockStayedOpen = true")
+
+    editor = stock.context.new_page()
+    try:
+        editor.goto(f"/core/flows?id={pid}")
+        sheet = editor.get_by_role("dialog", name="Final product image")
+        add = editor.get_by_role("button", name="Add final product image")
+        change = editor.get_by_role("button", name="Change final product image")
+        for action, color in ((add, "darkgreen"), (change, "darkblue")):
+            action.click()
+            sheet.get_by_label("Photo").set_input_files(_photo(color))
+            sheet.get_by_role("button", name="Save image").click()
+            expect(sheet).not_to_be_visible()
+            stock.bring_to_front()
+            if color == "darkgreen":
+                expect(photo).to_be_visible(timeout=20_000)
+                first_url = photo.get_attribute("src")
+            else:
+                expect(photo).not_to_have_attribute("src", first_url, timeout=20_000)
+            _assert_loaded(photo)
+
+        change.click()
+        sheet.get_by_role("button", name="Remove image").click()
+        expect(add).to_be_visible()
+        stock.bring_to_front()
+        expect(photo).to_have_count(0, timeout=20_000)
+        expect(lot).to_be_visible()
+        assert stock.evaluate("window.stockStayedOpen") is True
+    finally:
+        editor.close()

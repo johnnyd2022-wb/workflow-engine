@@ -208,10 +208,13 @@ def register_routes(bp):
                 }
             ), 200
 
-        image_ids = ProductImageRepository(db_session).inventory_image_ids(
+        images = ProductImageRepository(db_session).inventory_images(
             g.current_org_id, [item.id for item in items if item.inventory_type == InventoryType.FINAL_PRODUCT.value]
         )
-        image_urls = {item_id: url_for("core.get_inventory_product_image", item_id=item_id) for item_id in image_ids}
+        image_urls = {
+            item_id: url_for("core.get_inventory_product_image", item_id=item_id, v=version)
+            for item_id, (_, version) in images.items()
+        }
 
         # System findings per item (all checks) for UI: red border + reasons in dropdown
         findings_by_id = corechecks.get_system_findings_by_item(org_id, db_session)
@@ -622,7 +625,7 @@ def register_routes(bp):
                     "unit": item.unit,
                     "inventory_type": item.inventory_type,
                     "product_image_url": image_urls.get(item.id),
-                    "product_image_id": str(image_ids[item.id]) if item.id in image_ids else None,
+                    "product_image_id": str(images[item.id][0]) if item.id in images else None,
                     "barcode": item.barcode,
                     "supplier": item.supplier,
                     "purchase_date": item.purchase_date.isoformat() if item.purchase_date else None,

@@ -14,7 +14,7 @@ Every response already carries the full id as ``X-Request-ID`` (observability mi
 from __future__ import annotations
 
 from flask import jsonify, render_template, request
-from werkzeug.exceptions import HTTPException, InternalServerError, NotFound
+from werkzeug.exceptions import HTTPException, InternalServerError, NotFound, RequestEntityTooLarge
 
 from app.observability import get_logger
 from app.observability.reference import request_reference
@@ -48,6 +48,12 @@ def register_error_pages(app) -> None:
     @app.errorhandler(NotFound)
     def _not_found(_e: HTTPException):
         return _respond(404, "Not found")
+
+    @app.errorhandler(RequestEntityTooLarge)
+    def _request_too_large(e: RequestEntityTooLarge):
+        if request.path.startswith("/api/"):
+            return _respond(413, "Request body is too large")
+        return e
 
     @app.errorhandler(InternalServerError)
     def _server_error(e: InternalServerError):

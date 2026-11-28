@@ -568,6 +568,12 @@
     on(document, 'core2:hub-overview', function () {
       if (state.loaded && Date.now() - loadedAt > 3000) load(); else render();
     });
+    // A photo can change while the initial overview and batch requests are still settling.
+    var unsubscribe = window.LiveSync && window.LiveSync.subscribe({
+      key: 'live-batches-product-image',
+      match: function (event) { return event.event_type === 'process.product_image_changed'; },
+      onChange: load,
+    });
     // The age on every batch moves with the clock.
     var tick = window.setInterval(render, 60000);
 
@@ -576,6 +582,7 @@
     return function teardown() {
       request += 1;
       controller.abort();
+      if (unsubscribe) unsubscribe();
       window.clearInterval(tick);
       closeDetail();
     };

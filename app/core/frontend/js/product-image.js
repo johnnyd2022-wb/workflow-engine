@@ -5,7 +5,7 @@
   function thumbnail(url, size, alt) {
     var frame = document.createElement('span');
     frame.className = 'product-image' + (size ? ' product-image--' + size : '');
-    if (!url || !/^\/api\/core\/(?:processes|inventory)\/[a-f0-9-]{36}\/product-image(?:\?v=\d+)?$/.test(url)) {
+    if (!url || !/^\/api\/core\/(?:processes|inventory)\/[a-f0-9-]{36}\/product-image(?:\?v=[a-f0-9-]{36})?$/.test(url)) {
       frame.setAttribute('aria-hidden', 'true');
       return frame;
     }
@@ -84,7 +84,7 @@
         throw new Error(failure.errors?.file || (response.status === 413
           ? 'Choose an image of 10 MB or less.' : 'Could not save the final product image. Try again.'));
       }
-      var url = removing ? '' : (await response.json()).product_image_url + '?v=' + Date.now();
+      var url = removing ? '' : (await response.json()).product_image_url;
       editor.querySelector('.product-image').replaceWith(thumbnail(url, 'editor', 'Final product'));
       editor.toggleAttribute('data-has-image', !removing);
       form.querySelector('[value=remove]').hidden = removing;

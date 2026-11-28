@@ -359,14 +359,14 @@ def register_routes(bp):
         process_id = flow_process_id_from_request()
         if process_id is not None:
             assert_flow_process_access(process_id)
-        image_ids = ProductImageRepository(db_session).workflow_ids_with_image(
+        image_versions = ProductImageRepository(db_session).workflow_image_versions(
             g.current_org_id, [process_id] if process_id else []
         )
         return render_template(
             "processes/flows2.html",
             active_page="core",
             process_id=process_id,
-            product_image_url=workflow_image_url(process_id, image_ids),
+            product_image_url=workflow_image_url(process_id, image_versions),
         )
 
     @bp.route("/core/flows/create/start", methods=["GET"])
@@ -570,7 +570,7 @@ def register_routes(bp):
         # Batch-load process event summaries
 
         proc_ids_all = [p.id for p in processes]
-        image_ids = ProductImageRepository(db_session).workflow_ids_with_image(g.current_org_id, proc_ids_all)
+        image_versions = ProductImageRepository(db_session).workflow_image_versions(g.current_org_id, proc_ids_all)
         proc_summary_by_id: dict = {}
         if proc_ids_all:
             proc_ees = db_session.query(EntityEventSummary).filter(EntityEventSummary.entity_id.in_(proc_ids_all)).all()
@@ -608,7 +608,7 @@ def register_routes(bp):
                 "active_executions": active_count,
                 "completed_executions": completed_count,
                 "created_at": process.created_at.isoformat() if process.created_at else None,
-                "product_image_url": workflow_image_url(process.id, image_ids),
+                "product_image_url": workflow_image_url(process.id, image_versions),
                 "event_summary": proc_summary_by_id.get(str(process.id)),
             }
 
@@ -780,10 +780,10 @@ def register_routes(bp):
         if not process:
             return jsonify({"error": "Process not found"}), 404
 
-        image_ids = ProductImageRepository(db_session).workflow_ids_with_image(g.current_org_id, [process.id])
+        image_versions = ProductImageRepository(db_session).workflow_image_versions(g.current_org_id, [process.id])
         return jsonify(
             **_serialize_process(process, with_steps=True),
-            product_image_url=workflow_image_url(process.id, image_ids),
+            product_image_url=workflow_image_url(process.id, image_versions),
         ), 200
 
     @bp.route("/api/core/processes/<process_id>/steps", methods=["POST"])

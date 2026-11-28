@@ -1151,7 +1151,9 @@
     if (window.LiveSync && typeof window.LiveSync.subscribe === 'function') {
       var off = window.LiveSync.subscribe({
         key: 'inventory-view',
-        match: function (event) { return event.entity_type === 'inventory_item'; },
+        match: function (event) {
+          return event.entity_type === 'inventory_item' || event.event_type === 'process.product_image_changed';
+        },
         onChange: function () { if (root.isConnected) load(); else off(); },
       });
     }

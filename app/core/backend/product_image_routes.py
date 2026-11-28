@@ -4,6 +4,7 @@ from io import BytesIO
 
 from flask import abort, g, request, send_file, url_for
 
+from app.core.backend.event_writer import EventWriter
 from app.core.db import db_session
 from app.core.db.repositories.product_image_repo import ProductImageRepository
 from app.core.security.permissions import requires_auth
@@ -18,10 +19,14 @@ class ProductImageForm(JsonInput):
     """Multipart accepts only the file and the standard CSRF field."""
 
 
-def workflow_image_url(process_id, image_ids):
-    if process_id in image_ids:
-        return url_for("core.get_workflow_product_image", process_id=process_id)
+def workflow_image_url(process_id, image_versions):
+    if process_id in image_versions:
+        return url_for("core.get_workflow_product_image", process_id=process_id, v=image_versions[process_id])
     return None
+
+
+def _emit_image_change(org_id, process_id):
+    EventWriter(db_session, org_id).emit("process.product_image_changed", "process", process_id, {})
 
 
 def _send_image(content):
@@ -58,10 +63,11 @@ def register_routes(bp):
 
         if not repo.lock_workflow(org_id, process_id):
             abort(404)
-        repo.save(org_id, process_id, content)
+        version = repo.save(org_id, process_id, content)
+        _emit_image_change(org_id, process_id)
         db_session.commit()
         logger.info("product_image.saved", org_id=str(org_id), process_id=str(process_id))
-        return {"product_image_url": url_for("core.get_workflow_product_image", process_id=process_id)}
+        return {"product_image_url": workflow_image_url(process_id, {process_id: version})}
 
     @bp.delete("/api/core/processes/<uuid:process_id>/product-image")
     @requires_auth
@@ -70,7 +76,8 @@ def register_routes(bp):
         repo = ProductImageRepository(db_session)
         if not repo.lock_workflow(org_id, process_id):
             abort(404)
-        repo.remove(org_id, process_id)
+        if repo.remove(org_id, process_id):
+            _emit_image_change(org_id, process_id)
         db_session.commit()
         logger.info("product_image.removed", org_id=str(org_id), process_id=str(process_id))
         return "", 204

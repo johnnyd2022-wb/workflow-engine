@@ -1,6 +1,7 @@
 """Workflow photo upload, permissions, and terminal-output inheritance."""
 
 from io import BytesIO
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import pytest
@@ -45,15 +46,49 @@ def _workflow(client):
     return response.get_json()["id"]
 
 
+@pytest.mark.parametrize("action", ["add", "replace", "remove"])
+def test_image_changes_advance_feed(account, action):
+    _, client = account
+    pid = _workflow(client)
+    url = f"/api/core/processes/{pid}/product-image"
+    if action != "add":
+        assert _upload(client, url, _image()).status_code == 200
+    start = client.get("/api/core/changes").get_json()["cursor"]
+
+    if action == "remove":
+        assert client.delete(url).status_code == 204
+    else:
+        assert _upload(client, url, _image(color="blue")).status_code == 200
+
+    response = client.get(f"/api/core/changes?since={start}")
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body["cursor"] > start
+    assert [(event["entity_type"], event["entity_id"]) for event in body["events"]] == [("process", pid)]
+
+
+def test_oversized_request_returns_json_error(account):
+    _, client = account
+    url = f"/api/core/processes/{_workflow(client)}/product-image"
+    response = _upload(client, url, b"x" * (11 * 1024 * 1024))
+    assert response.status_code == 413
+    assert response.get_json()["error"]
+
+
 def test_ac1_workflow_photo_lifecycle(account):
     _, client = account
     pid = _workflow(client)
     url = f"/api/core/processes/{pid}/product-image"
     assert client.get(url).status_code == 404
     assert client.get(f"/api/core/processes/{pid}").get_json()["product_image_url"] is None
-    assert _upload(client, url, _image()).get_json() == {"product_image_url": url}
-    assert client.get(f"/api/core/processes/{pid}").get_json()["product_image_url"] == url
-    assert client.get("/api/core/processes").get_json()["processes"][0]["product_image_url"] == url
+    upload = _upload(client, url, _image())
+    assert upload.status_code == 200
+    versioned_url = upload.get_json()["product_image_url"]
+    assert upload.get_json() == {"product_image_url": versioned_url}
+    assert urlsplit(versioned_url).path == url
+    assert urlsplit(versioned_url).query
+    assert client.get(f"/api/core/processes/{pid}").get_json()["product_image_url"] == versioned_url
+    assert client.get("/api/core/processes").get_json()["processes"][0]["product_image_url"] == versioned_url
 
     response = client.get(url)
     assert response.mimetype == "image/webp"
@@ -67,7 +102,8 @@ def test_ac2_terminal_outputs_inherit_current_image(account, db):
     org_id, client = account
     pid = _workflow(client)
     workflow_url = f"/api/core/processes/{pid}/product-image"
-    assert _upload(client, workflow_url, _image()).status_code == 200
+    upload = _upload(client, workflow_url, _image())
+    assert upload.status_code == 200
     first_image = client.get(workflow_url).data
 
     for step_no, name in enumerate(("Undiluted spirit", "Bottled batch 47"), 1):
@@ -80,7 +116,7 @@ def test_ac2_terminal_outputs_inherit_current_image(account, db):
     assert response.status_code == 201, response.get_json()
     execution_url = f"/api/core/executions/{response.get_json()['id']}"
     batch = client.get(execution_url).get_json()
-    assert batch["product_image_url"] == workflow_url
+    assert batch["product_image_url"] == upload.get_json()["product_image_url"]
     for step, name in zip(batch["execution_steps"], ("Undiluted spirit", "Bottled batch 47"), strict=True):
         response = client.post(
             f"{execution_url}/steps/{step['id']}/complete",
@@ -125,7 +161,8 @@ def test_ac2_terminal_outputs_inherit_current_image(account, db):
     final = lots["Bottled batch 47"]
     assert final["inventory_type"] == "final_product"
     final_url = f"/api/core/inventory/{final['id']}/product-image"
-    assert final["product_image_url"] == final_url
+    assert urlsplit(final["product_image_url"]).path == final_url
+    assert urlsplit(final["product_image_url"]).query
     assert UUID(final["product_image_id"])
     assert client.get(final_url).data == first_image
     for inherited in (lots[legacy.name], lots[step_only.name]):
@@ -143,6 +180,8 @@ def test_ac2_terminal_outputs_inherit_current_image(account, db):
         lot for lot in client.get("/api/core/inventory").get_json()["inventory_items"] if lot["id"] == final["id"]
     )
     assert refreshed["product_image_id"] == final["product_image_id"]
+    assert refreshed["product_image_url"] != final["product_image_url"]
+    assert client.get(refreshed["product_image_url"]).data == replacement
     assert client.delete(workflow_url).status_code == 204
     assert client.get(final_url).status_code == 404
 

@@ -2,7 +2,7 @@
 
 from uuid import uuid4
 
-from sqlalchemy import Column, ForeignKeyConstraint, LargeBinary, UniqueConstraint
+from sqlalchemy import Column, ForeignKeyConstraint, LargeBinary, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import UUID
 
 from app.core.db.models.models import Base
@@ -24,3 +24,4 @@ class ProductImage(TenantScoped, Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
     process_id = Column(UUID(as_uuid=True), nullable=False)
     content = Column(LargeBinary, nullable=False)
+    version = Column(UUID(as_uuid=True), nullable=False, server_default=text("gen_random_uuid()"))

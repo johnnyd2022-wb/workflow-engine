@@ -1,7 +1,7 @@
 """Tenant-scoped product images and their live inventory lineage."""
 
 from collections.abc import Collection
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
@@ -18,16 +18,13 @@ class ProductImageRepository:
     def __init__(self, db: Session):
         self.db = db
 
-    def workflow_ids_with_image(self, org_id: UUID, process_ids: Collection[UUID]) -> set[UUID]:
+    def workflow_image_versions(self, org_id: UUID, process_ids: Collection[UUID]) -> dict[UUID, UUID]:
         if not process_ids:
-            return set()
-        return set(
-            self.db.scalars(
-                select(ProductImage.process_id).where(
-                    ProductImage.org_id == org_id, ProductImage.process_id.in_(process_ids)
-                )
-            )
+            return {}
+        rows = select(ProductImage.process_id, ProductImage.version).where(
+            ProductImage.org_id == org_id, ProductImage.process_id.in_(process_ids)
         )
+        return dict(self.db.execute(rows).tuples().all())
 
     def workflow_image(self, org_id: UUID, process_id: UUID) -> bytes | None:
         return self.db.scalar(
@@ -42,26 +39,33 @@ class ProductImageRepository:
             is not None
         )
 
-    def save(self, org_id: UUID, process_id: UUID, content: bytes) -> None:
-        statement = insert(ProductImage).values(org_id=org_id, process_id=process_id, content=content)
+    def save(self, org_id: UUID, process_id: UUID, content: bytes) -> UUID:
+        version = uuid4()
+        statement = insert(ProductImage).values(org_id=org_id, process_id=process_id, content=content, version=version)
         self.db.execute(
             statement.on_conflict_do_update(
                 index_elements=[ProductImage.process_id],
-                set_={"content": statement.excluded.content},
+                set_={"content": statement.excluded.content, "version": statement.excluded.version},
                 where=ProductImage.org_id == org_id,
             )
         )
+        return version
 
-    def remove(self, org_id: UUID, process_id: UUID) -> None:
-        self.db.query(ProductImage).filter(
-            ProductImage.org_id == org_id, ProductImage.process_id == process_id
-        ).delete()
+    def remove(self, org_id: UUID, process_id: UUID) -> bool:
+        return (
+            self.db.query(ProductImage)
+            .filter(ProductImage.org_id == org_id, ProductImage.process_id == process_id)
+            .delete()
+            > 0
+        )
 
-    def inventory_image_ids(self, org_id: UUID, item_ids: Collection[UUID]) -> dict[UUID, UUID]:
+    def inventory_images(self, org_id: UUID, item_ids: Collection[UUID]) -> dict[UUID, tuple[UUID, UUID]]:
         if not item_ids:
             return {}
-        rows = self._finished_lots(org_id, InventoryItem.id, ProductImage.id).where(InventoryItem.id.in_(item_ids))
-        return dict(self.db.execute(rows).tuples().all())
+        rows = self._finished_lots(org_id, InventoryItem.id, ProductImage.id, ProductImage.version).where(
+            InventoryItem.id.in_(item_ids)
+        )
+        return {item_id: (image_id, version) for item_id, image_id, version in self.db.execute(rows)}
 
     def inventory_image(self, org_id: UUID, item_id: UUID) -> bytes | None:
         return self.db.scalar(self._finished_lots(org_id, ProductImage.content).where(InventoryItem.id == item_id))
