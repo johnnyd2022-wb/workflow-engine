@@ -579,6 +579,7 @@ ENDPOINT_COVERAGE = {
     # Producer Hub: cross-organisation by design and not site-scoped; blocked for selected-site staff
     # until audited, like every other handler here.
     ("hub_api.archive_group", "POST"): "blocked",
+    ("hub_api.block_anonymous_author", "PUT"): "blocked",
     ("hub_api.block_member", "PUT"): "blocked",
     ("hub_api.cancel_event", "POST"): "blocked",
     ("hub_api.create_event", "POST"): "blocked",
@@ -605,6 +606,7 @@ ENDPOINT_COVERAGE = {
     ("hub_api.get_post", "GET"): "blocked",
     ("hub_api.get_story", "GET"): "blocked",
     ("hub_api.get_unread", "GET"): "blocked",
+    ("hub_api.get_updates", "GET"): "blocked",
     ("hub_api.join_group", "PUT"): "blocked",
     ("hub_api.leave_group", "DELETE"): "blocked",
     ("hub_api.list_blocks", "GET"): "blocked",
@@ -623,6 +625,7 @@ ENDPOINT_COVERAGE = {
     ("hub_api.list_order_requests", "GET"): "blocked",
     ("hub_api.list_post_comments", "GET"): "blocked",
     ("hub_api.list_stories", "GET"): "blocked",
+    ("hub_api.mark_conversation_read", "PUT"): "blocked",
     ("hub_api.mark_notification_read", "POST"): "blocked",
     ("hub_api.mark_notifications_read", "POST"): "blocked",
     ("hub_api.publish_story", "POST"): "blocked",
