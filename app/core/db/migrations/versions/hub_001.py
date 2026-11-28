@@ -9,7 +9,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "hub_001"
-down_revision = "xero_pending_001"
+down_revision = "product_image_version_001"
 branch_labels = None
 depends_on = None
 
