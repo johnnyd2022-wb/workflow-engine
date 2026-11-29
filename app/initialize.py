@@ -3,6 +3,7 @@ import datetime
 import pandas as pd
 import psycopg2
 
+from app.utils.backend_transport import postgres_options
 from app.utils.config_loader import config
 
 
@@ -597,34 +598,24 @@ def create_suppliers_table():
     create_table(table_name, columns)
 
 
+def _connect(user, password):
+    connection = psycopg2.connect(
+        host=config.backend_transport.postgres_host(config.db_host),
+        database=config.db_name,
+        user=user,
+        password=password,
+        port=config.db_port,
+        **postgres_options(config),
+    )
+    return connection, connection.cursor()
+
+
 def db_conn():
-    db_name = config.db_name
-    db_user = config.db_user
-    db_password = config.db_password
-    host = config.db_host
-    port = config.db_port
-
-    # Create a connection to the PostgreSQL database
-    connection = psycopg2.connect(host=host, database=db_name, user=db_user, password=db_password, port=port)
-
-    cursor = connection.cursor()  # Create a new cursor
-
-    return connection, cursor
+    return _connect(config.db_user, config.db_password)
 
 
 def db_conn_readonly():
-    db_name = config.db_name
-    db_user = config.db_readonly_user
-    db_password = config.db_readonly_password
-    host = config.db_host
-    port = config.db_port
-
-    # Create a connection to the PostgreSQL database
-    connection = psycopg2.connect(host=host, database=db_name, user=db_user, password=db_password, port=port)
-
-    cursor = connection.cursor()  # Create a new cursor
-
-    return connection, cursor
+    return _connect(config.db_readonly_user, config.db_readonly_password)
 
 
 def create_db_function():

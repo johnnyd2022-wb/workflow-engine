@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from app.observability import get_logger
+from app.utils.backend_transport import BackendTransport
 
 LOGGER = get_logger(__name__)
 
@@ -23,6 +24,7 @@ class Config:
     """Configuration loader for environment-specific settings"""
 
     def __init__(self):
+        self.backend_transport = BackendTransport.from_environment()
         self.config = configparser.ConfigParser()
         self.environment = os.getenv("ENVIRONMENT", "local")
         self._keepass_creds: dict | None = None
@@ -231,11 +233,11 @@ class Config:
 
     @property
     def db_host(self) -> str:
-        return self.get("database", "host", "localhost")
+        return os.getenv("BE_POSTGRES_HOST", self.get("database", "host", "localhost"))
 
     @property
     def db_port(self) -> int:
-        return self.getint("database", "port", 5432)
+        return int(os.getenv("BE_POSTGRES_PORT", self.getint("database", "port", 5432)))
 
     @property
     def db_name(self) -> str:
