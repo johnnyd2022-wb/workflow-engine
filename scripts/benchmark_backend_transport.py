@@ -166,12 +166,15 @@ def main():
         call("up", "-d", "--wait", "db", "be-cache", "rate-limit")
         call(*run, "runner", "/app/.venv/bin/alembic", "upgrade", "head")
         with (
-            tempfile.TemporaryDirectory(prefix=project) as state,
+            tempfile.TemporaryDirectory(prefix=project) as temp,
             (args.out / "runs.jsonl").open("w") as raw,
             docker_samplers(compose, env, ROOT) as sample,
         ):
-            # The container has a fixed non-root uid. This random directory holds only synthetic IDs.
-            Path(state).chmod(0o777)
+            # The host keeps this inside a private temporary directory. Its bind
+            # mount must be writable by the app's fixed non-root uid.
+            state = Path(temp) / "state"
+            state.mkdir()
+            state.chmod(0o777)
             for pair in range(args.pairs):
                 for mode in ("tcp", "unix") if pair % 2 == 0 else ("unix", "tcp"):
                     env["BE_BACKEND_TRANSPORT"] = mode

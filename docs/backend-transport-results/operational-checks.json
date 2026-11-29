@@ -1,0 +1,109 @@
+{
+  "tcp": {
+    "verification": {
+      "mode": "tcp",
+      "postgres": {
+        "unix": false,
+        "role": "workflow_rw",
+        "database": "workflow-engine-test_transport",
+        "version": "PostgreSQL 16.15 (Debian 16.15-1.pgdg13+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+        "tls": false
+      },
+      "valkey": {
+        "active": true,
+        "connection_class": "Connection",
+        "version": "9.1.3"
+      }
+    },
+    "invalid_credentials_rejected": true,
+    "db_reconnected": true,
+    "be-cache_reconnected": true
+  },
+  "unix": {
+    "verification": {
+      "mode": "unix",
+      "postgres": {
+        "unix": true,
+        "role": "workflow_rw",
+        "database": "workflow-engine-test_transport",
+        "version": "PostgreSQL 16.15 (Debian 16.15-1.pgdg13+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+        "tls": false
+      },
+      "valkey": {
+        "active": true,
+        "connection_class": "UnixDomainSocketConnection",
+        "version": "9.1.3"
+      }
+    },
+    "invalid_credentials_rejected": true,
+    "missing_sockets_rejected": true,
+    "unrelated_user_denied": true,
+    "db_reconnected": true,
+    "be-cache_reconnected": true
+  },
+  "rollback_tcp": {
+    "verification": {
+      "mode": "tcp",
+      "postgres": {
+        "unix": false,
+        "role": "workflow_rw",
+        "database": "workflow-engine-test_transport",
+        "version": "PostgreSQL 16.15 (Debian 16.15-1.pgdg13+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+        "tls": false
+      },
+      "valkey": {
+        "active": true,
+        "connection_class": "Connection",
+        "version": "9.1.3"
+      }
+    },
+    "invalid_credentials_rejected": true
+  },
+  "gunicorn_readiness": [
+    {
+      "mode": "tcp",
+      "postgres": {
+        "unix": false,
+        "role": "workflow_rw",
+        "database": "workflow-engine-test_transport",
+        "version": "PostgreSQL 16.15 (Debian 16.15-1.pgdg13+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+        "tls": false
+      },
+      "valkey": {
+        "active": true,
+        "connection_class": "Connection",
+        "version": "9.1.3"
+      }
+    },
+    {
+      "mode": "unix",
+      "postgres": {
+        "unix": true,
+        "role": "workflow_rw",
+        "database": "workflow-engine-test_transport",
+        "version": "PostgreSQL 16.15 (Debian 16.15-1.pgdg13+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+        "tls": false
+      },
+      "valkey": {
+        "active": true,
+        "connection_class": "UnixDomainSocketConnection",
+        "version": "9.1.3"
+      }
+    },
+    {
+      "mode": "tcp",
+      "postgres": {
+        "unix": false,
+        "role": "workflow_rw",
+        "database": "workflow-engine-test_transport",
+        "version": "PostgreSQL 16.15 (Debian 16.15-1.pgdg13+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+        "tls": false
+      },
+      "valkey": {
+        "active": true,
+        "connection_class": "Connection",
+        "version": "9.1.3"
+      }
+    }
+  ]
+}

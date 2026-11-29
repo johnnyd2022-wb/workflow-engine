@@ -45,13 +45,13 @@ container environment.
 ```bash
 export BE_BACKEND_TRANSPORT=unix
 docker compose -p be-transport-dev -f docker-compose.backend-transport.yml \
-  up -d --no-deps --force-recreate app
+  up -d --wait --no-deps --force-recreate app
 docker compose -p be-transport-dev -f docker-compose.backend-transport.yml \
   exec -T app /app/.venv/bin/python -m scripts.backend_transport_probe
 
 export BE_BACKEND_TRANSPORT=tcp
 docker compose -p be-transport-dev -f docker-compose.backend-transport.yml \
-  up -d --no-deps --force-recreate app
+  up -d --wait --no-deps --force-recreate app
 ```
 
 For Python deployments outside this Compose file, set `BE_POSTGRES_SOCKET_DIR` and
@@ -82,7 +82,7 @@ and report the TLS difference.
 
 ## Run the comparison
 
-From a checkout of this branch, on the development host or the eventual Linux benchmark host:
+Run this command from a checkout on the development host or the eventual Linux benchmark host.
 
 ```bash
 python3 scripts/benchmark_backend_transport.py --out /tmp/biz-e-backend-transport
@@ -121,8 +121,9 @@ counts and achieved write rate before interpreting the latency.
   are observations of utilization. Pool wait time is unavailable from this harness.
 - Test-client requests measure Flask, cache and DB behavior under contention but
   exclude Gunicorn dispatch, HTTP/TLS request handling, browser latency and the reverse
-  proxy. The synthetic write mix stresses cache invalidation and does not model a
-  customer traffic forecast. Keep correctness runs, CI and other load out of timed windows.
+  proxy. The synthetic write mix stresses cache invalidation. Keep correctness runs,
+  CI and other load out of timed windows. Start early enough that all runs finish
+  before local midnight, when date-sensitive fixture data and cache keys can change.
 
 Run the stop/start, password and permission probes separately against the disposable
 project. This holds the same client pools open across the DB and Valkey restarts.
