@@ -53,7 +53,9 @@ def _env_flag(name: str) -> bool | None:
 
 
 def _password(cfg) -> str:
-    value = (os.getenv("BE_CACHE_PASSWORD") or "").strip()
+    value = os.getenv("BE_CACHE_PASSWORD") or ""
+    if not cfg.backend_transport.explicit:
+        value = value.strip()
     if value or cfg.environment not in {"local", "test"}:
         return value
     entry_name = cfg.get(

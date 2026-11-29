@@ -21,9 +21,12 @@ class BackendTransport:
             return cls(mode, explicit=True)
         if mode != "unix":
             raise ValueError("BE_BACKEND_TRANSPORT must be tcp or unix")
+        directory = _socket_path("BE_POSTGRES_SOCKET_DIR", "/run/be-postgres").rstrip("/")
+        if len(os.fsencode(directory + "/.s.PGSQL.65535")) >= 108:
+            raise ValueError("BE_POSTGRES_SOCKET_DIR is too long for a PostgreSQL socket")
         return cls(
             mode,
-            _socket_path("BE_POSTGRES_SOCKET_DIR", "/run/be-postgres"),
+            directory,
             _socket_path("BE_CACHE_SOCKET_PATH", "/run/be-cache/valkey.sock"),
             explicit=True,
         )
@@ -56,7 +59,9 @@ def postgres_options(cfg):
     if cfg.backend_transport.mode == "unix":
         if mode not in ("disable", "allow", "prefer"):
             raise ValueError("Unix PostgreSQL is incompatible with the configured TLS requirement")
-        return {"sslmode": "disable"}
+        # An inherited libpq PGHOSTADDR or service definition must not override
+        # the selected local socket with an IP address.
+        return {"sslmode": "disable", "hostaddr": ""}
     if not mode:
         return {}
     options = {"sslmode": mode}

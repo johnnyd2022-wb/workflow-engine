@@ -272,18 +272,19 @@ class Config:
             if use_env_var:
                 # Check both POSTGRES_PASSWORD and POSTGRES_PASSWORD_TEST for compatibility
                 env_password = os.getenv("POSTGRES_PASSWORD") or os.getenv("POSTGRES_PASSWORD_TEST")
-                if env_password:
-                    # Strip quotes if present (handles cases where export used quotes)
+                if env_password and not self.backend_transport.explicit:
+                    # Legacy launchers sometimes pass shell quotes as part of the value.
                     env_password = env_password.strip("\"'")
-                    if env_password:
-                        return env_password
+                if env_password:
+                    return env_password
         # Production must never read a database password from a tracked config file.
         # Require it from the deployment environment (POSTGRES_PASSWORD) and fail
         # fast at startup if it is absent -- a missing secret is a deployment
         # failure, not a reason to fall back to app/config/prod.ini.
         if self._is_production_env:
-            env_password = self._clean_config_secret(os.getenv("POSTGRES_PASSWORD"))
-            if env_password:
+            raw_password = os.getenv("POSTGRES_PASSWORD")
+            env_password = raw_password if self.backend_transport.explicit else self._clean_config_secret(raw_password)
+            if env_password and env_password != "PROTECTED":
                 return env_password
             raise RuntimeError(
                 "Production database password is not configured: set the "

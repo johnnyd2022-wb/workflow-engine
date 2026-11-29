@@ -27,7 +27,7 @@ def test_both_urls_preserve_credentials_and_db(monkeypatch, transport):
     monkeypatch.setenv("BE_CACHE_HOST", "private-valkey")
     monkeypatch.setenv("BIZE_CACHE_ENABLED", "1")
     monkeypatch.delenv("BIZE_CACHE_URL", raising=False)
-    password = "p@ss + / % ? # %2B"
+    password = "' p@ss + / % ? # %2B '"
     monkeypatch.setenv("POSTGRES_PASSWORD", password)
     monkeypatch.setenv("BE_CACHE_PASSWORD", password)
     cfg = Config()
@@ -45,6 +45,7 @@ def test_both_urls_preserve_credentials_and_db(monkeypatch, transport):
     assert password not in str(describe(settings))
     if transport == "unix":
         assert db.query["host"] == "/run/be-postgres"
+        assert postgres_options(cfg)["hostaddr"] == ""
         assert options["path"] == "/run/be-cache/valkey.sock"
         assert parse_qs(urlsplit(settings.url).query)["db"] == ["4"]
     else:
