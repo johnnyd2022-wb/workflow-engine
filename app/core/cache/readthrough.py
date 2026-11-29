@@ -1,0 +1,289 @@
+"""``@cached``: the one way application code reads through be-cache. Spec: .agents/specs/be-cache.md.
+
+    @cached("home_sales_figures", depends_on=("xero_invoices", "xero_credit_notes", "costing_settings"))
+    def home_sales_figures(session, org_id, *, today): ...
+
+Rules the decorator enforces (scripts/cache_graph.py checks the rest statically):
+
+- The signature is ``(session, org_id, *, <keyword-only args>)``. Every keyword argument goes into the
+  key, canonicalised (sorted, codec-encoded), so equivalent calls share a key and different ones never
+  do. Pass the *result-changing* inputs only, already normalised (an ISO date, not "now").
+- ``org_id`` must be the request's ``g.current_org_id`` when called in a request: the tenant comes from
+  the authenticated context, never from a client value. Permission checks belong in the caller and must
+  run before the call; this layer caches per org.
+- ``depends_on`` names every table the computation reads. Each must carry the generation triggers
+  (``cache_generations_001``); the analyser fails CI when code reads a table not listed here.
+- No nesting: a cached function may not call another one (its generation would not propagate).
+- ``fn.uncached(...)`` is the reference implementation, always callable.
+- ``fn.for_request(...)`` reads once per request when several callers in one read-only request need the
+  same value (no feature-side memo needed).
+
+The key is ``bc:1:<name>:<version>:<fingerprint>:<org>:g<generation>:<args>``. ``fingerprint`` is the
+analyser's hash of the function's transitive code (graph_lock.json), so changed code gets new keys on
+the next deploy; ``version`` is for a deliberate bust when only data semantics changed.
+"""
+
+from __future__ import annotations
+
+import contextvars
+import functools
+import hashlib
+import inspect
+import json
+import secrets
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from uuid import UUID
+
+from app.core.cache import codec, generations, metrics
+from app.core.cache import settings as cache_settings
+from app.core.cache.store import StoreUnavailableError, get_store
+from app.observability import get_logger
+
+logger = get_logger(__name__)
+
+KEY_PREFIX = "bc:1"
+FINGERPRINTS_FILE = Path(__file__).with_name("graph_lock.json")  # scripts/cache_graph.py --write
+_POLL_SECONDS = 0.025
+
+_filling: contextvars.ContextVar[str | None] = contextvars.ContextVar("be_cache_filling", default=None)
+
+
+class NestedCacheError(RuntimeError):
+    pass
+
+
+class UntrustedTenantError(PermissionError):
+    pass
+
+
+@dataclass(frozen=True)
+class CacheSpec:
+    name: str
+    depends_on: tuple[str, ...]
+    version: int
+    ttl_seconds: int | None
+    module: str
+    qualname: str
+
+
+REGISTRY: dict[str, CacheSpec] = {}
+
+_fingerprints: dict | None = None
+_fp_lock = threading.Lock()
+
+
+def fingerprint(name: str) -> str:
+    global _fingerprints
+    if _fingerprints is None:
+        with _fp_lock:
+            if _fingerprints is None:
+                try:
+                    _fingerprints = json.loads(FINGERPRINTS_FILE.read_text(encoding="utf-8")).get("caches", {})
+                except (OSError, ValueError):
+                    _fingerprints = {}
+    return (_fingerprints.get(name) or {}).get("fingerprint", "nofp")[:12]
+
+
+_settings_cache: tuple | None = None
+
+
+def _settings() -> cache_settings.CacheSettings:
+    """Settings, reloaded only when the env overrides change (the KeePassXC lookup is once per process)."""
+    global _settings_cache
+    import os
+
+    marker = (os.getenv("BIZE_CACHE_ENABLED"), os.getenv("BIZE_CACHE_URL"), os.getenv("BE_CACHE_PASSWORD"))
+    if _settings_cache is None or _settings_cache[0] != marker:
+        _settings_cache = (marker, cache_settings.load())
+    return _settings_cache[1]
+
+
+def reset_settings() -> None:
+    global _settings_cache, _fingerprints
+    _settings_cache = None
+    _fingerprints = None
+
+
+def _trusted_org(org_id) -> None:
+    try:
+        from flask import g, has_request_context
+    except ImportError:  # pragma: no cover
+        return
+    if not has_request_context():
+        return  # jobs and CLIs pass the org they were given
+    current = getattr(g, "current_org_id", None)
+    if current is None or UUID(str(current)) != UUID(str(org_id)):
+        raise UntrustedTenantError("cached read for an org other than the request's")
+
+
+def _args_hash(kwargs: dict) -> str:
+    canonical = json.dumps(codec._encode(kwargs), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()[:24]
+
+
+def build_key(spec: CacheSpec, org_id, generation: int, kwargs: dict) -> str:
+    return (
+        f"{KEY_PREFIX}:{spec.name}:{spec.version}:{fingerprint(spec.name)}:{UUID(str(org_id))}"
+        f":g{generation}:{_args_hash(kwargs)}"
+    )
+
+
+def cached(name: str, *, depends_on: tuple[str, ...], version: int = 1, ttl_seconds: int | None = None):
+    if not depends_on:
+        raise ValueError("a cached result must declare the tables it reads")
+
+    def decorate(fn):
+        params = list(inspect.signature(fn).parameters.values())
+        if (
+            len(params) < 2
+            or params[0].name != "session"
+            or params[1].name != "org_id"
+            or any(p.kind is not inspect.Parameter.KEYWORD_ONLY for p in params[2:])
+        ):
+            raise TypeError(f"{fn.__qualname__}: signature must be (session, org_id, *, <key args>)")
+        if name in REGISTRY:
+            raise ValueError(f"cache name {name!r} is already registered")
+        spec = CacheSpec(name, tuple(sorted(depends_on)), version, ttl_seconds, fn.__module__, fn.__qualname__)
+        REGISTRY[name] = spec
+
+        def compute(session, org_id, kwargs):
+            token = _filling.set(name)
+            try:
+                return fn(session, org_id, **kwargs)
+            finally:
+                _filling.reset(token)
+
+        @functools.wraps(fn)
+        def wrapper(session, org_id, **kwargs):
+            outer = _filling.get()
+            if outer is not None:
+                raise NestedCacheError(f"{name} called while filling {outer}: nested caches are not supported")
+            _trusted_org(org_id)
+            return _read_through(spec, session, org_id, kwargs, compute)
+
+        def uncached(session, org_id, **kwargs):
+            return fn(session, org_id, **kwargs)
+
+        def for_request(session, org_id, **kwargs):
+            """``wrapper(...)``, but read at most once per Flask request for the same org and arguments.
+
+            For a value two callers in one *read-only* request both need (Home's overview and its daily
+            rows): the second gets the first's result, cached or not, with no second token read. Outside a
+            request it is a plain call. Do not use it on a path that writes the declared tables before
+            reading again: the memo does not see the write.
+            """
+            from flask import g, has_request_context
+
+            if not has_request_context():
+                return wrapper(session, org_id, **kwargs)
+            # The guards run on every call, memo hit or not: a hit must never hand one org's value to
+            # a request for another, nor bypass the nesting rule.
+            outer = _filling.get()
+            if outer is not None:
+                raise NestedCacheError(f"{name} called while filling {outer}: nested caches are not supported")
+            _trusted_org(org_id)
+            memo = g.setdefault("_be_cache_request_memo", {})
+            key = (name, str(org_id), _args_hash(kwargs))
+            if key not in memo:
+                memo[key] = wrapper(session, org_id, **kwargs)
+            return memo[key]
+
+        wrapper.uncached = uncached
+        wrapper.for_request = for_request
+        wrapper.cache_spec = spec
+        return wrapper
+
+    return decorate
+
+
+def _read_through(spec: CacheSpec, session, org_id, kwargs: dict, compute):
+    settings = _settings()
+    store = get_store(settings)
+    if store is None or not store.available():
+        metrics.record(spec.name, "bypass")
+        return compute(session, org_id, kwargs)
+    try:
+        generation = generations.current(session, org_id, spec.depends_on)
+    except generations.GenerationUnavailableError as exc:
+        metrics.record(spec.name, "generation_error")
+        logger.warning("cache.generation_unavailable", cache=spec.name, error=str(exc))
+        return compute(session, org_id, kwargs)
+    key = build_key(spec, org_id, generation, kwargs)
+    ttl = spec.ttl_seconds or settings.ttl_seconds
+
+    try:
+        value = _get(store, key)
+    except StoreUnavailableError:
+        metrics.record(spec.name, "fallback")
+        return compute(session, org_id, kwargs)
+    if value is not _MISSING:
+        metrics.record(spec.name, "hit")
+        return value
+
+    lock_key, owner = key + ":lock", secrets.token_hex(12)
+    try:
+        owns = store.acquire(lock_key, owner, settings.lock_ttl_ms)
+    except StoreUnavailableError:
+        metrics.record(spec.name, "fallback")
+        return compute(session, org_id, kwargs)
+    if not owns:
+        deadline = time.monotonic() + settings.lock_wait_ms / 1000
+        while time.monotonic() < deadline:
+            time.sleep(_POLL_SECONDS)
+            try:
+                value = _get(store, key)
+            except StoreUnavailableError:
+                break
+            if value is not _MISSING:
+                metrics.record(spec.name, "lock_wait")
+                return value
+        metrics.record(spec.name, "lock_wait_timeout")
+        # Bounded duplicate work: compute ourselves. The value for this generation is the same one the
+        # lock holder will store, so storing it too is harmless.
+    try:
+        started = time.perf_counter()
+        value = compute(session, org_id, kwargs)
+        metrics.record_fill(spec.name, (time.perf_counter() - started) * 1000)
+        _put(spec, store, key, value, ttl, settings.max_value_bytes)
+        return value
+    finally:
+        if owns:
+            try:
+                store.release(lock_key, owner)
+            except StoreUnavailableError:
+                pass  # the lock expires on its own (lock_ttl_ms)
+
+
+_MISSING = object()
+
+
+def _get(store, key):
+    raw = store.get(key)
+    if raw is None:
+        return _MISSING
+    try:
+        return codec.loads(raw)
+    except (ValueError, TypeError):
+        metrics.record(key.split(":", 3)[2], "decode_error")
+        return _MISSING
+
+
+def _put(spec: CacheSpec, store, key: str, value, ttl: int, max_bytes: int) -> None:
+    try:
+        raw = codec.dumps(value)
+    except (codec.UncacheableError, ValueError) as exc:
+        metrics.record(spec.name, "uncacheable")
+        logger.warning("cache.uncacheable", cache=spec.name, reason=str(exc))
+        return
+    if len(raw) > max_bytes:
+        metrics.record(spec.name, "uncacheable")
+        logger.warning("cache.value_too_large", cache=spec.name, size=len(raw), limit=max_bytes)
+        return
+    try:
+        store.set(key, raw, ttl)
+        metrics.record(spec.name, "miss")
+    except StoreUnavailableError:
+        metrics.record(spec.name, "fallback")

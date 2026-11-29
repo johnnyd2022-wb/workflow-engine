@@ -33,6 +33,10 @@ os.environ.setdefault("FLASK_SECRET_KEY", secrets.token_urlsafe(48))
 # is mocked. Isolated tests must not depend on a customer's live Google client.
 os.environ.setdefault("GOOGLE_CLIENT_ID", "pytest.apps.googleusercontent.com")
 os.environ.setdefault("GOOGLE_CLIENT_SECRET", "pytest-only-secret")
+# be-cache (docs/be-cache.md) stays off for the suite unless a test turns it on against a Valkey it
+# owns (tests/test_be_cache.py): a developer's running be-cache-local, or a KeePassXC lookup for its
+# password, must not change what an unrelated test sees or how long it takes.
+os.environ.setdefault("BIZE_CACHE_ENABLED", "0")
 
 # --------------------------------------------------------------------------------------
 # live-server gate (owned by suite-warden)
