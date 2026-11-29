@@ -41,10 +41,11 @@ class BackendTransport:
 
 def _socket_path(name: str, default: str) -> str:
     path = os.getenv(name, default)
+    parts = PurePosixPath(path).parts
     if (
         not path.startswith("/")
-        or path == "/"
-        or ".." in PurePosixPath(path).parts
+        or len(parts) < 2
+        or ".." in parts
         or "," in path
         or len(os.fsencode(path)) >= 108
         or any(ord(char) < 32 for char in path)
