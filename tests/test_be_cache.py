@@ -660,7 +660,7 @@ def test_a_dead_cache_falls_back_quickly_and_opens_the_circuit(db, org, monkeypa
     from app.utils.config_loader import config
 
     unavailable = (
-        "unix:///run/nonexistent-be-cache/valkey.sock"
+        "unix:///run/nonexistent-be-cache/valkey.sock?password=x"
         if config.backend_transport.mode == "unix"
         else "redis://:x@127.0.0.1:1/0"
     )

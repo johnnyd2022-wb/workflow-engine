@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 DEFAULT_PORT = 6379
 
@@ -91,6 +91,8 @@ def load(cfg=None) -> CacheSettings:
             endpoint.scheme != "unix" and not endpoint.hostname
         ):
             raise ValueError("BIZE_CACHE_URL must identify the selected endpoint")
+        if transport.explicit and not (endpoint.password or parse_qs(endpoint.query).get("password")):
+            raise ValueError("BIZE_CACHE_URL must supply credentials for the selected endpoint")
         return CacheSettings(enabled=True, url=url, ttl_seconds=ttl)
 
     host = os.getenv("BE_CACHE_HOST", cfg.get("cache", "host", "") or "").strip()
