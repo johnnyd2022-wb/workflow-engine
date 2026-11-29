@@ -100,6 +100,9 @@ route (auth + tenant middleware ran) -> permission check (sales.view) -> home_sa
 - **Permissions.** The figures are the same for every user in the organisation who may see them. The
   caller checks `crm_enabled` and `sales.view` on every request *before* the call. A user without
   permission never reaches the cache, and revoking permission takes effect on the next request.
+- **Site scope.** A request whose staff site scope is not "all sites" (`g.staff_site_scope`) never reads
+  or fills the cache: it computes. Today such users are refused before any handler runs; this keeps an
+  org-level value from crossing site scopes once selected-site roles are switched on.
 - **Key inputs.** Every keyword argument, canonicalised (sorted, codec-encoded, hashed). `today` is the
   only one, which is why month and day boundaries need no special expiry.
 - **Nesting.** A cached function calling another raises `NestedCacheError`, and the analyser flags it.

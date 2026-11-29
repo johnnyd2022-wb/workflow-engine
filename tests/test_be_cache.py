@@ -217,6 +217,28 @@ def test_for_request_keeps_the_tenant_and_nesting_guards_on_every_call(db, monke
             cached_module.REGISTRY.pop("test_for_request_nested")
 
 
+@pytest.mark.parametrize("mode", ["selected", "deny"])
+def test_a_partial_site_scope_never_reads_or_fills_the_org_cache(db, org, be_cache, mode):  # noqa: F811
+    from flask import Flask, g
+
+    from app.core.security.staff_site_scope import StaffSiteScope
+
+    _invoice(db, org.id, sub_total="12.00")
+    app = Flask(__name__)
+    with app.test_request_context():
+        g.current_org_id = org.id
+        g.staff_site_scope = StaffSiteScope(org_id=org.id, user_id=uuid.uuid4(), mode="all")
+        assert _figures(db, org.id) == _reference(db, org.id)  # all-sites: fills the org's value
+    assert metrics.snapshot()["home_sales_figures.miss"] == 1
+    with app.test_request_context():
+        g.current_org_id = org.id
+        g.staff_site_scope = StaffSiteScope(org_id=org.id, user_id=uuid.uuid4(), mode=mode)
+        assert _figures(db, org.id) == _reference(db, org.id)
+    snap = metrics.snapshot()
+    assert snap.get("home_sales_figures.hit") is None  # the all-sites value was not served
+    assert snap["home_sales_figures.bypass"] == 1 and snap["home_sales_figures.miss"] == 1  # and nothing stored
+
+
 def test_disabled_cache_computes_every_time(db, org, monkeypatch):
     monkeypatch.setenv("BIZE_CACHE_ENABLED", "0")
     _reset()

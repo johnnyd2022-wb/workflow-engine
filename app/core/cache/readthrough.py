@@ -119,6 +119,24 @@ def _trusted_org(org_id) -> None:
         raise UntrustedTenantError("cached read for an org other than the request's")
 
 
+def _site_scope_is_partial() -> bool:
+    """True when the request's staff site scope is anything but "all sites".
+
+    Cached values are per organisation. A user limited to some sites must never receive a value computed
+    for an all-sites user (or vice versa), so such requests always compute and never store. Today the site
+    policy refuses selected-site users before any handler runs (``SELECTED_SITE_ROLES_ACTIVE`` is off);
+    this keeps the cache safe the day it is turned on.
+    """
+    try:
+        from flask import g, has_request_context
+    except ImportError:  # pragma: no cover
+        return False
+    if not has_request_context():
+        return False
+    scope = getattr(g, "staff_site_scope", None)
+    return scope is not None and getattr(scope, "mode", "all") != "all"
+
+
 def _args_hash(kwargs: dict) -> str:
     canonical = json.dumps(codec._encode(kwargs), sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()[:24]
@@ -202,7 +220,7 @@ def cached(name: str, *, depends_on: tuple[str, ...], version: int = 1, ttl_seco
 def _read_through(spec: CacheSpec, session, org_id, kwargs: dict, compute):
     settings = _settings()
     store = get_store(settings)
-    if store is None or not store.available():
+    if store is None or not store.available() or _site_scope_is_partial():
         metrics.record(spec.name, "bypass")
         return compute(session, org_id, kwargs)
     try:
