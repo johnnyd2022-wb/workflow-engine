@@ -357,6 +357,74 @@ class XeroInvoiceRepository:
                 )
         return buckets
 
+    def home_revenue(
+        self, org_id: UUID, previous_start: date, month_start: date, next_start: date, today: date
+    ) -> tuple[dict, list[dict]]:
+        """Home's two revenue views from one read of invoices and one of credit notes (X1 rules).
+
+        Returns ``(monthly, daily_mtd)``: exactly ``monthly_revenue_between(org_id, previous_start,
+        next_start)`` and ``daily_sales_totals_for_period(org_id, month_start, today + 1 day)``. The
+        month-to-date days are a subset of the two months, so there is no need to read them twice.
+        """
+        from datetime import timedelta
+
+        from app.features.crm.services.sales_sources import RevenueTotal, base_currency
+
+        currency = base_currency(self.db, org_id)
+        day_end = today + timedelta(days=1)
+        monthly: dict = {}
+        daily: dict = {}
+
+        def buckets_for(day):
+            out = [monthly.setdefault(day.strftime("%Y-%m"), RevenueTotal(currency=currency))]
+            if month_start <= day < day_end:
+                out.append(daily.setdefault(day.isoformat(), RevenueTotal(currency=currency)))
+            return out
+
+        invoices = (
+            self.db.query(
+                XeroInvoice.date,
+                XeroInvoice.sub_total,
+                XeroInvoice.total,
+                XeroInvoice.total_tax,
+                XeroInvoice.currency_code,
+            )
+            .filter(
+                XeroInvoice.org_id == org_id,
+                XeroInvoice.invoice_type == "ACCREC",
+                XeroInvoice.status.in_(["AUTHORISED", "PAID"]),
+                XeroInvoice.date.isnot(None),
+                XeroInvoice.date >= previous_start,
+                XeroInvoice.date < next_start,
+            )
+            .all()
+        )
+        notes = (
+            self.db.query(XeroCreditNote.date, XeroCreditNote.total, XeroCreditNote.currency, XeroCreditNote.raw_fields)
+            .filter(
+                XeroCreditNote.org_id == org_id,
+                XeroCreditNote.status.in_(["AUTHORISED", "PAID"]),
+                XeroCreditNote.date.isnot(None),
+                XeroCreditNote.date >= previous_start,
+                XeroCreditNote.date < next_start,
+            )
+            .all()
+        )
+        for row in invoices:
+            for total in buckets_for(row.date):
+                total.add(sub_total=row.sub_total, total=row.total, total_tax=row.total_tax, currency=row.currency_code)
+        for note in notes:
+            raw = note.raw_fields or {}
+            for total in buckets_for(note.date):
+                total.add(
+                    sub_total=raw.get("sub_total"),
+                    total=note.total,
+                    total_tax=raw.get("total_tax"),
+                    currency=note.currency,
+                    credit=True,
+                )
+        return monthly, [{"day": day, **daily[day].as_json()} for day in sorted(daily)]
+
     def sales_totals_for_period(self, org_id: UUID, start_date: date, end_date: date) -> dict:
         """Invoice revenue in [start, end): ``total`` ex GST in the base currency, as a Decimal."""
         from app.features.crm.services.sales_sources import RevenueTotal, base_currency

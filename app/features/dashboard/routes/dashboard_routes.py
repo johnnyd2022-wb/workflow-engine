@@ -1089,34 +1089,35 @@ def get_dashboard_summary():
 
         planned_work = today_work(db_session, org_id, today)
 
-    return (
-        jsonify(
-            {
-                "planned_work": planned_work,
-                "generated_at": datetime.now().isoformat(),
-                "window_days": window_days,
-                "tasks": tasks_summary,
-                "compliance": compliance,
-                "compliance_overall": _dashboard_overall_compliance(compliance, compliant_workspace),
-                "compliant_workspace": compliant_workspace,
-                "action_board": action_board,
-                "operator_actions": {"week_to_date": operator_actions_this_week},
-                "audit_log": audit_log,
-                "operations": operations_week_summary,
-                "operations_today": operations_day_summary,
-                "sales": sales_summary,
-                "insight_series": {
-                    "operator_actions_week": operator_series,
-                    "open_action_items": open_action_series,
-                    "active_batches_week": execution_started_series,
-                    "batch_completion_week": execution_completed_series,
-                    "tasks_due_week": tasks_due_series,
-                    "revenue_goal_mtd": revenue_series,
-                },
-            }
-        ),
-        200,
+    response = jsonify(
+        {
+            "planned_work": planned_work,
+            "generated_at": datetime.now().isoformat(),
+            "window_days": window_days,
+            "tasks": tasks_summary,
+            "compliance": compliance,
+            "compliance_overall": _dashboard_overall_compliance(compliance, compliant_workspace),
+            "compliant_workspace": compliant_workspace,
+            "action_board": action_board,
+            "operator_actions": {"week_to_date": operator_actions_this_week},
+            "audit_log": audit_log,
+            "operations": operations_week_summary,
+            "operations_today": operations_day_summary,
+            "sales": sales_summary,
+            "insight_series": {
+                "operator_actions_week": operator_series,
+                "open_action_items": open_action_series,
+                "active_batches_week": execution_started_series,
+                "batch_completion_week": execution_completed_series,
+                "tasks_due_week": tasks_due_series,
+                "revenue_goal_mtd": revenue_series,
+            },
+        }
     )
+    # Per-user, per-org data, partly served from be-cache: never stored by Cloudflare or any shared cache
+    # (spec .agents/specs/be-cache.md, "edge caching").
+    response.headers["Cache-Control"] = "private, no-store"
+    return response, 200
 
 
 @requires_auth
