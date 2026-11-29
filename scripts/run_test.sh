@@ -82,6 +82,16 @@ if [ -n "$VALKEY_PASSWORD" ]; then
 else
     echo "Note: no VALKEY_PASSWORD; rate limits stay per worker and MCP cannot be switched on."
 fi
+# be-cache (docs/be-cache.md): a separate Valkey for disposable cached values. Optional: without its
+# password the app computes every read, exactly as before.
+resolve_be_cache_password test
+if [ -n "$BE_CACHE_PASSWORD" ]; then
+    echo "== be-cache"
+    bash scripts/run_be_cache.sh test
+    APP_ARGS+=(-e BE_CACHE_PASSWORD)
+else
+    echo "Note: no BE_CACHE_PASSWORD; be-cache is not started and every cached read computes."
+fi
 echo "== Migrations"
 docker run --rm --network "$NETWORK" "${APP_ARGS[@]}" "$IMAGE" uv run alembic upgrade head
 

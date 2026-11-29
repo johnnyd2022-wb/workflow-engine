@@ -72,6 +72,18 @@ scripts/prod_db.sh up
 # The shared rate-limit store (design review S4), on the same network, before the app needs it.
 echo "== Valkey"
 bash scripts/run_valkey.sh prod
+# be-cache (docs/be-cache.md): only if its password exists. prod.ini ships [cache] enabled = false, so
+# even a running be-cache-prod is unused until the founder turns it on. Never fails the deploy.
+resolve_be_cache_password prod
+BE_CACHE_ARGS=()
+if [ -n "$BE_CACHE_PASSWORD" ]; then
+    echo "== be-cache"
+    if bash scripts/run_be_cache.sh prod; then
+        BE_CACHE_ARGS=(-e BE_CACHE_PASSWORD)
+    else
+        echo "Note: be-cache-prod did not start; the app runs uncached." >&2
+    fi
+fi
 backup_file="$(scripts/prod_db.sh backup)"
 echo "Backup: $backup_file"
 
@@ -82,7 +94,7 @@ echo "== App"
 docker volume create workflow-engine-prod-evidence >/dev/null
 docker volume create workflow-engine-prod-process-docs >/dev/null
 
-APP_ARGS=("${SECRET_ENV[@]}" -e VALKEY_PASSWORD
+APP_ARGS=("${SECRET_ENV[@]}" -e VALKEY_PASSWORD "${BE_CACHE_ARGS[@]}"
     -v workflow-engine-prod-evidence:/data/evidence
     -v workflow-engine-prod-process-docs:/data/process_docs
 )

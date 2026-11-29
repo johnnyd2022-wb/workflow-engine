@@ -177,3 +177,28 @@ resolve_valkey_password() {
     [ "$VALKEY_PASSWORD" != PROTECTED ] || VALKEY_PASSWORD=""
     export VALKEY_PASSWORD
 }
+
+# resolve_be_cache_password TARGET: export BE_CACHE_PASSWORD for be-cache (docs/be-cache.md) if it can be
+# found; leaves it empty otherwise. Never prints it. Separate from VALKEY_PASSWORD on purpose.
+#   test:  BE_CACHE_PASSWORD, else BE_CACHE_PASSWORD_TEST (CI), else KeePassXC workflow-engine/BE_CACHE_PASSWORD_TEST
+#   prod:  BE_CACHE_PASSWORD, else KeePassXC workflow-engine/BE_CACHE_PASSWORD_PROD
+#   local: BE_CACHE_PASSWORD, else KeePassXC workflow-engine/BE_CACHE_PASSWORD_LOCAL
+#   KeePassXC is asked only when a person is at a terminal or KEEPASS_PASSWORD is set (never a CI prompt).
+resolve_be_cache_password() {
+    local target=$1 root entry
+    root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+    BE_CACHE_PASSWORD="${BE_CACHE_PASSWORD:-}"
+    if [ -z "$BE_CACHE_PASSWORD" ] && [ "$target" = test ]; then
+        BE_CACHE_PASSWORD="${BE_CACHE_PASSWORD_TEST:-}"
+    fi
+    if [ -z "$BE_CACHE_PASSWORD" ] && { [ -t 0 ] || [ -n "${KEEPASS_PASSWORD:-}" ]; }; then
+        entry="workflow-engine/BE_CACHE_PASSWORD_$(printf '%s' "$target" | tr '[:lower:]' '[:upper:]')"
+        BE_CACHE_PASSWORD="$(cd "$root" && BE_CACHE_ENTRY="$entry" python3 -c 'import os, sys; sys.path.insert(0, "scripts"); from local_secrets import get_keepass_entry; print(get_keepass_entry(entry_name=os.environ["BE_CACHE_ENTRY"]).get("Password", "").strip())' 2>/dev/null || true)"
+    fi
+    # Only a single token of config-safe characters counts (anything else, PROTECTED included, is
+    # noise from the lookup, not a password).
+    case "$BE_CACHE_PASSWORD" in
+    PROTECTED | *[!A-Za-z0-9_.~-]*) BE_CACHE_PASSWORD="" ;;
+    esac
+    export BE_CACHE_PASSWORD
+}
