@@ -1,0 +1,11 @@
+{
+  "_doc": "Written by scripts/cache_graph.py --write (fingerprints) and by reviewers (reviewed: why each unresolved boundary reads no undeclared data). The fingerprint is part of every cache key. docs/be-cache.md.",
+  "caches": {
+    "home_sales_figures": {
+      "fingerprint": "d7e8e3ae0a01de82133a6d4ebf4d2d394ff600069dd43da40503f8d7dcc4ce75",
+      "reviewed": {
+        "dispatch: .add(...) on an unknown receiver; app candidates that touch data: OperationalCaseEventRepository.add, OperationalCaseLinkRepository.add @ XeroInvoiceRepository.home_revenue": "Reviewed 2026-11-30 (be-cache MR): the receivers are the RevenueTotal objects buckets_for() creates in the same function (monthly/daily setdefault(..., RevenueTotal(currency=...))). RevenueTotal.add is in-memory Decimal arithmetic; the operational-case repositories are never reachable here."
+      }
+    }
+  }
+}
