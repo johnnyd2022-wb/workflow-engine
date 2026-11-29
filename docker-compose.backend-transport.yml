@@ -36,6 +36,9 @@ x-python-app: &python-app
     FLASK_SECRET_KEY: ${FLASK_SECRET_KEY:?Set FLASK_SECRET_KEY}
     GOOGLE_CLIENT_ID:
     GOOGLE_CLIENT_SECRET:
+    BACKUP_CODE_ENCRYPTION_KEY:
+    XERO_CLIENT_ID:
+    XERO_CLIENT_SECRET:
     XERO_TOKEN_ENCRYPTION_KEY:
   volumes:
     - postgres_socket:/run/be-postgres:ro

@@ -22,7 +22,12 @@ network. Supply the database, cache, rate-limit and Flask secrets with the deplo
 existing secret loader, using `POSTGRES_PASSWORD`, `BE_CACHE_PASSWORD`, `VALKEY_PASSWORD`
 and `FLASK_SECRET_KEY`. Supply the existing Google and Xero credentials when configured.
 The default is an isolated test environment, with `workflow-engine-test_transport`
-as its database. Use a fresh project for rehearsals.
+as its database. Use a fresh project for rehearsals. For a future application deployment,
+set `BE_STACK_ENVIRONMENT=prod` and `BE_STACK_DATABASE=workflow-engine`. Retain the
+deployment's reverse proxy, evidence and process-document mounts. Give the app's
+non-root UID write access to those app data mounts. When adopting an existing PostgreSQL
+volume, map it as the project's `db_data` volume with a Compose override before startup.
+Keep the data volume mounted at `/var/lib/postgresql/data`.
 
 ```bash
 docker compose -p be-transport-dev -f docker-compose.backend-transport.yml build app
