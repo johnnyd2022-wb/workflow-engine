@@ -750,6 +750,21 @@ def test_version_and_fingerprint_are_in_the_key(db, org, be_cache, monkeypatch):
     assert metrics.snapshot()["home_sales_figures.miss"] == 2
 
 
+def test_an_app_cache_with_no_lock_entry_is_never_stored(db, org, be_cache, monkeypatch):  # noqa: F811
+    """MR !782 review L3: ``cached(...)`` applied without decorator syntax registers at runtime, but the
+    analyser never sees it, so it has no fingerprint. Its key would carry a constant ``nofp`` that code
+    changes never bust, so core computes it instead of reading or filling the store."""
+    spec = home_sales_figures.cache_spec
+    monkeypatch.setattr(cached_module, "_fingerprints", {})  # the lock has no entry for it
+    _invoice(db, org.id, sub_total="5.00")
+    assert _figures(db, org.id) == _reference(db, org.id)
+    assert _figures(db, org.id) == _reference(db, org.id)
+    assert _org_keys(be_cache, org.id) == []
+    snap = metrics.snapshot()
+    assert snap[f"{spec.name}.unaudited"] == 2
+    assert f"{spec.name}.hit" not in snap and f"{spec.name}.miss" not in snap
+
+
 def test_uncacheable_and_oversized_values_are_returned_but_not_stored(db, org, be_cache, monkeypatch):  # noqa: F811
     marker = object()
 

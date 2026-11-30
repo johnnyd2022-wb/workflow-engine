@@ -203,11 +203,13 @@ set; never an org, key or value:
 - `cache.requests{cache, outcome}`. Outcomes: `hit`, `miss` (computed and stored), `bypass` (off,
   inactive or circuit open), `fallback` (be-cache failed during the read), `generation_error`,
   `uncacheable`, `lock_wait`, `lock_wait_timeout`, `decode_error` (unsigned, altered, oversized or unreadable
-  value), `private_writes` (the transaction had written).
+  value), `private_writes` (the transaction had written), `unaudited` (an app cache with no fingerprint
+  in `graph_lock.json`, e.g. `cached(...)` applied without decorator syntax so the analyser can't see it:
+  always computed, never stored; it should never appear in production).
 - `cache.fill_duration_ms{cache}`: compute time on a miss.
 - `cache.store_errors{kind}`: Valkey failures by exception type.
 - Log events: `cache.store_unavailable` (once per outage per process), `cache.generation_unavailable`,
-  `cache.uncacheable`, `cache.value_too_large`.
+  `cache.uncacheable`, `cache.value_too_large`, `cache.unaudited`.
 
 **Invalidation lag** is zero by construction, so it isn't a metric. Invalidation volume is visible in
 Postgres: `SELECT count(*), max(changed_at) FROM cache_generations`.

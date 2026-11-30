@@ -300,6 +300,12 @@ def _read_through(spec: CacheSpec, session, org_id, kwargs: dict, compute):
     if store is None or not store.available() or _site_scope_is_partial():
         metrics.record(spec.name, "bypass")
         return compute(session, org_id, kwargs)
+    if fingerprint(spec.name) == "nofp" and not spec.module.startswith("tests."):
+        # No lock entry: scripts/cache_graph.py never audited this root (e.g. ``cached(...)`` applied without
+        # decorator syntax), and a constant fingerprint would let changed code serve old values. Compute it.
+        metrics.record(spec.name, "unaudited")
+        logger.warning("cache.unaudited", cache=spec.name)
+        return compute(session, org_id, kwargs)
     try:
         generation = generations.current(session, org_id, spec.depends_on)
     except generations.PrivateWritesError:

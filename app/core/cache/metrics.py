@@ -22,6 +22,7 @@ OUTCOMES = (
     "private_writes",  # the transaction had written: computed for it alone, nothing read or stored
     "foreign_org",  # the computed value held another org's org_id: returned, never stored (alert)
     "denied",  # the caller lacked a permission the cache requires: refused before any read
+    "unaudited",  # an app cache with no graph_lock.json fingerprint: computed, nothing read or stored
 )
 
 _lock = threading.Lock()
