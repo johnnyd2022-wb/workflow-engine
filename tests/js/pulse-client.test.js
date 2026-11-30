@@ -15,7 +15,7 @@ function flush() {
 }
 
 /** A controllable world: fake timers, a scripted ticket endpoint and a fake EventSource. */
-function world(ticketResponses) {
+function world(ticketResponses, opts = {}) {
   let now = 0;
   let timers = [];
   let nextId = 1;
@@ -69,7 +69,7 @@ function world(ticketResponses) {
       timers = timers.filter((t) => t.id !== id);
     },
     csrfToken: () => 'csrf-1',
-    random: () => 0,
+    random: opts.random || (() => 0),
   };
 
   async function advance(ms) {
@@ -87,7 +87,7 @@ function world(ticketResponses) {
     await flush();
   }
 
-  return { pulse: createPulse(deps), sources, ticketCalls, advance };
+  return { pulse: createPulse(deps), sources, ticketCalls, advance, now: () => now };
 }
 
 test('a hint reaches the matching subscription only, and the ticket call carries CSRF', async () => {
@@ -125,7 +125,7 @@ test('AC25: after a drop it gets a new ticket and resumes from the last id', asy
   assert.equal(w.pulse.status(), 'live');
 });
 
-test('backoff doubles on repeated failures and resets once live', async () => {
+test('backoff doubles on repeated failures and resets once a connection has stayed up 30s', async () => {
   const w = world([{ status: 500 }, { status: 500 }, { status: 500 }]);
   w.pulse.on('user:u1', 'hub.message', () => {});
   await flush();
@@ -139,9 +139,10 @@ test('backoff doubles on repeated failures and resets once live', async () => {
   await w.advance(4000);
   assert.equal(w.ticketCalls.length, 4);
   w.sources[0].open();
+  await w.advance(30000);
   w.sources[0].error();
   await w.advance(1000);
-  assert.equal(w.ticketCalls.length, 5, 'back to the shortest wait after a good connection');
+  assert.equal(w.ticketCalls.length, 5, 'back to the shortest wait after a connection that stayed up');
 });
 
 test('with real time off ({enabled: false}) it polls the fallback and asks again only much later', async () => {
@@ -173,7 +174,8 @@ test('while live the fallback runs only as a slow safety net, and once on droppi
   await w.advance(1000);
   assert.equal(polls, 1);
   w.sources[0].error();
-  assert.equal(polls, 2, 'refetch at once when the stream drops');
+  await w.advance(0);
+  assert.equal(polls, 2, 'refetch when the stream drops (here with zero jitter)');
 });
 
 test('resync asks every subscription to refetch', async () => {
@@ -224,4 +226,140 @@ test('a throwing subscriber does not stop the others', async () => {
   w.sources[0].open();
   w.sources[0].emit('k', { topic: 'user:u1', kind: 'k', ids: [] });
   assert.equal(ok, 1);
+});
+
+// --- review of MR !778 (findings 2 and 5) ---------------------------------------------------
+
+test('a stream that opens and drops at once still backs off (no reconnect storm)', async () => {
+  const w = world([]);
+  w.pulse.on('user:u1', 'pulse.ping', () => {});
+  await flush();
+  w.sources[0].open();
+  w.sources[0].error();
+  await w.advance(1000);
+  assert.equal(w.ticketCalls.length, 2);
+  w.sources[1].open();
+  w.sources[1].error();
+  await w.advance(1000);
+  assert.equal(w.ticketCalls.length, 2, 'the second drop waits longer than the first');
+  await w.advance(1000);
+  assert.equal(w.ticketCalls.length, 3);
+  w.sources[2].open();
+  w.sources[2].error();
+  await w.advance(3999);
+  assert.equal(w.ticketCalls.length, 3, 'and the third longer again');
+  await w.advance(1);
+  assert.equal(w.ticketCalls.length, 4);
+});
+
+test('the backoff is capped at 60s', async () => {
+  const w = world(Array.from({ length: 12 }, () => ({ status: 500 })));
+  w.pulse.on('user:u1', 'pulse.ping', () => {});
+  await flush();
+  await w.advance(1000 + 2000 + 4000 + 8000 + 16000 + 32000);
+  assert.equal(w.ticketCalls.length, 7);
+  await w.advance(59999);
+  assert.equal(w.ticketCalls.length, 7);
+  await w.advance(1);
+  assert.equal(w.ticketCalls.length, 8, 'never more than 60s');
+  await w.advance(60000);
+  assert.equal(w.ticketCalls.length, 9);
+});
+
+test('on dropping, the catch-up polls are spread out, not fired together', async () => {
+  const rolls = [0.1, 0.9, 0.5];
+  const w = world([], { random: () => (rolls.length ? rolls.shift() : 0) });
+  const at = [];
+  for (const kind of ['a', 'b', 'c']) {
+    w.pulse.on('user:u1', kind, () => {}, { fallback: () => at.push([kind, w.now()]), pollMs: 10000 });
+  }
+  await flush();
+  w.sources[0].open();
+  rolls.push(0.1, 0.9, 0.5);
+  const dropAt = w.now();
+  w.sources[0].error();
+  assert.deepEqual(at, [], 'nothing fires synchronously on the drop');
+  await w.advance(1000);
+  const offsets = at.map(([k, t]) => [k, t - dropAt]);
+  assert.deepEqual(offsets, [
+    ['a', 100],
+    ['c', 500],
+    ['b', 900],
+  ]);
+});
+
+test('after a clean shutdown the status leaves live while it reconnects', async () => {
+  const w = world([]);
+  w.pulse.on('user:u1', 'pulse.ping', () => {});
+  await flush();
+  w.sources[0].open();
+  w.sources[0].emit('pulse.shutdown', {});
+  assert.equal(w.pulse.status(), 'fallback');
+  assert.equal(w.pulse.available(), false);
+});
+
+test('one resync calls each subscription exactly once', async () => {
+  const w = world([]);
+  const got = [];
+  w.pulse.on('user:u1', 'pulse.ping', (h) => got.push(h.kind));
+  w.pulse.on('user:u1', 'hub.message', (h) => got.push(h.kind));
+  await flush();
+  w.sources[0].open();
+  w.sources[0].emit('pulse.resync', {});
+  assert.deepEqual(got.sort(), ['hub.message', 'pulse.ping']);
+});
+
+test('off() called from inside its own fallback stops the polling', async () => {
+  const w = world([{ status: 200, body: { enabled: false } }]);
+  let count = 0;
+  const off = w.pulse.on('user:u1', 'pulse.ping', () => {}, {
+    pollMs: 100,
+    fallback: () => {
+      count += 1;
+      off();
+    },
+  });
+  await flush();
+  await w.advance(500);
+  assert.equal(count, 1);
+});
+
+test('off() from inside a fallback leaves the other subscriptions polling', async () => {
+  const w = world([{ status: 200, body: { enabled: false } }]);
+  let mine = 0;
+  let other = 0;
+  const off = w.pulse.on('user:u1', 'a', () => {}, { pollMs: 100, fallback: () => { mine += 1; off(); } });
+  w.pulse.on('user:u1', 'b', () => {}, { pollMs: 100, fallback: () => { other += 1; } });
+  await flush();
+  await w.advance(500);
+  assert.equal(mine, 1);
+  assert.equal(other, 5);
+});
+
+test('pulse.reauth re-tickets quickly, and a refusal (401) ends it', async () => {
+  const w = world([{ status: 200 }, { status: 401 }]);
+  w.pulse.on('user:u1', 'hub.message', () => {});
+  await flush();
+  w.sources[0].open();
+  w.sources[0].emit('hub.message', { topic: 'user:u1', kind: 'hub.message', ids: [] }, 'ep-3');
+  w.sources[0].emit('pulse.reauth', {});
+  assert.equal(w.sources[0].closed, true);
+  assert.notEqual(w.pulse.status(), 'live');
+  await w.advance(2000);
+  assert.equal(w.ticketCalls.length, 2, 'a fresh ticket from Flask');
+  assert.equal(w.pulse.status(), 'fallback', 'Flask refused it: polling only');
+  await w.advance(10 * 60 * 1000);
+  assert.equal(w.ticketCalls.length, 2, 'a refused session never retries');
+});
+
+test('pulse.reauth with real time switched off falls back and asks only much later', async () => {
+  const w = world([{ status: 200 }, { status: 200, body: { enabled: false } }]);
+  w.pulse.on('user:u1', 'hub.message', () => {});
+  await flush();
+  w.sources[0].open();
+  w.sources[0].emit('pulse.reauth', {});
+  await w.advance(2000);
+  assert.equal(w.ticketCalls.length, 2);
+  assert.equal(w.pulse.status(), 'fallback');
+  assert.equal(w.sources.length, 1, 'no new stream while switched off');
 });
