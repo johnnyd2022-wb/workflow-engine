@@ -27,7 +27,7 @@ security enforced in the core function, ranked by performance impact, then imple
 | A result that differs per user or permission set | `scope="permissions"` puts a hash of the user's effective permission set in the key |
 | Site-limited staff | A request whose site scope is not "all" never reads or fills the cache (already in !779) |
 | Untrusted org argument | `org_id` must equal `g.current_org_id` on every call (already in !779) |
-| Shared HTTP caches | Cached endpoints send `private, no-store` |
+| Shared HTTP caches | Cached endpoints send `private, no-store` (the two Sales routes gained it in the !782 review round; pinned by `tests/test_be_cache_security.py`) |
 
 ## Ranked candidates
 
@@ -75,6 +75,21 @@ endpoints. These compare with each other; they are not production latency.
 | 3 | `/api/crm/overview` | 53 → 8 ms (−85%) | 40 → 5 ms | 21 → 9 |
 
 (Measured on the final core: !779 at `65245f89`, after the Codex review's redesign.)
+
+**Independent re-run (MR !782 review, quiet host, same method, 60 summary / 15 Sales runs):**
+
+| Endpoint | p50 | Statements |
+|---|---|---|
+| `/api/core/dashboard/summary` | 50.1 → 31.4 ms (**−37%**), p95 57.5 → 37.5; CPU 27.3 → 19.0 ms | 41 → 36 |
+| `/api/crm/analytics/monthly-sales` | 26.6 → 5.8 ms (−78%) | 6 → 6 |
+| `/api/crm/overview` | 46.2 → 8.3 ms (−82%) | 21 → 9 |
+
+Read the summary as about **−37%**, not −49%: the first run's cache-off baseline (60.0 ms) was inflated
+by concurrent CI load on the host. The Sales figures reproduce. **Caveat for the overview:** the
+synthetic 10× tenant has 4,170 invoices but no line items, contacts or product mappings, so top
+products, customers, the product summary and contact completeness were computed over empty tables. Its
+benefit on real data is probably larger but was not measured. Payload size isn't a risk: the real
+Whistlebird payload is 27 KB, far below the 256 KB `max_value_bytes`.
 
 Item 4 (OpenAPI for MCP) is **deferred**. Its traffic is unknown and probably low, and it needs
 permission-scoped keys plus triggers on `org_roles`. Revisit with MCP request metrics.
