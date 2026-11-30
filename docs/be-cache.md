@@ -2,8 +2,17 @@
 
 wb PERF-CACHE. Spec: `.agents/specs/be-cache.md`. Code: `app/core/cache/`. CI audit: `scripts/cache_graph.py`.
 
-be-cache is a Valkey instance that holds **only disposable cached values**. Today it serves one thing:
-Home's Xero sales figures (`app/features/crm/services/home_sales.py`). Prod ships with it **off**.
+be-cache is a Valkey instance that holds **only disposable cached values**. Prod ships with it **off**.
+Cached results (each with its own analyser root in `app/core/cache/graph_lock.json`):
+
+| Cache | Feature file | Reads | Token |
+|---|---|---|---|
+| `home_sales_figures` | `app/features/crm/services/home_sales.py` | invoices, credit notes, costing settings | triggers |
+| `home_activity` | `app/features/dashboard/services/home_activity.py` | `entity_events` | sequence + update/delete triggers |
+| `sales_monthly_trend` | `app/features/crm/services/sales_trend.py` | invoices, credit notes, costing settings | triggers |
+| `sales_overview_analytics` | `app/features/crm/services/sales_overview.py` | + line items, mappings, contacts, traceability settings | triggers |
+
+Why these and not others: `.agents/reports/perf/2026-11-cache-audit.md`.
 
 ## What is where
 
@@ -101,7 +110,14 @@ route (auth + tenant middleware ran) -> permission check (sales.view) -> home_sa
 ```
 
 - **Tenant.** `org_id` must equal `g.current_org_id` inside a request (`UntrustedTenantError`
-  otherwise). It is part of every key.
+  otherwise). It is part of every key, and **every stored value is HMAC-signed for its exact key**, so a
+  value written under another org's key (a key-building bug, a copied entry) fails verification and is a
+  miss (`decode_error`), never a hit. A computed value holding any other org's `org_id` field, in dicts,
+  lists or tuples, is returned to the caller but never stored (`foreign_org`).
+- **Permissions in core.** `@cached(..., requires=("sales.view",))`: the decorator checks the request's
+  user before any read, memo hits included (`CachePermissionError`, `denied`). Outside a request (a job)
+  there is no user to check. `scope="permissions"` adds a hash of the user's effective permission set to
+  the key, for results that differ by what the user may see.
 - **Permissions.** The figures are the same for every user in the organisation who may see them. The
   caller checks `crm_enabled` and `sales.view` on every request *before* the call. A user without
   permission never reaches the cache, and revoking permission takes effect on the next request.
@@ -151,6 +167,18 @@ settings (`set_settings`, `enable_costing`), and seed scripts (`ui_shots.py`, `d
 check, plus one counter upsert per org per transaction. Concurrent commits for the same org serialise briefly
 on the counter row. Invalidation is per org: any covered write invalidates all of the org's
 trigger-based caches.
+
+## Sequence tokens (append-only tables)
+
+A trigger on every insert into a hot, append-only table would queue a call per event and touch the org's
+counter at each commit. `entity_events` instead adds its own per-org `seq` to the token (`SEQUENCE_TOKEN_TABLES`
+in `app/core/cache/generations.py`): EventWriter is its only inserter and allocates `seq` under a per-org
+advisory lock held to commit, so `seq` follows commit order. The token part is the newest row's `seq` **and
+id** (a random UUID, never reused). A transaction that has written never uses the cache anyway, so no
+uncommitted event ever reaches a key. The maintenance scripts that rewrite events (the Whistlebird timestamp
+replays) fire the deferred row trigger on UPDATE and DELETE only (`cache_generations_002`), which bumps the
+org's counter at commit like any covered table. The analyser treats a sequence table as covered for
+inserts, and fails any other writer unless those triggers exist.
 
 ## Eviction
 
@@ -219,6 +247,9 @@ and constant `text()` SQL, and finds writers across `app/`, `scripts/` and `bize
 | `Unresolved: <kind>: ... @ <fn>` | a dynamic call, reflection, dynamic SQL, external I/O, clock or config read | make it resolvable, or review it and record why under `reviewed` in `graph_lock.json` |
 | `Nested cache` | a root reaches another root | call `.uncached()` or merge them |
 | `Fingerprint drift` | the root's transitive code changed | review, then `--write`. The fingerprint is in the key, so new code gets new keys on deploy. Bump `version` when only the data's meaning changed |
+
+`--probe module:function` analyses any function as if it were cached (audit use: "what would caching it
+depend on?"); probes never fail the run and are never written to the lock.
 
 `--base` reports new and removed reads, changed chains, new writers, new unresolved calls and changed
 functions against the merge target. These are informational: a covered change needs no approval.
