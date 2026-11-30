@@ -60,6 +60,13 @@ class UntrustedTenantError(PermissionError):
     pass
 
 
+class CachePermissionError(PermissionError):
+    """The request's user lacks a permission the cached function ``requires``."""
+
+
+SCOPES = ("org", "permissions")
+
+
 @dataclass(frozen=True)
 class CacheSpec:
     name: str
@@ -68,6 +75,8 @@ class CacheSpec:
     ttl_seconds: int | None
     module: str
     qualname: str
+    requires: tuple[str, ...] = ()
+    scope: str = "org"
 
 
 REGISTRY: dict[str, CacheSpec] = {}
@@ -138,6 +147,55 @@ def _site_scope_is_partial() -> bool:
     return scope is not None and getattr(scope, "mode", "all") != "all"
 
 
+def _request_user():
+    try:
+        from flask import g, has_request_context
+    except ImportError:  # pragma: no cover
+        return False, None
+    if not has_request_context():
+        return False, None
+    return True, getattr(g, "current_user", None)
+
+
+def _check_permissions(spec: CacheSpec) -> None:
+    """In a request, the user must hold every permission in ``spec.requires`` before any cache read. A
+    request with no user holds nothing. Outside a request (a job, a CLI) there is no user to check."""
+    if not spec.requires:
+        return
+    in_request, user = _request_user()
+    if not in_request:
+        return
+    from app.core.security.access_policy import permissions_for
+
+    held = permissions_for(user)
+    missing = [p for p in spec.requires if p not in held]
+    if missing:
+        metrics.record(spec.name, "denied")
+        raise CachePermissionError(f"{spec.name} requires {', '.join(missing)}")
+
+
+def _scope_part(spec: CacheSpec) -> str:
+    """The key component that separates callers whose results may differ: none for org scope."""
+    if spec.scope == "org":
+        return "o"
+    in_request, user = _request_user()
+    if not in_request:
+        return "p-system"
+    from app.core.security.access_policy import permissions_for
+
+    perms = ",".join(sorted(permissions_for(user)))
+    return "p" + hashlib.sha256(perms.encode()).hexdigest()[:16]
+
+
+def _guard(spec: CacheSpec, org_id) -> None:
+    """Every rule that must hold on every call, before any cache read or memo hit."""
+    outer = _filling.get()
+    if outer is not None:
+        raise NestedCacheError(f"{spec.name} called while filling {outer}: nested caches are not supported")
+    _trusted_org(org_id)
+    _check_permissions(spec)
+
+
 def _args_hash(kwargs: dict) -> str:
     canonical = json.dumps(codec._encode(kwargs), sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()[:24]
@@ -146,13 +204,28 @@ def _args_hash(kwargs: dict) -> str:
 def build_key(spec: CacheSpec, org_id, generation: int, kwargs: dict) -> str:
     return (
         f"{KEY_PREFIX}:{spec.name}:{spec.version}:{fingerprint(spec.name)}:{UUID(str(org_id))}"
-        f":g{generation}:{_args_hash(kwargs)}"
+        f":g{generation}:{_scope_part(spec)}:{_args_hash(kwargs)}"
     )
 
 
-def cached(name: str, *, depends_on: tuple[str, ...], version: int = 1, ttl_seconds: int | None = None):
+def cached(
+    name: str,
+    *,
+    depends_on: tuple[str, ...],
+    version: int = 1,
+    ttl_seconds: int | None = None,
+    requires: tuple[str, ...] = (),
+    scope: str = "org",
+):
+    """``requires``: permissions the request's user must hold, checked by core before any read (memo hits
+    included). ``scope``: ``"org"`` (one value for everyone allowed to see it) or ``"permissions"`` (the
+    user's effective permission set is part of the key)."""
     if not depends_on:
         raise ValueError("a cached result must declare the tables it reads")
+    if scope not in SCOPES:
+        raise ValueError(f"scope must be one of {SCOPES}")
+    if isinstance(requires, str):
+        raise TypeError("requires is a tuple of permission names")
 
     def decorate(fn):
         params = list(inspect.signature(fn).parameters.values())
@@ -165,7 +238,16 @@ def cached(name: str, *, depends_on: tuple[str, ...], version: int = 1, ttl_seco
             raise TypeError(f"{fn.__qualname__}: signature must be (session, org_id, *, <key args>)")
         if name in REGISTRY:
             raise ValueError(f"cache name {name!r} is already registered")
-        spec = CacheSpec(name, tuple(sorted(depends_on)), version, ttl_seconds, fn.__module__, fn.__qualname__)
+        spec = CacheSpec(
+            name,
+            tuple(sorted(depends_on)),
+            version,
+            ttl_seconds,
+            fn.__module__,
+            fn.__qualname__,
+            tuple(requires),
+            scope,
+        )
         REGISTRY[name] = spec
 
         def compute(session, org_id, kwargs):
@@ -177,10 +259,7 @@ def cached(name: str, *, depends_on: tuple[str, ...], version: int = 1, ttl_seco
 
         @functools.wraps(fn)
         def wrapper(session, org_id, **kwargs):
-            outer = _filling.get()
-            if outer is not None:
-                raise NestedCacheError(f"{name} called while filling {outer}: nested caches are not supported")
-            _trusted_org(org_id)
+            _guard(spec, org_id)
             return _read_through(spec, session, org_id, kwargs, compute)
 
         def uncached(session, org_id, **kwargs):
@@ -200,12 +279,9 @@ def cached(name: str, *, depends_on: tuple[str, ...], version: int = 1, ttl_seco
                 return wrapper(session, org_id, **kwargs)
             # The guards run on every call, memo hit or not: a hit must never hand one org's value to
             # a request for another, nor bypass the nesting rule.
-            outer = _filling.get()
-            if outer is not None:
-                raise NestedCacheError(f"{name} called while filling {outer}: nested caches are not supported")
-            _trusted_org(org_id)
+            _guard(spec, org_id)
             memo = g.setdefault("_be_cache_request_memo", {})
-            key = (name, str(org_id), _args_hash(kwargs))
+            key = (name, str(org_id), _scope_part(spec), _args_hash(kwargs))
             if key not in memo:
                 memo[key] = wrapper(session, org_id, **kwargs)
             return memo[key]
@@ -223,6 +299,12 @@ def _read_through(spec: CacheSpec, session, org_id, kwargs: dict, compute):
     store = get_store(settings)
     if store is None or not store.available() or _site_scope_is_partial():
         metrics.record(spec.name, "bypass")
+        return compute(session, org_id, kwargs)
+    if fingerprint(spec.name) == "nofp" and not spec.module.startswith("tests."):
+        # No lock entry: scripts/cache_graph.py never audited this root (e.g. ``cached(...)`` applied without
+        # decorator syntax), and a constant fingerprint would let changed code serve old values. Compute it.
+        metrics.record(spec.name, "unaudited")
+        logger.warning("cache.unaudited", cache=spec.name)
         return compute(session, org_id, kwargs)
     try:
         generation = generations.current(session, org_id, spec.depends_on)
@@ -270,7 +352,7 @@ def _read_through(spec: CacheSpec, session, org_id, kwargs: dict, compute):
         started = time.perf_counter()
         value = compute(session, org_id, kwargs)
         metrics.record_fill(spec.name, (time.perf_counter() - started) * 1000)
-        _put(spec, store, key, value, ttl, settings)
+        _put(spec, store, key, value, ttl, settings, org_id)
         return value
     finally:
         if owns:
@@ -306,7 +388,11 @@ def _get(store, key, spec: CacheSpec, settings):
         return _MISSING
 
 
-def _put(spec: CacheSpec, store, key: str, value, ttl: int, settings) -> None:
+def _put(spec: CacheSpec, store, key: str, value, ttl: int, settings, org_id) -> None:
+    if codec.foreign_org_ids(value, str(UUID(str(org_id)))):
+        metrics.record(spec.name, "foreign_org")
+        logger.error("cache.foreign_org", cache=spec.name)  # the computation returned another org's rows
+        return
     try:
         payload = codec.dumps(value)
     except (codec.UncacheableError, ValueError) as exc:

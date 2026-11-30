@@ -868,11 +868,9 @@ class CRMService:
     # ------------------------------------------------------------------
 
     def monthly_sales(self, org_id: UUID, months: int = 12) -> list[dict]:
-        current_month = date.today().strftime("%Y-%m")
-        return [
-            {**row, "period_complete": row["month"] < current_month}
-            for row in self.invoice_repo.monthly_sales_totals(org_id, months=months)
-        ]
+        from app.features.crm.services.sales_trend import sales_monthly_trend
+
+        return sales_monthly_trend(self.db, org_id, months=months, current_month=date.today().strftime("%Y-%m"))
 
     def daily_sales_for_period(self, org_id: UUID, start_date: date, end_date: date) -> list[dict]:
         today = date.today()
@@ -1162,34 +1160,15 @@ class CRMService:
     def get_overview(self, org_id: UUID) -> dict:
         from datetime import date, timedelta
 
+        from app.features.crm.services.sales_overview import sales_overview_analytics
+
         today = date.today()
         trace_cfg = self.traceability_repo.get_for_org(org_id)
         completed_archive_days = int(getattr(trace_cfg, "task_done_archive_days", 7) or 7)
         completed_archive_days = min(90, max(1, completed_archive_days))
-        current_month_start = today.replace(day=1)
-        if current_month_start.month == 1:
-            previous_month_start = current_month_start.replace(year=current_month_start.year - 1, month=12)
-        else:
-            previous_month_start = current_month_start.replace(month=current_month_start.month - 1)
-        next_month_start = (
-            current_month_start.replace(year=current_month_start.year + 1, month=1)
-            if current_month_start.month == 12
-            else current_month_start.replace(month=current_month_start.month + 1)
-        )
-
-        by_month = self.invoice_repo.monthly_revenue_between(org_id, previous_month_start, next_month_start)
-        current_month = by_month.get(current_month_start.strftime("%Y-%m"))
-        previous_month = by_month.get(previous_month_start.strftime("%Y-%m"))
-        outstanding = self.invoice_repo.outstanding_receivables(org_id)
-        monthly_trend = sorted(
-            self.invoice_repo.monthly_sales_totals(org_id, months=6), key=lambda row: row["month"] or ""
-        )
-        top_products, unmapped_products, unmapped_products_count = self._top_mapped_products(org_id, limit=200)
-        top_customers = self.invoice_repo.customer_sales_breakdown(org_id, top_n=200)
-        product_sales_summary = self.invoice_repo.product_sales_summary(org_id)
-        authorised_customer_count = self.invoice_repo.authorised_customer_count(org_id)
-        contact_completeness = self.contact_repo.contact_completeness_for_org(org_id)
-        top_customers_by_product = self.invoice_repo.top_customers_by_product(org_id, limit_products=50)
+        # The Xero-derived analytics read through be-cache (cache audit 2026-11, item 3); tasks stay live.
+        analytics = sales_overview_analytics(self.db, org_id, today=today)
+        outstanding = analytics["outstanding"]
 
         tasks = self.task_repo.list_for_org(org_id)
         completed_cutoff = today - timedelta(days=completed_archive_days)
@@ -1209,27 +1188,27 @@ class CRMService:
         }
 
         # Ex GST in the base currency (X1); floats because Home and the dashboard do arithmetic on them.
-        current_total = float(current_month.revenue) if current_month else 0.0
-        previous_total = float(previous_month.revenue) if previous_month else 0.0
+        current_total = float(analytics["current_month_revenue"] or 0)
+        previous_total = float(analytics["previous_month_revenue"] or 0)
         revenue_vs_last_month_pct = None
         if previous_total:
             revenue_vs_last_month_pct = round(((current_total - previous_total) / previous_total) * 100, 1)
 
         return {
             "current_month_revenue": current_total,
-            "current_month_invoice_count": current_month.invoice_count if current_month else 0,
+            "current_month_invoice_count": analytics["current_month_invoice_count"],
             "outstanding_receivables": outstanding["total"],
             "outstanding_invoice_count": outstanding["invoice_count"],
             "revenue_vs_last_month_pct": revenue_vs_last_month_pct,
-            "top_products": top_products,
-            "unmapped_products": unmapped_products,
-            "unmapped_products_count": unmapped_products_count,
-            "product_sales_summary": product_sales_summary,
-            "top_customers": top_customers,
-            "authorised_customer_count": authorised_customer_count,
-            "contact_completeness": contact_completeness,
-            "top_customers_by_product": top_customers_by_product,
-            "monthly_trend": monthly_trend,
+            "top_products": analytics["top_products"],
+            "unmapped_products": analytics["unmapped_products"],
+            "unmapped_products_count": analytics["unmapped_products_count"],
+            "product_sales_summary": analytics["product_sales_summary"],
+            "top_customers": analytics["top_customers"],
+            "authorised_customer_count": analytics["authorised_customer_count"],
+            "contact_completeness": analytics["contact_completeness"],
+            "top_customers_by_product": analytics["top_customers_by_product"],
+            "monthly_trend": analytics["monthly_trend"],
             "open_tasks": [_serialise_task(task, db=self.db) for task in open_tasks],
             "overview_tasks": [_serialise_task(task, db=self.db) for task in overview_tasks],
             "tasks_by_status": tasks_by_status,

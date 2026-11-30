@@ -6,6 +6,8 @@ Each test reproduces one finding and must fail on the reviewed head (4f0b89c4):
 - B2 a write that commits after a later-numbered write left the token unchanged (stale hit), and a
   transaction holding uncommitted writes could publish its private view under the public key;
 - M3 after a downgrade and re-upgrade the token restarted at the same value, reviving old keys;
+- M2 of MR !782: a partial downgrade of cache_generations_002 or _003 and re-upgrade kept the token, so a
+  value cached before it was served although its table changed while the triggers were gone;
 - M5 a malformed cached payload (bad tagged Decimal, wrong shape) escaped as an error or was served;
 - the first table check ran outside the savepoint and poisoned the caller's transaction;
 - the org was proven to be in the key only because the two orgs happened to have different tokens.
@@ -125,6 +127,79 @@ def test_m3_a_new_schema_incarnation_never_reuses_old_keys(db, org, be_cache):  
     after = generations.current(db, org.id, DEPS)
     assert after.split(".")[0] != before.split(".")[0]  # a new incarnation, so a new key
     assert _figures(db, org.id)["current_month_revenue"] == Decimal("200.0000")
+
+
+# (migration, table, seed SQL, change SQL, read SQL): each table loses its trigger in that migration's downgrade.
+_PARTIAL_DOWNGRADES = [
+    (
+        "cache_generations_003",
+        "product_mappings",
+        "INSERT INTO product_mappings (org_id, biz_e_product_name, xero_description_pattern) "
+        "VALUES (:o, 'before', 'review-m2')",
+        "UPDATE product_mappings SET biz_e_product_name = 'after' WHERE org_id = :o",
+        "SELECT biz_e_product_name FROM product_mappings WHERE org_id = :o",
+    ),
+    (
+        "cache_generations_002",
+        "entity_events",
+        "INSERT INTO entity_events (org_id, event_type, entity_type, entity_id, payload, seq) "
+        "VALUES (:o, 'review.m2', 'review', gen_random_uuid(), '{\"v\": \"before\"}', 1)",
+        'UPDATE entity_events SET payload = \'{"v": "after"}\' WHERE org_id = :o',
+        "SELECT payload->>'v' FROM entity_events WHERE org_id = :o",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "revision,table,seed,change,read", _PARTIAL_DOWNGRADES, ids=[r[0] for r in _PARTIAL_DOWNGRADES]
+)
+def test_mr782_m2_a_partial_downgrade_and_upgrade_serves_no_stale_value(
+    db,
+    org,
+    be_cache,  # noqa: F811
+    revision,
+    table,
+    seed,
+    change,
+    read,
+):
+    import importlib
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    migration = importlib.import_module(f"app.core.db.migrations.versions.{revision}")
+
+    def run(step):
+        with db.get_bind().connect() as connection:
+            with connection.begin(), Operations.context(MigrationContext.configure(connection)):
+                step()
+
+    name = f"review_m2_{table}"
+
+    @cached(name, depends_on=(table,))
+    def value(session, org_id):
+        return session.execute(text(read), {"o": str(org_id)}).scalar()
+
+    o = {"o": str(org.id)}
+    try:
+        db.execute(text(seed), o)
+        db.commit()
+        assert value(db, org.id) == "before"  # warm
+        db.commit()
+        run(migration.downgrade)  # the triggers on `table` are gone...
+        try:
+            db.execute(text(change), o)  # ...so this write bumps nothing
+            db.commit()
+        finally:
+            run(migration.upgrade)
+        assert value.uncached(db, org.id) == "after"
+        assert value(db, org.id) == "after"  # not the value cached before the downgrade
+    finally:
+        cached_module.REGISTRY.pop(name, None)
+        db.rollback()
+        db.execute(text(f"DELETE FROM {table} WHERE org_id = :o"), o)
+        db.commit()
 
 
 @pytest.mark.parametrize(

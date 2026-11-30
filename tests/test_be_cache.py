@@ -186,6 +186,7 @@ def test_a_request_cannot_read_another_orgs_cache(db, org):
         with pytest.raises(UntrustedTenantError):
             _figures(db, org.id)
         g.current_org_id = org.id
+        g.current_user = UserFactory(org_id=org.id, role=UserRole.SALES)  # core requires sales.view
         assert _figures(db, org.id) == _reference(db, org.id)
 
 
@@ -200,6 +201,7 @@ def test_for_request_keeps_the_tenant_and_nesting_guards_on_every_call(db, monke
             home_sales_figures.for_request(db, a.id, today=TODAY)
     with app.test_request_context():
         g.current_org_id = a.id
+        g.current_user = UserFactory(org_id=a.id, role=UserRole.SALES)  # core requires sales.view
         home_sales_figures.for_request(db, a.id, today=TODAY)  # memoised for org A
         with pytest.raises(UntrustedTenantError):  # a memo hit must not answer for org B
             home_sales_figures.for_request(db, b.id, today=TODAY)
@@ -222,14 +224,17 @@ def test_a_partial_site_scope_never_reads_or_fills_the_org_cache(db, org, be_cac
     from app.core.security.staff_site_scope import StaffSiteScope
 
     _invoice(db, org.id, sub_total="12.00")
+    seller = UserFactory(org_id=org.id, role=UserRole.SALES)  # core requires sales.view
     app = Flask(__name__)
     with app.test_request_context():
         g.current_org_id = org.id
+        g.current_user = seller
         g.staff_site_scope = StaffSiteScope(org_id=org.id, user_id=uuid.uuid4(), mode="all")
         assert _figures(db, org.id) == _reference(db, org.id)  # all-sites: fills the org's value
     assert metrics.snapshot()["home_sales_figures.miss"] == 1
     with app.test_request_context():
         g.current_org_id = org.id
+        g.current_user = seller
         g.staff_site_scope = StaffSiteScope(org_id=org.id, user_id=uuid.uuid4(), mode=mode)
         assert _figures(db, org.id) == _reference(db, org.id)
     snap = metrics.snapshot()
@@ -525,11 +530,14 @@ def test_every_dependency_table_carries_working_generation_triggers(db):
         if spec.module.startswith("tests."):
             continue
         for table in spec.depends_on:
+            sequenced = table in generations.SEQUENCE_TOKEN_TABLES
             row = have.get((table, "cache_gen"))
             assert row is not None, f"{table} lacks cache_gen: add it in a migration (docs/be-cache.md)"
             assert row.enabled == "O" and row.deferrable and row.initdeferred, table
             assert row.fn == "cache_generation_bump_row" and row.type & 1, table  # row-level
-            assert row.type & 4 and row.type & 8 and row.type & 16, f"{table}: insert, delete and update"
+            assert row.type & 8 and row.type & 16, f"{table}: delete and update"
+            # A sequence-token table's inserts move its seq instead: no insert trigger on a hot table.
+            assert bool(row.type & 4) is not sequenced, f"{table}: insert trigger iff not sequence-token"
             trunc = have.get((table, "cache_gen_trunc"))
             assert trunc is not None and trunc.enabled == "O" and trunc.fn == "cache_generation_bump_all", table
             assert trunc.type & 32 and not trunc.type & 1, table  # statement-level TRUNCATE
@@ -740,6 +748,21 @@ def test_version_and_fingerprint_are_in_the_key(db, org, be_cache, monkeypatch):
     assert cached_module.build_key(spec, org.id, 5, {"today": TODAY}) != base
     assert _figures(db, org.id) == _reference(db, org.id)
     assert metrics.snapshot()["home_sales_figures.miss"] == 2
+
+
+def test_an_app_cache_with_no_lock_entry_is_never_stored(db, org, be_cache, monkeypatch):  # noqa: F811
+    """MR !782 review L3: ``cached(...)`` applied without decorator syntax registers at runtime, but the
+    analyser never sees it, so it has no fingerprint. Its key would carry a constant ``nofp`` that code
+    changes never bust, so core computes it instead of reading or filling the store."""
+    spec = home_sales_figures.cache_spec
+    monkeypatch.setattr(cached_module, "_fingerprints", {})  # the lock has no entry for it
+    _invoice(db, org.id, sub_total="5.00")
+    assert _figures(db, org.id) == _reference(db, org.id)
+    assert _figures(db, org.id) == _reference(db, org.id)
+    assert _org_keys(be_cache, org.id) == []
+    snap = metrics.snapshot()
+    assert snap[f"{spec.name}.unaudited"] == 2
+    assert f"{spec.name}.hit" not in snap and f"{spec.name}.miss" not in snap
 
 
 def test_uncacheable_and_oversized_values_are_returned_but_not_stored(db, org, be_cache, monkeypatch):  # noqa: F811
