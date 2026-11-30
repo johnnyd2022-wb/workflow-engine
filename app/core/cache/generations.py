@@ -48,7 +48,7 @@ SEQUENCE_TOKEN_TABLES = ("entity_events",)
 # - perf_cache_baseline.seed numbers the events of the synthetic org it has just created (MAX+1 onwards),
 #   single-process, before anything can read or cache that org.
 SEQUENCE_TOKEN_INSERTERS = {
-    "entity_events": ("app/core/backend/event_writer.py:EventWriter.emit", "scripts/perf_cache_baseline.py:seed"),
+    "entity_events": ("app/core/backend/event_writer.py:EventWriter.emit", "scripts/perf_cache_baseline.py:seed_rows"),
 }
 
 _SEQ_QUERY = text("SELECT seq, id FROM entity_events WHERE org_id = :org_id ORDER BY seq DESC LIMIT 1")
