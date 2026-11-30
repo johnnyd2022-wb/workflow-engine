@@ -10,3 +10,9 @@ tests/
 docs/
 # ...except what bize_mcp serves: the business-knowledge Markdown it reads at start-up.
 !docs/knowledge/
+
+# Local Compose builds use the checkout instead of the deploy script's git archive.
+.git
+.env
+.env.*
+.venv

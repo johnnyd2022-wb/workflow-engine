@@ -1,0 +1,31 @@
+{
+  "platform": "Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+  "cpu_count": 20,
+  "cpu_model": "12th Gen Intel(R) Core(TM) i7-12700K",
+  "commit": "608cb63b02b44944c724734a7e1e16103307a5fc",
+  "tracked_changes": true,
+  "docker": "29.8.2",
+  "compose": "5.6.0",
+  "parameters": {
+    "pairs": 1,
+    "image": "registry.gitlab.com/whistlebird/workflow-engine/app:test-64142830",
+    "seconds": 12,
+    "secondary_seconds": null,
+    "component_seconds": 2,
+    "warmup": 2,
+    "procs": 4,
+    "client_rps": 10,
+    "tenants": 4,
+    "scale": 3,
+    "large_scale": 10,
+    "cases": "on,matched,high",
+    "components": true
+  },
+  "limits": {
+    "be-cache_memory_bytes": 134217728,
+    "app_cpu": null,
+    "db_cpu": null,
+    "app_memory": null,
+    "db_memory": null
+  }
+}

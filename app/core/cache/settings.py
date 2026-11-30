@@ -10,7 +10,8 @@
 
 The password is never in an ini: ``BE_CACHE_PASSWORD`` (the deploy scripts pass it to the container),
 else for local and test the KeePassXC entry ``workflow-engine/BE_CACHE_PASSWORD_<ENV>``. Enabled with no
-host or no password means "uncached": the cache never connects without the password be-cache requires.
+host or password stays uncached in legacy deployments. An explicit transport requires both
+endpoints when caching is enabled.
 
 ``BIZE_CACHE_URL`` (a full ``redis://`` URL) replaces host/port/db/password; tests and the baseline
 script use it for a throwaway instance.
@@ -20,7 +21,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 DEFAULT_PORT = 6379
 
@@ -53,7 +54,9 @@ def _env_flag(name: str) -> bool | None:
 
 
 def _password(cfg) -> str:
-    value = (os.getenv("BE_CACHE_PASSWORD") or "").strip()
+    value = os.getenv("BE_CACHE_PASSWORD") or ""
+    if not cfg.backend_transport.explicit:
+        value = value.strip()
     if value or cfg.environment not in {"local", "test"}:
         return value
     entry_name = cfg.get(
@@ -93,21 +96,39 @@ def load(cfg=None) -> CacheSettings:
     ttl = cfg.getint("cache", "ttl_seconds", 21600)
     if not enabled:
         return CacheSettings(enabled=False, url=None, ttl_seconds=ttl)
+    transport = cfg.backend_transport
     url = (os.getenv("BIZE_CACHE_URL") or "").strip() or None
-    if url is None:
-        host = (cfg.get("cache", "host", "") or "").strip()
-        if host:
-            password = _password(cfg)
-            if password:
-                port = cfg.getint("cache", "port", DEFAULT_PORT)
-                db = cfg.getint("cache", "db", 0)
-                url = f"redis://:{quote(password, safe='')}@{host}:{port}/{db}"
+    if url:
+        endpoint = urlsplit(url)
+        if endpoint.scheme not in ({"unix"} if transport.mode == "unix" else {"redis", "rediss"}):
+            raise ValueError("BIZE_CACHE_URL conflicts with BE_BACKEND_TRANSPORT")
+        if (endpoint.scheme == "unix" and not endpoint.path.startswith("/")) or (
+            endpoint.scheme != "unix" and not endpoint.hostname
+        ):
+            raise ValueError("BIZE_CACHE_URL must identify the selected endpoint")
+        if transport.explicit and not (endpoint.password or parse_qs(endpoint.query).get("password")):
+            raise ValueError("BIZE_CACHE_URL must supply credentials for the selected endpoint")
+        return CacheSettings(enabled=True, url=url, ttl_seconds=ttl, signing_key=_signing_key(cfg))
+
+    host = os.getenv("BE_CACHE_HOST", cfg.get("cache", "host", "") or "").strip()
+    password = _password(cfg) if transport.explicit or host else ""
+    db = cfg.getint("cache", "db", 0)
+    if transport.mode == "unix" and password:
+        path = quote(transport.cache_path, safe="/")
+        options = urlencode({"db": db, "password": password})
+        url = f"unix://{path}?{options}"
+    elif host and password:
+        port = int(os.getenv("BE_CACHE_PORT", cfg.getint("cache", "port", DEFAULT_PORT)))
+        url = f"redis://:{quote(password, safe='')}@{host}:{port}/{db}"
+    if transport.explicit and not url:
+        raise ValueError("Enabled be-cache requires an endpoint and BE_CACHE_PASSWORD")
     return CacheSettings(enabled=True, url=url, ttl_seconds=ttl, signing_key=_signing_key(cfg) if url else b"")
 
 
 def describe(settings: CacheSettings) -> dict:
-    """Loggable facts about the settings: never the URL (it carries the password)."""
-    host = None
+    """Log the endpoint without URL userinfo or query parameters."""
+    endpoint = None
     if settings.url:
-        host = settings.url.rsplit("@", 1)[-1].split("/", 1)[0]
-    return {"enabled": settings.enabled, "store": host, "active": settings.active}
+        url = urlsplit(settings.url)
+        endpoint = url.path if url.scheme == "unix" else f"{url.hostname}:{url.port or DEFAULT_PORT}"
+    return {"enabled": settings.enabled, "store": endpoint, "active": settings.active}

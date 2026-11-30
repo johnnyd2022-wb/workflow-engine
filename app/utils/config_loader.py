@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from app.observability import get_logger
+from app.utils.backend_transport import BackendTransport
 
 LOGGER = get_logger(__name__)
 
@@ -22,7 +23,19 @@ DEV_SECRET_KEY = "dev-secret-key-change-in-production"
 class Config:
     """Configuration loader for environment-specific settings"""
 
+    @property
+    def backend_transport(self) -> BackendTransport:
+        """The PostgreSQL and be-cache transport (BE_BACKEND_TRANSPORT), read once per Config.
+
+        Lazily created so a Config built without __init__ (tests use Config.__new__) still has one.
+        """
+        transport = getattr(self, "_backend_transport", None)
+        if transport is None:
+            transport = self._backend_transport = BackendTransport.from_environment()
+        return transport
+
     def __init__(self):
+        self._backend_transport: BackendTransport | None = BackendTransport.from_environment()
         self.config = configparser.ConfigParser()
         self.environment = os.getenv("ENVIRONMENT", "local")
         self._keepass_creds: dict | None = None
@@ -231,11 +244,11 @@ class Config:
 
     @property
     def db_host(self) -> str:
-        return self.get("database", "host", "localhost")
+        return os.getenv("BE_POSTGRES_HOST", self.get("database", "host", "localhost"))
 
     @property
     def db_port(self) -> int:
-        return self.getint("database", "port", 5432)
+        return int(os.getenv("BE_POSTGRES_PORT", self.getint("database", "port", 5432)))
 
     @property
     def db_name(self) -> str:
@@ -270,18 +283,19 @@ class Config:
             if use_env_var:
                 # Check both POSTGRES_PASSWORD and POSTGRES_PASSWORD_TEST for compatibility
                 env_password = os.getenv("POSTGRES_PASSWORD") or os.getenv("POSTGRES_PASSWORD_TEST")
-                if env_password:
-                    # Strip quotes if present (handles cases where export used quotes)
+                if env_password and not self.backend_transport.explicit:
+                    # Legacy launchers sometimes pass shell quotes as part of the value.
                     env_password = env_password.strip("\"'")
-                    if env_password:
-                        return env_password
+                if env_password:
+                    return env_password
         # Production must never read a database password from a tracked config file.
         # Require it from the deployment environment (POSTGRES_PASSWORD) and fail
         # fast at startup if it is absent -- a missing secret is a deployment
         # failure, not a reason to fall back to app/config/prod.ini.
         if self._is_production_env:
-            env_password = self._clean_config_secret(os.getenv("POSTGRES_PASSWORD"))
-            if env_password:
+            raw_password = os.getenv("POSTGRES_PASSWORD")
+            env_password = raw_password if self.backend_transport.explicit else self._clean_config_secret(raw_password)
+            if env_password and env_password != "PROTECTED":
                 return env_password
             raise RuntimeError(
                 "Production database password is not configured: set the "
