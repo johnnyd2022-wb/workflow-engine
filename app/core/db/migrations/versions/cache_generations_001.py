@@ -27,7 +27,7 @@ Reversible and additive: no existing table or row changes.
 from alembic import op
 
 revision = "cache_generations_001"
-down_revision = "product_image_version_001"
+down_revision = "hub_004"
 branch_labels = None
 depends_on = None
 

@@ -20,6 +20,7 @@ from app.core.services.product_images import MAX_UPLOAD_BYTES
 from app.observability import (
     configure_logging,
     configure_metrics,
+    configure_sql_profile,
     configure_tracing,
     get_logger,
     setup_observability,
@@ -114,6 +115,8 @@ def create_app():
     # blueprint registration so request hooks and spans are available to all routes.
     configure_tracing(app, config)
     configure_metrics(config)
+    # PERF-SQLPROF-CORE: attaches no listener at all unless sql_profile is counts or full.
+    configure_sql_profile(app, config)
     if config.otel_enabled and config.grafana_data_enabled:
         try:
             from opentelemetry.instrumentation.requests import RequestsInstrumentor
@@ -157,6 +160,10 @@ def create_app():
     from app.core.attention import attention_bp  # features' "needs attention" items (Home, Notifications)
 
     app.register_blueprint(attention_bp)
+    # Real time through Pulse: tickets and a self-ping (spec .agents/specs/pulse.md).
+    from app.core.realtime.routes import bp as realtime_bp
+
+    app.register_blueprint(realtime_bp)
     # Go-live stocktake (plan 1.3), kept out of core_bp / backend.py.
     from app.core.backend.go_live import go_live_bp
 
@@ -227,6 +234,14 @@ def create_app():
     app.register_blueprint(oauth_bp)
     app.register_blueprint(mcp_bp)
     app.register_blueprint(pages_bp)  # 8.2e: Settings -> AI assistants
+
+    # Producer Hub (spec .agents/specs/producer-hub.md): always mounted; every request is gated by
+    # the org's entitlement, its rollout switches and the person's live membership.
+    from app.features.hub.routes import hub_api, hub_pages, hub_public
+
+    app.register_blueprint(hub_api)
+    app.register_blueprint(hub_pages)
+    app.register_blueprint(hub_public)
 
     # Public MCP 8.2f: the API's own OpenAPI 3.1 description, narrowed to what each caller may reach.
     from app.api.openapi.routes import openapi_bp
@@ -585,10 +600,15 @@ def create_app():
             # GL-S03: the nonce policy is enforced; report-only remains for regression telemetry.
             framable = response.headers.get("X-Frame-Options") == "SAMEORIGIN"
             nonce = csp.csp_nonce()
-            response.headers["Content-Security-Policy"] = csp.enforced_policy(nonce, framable=framable)
+            connect = csp.realtime_connect_sources()
+            # Producer Hub story pages set this to their fixed embed hosts; empty everywhere else.
+            frame_src = tuple(g.pop("csp_frame_src", ()) or ())  # popped: g can outlive a request in tests
+            response.headers["Content-Security-Policy"] = csp.enforced_policy(
+                nonce, framable=framable, connect=connect, frame_src=frame_src
+            )
             if response.mimetype == "text/html":
                 response.headers["Content-Security-Policy-Report-Only"] = csp.report_only_policy(
-                    nonce, framable=framable
+                    nonce, framable=framable, connect=connect, frame_src=frame_src
                 )
 
         # HSTS (HTTP Strict Transport Security) - Force HTTPS for 1 year
@@ -707,11 +727,26 @@ def create_app():
             org_id and product_availability["operational_cases"] and config.operational_cases_enabled
         )
 
+        # Producer Hub tab: entitlement, rollout switch, hub.access, not an Auditor, not suspended.
+        hub_visible = False
+        user = getattr(g, "current_user", None)
+        if org_id and user is not None:
+            from app.core.db import db_session
+            from app.features.hub.services.membership import hub_tab_visible
+
+            try:
+                hub_visible = hub_tab_visible(db_session(), user)
+            except Exception:
+                # Runs on every page: a failed lookup hides the tab, never 500s the page.
+                logger.warning("hub_tab_check_failed", org_id=str(org_id))
+                hub_visible = False
+
         return dict(
             operational_cases_available=cases_available,
             crm_enabled=crm_available,
             compliant_enabled=compliant_available,
             compliant_subscribed=bool(compliant_subscribed),
+            hub_visible=hub_visible,
             rum_enabled=config.rum_enabled,
             grafana_data_enabled=config.grafana_data_enabled,
             posthog_data_enabled=config.posthog_data_enabled,

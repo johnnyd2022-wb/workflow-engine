@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+{# An approved, published, public producer story (spec AC27). Indexable on purpose. Shows the
+   business's public name only: no offers, prices or member data. All text is autoescaped and
+   embeds are server-built URLs on the allow-listed hosts (A16, A17). #}
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{ story.title }} · Producer stories · biz-e</title>
+  <meta name="description" content="{{ description }}">
+  <link rel="canonical" href="{{ canonical_url }}">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="{{ story.title }}">
+  <meta property="og:description" content="{{ description }}">
+  <meta property="og:image" content="{{ image }}">
+  <meta property="og:url" content="{{ canonical_url }}">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{{ story.title }}">
+  <meta name="twitter:description" content="{{ description }}">
+  <meta name="twitter:image" content="{{ image }}">
+  <meta name="twitter:url" content="{{ canonical_url }}">
+  <script nonce="{{ csp_nonce() }}">
+    try { if (window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-spa-theme', 'dark'); } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="/static/css/fonts.css">
+  <link rel="stylesheet" href="{{ url_for('hub_public.static', filename='hub-glass.css') }}">
+  <script src="{{ url_for('hub_public.static', filename='hub-story-share.js') }}" defer></script>
+  <style nonce="{{ csp_nonce() }}">html, body { margin: 0; }</style>
+</head>
+<body class="hub-public-body">
+<div class="hub hub--public">
+  <div class="hub-aurora" aria-hidden="true"><div><i></i><i></i><i></i><i></i></div></div>
+  <header class="hub-top hub-glass">
+    <a class="hub-brand" href="/"><span class="hub-brand__mark" aria-hidden="true"></span><span class="hub-brand__text">Producer stories</span></a>
+    <div class="hub-top__icons"><a class="hub-btn hub-btn--primary" href="/hub">Open Hub</a></div>
+  </header>
+  <main class="hub-main hub-main--narrow">
+    <article class="hub-card hub-story">
+      <p class="hub-eyebrow">{{ story.business.name if story.business else 'Producer story' }}</p>
+      <h1 class="hub-h1">{{ story.title }}</h1>
+      {% if story.summary %}<p class="hub-lede">{{ story.summary }}</p>{% endif %}
+      {% for media in story.media %}
+      <figure class="hub-embed">
+        <iframe src="{{ media.embed }}" title="{{ media.title or media.kind }}" loading="lazy"
+                sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
+                referrerpolicy="strict-origin-when-cross-origin" allow="encrypted-media; picture-in-picture; fullscreen"></iframe>
+        {% if media.title %}<figcaption class="hub-cap">{{ media.title }}</figcaption>{% endif %}
+      </figure>
+      {% if media.watch_url %}
+      <a class="hub-watch" href="{{ media.watch_url }}" rel="noopener noreferrer" target="_blank">Watch on YouTube</a>
+      {% endif %}
+      {% endfor %}
+      <div class="hub-prose">
+        {% for paragraph in story.paragraphs %}<p>{{ paragraph }}</p>{% endfor %}
+      </div>
+    </article>
+    <section class="hub-card hub-share" aria-labelledby="hub-share-title"
+             data-story-share data-share-url="{{ canonical_url }}" data-share-title="{{ story.title }}">
+      <h2 class="hub-h2" id="hub-share-title">Share this story</h2>
+      <div class="hub-share__actions">
+        <button class="hub-btn" type="button" data-copy-story>Copy link</button>
+        <button class="hub-btn hub-btn--primary" type="button" data-native-share hidden>Share</button>
+        {% for name, href in share.items() %}
+        <a class="hub-btn" href="{{ href }}"{% if name != 'Email' %} target="_blank" rel="noopener noreferrer"{% endif %}>{{ name }}</a>
+        {% endfor %}
+      </div>
+      <input class="hub-input hub-share__manual" aria-label="Story link" value="{{ canonical_url }}" readonly hidden>
+      <p class="hub-cap hub-share__status" role="status"></p>
+    </section>
+    <aside class="hub-card hub-cta">
+      <h2 class="hub-h2">Make it, sell it, meet the makers</h2>
+      <p class="hub-cap">Producer Hub is the private network for producers on biz-e.
+        {% if story.offers_enabled %}Members can see this producer's member offers.{% endif %}
+        {% if story.dms_enabled %}Members can message them directly.{% endif %}
+      </p>
+      <a class="hub-btn hub-btn--primary" href="/hub">Sign in to Hub</a>
+    </aside>
+  </main>
+</div>
+</body>
+</html>

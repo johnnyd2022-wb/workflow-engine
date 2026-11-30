@@ -18,6 +18,31 @@
       },
       "Unauthorized": {
         "description": "Not signed in, or the access token is invalid, expired or revoked."
+      },
+      "ValidationError": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "properties": {
+                "error": {
+                  "type": "string"
+                },
+                "errors": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                }
+              },
+              "required": [
+                "error",
+                "errors"
+              ],
+              "type": "object"
+            }
+          }
+        },
+        "description": "The request body contains invalid fields."
       }
     },
     "schemas": {
@@ -130,6 +155,1045 @@
           "step_id",
           "step_number",
           "status"
+        ],
+        "type": "object"
+      },
+      "HubBusiness": {
+        "additionalProperties": true,
+        "properties": {
+          "about": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "can_edit": {
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/HubMemberCard"
+            },
+            "type": "array"
+          },
+          "mine": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "stories": {
+            "description": "Published stories featuring this business, when both organisations have Stories on.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "summary": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "title",
+                "summary"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "website": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "HubBusinessCard": {
+        "additionalProperties": false,
+        "description": "A business as Hub shows it: only fields it published to Hub, never operational data.",
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "industry": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "initials": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "region": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tagline": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "initials",
+          "active"
+        ],
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "HubComment": {
+        "additionalProperties": false,
+        "properties": {
+          "anonymous": {
+            "type": "boolean"
+          },
+          "author": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HubMemberCard"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "const": "Anonymous member"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "body": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "edited": {
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "mine": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "body",
+          "author",
+          "anonymous",
+          "mine",
+          "edited",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "HubConversation": {
+        "additionalProperties": false,
+        "properties": {
+          "can_reply": {
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "last_from_me": {
+            "type": "boolean"
+          },
+          "last_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_message_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unread": {
+            "type": "integer"
+          },
+          "with": {
+            "$ref": "#/components/schemas/HubMemberCard"
+          }
+        },
+        "required": [
+          "id",
+          "with",
+          "can_reply",
+          "last_message",
+          "last_from_me",
+          "last_message_at",
+          "unread"
+        ],
+        "type": "object"
+      },
+      "HubEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "cancelled": {
+            "type": "boolean"
+          },
+          "capacity": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "counts": {
+            "additionalProperties": false,
+            "properties": {
+              "going": {
+                "type": "integer"
+              },
+              "maybe": {
+                "type": "integer"
+              },
+              "not_going": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "going",
+              "maybe",
+              "not_going"
+            ],
+            "type": "object"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ends_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "going": {
+            "items": {
+              "$ref": "#/components/schemas/HubMemberCard"
+            },
+            "type": "array"
+          },
+          "group": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "host": {
+            "$ref": "#/components/schemas/HubMemberCard"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "tasting",
+              "visit",
+              "workshop",
+              "social",
+              "other"
+            ],
+            "type": "string"
+          },
+          "location": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mine": {
+            "type": "boolean"
+          },
+          "my_rsvp": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "starts_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "kind",
+          "starts_at",
+          "cancelled",
+          "host",
+          "counts"
+        ],
+        "type": "object"
+      },
+      "HubGroup": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "enum": [
+              "industry",
+              "region",
+              "interest",
+              "collaboration"
+            ],
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "decision_note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "joined": {
+            "type": "boolean"
+          },
+          "member_count": {
+            "type": "integer"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/HubMemberCard"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "proposed_by_me": {
+            "type": "boolean"
+          },
+          "status": {
+            "enum": [
+              "proposed",
+              "active",
+              "rejected",
+              "archived"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "category",
+          "status",
+          "member_count",
+          "joined"
+        ],
+        "type": "object"
+      },
+      "HubMe": {
+        "additionalProperties": true,
+        "properties": {
+          "bio": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "business": {
+            "$ref": "#/components/schemas/HubBusinessCard"
+          },
+          "can_manage_business": {
+            "type": "boolean"
+          },
+          "can_manage_members": {
+            "type": "boolean"
+          },
+          "can_publish": {
+            "type": "boolean"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "initials": {
+            "type": "string"
+          },
+          "is_platform_admin": {
+            "type": "boolean"
+          },
+          "job_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "notification_prefs": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "type": "object"
+          },
+          "pillars": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "description": "Which Hub pillars are switched on for your business.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "display_name",
+          "notification_prefs",
+          "can_publish",
+          "is_platform_admin",
+          "pillars"
+        ],
+        "type": "object"
+      },
+      "HubMemberCard": {
+        "additionalProperties": false,
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "business": {
+            "$ref": "#/components/schemas/HubBusinessCard"
+          },
+          "id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "initials": {
+            "type": "string"
+          },
+          "job_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "initials",
+          "active",
+          "business"
+        ],
+        "type": "object"
+      },
+      "HubMessage": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "mine": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "body",
+          "mine",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "HubNotification": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "link": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "read": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "title",
+          "link",
+          "read",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "HubOffer": {
+        "additionalProperties": false,
+        "properties": {
+          "availability": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "business": {
+            "$ref": "#/components/schemas/HubBusinessCard"
+          },
+          "checkout_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "currency": {
+            "type": "string"
+          },
+          "delivery_terms": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "eligibility": {
+            "type": "string"
+          },
+          "eligibility_note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "member_price",
+              "surplus",
+              "limited_release",
+              "early_access",
+              "bundle"
+            ],
+            "type": "string"
+          },
+          "mine": {
+            "type": "boolean"
+          },
+          "order_mode": {
+            "enum": [
+              "checkout_link",
+              "order_request"
+            ],
+            "type": "string"
+          },
+          "ordering_terms": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pack_size": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "price": {
+            "description": "Decimal string.",
+            "type": "string"
+          },
+          "product_details": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "product_name": {
+            "type": "string"
+          },
+          "quantity_available": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "regular_price": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "starts_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "enum": [
+              "draft",
+              "live",
+              "scheduled",
+              "expired",
+              "withdrawn",
+              "removed"
+            ],
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "kind",
+          "state",
+          "product_name",
+          "product_details",
+          "pack_size",
+          "price",
+          "currency",
+          "regular_price",
+          "availability",
+          "quantity_available",
+          "eligibility",
+          "eligibility_note",
+          "starts_at",
+          "expires_at",
+          "ordering_terms",
+          "delivery_terms",
+          "order_mode",
+          "checkout_url",
+          "business",
+          "mine",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "HubOrderRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "offer": {
+            "additionalProperties": false,
+            "properties": {
+              "business": {
+                "$ref": "#/components/schemas/HubBusinessCard"
+              },
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "business"
+            ],
+            "type": "object"
+          },
+          "quantity": {
+            "type": "integer"
+          },
+          "requester": {
+            "$ref": "#/components/schemas/HubMemberCard"
+          },
+          "seller_note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "enum": [
+              "new",
+              "accepted",
+              "declined",
+              "fulfilled"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "offer",
+          "requester",
+          "quantity",
+          "message",
+          "status",
+          "seller_note",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "HubPost": {
+        "additionalProperties": false,
+        "properties": {
+          "anonymous": {
+            "type": "boolean"
+          },
+          "author": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HubMemberCard"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "const": "Anonymous member"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "body": {
+            "type": "string"
+          },
+          "comment_count": {
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "edited": {
+            "type": "boolean"
+          },
+          "group": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "update",
+              "launch",
+              "question",
+              "offer",
+              "story"
+            ],
+            "type": "string"
+          },
+          "mine": {
+            "type": "boolean"
+          },
+          "my_reactions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "offer": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "reactions": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "story_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "body",
+          "author",
+          "anonymous",
+          "mine",
+          "group",
+          "offer",
+          "story_id",
+          "comment_count",
+          "reactions",
+          "my_reactions",
+          "edited",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "HubPostPage": {
+        "additionalProperties": false,
+        "properties": {
+          "next": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "posts": {
+            "items": {
+              "$ref": "#/components/schemas/HubPost"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "posts",
+          "next"
+        ],
+        "type": "object"
+      },
+      "HubStory": {
+        "additionalProperties": true,
+        "properties": {
+          "business": {
+            "$ref": "#/components/schemas/HubBusinessCard"
+          },
+          "can_approve": {
+            "type": "boolean"
+          },
+          "can_edit": {
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "media": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "embed": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "title",
+                "embed"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "paragraphs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "published_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "slug": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "visibility": {
+            "enum": [
+              "members",
+              "public"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "slug",
+          "title",
+          "visibility"
+        ],
+        "type": "object"
+      },
+      "HubUnread": {
+        "additionalProperties": false,
+        "properties": {
+          "messages": {
+            "type": "integer"
+          },
+          "notifications": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "notifications"
         ],
         "type": "object"
       },
@@ -19120,6 +20184,4135 @@
         }
       }
     },
+    "/api/hub/blocks": {
+      "get": {
+        "operationId": "hub_api_list_blocks",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "blocked": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "blocked"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Members you've blocked."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Members you've blocked",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/blocks/anonymous": {
+      "put": {
+        "operationId": "hub_api_block_anonymous_author",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "target_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "target_type": {
+                    "enum": [
+                      "post",
+                      "comment"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "target_type",
+                  "target_id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "blocked": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "blocked"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Future posts and comments by this anonymous author are hidden from you."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Block the anonymous author of a post or comment",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/blocks/{member_id}": {
+      "delete": {
+        "operationId": "hub_api_unblock_member",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "member_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "blocked": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "blocked"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unblock a member."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Unblock a member",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      },
+      "put": {
+        "operationId": "hub_api_block_member",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "member_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "blocked": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "blocked"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Block a member."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Block a member",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/business": {
+      "get": {
+        "operationId": "hub_api_get_my_business",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubBusiness"
+                }
+              }
+            },
+            "description": "Your business's Hub profile."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Your business's Hub profile",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      },
+      "patch": {
+        "operationId": "hub_api_update_my_business",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubBusiness"
+                }
+              }
+            },
+            "description": "Edit your business's Hub profile."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Edit your business's Hub profile",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/business/members": {
+      "get": {
+        "operationId": "hub_api_list_business_members",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "members": {
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "members"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Your business's people in Hub."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Your business's people in Hub",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/business/members/{member_id}/suspension": {
+      "put": {
+        "operationId": "hub_api_set_business_member_suspension",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "member_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "suspended": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "suspended"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Suspend or restore a colleague's Hub access."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Suspend or restore a colleague's Hub access",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/businesses": {
+      "get": {
+        "operationId": "hub_api_list_businesses",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "businesses": {
+                      "items": {
+                        "$ref": "#/components/schemas/HubBusinessCard"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "businesses"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Businesses in Hub."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Businesses in Hub",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/businesses/{business_id}": {
+      "get": {
+        "operationId": "hub_api_get_business",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "business_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubBusiness"
+                }
+              }
+            },
+            "description": "A business's Hub profile."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "A business's Hub profile",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/comments/{comment_id}": {
+      "delete": {
+        "operationId": "hub_api_delete_comment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "comment_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "deleted": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "deleted"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Delete your comment."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Delete your comment",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      },
+      "patch": {
+        "operationId": "hub_api_update_comment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "comment_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "body": {
+                      "type": "string"
+                    },
+                    "edited": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "format": "uuid",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "body",
+                    "edited"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Edit your comment."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Edit your comment",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/conversations": {
+      "get": {
+        "operationId": "hub_api_list_conversations",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "conversations": {
+                      "items": {
+                        "$ref": "#/components/schemas/HubConversation"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "conversations"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Your conversations."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Your conversations",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      },
+      "post": {
+        "operationId": "hub_api_start_conversation",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "format": "uuid",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Start a conversation."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Start a conversation",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/conversations/{conversation_id}": {
+      "get": {
+        "operationId": "hub_api_get_conversation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The next_cursor from the previous page. Omit to load the newest messages.",
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "can_reply": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "messages": {
+                      "items": {
+                        "$ref": "#/components/schemas/HubMessage"
+                      },
+                      "type": "array"
+                    },
+                    "next_cursor": {
+                      "description": "Cursor for the next older page, or null at the beginning of the conversation.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "with": {
+                      "$ref": "#/components/schemas/HubMemberCard"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "with",
+                    "can_reply",
+                    "messages",
+                    "next_cursor"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Up to 50 messages in chronological order, starting with the newest page."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Messages in a conversation",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/conversations/{conversation_id}/messages": {
+      "post": {
+        "operationId": "hub_api_send_message",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubMessage"
+                }
+              }
+            },
+            "description": "Send a message."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Send a message",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/conversations/{conversation_id}/read": {
+      "put": {
+        "operationId": "hub_api_mark_conversation_read",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "message_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "message_id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "read": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "read"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The read watermark has advanced as far as this message."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Acknowledge a message displayed in an open conversation",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/events": {
+      "get": {
+        "operationId": "hub_api_list_events",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "events": {
+                      "items": {
+                        "$ref": "#/components/schemas/HubEvent"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "events"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Upcoming events."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Upcoming events",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      },
+      "post": {
+        "operationId": "hub_api_create_event",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubEvent"
+                }
+              }
+            },
+            "description": "Create an event."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Create an event",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/events/{event_id}": {
+      "get": {
+        "operationId": "hub_api_get_event",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "event_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubEvent"
+                }
+              }
+            },
+            "description": "One event."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "One event",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      },
+      "patch": {
+        "operationId": "hub_api_update_event",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "event_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubEvent"
+                }
+              }
+            },
+            "description": "Edit your event."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Edit your event",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/events/{event_id}/cancel": {
+      "post": {
+        "operationId": "hub_api_cancel_event",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "event_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubEvent"
+                }
+              }
+            },
+            "description": "Cancel your event."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Cancel your event",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/events/{event_id}/rsvp": {
+      "put": {
+        "operationId": "hub_api_rsvp_event",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "event_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubEvent"
+                }
+              }
+            },
+            "description": "RSVP to an event."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "RSVP to an event",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/feed": {
+      "get": {
+        "operationId": "hub_api_get_feed",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubPostPage"
+                }
+              }
+            },
+            "description": "The newsfeed."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "The newsfeed",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/groups": {
+      "get": {
+        "operationId": "hub_api_list_groups",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "groups": {
+                      "items": {
+                        "$ref": "#/components/schemas/HubGroup"
+                      },
+                      "type": "array"
+                    },
+                    "is_admin": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "groups",
+                    "is_admin"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Groups."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Groups",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      },
+      "post": {
+        "operationId": "hub_api_create_group",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubGroup"
+                }
+              }
+            },
+            "description": "Propose or create a group."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Propose or create a group",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/groups/mine": {
+      "get": {
+        "operationId": "hub_api_list_my_groups",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "groups": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "groups"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Groups you belong to."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Groups you belong to",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/groups/{group_id}": {
+      "get": {
+        "operationId": "hub_api_get_group",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubGroup"
+                }
+              }
+            },
+            "description": "One group."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "One group",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/groups/{group_id}/archive": {
+      "post": {
+        "operationId": "hub_api_archive_group",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubGroup"
+                }
+              }
+            },
+            "description": "Archive a group."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Archive a group",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/groups/{group_id}/decision": {
+      "post": {
+        "operationId": "hub_api_decide_group",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubGroup"
+                }
+              }
+            },
+            "description": "Approve or reject a group."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Approve or reject a group",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/groups/{group_id}/membership": {
+      "delete": {
+        "operationId": "hub_api_leave_group",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubGroup"
+                }
+              }
+            },
+            "description": "Leave a group."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Leave a group",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      },
+      "put": {
+        "operationId": "hub_api_join_group",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubGroup"
+                }
+              }
+            },
+            "description": "Join a group."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Join a group",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/groups/{group_id}/posts": {
+      "get": {
+        "operationId": "hub_api_list_group_posts",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubPostPage"
+                }
+              }
+            },
+            "description": "Posts in a group."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Posts in a group",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/me": {
+      "get": {
+        "operationId": "hub_api_get_me",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubMe"
+                }
+              }
+            },
+            "description": "Your Hub profile."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Your Hub profile",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      },
+      "patch": {
+        "operationId": "hub_api_update_me",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubMe"
+                }
+              }
+            },
+            "description": "Edit your Hub profile."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Edit your Hub profile",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/me/notification-preferences": {
+      "put": {
+        "operationId": "hub_api_update_notification_preferences",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubMe"
+                }
+              }
+            },
+            "description": "Notification preferences."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Notification preferences",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/members": {
+      "get": {
+        "operationId": "hub_api_list_members",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "members": {
+                      "items": {
+                        "$ref": "#/components/schemas/HubMemberCard"
+                      },
+                      "type": "array"
+                    },
+                    "page": {
+                      "type": "integer"
+                    },
+                    "pages": {
+                      "type": "integer"
+                    },
+                    "total": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "members",
+                    "page",
+                    "pages",
+                    "total"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The member directory."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "The member directory",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/members/{member_id}": {
+      "get": {
+        "operationId": "hub_api_get_member",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "member_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "bio": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "can_message": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "format": "uuid",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "me": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "One member."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "One member",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/moderation/audit": {
+      "get": {
+        "operationId": "hub_api_list_moderation_audit",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "events": {
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "events"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Hub admin actions."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Hub admin actions",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/moderation/members/{member_id}/suspension": {
+      "put": {
+        "operationId": "hub_api_set_platform_suspension",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "member_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "suspended": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "suspended"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Suspend or restore a member across Hub."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Suspend or restore a member across Hub",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/moderation/reports": {
+      "get": {
+        "operationId": "hub_api_list_moderation_reports",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "reports": {
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "reports"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The moderation queue."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "The moderation queue",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/moderation/reports/{report_id}": {
+      "post": {
+        "operationId": "hub_api_resolve_moderation_report",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "report_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "status"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Resolve a report."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Resolve a report",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/notifications": {
+      "get": {
+        "operationId": "hub_api_list_notifications",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "notifications": {
+                      "items": {
+                        "$ref": "#/components/schemas/HubNotification"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "notifications"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Your notifications."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Your notifications",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/notifications/read": {
+      "post": {
+        "operationId": "hub_api_mark_notifications_read",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubUnread"
+                }
+              }
+            },
+            "description": "Mark all notifications read."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Mark all notifications read",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/notifications/{notification_id}/read": {
+      "post": {
+        "operationId": "hub_api_mark_notification_read",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "notification_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubUnread"
+                }
+              }
+            },
+            "description": "Mark a notification read."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Mark a notification read",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/offers": {
+      "get": {
+        "operationId": "hub_api_list_offers",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "next": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "offers": {
+                      "items": {
+                        "$ref": "#/components/schemas/HubOffer"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "offers",
+                    "next"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Member offers."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Member offers",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      },
+      "post": {
+        "operationId": "hub_api_create_offer",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubOffer"
+                }
+              }
+            },
+            "description": "Publish a member offer."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Publish a member offer",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/offers/{offer_id}": {
+      "get": {
+        "operationId": "hub_api_get_offer",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "offer_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubOffer"
+                }
+              }
+            },
+            "description": "One member offer."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "One member offer",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      },
+      "patch": {
+        "operationId": "hub_api_update_offer",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "offer_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubOffer"
+                }
+              }
+            },
+            "description": "Edit your offer."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Edit your offer",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/offers/{offer_id}/order-requests": {
+      "post": {
+        "operationId": "hub_api_create_order_request",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "offer_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubOrderRequest"
+                }
+              }
+            },
+            "description": "Request to order."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Request to order",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/offers/{offer_id}/status": {
+      "put": {
+        "operationId": "hub_api_set_offer_status",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "offer_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubOffer"
+                }
+              }
+            },
+            "description": "List, withdraw or draft an offer."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List, withdraw or draft an offer",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/order-requests": {
+      "get": {
+        "operationId": "hub_api_list_order_requests",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "requests": {
+                      "items": {
+                        "$ref": "#/components/schemas/HubOrderRequest"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "requests"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Order requests."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Order requests",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/order-requests/{request_id}": {
+      "patch": {
+        "operationId": "hub_api_update_order_request",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubOrderRequest"
+                }
+              }
+            },
+            "description": "Answer an order request."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Answer an order request",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/posts": {
+      "post": {
+        "operationId": "hub_api_create_post",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "anonymous": {
+                    "default": false,
+                    "description": "Available when anonymous writing is switched on. Offer posts always show the author.",
+                    "type": "boolean"
+                  },
+                  "body": {
+                    "maxLength": 5000,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "group_id": {
+                    "format": "uuid",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "kind": {
+                    "enum": [
+                      "update",
+                      "launch",
+                      "question",
+                      "offer"
+                    ],
+                    "type": "string"
+                  },
+                  "offer_id": {
+                    "format": "uuid",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "body"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubPost"
+                }
+              }
+            },
+            "description": "Post to the feed."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Post to the feed",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/posts/{post_id}": {
+      "delete": {
+        "operationId": "hub_api_delete_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "post_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "deleted": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "deleted"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Delete your post."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Delete your post",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      },
+      "get": {
+        "operationId": "hub_api_get_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "post_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubPost"
+                }
+              }
+            },
+            "description": "One post."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "One post",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      },
+      "patch": {
+        "operationId": "hub_api_update_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "post_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubPost"
+                }
+              }
+            },
+            "description": "Edit your post."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Edit your post",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/posts/{post_id}/comments": {
+      "get": {
+        "operationId": "hub_api_list_post_comments",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "post_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "comments": {
+                      "items": {
+                        "$ref": "#/components/schemas/HubComment"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "comments"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Comments on a post."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Comments on a post",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      },
+      "post": {
+        "operationId": "hub_api_create_post_comment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "post_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "anonymous": {
+                    "default": false,
+                    "description": "Available when anonymous writing is switched on.",
+                    "type": "boolean"
+                  },
+                  "body": {
+                    "maxLength": 5000,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "body"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubComment"
+                }
+              }
+            },
+            "description": "Comment on a post."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Comment on a post",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/posts/{post_id}/reactions": {
+      "post": {
+        "operationId": "hub_api_toggle_post_reaction",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "post_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubPost"
+                }
+              }
+            },
+            "description": "React to a post."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "React to a post",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/reports": {
+      "post": {
+        "operationId": "hub_api_create_report",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "status"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Report something to Hub admins."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Report something to Hub admins",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/stories": {
+      "get": {
+        "operationId": "hub_api_list_stories",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "is_admin": {
+                      "type": "boolean"
+                    },
+                    "stories": {
+                      "items": {
+                        "$ref": "#/components/schemas/HubStory"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "stories",
+                    "is_admin"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Producer stories."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Producer stories",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      },
+      "post": {
+        "operationId": "hub_api_create_story",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubStory"
+                }
+              }
+            },
+            "description": "Write a producer story."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Write a producer story",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/stories/{story_id}": {
+      "get": {
+        "operationId": "hub_api_get_story",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "story_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubStory"
+                }
+              }
+            },
+            "description": "One producer story."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "One producer story",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      },
+      "patch": {
+        "operationId": "hub_api_update_story",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "story_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubStory"
+                }
+              }
+            },
+            "description": "Edit a story."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Edit a story",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/stories/{story_id}/decision": {
+      "post": {
+        "operationId": "hub_api_decide_story",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "story_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubStory"
+                }
+              }
+            },
+            "description": "Approve a story or ask for changes."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Approve a story or ask for changes",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/stories/{story_id}/publish": {
+      "post": {
+        "operationId": "hub_api_publish_story",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "story_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubStory"
+                }
+              }
+            },
+            "description": "Publish an approved story."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Publish an approved story",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/stories/{story_id}/reopen": {
+      "post": {
+        "operationId": "hub_api_reopen_story",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "story_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubStory"
+                }
+              }
+            },
+            "description": "Reopen a withdrawn story."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Reopen a withdrawn story",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/stories/{story_id}/request-approval": {
+      "post": {
+        "operationId": "hub_api_request_story_approval",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "story_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubStory"
+                }
+              }
+            },
+            "description": "Send a story for approval."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Send a story for approval",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/stories/{story_id}/withdraw": {
+      "post": {
+        "operationId": "hub_api_withdraw_story",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "story_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubStory"
+                }
+              }
+            },
+            "description": "Withdraw a story."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Withdraw a story",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/unread": {
+      "get": {
+        "operationId": "hub_api_get_unread",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubUnread"
+                }
+              }
+            },
+            "description": "Unread counts."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Unread counts",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/updates": {
+      "get": {
+        "operationId": "hub_api_get_updates",
+        "parameters": [
+          {
+            "description": "The cursor from the last response. Omit on the first request to get counts and a starting cursor.",
+            "in": "query",
+            "name": "since",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "cursor": {
+                      "type": "string"
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "messages": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "body": {
+                            "type": "string"
+                          },
+                          "conversation_id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "created_at": {
+                            "format": "date-time",
+                            "type": "string"
+                          },
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "mine": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "conversation_id",
+                          "body",
+                          "mine",
+                          "created_at"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "unread": {
+                      "$ref": "#/components/schemas/HubUnread"
+                    }
+                  },
+                  "required": [
+                    "cursor",
+                    "unread",
+                    "has_more",
+                    "messages"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unread counts and up to 50 new messages from the viewer's visible conversations."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Poll for Hub messages and unread counts",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
     "/api/openapi.json": {
       "get": {
         "operationId": "openapi_get_openapi",
@@ -19154,6 +24347,163 @@
           "schema_status": "skeleton"
         }
       }
+    },
+    "/api/realtime/ping": {
+      "post": {
+        "description": "Publishes a pulse.ping hint, with no ids, to your own user topic, so you can check that real time reaches your browser. Where real time is switched off it answers {\"enabled\": false, \"sent\": false}.",
+        "operationId": "realtime_ping",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "cursor": {
+                      "description": "The hint's cursor, milliseconds since 1970.",
+                      "type": "string"
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "sent": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "enabled",
+                    "sent"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The hint was queued."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Send a test hint to your own real-time stream",
+        "tags": [
+          "platform"
+        ],
+        "x-bize": {
+          "domain": "platform",
+          "mcp": false,
+          "permission": "signed_in",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/realtime/ticket": {
+      "post": {
+        "description": "Returns a 60-second, single-use ticket for Pulse, the real-time service, and its URL. The ticket grants your own user topic and any topics features grant you in this organisation. Send {\"topics\": [...]} to ask for fewer; a topic you are not granted is refused with 403. Where real time is switched off it answers {\"enabled\": false} and nothing else, and the page keeps polling. Pulse accepts a ticket of at most 4096 bytes, so a grant too large for that is trimmed to the topics that fit, your own first, with \"truncated\": true; asking explicitly for topics that can't fit in one ticket is refused with 413 ticket_too_large.",
+        "operationId": "realtime_issue_ticket",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "topics": {
+                    "items": {
+                      "description": "A topic such as user:<id> or org:<org_id>:<channel>.",
+                      "type": "string"
+                    },
+                    "maxItems": 32,
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "description": "Optional. Leave it out to be granted every topic you may hear.",
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "expires_at": {
+                      "description": "Unix time the ticket expires.",
+                      "type": "integer"
+                    },
+                    "ticket": {
+                      "description": "Single use, valid for 60 seconds.",
+                      "type": "string"
+                    },
+                    "topics": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "truncated": {
+                      "description": "Present and true when the full grant did not fit in one ticket.",
+                      "type": "boolean"
+                    },
+                    "url": {
+                      "description": "Pulse's origin, where the stream is opened.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "enabled"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "A ticket to open the stream with, at <url>/sse?ticket=… or <url>/ws?ticket=…; or only {\"enabled\": false} where real time is switched off."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/ContentTooLarge"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Get a ticket for the real-time stream",
+        "tags": [
+          "platform"
+        ],
+        "x-bize": {
+          "domain": "platform",
+          "mcp": false,
+          "permission": "signed_in",
+          "schema_status": "documented"
+        }
+      }
     }
   },
   "servers": [
@@ -19178,6 +24528,10 @@
     {
       "description": "Cost per lot and batch, readiness, margins, stock value and the cost settings.",
       "name": "costing"
+    },
+    {
+      "description": "Producer Hub: member offers, the newsfeed, messages, groups, events and producer stories across businesses.",
+      "name": "hub"
     },
     {
       "description": "Stock on hand, lots, holds, sites, locations and stocktakes.",
