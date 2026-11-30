@@ -39,6 +39,10 @@ uv run python scripts/check_openapi.py --write   # regenerate after adding or ch
 uv run workflow pulse start      # build + run next to `workflow start`; status | stop
 (cd services/pulse && go vet ./... && staticcheck ./... && go test -race ./...)
 
+# SQL profiling sweep: private DB, every page + its XHRs, the APIs, the DAG engine; writes bize_dev and
+# .agents/reports/perf/sql-sweep-<date>.md (spec .agents/specs/sql-sweep.md). Slow: run it in the background.
+uv run workflow perf sweep [--dataset fixture|10x] [--suite pages,api,dag]
+
 # Database
 uv run workflow init-db          # create schema
 uv run alembic upgrade head      # run pending migrations
