@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-SECTIONS = ("dashboard", "production", "compliance", "sales", "settings")
+SECTIONS = ("dashboard", "production", "compliance", "sales", "hub", "settings")
 
 
 @dataclass(frozen=True)
@@ -20,7 +20,7 @@ class Page:
     tab: str | None  # the section sub-nav tab it is shown under; None for a section root or a page with no tab
     title: str
     parent: str | None = None  # path of the page a breadcrumb leads back to; None for a tab's own page
-    feature: str | None = None  # feature flag/subscription the page needs: "crm", "compliant" or "costing"
+    feature: str | None = None  # feature flag/subscription the page needs: "crm", "compliant", "costing" or "hub"
 
 
 PAGES: tuple[Page, ...] = (
@@ -163,6 +163,15 @@ PAGES: tuple[Page, ...] = (
     Page("/crm/analytics", "sales", "analytics", "Analytics", None, "crm"),
     Page("/core/costing/margins", "sales", "margins", "Margins", None, "costing"),
     Page("/crm/excise", "sales", "excise", "Excise estimate", None, "crm"),
+    # Producer Hub (spec producer-hub): Hub draws its own glass nav, so these carry no sub-nav tab.
+    Page("/hub", "hub", None, "Hub", None, "hub"),
+    Page("/hub/offers", "hub", None, "Member offers", "/hub", "hub"),
+    Page("/hub/members", "hub", None, "Members", "/hub", "hub"),
+    Page("/hub/messages", "hub", None, "Messages", "/hub", "hub"),
+    Page("/hub/groups", "hub", None, "Groups", "/hub", "hub"),
+    Page("/hub/events", "hub", None, "Events", "/hub", "hub"),
+    Page("/hub/stories", "hub", None, "Producer stories", "/hub", "hub"),
+    Page("/hub/profile", "hub", None, "Your Hub profile", "/hub", "hub"),
     Page("/core/settings", "settings", "account", "My account", None, None),
     Page("/core/people", "settings", "people", "People and roles", None, None),
     Page("/core/sites", "settings", "sites", "Sites", None, None),
@@ -204,6 +213,7 @@ SECTION_LABELS = {
     "production": "Production",
     "compliance": "Compliance",
     "sales": "Sales",
+    "hub": "Hub",
     "settings": "Settings",
 }
 
