@@ -188,9 +188,14 @@ def test_ac107_converts_compatible_units_and_counts_unconvertible(world, db):
     lot(db, org.id, "Salt", 1, "kg")  # make kg the most common unit
     grams = lot(db, org.id, "Salt", 500, "g")
     strange = lot(db, org.id, "Salt", 2, "bottles")
-    price(db, org.id, kg.id, 10, 1)
-    price(db, org.id, grams.id, 2.5, 500)
-    price(db, org.id, strange.id, 6, 2)
+    entries = [
+        price(db, org.id, kg.id, 10, 1),
+        price(db, org.id, grams.id, 2.5, 500),
+        price(db, org.id, strange.id, 6, 2),
+    ]
+    for entry in entries:  # pin to the queried month, like the sibling tests, so the date of the run doesn't matter
+        entry.created_at = datetime(2026, 11, 8, tzinfo=UTC)
+    db.commit()
     response = _history(client, "Salt", **{"from": "2026-11", "to": "2026-11"})
     assert response.status_code == 200
     month = response.get_json()["months"][0]

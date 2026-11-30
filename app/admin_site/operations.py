@@ -50,7 +50,7 @@ CLI_ACTOR = "cli"
 PAGE_SIZE = 50
 SIGN_IN_ACTIONS = ("login", "login_google")
 # Features that are switched on per organisation (`feature_subscriptions`).
-KNOWN_FEATURES = ("compliant", "costing")
+KNOWN_FEATURES = ("compliant", "costing", "hub")  # hub: Producer Hub (spec producer-hub A21)
 
 
 class AdminOperationError(ValueError):

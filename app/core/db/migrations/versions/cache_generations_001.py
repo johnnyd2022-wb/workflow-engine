@@ -1,24 +1,33 @@
-"""Generation tokens for be-cache (wb PERF-CACHE): a table, a sequence and statement-level triggers.
+"""Generation tokens for be-cache (wb PERF-CACHE): one counter per org, bumped at commit.
 
-Every write statement on a table a cached result reads bumps that org's generation for the table, in
-the writer's own transaction. The cache keys values by the generation it read first, so a committed
-write makes the next read miss and a rolled-back write changes nothing. Triggers, not ORM hooks: they
-also see bulk ``update()``/``delete()``, raw SQL, scripts, cascades and writers outside Python.
+Every committed write to a table a cached result reads bumps that org's generation, in the writer's own
+transaction, **at commit time**: a row-level constraint trigger ``DEFERRABLE INITIALLY DEFERRED`` runs once
+per transaction per org (a transaction-local flag skips the rest). So:
 
-Spec: .agents/specs/be-cache.md ("Invalidation design"). Adding a table to a cache's dependencies means a
-new migration that installs these triggers on it (``generation_triggers_sql``) and lists it in
-``CACHE_GENERATION_TABLES_ADDED``; scripts/cache_graph.py reads those tuples to know which tables are
-covered.
+- no lock is taken while the writer works: two writers of different rows in one org never deadlock on the
+  counter (review B1 of MR !779). The counter row is locked only while each writer commits;
+- the counter is bumped under that row lock, so per org its values grow in commit order and the
+  ``max`` a reader takes reflects every commit before it (review B2);
+- one row per org, not per table: per-table rows bumped at commit could still deadlock between two
+  transactions touching two tables in opposite orders. The price is coarser invalidation (any covered
+  write invalidates all of the org's trigger-based caches), cheap because covered writes are rare;
+- ``cache_meta.incarnation`` is a fresh random id per install, part of every token, so a downgrade and
+  upgrade can never revive keys from an earlier install (review M3).
 
-Reversible and additive: no existing table or row changes. Downgrade drops the triggers, the functions,
-the table and the sequence; the cache then computes every read (and must be off: the app's generation
-read fails closed to the uncached path).
+``TRUNCATE`` cannot have a row trigger: a statement trigger bumps the nil-org row every token includes.
+
+Triggers, not ORM hooks: they also see bulk ``update()``/``delete()``, raw SQL, ``COPY``, scripts, cascades
+and writers outside Python. Spec: .agents/specs/be-cache.md. Adding a table: a new migration that runs
+``generation_triggers_sql`` for it and lists it in ``CACHE_GENERATION_TABLES_ADDED`` (scripts/cache_graph.py
+reads that name; tests/test_be_cache.py checks the catalogue).
+
+Reversible and additive: no existing table or row changes.
 """
 
 from alembic import op
 
 revision = "cache_generations_001"
-down_revision = "product_image_version_001"
+down_revision = "hub_004"
 branch_labels = None
 depends_on = None
 
@@ -27,55 +36,64 @@ CACHE_GENERATION_TABLES_ADDED = ("xero_invoices", "xero_credit_notes", "costing_
 
 NIL_ORG = "00000000-0000-0000-0000-000000000000"
 
+_SCHEMA = """
+CREATE SEQUENCE cache_generation_seq AS bigint;
+CREATE TABLE cache_meta (
+    id smallint PRIMARY KEY CHECK (id = 1),
+    incarnation uuid NOT NULL
+);
+INSERT INTO cache_meta (id, incarnation) VALUES (1, gen_random_uuid());
+CREATE TABLE cache_generations (
+    org_id uuid PRIMARY KEY,
+    generation bigint NOT NULL,
+    changed_at timestamptz NOT NULL DEFAULT now()
+);
+COMMENT ON TABLE cache_generations IS
+    'be-cache generation per org, bumped at commit by triggers on cached dependency tables. Disposable: '
+    'losing a row only makes the next read miss. Spec .agents/specs/be-cache.md';
+"""
+
 _FUNCTIONS = f"""
-CREATE OR REPLACE FUNCTION cache_generation_bump_new() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION cache_generation_bump_row() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    touched uuid;
+    flag text;
 BEGIN
-    INSERT INTO cache_generations (org_id, table_name, generation)
-    SELECT t.org_id, TG_TABLE_NAME, nextval('cache_generation_seq')
-    FROM (SELECT DISTINCT org_id FROM new_rows WHERE org_id IS NOT NULL) t
-    ON CONFLICT (org_id, table_name) DO UPDATE SET generation = EXCLUDED.generation, changed_at = now();
-    RETURN NULL;
-END $$;
-
-CREATE OR REPLACE FUNCTION cache_generation_bump_old() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-    INSERT INTO cache_generations (org_id, table_name, generation)
-    SELECT t.org_id, TG_TABLE_NAME, nextval('cache_generation_seq')
-    FROM (SELECT DISTINCT org_id FROM old_rows WHERE org_id IS NOT NULL) t
-    ON CONFLICT (org_id, table_name) DO UPDATE SET generation = EXCLUDED.generation, changed_at = now();
-    RETURN NULL;
-END $$;
-
-CREATE OR REPLACE FUNCTION cache_generation_bump_both() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-    INSERT INTO cache_generations (org_id, table_name, generation)
-    SELECT t.org_id, TG_TABLE_NAME, nextval('cache_generation_seq')
-    FROM (SELECT org_id FROM old_rows UNION SELECT org_id FROM new_rows) t WHERE t.org_id IS NOT NULL
-    ON CONFLICT (org_id, table_name) DO UPDATE SET generation = EXCLUDED.generation, changed_at = now();
+    FOR touched IN
+        SELECT DISTINCT v.o FROM (VALUES
+            (CASE WHEN TG_OP <> 'INSERT' THEN OLD.org_id END),
+            (CASE WHEN TG_OP <> 'DELETE' THEN NEW.org_id END)
+        ) AS v(o) WHERE v.o IS NOT NULL
+    LOOP
+        flag := 'be_cache.bumped_' || replace(touched::text, '-', '');
+        IF current_setting(flag, true) IS DISTINCT FROM '1'
+           -- An org deleted in this transaction (a purge) has nothing left to invalidate: don't leave an
+           -- orphan counter behind it.
+           AND EXISTS (SELECT 1 FROM organisations WHERE id = touched) THEN
+            -- nextval under the row lock (the UPDATE arm): values grow in commit order per org.
+            INSERT INTO cache_generations (org_id, generation) VALUES (touched, nextval('cache_generation_seq'))
+            ON CONFLICT (org_id) DO UPDATE SET generation = nextval('cache_generation_seq'), changed_at = now();
+            PERFORM set_config(flag, '1', true);
+        END IF;
+    END LOOP;
     RETURN NULL;
 END $$;
 
 CREATE OR REPLACE FUNCTION cache_generation_bump_all() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    INSERT INTO cache_generations (org_id, table_name, generation)
-    VALUES ('{NIL_ORG}', TG_TABLE_NAME, nextval('cache_generation_seq'))
-    ON CONFLICT (org_id, table_name) DO UPDATE SET generation = EXCLUDED.generation, changed_at = now();
+    INSERT INTO cache_generations (org_id, generation) VALUES ('{NIL_ORG}', nextval('cache_generation_seq'))
+    ON CONFLICT (org_id) DO UPDATE SET generation = nextval('cache_generation_seq'), changed_at = now();
     RETURN NULL;
 END $$;
 """
 
 
 def generation_triggers_sql(tables) -> str:
-    """Four statement-level triggers per table (Postgres allows one event per trigger with transition tables)."""
+    """A deferred row trigger (insert/update/delete, run at commit) and a TRUNCATE trigger per table."""
     return "\n".join(
         f"""
-        CREATE TRIGGER cache_gen_ins AFTER INSERT ON {table}
-            REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION cache_generation_bump_new();
-        CREATE TRIGGER cache_gen_upd AFTER UPDATE ON {table}
-            REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT
-            EXECUTE FUNCTION cache_generation_bump_both();
-        CREATE TRIGGER cache_gen_del AFTER DELETE ON {table}
-            REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION cache_generation_bump_old();
+        CREATE CONSTRAINT TRIGGER cache_gen AFTER INSERT OR UPDATE OR DELETE ON {table}
+            DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION cache_generation_bump_row();
         CREATE TRIGGER cache_gen_trunc AFTER TRUNCATE ON {table}
             FOR EACH STATEMENT EXECUTE FUNCTION cache_generation_bump_all();
         """
@@ -85,44 +103,20 @@ def generation_triggers_sql(tables) -> str:
 
 def drop_generation_triggers_sql(tables) -> str:
     return "\n".join(
-        f"DROP TRIGGER IF EXISTS {name} ON {table};"
+        f"DROP TRIGGER IF EXISTS cache_gen ON {table}; DROP TRIGGER IF EXISTS cache_gen_trunc ON {table};"
         for table in tables
-        for name in ("cache_gen_ins", "cache_gen_upd", "cache_gen_del", "cache_gen_trunc")
     )
 
 
 def upgrade():
-    # Start above anything a previous install could have handed out, so a downgrade then upgrade never
-    # reuses a generation that a value still in Valkey was keyed by.
-    op.execute(
-        "DO $$ BEGIN EXECUTE format('CREATE SEQUENCE cache_generation_seq AS bigint START WITH %s', "
-        "(extract(epoch FROM clock_timestamp()) * 1000)::bigint); END $$"
-    )
-    op.execute(
-        """
-        CREATE TABLE cache_generations (
-            org_id uuid NOT NULL,
-            table_name varchar(63) NOT NULL,
-            generation bigint NOT NULL,
-            changed_at timestamptz NOT NULL DEFAULT now(),
-            PRIMARY KEY (org_id, table_name)
-        )
-        """
-    )
-    op.execute(
-        "COMMENT ON TABLE cache_generations IS "
-        "'be-cache generation tokens, bumped by triggers on cached dependency tables. Disposable: losing a "
-        "row only makes the next read miss. Spec .agents/specs/be-cache.md'"
-    )
+    op.execute(_SCHEMA)
     op.execute(_FUNCTIONS)
     op.execute(generation_triggers_sql(CACHE_GENERATION_TABLES_ADDED))
 
 
 def downgrade():
     op.execute(drop_generation_triggers_sql(CACHE_GENERATION_TABLES_ADDED))
-    op.execute(
-        "DROP FUNCTION IF EXISTS cache_generation_bump_new(), cache_generation_bump_old(), "
-        "cache_generation_bump_both(), cache_generation_bump_all()"
-    )
+    op.execute("DROP FUNCTION IF EXISTS cache_generation_bump_row(), cache_generation_bump_all()")
     op.execute("DROP TABLE IF EXISTS cache_generations")
+    op.execute("DROP TABLE IF EXISTS cache_meta")
     op.execute("DROP SEQUENCE IF EXISTS cache_generation_seq")

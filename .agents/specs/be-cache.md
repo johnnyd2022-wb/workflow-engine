@@ -27,7 +27,8 @@ implemented here.
 ## Why this use case (evidence: `scripts/perf_cache_baseline.py`, SYNTHETIC data)
 
 The summary is fetched on every Home load, every 60 s by every visible Home tab (`dashboard.js:622`),
-and again by every open Home tab after any colleague's change (`dashboard.js:600`, 500 ms debounce).
+and again by every open Home tab after changes to the five synced entity types (`dashboard.js:600`, 500 ms
+debounce per tab).
 Measured in-process (no network, no TLS, one thread, warm Postgres), one synthetic tenant shaped like
 Whistlebird Ltd:
 
@@ -68,7 +69,7 @@ permission check, everything else in the summary.
 
 - **Declared dependencies** (tables): `xero_invoices`, `xero_credit_notes`, `costing_settings`.
   The analyser infers the same set from code; the registry and the migration's trigger list must agree.
-- **Key**: `bc:1:home_sales_figures:<version>:<fingerprint>:<org_id>:g<generation>:<args-hash>`.
+- **Key**: `bc:1:home_sales_figures:<version>:<fingerprint>:<org_id>:g<incarnation>.<generation>:<args-hash>`.
   `org_id` comes from `g.current_org_id` (set by tenant middleware after auth); the decorator refuses a
   call whose `org_id` differs from the request's. Args: `today` (ISO date). `version` is a manual bump;
   `fingerprint` is the analyser's hash of the root's transitive code (`app/core/cache/graph_lock.json`),
@@ -83,21 +84,36 @@ permission check, everything else in the summary.
 
 ## Invalidation design (generation tokens in Postgres)
 
-- New table `cache_generations (org_id, table_name, generation)`; global sequence
-  `cache_generation_seq`, started at the migration's epoch-ms so a downgrade/upgrade never reuses a value.
-- Statement-level `AFTER INSERT/UPDATE/DELETE` triggers (transition tables) on every declared table bump
-  `generation = nextval(...)` for each org whose rows the statement touched (old and new org on update);
-  `TRUNCATE` bumps a global row (nil org). Triggers fire for ORM writes, bulk `update()`/`delete()`,
-  raw SQL, scripts, cascades and anything outside Python (the future Go service included).
-- The bump is in the writer's transaction: it commits or rolls back with the data. **There is no
-  commit-to-Valkey window**: nothing has to reach Valkey for a write to invalidate.
-- A read takes the token first (`SELECT max(generation) ... WHERE org_id IN (org, nil) AND table_name IN
-  deps`), then computes. Read Committed takes a fresh snapshot per statement, so a value is always at
-  least as new as its token. A value is stored under its token's key and only ever read under that key:
-  an old reader can only write an old-generation key no current reader asks for. Values are immutable
-  per key, so there is no fill/invalidate race to lose.
-- Valkey empty, restarted, evicted or down: every case is a miss (values only, no version keys in
-  Valkey), never a stale hit.
+Revised after the independent review of MR !779 (`/tmp/review-mr779.md`, regressions in
+`tests/test_be_cache_review.py`); the first design bumped a per-table counter in every write statement.
+
+- Table `cache_generations (org_id PK, generation)`: **one counter per org**. Sequence
+  `cache_generation_seq`. Table `cache_meta (incarnation uuid)`: a random id written by the migration.
+- On every declared table, a **row-level constraint trigger, `DEFERRABLE INITIALLY DEFERRED`**, runs at the
+  writer's commit and bumps the org's counter once per transaction (a transaction-local flag skips the
+  rest), `generation = nextval(...)` evaluated under the counter row's lock. `TRUNCATE` (no row trigger
+  possible) bumps a nil-org row that every token includes. Triggers fire for ORM writes, bulk
+  `update()`/`delete()`, raw SQL, `COPY`, scripts, cascades and anything outside Python.
+- **No lock is held while a writer works**, only during its commit, so writers of different rows in one
+  org cannot deadlock on the counter (review B1). One row per org, not per table, so two commits touching
+  two tables in opposite orders cannot deadlock on two counter rows either. Remaining case: two
+  concurrent transactions that each write to **two or more orgs** can still deadlock at commit (the trigger
+  order follows write order); Postgres aborts one and it can be retried. Only maintenance scripts and
+  purges write across orgs.
+- The bump happens under the row lock at commit, so per org **counter values grow in commit order**: a
+  reader's `max` reflects every commit before it (review B2).
+- A read takes the token first (`incarnation . max(generation)` over the org and nil rows), then computes.
+  Read Committed gives each later statement a snapshot at least as new, so a value is never older than its
+  token. Values are immutable per key.
+- **A transaction that has written anything** (`txid_current_if_assigned()` is not null) **never reads or
+  fills the cache**: its view includes uncommitted changes the counter does not show yet (review B2).
+- The incarnation makes keys from an earlier install unreachable after a downgrade and upgrade (review M3).
+- Values are **HMAC-signed for their exact key** with a key derived from the session secret, so an
+  unsigned, altered or transplanted payload is a miss (review M5).
+- Valkey empty, restarted, evicted or down: every case is a miss, never a stale hit.
+- Cost: invalidation is per org (any covered write invalidates the org's trigger-based caches), and each
+  written row queues one deferred trigger call, which at commit does a flag check or, once per
+  transaction, one upsert.
 
 ## Failure behaviour
 

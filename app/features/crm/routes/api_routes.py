@@ -919,13 +919,20 @@ def excise_month():
 # ------------------------------------------------------------------
 
 
+def _private(response):
+    """Per-org data served from be-cache: never stored by Cloudflare or any shared cache (spec
+    .agents/specs/be-cache.md, "edge caching"; review L6 of MR !782)."""
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
 @api_bp.route("/api/crm/analytics/monthly-sales", methods=["GET"])
 @requires_auth
 def monthly_sales():
     org_id = UUID(g.org_id)
     months = min(24, max(1, _integer_query("months", 12)))
     data = _crm_service().monthly_sales(org_id, months=months)
-    return jsonify({"monthly_sales": data}), 200
+    return _private(jsonify({"monthly_sales": data})), 200
 
 
 @api_bp.route("/api/crm/analytics/customer-breakdown", methods=["GET"])
@@ -1077,7 +1084,7 @@ def customer_contact():
 @requires_auth
 def crm_overview():
     org_id = UUID(g.org_id)
-    return jsonify(_crm_service().get_overview(org_id)), 200
+    return _private(jsonify(_crm_service().get_overview(org_id))), 200
 
 
 @api_bp.route("/api/crm/traceability-config", methods=["GET"])

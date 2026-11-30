@@ -196,6 +196,57 @@ cache_graph:
     - main
   allow_failure: false
 
+# Pulse, the Go real-time service (services/pulse/, spec .agents/specs/pulse.md): vet, staticcheck,
+# the race-detected tests (with the Postgres NOTIFY integration tests against the service DB) and a
+# govulncheck gate. It also builds the static binary that pulse_e2e runs, so it runs whenever pulse_e2e
+# does (the same change list). The Flask and JS sides are in relevant_tests (scripts/select_relevant_tests.py,
+# rule "Real time (Pulse)"); the browser side is pulse_e2e, because relevant_tests skips e2e.
+pulse_go:
+  stage: test
+  image: golang:1.27.4-bookworm
+  services:
+    - name: postgres:16
+      alias: postgres
+  variables:
+    POSTGRES_DB: pulse-test
+    POSTGRES_USER: pulse
+    POSTGRES_PASSWORD: ci-only-pulse
+    POSTGRES_HOST_AUTH_METHOD: trust
+    PULSE_TEST_DATABASE_URL: postgres://pulse:ci-only-pulse@postgres:5432/pulse-test?sslmode=disable
+    GOFLAGS: -mod=readonly
+    STATICCHECK_VERSION: "2026.2.2"
+    GOVULNCHECK_VERSION: "v1.10.0"
+  script:
+    - cd services/pulse
+    - go mod verify
+    - test -z "$(gofmt -l .)" || { gofmt -l .; echo "run gofmt -w services/pulse"; exit 1; }
+    - go vet ./...
+    - go install "honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION}"
+    - go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
+    - "$(go env GOPATH)/bin/staticcheck ./..."
+    - go test -race -count=1 ./...
+    - "$(go env GOPATH)/bin/govulncheck ./..."
+    - CGO_ENABLED=0 go build -trimpath -o "$CI_PROJECT_DIR/.cache/pulse/pulse-ci" ./cmd/pulse
+  artifacts:
+    paths:
+      - .cache/pulse/pulse-ci
+    expire_in: 1 day
+  rules:
+    - if: $E2E_NIGHTLY == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - services/pulse/**/*
+        - app/core/realtime/**/*
+        - app/ui/shared/pulse.js
+        - app/core/security/csp.py
+        - tests/e2e/test_pulse_realtime.py
+        - .gitlab-ci.yml
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes:
+        - services/pulse/**/*
+  allow_failure: false
+
 # Plan 0.3e: GitLab's "Pipelines must succeed" setting checks the MR pipeline, not
 # the latest main pipeline. Read its status with the job token and fail closed.
 main_green:
@@ -493,6 +544,33 @@ tastings_e2e:
       - app/api/app_factory.py
       - app/ui/page_registry.py
       - tests/e2e/test_tastings_page.py
+  allow_failure: false
+
+# Pulse's browser acceptance tests (spec .agents/specs/pulse.md AC22-AC23 and the kill switch): the
+# in-process app, a real Pulse built by pulse_go, Postgres NOTIFY and Chromium. relevant_tests runs
+# the selected targets without the in-process opt-in, so e2e files skip there; this job is the gate.
+# PULSE_E2E_REQUIRED makes a missing binary fail the job instead of skipping. Keep the change list
+# equal to pulse_go's merge-request list.
+pulse_e2e:
+  extends: mr_e2e
+  needs:
+    - job: pulse_go
+      artifacts: true
+  variables:
+    PULSE_BINARY: $CI_PROJECT_DIR/.cache/pulse/pulse-ci
+    PULSE_E2E_REQUIRED: "1"
+  script:
+    - E2E_ALLOW_TEST_INPROCESS=1 ENVIRONMENT=test uv run pytest tests/e2e/test_pulse_realtime.py -v -rs
+  only:
+    refs:
+      - merge_requests
+    changes:
+      - services/pulse/**/*
+      - app/core/realtime/**/*
+      - app/ui/shared/pulse.js
+      - app/core/security/csp.py
+      - tests/e2e/test_pulse_realtime.py
+      - .gitlab-ci.yml
   allow_failure: false
 
 # Nightly: every E2E file against main, not just the ones a diff touches. relevant_tests

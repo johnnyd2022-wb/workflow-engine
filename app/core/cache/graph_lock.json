@@ -1,10 +1,90 @@
 {
   "_doc": "Written by scripts/cache_graph.py --write (fingerprints) and by reviewers (reviewed: why each unresolved boundary reads no undeclared data). The fingerprint is part of every cache key. docs/be-cache.md.",
   "caches": {
-    "home_sales_figures": {
-      "fingerprint": "d7e8e3ae0a01de82133a6d4ebf4d2d394ff600069dd43da40503f8d7dcc4ce75",
+    "home_activity": {
+      "fingerprint": "85b69cc8b57793af48a73947ac02f1069d743498c7eea2b1ef056d9f6d8d35d0",
       "reviewed": {
-        "dispatch: .add(...) on an unknown receiver; app candidates that touch data: OperationalCaseEventRepository.add, OperationalCaseLinkRepository.add @ XeroInvoiceRepository.home_revenue": "Reviewed 2026-11-30 (be-cache MR): the receivers are the RevenueTotal objects buckets_for() creates in the same function (monthly/daily setdefault(..., RevenueTotal(currency=...))). RevenueTotal.add is in-memory Decimal arithmetic; the operational-case repositories are never reachable here."
+        "dispatch: .get(...) on an unknown receiver; app candidates that touch data: Store.get, FeatureSubscriptionRepository.get, XeroPendingConnectionRepository.get, XeroTokenRepository.get, SettingsRepository.get, TastingRepository.get, Config.get, AppClient.get, Knowledge.get, ReplayClient.get @ _dashboard_event_log_period": {
+          "calls": [
+            "line['batches'].get(batch, Decimal('0'))"
+          ],
+          "reason": "Reviewed 2026-11-30: line['batches'] is a dict this function builds in memory for one sync's sale lines; dict.get reads no data.",
+          "targets": []
+        },
+        "dispatch: .get(...) on an unknown receiver; app candidates that touch data: Store.get, FeatureSubscriptionRepository.get, XeroPendingConnectionRepository.get, XeroTokenRepository.get, SettingsRepository.get, TastingRepository.get, Config.get, AppClient.get, Knowledge.get, ReplayClient.get @ human_summary": {
+          "calls": [
+            "d['name'].get('after', '?')",
+            "d['status'].get('after', '?')"
+          ],
+          "reason": "Reviewed 2026-11-30: the receivers are values inside an event's JSON diff (d['name'], d['status']), plain dicts loaded from entity_events.diff; dict.get reads no data.",
+          "targets": []
+        }
+      }
+    },
+    "home_sales_figures": {
+      "fingerprint": "46e7cacc5cae2b52115b4f993ccf95d47184d82b1e4ad25387faf4538c4fc98a",
+      "reviewed": {
+        "dispatch: .add(...) on an unknown receiver; app candidates that touch data: OperationalCaseEventRepository.add, OperationalCaseLinkRepository.add @ XeroInvoiceRepository.home_revenue": {
+          "calls": [
+            "total.add(sub_total=raw.get('sub_total'), total=note.total, total_tax=raw.get('total_tax'), currency=note.currency, credit=True)",
+            "total.add(sub_total=row.sub_total, total=row.total, total_tax=row.total_tax, currency=row.currency_code)"
+          ],
+          "reason": "Reviewed 2026-11-30 (be-cache MR): the receivers are the RevenueTotal objects buckets_for() creates in the same function (monthly/daily setdefault(..., RevenueTotal(currency=...))). RevenueTotal.add is in-memory Decimal arithmetic; the operational-case repositories are never reachable here.",
+          "targets": [
+            "app.features.crm.services.sales_sources:RevenueTotal.add"
+          ]
+        }
+      }
+    },
+    "sales_monthly_trend": {
+      "fingerprint": "c5fdcdcf50592b93ddf91df0e885139616dff72dce3f72e94627fe8591a7e195",
+      "reviewed": {
+        "dispatch: .add(...) on an unknown receiver; app candidates that touch data: OperationalCaseEventRepository.add, OperationalCaseLinkRepository.add @ XeroInvoiceRepository._revenue_by": {
+          "calls": [
+            "bucket(note.date).add(sub_total=raw.get('sub_total'), total=note.total, total_tax=raw.get('total_tax'), currency=note.currency, credit=True)",
+            "bucket(row.date).add(sub_total=row.sub_total, total=row.total, total_tax=row.total_tax, currency=row.currency_code)"
+          ],
+          "reason": "Reviewed 2026-11-30: the receiver is bucket(...)'s return value, a RevenueTotal built in the same function (buckets[k] = RevenueTotal(currency=...)). RevenueTotal.add is in-memory Decimal arithmetic.",
+          "targets": [
+            "app.features.crm.services.sales_sources:RevenueTotal.add"
+          ]
+        },
+        "dynamic-call: key(...) (a value, not a known function) @ XeroInvoiceRepository._revenue_by": {
+          "calls": [
+            "key(day)"
+          ],
+          "reason": "Reviewed 2026-11-30: key is the bucketing lambda the caller passes (day.strftime('%Y-%m') here); it formats a date and reads no data.",
+          "targets": []
+        }
+      }
+    },
+    "sales_overview_analytics": {
+      "fingerprint": "9aa198ebaf5ae19cfad8371732c63cb47950fcf7118dc4bc168b2c43a10d6b67",
+      "reviewed": {
+        "dispatch: .add(...) on an unknown receiver; app candidates that touch data: OperationalCaseEventRepository.add, OperationalCaseLinkRepository.add @ CRMService._top_mapped_products": {
+          "calls": [
+            "product['_codes'].add(row['item_code'])"
+          ],
+          "reason": "Reviewed 2026-11-30: the receiver is product['_codes'], a set() literal the same function puts in each product dict; set.add reads no data.",
+          "targets": []
+        },
+        "dispatch: .add(...) on an unknown receiver; app candidates that touch data: OperationalCaseEventRepository.add, OperationalCaseLinkRepository.add @ XeroInvoiceRepository._revenue_by": {
+          "calls": [
+            "bucket(note.date).add(sub_total=raw.get('sub_total'), total=note.total, total_tax=raw.get('total_tax'), currency=note.currency, credit=True)",
+            "bucket(row.date).add(sub_total=row.sub_total, total=row.total, total_tax=row.total_tax, currency=row.currency_code)"
+          ],
+          "reason": "Reviewed 2026-11-30: the receiver is bucket(...)'s return value, a RevenueTotal built in the same function; RevenueTotal.add is in-memory Decimal arithmetic.",
+          "targets": [
+            "app.features.crm.services.sales_sources:RevenueTotal.add"
+          ]
+        },
+        "dynamic-call: key(...) (a value, not a known function) @ XeroInvoiceRepository._revenue_by": {
+          "calls": [
+            "key(day)"
+          ],
+          "reason": "Reviewed 2026-11-30: key is the bucketing lambda each caller passes; it formats a date and reads no data.",
+          "targets": []
+        }
       }
     }
   }

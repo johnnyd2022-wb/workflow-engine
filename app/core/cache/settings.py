@@ -39,10 +39,11 @@ class CacheSettings:
     lock_ttl_ms: int = 5000
     lock_wait_ms: int = 150
     max_value_bytes: int = 256 * 1024
+    signing_key: bytes = b""  # HMAC key for stored values, derived from the app's session secret
 
     @property
     def active(self) -> bool:
-        return self.enabled and bool(self.url)
+        return self.enabled and bool(self.url) and bool(self.signing_key)
 
 
 def _env_flag(name: str) -> bool | None:
@@ -71,6 +72,20 @@ def _password(cfg) -> str:
     return "" if value == "PROTECTED" else value
 
 
+def _signing_key(cfg) -> bytes:
+    """A key only this deployment holds, so be-cache can tell its own values from anything else stored
+    under a key (review M5 of MR !779). Derived from the session secret: no new secret to manage."""
+    import hashlib
+
+    try:
+        secret = cfg.session_secret_key
+    except Exception:
+        return b""
+    if not secret:
+        return b""
+    return hashlib.sha256(b"be-cache/values/v1\0" + str(secret).encode()).digest()
+
+
 def load(cfg=None) -> CacheSettings:
     if cfg is None:
         from app.utils.config_loader import config as cfg
@@ -93,7 +108,7 @@ def load(cfg=None) -> CacheSettings:
             raise ValueError("BIZE_CACHE_URL must identify the selected endpoint")
         if transport.explicit and not (endpoint.password or parse_qs(endpoint.query).get("password")):
             raise ValueError("BIZE_CACHE_URL must supply credentials for the selected endpoint")
-        return CacheSettings(enabled=True, url=url, ttl_seconds=ttl)
+        return CacheSettings(enabled=True, url=url, ttl_seconds=ttl, signing_key=_signing_key(cfg))
 
     host = os.getenv("BE_CACHE_HOST", cfg.get("cache", "host", "") or "").strip()
     password = _password(cfg) if transport.explicit or host else ""
@@ -107,7 +122,7 @@ def load(cfg=None) -> CacheSettings:
         url = f"redis://:{quote(password, safe='')}@{host}:{port}/{db}"
     if transport.explicit and not url:
         raise ValueError("Enabled be-cache requires an endpoint and BE_CACHE_PASSWORD")
-    return CacheSettings(enabled=True, url=url, ttl_seconds=ttl)
+    return CacheSettings(enabled=True, url=url, ttl_seconds=ttl, signing_key=_signing_key(cfg) if url else b"")
 
 
 def describe(settings: CacheSettings) -> dict:

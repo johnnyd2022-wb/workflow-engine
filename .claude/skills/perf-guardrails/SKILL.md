@@ -64,6 +64,13 @@ the `bize_dev` metrics database (`perf_runs` / `perf_results`, keyed by commit, 
 surface as warnings and raise the route's checklist priority on the next triage. Rerun
 `perf_triage.py --markdown` after measuring so the checklist reflects reality.
 
+For the whole surface rather than the gated list, run the SQL sweep (in the background; it takes a while):
+`uv run workflow perf sweep [--dataset fixture|10x] [--suite pages,api,dag]`. It profiles every page with
+every request it fires, replays the GET APIs, and runs the DAG engine at growing sizes, on a private DB. It
+writes `sweep-pages` / `sweep-api` / `dag_scale` runs to `bize_dev` and the coverage inventory to
+`.agents/reports/perf/sql-sweep-<date>.md` (spec `.agents/specs/sql-sweep.md`). It discovers; `budgets.json`
+still gates.
+
 ### 2. When a page or flow changes (the self-updating part)
 
 Called by a front door after its E2E stage, or run directly after editing a page:

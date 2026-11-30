@@ -65,8 +65,8 @@ CREATE INDEX IF NOT EXISTS perf_runs_commit ON perf_runs (commit_sha);
 CREATE TABLE IF NOT EXISTS perf_results (
     run_id       bigint NOT NULL REFERENCES perf_runs (id) ON DELETE CASCADE,
     route        text NOT NULL,
-    kind         text NOT NULL CHECK (kind IN ('api', 'page')),
-    metric       text NOT NULL CHECK (metric IN ('backend_ms', 'queries', 'lcp_ms')),
+    kind         text NOT NULL,     -- CHECK below, widened by PERF-SQLPROF-CORE
+    metric       text NOT NULL,     -- CHECK below, widened by PERF-SQLPROF-CORE
     value        double precision NOT NULL,
     over_budget  boolean NOT NULL DEFAULT false,
     over_ceiling boolean NOT NULL DEFAULT false,
@@ -74,12 +74,56 @@ CREATE TABLE IF NOT EXISTS perf_results (
 );
 CREATE INDEX IF NOT EXISTS perf_results_lookup ON perf_results (route, metric, run_id DESC);
 
+-- PERF-SQLPROF-CORE (assessment 3a): run context, so runs are compared only with equivalent runs.
+-- Additive only: every column has a default that describes the rows written before it existed
+-- (the perf_budgets E2E suite on the empty fixture org, one client, no app cache, TCP).
+ALTER TABLE perf_runs
+    ADD COLUMN IF NOT EXISTS suite        text NOT NULL DEFAULT 'perf_budgets',  -- perf_budgets | sweep | dag_scale | load
+    ADD COLUMN IF NOT EXISTS dataset      text NOT NULL DEFAULT 'fixture',       -- fixture | synthetic-1x | synthetic-10x ...
+    ADD COLUMN IF NOT EXISTS dataset_rows jsonb,                                 -- {"inventory_items": 4670}: counts only
+    ADD COLUMN IF NOT EXISTS concurrency  integer NOT NULL DEFAULT 1,
+    ADD COLUMN IF NOT EXISTS cache_state  text NOT NULL DEFAULT 'absent',
+    ADD COLUMN IF NOT EXISTS db_transport text NOT NULL DEFAULT 'tcp',
+    ADD COLUMN IF NOT EXISTS config       jsonb;                                 -- pool sizes, profile mode, PG version
+-- Named CHECKs, dropped and re-added so a re-run of this file converges on the current definition.
+ALTER TABLE perf_runs
+    DROP CONSTRAINT IF EXISTS perf_runs_suite_check,
+    ADD CONSTRAINT perf_runs_suite_check CHECK (suite <> ''),
+    DROP CONSTRAINT IF EXISTS perf_runs_dataset_check,
+    ADD CONSTRAINT perf_runs_dataset_check CHECK (dataset <> ''),
+    DROP CONSTRAINT IF EXISTS perf_runs_concurrency_check,
+    ADD CONSTRAINT perf_runs_concurrency_check CHECK (concurrency >= 1),
+    DROP CONSTRAINT IF EXISTS perf_runs_cache_state_check,
+    ADD CONSTRAINT perf_runs_cache_state_check CHECK (cache_state IN ('absent', 'off', 'cold', 'warm', 'mixed')),
+    DROP CONSTRAINT IF EXISTS perf_runs_db_transport_check,
+    ADD CONSTRAINT perf_runs_db_transport_check CHECK (db_transport IN ('tcp', 'unix')),
+    DROP CONSTRAINT IF EXISTS perf_runs_dataset_rows_check,
+    ADD CONSTRAINT perf_runs_dataset_rows_check CHECK (dataset_rows IS NULL OR jsonb_typeof(dataset_rows) = 'object'),
+    DROP CONSTRAINT IF EXISTS perf_runs_config_check,
+    ADD CONSTRAINT perf_runs_config_check CHECK (config IS NULL OR jsonb_typeof(config) = 'object');
+CREATE INDEX IF NOT EXISTS perf_runs_suite ON perf_runs (suite, dataset, measured_at DESC);
+
+-- New kinds (DAG and other non-HTTP operations) and metrics. Widening only: every old row stays valid.
+ALTER TABLE perf_results
+    DROP CONSTRAINT IF EXISTS perf_results_kind_check,
+    ADD CONSTRAINT perf_results_kind_check CHECK (kind IN ('api', 'page', 'dag', 'op')),
+    DROP CONSTRAINT IF EXISTS perf_results_metric_check,
+    ADD CONSTRAINT perf_results_metric_check CHECK (metric IN (
+        'backend_ms', 'queries', 'lcp_ms',
+        'sql_ms', 'http_p50_ms', 'http_p90_ms', 'http_p95_ms', 'http_p99_ms',
+        'op_p50_ms', 'op_p90_ms', 'op_p95_ms', 'op_p99_ms',     -- non-HTTP operation wall time
+        'sql_p50_ms', 'sql_p90_ms', 'sql_p95_ms', 'sql_p99_ms',
+        'cpu_ms', 'bytes', 'pool_wait_ms', 'repeat_max'));
+
 -- Rolling baseline: median of the last 20 main-branch runs per route + metric. A single
 -- stored number would flap on a noisy runner; the median over recent main does not, and an
--- MR can never move its own goalposts because only is_main runs feed it.
+-- MR can never move its own goalposts because only is_main runs feed it. Only the
+-- perf_budgets suite feeds it (every row before PERF-SQLPROF-CORE is that suite), so a sweep
+-- or DAG-scale run on main can never push perf_budgets runs out of the last 20.
 CREATE OR REPLACE VIEW perf_baseline AS
 WITH recent AS (
-    SELECT id FROM perf_runs WHERE is_main ORDER BY measured_at DESC, id DESC LIMIT 20
+    SELECT id FROM perf_runs WHERE is_main AND suite = 'perf_budgets'
+    ORDER BY measured_at DESC, id DESC LIMIT 20
 )
 SELECT r.route,
        r.metric,
@@ -146,3 +190,29 @@ CREATE UNIQUE INDEX IF NOT EXISTS market_indicators_identity
     ON market_indicators (report_path, metric_key);
 CREATE INDEX IF NOT EXISTS market_indicators_history
     ON market_indicators (scope_key, metric_key, measured_on DESC);
+
+-- PERF-SQLPROF-CORE: SQL profile aggregates from app/observability/sql_profile.py, written by tests and
+-- scripts (never by the app). One row per normalised statement shape: literals stripped, no parameters.
+CREATE TABLE IF NOT EXISTS sql_fingerprints (
+    fingerprint text PRIMARY KEY CHECK (fingerprint ~ '^[0-9a-f]{16}$'),  -- 16-hex sha1 of `normalized`
+    normalized  text NOT NULL CHECK (normalized <> ''),
+    first_seen  timestamptz NOT NULL DEFAULT now()
+);
+
+-- Aggregated per run x scope x fingerprint, never per execution. Pruned by `metrics_db.py prune`
+-- (main runs 180 days, others 30); perf_runs / perf_results are kept.
+CREATE TABLE IF NOT EXISTS sql_profile (
+    run_id        bigint  NOT NULL REFERENCES perf_runs (id) ON DELETE CASCADE,
+    scope         text    NOT NULL CHECK (scope <> ''),  -- endpoint ('core.inventory_list') or op ('dag.traverse')
+    kind          text    NOT NULL CHECK (kind IN ('api', 'page', 'dag', 'op')),
+    fingerprint   text    NOT NULL REFERENCES sql_fingerprints (fingerprint),
+    scopes_seen   integer NOT NULL CHECK (scopes_seen >= 0),  -- requests/ops of this scope that ran it
+    calls         integer NOT NULL CHECK (calls >= 0),
+    max_per_scope integer NOT NULL CHECK (max_per_scope >= 0),  -- the N+1 signal
+    total_ms      double precision NOT NULL CHECK (total_ms >= 0),
+    p50_ms        double precision,
+    p95_ms        double precision,
+    max_ms        double precision,
+    PRIMARY KEY (run_id, scope, fingerprint)
+);
+CREATE INDEX IF NOT EXISTS sql_profile_fp ON sql_profile (fingerprint, run_id DESC);

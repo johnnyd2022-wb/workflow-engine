@@ -37,6 +37,9 @@ os.environ.setdefault("GOOGLE_CLIENT_SECRET", "pytest-only-secret")
 # owns (tests/test_be_cache.py): a developer's running be-cache-local, or a KeePassXC lookup for its
 # password, must not change what an unrelated test sees or how long it takes.
 os.environ.setdefault("BIZE_CACHE_ENABLED", "0")
+# Real time is off unless a test turns it on (tests/test_realtime.py, tests/e2e/test_pulse_realtime.py):
+# local.ini enables it, and a developer's KeePassXC secret must not change CSP headers under test.
+os.environ.setdefault("PULSE_ENABLED", "0")
 
 # --------------------------------------------------------------------------------------
 # live-server gate (owned by suite-warden)

@@ -2,8 +2,17 @@
 
 wb PERF-CACHE. Spec: `.agents/specs/be-cache.md`. Code: `app/core/cache/`. CI audit: `scripts/cache_graph.py`.
 
-be-cache is a Valkey instance that holds **only disposable cached values**. Today it serves one thing:
-Home's Xero sales figures (`app/features/crm/services/home_sales.py`). Prod ships with it **off**.
+be-cache is a Valkey instance that holds **only disposable cached values**. Prod ships with it **off**.
+Cached results (each with its own analyser root in `app/core/cache/graph_lock.json`):
+
+| Cache | Feature file | Reads | Token |
+|---|---|---|---|
+| `home_sales_figures` | `app/features/crm/services/home_sales.py` | invoices, credit notes, costing settings | triggers |
+| `home_activity` | `app/features/dashboard/services/home_activity.py` | `entity_events` | sequence + update/delete triggers |
+| `sales_monthly_trend` | `app/features/crm/services/sales_trend.py` | invoices, credit notes, costing settings | triggers |
+| `sales_overview_analytics` | `app/features/crm/services/sales_overview.py` | + line items, mappings, contacts, traceability settings | triggers |
+
+Why these and not others: `.agents/reports/perf/2026-11-cache-audit.md`.
 
 ## What is where
 
@@ -41,12 +50,22 @@ invalidates anything itself.
    `sales_overview.uncached(...)` is the reference.
 2. Run `python3 scripts/cache_graph.py`. It infers what the code reads. Any table not yet trigger-covered
    is reported as `Uncovered writer`, together with its writers.
-3. For each new table, add a migration that installs the four triggers and lists the table in
-   `CACHE_GENERATION_TABLES_ADDED`. Copy the per-table `CREATE TRIGGER` block from `cache_generations_001`;
-   the trigger *functions* already exist. This is the one deliberate copy: migrations in this repo never
-   import app code, so history can't change under them. The analyser and
-   `tests/test_be_cache.py::test_every_dependency_table_carries_all_four_triggers` check that the copy is right.
-4. Review any `Unresolved` items, then `--write` the fingerprint into `graph_lock.json`.
+3. For each new table, add a migration that installs its two triggers (the deferred `cache_gen` row
+   trigger and `cache_gen_trunc`), lists the table in `CACHE_GENERATION_TABLES_ADDED`, and rotates
+   `cache_meta.incarnation` in both `upgrade()` and `downgrade()` (as `cache_generations_003` does). Copy the
+   per-table block from `generation_triggers_sql` in `cache_generations_001`; the trigger *functions*
+   already exist. This is the one deliberate copy: migrations in this repo never import app code, so
+   history can't change under them. The analyser checks the declaration, and
+   `tests/test_be_cache.py::test_every_dependency_table_carries_working_generation_triggers` checks the
+   catalogue (enabled, deferred, right function, right events).
+4. Review any `Unresolved` items. Each review in `graph_lock.json` is
+   `{"reason": ..., "targets": [...], "calls": [...]}`. `targets` are the functions the boundary really
+   reaches (`[]` only for library receivers), which the analyser then traverses and fingerprints. `calls`
+   is the source text of every call site the review covers (the analyser prints the list to copy). A
+   review covers those sites only: a later call of the same kind in the same function, even one with the
+   same text, fails as `Reviewed call sites changed` until you review it and add it. `--write` refreshes
+   fingerprints and never edits a review, so it can't turn a new site green. Then `--write` the
+   fingerprint.
 5. Tests: import `be_cache` and `assert_reads_within_declaration` from `tests/cache_support.py`. Write a
    reference-equality test (cold, warm, off), a write-then-read test per dependency table, and an isolation
    test. The registry-wide checks (triggers, analyser, fingerprints) already cover the new cache.
@@ -87,16 +106,24 @@ port, the same boundary as the rate-limit Valkey and Postgres. If they ever run 
 
 ```
 route (auth + tenant middleware ran) -> permission check (sales.view) -> home_sales_figures(session, g.current_org_id, today=...)
-  1. token  = SELECT max(generation) FROM cache_generations WHERE org_id IN (org, nil) AND table_name IN deps   [Postgres, own session]
+  1. token  = incarnation . max(generation) of the org and nil rows   [Postgres, own session, savepoint]
+             (the transaction has written?  -> compute for it alone; nothing read or stored)
   2. key    = bc:1:home_sales_figures:<version>:<fingerprint>:<org>:g<token>:<hash(today)>
-  3. GET key                     -> hit: decode (JSON, tagged Decimal/date/datetime/UUID) and return
+  3. GET key                     -> hit: verify the HMAC for this key, decode (tagged JSON) and return
   4. SET key:lock NX PX 5000     -> won: compute from Postgres, SET key EX ttl, release lock (compare-and-delete)
                                   -> lost: poll GET for 150 ms, else compute (bounded duplicate work)
   any be-cache error/timeout (100 ms) -> compute from Postgres, open the circuit for 10 s
 ```
 
 - **Tenant.** `org_id` must equal `g.current_org_id` inside a request (`UntrustedTenantError`
-  otherwise). It is part of every key.
+  otherwise). It is part of every key, and **every stored value is HMAC-signed for its exact key**, so a
+  value written under another org's key (a key-building bug, a copied entry) fails verification and is a
+  miss (`decode_error`), never a hit. A computed value holding any other org's `org_id` field, in dicts,
+  lists or tuples, is returned to the caller but never stored (`foreign_org`).
+- **Permissions in core.** `@cached(..., requires=("sales.view",))`: the decorator checks the request's
+  user before any read, memo hits included (`CachePermissionError`, `denied`). Outside a request (a job)
+  there is no user to check. `scope="permissions"` adds a hash of the user's effective permission set to
+  the key, for results that differ by what the user may see.
 - **Permissions.** The figures are the same for every user in the organisation who may see them. The
   caller checks `crm_enabled` and `sales.view` on every request *before* the call. A user without
   permission never reaches the cache, and revoking permission takes effect on the next request.
@@ -109,35 +136,61 @@ route (auth + tenant middleware ran) -> permission check (sales.view) -> home_sa
 
 ## Invalidation and freshness
 
-Triggers on `xero_invoices`, `xero_credit_notes` and `costing_settings` bump the org's generation (from
-one global, never-reused sequence) in the **writer's own transaction**. So:
+Redesigned after the independent review of MR !779 (Codex; regressions in `tests/test_be_cache_review.py`).
 
-- **There is no gap between commit and invalidation.** Nothing has to reach Valkey for a write to
-  take effect, so there is no lost invalidation, outbox or replay. The next reader's token is new, so
-  its key is new.
-- **Rollback.** A rolled-back bump is never visible, and nobody else ever asks for that key. A
-  request that has written and not yet committed sees its own bump and keys its value privately.
-- **Every writer is covered**, including the ORM, bulk `query.update()`, raw SQL, scripts, cascades and
-  the future Go service: the triggers are in Postgres. `TRUNCATE` bumps a nil-org row that every token
-  read includes.
-- **Races.** A value is stored under the token read *before* computing (Read Committed takes a fresh
-  snapshot per statement, so the value is at least that new). An old reader can only fill an
-  old-generation key that no current reader asks for. Values are immutable per key.
-- **After an outage, restart or eviction**, Valkey holds only values, never tokens. Empty means a miss,
-  never a stale hit. There is no recovery procedure.
-- **Freshness contract:** exact for committed writes to the three tables. `ttl_seconds` (6 h) is only a
-  memory backstop. The Xero sync's own timing (how stale the local copy of Xero is) is unchanged.
+On `xero_invoices`, `xero_credit_notes` and `costing_settings`, a row-level constraint trigger
+(`cache_gen`, **deferrable, initially deferred**) bumps the org's single counter **at the writer's commit**,
+once per transaction, under that counter row's lock. `TRUNCATE` bumps a nil-org row (`cache_gen_trunc`).
+
+- **Commit order.** Per org, counter values grow in commit order, so the `max` a reader takes reflects
+  every earlier commit. (The first design took `max` over per-table counters bumped mid-transaction, and a
+  slow writer committing after a later-numbered one could leave the token unchanged.)
+- **No new lock contention while writers work.** The counter row is locked only during commit, so writers
+  of different rows in one org don't deadlock (the first design locked it per statement until commit).
+  Transactions that write to two or more orgs at once can still deadlock at commit; Postgres aborts one.
+  Only scripts and purges do that.
+- **Private writes.** A transaction that has written anything never reads or fills the cache
+  (`private_writes`). Its view includes changes the counter doesn't show yet.
+- **Rollback.** A rolled-back transaction never bumps anything (the trigger runs at commit).
+- **Installs.** `cache_meta.incarnation` is a new random id per install and part of every token: after a
+  downgrade and upgrade no old key is ever asked for again. Every later trigger migration
+  (`cache_generations_002`, `_003`, and any new one) rotates it in both `upgrade()` and `downgrade()`, so a
+  partial downgrade, a write while its triggers are gone, and a re-upgrade can't revive a key either
+  (review M2 of MR !782; `tests/test_be_cache_review.py`). Copy that line into a new trigger migration.
+- **Every writer is covered** (ORM, bulk `query.update()`, raw SQL, `COPY`, scripts, cascades, the future Go
+  service), because the triggers are in Postgres. `tests/test_be_cache.py` checks the catalogue: each trigger
+  is enabled, deferred, wired to the right function and fires on the right events. The analyser checks the
+  declaration (`CACHE_GENERATION_TABLES_ADDED`), not the DDL.
+- **Races.** The token is read before computing, so a value is never older than its token; values are
+  immutable per key.
+- **After an outage, restart or eviction**, Valkey holds only signed values, never tokens. Empty means a
+  miss, never a stale hit.
+- **Freshness contract:** exact for committed writes to the declared tables. `ttl_seconds` (6 h) is a memory
+  backstop only.
 
 Writers today (from `cache_graph.py`): the Xero sync (`XeroInvoiceRepository.upsert_invoice`,
 `mark_missing_as_deleted`, `XeroCreditNoteRepository.upsert/mark_missing_as_deleted/...`), costing
-settings (`set_settings`, `enable_costing`), and seed scripts (`ui_shots.py`, `demo_orgs.py`). Org
-purges and test cleanups delete rows with dynamic SQL, which the triggers also see.
+settings (`set_settings`, `enable_costing`), and seed scripts (`ui_shots.py`, `demo_orgs.py`).
 
-**Cost of the triggers.** Each write statement on those tables upserts one `cache_generations` row per
-org it touched, taking that row's lock until commit. Two transactions writing the same org's invoices
-serialise on that row. The Xero sync is the only bulk writer and runs per org. Do not put these triggers
-on hot tables (inventory, events) without measuring: use a cheaper token there, such as
-`entity_events.seq`.
+**Cost of the triggers.** Each written row queues one deferred trigger call. At commit, each call is a flag
+check, plus one counter upsert per org per transaction. Concurrent commits for the same org serialise briefly
+on the counter row. Invalidation is per org: any covered write invalidates all of the org's
+trigger-based caches.
+
+## Sequence tokens (append-only tables)
+
+A trigger on every insert into a hot, append-only table would queue a call per event and touch the org's
+counter at each commit. `entity_events` instead adds its own per-org `seq` to the token (`SEQUENCE_TOKEN_TABLES`
+in `app/core/cache/generations.py`): EventWriter is its only inserter and allocates `seq` under a per-org
+advisory lock held to commit, so `seq` follows commit order. The token part is the newest row's `seq` **and
+id** (a random UUID, never reused). A transaction that has written never uses the cache anyway, so no
+uncommitted event ever reaches a key. The maintenance scripts that rewrite events (the Whistlebird timestamp
+replays) fire the deferred row trigger on UPDATE and DELETE only (`cache_generations_002`), which bumps the
+org's counter at commit like any covered table. The analyser treats a sequence table as covered only for
+inserts by the functions listed in `SEQUENCE_TOKEN_INSERTERS` (`path:function`; today `EventWriter.emit`
+and the perf seed, which numbers a brand-new synthetic org). It fails any other inserter as `Unlisted
+inserter`, because an insert that picks its own (gap) `seq` would leave the token unchanged, and fails any
+other writer unless those triggers exist.
 
 ## Eviction
 
@@ -152,14 +205,17 @@ set; never an org, key or value:
 
 - `cache.requests{cache, outcome}`. Outcomes: `hit`, `miss` (computed and stored), `bypass` (off,
   inactive or circuit open), `fallback` (be-cache failed during the read), `generation_error`,
-  `uncacheable`, `lock_wait`, `lock_wait_timeout`, `decode_error`.
+  `uncacheable`, `lock_wait`, `lock_wait_timeout`, `decode_error` (unsigned, altered, oversized or unreadable
+  value), `private_writes` (the transaction had written), `unaudited` (an app cache with no fingerprint
+  in `graph_lock.json`, e.g. `cached(...)` applied without decorator syntax so the analyser can't see it:
+  always computed, never stored; it should never appear in production).
 - `cache.fill_duration_ms{cache}`: compute time on a miss.
 - `cache.store_errors{kind}`: Valkey failures by exception type.
 - Log events: `cache.store_unavailable` (once per outage per process), `cache.generation_unavailable`,
-  `cache.uncacheable`, `cache.value_too_large`, `cache.generations_missing`.
+  `cache.uncacheable`, `cache.value_too_large`, `cache.unaudited`.
 
 **Invalidation lag** is zero by construction, so it isn't a metric. Invalidation volume is visible in
-Postgres: `SELECT table_name, count(*), max(changed_at) FROM cache_generations GROUP BY 1`.
+Postgres: `SELECT count(*), max(changed_at) FROM cache_generations`.
 **Fallback load** is `bypass` + `fallback` + `generation_error`, each of which is one uncached compute:
 today's load, never more.
 
@@ -180,8 +236,11 @@ today's load, never more.
   ini, then restart. Every read computes from Postgres exactly as before. No data to clean up.
 - **be-cache misbehaving:** `docker stop be-cache-prod`. The circuit opens and reads compute (one 100 ms
   timeout per process per 10 s).
-- **Full removal:** `alembic downgrade` past `cache_generations_001` drops the triggers, table and
-  sequence. The cache must be off first, or it logs `cache.generations_missing` and computes.
+- **Partial downgrade** (to `cache_generations_002` or `_001`): safe with the cache on. The migration
+  rotates the incarnation both ways, so every key from before is retired.
+- **Full removal:** `alembic downgrade` past `cache_generations_001` drops the triggers, tables and
+  sequence. The cache should be off first; otherwise every read logs `cache.generation_unavailable` and
+  computes.
 
 ## Rotating the password
 
@@ -201,9 +260,14 @@ and constant `text()` SQL, and finds writers across `app/`, `scripts/` and `bize
 |---|---|---|
 | `Missing declared dependency: <t>` | code on the root's paths reads `<t>`; the chain is printed | add it to `depends_on` and install triggers on it in a migration |
 | `Uncovered writer: <fn> -> <op> <t>` | `<t>` has no generation triggers | add `<t>` to `CACHE_GENERATION_TABLES_ADDED` in a new migration |
+| `Unlisted inserter: <fn> -> INSERT <t>` | an insert into a sequence-token table outside its allocator | insert through `EventWriter`, or list it in `SEQUENCE_TOKEN_INSERTERS` once you've shown it can't leave the token stale |
 | `Unresolved: <kind>: ... @ <fn>` | a dynamic call, reflection, dynamic SQL, external I/O, clock or config read | make it resolvable, or review it and record why under `reviewed` in `graph_lock.json` |
+| `Reviewed call sites changed: <id>; new: ...` | a reviewed boundary now has a call site its review doesn't list (or lost one) | review the new call, then set the entry's `calls` to the printed list; `--write` won't do it for you |
 | `Nested cache` | a root reaches another root | call `.uncached()` or merge them |
 | `Fingerprint drift` | the root's transitive code changed | review, then `--write`. The fingerprint is in the key, so new code gets new keys on deploy. Bump `version` when only the data's meaning changed |
+
+`--probe module:function` analyses any function as if it were cached (audit use: "what would caching it
+depend on?"); probes never fail the run and are never written to the lock.
 
 `--base` reports new and removed reads, changed chains, new writers, new unresolved calls and changed
 functions against the merge target. These are informational: a covered change needs no approval.

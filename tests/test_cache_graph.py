@@ -9,6 +9,7 @@ SQL, fingerprint drift and the merge-target diff. The last test runs it on this 
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -221,11 +222,183 @@ def test_an_unresolved_call_fails_until_it_is_reviewed(tmp_path):
     lock_path = root / cache_graph.LOCK_REL
     lock = json.loads(lock_path.read_text())
     for p in unresolved:
-        lock["caches"]["inventory_summary"]["reviewed"][p["message"].removeprefix("Unresolved: ")] = (
-            "reviewed: reads nothing"
-        )
+        bid = p["message"].removeprefix("Unresolved: ")
+        lock["caches"]["inventory_summary"]["reviewed"][bid] = "reviewed: reads nothing"  # a bare string
+    lock_path.write_text(json.dumps(lock))
+    assert {p["kind"] for p in problems(root, "inventory_summary")} == {"review-format"}  # must name targets
+    for bid in lock["caches"]["inventory_summary"]["reviewed"]:
+        lock["caches"]["inventory_summary"]["reviewed"][bid] = {"reason": "reads nothing", "targets": []}
+    lock_path.write_text(json.dumps(lock))
+    # ...and the call sites it covers (review M1 of MR !782).
+    missing_calls = [p for p in problems(root, "inventory_summary") if p["kind"] == "review-format"]
+    assert len(missing_calls) == 2 and all("does not name its call sites" in p["message"] for p in missing_calls)
+    calls = {p["message"].split(": ", 1)[1]: p["calls"] for p in missing_calls}
+    assert calls == {
+        "reflection: getattr(...) @ inventory_summary": ["getattr(session, 'custom_' + str(org_id))"],
+        "dynamic-call: handler(...) (a value, not a known function) @ inventory_summary": ["handler()"],
+    }
+    for bid, sites in calls.items():
+        lock["caches"]["inventory_summary"]["reviewed"][bid]["calls"] = sites
     lock_path.write_text(json.dumps(lock))
     assert problems(root, "inventory_summary") == []
+
+
+def test_a_reviewed_boundarys_targets_are_traversed_and_fingerprinted(tmp_path):
+    files = dict(COVERED)
+    files["app/stock.py"] = """
+        from app.core.cache import cached
+        from app.models import Item
+
+        class Total:
+            def add(self, n):
+                self.n = n + 1
+
+        class Repo:
+            def __init__(self, session):
+                self.session = session
+
+            def add(self, n):  # a data-touching .add elsewhere makes the dispatch unresolved
+                return self.session.query(Item).count()
+
+        def make():
+            return Total()
+
+        @cached("inventory_summary", depends_on=("items",))
+        def inventory_summary(session, org_id):
+            make().add(1)
+            return session.query(Item).count()
+    """
+    root = make_repo(tmp_path, files)
+    (bid,) = [p["message"].removeprefix("Unresolved: ") for p in problems(root, "inventory_summary")]
+    lock_path = root / cache_graph.LOCK_REL
+    lock = json.loads(lock_path.read_text())
+    lock["caches"]["inventory_summary"]["reviewed"][bid] = {
+        "reason": "a Total",
+        "targets": ["app.stock:Total.add"],
+        "calls": ["make().add(1)"],
+    }
+    lock_path.write_text(json.dumps(lock))
+    c = cache_graph.analyse(root)["caches"]["inventory_summary"]
+    assert "Total.add" in c["functions"]  # traversed
+    cache_graph.write_lock(root, cache_graph.analyse(root))
+    assert problems(root, "inventory_summary") == []
+    p = root / "app/stock.py"
+    p.write_text(p.read_text().replace("self.n = n + 1", "self.n = n + 2"))  # a change inside the target
+    assert [x["kind"] for x in problems(root, "inventory_summary")] == ["fingerprint-drift"]
+    lock = json.loads(lock_path.read_text())
+    lock["caches"]["inventory_summary"]["reviewed"][bid]["targets"] = ["app.stock:Nope.add"]
+    lock_path.write_text(json.dumps(lock))
+    assert "Reviewed target does not exist: app.stock:Nope.add" in {
+        x["message"] for x in problems(root, "inventory_summary")
+    }
+
+
+MASKED = {
+    "app/stock.py": """
+        from app.core.cache import cached
+        from app.models import Item, Order
+
+        class OrderRepo:
+            def __init__(self, session):
+                self.session = session
+
+            def get(self, org_id):  # a data-touching .get makes every .get on an unknown receiver unresolved
+                return self.session.query(Order).filter(Order.org_id == org_id).first()
+
+        def summarise(d):
+            return d["name"].get("after", "?"), d["status"].get("after", "?")
+
+        @cached("inventory_summary", depends_on=("items",))
+        def inventory_summary(session, org_id, diff):
+            return summarise(diff), session.query(Item).count()
+    """,
+}
+MASKED_BID = "dispatch: .get(...) on an unknown receiver; app candidates that touch data: OrderRepo.get @ summarise"
+
+
+def _review_masked(root: Path) -> Path:
+    lock_path = root / cache_graph.LOCK_REL
+    lock = json.loads(lock_path.read_text())
+    lock["caches"]["inventory_summary"]["reviewed"][MASKED_BID] = {
+        "reason": "the receivers are values inside an event's JSON diff; dict.get reads no data",
+        "targets": [],
+        "calls": ["d['name'].get('after', '?')", "d['status'].get('after', '?')"],
+    }
+    lock_path.write_text(json.dumps(lock))
+    return lock_path
+
+
+@pytest.mark.parametrize(
+    "new_call",
+    [
+        # the reviewer's mutation (MR !782 M1): a repository reached through a dict, same method name
+        'repos = {"s": OrderRepo(d)}\n    _flag = repos["s"].get(1)',
+        # a second call with exactly the text of a reviewed one is still a new site
+        'd["name"].get("after", "?")',
+    ],
+)
+def test_a_review_covers_its_call_sites_not_every_later_call_of_the_same_kind(tmp_path, new_call):
+    root = make_repo(tmp_path, MASKED)
+    _review_masked(root)
+    assert problems(root, "inventory_summary") == []
+    p = root / "app/stock.py"
+    p.write_text(p.read_text().replace("def summarise(d):\n", f"def summarise(d):\n    {new_call}\n"))
+    # The documented "review, then --write" step refreshes the fingerprint but never edits a review, so the
+    # new site must keep the run red.
+    assert cache_graph.main(["--root", str(root), "--write"]) == 1
+    probs = problems(root, "inventory_summary")
+    changed = [x for x in probs if x["kind"] == "review-sites-changed"]
+    assert len(changed) == 1 and changed[0]["message"].startswith(f"Reviewed call sites changed: {MASKED_BID}; new: ")
+    assert cache_graph.main(["--root", str(root)]) == 1
+    # Reviewing the new site (adding it to "calls") is what turns it green again.
+    lock_path = root / cache_graph.LOCK_REL
+    lock = json.loads(lock_path.read_text())
+    lock["caches"]["inventory_summary"]["reviewed"][MASKED_BID]["calls"] = changed[0]["calls"]
+    lock_path.write_text(json.dumps(lock))
+    assert [x["kind"] for x in problems(root, "inventory_summary") if x["kind"] != "unresolved"] == []
+
+
+def test_a_removed_call_site_also_needs_the_review_updated(tmp_path):
+    root = make_repo(tmp_path, MASKED)
+    _review_masked(root)
+    p = root / "app/stock.py"
+    p.write_text(p.read_text().replace(', d["status"].get("after", "?")', ""))
+    cache_graph.write_lock(root, cache_graph.analyse(root))
+    (changed,) = [x for x in problems(root, "inventory_summary") if x["kind"] == "review-sites-changed"]
+    assert changed["message"].endswith("; gone: d['status'].get('after', '?')")
+
+
+def test_the_reviewers_masked_get_in_home_activity_fails_after_write(tmp_path):
+    """MR !782 M1 on the real tree: a new SettingsRepository(...).get in _dashboard_event_log_period, then --write."""
+    root = tmp_path / "repo"
+    for d in cache_graph.SCAN_DIRS:
+        if (REPO / d).is_dir():
+            shutil.copytree(
+                REPO / d,
+                root / d,
+                ignore=lambda _dir, names: [
+                    n for n in names if not n.endswith((".py", ".json")) and "." in n or n == "__pycache__"
+                ],
+            )
+    rel = "app/features/dashboard/routes/dashboard_routes.py"
+    src = (root / rel).read_text()
+    assert src.count("    raw_total = q.count()\n") == 1
+    (root / rel).write_text(
+        src.replace(
+            "    raw_total = q.count()\n",
+            "    raw_total = q.count()\n"
+            '    repos = {"s": SettingsRepository(session)}\n'
+            '    _flag = repos["s"].get(org_id)\n',
+        )
+    )
+    assert cache_graph.main(["--root", str(root), "--write"]) == 1
+    c = cache_graph.analyse(root)["caches"]["home_activity"]
+    assert any(
+        p["kind"] == "review-sites-changed"
+        and "@ _dashboard_event_log_period" in p["message"]
+        and p["message"].endswith("new: repos['s'].get(org_id)")
+        for p in c["problems"]
+    ), c["problems"]
 
 
 def test_recursion_terminates_and_still_finds_reads_inside_the_cycle(tmp_path):
@@ -375,6 +548,105 @@ def test_tuple_unpacking_types_each_element_by_position(tmp_path, annotation, us
     assert (flagged or missing_orders) is expect_unresolved, msgs
 
 
+@pytest.mark.parametrize("update_triggers", [False, True])
+def test_a_sequence_token_table_needs_update_triggers_for_its_non_insert_writers(tmp_path, update_triggers):
+    files = dict(COVERED)
+    files["app/core/cache/generations.py"] = (
+        'SEQUENCE_TOKEN_TABLES = ("orders",)\nSEQUENCE_TOKEN_INSERTERS = {"orders": ("app/orders.py:add",)}\n'
+    )
+    if update_triggers:
+        files["app/core/db/migrations/versions/gen_002.py"] = (
+            'CACHE_GENERATION_UPDATE_DELETE_TABLES_ADDED = ("orders",)\n'
+        )
+    files["app/stock.py"] = """
+        from app.core.cache import cached
+        from app.models import Order
+
+        @cached("inventory_summary", depends_on=("orders",))
+        def inventory_summary(session, org_id):
+            return session.query(Order).count()
+    """
+    files["app/orders.py"] = """
+        from sqlalchemy import text
+        from app.models import Order
+
+        def add(session, org_id):
+            session.add(Order(org_id=org_id))
+
+        def backdate(session):
+            session.execute(text("UPDATE orders SET created_at = now()"))
+    """
+    root = make_repo(tmp_path, files, covered=())
+    c = cache_graph.analyse(root)["caches"]["inventory_summary"]
+    msgs = [p["message"] for p in c["problems"]]
+    expected = (
+        []
+        if update_triggers
+        else ["Uncovered writer: backdate -> UPDATE (raw SQL) orders (its sequence token covers inserts only)"]
+    )
+    assert msgs == expected  # the INSERT writer is covered by the sequence either way
+    assert c["invalidation"]["orders"] == (
+        "sequence token + update/delete triggers" if update_triggers else "sequence token (inserts only)"
+    )
+
+
+def test_a_sequence_token_table_refuses_an_unlisted_inserter(tmp_path):
+    """MR !782 review L4: raw SQL that picks its own seq (a gap) inserts without moving the token."""
+    files = dict(COVERED)
+    files["app/core/cache/generations.py"] = (
+        'SEQUENCE_TOKEN_TABLES = ("orders",)\nSEQUENCE_TOKEN_INSERTERS = {"orders": ("app/orders.py:add",)}\n'
+    )
+    files["app/stock.py"] = """
+        from app.core.cache import cached
+        from app.models import Order
+
+        @cached("inventory_summary", depends_on=("orders",))
+        def inventory_summary(session, org_id):
+            return session.query(Order).count()
+    """
+    files["app/orders.py"] = """
+        from app.models import Order
+
+        def add(session, org_id):
+            session.add(Order(org_id=org_id))
+    """
+    files["scripts/backfill.py"] = """
+        from sqlalchemy import text
+
+        def backfill(session):
+            session.execute(text("INSERT INTO orders (org_id, seq) VALUES (:o, 7)"))
+    """
+    root = make_repo(tmp_path, files, covered=())
+    assert [p["message"] for p in problems(root, "inventory_summary")] == [
+        "Unlisted inserter: backfill -> INSERT (raw SQL) orders (its sequence token is right only if seq comes "
+        "from the per-org allocator)"
+    ]
+    gen = root / "app/core/cache/generations.py"
+    gen.write_text(
+        gen.read_text().replace('("app/orders.py:add",)', '("app/orders.py:add", "scripts/backfill.py:backfill")')
+    )
+    assert problems(root, "inventory_summary") == []
+
+
+def test_probe_analyses_an_uncached_function_without_failing_or_locking(tmp_path):
+    files = dict(COVERED)
+    files["app/orders.py"] = """
+        from app.models import Order
+
+        def heavy(session):
+            return session.query(Order).count()
+    """
+    root = make_repo(tmp_path, files)
+    result = cache_graph.analyse(root, ("app.orders:heavy",))
+    probe = result["caches"]["probe:heavy"]
+    assert sorted(probe["inferred_reads"]) == ["orders"] and probe["problems"]  # reported...
+    assert cache_graph.main(["--root", str(root), "--probe", "app.orders:heavy"]) == 0  # ...never fatal
+    cache_graph.main(["--root", str(root), "--probe", "app.orders:heavy", "--write"])
+    assert "probe:heavy" not in json.loads((root / cache_graph.LOCK_REL).read_text())["caches"]  # never locked
+    with pytest.raises(SystemExit):
+        cache_graph.analyse(root, ("app.orders:missing",))
+
+
 def test_raw_sql_is_read_and_dynamic_sql_is_unresolved(tmp_path):
     files = dict(COVERED)
     files["app/stock.py"] = """
@@ -521,7 +793,9 @@ def test_every_cached_root_in_this_repo_passes(real):
     assert real["caches"], "no @cached roots found: the analyser is not seeing app/"
     for name, c in real["caches"].items():
         assert c["problems"] == [], (name, c["problems"])
-        assert c["invalidation"] == {t: "generation triggers" for t in c["declared"]}, name
+        covered = {"generation triggers", "sequence token + update/delete triggers"}
+        assert set(c["invalidation"]) == set(c["declared"]), name
+        assert set(c["invalidation"].values()) <= covered, (name, c["invalidation"])
 
 
 def test_the_sales_dependencies_are_inferred_by_traversal_not_copied(real):

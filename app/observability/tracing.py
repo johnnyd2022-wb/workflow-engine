@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from functools import wraps
 from typing import Any
 
+from app.observability import sql_profile
 from app.observability.resource import build_resource, otlp_http_signal_endpoint
 
 LOGGER = logging.getLogger(__name__)
@@ -103,7 +104,11 @@ def traced(
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
         @wraps(func)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
-            with start_span(name=name, attributes=(attributes_fn(*args, **kwargs) if attributes_fn else None)):
+            # The span's attributes can carry org and record ids, so the profiling scope gets only the name.
+            with (
+                start_span(name=name, attributes=(attributes_fn(*args, **kwargs) if attributes_fn else None)),
+                sql_profile.operation(name, kind="dag" if name.startswith("dag.") else "op"),
+            ):
                 return func(*args, **kwargs)
 
         return wrapper

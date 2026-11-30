@@ -62,6 +62,7 @@ from app.features.planning.forecast_models import PlanningMaterialAssessment, Pl
 from app.features.costing.models import CostFlow, CostingSettings, LotCostEntry, OverheadRate, PurchaseAllocation, PurchaseDocument, PurchaseLine, PurchaseRule, StockValueLine, StockValueMovement, StockValueSnapshot  # noqa: F401
 from app.features.crm.models.xero_account import XeroAccount  # noqa: F401
 from app.features.mcp_oauth import models as _mcp_oauth_models  # noqa: F401
+from app.features.hub import models as _hub_models  # noqa: F401
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

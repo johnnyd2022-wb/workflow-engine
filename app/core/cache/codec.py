@@ -90,3 +90,22 @@ def loads(raw: bytes):
     if not isinstance(envelope, dict) or envelope.get("f") != FORMAT or "v" not in envelope:
         raise ValueError("unknown cache envelope")
     return _decode(envelope["v"])
+
+
+def foreign_org_ids(value, org: str) -> set[str]:
+    """Every ``org_id`` field in ``value`` (at any depth, in dicts, lists and tuples) that is not ``org``.
+
+    A cached value is per organisation; one carrying another org's rows would leak them to everyone who
+    reads the key, so core refuses to store it."""
+    found: set[str] = set()
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            for k, v in item.items():
+                if k == "org_id" and v is not None and str(v) != str(org):
+                    found.add(str(v))
+                stack.append(v)
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+    return found

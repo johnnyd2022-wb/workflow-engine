@@ -81,9 +81,18 @@ _BLUEPRINT_DOMAIN: dict[str, str] = {
     "mcp": "account",
     "org": "account",
     "openapi": "account",
+    "hub_api": "hub",
+    "hub_pages": "hub",
+    "hub_public": "hub",
 }
 # Product areas an organisation may not have. The blueprint's first segment names the product.
-_BLUEPRINT_FEATURE: dict[str, str] = {"crm": "crm", "tastings": "crm", "compliant": "compliant", "costing": "costing"}
+_BLUEPRINT_FEATURE: dict[str, str] = {
+    "crm": "crm",
+    "tastings": "crm",
+    "compliant": "compliant",
+    "costing": "costing",
+    "hub_api": "hub",
+}
 
 DOMAINS: dict[str, str] = {
     "inventory": "Stock on hand, lots, holds, sites, locations and stocktakes.",
@@ -96,6 +105,7 @@ DOMAINS: dict[str, str] = {
     "contracts": "Contract manufacturing: customers, orders, materials and dispatches.",
     "account": "The organisation, people, exports and assistant access.",
     "platform": "The dashboard, the change feed and the cross-cutting findings.",
+    "hub": "Producer Hub: member offers, the newsfeed, messages, groups, events and producer stories across businesses.",
 }
 
 

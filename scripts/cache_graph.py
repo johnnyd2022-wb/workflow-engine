@@ -23,6 +23,8 @@ It then fails (exit 1) when:
   1. code reads a table the root does not declare in ``depends_on``  -> "Missing declared dependency"
   2. a declared or inferred table has no generation triggers         -> "Uncovered writer" for each writer
   3. an unresolved boundary on a root's paths is not reviewed        -> "Unresolved"
+     or its call sites differ from the ones the review lists         -> "Reviewed call sites changed"
+     (a review names each call it covers; ``--write`` never edits reviews, so a new site stays red)
   4. a cached root reaches another cached root                       -> "Nested cache"
   5. the root's transitive code changed but graph_lock.json did not  -> "Fingerprint drift"
      (``--write`` refreshes it. The fingerprint is in every cache key, so changed code gets new keys on the
@@ -58,7 +60,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -385,9 +387,9 @@ class Facts:
     calls: list = field(default_factory=list)  # (callee qual, line)
     reads: list = field(default_factory=list)  # (table, line, how)
     writes: list = field(default_factory=list)  # (table, line, op)
-    unresolved: list = field(default_factory=list)  # (kind, detail, line)
+    unresolved: list = field(default_factory=list)  # (kind, detail, line, call source text)
     cached_calls: list = field(default_factory=list)
-    dispatch: list = field(default_factory=list)  # (method name, candidate quals, line)
+    dispatch: list = field(default_factory=list)  # (method name, candidate quals, line, call source text)
 
 
 class FunctionAnalyzer(ast.NodeVisitor):
@@ -396,6 +398,7 @@ class FunctionAnalyzer(ast.NodeVisitor):
         self.local_imports: dict = {}
         self.types: dict[str, str] = {}  # local -> class qual or "builtin:<t>"
         self.model_vars: dict[str, str] = {}  # local -> model qual
+        self._call_stack: list = []
         self.nested_defs = {
             n.name
             for n in ast.walk(func.node)
@@ -414,6 +417,8 @@ class FunctionAnalyzer(ast.NodeVisitor):
 
     # -- types -----------------------------------------------------------------------------------
     def _value_type(self, v):
+        if isinstance(v, ast.Attribute):
+            return self._attribute_type(v)
         if isinstance(v, (ast.Dict, ast.DictComp)):
             return "builtin:dict"
         if isinstance(v, (ast.List, ast.ListComp)):
@@ -537,26 +542,48 @@ class FunctionAnalyzer(ast.NodeVisitor):
             return self.ix.resolve_expr(self.f.module, func, self.local_imports)
         return None
 
+    def _module_constant_type(self, name: str):
+        """A module-level ``NAME = {..}`` / ``[..]`` / ``frozenset(..)`` constant is a builtin container."""
+        mod = self.ix.modules.get(self.f.module)
+        for node in mod.tree.body if mod else []:
+            targets = (
+                node.targets
+                if isinstance(node, ast.Assign)
+                else [node.target]
+                if isinstance(node, ast.AnnAssign)
+                else []
+            )
+            if any(isinstance(t, ast.Name) and t.id == name for t in targets) and node.value is not None:
+                return self._value_type(node.value)
+        return None
+
+    def _attribute_type(self, node: ast.Attribute):
+        """``self.repo`` / ``service.repo``: the class an attribute was assigned in its owner's methods."""
+        if not isinstance(node.value, ast.Name):
+            return None
+        owner = self.types.get(node.value.id)
+        if node.value.id == "self" and self.f.cls:
+            owner = f"{self.f.module}:{self.f.cls}"
+        k = self.ix.classes.get(owner) if owner else None
+        return k.attrs.get(node.attr) if k else None
+
     def _receiver_type(self, recv):
         if isinstance(recv, ast.Name):
             if recv.id in self.types:
                 return self.types[recv.id]
+            constant = self._module_constant_type(recv.id)
+            if constant and constant.startswith("builtin:"):
+                return constant
             q = self.ix.resolve_name(self.f.module, recv.id, self.local_imports)
             if q in self.ix.classes:
                 return q
             return None
-        if (
-            isinstance(recv, ast.Attribute)
-            and isinstance(recv.value, ast.Name)
-            and recv.value.id == "self"
-            and self.f.cls
+        if isinstance(recv, ast.Attribute):
+            return self._attribute_type(recv)
+        if isinstance(
+            recv, (ast.Call, ast.BoolOp, ast.Dict, ast.DictComp, ast.List, ast.ListComp, ast.Constant, ast.JoinedStr)
         ):
-            k = self.ix.classes.get(f"{self.f.module}:{self.f.cls}")
-            if k and recv.attr in k.attrs:
-                return k.attrs[recv.attr]
-        if isinstance(recv, ast.Call):
-            t = self._value_type(recv)
-            return t
+            return self._value_type(recv)  # e.g. ``(ev.payload or {}).get(...)``
         return None
 
     def _model_ref(self, expr):
@@ -634,7 +661,28 @@ class FunctionAnalyzer(ast.NodeVisitor):
                     pass
         self.generic_visit(node)
 
+    # -- call sites ----------------------------------------------------------------------------------
+    # Every unresolved boundary carries the source text of the call it came from, so a review can be
+    # pinned to the exact call sites it covers (review M1 of MR !782): a later call of the same kind in
+    # the same function is a new site, not one the review already excused.
+    def _site(self) -> str:
+        node = self._call_stack[-1] if self._call_stack else None
+        return " ".join(ast.unparse(node).split()) if node is not None else ""
+
+    def _unresolved(self, item: tuple) -> None:
+        self.facts.unresolved.append((*item, self._site()))
+
+    def _dispatch(self, item: tuple) -> None:
+        self.facts.dispatch.append((*item, self._site()))
+
     def visit_Call(self, node):
+        self._call_stack.append(node)
+        try:
+            self._visit_call(node)
+        finally:
+            self._call_stack.pop()
+
+    def _visit_call(self, node):
         f = node.func
         line = node.lineno
         # --- builtins & reflection
@@ -648,7 +696,7 @@ class FunctionAnalyzer(ast.NodeVisitor):
             if f.id in {"getattr"} and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant):
                 self.generic_visit(node)  # getattr(x, "const", default): an attribute read
                 return
-            self.facts.unresolved.append(("reflection", f"{f.id}(...)", line))
+            self._unresolved(("reflection", f"{f.id}(...)", line))
             self.generic_visit(node)
             return
         # --- another cached function's helpers: .uncached() is its plain body (traverse it);
@@ -675,9 +723,9 @@ class FunctionAnalyzer(ast.NodeVisitor):
             elif isinstance(arg, ast.JoinedStr):
                 consts = "".join(v.value for v in arg.values if isinstance(v, ast.Constant))
                 self._sql(consts, line)
-                self.facts.unresolved.append(("dynamic-sql", 'text(f"...") with interpolated parts', line))
+                self._unresolved(("dynamic-sql", 'text(f"...") with interpolated parts', line))
             else:
-                self.facts.unresolved.append(("dynamic-sql", "text(<expression>)", line))
+                self._unresolved(("dynamic-sql", "text(<expression>)", line))
             self.generic_visit(node)
             return
         # --- core update/delete/insert(Model)
@@ -719,18 +767,18 @@ class FunctionAnalyzer(ast.NodeVisitor):
             return
         # --- clock / config / external
         if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and (f.value.id, f.attr) in CLOCK_CALLS:
-            self.facts.unresolved.append(("clock", f"{f.value.id}.{f.attr}()", line))
+            self._unresolved(("clock", f"{f.value.id}.{f.attr}()", line))
         elif isinstance(f, ast.Name) and f.id in CLOCK_FUNCS:
-            self.facts.unresolved.append(("clock", f"{f.id}()", line))
+            self._unresolved(("clock", f"{f.id}()", line))
         if (
             isinstance(f, ast.Attribute)
             and isinstance(f.value, ast.Name)
             and f.value.id in CONFIG_NAMES
             and f.attr in CONFIG_ATTRS
         ):
-            self.facts.unresolved.append(("config", f"config.{f.attr}(...)", line))
+            self._unresolved(("config", f"config.{f.attr}(...)", line))
         if target and target.startswith("ext:") and target[4:].split(".")[0] in EXTERNAL_MODULES:
-            self.facts.unresolved.append(("external", target[4:], line))
+            self._unresolved(("external", target[4:], line))
         # --- app calls
         if target in self.ix.funcs:
             self.facts.calls.append((target, line))
@@ -750,7 +798,7 @@ class FunctionAnalyzer(ast.NodeVisitor):
             if f.id in self.nested_defs or hasattr(builtins, f.id):
                 return
             if f.id in self.params or f.id in self.types or True:
-                self.facts.unresolved.append(("dynamic-call", f"{f.id}(...) (a value, not a known function)", line))
+                self._unresolved(("dynamic-call", f"{f.id}(...) (a value, not a known function)", line))
             return
         if isinstance(f, ast.Attribute):
             name = f.attr
@@ -762,10 +810,10 @@ class FunctionAnalyzer(ast.NodeVisitor):
             candidates = self.ix.method_names.get(name, [])
             if not candidates:
                 return  # a library method (no app class defines it)
-            self.facts.dispatch.append((name, tuple(sorted(candidates)), line))
+            self._dispatch((name, tuple(sorted(candidates)), line))
             return
         if isinstance(f, (ast.Call, ast.Subscript, ast.Lambda)):
-            self.facts.unresolved.append(("dynamic-call", "a call on a computed value", line))
+            self._unresolved(("dynamic-call", "a call on a computed value", line))
 
     def _sql(self, sql: str, line: int):
         for m in SQL_WRITE.finditer(sql):
@@ -831,7 +879,45 @@ def _func_hash(fn: Func) -> str:
     return hashlib.sha256((fn.qual + head + dumped).encode()).hexdigest()
 
 
-def migration_tables(root: Path) -> set[str]:
+GENERATIONS_REL = Path("app/core/cache/generations.py")
+
+
+def sequence_tables(root: Path) -> set[str]:
+    """``SEQUENCE_TOKEN_TABLES`` in app/core/cache/generations.py: covered by their own sequence (inserts only)."""
+    path = root / GENERATIONS_REL
+    if not path.exists():
+        return set()
+    for node in ast.parse(path.read_text(encoding="utf-8")).body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "SEQUENCE_TOKEN_TABLES" for t in node.targets
+        ):
+            if isinstance(node.value, (ast.Tuple, ast.List)):
+                return {e.value for e in node.value.elts if isinstance(e, ast.Constant)}
+    return set()
+
+
+def sequence_inserters(root: Path) -> dict[str, set[str]]:
+    """``SEQUENCE_TOKEN_INSERTERS`` in app/core/cache/generations.py: table -> {"path:function", ...}."""
+    path = root / GENERATIONS_REL
+    if not path.exists():
+        return {}
+    for node in ast.parse(path.read_text(encoding="utf-8")).body:
+        if (
+            isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "SEQUENCE_TOKEN_INSERTERS" for t in node.targets)
+            and isinstance(node.value, ast.Dict)
+        ):
+            out = {}
+            for k, v in zip(node.value.keys, node.value.values):
+                if isinstance(k, ast.Constant) and isinstance(v, (ast.Tuple, ast.List)):
+                    out[k.value] = {e.value for e in v.elts if isinstance(e, ast.Constant)}
+            return out
+    return {}
+
+
+def migration_tables(
+    root: Path, names=("CACHE_GENERATION_TABLES_ADDED", "CACHE_GENERATION_TABLES_REMOVED")
+) -> set[str]:
     added, removed = set(), set()
     d = root / MIGRATIONS_REL
     for path in sorted(d.glob("*.py")) if d.is_dir() else []:
@@ -842,15 +928,13 @@ def migration_tables(root: Path) -> set[str]:
         for node in tree.body:
             if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
                 name = node.targets[0].id
-                if name in {"CACHE_GENERATION_TABLES_ADDED", "CACHE_GENERATION_TABLES_REMOVED"} and isinstance(
-                    node.value, (ast.Tuple, ast.List)
-                ):
+                if name in names and isinstance(node.value, (ast.Tuple, ast.List)):
                     vals = {e.value for e in node.value.elts if isinstance(e, ast.Constant)}
                     (added if name.endswith("ADDED") else removed).update(vals)
     return added - removed
 
 
-def analyse(root: Path) -> dict:
+def analyse(root: Path, probes: tuple[str, ...] = ()) -> dict:
     ix = Index(root)
     facts: dict[str, Facts] = {}
 
@@ -875,7 +959,7 @@ def analyse(root: Path) -> dict:
                     ok = False
                     break
         if ok:
-            for _name, cands, _line in fx.dispatch:
+            for _name, cands, _line, _call in fx.dispatch:
                 if not all(pure(c, stack + (q,)) for c in cands if c in ix.funcs):
                     ok = False
                     break
@@ -885,7 +969,7 @@ def analyse(root: Path) -> dict:
     def resolved_facts(q):
         fx = get_facts(q)
         if not getattr(fx, "_dispatch_done", False):
-            for name, cands, line in fx.dispatch:
+            for name, cands, line, call in fx.dispatch:
                 if all(pure(c) for c in cands if c in ix.funcs):
                     fx.calls.extend((c, line) for c in cands if c in ix.funcs)  # every candidate is data-free
                 else:
@@ -895,12 +979,19 @@ def analyse(root: Path) -> dict:
                             f".{name}(...) on an unknown receiver; app candidates that touch data: "
                             + ", ".join(_short(c) for c in cands if c in ix.funcs and not pure(c)),
                             line,
+                            call,
                         )
                     )
             fx._dispatch_done = True
         return fx
 
-    covered = migration_tables(root)
+    triggered = migration_tables(root)
+    sequenced = sequence_tables(root)
+    inserters = sequence_inserters(root)
+    update_triggered = migration_tables(
+        root, ("CACHE_GENERATION_UPDATE_DELETE_TABLES_ADDED", "CACHE_GENERATION_UPDATE_DELETE_TABLES_REMOVED")
+    )
+    covered = triggered | sequenced
     lock = {}
     lock_path = root / LOCK_REL
     if lock_path.exists():
@@ -922,10 +1013,35 @@ def analyse(root: Path) -> dict:
         writers[t] = [json.loads(w) for w in writers[t]]
 
     roots = sorted(q for q, fn in ix.funcs.items() if _is_cached(ix, fn) and fn.path.startswith("app/"))
+    # --probe: analyse a function that is not (yet) cached, as if it were: "what would caching it depend on?"
+    unknown = [p for p in probes if p not in ix.funcs]
+    if unknown:
+        raise SystemExit(f"--probe: no such function: {', '.join(unknown)} (use module.path:Class.method)")
+    roots = sorted(set(roots) | set(probes))
     out_roots = {}
     for rq in roots:
         fn = ix.funcs[rq]
         name, declared, version = _cached_args(fn)
+        if rq in probes and not name:
+            name = "probe:" + _short(rq)
+        reviewed = (lock.get(name) or {}).get("reviewed", {})
+        review_problems = []
+
+        def review_targets(q):
+            """Functions a reviewed boundary in ``q`` reaches: traversed like calls, so their reads count and
+            their code is in the fingerprint (review M4 of MR !779: a reviewed call must not hide code)."""
+            out = []
+            for kind, detail, _line, _call in resolved_facts(q).unresolved:
+                entry = reviewed.get(f"{kind}: {detail} @ {_short(q)}")
+                if not isinstance(entry, dict):
+                    continue
+                for target in entry.get("targets", []):
+                    if target in ix.funcs:
+                        out.append(target)
+                    else:
+                        review_problems.append(target)
+            return out
+
         # BFS: shortest chain to every reachable function.
         parent = {rq: None}
         order = []
@@ -934,7 +1050,8 @@ def analyse(root: Path) -> dict:
         while queue:
             q = queue.popleft()
             order.append(q)
-            for callee, _line in sorted(set(resolved_facts(q).calls)):
+            edges = {callee for callee, _line in resolved_facts(q).calls} | set(review_targets(q))
+            for callee in sorted(edges):
                 if callee not in ix.funcs:
                     continue
                 if callee in parent:
@@ -958,6 +1075,7 @@ def analyse(root: Path) -> dict:
 
         reads: dict[str, dict] = {}
         unresolved = []
+        site_calls: dict[str, list] = {}  # boundary id -> the source text of every call site behind it
         nested = []
         for q in order:
             fx = resolved_facts(q)
@@ -966,8 +1084,9 @@ def analyse(root: Path) -> dict:
                 reads.setdefault(table, {"chains": set(), "sites": set()})
                 reads[table]["chains"].add(" -> ".join([*chain(q), table]))
                 reads[table]["sites"].add(f"{path}:{line} ({how})")
-            for kind, detail, line in fx.unresolved:
+            for kind, detail, line, call in fx.unresolved:
                 bid = f"{kind}: {detail} @ {_short(q)}"
+                site_calls.setdefault(bid, []).append(call)
                 unresolved.append({"id": bid, "kind": kind, "site": f"{path}:{line}", "chain": " -> ".join(chain(q))})
             # A call that reads through another cache (``inner(...)`` or ``inner.for_request(...)``); reaching
             # its body through ``inner.uncached(...)`` is ordinary traversal, not nesting.
@@ -981,8 +1100,60 @@ def analyse(root: Path) -> dict:
                 sort_keys=True,
             ).encode()
         ).hexdigest()
-        reviewed = (lock.get(name) or {}).get("reviewed", {})
         problems = []
+        for bid, entry in sorted(reviewed.items()):
+            if not (
+                isinstance(entry, dict)
+                and isinstance(entry.get("reason"), str)
+                and isinstance(entry.get("targets"), list)
+            ):
+                problems.append(
+                    {
+                        "kind": "review-format",
+                        "message": f"Reviewed entry needs a reason and its targets: {bid}",
+                        "action": 'write {"reason": "...", "targets": ["module:Class.method", ...]} ([] only when '
+                        "every receiver is a library object); the targets are traversed and fingerprinted",
+                    }
+                )
+        for bid, entry in sorted(reviewed.items()):
+            # A review covers the call sites it names, not the boundary id: the id has no receiver or line,
+            # so without this a new ``.get(...)`` on a data-reading receiver in the same function would be
+            # excused by an old review, and ``--write`` (which never edits reviews) would turn it green.
+            if not isinstance(entry, dict) or bid not in site_calls:
+                continue
+            current = sorted(site_calls[bid])
+            if not isinstance(entry.get("calls"), list):
+                problems.append(
+                    {
+                        "kind": "review-format",
+                        "message": f"Reviewed entry does not name its call sites: {bid}",
+                        "calls": current,
+                        "action": 'review each call and add "calls": ' + json.dumps(current),
+                    }
+                )
+            elif sorted(entry["calls"]) != current:
+                added = list((Counter(current) - Counter(entry["calls"])).elements())
+                gone = list((Counter(entry["calls"]) - Counter(current)).elements())
+                problems.append(
+                    {
+                        "kind": "review-sites-changed",
+                        "message": f"Reviewed call sites changed: {bid}"
+                        + (f"; new: {', '.join(added)}" if added else "")
+                        + (f"; gone: {', '.join(gone)}" if gone else ""),
+                        "calls": current,
+                        "action": 'review the new call(s), then set its "calls" to '
+                        + json.dumps(current)
+                        + " (--write never edits a review)",
+                    }
+                )
+        for target in sorted(set(review_problems)):
+            problems.append(
+                {
+                    "kind": "review-format",
+                    "message": f"Reviewed target does not exist: {target}",
+                    "action": "name it as module.path:Class.method",
+                }
+            )
         inferred = sorted(reads)
         for table in inferred:
             if table not in declared:
@@ -996,6 +1167,33 @@ def analyse(root: Path) -> dict:
                     }
                 )
         for table in sorted(set(inferred) | set(declared)):
+            if table in sequenced and table not in triggered:
+                # The token is the newest row's seq: an UPDATE or DELETE moves nothing.
+                for w in writers.get(table, []):
+                    if w["op"].startswith("INSERT"):
+                        # The token is the newest (seq, id): only an insert that takes seq from the per-org
+                        # allocator moves it. Any other inserter must be listed (review L4 of MR !782).
+                        if f"{w['path']}:{w['function']}" not in inserters.get(table, set()):
+                            problems.append(
+                                {
+                                    "kind": "uncovered-writer",
+                                    "message": f"Unlisted inserter: {w['function']} -> {w['op']} {table} (its sequence token is right only if seq comes from the per-org allocator)",
+                                    "sites": [f"{w['path']}:{w['line']}"],
+                                    "action": f"insert through the allocator, or (after checking it can't leave the token stale) add "
+                                    f'"{w["path"]}:{w["function"]}" to SEQUENCE_TOKEN_INSERTERS[{table!r}] in {GENERATIONS_REL}',
+                                }
+                            )
+                        continue
+                    if table not in update_triggered:
+                        problems.append(
+                            {
+                                "kind": "uncovered-writer",
+                                "message": f"Uncovered writer: {w['function']} -> {w['op']} {table} (its sequence token covers inserts only)",
+                                "sites": [f"{w['path']}:{w['line']}"],
+                                "action": f"make {table} append-only here, or install generation triggers on it",
+                            }
+                        )
+                continue
             if table not in covered:
                 for w in writers.get(table, []) or [
                     {"function": "(no writer found statically)", "path": "", "line": 0, "op": "?"}
@@ -1055,7 +1253,16 @@ def analyse(root: Path) -> dict:
             "reviewed_unused": stale_reviews,
             "writers": {t: writers.get(t, []) for t in sorted(set(inferred) | set(declared))},
             "invalidation": {
-                t: ("generation triggers" if t in covered else "NONE") for t in sorted(set(inferred) | set(declared))
+                t: (
+                    "generation triggers"
+                    if t in triggered
+                    else "sequence token + update/delete triggers"
+                    if t in sequenced and t in update_triggered
+                    else "sequence token (inserts only)"
+                    if t in sequenced
+                    else "NONE"
+                )
+                for t in sorted(set(inferred) | set(declared))
             },
             "fingerprint": fingerprint,
             "problems": problems,
@@ -1192,6 +1399,8 @@ def write_lock(root: Path, result: dict) -> None:
     data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     caches = data.setdefault("caches", {})
     for name, c in result["caches"].items():
+        if name.startswith("probe:"):
+            continue
         entry = caches.setdefault(name, {})
         entry["fingerprint"] = c["fingerprint"]
         entry.setdefault("reviewed", {})
@@ -1213,9 +1422,15 @@ def main(argv=None) -> int:
     ap.add_argument("--report", help="write the Markdown report here")
     ap.add_argument("--dot", help="write a Graphviz graph here")
     ap.add_argument("--write", action="store_true", help="refresh fingerprints in graph_lock.json")
+    ap.add_argument(
+        "--probe",
+        action="append",
+        default=[],
+        help="also analyse module:func as if it were cached (audit only; never fails the run)",
+    )
     args = ap.parse_args(argv)
     root = Path(args.root).resolve()
-    result = analyse(root)
+    result = analyse(root, tuple(args.probe))
     if args.write:
         write_lock(root, result)
         result = analyse(root)
@@ -1234,7 +1449,7 @@ def main(argv=None) -> int:
     if args.dot:
         Path(args.dot).write_text(dot(result), encoding="utf-8")
     print(text_report)
-    failed = [n for n, c in result["caches"].items() if c["problems"]]
+    failed = [n for n, c in result["caches"].items() if c["problems"] and not n.startswith("probe:")]
     if failed:
         print(f"cache_graph: FAIL ({', '.join(failed)})", file=sys.stderr)
         return 1
