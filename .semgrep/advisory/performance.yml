@@ -1,0 +1,94 @@
+# Advisory performance rules (PERF-SQLPROF-SEMGREP, assessment section 3d).
+#
+# These live OUTSIDE .semgrep/rules/ on purpose. The blocking `semgrep` CI job runs
+# `semgrep --config .semgrep/rules/ ... --error`, and `--error` exits 1 on a finding of ANY
+# severity, INFO included (checked on semgrep 1.139.0). A new rule there would block every
+# merge on its first day. Here they run in the non-blocking `semgrep_perf_advisory` job and
+# are proven on fixtures by `scripts/rule_candidates.py verify` (the semgrep_rule_fixtures
+# job). Promote a rule into .semgrep/rules/performance.yml once it has soaked and its open
+# findings are fixed or suppressed with a reason.
+#
+# Each rule had to fire with no more than about one false positive per real hit on app/.
+# The measurements are in .agents/reports/perf/semgrep-suppression-audit-2026-12.md.
+
+rules:
+
+  - id: sqlalchemy-query-in-comprehension
+    languages: [python]
+    severity: INFO
+    message: >
+      Database query inside a comprehension's element: one query per item, the same N+1 as
+      `sqlalchemy-query-in-for-loop`, which cannot see comprehensions. Batch-load the rows
+      before the comprehension with `.in_()` and look them up in a dict.
+    metadata:
+      category: performance
+      fixture: sqlalchemy-query-in-comprehension
+    patterns:
+      - pattern-either:
+          - pattern: "[$ELEM for $V in $IT]"
+          - pattern: "[$ELEM for $V in $IT if $C]"
+          # Semgrep parses a dict comprehension as a set comprehension over `key: value`, so
+          # these two cover both (a separate `{$K: $ELEM ...}` pattern reported it twice).
+          - pattern: "{$ELEM for $V in $IT}"
+          - pattern: "{$ELEM for $V in $IT if $C}"
+          - pattern: "($ELEM for $V in $IT)"
+          - pattern: "($ELEM for $V in $IT if $C)"
+      # A literal tuple or list is a fixed fan-out (a handful of models or tables), not a
+      # per-row query.
+      - metavariable-pattern:
+          metavariable: $IT
+          patterns:
+            - pattern-not: ($X, ...)
+            - pattern-not: "[$X, ...]"
+      # Only the element is per-item. A query in the iterable runs once.
+      - metavariable-pattern:
+          metavariable: $ELEM
+          pattern-either:
+            - pattern: $S.query(...)
+            - pattern: $S.execute(...)
+            - pattern: $S.scalar(...)
+            - pattern: $S.scalars(...)
+            - patterns:
+                - pattern: $REPO.$METHOD(...)
+                - metavariable-regex:
+                    metavariable: $METHOD
+                    regex: ^(get|find|list)_\w+$
+                - metavariable-regex:
+                    metavariable: $REPO
+                    regex: ^\w*(repo|repository)\w*$
+      - focus-metavariable: $ELEM
+
+  - id: sqlalchemy-session-get-in-loop
+    languages: [python]
+    severity: INFO
+    message: >
+      `$S.get($MODEL, ...)` inside a loop issues one primary-key SELECT per iteration
+      whenever the row is not already in the session's identity map. Load the rows in one
+      query before the loop (`$MODEL.id.in_(ids)`) and look them up in a dict.
+    metadata:
+      category: performance
+      fixture: sqlalchemy-session-get-in-loop
+    patterns:
+      - pattern-either:
+          - pattern-inside: |
+              for $V in $IT:
+                ...
+          - pattern-inside: |
+              while $COND:
+                ...
+          - pattern-inside: "[$E for $V in $IT]"
+          - pattern-inside: "[$E for $V in $IT if $C]"
+          - pattern-inside: "{$E for $V in $IT}"
+          - pattern-inside: "{$K: $E for $V in $IT}"
+          - pattern-inside: "{$K: $E for $V in $IT if $C}"
+          - pattern-inside: "($E for $V in $IT)"
+          - pattern-inside: "($E for $V in $IT if $C)"
+      - pattern: $S.get($MODEL, ...)
+      # A session, by the names this codebase gives one; dict.get(key) never matches.
+      - metavariable-regex:
+          metavariable: $S
+          regex: ^(self\.)?(db|session|db_session|_db|_session)$
+      # A mapped class: CapWords, not a string key.
+      - metavariable-regex:
+          metavariable: $MODEL
+          regex: ^[A-Z]\w*$

@@ -702,6 +702,22 @@ semgrep_learned_rules:
     - main
   allow_failure: false
 
+# Advisory performance rules (.semgrep/advisory/, all INFO) that have not soaked yet. They sit
+# outside .semgrep/rules/ because the blocking `semgrep` job's `--error` fails on a finding of
+# any severity, INFO included. No `--error` here: the job lists findings in its log and stays
+# green. Promote a rule into .semgrep/rules/performance.yml once its findings are dealt with.
+# The rules themselves are still proven on fixtures by semgrep_learned_rules above.
+semgrep_perf_advisory:
+  stage: security
+  needs: []
+  image: semgrep/semgrep:1.139.0
+  script:
+    - semgrep --config .semgrep/advisory/ app/ bize_mcp/ --include="*.py"
+  only:
+    - merge_requests
+    - main
+  allow_failure: true
+
 # Secret scanning — added by ci-gate. First run scanning full history found 32
 # pre-existing findings that predate this job (git history was never scanned before).
 # Rather than weaken the gate, this job is scoped to only the commits actually being
