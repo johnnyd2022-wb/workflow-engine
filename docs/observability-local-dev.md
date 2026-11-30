@@ -172,6 +172,32 @@ id: the `X-Request-ID` response header and the `request_id` on every log line fo
 When nobody sent an `X-Request-ID`, the same id is the `correlation_id` of every entity event the
 request wrote, so `entity_events.correlation_id::text LIKE '3f9a2c1b%'` finds what it changed.
 
+## SQL profiler (PERF-SQLPROF-CORE)
+
+`app/observability/sql_profile.py` counts and times SQL per request and per operation. The spec is
+`.agents/specs/sql-profiler.md`.
+
+| Setting | Values | Where it is set |
+|---|---|---|
+| `[observability] sql_profile` | `off` (attaches no listener), `counts`, `full` | `local.ini` = `counts`; `test.ini` and `prod.ini` = `off` |
+| `$BIZE_SQL_PROFILE` | the same values | overrides the ini value |
+
+- **Access log:** when the profiler is on, every `http_request` line gets `sql_count` and `sql_ms`, so Loki
+  shows them next to `duration_ms` and `request_id`.
+- **Scopes:** a request is named by its endpoint (`core.inventory_list`). `@traced` functions get an
+  operation scope (`dag.traverse`). Wrap any other code in `with sql_profile.operation("name"):`.
+  Statements outside any scope are counted under `unscoped`.
+- **`full` mode** also records normalised fingerprints, with every literal stripped and no parameters
+  stored, plus per-fingerprint timings and pool acquisition wait.
+- **Persisting:** the app never writes to `bize_dev`. `tests/e2e/test_perf_budgets.py` stores the aggregate
+  with its perf run. Scripts call `metrics_db.record_sql_profile(sql_profile.snapshot(), suite=...)`.
+- **Tests:** `from tests.sql_profile_helpers import count_queries`. Use it instead of a new
+  `before_cursor_execute` listener.
+- **Overhead:** run
+  `PYTEST_XDIST_WORKER=<x> env -u ENVIRONMENT uv run --extra dev python scripts/sql_profile_overhead.py`.
+- **Retention:** `python3 scripts/metrics_db.py prune --dry-run`, then run it without `--dry-run`. It runs as
+  `bize_dev_admin`, keeps main runs for 180 days and other runs for 30, and deletes only `sql_profile` rows.
+
 ## 4) Basic Health Checks
 
 ```bash
