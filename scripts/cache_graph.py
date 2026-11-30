@@ -896,6 +896,25 @@ def sequence_tables(root: Path) -> set[str]:
     return set()
 
 
+def sequence_inserters(root: Path) -> dict[str, set[str]]:
+    """``SEQUENCE_TOKEN_INSERTERS`` in app/core/cache/generations.py: table -> {"path:function", ...}."""
+    path = root / GENERATIONS_REL
+    if not path.exists():
+        return {}
+    for node in ast.parse(path.read_text(encoding="utf-8")).body:
+        if (
+            isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "SEQUENCE_TOKEN_INSERTERS" for t in node.targets)
+            and isinstance(node.value, ast.Dict)
+        ):
+            out = {}
+            for k, v in zip(node.value.keys, node.value.values):
+                if isinstance(k, ast.Constant) and isinstance(v, (ast.Tuple, ast.List)):
+                    out[k.value] = {e.value for e in v.elts if isinstance(e, ast.Constant)}
+            return out
+    return {}
+
+
 def migration_tables(
     root: Path, names=("CACHE_GENERATION_TABLES_ADDED", "CACHE_GENERATION_TABLES_REMOVED")
 ) -> set[str]:
@@ -968,6 +987,7 @@ def analyse(root: Path, probes: tuple[str, ...] = ()) -> dict:
 
     triggered = migration_tables(root)
     sequenced = sequence_tables(root)
+    inserters = sequence_inserters(root)
     update_triggered = migration_tables(
         root, ("CACHE_GENERATION_UPDATE_DELETE_TABLES_ADDED", "CACHE_GENERATION_UPDATE_DELETE_TABLES_REMOVED")
     )
@@ -1150,7 +1170,21 @@ def analyse(root: Path, probes: tuple[str, ...] = ()) -> dict:
             if table in sequenced and table not in triggered:
                 # The token is the newest row's seq: an UPDATE or DELETE moves nothing.
                 for w in writers.get(table, []):
-                    if not w["op"].startswith("INSERT") and table not in update_triggered:
+                    if w["op"].startswith("INSERT"):
+                        # The token is the newest (seq, id): only an insert that takes seq from the per-org
+                        # allocator moves it. Any other inserter must be listed (review L4 of MR !782).
+                        if f"{w['path']}:{w['function']}" not in inserters.get(table, set()):
+                            problems.append(
+                                {
+                                    "kind": "uncovered-writer",
+                                    "message": f"Unlisted inserter: {w['function']} -> {w['op']} {table} (its sequence token is right only if seq comes from the per-org allocator)",
+                                    "sites": [f"{w['path']}:{w['line']}"],
+                                    "action": f"insert through the allocator, or (after checking it can't leave the token stale) add "
+                                    f'"{w["path"]}:{w["function"]}" to SEQUENCE_TOKEN_INSERTERS[{table!r}] in {GENERATIONS_REL}',
+                                }
+                            )
+                        continue
+                    if table not in update_triggered:
                         problems.append(
                             {
                                 "kind": "uncovered-writer",

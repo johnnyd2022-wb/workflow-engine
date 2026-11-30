@@ -186,8 +186,11 @@ advisory lock held to commit, so `seq` follows commit order. The token part is t
 id** (a random UUID, never reused). A transaction that has written never uses the cache anyway, so no
 uncommitted event ever reaches a key. The maintenance scripts that rewrite events (the Whistlebird timestamp
 replays) fire the deferred row trigger on UPDATE and DELETE only (`cache_generations_002`), which bumps the
-org's counter at commit like any covered table. The analyser treats a sequence table as covered for
-inserts, and fails any other writer unless those triggers exist.
+org's counter at commit like any covered table. The analyser treats a sequence table as covered only for
+inserts by the functions listed in `SEQUENCE_TOKEN_INSERTERS` (`path:function`; today `EventWriter.emit`
+and the perf seed, which numbers a brand-new synthetic org). It fails any other inserter as `Unlisted
+inserter`, because an insert that picks its own (gap) `seq` would leave the token unchanged, and fails any
+other writer unless those triggers exist.
 
 ## Eviction
 
@@ -257,6 +260,7 @@ and constant `text()` SQL, and finds writers across `app/`, `scripts/` and `bize
 |---|---|---|
 | `Missing declared dependency: <t>` | code on the root's paths reads `<t>`; the chain is printed | add it to `depends_on` and install triggers on it in a migration |
 | `Uncovered writer: <fn> -> <op> <t>` | `<t>` has no generation triggers | add `<t>` to `CACHE_GENERATION_TABLES_ADDED` in a new migration |
+| `Unlisted inserter: <fn> -> INSERT <t>` | an insert into a sequence-token table outside its allocator | insert through `EventWriter`, or list it in `SEQUENCE_TOKEN_INSERTERS` once you've shown it can't leave the token stale |
 | `Unresolved: <kind>: ... @ <fn>` | a dynamic call, reflection, dynamic SQL, external I/O, clock or config read | make it resolvable, or review it and record why under `reviewed` in `graph_lock.json` |
 | `Reviewed call sites changed: <id>; new: ...` | a reviewed boundary now has a call site its review doesn't list (or lost one) | review the new call, then set the entry's `calls` to the printed list; `--write` won't do it for you |
 | `Nested cache` | a root reaches another root | call `.uncached()` or merge them |

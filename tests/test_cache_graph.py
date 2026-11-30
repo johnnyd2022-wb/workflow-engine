@@ -551,7 +551,9 @@ def test_tuple_unpacking_types_each_element_by_position(tmp_path, annotation, us
 @pytest.mark.parametrize("update_triggers", [False, True])
 def test_a_sequence_token_table_needs_update_triggers_for_its_non_insert_writers(tmp_path, update_triggers):
     files = dict(COVERED)
-    files["app/core/cache/generations.py"] = 'SEQUENCE_TOKEN_TABLES = ("orders",)\n'
+    files["app/core/cache/generations.py"] = (
+        'SEQUENCE_TOKEN_TABLES = ("orders",)\nSEQUENCE_TOKEN_INSERTERS = {"orders": ("app/orders.py:add",)}\n'
+    )
     if update_triggers:
         files["app/core/db/migrations/versions/gen_002.py"] = (
             'CACHE_GENERATION_UPDATE_DELETE_TABLES_ADDED = ("orders",)\n'
@@ -586,6 +588,44 @@ def test_a_sequence_token_table_needs_update_triggers_for_its_non_insert_writers
     assert c["invalidation"]["orders"] == (
         "sequence token + update/delete triggers" if update_triggers else "sequence token (inserts only)"
     )
+
+
+def test_a_sequence_token_table_refuses_an_unlisted_inserter(tmp_path):
+    """MR !782 review L4: raw SQL that picks its own seq (a gap) inserts without moving the token."""
+    files = dict(COVERED)
+    files["app/core/cache/generations.py"] = (
+        'SEQUENCE_TOKEN_TABLES = ("orders",)\nSEQUENCE_TOKEN_INSERTERS = {"orders": ("app/orders.py:add",)}\n'
+    )
+    files["app/stock.py"] = """
+        from app.core.cache import cached
+        from app.models import Order
+
+        @cached("inventory_summary", depends_on=("orders",))
+        def inventory_summary(session, org_id):
+            return session.query(Order).count()
+    """
+    files["app/orders.py"] = """
+        from app.models import Order
+
+        def add(session, org_id):
+            session.add(Order(org_id=org_id))
+    """
+    files["scripts/backfill.py"] = """
+        from sqlalchemy import text
+
+        def backfill(session):
+            session.execute(text("INSERT INTO orders (org_id, seq) VALUES (:o, 7)"))
+    """
+    root = make_repo(tmp_path, files, covered=())
+    assert [p["message"] for p in problems(root, "inventory_summary")] == [
+        "Unlisted inserter: backfill -> INSERT (raw SQL) orders (its sequence token is right only if seq comes "
+        "from the per-org allocator)"
+    ]
+    gen = root / "app/core/cache/generations.py"
+    gen.write_text(
+        gen.read_text().replace('("app/orders.py:add",)', '("app/orders.py:add", "scripts/backfill.py:backfill")')
+    )
+    assert problems(root, "inventory_summary") == []
 
 
 def test_probe_analyses_an_uncached_function_without_failing_or_locking(tmp_path):
