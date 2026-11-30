@@ -11,6 +11,10 @@ as five tasks in order:
 | `PERF-SQLPROF-DETECT` | N+1 and slow-query detection, baseline regression comparison and the ranked report (advisory only) | 5, 6, 8 |
 | `PERF-SQLPROF-SEMGREP` | SQLAlchemy anti-pattern rules with positive and negative tests, only where the signal is useful | 7 |
 
+**Assessment (PERF-SQLPROF-00, 2026-11-30):** `.agents/reports/perf/sql-profiling-assessment.md` covers the
+inventory, gap analysis, per-slice proposals with draft DDL, the coverage inventory, risks and revised estimates.
+Read it before starting CORE.
+
 ## Orchestrator notes for whoever builds this (Sauron, 2026-11-30)
 
 These notes point at things that already exist on `main`. Section 1 asks the builder to verify them, not take them
