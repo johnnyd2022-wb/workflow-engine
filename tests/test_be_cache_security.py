@@ -509,6 +509,15 @@ def test_sales_overview_is_identical_cached_and_uncached_and_tracks_each_new_tab
     assert metrics.snapshot()["sales_overview_analytics.miss"] == misses + 1
 
 
+def test_the_cached_sales_routes_are_never_stored_by_a_shared_cache(db, org):
+    """MR !782 review L6: the audit's leak-surface table relies on every cached endpoint sending this."""
+    client = _sales_client(db, org)
+    for url in ("/api/crm/overview", "/api/crm/analytics/monthly-sales"):
+        resp = client.get(url)
+        assert resp.status_code == 200, (url, resp.data)
+        assert resp.headers.get("Cache-Control") == "private, no-store", url
+
+
 def test_sales_overview_is_never_shared_across_orgs(db, be_cache):  # noqa: F811
     """MR !782 review L5: the overview's own two-org test (the generic org-key tests cover the core)."""
     from app.features.crm.services.sales_overview import sales_overview_analytics
