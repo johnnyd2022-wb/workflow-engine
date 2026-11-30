@@ -42,8 +42,8 @@ crm_enabled = true
 log_level = INFO
 log_format = json
 otel_enabled = false
-# SQL profiler (app/observability/sql_profile.py): off attaches no listener. Tests switch it on per test.
-sql_profile = off
+# SQL profiler (app/observability/sql_profile.py): off | counts | full; $BIZE_SQL_PROFILE overrides.
+sql_profile = counts
 otel_service_name = workflow-engine
 otel_sample_rate = 0.0
 otel_exporter_endpoint = http://localhost:4317

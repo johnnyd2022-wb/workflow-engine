@@ -179,7 +179,7 @@ request wrote, so `entity_events.correlation_id::text LIKE '3f9a2c1b%'` finds wh
 
 | Setting | Values | Where it is set |
 |---|---|---|
-| `[observability] sql_profile` | `off` (attaches no listener), `counts`, `full` | `local.ini` = `counts`; `test.ini` and `prod.ini` = `off` |
+| `[observability] sql_profile` | `off` (attaches no listener), `counts`, `full` | `local.ini` and `test.ini` = `counts`; `prod.ini` = `off` |
 | `$BIZE_SQL_PROFILE` | the same values | overrides the ini value |
 
 - **Access log:** when the profiler is on, every `http_request` line gets `sql_count` and `sql_ms`, so Loki

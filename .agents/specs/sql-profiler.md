@@ -8,8 +8,9 @@ SEMGREP. They are out of scope here.
 ## What it is
 
 `app/observability/sql_profile.py` counts and times every SQL statement the app runs, and attributes it to
-the request or operation that ran it, with no change to any endpoint. It is off in production and in
-`test.ini`. It is `counts` in `local.ini`. Tests and scripts switch it on for themselves.
+the request or operation that ran it, with no change to any endpoint. It is off in production. It is `counts` in
+`local.ini` and `test.ini` (founder decision 2026-11-30: on in local and test). Tests and scripts can raise it to `full`
+for themselves.
 
 | Mode | Cost | What it records |
 |---|---|---|
@@ -57,7 +58,7 @@ means `off`, with a warning.
 
 | # | Criterion | Test |
 |---|---|---|
-| AC1 | `off` attaches no listener (`engine.dispatch` unchanged, signals not connected); `create_app()` with `off` leaves the app engine bare; env overrides ini; prod and test ini files are `off`, local is `counts` | `tests/test_sql_profile.py::test_off_attaches_no_listener_to_the_engine`, `test_create_app_with_profile_off_leaves_the_app_engine_bare`, `test_env_var_overrides_ini_and_unknown_is_off`, `test_ini_files_set_the_agreed_modes` |
+| AC1 | `off` attaches no listener (`engine.dispatch` unchanged, signals not connected); `create_app()` with `off` leaves the app engine bare; env overrides ini; prod ini files are `off`, local and test are `counts` | `tests/test_sql_profile.py::test_off_attaches_no_listener_to_the_engine`, `test_create_app_with_profile_off_leaves_the_app_engine_bare`, `test_env_var_overrides_ini_and_unknown_is_off`, `test_ini_files_set_the_agreed_modes` |
 | AC2 | Request scopes use the endpoint and the request id; operations and `@traced` get scopes; nested scopes roll up; unscoped statements are counted; a reused thread starts clean; concurrent threads never cross-attribute | `test_request_scope_names_the_endpoint_and_feeds_the_access_log`, `test_operation_counts_and_times_its_statements`, `test_traced_functions_get_a_profiling_scope`, `test_nested_scopes_attribute_to_innermost_and_roll_up`, `test_statements_outside_any_scope_are_counted_unscoped`, `test_requests_on_a_reused_thread_start_clean`, `test_concurrent_threads_never_cross_attribute`, `test_scope_from_another_thread_is_never_borrowed` |
 | AC3 | Handlers never read parameters; a fault in any handler never fails a statement or a request; failed statements are counted; `hide_parameters` stays on | `test_handlers_never_read_parameters`, `test_a_profiler_fault_never_fails_the_statement`, `test_failed_statements_are_counted_as_errors` (`test_install_keeps_hide_parameters` is a pin only: `install()` never touches the flag) |
 | AC4 | A single-pass scanner strips quoted strings (email, `''` escapes, E-strings, dollar quotes with any tag, nested block comments, unterminated strings) and PG16 number forms (`1_000`, `0b1`, `0o7`, `0x_F`), UUIDs, every number form, comments, and `IN`, `ARRAY` and `VALUES` lists; the fingerprint is 16 hex characters and blind to literals | `test_normalize_strips_every_literal`, `test_normalize_collapses_lists_and_placeholders_to_one_shape`, `test_fingerprint_is_16_hex_and_literal_blind`, `test_snapshot_never_holds_an_inlined_literal` |

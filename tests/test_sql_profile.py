@@ -133,7 +133,7 @@ def test_env_var_overrides_ini_and_unknown_is_off(monkeypatch, env, ini, expecte
     assert sql_profile.resolve_mode(ini) == expected
 
 
-@pytest.mark.parametrize(("name", "expected"), [("prod", "off"), ("test", "off"), ("local", "counts")])
+@pytest.mark.parametrize(("name", "expected"), [("prod", "off"), ("test", "counts"), ("local", "counts")])
 def test_ini_files_set_the_agreed_modes(name, expected):
     import configparser
     from pathlib import Path
