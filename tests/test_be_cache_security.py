@@ -509,6 +509,51 @@ def test_sales_overview_is_identical_cached_and_uncached_and_tracks_each_new_tab
     assert metrics.snapshot()["sales_overview_analytics.miss"] == misses + 1
 
 
+def test_sales_overview_is_never_shared_across_orgs(db, be_cache):  # noqa: F811
+    """MR !782 review L5: the overview's own two-org test (the generic org-key tests cover the core)."""
+    from app.features.crm.services.sales_overview import sales_overview_analytics
+
+    a, b = OrganisationFactory(), OrganisationFactory()
+    db.commit()
+    _sale(db, a.id, date.today(), "11.00")
+    _sale(db, b.id, date.today(), "22.00")
+    today = date.today()
+    first_a = sales_overview_analytics(db, a.id, today=today)
+    first_b = sales_overview_analytics(db, b.id, today=today)
+    assert first_a["current_month_revenue"] == 11.0 and first_b["current_month_revenue"] == 22.0
+    assert sales_overview_analytics(db, a.id, today=today) == first_a  # warm, still its own
+    assert sales_overview_analytics(db, b.id, today=today) == first_b
+    snap = metrics.snapshot()
+    assert snap["sales_overview_analytics.miss"] == 2 and snap["sales_overview_analytics.hit"] == 2
+
+
+def test_home_sales_figures_is_refused_without_sales_view(db, org, be_cache):  # noqa: F811
+    """MR !782 review L5: dropping requires=("sales.view",) from home_sales_figures left every test green."""
+    from app.features.crm.services.home_sales import home_sales_figures
+
+    assert home_sales_figures.cache_spec.requires == ("sales.view",)
+    _sale(db, org.id, date.today(), "11.00")
+    maker = UserFactory(org_id=org.id, role=UserRole.PRODUCTION)  # no sales.view
+    seller = UserFactory(org_id=org.id, role=UserRole.SALES)
+    db.commit()
+    app = Flask(__name__)
+    ctx = _request(app, org.id, maker)
+    try:
+        with pytest.raises(CachePermissionError):
+            home_sales_figures(db, org.id, today=date.today())
+        with pytest.raises(CachePermissionError):  # memo hits are guarded too
+            home_sales_figures.for_request(db, org.id, today=date.today())
+    finally:
+        ctx.pop()
+    ctx = _request(app, org.id, seller)
+    try:
+        assert home_sales_figures(db, org.id, today=date.today()) == home_sales_figures.uncached(
+            db, org.id, today=date.today()
+        )
+    finally:
+        ctx.pop()
+
+
 def test_the_summary_route_shows_todays_activity_through_the_cache(db, org, be_cache, monkeypatch):  # noqa: F811
     from zoneinfo import ZoneInfo
 
