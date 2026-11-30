@@ -7,6 +7,7 @@ and restore the profiler to the state they found it in.
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import json
 import threading
@@ -251,6 +252,29 @@ def test_concurrent_threads_never_cross_attribute(engine):
         eng.dispose()
 
 
+class _RecordingLogger:
+    def __init__(self):
+        self.entries: list[dict] = []
+
+    def info(self, event, **fields):
+        self.entries.append({"event": event, **fields})
+
+
+@contextlib.contextmanager
+def captured_access_log():
+    """The access log's own entries. Swaps the module's logger rather than relying on structlog capture,
+    which an earlier test's cache_logger_on_first_use configuration silently bypasses."""
+    from app.observability import middleware
+
+    recorder = _RecordingLogger()
+    original = middleware._ACCESS_LOGGER
+    middleware._ACCESS_LOGGER = recorder
+    try:
+        yield recorder.entries
+    finally:
+        middleware._ACCESS_LOGGER = original
+
+
 def _tiny_app(eng) -> Flask:
     from app.observability.middleware import setup_observability
 
@@ -281,11 +305,9 @@ def _tiny_app(eng) -> Flask:
 
 
 def test_request_scope_names_the_endpoint_and_feeds_the_access_log(engine):
-    from structlog.testing import capture_logs
-
     sql_profile.install(engine, "counts")
     client = _tiny_app(engine).test_client()
-    with capture_logs() as logs:
+    with captured_access_log() as logs:
         assert client.get("/api/thing", headers={"X-Request-ID": "req-abcdef12"}).status_code == 200
         client.get("/page")
     access = [entry for entry in logs if entry.get("event") == "http_request"]
@@ -302,7 +324,6 @@ def test_request_count_includes_traced_calls_inside_it(engine):
     test_perf_budgets reads request_totals() at request_finished; so does this.
     """
     from flask import request_finished
-    from structlog.testing import capture_logs
 
     sql_profile.install(engine, "full")
     seen: list[int] = []
@@ -312,7 +333,7 @@ def test_request_count_includes_traced_calls_inside_it(engine):
 
     request_finished.connect(at_finished)
     try:
-        with capture_logs() as logs:
+        with captured_access_log() as logs:
             assert _tiny_app(engine).test_client().get("/api/nested").status_code == 200
     finally:
         request_finished.disconnect(at_finished)
@@ -325,10 +346,8 @@ def test_request_count_includes_traced_calls_inside_it(engine):
 
 
 def test_access_log_has_no_sql_fields_when_off(engine):
-    from structlog.testing import capture_logs
-
     client = _tiny_app(engine).test_client()
-    with capture_logs() as logs:
+    with captured_access_log() as logs:
         client.get("/api/thing")
     access = [entry for entry in logs if entry.get("event") == "http_request"]
     assert access and "sql_count" not in access[0] and "sql_ms" not in access[0]
