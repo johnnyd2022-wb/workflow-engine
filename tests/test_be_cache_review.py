@@ -195,3 +195,22 @@ def test_m5_a_tampered_or_transplanted_signed_value_is_a_miss(db, be_cache):  # 
     be_cache.set(key_a, be_cache.get(key_b))  # org B's genuine value under org A's key
     assert _figures(db, a.id)["current_month_revenue"] == Decimal("10.0000")
     assert metrics.snapshot()["home_sales_figures.decode_error"] == 2
+
+
+def test_purging_an_org_leaves_no_counter_behind(db):
+    from tests.org_purge import purge_orgs
+
+    doomed = OrganisationFactory()
+    db.commit()
+    doomed_id = doomed.id
+    _invoice(db, doomed_id, sub_total="5.00")  # a covered row, so the purge's delete fires the trigger
+    assert (
+        db.execute(text("SELECT count(*) FROM cache_generations WHERE org_id = :o"), {"o": str(doomed_id)}).scalar()
+        == 1
+    )
+    assert purge_orgs(db, [doomed_id]) == 1
+    db.commit()
+    assert (
+        db.execute(text("SELECT count(*) FROM cache_generations WHERE org_id = :o"), {"o": str(doomed_id)}).scalar()
+        == 0
+    )  # the deferred trigger ran at commit and did not re-create it

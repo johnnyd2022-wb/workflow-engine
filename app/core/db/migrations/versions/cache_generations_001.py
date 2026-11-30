@@ -66,7 +66,10 @@ BEGIN
         ) AS v(o) WHERE v.o IS NOT NULL
     LOOP
         flag := 'be_cache.bumped_' || replace(touched::text, '-', '');
-        IF current_setting(flag, true) IS DISTINCT FROM '1' THEN
+        IF current_setting(flag, true) IS DISTINCT FROM '1'
+           -- An org deleted in this transaction (a purge) has nothing left to invalidate: don't leave an
+           -- orphan counter behind it.
+           AND EXISTS (SELECT 1 FROM organisations WHERE id = touched) THEN
             -- nextval under the row lock (the UPDATE arm): values grow in commit order per org.
             INSERT INTO cache_generations (org_id, generation) VALUES (touched, nextval('cache_generation_seq'))
             ON CONFLICT (org_id) DO UPDATE SET generation = nextval('cache_generation_seq'), changed_at = now();
