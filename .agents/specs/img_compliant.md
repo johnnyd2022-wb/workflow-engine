@@ -1,5 +1,5 @@
 # SPEC: img_compliant
-status: approved-unattended
+status: built
 name: Product images in Compliance (IMG-COMPLIANT)
 slug: img_compliant
 blueprint: app/features/compliant/ (existing feature; no new blueprint)
