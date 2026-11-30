@@ -1,7 +1,6 @@
 """Alembic environment configuration"""
 
 from logging.config import fileConfig
-from urllib.parse import quote_plus
 from sqlalchemy import engine_from_config, pool, text
 from alembic import context
 
@@ -54,6 +53,7 @@ from app.features.operational_cases.models.operational_case import OperationalCa
 from app.features.operational_cases.models.operational_case_event import OperationalCaseEvent
 from app.features.operational_cases.models.operational_case_link import OperationalCaseLink
 from app.features.tastings import models as _tasting_models  # noqa: F401
+from app.utils.backend_transport import postgres_options, postgres_url
 from app.utils.config_loader import config
 from app.features.planning.models import PlanningDemand
 from app.features.planning.batch_models import PlanningBatch, PlanningWorkflowSetting
@@ -68,16 +68,7 @@ from app.features.hub import models as _hub_models  # noqa: F401
 # access to the values within the .ini file in use.
 config_obj = context.config
 
-# Build database URL from config (URL-encode password to handle special characters)
-# Use quote_plus to properly encode special characters in password
-encoded_password = quote_plus(config.db_password)
-encoded_user = quote_plus(config.db_user)
-database_url = (
-    f"postgresql://{encoded_user}:{encoded_password}@"
-    f"{config.db_host}:{config.db_port}/{config.db_name}"
-)
-# Use attributes to bypass ConfigParser interpolation issues with special characters
-config_obj.attributes["sqlalchemy.url"] = database_url
+config_obj.attributes["sqlalchemy.url"] = postgres_url(config)
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.
@@ -129,7 +120,7 @@ def run_migrations_online() -> None:
     # Create engine directly from URL to avoid ConfigParser issues
     from sqlalchemy import create_engine
     url = config_obj.attributes.get("sqlalchemy.url") or config_obj.get_main_option("sqlalchemy.url")
-    connectable = create_engine(url, poolclass=pool.NullPool)
+    connectable = create_engine(url, poolclass=pool.NullPool, connect_args=postgres_options(config))
 
     with connectable.connect() as connection:
         context.configure(

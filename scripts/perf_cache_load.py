@@ -49,7 +49,7 @@ MIX = [("summary", "/api/core/dashboard/summary?window_days=30")] * 3 + [
 ]
 
 
-def _client_proc(tenants, seconds, scenario_env, queue, seed):
+def _client_proc(tenants, seconds, scenario_env, queue, seed, barrier=None, warmup=0, rps=0):
     os.environ.update(scenario_env)
     from perf_cache_baseline import PASSWORD, QueryMeter
 
@@ -72,15 +72,36 @@ def _client_proc(tenants, seconds, scenario_env, queue, seed):
     rng = random.Random(seed)
     lat: dict[str, list[float]] = {}
     statuses: dict[int, int] = {}
+    deadline = time.perf_counter() + warmup
+    while time.perf_counter() < deadline:
+        for client in clients:
+            assert client.get(MIX[0][1]).status_code == 200
+    if barrier is not None:
+        barrier.wait(180)
+        barrier.wait(180)
     meter.reset()
     cache_metrics.reset()
+    peak_checkouts = 0
+
+    def count_checkout(*_):
+        nonlocal peak_checkouts
+        peak_checkouts = max(peak_checkouts, engine.pool.checkedout())
+
+    from sqlalchemy import event
+
+    event.listen(engine, "checkout", count_checkout)
     ru0 = resource.getrusage(resource.RUSAGE_SELF)
     start = time.perf_counter()
     n = 0
     while time.perf_counter() - start < seconds:
+        scheduled = start + n / rps if rps else None
+        if scheduled is not None:
+            if scheduled >= start + seconds:
+                break
+            time.sleep(max(0, scheduled - time.perf_counter()))
         c = clients[n % len(clients)]
         kind, url = rng.choice(MIX)
-        t0 = time.perf_counter()
+        t0 = scheduled if scheduled is not None else time.perf_counter()
         resp = c.get(url)
         lat.setdefault(kind, []).append((time.perf_counter() - t0) * 1000)
         statuses[resp.status_code] = statuses.get(resp.status_code, 0) + 1
@@ -97,18 +118,22 @@ def _client_proc(tenants, seconds, scenario_env, queue, seed):
             "queries": meter.count,
             "query_seconds": meter.seconds,
             "cpu_seconds": cpu,
+            "peak_checkouts": peak_checkouts,
             "cache": cache_metrics.snapshot(),
         }
     )
 
 
-def _writer_proc(org_ids, seconds, write_ms, queue):
+def _writer_proc(org_ids, seconds, write_ms, queue, barrier=None):
     from app.core.db import db_session
     from app.features.crm.repositories.xero_invoice_repo import XeroInvoiceRepository
 
     rng = random.Random(7)
     db = db_session()
     n = 0
+    if barrier is not None:
+        barrier.wait(180)
+        barrier.wait(180)
     start = time.perf_counter()
     while time.perf_counter() - start < seconds:
         org = rng.choice(org_ids)
@@ -163,22 +188,56 @@ def _flush_cache(url):
     return len(keys)
 
 
-def run_scenario(name, tenants, args, cache_url):
+def run_scenario(name, tenants, args, cache_url, *, paired=False, window=None):
     env = {"BIZE_CACHE_ENABLED": "0"} if name == "off" else {"BIZE_CACHE_ENABLED": "1", "BIZE_CACHE_URL": cache_url}
     if name == "outage":
         env["BIZE_CACHE_URL"] = "redis://:x@127.0.0.1:1/0"
-    if name == "cold":
+    if paired:
+        # Use the deployment's actual endpoints. Reset prior writes, letting the
+        # existing triggers advance the generation instead of reusing cache keys.
+        env.pop("BIZE_CACHE_URL", None)
+        from sqlalchemy import text
+
+        from app.core.db import engine
+
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM xero_invoices WHERE xero_tenant_id = 'load'"))
+    if name == "cold" and not paired:
         _flush_cache(cache_url)
     ctx = mp.get_context("spawn")
     q = ctx.Queue()
     before = _pg_stats()
-    procs = [ctx.Process(target=_client_proc, args=(tenants, args.seconds, env, q, i)) for i in range(args.procs)]
-    procs.append(ctx.Process(target=_writer_proc, args=([t[0] for t in tenants], args.seconds, args.write_ms, q)))
+    barrier = ctx.Barrier(args.procs + 2) if paired else None
+    procs = [
+        ctx.Process(
+            target=_client_proc,
+            args=(tenants, args.seconds, env, q, i, barrier, getattr(args, "warmup", 0), getattr(args, "rps", 0)),
+        )
+        for i in range(args.procs)
+    ]
+    procs.append(
+        ctx.Process(target=_writer_proc, args=([t[0] for t in tenants], args.seconds, args.write_ms, q, barrier))
+    )
     for p in procs:
         p.start()
-    results = [q.get(timeout=args.seconds + 180) for _ in procs]
-    for p in procs:
-        p.join(30)
+    try:
+        if barrier is not None:
+            barrier.wait(180)
+            if name == "cold":
+                _flush_cache(cache_url)
+            before = _pg_stats()
+            if window:
+                window("start")
+            barrier.wait(180)
+        results = [q.get(timeout=args.seconds + 180) for _ in procs]
+        if window:
+            window("end")
+    finally:
+        for p in procs:
+            p.join(5)
+            if p.is_alive():
+                p.terminate()
+                p.join()
     after = _pg_stats()
     clients = [r for r in results if "requests" in r]
     writes = sum(r.get("writes", 0) for r in results)
@@ -205,12 +264,18 @@ def run_scenario(name, tenants, args, cache_url):
         "scenario": name,
         "requests": total,
         "throughput_rps": round(total / elapsed, 1),
+        "elapsed_seconds": elapsed,
+        "offered_rps": getattr(args, "rps", 0) * args.procs or None,
+        "unserved_offers": max(0, round(getattr(args, "rps", 0) * args.procs * args.seconds) - total),
+        "writes_per_second": writes / args.seconds,
         "writes": writes,
         "statuses": statuses,
         "latency_ms": {
             k: {"n": len(v), "p50": pct(v, 0.5), "p95": pct(v, 0.95), "p99": pct(v, 0.99)}
             for k, v in sorted(lat.items())
         },
+        "peak_pg_checkouts_per_reader": max(r["peak_checkouts"] for r in clients),
+        "statements_total": sum(r["queries"] for r in clients),
         "statements_per_request": round(sum(r["queries"] for r in clients) / total, 2),
         "db_driver_ms_per_request": round(sum(r["query_seconds"] for r in clients) * 1000 / total, 2),
         "app_cpu_ms_per_request": round(sum(r["cpu_seconds"] for r in clients) * 1000 / total, 2),
