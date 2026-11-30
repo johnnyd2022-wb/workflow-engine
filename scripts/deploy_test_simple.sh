@@ -67,6 +67,19 @@ else
     echo "⚠️  No VALKEY_PASSWORD or VALKEY_PASSWORD_TEST: rate limits stay per worker and MCP cannot be switched on."
 fi
 
+# be-cache (docs/be-cache.md): optional, and never a reason to stop a deploy. With BE_CACHE_PASSWORD or
+# BE_CACHE_PASSWORD_TEST (a protected CI/CD variable) be-cache-test is started and the app gets the password
+# by name; without one, or if it will not start, the app computes every cached read.
+resolve_be_cache_password test
+BE_CACHE_READY=""
+if [ -n "$BE_CACHE_PASSWORD" ]; then
+    if bash "$(dirname "${BASH_SOURCE[0]}")/run_be_cache.sh" test; then
+        BE_CACHE_READY=1
+    else
+        echo "⚠️  be-cache-test did not start; the app runs uncached."
+    fi
+fi
+
 # Build and run Docker container for test.
 # The filter must match the app container's name exactly -- "name=workflow-engine-test"
 # is a substring filter and also matches "workflow-engine-test-db", which stops and
@@ -145,6 +158,9 @@ if [ -n "$DB_PASSWORD" ]; then
 fi
 if [ -n "$VALKEY_PASSWORD" ]; then
     DOCKER_RUN_ARGS+=(-e VALKEY_PASSWORD) # by name: the value never reaches the command line
+fi
+if [ -n "$BE_CACHE_READY" ]; then
+    DOCKER_RUN_ARGS+=(-e BE_CACHE_PASSWORD) # by name, like VALKEY_PASSWORD
 fi
 
 # From here the old app is gone: any failure exits 3 so the CI job rolls back to :test-stable

@@ -1,6 +1,6 @@
 """CRMService — high-level CRM queries, notes, tasks, and product mapping."""
 
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from types import SimpleNamespace
 from typing import Any
@@ -875,6 +875,12 @@ class CRMService:
         ]
 
     def daily_sales_for_period(self, org_id: UUID, start_date: date, end_date: date) -> list[dict]:
+        today = date.today()
+        if start_date == today.replace(day=1) and end_date == today + timedelta(days=1):
+            # Home's month-to-date window: part of the figures get_dashboard_overview just read.
+            from app.features.crm.services.home_sales import home_sales_figures
+
+            return home_sales_figures.for_request(self.db, org_id, today=today)["daily_mtd"]
         return self.invoice_repo.daily_sales_totals_for_period(org_id, start_date, end_date)
 
     def customer_breakdown(self, org_id: UUID, top_n: int = 20) -> list[dict]:
@@ -1135,28 +1141,20 @@ class CRMService:
 
         No product rankings, customer breakdowns, contact enrichment or archived tasks
         belong on the initial Home request. Keep the full overview for Sales itself.
+
+        The Xero figures read through be-cache (``home_sales_figures``, spec
+        .agents/specs/be-cache.md); the caller has already checked ``sales.view``. Open tasks
+        stay live.
         """
-        today = date.today()
-        month_start = today.replace(day=1)
-        previous_start = (
-            month_start.replace(year=month_start.year - 1, month=12)
-            if month_start.month == 1
-            else month_start.replace(month=month_start.month - 1)
-        )
-        next_start = (
-            month_start.replace(year=month_start.year + 1, month=1)
-            if month_start.month == 12
-            else month_start.replace(month=month_start.month + 1)
-        )
+        from app.features.crm.services.home_sales import home_sales_figures
+
+        figures = home_sales_figures.for_request(self.db, org_id, today=date.today())
         # Ex GST in the base currency (X1); a float here because Home does arithmetic on it.
-        by_month = self.invoice_repo.monthly_revenue_between(org_id, previous_start, next_start)
-        current, previous = (
-            float(by_month[key].revenue) if key in by_month else 0.0
-            for key in (month_start.strftime("%Y-%m"), previous_start.strftime("%Y-%m"))
-        )
+        current = float(figures["current_month_revenue"] or 0)
+        previous = float(figures["previous_month_revenue"] or 0)
         return {
             "current_month_revenue": current,
-            "outstanding_receivables": self.invoice_repo.outstanding_receivables(org_id)["total"],
+            "outstanding_receivables": figures["outstanding_receivables"],
             "revenue_vs_last_month_pct": round(((current - previous) / previous) * 100, 1) if previous else None,
             "open_tasks": self.task_repo.dashboard_open_tasks(org_id),
         }

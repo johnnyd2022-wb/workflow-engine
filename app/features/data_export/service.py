@@ -44,6 +44,7 @@ EXCLUDED_TABLES: dict[str, str] = {
     "xero_pending_connections": "Xero credentials awaiting account selection (secrets)",
     "user_identities": "Google sign-in links (security internals)",
     "system_findings_cache": "a cache of computed notifications, rebuilt from the other records",
+    "cache_generations": "be-cache invalidation counters, rebuilt from writes to the other records",
     "admin_org_notes": "Biz-E staff's internal account notes",
     "admin_org_documents": "Biz-E staff's internal account documents",
     "oauth_tokens": "AI assistant access and refresh token hashes (secrets)",

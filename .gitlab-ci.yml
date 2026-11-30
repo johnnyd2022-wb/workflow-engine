@@ -163,6 +163,39 @@ backend_size:
     - main
   allow_failure: false
 
+# be-cache (wb PERF-CACHE, docs/be-cache.md): the cache dependency graph. For every @cached root it
+# infers the tables its code reads (transitively, from the source; nothing is imported), checks them
+# against depends_on and the generation triggers, lists every writer, and fails on a missing
+# dependency, an uncovered writer, an unreviewed unresolved call, a nested cache or a stale fingerprint.
+# Read-only; it compares with the merge target and keeps the JSON, report and graph as artifacts.
+cache_graph:
+  stage: test
+  image: python:3.14-bookworm
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - |
+      if [ "$CI_PIPELINE_SOURCE" = "merge_request_event" ]; then
+        BASE_REF="$CI_MERGE_REQUEST_DIFF_BASE_SHA"
+      else
+        BASE_REF="$CI_COMMIT_BEFORE_SHA"
+      fi
+      if [ -z "$BASE_REF" ] || [ "$BASE_REF" = "0000000000000000000000000000000000000000" ]; then
+        BASE_REF="$CI_COMMIT_SHA^1"
+      fi
+      python3 scripts/cache_graph.py --base "$BASE_REF" --json cache-graph.json --report cache-graph.md --dot cache-graph.dot
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - cache-graph.json
+      - cache-graph.md
+      - cache-graph.dot
+  only:
+    - merge_requests
+    - main
+  allow_failure: false
+
 # Pulse, the Go real-time service (services/pulse/, spec .agents/specs/pulse.md): vet, staticcheck,
 # the race-detected tests (with the Postgres NOTIFY integration tests against the service DB) and a
 # govulncheck gate. It also builds the static binary that pulse_e2e runs, so it runs whenever pulse_e2e

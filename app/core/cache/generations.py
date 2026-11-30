@@ -1,0 +1,71 @@
+"""Generation tokens: the cache's invalidation, kept in Postgres. Spec: .agents/specs/be-cache.md.
+
+Triggers on every dependency table (migration ``cache_generations_001``) bump the org's single counter
+**at commit**, under that counter row's lock, from one never-reused sequence. Per org, counter values
+therefore grow in commit order. A cached read takes the token *before* it computes and keys its value by it:
+
+    token = <install incarnation> . max(generation of the org's row, generation of the nil-org row)
+
+- A committed write moves the org's counter past every value any reader saw before that commit, so the
+  next reader asks for a new key. No message has to reach Valkey.
+- A value is never older than its token: the token is read first, and Read Committed gives each later
+  statement a snapshot at least that new.
+- **A transaction that has written anything (it holds a transaction id) never reads or fills the cache.**
+  Its view includes uncommitted changes the counter does not show yet (the bump happens at its commit),
+  so its public key would be wrong for it, and its value would be wrong for everyone else
+  (``PrivateWritesError``; review B2 of MR !779).
+- The incarnation is a random id written by the migration, so keys from an earlier install (before a
+  downgrade and upgrade) are never asked for again (review M3).
+
+Everything runs in the caller's session, inside a savepoint, so no failure here can poison the request's
+transaction; the caller computes uncached instead.
+"""
+
+from __future__ import annotations
+
+from uuid import UUID
+
+from sqlalchemy import text
+
+from app.observability import get_logger
+
+logger = get_logger(__name__)
+
+NIL_ORG = UUID(int=0)
+
+_QUERY = text(
+    "SELECT txid_current_if_assigned() AS xid, "
+    "(SELECT incarnation FROM cache_meta WHERE id = 1) AS incarnation, "
+    "(SELECT COALESCE(MAX(generation), 0) FROM cache_generations WHERE org_id IN (:org_id, :nil_org)) AS generation"
+)
+
+
+class GenerationUnavailableError(Exception):
+    pass
+
+
+class PrivateWritesError(Exception):
+    """This transaction has written: its view is not the public one, so it must not use the cache."""
+
+
+def reset() -> None:
+    """Kept for tests and callers that reset module state; nothing is memoised any more."""
+
+
+def current(session, org_id: UUID, tables: tuple[str, ...]) -> str:
+    """The token for ``tables`` as this session sees them now.
+
+    Raises ``PrivateWritesError`` when the session's transaction has written anything, and
+    ``GenerationUnavailableError`` for any other failure (missing schema, a broken connection).
+    """
+    try:
+        session.flush()  # pending ORM writes become real (and assign a transaction id) before we look
+        with session.begin_nested():  # a failure here can never poison the request's transaction
+            row = session.execute(_QUERY, {"org_id": str(org_id), "nil_org": str(NIL_ORG)}).one()
+    except Exception as exc:
+        raise GenerationUnavailableError(type(exc).__name__) from exc
+    if row.xid is not None:
+        raise PrivateWritesError("the transaction has uncommitted writes")
+    if row.incarnation is None:
+        raise GenerationUnavailableError("cache_meta has no incarnation")
+    return f"{UUID(str(row.incarnation)).hex[:12]}.{int(row.generation or 0)}"
