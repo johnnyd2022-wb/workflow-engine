@@ -119,6 +119,11 @@ func run() error {
 	defer cancel()
 	srv.Hub.Shutdown() // every stream gets pulse.shutdown and its handler returns
 	_ = public.Shutdown(shutdownCtx)
+	// public.Shutdown doesn't wait for hijacked WebSockets: wait for every stream handler to
+	// finish its pulse.shutdown and close (1001), up to the same deadline.
+	if err := srv.Hub.Drain(shutdownCtx); err != nil {
+		log.Warn("pulse_drain_timeout", "error", err.Error())
+	}
 	_ = internal.Shutdown(shutdownCtx)
 	cancelBus()
 	select {

@@ -197,3 +197,23 @@ func TestIdleCheckKeepsConnection(t *testing.T) {
 		t.Fatalf("ready=%v reconnects=%d", r.listener.Ready(), r.srv.Metrics.BusReconnects.Load())
 	}
 }
+
+// A pulse_control NOTIFY ({"action":"disconnect"} with an optional user or org) ends the
+// matching open streams with pulse.reauth: how the kill switch reaches streams already open.
+func TestControlNotifyDisconnectsStreams(t *testing.T) {
+	r := newRig(t)
+	topic := "org:" + testutil.UUID() + ":demo"
+	sr := r.stream(t, topic)
+	for _, bad := range []string{`not json`, `{"action":"explode"}`, `{"action":"disconnect","user":"x y"}`} {
+		if _, err := r.notify.Exec(context.Background(), "SELECT pg_notify($1, $2)", bus.ControlChannel, bad); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := r.notify.Exec(context.Background(), "SELECT pg_notify($1, $2)", bus.ControlChannel, `{"action":"disconnect"}`); err != nil {
+		t.Fatal(err)
+	}
+	ev, ok := sr.Next(2 * time.Second)
+	if !ok || ev.Event != "pulse.reauth" {
+		t.Fatalf("got %+v, want pulse.reauth (malformed controls must be ignored, the valid one obeyed)", ev)
+	}
+}

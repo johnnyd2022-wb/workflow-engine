@@ -64,3 +64,15 @@ func TestRefusesUnsafeConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestMaxStreamAge(t *testing.T) {
+	if got := config.Defaults().MaxStreamAge; got != 15*time.Minute {
+		t.Fatalf("default max stream age %v, want 15m", got)
+	}
+	m := base()
+	m["PULSE_MAX_STREAM_AGE"] = "10m"
+	c, err := config.FromEnv(env(m))
+	if err != nil || c.MaxStreamAge != 10*time.Minute {
+		t.Fatalf("got %v %v", c.MaxStreamAge, err)
+	}
+}

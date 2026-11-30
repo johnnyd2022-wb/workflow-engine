@@ -27,11 +27,21 @@ POST /api/realtime/ticket  ◀────────────────�
 
 | Path | Port | What |
 |---|---|---|
-| `GET /sse?ticket=…[&topics=a,b][&last_event_id=…]` | public | Event stream. `id:` per hint, `: hb` every 25s, `pulse.resync` and `pulse.shutdown` control events. |
+| `GET /sse?ticket=…[&topics=a,b][&last_event_id=…]` | public | Event stream. `id:` per hint, `: hb` every 25s, `pulse.resync`, `pulse.shutdown` and `pulse.reauth` control events. |
 | `GET /ws?ticket=…` | public | The same hints as WebSocket text messages (`{"id":…,"topic":…}`); client messages capped at 4096 bytes. |
 | `GET /healthz` | public | 200 while the process is up. |
 | `GET /readyz` | public | 200 while the `LISTEN` connection is up, else 503. |
 | `GET /metrics` | **internal only** | Prometheus text: connections, hints received/delivered/refused, clients dropped, tickets refused by reason, memory. |
+
+A ticket is at most **4096 bytes** (`MaxTicketBytes` in `internal/auth/ticket.go`, `MAX_TICKET_BYTES`
+in `app/core/realtime/tickets.py`; keep the two equal). Flask never mints a longer one.
+
+A stream lives at most `PULSE_MAX_STREAM_AGE` (15 minutes, plus up to 10% jitter). It then gets
+`pulse.reauth` and closes, and the browser asks Flask for a fresh ticket. Flask refuses one to a
+session it has since revoked, or answers `{"enabled": false}` when real time is switched off, so a
+revoked session or the kill switch stops hearing hints within that window. To act at once, send a
+`pulse_control` NOTIFY: `uv run workflow pulse disconnect [--user <id>] [--org <id>]`
+(`app/core/realtime/control.py`), and every matching open stream gets `pulse.reauth` now.
 
 Refusals are JSON `{"error": "<code>"}`: 401 `ticket_*` (malformed, signature, claims, expired,
 not_yet_valid, lifetime, replayed), 403 `origin_not_allowed` or `topic_not_granted`, 429
@@ -55,7 +65,8 @@ not_yet_valid, lifetime, replayed), 403 `origin_not_allowed` or `topic_not_grant
 | `PULSE_MAX_CONNS_PER_IP` | `256` | 429 beyond this. |
 | `PULSE_MAX_CONNS` | `20000` | 503 beyond this. |
 | `PULSE_TRUST_CF_HEADER` | `false` | Use `CF-Connecting-IP` for the per-IP limit, honoured only from a loopback or private peer (the cloudflared tunnel). Set it to true behind the tunnel. |
-| `PULSE_SHUTDOWN_TIMEOUT` | `10s` | SIGTERM: streams get `pulse.shutdown`, then the process exits within this. |
+| `PULSE_SHUTDOWN_TIMEOUT` | `10s` | SIGTERM: streams get `pulse.shutdown` (WebSockets then close with 1001), the process waits for every stream handler to finish, and exits within this. |
+| `PULSE_MAX_STREAM_AGE` | `15m` | A stream then gets `pulse.reauth` and closes, so the browser re-tickets through Flask. Keep it short: it bounds how long a revoked session keeps an open stream. |
 | `PULSE_LOG_LEVEL` | `info` | JSON logs in the app's structlog shape (`timestamp`, `level`, `logger`, `event`). |
 
 Flask's side: `[realtime] enabled` (the per-environment kill switch, overridden by `PULSE_ENABLED`),
@@ -139,6 +150,10 @@ For each route:
 - No Cloudflare Access policy on these hostnames. The ticket is the credential; Access would demand
   a cookie that `EventSource` does not send cross-origin.
 - `/metrics` must not be routed. It listens on `PULSE_METRICS_ADDR` inside the container network.
+- **Redact the `ticket` query parameter in request-URL logging** at the tunnel and at any proxy or
+  log pipeline in front of Pulse (Cloudflare Logpush fields, a reverse proxy's access log). The
+  ticket is a bearer credential for up to 60 seconds. Pulse never logs it, but `EventSource` can
+  only send it in the URL, so anything upstream that logs full URLs would record it.
 
 Then set, per environment: Pulse `PULSE_ALLOWED_ORIGINS=https://biz-e.app` (or the test app's
 origin) and `PULSE_TRUST_CF_HEADER=true`; Flask `[realtime] enabled = true`,

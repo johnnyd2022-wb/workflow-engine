@@ -153,3 +153,49 @@ func signRaw(secret, body []byte) string {
 	payload := "v1." + base64.RawURLEncoding.EncodeToString(body)
 	return payload + "." + base64.RawURLEncoding.EncodeToString(auth.MAC(secret, payload))
 }
+
+// MaxTicketBytes is shared with Flask (app/core/realtime/tickets.py MAX_TICKET_BYTES), which refuses
+// to mint anything longer. The longest valid ticket within the cap verifies; the next size up,
+// otherwise just as valid, is refused on size.
+func TestMaxTicketBytesBoundary(t *testing.T) {
+	if auth.MaxTicketBytes != 4096 {
+		t.Fatalf("MaxTicketBytes is %d: change MAX_TICKET_BYTES in app/core/realtime/tickets.py too", auth.MaxTicketBytes)
+	}
+	seg := strings.Repeat("x", 64)
+	big := "org:" + seg + ":" + seg + ":" + seg // 199 bytes, a valid topic
+	ticket := func(k, pad int) string {
+		topics := []string{"user:" + user}
+		for i := 0; i < k; i++ {
+			topics = append(topics, big)
+		}
+		if pad > 0 { // "pad:<up to 64>:<up to 64>:..." — still a valid topic
+			p := "pad"
+			for left := pad; left > 0; left -= 64 {
+				p += ":" + strings.Repeat("y", min(left, 64))
+			}
+			topics = append(topics, p)
+		}
+		return testutil.Ticket(testutil.Claims(user, org, topics...))
+	}
+	k := 0
+	for len(ticket(k+1, 0)) <= auth.MaxTicketBytes {
+		k++
+	}
+	var under, over string
+	for pad := 1; pad <= 4*64 && over == ""; pad++ {
+		if tk := ticket(k, pad); len(tk) <= auth.MaxTicketBytes {
+			under = tk
+		} else {
+			over = tk
+		}
+	}
+	if under == "" || over == "" {
+		t.Fatal("could not build boundary tickets")
+	}
+	if _, err := auth.Verify(testutil.Secret, under, time.Now()); err != nil {
+		t.Fatalf("a %d-byte ticket: %v", len(under), err)
+	}
+	if _, err := auth.Verify(testutil.Secret, over, time.Now()); auth.ReasonOf(err) != auth.ReasonMalformed {
+		t.Fatalf("a %d-byte ticket: %v, want malformed", len(over), err)
+	}
+}

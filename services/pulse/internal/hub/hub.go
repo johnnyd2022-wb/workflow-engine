@@ -8,12 +8,15 @@
 package hub
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	mrand "math/rand/v2"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"gitlab.com/whistlebird/workflow-engine/services/pulse/internal/event"
 	"gitlab.com/whistlebird/workflow-engine/services/pulse/internal/metrics"
@@ -31,6 +34,10 @@ var (
 const (
 	ReasonSlow     = "slow_consumer"
 	ReasonShutdown = "shutdown"
+	// ReasonReauth: the stream reached its maximum age, or a pulse_control NOTIFY ended it.
+	// The browser must ask Flask for a new ticket, which Flask refuses to a revoked session
+	// or when real time is switched off.
+	ReasonReauth = "reauth"
 )
 
 // Delivery is one hint as sent to a client, with its resume id.
@@ -80,6 +87,22 @@ func (c *Client) close(reason string) {
 	})
 }
 
+// CloseAs marks the client closed with reason, if nothing closed it first. A transport uses
+// it when it ends the stream itself (at its maximum age), so its close log says why.
+func (c *Client) CloseAs(reason string) { c.close(reason) }
+
+// AgeLimit is a timer for a stream's maximum age, with up to 10% random jitter so streams
+// opened together (after a deploy) don't all come back for tickets at the same moment. A
+// zero or negative max gives a timer that never fires.
+func AgeLimit(max time.Duration) *time.Timer {
+	if max <= 0 {
+		t := time.NewTimer(time.Hour)
+		t.Stop()
+		return t
+	}
+	return time.NewTimer(max + mrand.N(max/10+1))
+}
+
 type entry struct {
 	seq   uint64
 	topic string
@@ -105,6 +128,8 @@ type Hub struct {
 	closed  bool
 	limits  Limits
 	m       *metrics.Metrics
+	active  int           // stream handlers still running (Enter/Leave), registered or not
+	drained chan struct{} // closed once the hub is shut down and active reaches 0
 }
 
 // New makes a hub keeping ringSize recent hints.
@@ -122,6 +147,7 @@ func New(ringSize int, limits Limits, m *metrics.Metrics) *Hub {
 		perIP:   map[string]int{},
 		limits:  limits,
 		m:       m,
+		drained: make(chan struct{}),
 	}
 }
 
@@ -293,12 +319,67 @@ func (h *Hub) ResyncAll() {
 func (h *Hub) Shutdown() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if !h.closed && h.active == 0 {
+		close(h.drained)
+	}
 	h.closed = true
 	for _, set := range h.topics {
 		for c := range set {
 			h.removeLocked(c)
 			c.close(ReasonShutdown)
 		}
+	}
+}
+
+// Disconnect cuts off every client of user and org with ReasonReauth; an empty user or org
+// matches any. It returns how many were cut off.
+func (h *Hub) Disconnect(user, org string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := 0
+	for _, set := range h.topics {
+		for c := range set {
+			if (user == "" || c.User == user) && (org == "" || c.Org == org) {
+				h.removeLocked(c)
+				c.close(ReasonReauth)
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// Enter records a stream handler starting. It returns false once the hub is shut down; the
+// handler must then refuse the request. Every true Enter needs one Leave.
+func (h *Hub) Enter() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return false
+	}
+	h.active++
+	return true
+}
+
+// Leave records a stream handler finishing, after its last write and close.
+func (h *Hub) Leave() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.active--
+	if h.closed && h.active == 0 {
+		close(h.drained)
+	}
+}
+
+// Drain waits, after Shutdown, until every stream handler has left: SSE and WS handlers alike
+// have sent pulse.shutdown and closed. http.Server.Shutdown doesn't wait for hijacked (WS)
+// connections, so the process waits here. It returns ctx's error if the deadline comes first.
+func (h *Hub) Drain(ctx context.Context) error {
+	select {
+	case <-h.drained:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 

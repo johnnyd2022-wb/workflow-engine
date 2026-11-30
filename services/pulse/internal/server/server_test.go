@@ -451,3 +451,97 @@ func TestWSShutdown(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 }
+
+// A stream lives no longer than PULSE_MAX_STREAM_AGE: it then gets pulse.reauth and ends, so the
+// browser must ask Flask for a fresh ticket. A session Flask has since revoked gets no new one.
+func TestSSEStreamMaxAgeSendsReauth(t *testing.T) {
+	e := newEnv(t, func(c *config.Config) { c.MaxStreamAge = 150 * time.Millisecond })
+	u := testutil.UUID()
+	r := e.open(t, testutil.Ticket(testutil.Claims(u, testutil.UUID(), "user:"+u)), nil, nil)
+	ev, ok := r.Next(2 * time.Second)
+	if !ok || ev.Event != "pulse.reauth" {
+		t.Fatalf("got %+v, want pulse.reauth", ev)
+	}
+	if !r.Closed(time.Second) {
+		t.Fatal("stream still open after its maximum age")
+	}
+	waitFor(t, func() bool { return e.srv.Hub.Count() == 0 })
+}
+
+func TestWSStreamMaxAgeSendsReauth(t *testing.T) {
+	e := newEnv(t, func(c *config.Config) { c.MaxStreamAge = 150 * time.Millisecond })
+	u := testutil.UUID()
+	conn := dialWS(t, e, testutil.Ticket(testutil.Claims(u, testutil.UUID(), "user:"+u)))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, msg, err := conn.Read(ctx)
+	if err != nil || string(msg) != `{"control":"pulse.reauth"}` {
+		t.Fatalf("got %s %v", msg, err)
+	}
+	_, _, err = conn.Read(ctx)
+	if websocket.CloseStatus(err) != websocket.StatusGoingAway {
+		t.Fatalf("close: %v", err)
+	}
+}
+
+// The kill switch and a revoked session reach streams that are already open: Disconnect
+// (driven by a pulse_control NOTIFY) ends the matching streams with pulse.reauth.
+func TestDisconnectEndsOnlyMatchingStreams(t *testing.T) {
+	e := newEnv(t, nil)
+	orgA, orgB := testutil.UUID(), testutil.UUID()
+	a, b, c := testutil.UUID(), testutil.UUID(), testutil.UUID()
+	ra := e.open(t, testutil.Ticket(testutil.Claims(a, orgA, "user:"+a)), nil, nil)
+	rb := e.open(t, testutil.Ticket(testutil.Claims(b, orgA, "user:"+b)), nil, nil)
+	rc := e.open(t, testutil.Ticket(testutil.Claims(c, orgB, "user:"+c)), nil, nil)
+
+	if n := e.srv.Hub.Disconnect(a, ""); n != 1 {
+		t.Fatalf("disconnected %d by user, want 1", n)
+	}
+	if ev, ok := ra.Next(time.Second); !ok || ev.Event != "pulse.reauth" {
+		t.Fatalf("user a got %+v", ev)
+	}
+	if n := e.srv.Hub.Disconnect("", orgA); n != 1 {
+		t.Fatalf("disconnected %d by org, want 1 (b)", n)
+	}
+	if ev, ok := rb.Next(time.Second); !ok || ev.Event != "pulse.reauth" {
+		t.Fatalf("user b got %+v", ev)
+	}
+	e.srv.Hub.Publish(hint("user:" + c))
+	if ev, ok := rc.Next(time.Second); !ok || ev.Event != "hub.message" {
+		t.Fatalf("org B's stream should be untouched, got %+v", ev)
+	}
+	if n := e.srv.Hub.Disconnect("", ""); n != 1 {
+		t.Fatalf("disconnect all ended %d, want 1", n)
+	}
+	if ev, ok := rc.Next(time.Second); !ok || ev.Event != "pulse.reauth" {
+		t.Fatalf("user c got %+v", ev)
+	}
+}
+
+// Drain waits for every stream handler, WS included, to finish after Shutdown.
+func TestDrainWaitsForWSHandlers(t *testing.T) {
+	e := newEnv(t, nil)
+	u := testutil.UUID()
+	conn := dialWS(t, e, testutil.Ticket(testutil.Claims(u, testutil.UUID(), "user:"+u)))
+	e.srv.Hub.Shutdown()
+	// The client has not read the close frame yet, so the handler is still in its close handshake.
+	quick, qcancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer qcancel()
+	if err := e.srv.Hub.Drain(quick); err == nil {
+		t.Fatal("Drain returned while a WS handler was still closing")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	drained := make(chan error, 1)
+	go func() { drained <- e.srv.Hub.Drain(ctx) }()
+	_, msg, _ := conn.Read(ctx)
+	if string(msg) != `{"control":"pulse.shutdown"}` {
+		t.Fatalf("got %s", msg)
+	}
+	if _, _, err := conn.Read(ctx); websocket.CloseStatus(err) != websocket.StatusGoingAway {
+		t.Fatalf("close: %v", err)
+	}
+	if err := <-drained; err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+}

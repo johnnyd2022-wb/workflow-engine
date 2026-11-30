@@ -44,12 +44,12 @@ func New(cfg config.Config, log *slog.Logger, ready func() bool) *Server {
 	s := &Server{Hub: h, Gate: g, Metrics: m, Ready: ready}
 	mux := http.NewServeMux()
 	mux.Handle("/sse", &sse.Handler{
-		Gate: g, Hub: h, Heartbeat: cfg.Heartbeat, WriteTimeout: cfg.WriteTimeout,
+		Gate: g, Hub: h, Heartbeat: cfg.Heartbeat, WriteTimeout: cfg.WriteTimeout, MaxAge: cfg.MaxStreamAge,
 		SendBuffer: cfg.SendBuffer, Log: logx.Named(log, "sse"),
 	})
 	mux.Handle("/ws", &ws.Handler{
 		Gate: g, Hub: h, Heartbeat: cfg.Heartbeat, WriteTimeout: cfg.WriteTimeout,
-		ReadTimeout: cfg.WSReadTimeout, SendBuffer: cfg.SendBuffer, Log: logx.Named(log, "ws"),
+		ReadTimeout: cfg.WSReadTimeout, MaxAge: cfg.MaxStreamAge, SendBuffer: cfg.SendBuffer, Log: logx.Named(log, "ws"),
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

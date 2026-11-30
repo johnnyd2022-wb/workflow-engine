@@ -25,6 +25,7 @@ const Channel = "pulse_events"
 type Publisher interface {
 	PublishEvent(event.Event)
 	ResyncAll()
+	Disconnect(user, org string) int
 }
 
 // Listener holds the LISTEN connection and reconnects when it drops.
@@ -92,8 +93,10 @@ func (l *Listener) session(ctx context.Context, reconnect bool) error {
 		return err
 	}
 	defer conn.Close(context.Background())
-	if _, err := conn.Exec(ctx, "LISTEN "+Channel); err != nil {
-		return err
+	for _, ch := range []string{ControlChannel, Channel} {
+		if _, err := conn.Exec(ctx, "LISTEN "+ch); err != nil {
+			return err
+		}
 	}
 	l.setReady(true)
 	l.Log.Info("pulse_bus_listening", "channel", Channel, "reconnect", reconnect)
@@ -125,6 +128,10 @@ func (l *Listener) session(ctx context.Context, reconnect bool) error {
 			}
 			return err
 		}
+		if n.Channel == ControlChannel {
+			l.control(n.Payload)
+			continue
+		}
 		e, err := event.Parse([]byte(n.Payload))
 		if err != nil {
 			l.Metrics.EventsInvalid.Add(1)
@@ -135,6 +142,16 @@ func (l *Listener) session(ctx context.Context, reconnect bool) error {
 		l.Metrics.EventsReceived.Add(1)
 		l.Out.PublishEvent(e)
 	}
+}
+
+func (l *Listener) control(payload string) {
+	c, err := parseControl([]byte(payload))
+	if err != nil {
+		l.Log.Warn("pulse_control_rejected", "bytes", len(payload))
+		return
+	}
+	n := l.Out.Disconnect(c.User, c.Org)
+	l.Log.Info("pulse_control_disconnect", "user_id", c.User, "org_id", c.Org, "streams", n)
 }
 
 func errorKind(err error) string {

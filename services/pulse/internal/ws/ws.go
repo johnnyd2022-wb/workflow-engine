@@ -29,6 +29,7 @@ type Handler struct {
 	Heartbeat    time.Duration
 	WriteTimeout time.Duration
 	ReadTimeout  time.Duration // a ping must be answered within this
+	MaxAge       time.Duration // then pulse.reauth and close (config.MaxStreamAge); 0 means no limit
 	SendBuffer   int
 	Log          *slog.Logger
 }
@@ -44,6 +45,13 @@ func (h *Handler) originPatterns() []string {
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Enter/Leave let shutdown wait for this handler: http.Server.Shutdown doesn't track a
+	// hijacked WebSocket, so without it the process could exit mid close handshake.
+	if !h.Hub.Enter() {
+		h.Gate.Write(w, r, gate.LimitRefusal(hub.ErrClosed, h.Gate.Metrics))
+		return
+	}
+	defer h.Hub.Leave()
 	adm, err := h.Gate.Admit(r)
 	if err != nil {
 		h.Gate.Write(w, r, err)
@@ -115,17 +123,28 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	expire := hub.AgeLimit(h.MaxAge)
+	defer expire.Stop()
 	for {
 		select {
 		case d := <-c.Send():
 			if !write(message(d)) {
 				return
 			}
+		case <-expire.C:
+			c.CloseAs(hub.ReasonReauth)
+			write(control("pulse.reauth"))
+			conn.Close(websocket.StatusGoingAway, "reauth")
+			return
 		case <-c.Done():
-			if c.Reason() == hub.ReasonShutdown {
+			switch c.Reason() {
+			case hub.ReasonShutdown:
 				write(control("pulse.shutdown"))
 				conn.Close(websocket.StatusGoingAway, "shutdown")
-			} else {
+			case hub.ReasonReauth:
+				write(control("pulse.reauth"))
+				conn.Close(websocket.StatusGoingAway, "reauth")
+			default:
 				conn.Close(websocket.StatusPolicyViolation, "too slow")
 			}
 			return

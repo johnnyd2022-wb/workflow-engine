@@ -27,6 +27,7 @@ type Handler struct {
 	Hub          *hub.Hub
 	Heartbeat    time.Duration
 	WriteTimeout time.Duration
+	MaxAge       time.Duration // then pulse.reauth and close (config.MaxStreamAge); 0 means no limit
 	SendBuffer   int
 	Log          *slog.Logger
 }
@@ -43,6 +44,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if !h.Hub.Enter() {
+		h.Gate.Write(w, r, gate.LimitRefusal(hub.ErrClosed, h.Gate.Metrics))
+		return
+	}
+	defer h.Hub.Leave()
 	adm, err := h.Gate.Admit(r)
 	if err != nil {
 		h.Gate.Write(w, r, err)
@@ -90,6 +96,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	tick := time.NewTicker(h.Heartbeat)
 	defer tick.Stop()
+	expire := hub.AgeLimit(h.MaxAge)
+	defer expire.Stop()
 	for {
 		select {
 		case d := <-c.Send():
@@ -111,9 +119,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if !flush() {
 				return
 			}
+		case <-expire.C:
+			c.CloseAs(hub.ReasonReauth)
+			writeControl(bw, "pulse.reauth")
+			flush()
+			return
 		case <-c.Done():
-			if c.Reason() == hub.ReasonShutdown {
+			switch c.Reason() {
+			case hub.ReasonShutdown:
 				writeControl(bw, "pulse.shutdown")
+				flush()
+			case hub.ReasonReauth:
+				writeControl(bw, "pulse.reauth")
 				flush()
 			}
 			return

@@ -26,6 +26,10 @@ type Config struct {
 	WriteTimeout    time.Duration
 	WSReadTimeout   time.Duration
 	ShutdownTimeout time.Duration
+	// MaxStreamAge is how long one stream may stay open before Pulse sends pulse.reauth and
+	// closes it, so the browser must get a fresh ticket from Flask. Flask refuses one to a session
+	// it has since revoked, so this bounds how long a revoked session keeps hearing hints.
+	MaxStreamAge    time.Duration
 	SendBuffer      int
 	RingSize        int
 	MaxConnsPerUser int
@@ -45,6 +49,7 @@ func Defaults() Config {
 		WriteTimeout:    10 * time.Second,
 		WSReadTimeout:   60 * time.Second,
 		ShutdownTimeout: 10 * time.Second,
+		MaxStreamAge:    15 * time.Minute,
 		SendBuffer:      64,
 		RingSize:        1024,
 		MaxConnsPerUser: 8,
@@ -94,6 +99,7 @@ func FromEnv(getenv func(string) string) (Config, error) {
 	dur("PULSE_WRITE_TIMEOUT", &c.WriteTimeout)
 	dur("PULSE_WS_READ_TIMEOUT", &c.WSReadTimeout)
 	dur("PULSE_SHUTDOWN_TIMEOUT", &c.ShutdownTimeout)
+	dur("PULSE_MAX_STREAM_AGE", &c.MaxStreamAge)
 	num("PULSE_SEND_BUFFER", &c.SendBuffer)
 	num("PULSE_RING_SIZE", &c.RingSize)
 	num("PULSE_MAX_CONNS_PER_USER", &c.MaxConnsPerUser)
