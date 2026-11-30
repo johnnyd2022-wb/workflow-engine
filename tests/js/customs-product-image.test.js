@@ -1,0 +1,39 @@
+/**
+ * IMG-COMPLIANT AC10: a Customs stock row shows a photo only when every lot in it has the same one.
+ * Spec .agents/specs/img_compliant.md. Run: node --test tests/js/customs-product-image.test.js
+ */
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+
+global.window = {};
+require(path.join(__dirname, '..', '..', 'app', 'features', 'compliant', 'frontend', 'static', 'customs-common.js'));
+const U = global.window.CustomsUI;
+
+const RED = { url: '/api/core/inventory/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/product-image?v=1', id: 'img-red' };
+const RED_TOO = { url: '/api/core/inventory/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/product-image?v=1', id: 'img-red' };
+const BLUE = { url: '/api/core/inventory/cccccccc-cccc-cccc-cccc-cccccccccccc/product-image?v=1', id: 'img-blue' };
+
+test('ac10: lots sharing one image show it', () => {
+  assert.equal(U.lotGroupImage(['a', 'b'], { a: RED, b: RED_TOO }), RED.url);
+});
+
+test('ac10: lots with different images show the placeholder', () => {
+  assert.equal(U.lotGroupImage(['a', 'c'], { a: RED, c: BLUE }), '');
+});
+
+test('ac10: a lot without an image (or missing from Core\'s list) makes the row a placeholder', () => {
+  assert.equal(U.lotGroupImage(['a', 'gone'], { a: RED }), '');
+  assert.equal(U.lotGroupImage(['gone', 'a'], { a: RED }), '');
+});
+
+test('ac10: an empty group or no images is a placeholder', () => {
+  assert.equal(U.lotGroupImage([], { a: RED }), '');
+  assert.equal(U.lotGroupImage(['a'], {}), '');
+});
+
+test('productImage is a no-op without Core\'s product-image.js', () => {
+  assert.equal(U.productImage('/x'), null);
+});

@@ -121,6 +121,14 @@ def _styles() -> dict[str, ParagraphStyle]:
             leading=9,
             textColor=colors.HexColor("#123f3a"),
         ),
+        "placeholder": ParagraphStyle(
+            "NP3RegisterPlaceholder",
+            parent=styles["Normal"],
+            fontSize=6.5,
+            leading=8,
+            alignment=TA_CENTER,
+            textColor=colors.HexColor("#8a94a3"),
+        ),
     }
 
 
@@ -351,10 +359,70 @@ def _attachment_cover(evidence: dict[str, Any], styles: dict[str, ParagraphStyle
     ]
 
 
+_PRODUCT_IMAGE_SIZE = 24 * mm
+
+
+def _product_photo(jpeg: bytes | None, styles: dict[str, ParagraphStyle]) -> Any:
+    """The product's photo inside a fixed square, or the same square drawn empty (no photo)."""
+    if jpeg:
+        photo = Image(BytesIO(jpeg))
+        photo._restrictSize(_PRODUCT_IMAGE_SIZE, _PRODUCT_IMAGE_SIZE)
+        return photo
+    frame = Table(
+        [[Paragraph("No photo", styles["placeholder"])]],
+        colWidths=[_PRODUCT_IMAGE_SIZE],
+        rowHeights=[_PRODUCT_IMAGE_SIZE],
+    )
+    frame.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f3f6f8")),
+                ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#dce4e9")),
+                ("ROUNDEDCORNERS", [2 * mm] * 4),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ]
+        )
+    )
+    return frame
+
+
+def _products_story(
+    products: list[dict[str, Any]], images: dict[str, bytes], styles: dict[str, ParagraphStyle]
+) -> list[Any]:
+    """Finished products, so a verifier can match a bottle on the shelf to the records."""
+    story: list[Any] = [Paragraph("Finished products", styles["section"]), Spacer(1, 2 * mm)]
+    _paragraph(story, "Each product made by a Production workflow, with its photo from Production.", styles["muted"])
+    rows = [
+        [
+            _product_photo(images.get(str(product.get("process_id"))), styles),
+            [
+                Paragraph(_text(product.get("name")), styles["check"]),
+                Paragraph(_text(f"Made by the {product.get('workflow')} workflow"), styles["muted"]),
+            ],
+        ]
+        for product in products
+    ]
+    table = Table(rows, colWidths=[_PRODUCT_IMAGE_SIZE + 6 * mm, None])
+    table.setStyle(
+        TableStyle(
+            [
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("TOPPADDING", (0, 0), (-1, -1), 3 * mm),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 3 * mm),
+                ("LINEBELOW", (0, 0), (-1, -2), 0.35, colors.HexColor("#dce4e9")),
+            ]
+        )
+    )
+    story.append(table)
+    return story
+
+
 def build_np3_evidence_register_pdf(
     audit: dict[str, Any],
     uploaded_evidence: list[dict[str, Any]],
     record_files: dict[str, dict[str, Any]] | None = None,
+    product_images: dict[str, bytes] | None = None,
 ) -> bytes:
     """Return a printable, self-contained NP3 evidence register.
 
@@ -380,6 +448,9 @@ def build_np3_evidence_register_pdf(
         Paragraph(_text(f"Verification date: {verification.get('date') or 'Not set'}"), styles["subtitle"]),
     ]
     _append_document(writer, cover)
+    if audit.get("products"):
+        # ``product_images`` holds small JPEGs keyed by workflow id; a product without one gets the drawn square.
+        _append_document(writer, _products_story(audit["products"], product_images or {}, styles))
 
     category = None
     story: list[Any] = []

@@ -90,7 +90,12 @@ def workflow_outputs(session, org_id: UUID) -> dict:
                 if not isinstance(output, dict) or not (output.get("name") or "").strip():
                     continue
                 name = output["name"].strip()
-                entry = {"name": name, "unit": (output.get("unit") or "units").strip(), "workflow": process.name}
+                entry = {
+                    "name": name,
+                    "unit": (output.get("unit") or "units").strip(),
+                    "workflow": process.name,
+                    "process_id": str(process.id),
+                }
                 entry["counted"] = is_count_unit(entry["unit"])
                 if last and name.casefold() not in seen_final:
                     seen_final.add(name.casefold())

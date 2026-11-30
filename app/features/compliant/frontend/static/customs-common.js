@@ -86,8 +86,23 @@
     ]);
   }
 
+  // IMG-COMPLIANT: Core's product photo frame (product-image.js), or its placeholder when there is
+  // no photo. Decorative: the product's name is always written beside it.
+  function productImage(url, size) {
+    return window.ProductImage ? window.ProductImage.thumbnail(url || '', size || 'compact', '') : null;
+  }
+
+  // A row of stock lots shows a photo only when every lot in it has the same one (Core's rule).
+  // ``images`` maps lot id -> { url, id } from Core's inventory list; a lot it lacks has none.
+  function lotGroupImage(lotIds, images) {
+    var first = lotIds.length ? images[lotIds[0]] : null;
+    if (!first || !first.id) return '';
+    return lotIds.every(function (id) { return images[id] && images[id].id === first.id; }) ? first.url : '';
+  }
+
   window.CustomsUI = {
     api: api, saveKey: saveKey, keepKeyAfter: keepKeyAfter, el: el, fmtDate: fmtDate, shortDate: shortDate, money: money, wholeMoney: wholeMoney, num: num,
     qty: qty, amount: amount, dayMonth: dayMonth, todayIso: todayIso, daysUntil: daysUntil, plural: plural, slug: slug, failer: failer, markNotLoaded: markNotLoaded, fact: fact,
+    productImage: productImage, lotGroupImage: lotGroupImage,
   };
 })();

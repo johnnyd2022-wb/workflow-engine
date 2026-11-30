@@ -1,7 +1,7 @@
 {% extends "shared/base_spa.html" %}
 {% block title %}Customs settings — NZ Alcohol{% endblock %}
 {% block body_class %}compliant-page{% endblock %}
-{% block head_extras %}<link rel="stylesheet" href="/compliant/static/compliant.css"><link rel="stylesheet" href="/compliant/static/customs.css">{% endblock %}
+{% block head_extras %}<link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='product-image.css') }}"><link rel="stylesheet" href="/compliant/static/compliant.css"><link rel="stylesheet" href="/compliant/static/customs.css">{% endblock %}
 {% block content %}
 <main class="max-content workspace-overview workspace-page customs-page customs-settings-page" data-customs-settings-root data-compliant-root aria-busy="true">
   {% set customs_caption = "What each product is to Customs, how often you lodge, and how often you count." %}
@@ -74,4 +74,4 @@
   </div>
 </main>
 {% endblock %}
-{% block scripts %}<script src="/compliant/static/customs-common.js"></script><script src="/compliant/static/customs-settings.js"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('core.serve_core_js', filename='product-image.js') }}"></script><script src="/compliant/static/customs-common.js"></script><script src="/compliant/static/customs-settings.js"></script>{% endblock %}

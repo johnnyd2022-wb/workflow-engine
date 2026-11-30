@@ -115,8 +115,29 @@
       }
     }
 
+    // Core's finished-stock list: the move form's choices and each lot's product photo. Calls made
+    // while one is in flight share it, so a page load asks Core once.
+    var lotsRequest = null;
+    function finishedLots() {
+      if (!lotsRequest) {
+        lotsRequest = api('GET', '/api/core/inventory?type=final_product');
+        var done = function () { lotsRequest = null; };
+        lotsRequest.then(done, done);
+      }
+      return lotsRequest;
+    }
+
     async function loadPlaces() {
-      var pos = await api('GET', '/api/core/stock-position');
+      var both = await Promise.all([
+        api('GET', '/api/core/stock-position'),
+        // A photo is a nicety: if Core's list can't load, every row keeps its placeholder.
+        finishedLots().catch(function () { return {}; }),
+      ]);
+      var pos = both[0];
+      var images = {};
+      (both[1].inventory_items || both[1].items || []).forEach(function (i) {
+        if (i.product_image_url) images[i.id] = { url: i.product_image_url, id: i.product_image_id };
+      });
       var wrap = page.querySelector('[data-stock-places]'); wrap.replaceChildren();
       var places = pos.places || [];
       var library = [];
@@ -127,8 +148,8 @@
         place.lots.forEach(function (lot) {
           if (LIBRARY.test(lot.name)) { library.push({ place: place, lot: lot }); return; }
           var key = lot.name.replace(/ - final product$/i, '') + (lot.stage === 'In progress' ? ' (in progress)' : '');
-          var p = byProduct[key] = byProduct[key] || { qty: 0, unit: lot.unit, lots: 0 };
-          p.qty += Number(lot.quantity); p.lots += 1;
+          var p = byProduct[key] = byProduct[key] || { qty: 0, unit: lot.unit, lots: 0, ids: [] };
+          p.qty += Number(lot.quantity); p.lots += 1; p.ids.push(lot.id);
         });
         var card = el('article', { className: 'customs-place customs-place--' + (place.inside_licensed_area ? 'inside' : 'outside') });
         card.append(el('div', { className: 'customs-place__head' }, [
@@ -139,7 +160,10 @@
         var ul = el('ul', { className: 'customs-place__list' });
         Object.keys(byProduct).sort().forEach(function (name) {
           var p = byProduct[name];
-          ul.append(el('li', {}, [el('span', { text: name }), el('strong', { text: U.amount(p.qty, p.unit) })]));
+          ul.append(el('li', {}, [
+            el('span', { className: 'product-image-heading' }, [U.productImage(U.lotGroupImage(p.ids, images)), el('span', { text: name })]),
+            el('strong', { text: U.amount(p.qty, p.unit) }),
+          ]));
         });
         if (!ul.children.length) ul.append(el('li', { className: 'excise-hint', text: 'Only library stock here.' }));
         card.append(ul);
@@ -160,7 +184,7 @@
       var locs = await api('GET', '/api/core/stock-locations');
       var to = document.getElementById('excise-move-to'); to.replaceChildren();
       [locs.default].concat(locs.locations || []).forEach(function (l) { to.append(el('option', { value: l.id || '', text: l.name + (l.inside_licensed_area ? '' : ' (outside)') })); });
-      var inv = await api('GET', '/api/core/inventory?type=final_product');
+      var inv = await finishedLots();
       var items = inv.inventory_items || inv.items || [];
       var sel = document.getElementById('excise-move-item'); sel.replaceChildren();
       items.filter(function (i) { return Number(i.quantity) > 0; }).forEach(function (i) {

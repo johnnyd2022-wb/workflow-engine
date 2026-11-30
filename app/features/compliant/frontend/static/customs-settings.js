@@ -63,6 +63,7 @@
           el('span', { className: 'customs-chip customs-chip--' + (gaps.length ? 'open' : 'complete'), text: gaps.length ? 'Needs ' + gaps.join(' and ') : 'Ready' }),
         ]);
         if (p.workflow) head.append(el('span', { className: 'customs-product__from', text: 'From ' + p.workflow }));
+        var who = el('div', { className: 'product-image-heading customs-product__who' }, [U.productImage(p.product_image_url, 'workflow'), head]);
         var type = categorySelect(id, p.name, p.excise_category);
         var vol = el('input', { name: 'pack_volume_ml', id: id + '-vol', type: 'number', min: '0.01', max: '100000', step: '0.01', placeholder: '700', 'aria-label': 'Pack size in mL for ' + p.name });
         var abv = el('input', { name: 'abv_fallback', id: id + '-abv', type: 'number', min: '0', max: '100', step: '0.0001', placeholder: '—', 'aria-label': 'Fallback ABV for ' + p.name });
@@ -72,7 +73,7 @@
         var fields = el('div', { className: 'customs-product__fields' }, [
           field('Product type', type), field('Pack size', vol, 'mL'), field('ABV fallback', abv, '%'), field('Tariff item override', tar),
         ]);
-        f.append(head, fields, el('div', { className: 'customs-product__actions' }, [save]));
+        f.append(who, fields, el('div', { className: 'customs-product__actions' }, [save]));
         f.addEventListener('submit', async function (e) {
           e.preventDefault(); fail(''); save.disabled = true;
           try {

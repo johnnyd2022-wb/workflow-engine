@@ -16,6 +16,7 @@ from app.core.db.models.execution_evidence import EVIDENCE_STATUS_ACTIVE, Execut
 from app.core.db.models.user import User, UserRole
 from app.core.security.permissions import requires_auth, requires_role
 from app.core.utils.log_action import log_action
+from app.features.compliant import product_images
 from app.features.compliant import record_files as record_files_module
 from app.features.compliant.models import ComplianceRecord, ComplianceReport
 from app.features.compliant.modules.nz_alcohol import excise_tariff
@@ -157,6 +158,7 @@ def np3_audit():
         if export_format not in {"", "json", "csv", "pdf"}:
             raise InvalidInputError({"format": "Choose json, csv or pdf."})
         audit = _service().np3_audit(_org_id())
+        audit["products"] = product_images.pack_products(db_session, _org_id())
     except InvalidInputError as exc:
         return exc.response()
     except ValueError as exc:
@@ -198,7 +200,12 @@ def np3_audit():
                         "content": record_files_module.read_content(stored) if stored else None,
                     }
         return Response(
-            build_np3_evidence_register_pdf(audit, uploaded_evidence, record_files),
+            build_np3_evidence_register_pdf(
+                audit,
+                uploaded_evidence,
+                record_files,
+                product_images.pdf_images(db_session, _org_id(), audit["products"]),
+            ),
             mimetype="application/pdf",
             headers={"Content-Disposition": "attachment; filename=np3-verification-evidence.pdf"},
         )
@@ -846,7 +853,17 @@ def get_excise_period():
         return InvalidInputError({"period": "Choose a date within a valid excise period."}).response()
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
-    return jsonify({"settings": cfg, "draft": current}), 200
+    return jsonify({"settings": cfg, "draft": _with_product_images(current)}), 200
+
+
+def _with_product_images(draft: dict) -> dict:
+    """Add each product's Core photo URL to a period read. Never called on the way to a lodgement
+    snapshot: ``excise.lodge`` builds its own, so a stored snapshot never holds a URL."""
+    urls = product_images.image_urls_by_name(db_session, _org_id())
+    return {
+        **draft,
+        **{key: product_images.with_image_urls(draft.get(key), urls) for key in ("lines", "returns", "cca_transfers")},
+    }
 
 
 def _cca_param(value):
@@ -974,7 +991,8 @@ def lodge_excise_period():
             "total_lal": (record.snapshot or {}).get("total_lal"),
         },
     )
-    return jsonify({"draft": excise.draft(db_session, _org_id(), start, cfg["frequency"], licence_id=licence_id)}), 201
+    lodged = excise.draft(db_session, _org_id(), start, cfg["frequency"], licence_id=licence_id)
+    return jsonify({"draft": _with_product_images(lodged)}), 201
 
 
 @api_bp.route("/api/compliant/nz-alcohol/excise/rates", methods=["GET"])
@@ -1050,14 +1068,17 @@ def list_excise_products():
     from app.core.backend.go_live import workflow_outputs
 
     profiles = {p.inventory_name.casefold(): p for p in _service().product_profiles(_org_id())}
+    outputs = workflow_outputs(db_session, _org_id())["final_outputs"]
+    image_urls = product_images.image_urls_by_name(db_session, _org_id(), outputs)
     rows = []
-    for output in workflow_outputs(db_session, _org_id())["final_outputs"]:
+    for output in outputs:
         p = profiles.get(output["name"].casefold())
         rows.append(
             {
                 "name": output["name"],
                 "unit": output["unit"],
                 "workflow": output["workflow"],
+                "product_image_url": image_urls.get(output["name"].casefold()),
                 "configured": p is not None,
                 "pack_volume_ml": f"{Decimal(str(p.pack_volume_ml)).normalize():f}"
                 if p is not None and p.pack_volume_ml
