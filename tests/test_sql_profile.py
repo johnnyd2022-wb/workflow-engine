@@ -659,3 +659,69 @@ def test_a_failed_request_scope_store_leaves_no_zombie_scope(engine):
     assert sql_profile.current() is None
     with sql_profile.operation("after") as after:
         assert after.parent is None
+
+
+# --------------------------------------------------------------------------------------
+# PERF-SQLPROF-SWEEP: collector() (spec .agents/specs/sql-sweep.md AC1, AC2)
+# --------------------------------------------------------------------------------------
+
+
+def test_collector_is_a_noop_when_the_profiler_is_off(engine):
+    with sql_profile.collector(keep_requests=True) as held:
+        _run(engine, 2)
+    assert held is None
+    assert sql_profile._COLLECTORS == []
+
+
+def test_collector_sees_scopes_closed_inside_it_and_nothing_after(engine):
+    sql_profile.install(engine, "full")
+    with sql_profile.operation("before"):
+        _run(engine, 1)
+    with sql_profile.collector() as held:
+        with sql_profile.operation("outer", kind="dag"):
+            _run(engine, 1, "SELECT 1")
+            with sql_profile.operation("inner"):
+                _run(engine, 2, "SELECT 2")
+        _run(engine, 1, "SELECT 3")  # unscoped
+    with sql_profile.operation("after"):
+        _run(engine, 1)
+    snap = held.snapshot()
+    assert set(snap["scopes"]) == {"outer", "inner", sql_profile.UNSCOPED}
+    assert (snap["scopes"]["outer"]["kind"], snap["scopes"]["outer"]["calls"]) == ("dag", 3)
+    assert snap["scopes"]["inner"]["calls"] == 2
+    assert snap["scopes"][sql_profile.UNSCOPED]["calls"] == 1
+    fp2 = sql_profile.fingerprint("SELECT 2")
+    assert snap["scopes"]["inner"]["fingerprints"][fp2]["calls"] == 2
+    assert snap["normalized"][fp2] == "SELECT ?"
+    assert sql_profile._COLLECTORS == []
+
+
+def test_a_global_reset_does_not_empty_a_collector(engine):
+    sql_profile.install(engine, "full")
+    with sql_profile.collector() as held:
+        with sql_profile.operation("kept"):
+            _run(engine, 2, "SELECT 2")
+        sql_profile.snapshot(reset=True)  # what instrument_performance does at module teardown
+        with sql_profile.operation("kept"):
+            _run(engine, 1, "SELECT 2")
+    snap = held.snapshot()
+    assert (snap["scopes"]["kept"]["scopes_seen"], snap["scopes"]["kept"]["calls"]) == (2, 3)
+    assert snap["normalized"], "the collector keeps its own statement texts across a global reset"
+    # The shared aggregate is untouched by the collector: it only holds what came after its reset.
+    assert sql_profile.snapshot()["scopes"]["kept"]["calls"] == 1
+
+
+def test_collector_keeps_one_row_per_request_with_its_request_id(engine):
+    sql_profile.install(engine, "counts")
+    client = _tiny_app(engine).test_client()
+    with sql_profile.collector(keep_requests=True) as held:
+        client.get("/api/thing", headers={"X-Request-ID": "sweep-abcdef12"})
+        client.get("/page", headers={"X-Request-ID": "sweep-12345678"})
+        with sql_profile.operation("not.a.request"):
+            _run(engine, 1)
+    rows = {row["request_id"]: row for row in held.request_rows()}
+    assert set(rows) == {"sweep-abcdef12", "sweep-12345678"}
+    assert (rows["sweep-abcdef12"]["scope"], rows["sweep-abcdef12"]["kind"]) == ("thing", "api")
+    assert (rows["sweep-abcdef12"]["method"], rows["sweep-abcdef12"]["queries"]) == ("GET", 3)
+    assert rows["sweep-12345678"]["queries"] == 1 and rows["sweep-12345678"]["kind"] == "page"
+    assert rows["sweep-abcdef12"]["sql_ms"] > 0 and rows["sweep-abcdef12"]["duration_ms"] > 0

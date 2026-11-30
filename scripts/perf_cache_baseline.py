@@ -100,17 +100,12 @@ class QueryMeter:
 
 def seed(scale: int) -> tuple[uuid.UUID, str]:
     """One synthetic tenant. Returns (org_id, login email)."""
-    from sqlalchemy import text
-
     from app.core.db import db_session
     from app.core.db.models.user import UserRole
-    from app.core.db.repositories.inventory_repo import InventoryRepository
     from app.core.db.repositories.organisation_repo import OrganisationRepository
-    from app.core.db.repositories.process_repo import ProcessRepository
     from app.core.db.repositories.user_repo import UserRepository
     from app.core.security.auth_service import AuthService
 
-    rng = random.Random(20261130)
     db = db_session()
     org = OrganisationRepository(db).create_org(f"Perf Cache Synthetic x{scale} {uuid.uuid4().hex[:6]}")
     org_id = org.id
@@ -123,6 +118,23 @@ def seed(scale: int) -> tuple[uuid.UUID, str]:
         is_active=True,
     )
     db.commit()
+    seed_rows(db, org_id, scale)
+    db_session.remove()
+    return org_id, email
+
+
+def seed_rows(db, org_id: uuid.UUID, scale: int) -> dict[str, int]:
+    """Add ``scale`` x the Whistlebird row counts to an existing org; returns the counts added.
+
+    Split out of ``seed()`` so the SQL sweep (scripts/sql_sweep.py) can grow the org its browser is
+    signed in to. Same rows, same seed, same ratios.
+    """
+    from sqlalchemy import text
+
+    from app.core.db.repositories.inventory_repo import InventoryRepository
+    from app.core.db.repositories.process_repo import ProcessRepository
+
+    rng = random.Random(20261130)
     now = datetime.now(UTC)
     procs = [
         ProcessRepository(db).create_process(org_id=org_id, name=f"Process {i}", description="", is_draft=False).id
@@ -230,8 +242,7 @@ def seed(scale: int) -> tuple[uuid.UUID, str]:
         inv,
     )
     db.commit()
-    db_session.remove()
-    return org_id, email
+    return {name: count * scale for name, count in BASE_COUNTS.items()}
 
 
 @contextmanager

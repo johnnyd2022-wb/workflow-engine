@@ -27,6 +27,10 @@ Safety rules:
 - Every handler is wrapped: a profiler fault is logged once at debug and never fails a request.
 - The app never talks to the metrics database. ``snapshot()`` hands the in-process aggregate to tests
   and scripts, which write it to ``bize_dev`` through ``scripts/metrics_db.py``.
+
+``collector()`` (PERF-SQLPROF-SWEEP) gives a test or script a private aggregate in the same shape, fed by
+every scope that closes while it is open, plus optional per-request rows keyed by ``X-Request-ID``. It is
+additive: the shared aggregate and ``snapshot()`` / ``reset()`` are unchanged by it.
 """
 
 from __future__ import annotations
@@ -291,48 +295,74 @@ def _reservoir_add(bucket: list[float], seen: int, value: float, size: int | Non
 
 
 def _fold(scope: Scope) -> None:
-    """Add a closed scope to the process aggregate (one lock per scope, never per statement)."""
+    """Add a closed scope to the process aggregate and every open collector (one lock per scope)."""
     with _LOCK:
-        agg = _AGG.get(scope.name)
-        if agg is None:
-            agg = _AGG[scope.name] = _ScopeAgg(kind=scope.kind)
-        agg.scopes_seen += 1
-        agg.calls += scope.count
-        agg.max_per_scope = max(agg.max_per_scope, scope.count)
-        agg.sql_ms += scope.sql_ms
-        agg.errors += scope.errors
-        agg.pool_wait_ms += scope.pool_wait_ms
-        if scope.duration_ms is not None:
-            _reservoir_add(agg.durations, agg.scopes_seen, scope.duration_ms)
-        _reservoir_add(agg.sql_durations, agg.scopes_seen, scope.sql_ms)
-        for fp, stats in scope.fps.items():
-            entry = agg.fps.get(fp)
-            if entry is None:
-                entry = agg.fps[fp] = {"calls": 0, "scopes": 0, "max_per_scope": 0, "total_ms": 0.0, "durations": []}
-            entry["scopes"] += 1
-            entry["max_per_scope"] = max(entry["max_per_scope"], stats.calls)
-            seen = entry["calls"]
-            for offset, duration in enumerate(stats.durations, start=1):
-                _reservoir_add(entry["durations"], seen + offset, duration, FP_RESERVOIR)
-            entry["calls"] += stats.calls
-            entry["total_ms"] += stats.total_ms
+        _fold_into(_AGG, scope)
+        for held in _COLLECTORS:
+            _fold_into(held.aggregate, scope)
+            if held.keep_requests and scope.kind in ("api", "page"):
+                held.requests.append(
+                    {
+                        "request_id": scope.request_id,
+                        "scope": scope.name,
+                        "kind": scope.kind,
+                        "method": scope.method,
+                        "queries": scope.count,
+                        "sql_ms": round(scope.sql_ms, 3),
+                        "duration_ms": round(scope.duration_ms or 0.0, 3),
+                    }
+                )
+
+
+def _fold_into(aggregate: dict[str, _ScopeAgg], scope: Scope) -> None:
+    """Fold one closed scope into ``aggregate``. Caller holds ``_LOCK``."""
+    agg = aggregate.get(scope.name)
+    if agg is None:
+        agg = aggregate[scope.name] = _ScopeAgg(kind=scope.kind)
+    agg.scopes_seen += 1
+    agg.calls += scope.count
+    agg.max_per_scope = max(agg.max_per_scope, scope.count)
+    agg.sql_ms += scope.sql_ms
+    agg.errors += scope.errors
+    agg.pool_wait_ms += scope.pool_wait_ms
+    if scope.duration_ms is not None:
+        _reservoir_add(agg.durations, agg.scopes_seen, scope.duration_ms)
+    _reservoir_add(agg.sql_durations, agg.scopes_seen, scope.sql_ms)
+    for fp, stats in scope.fps.items():
+        entry = agg.fps.get(fp)
+        if entry is None:
+            entry = agg.fps[fp] = {"calls": 0, "scopes": 0, "max_per_scope": 0, "total_ms": 0.0, "durations": []}
+        entry["scopes"] += 1
+        entry["max_per_scope"] = max(entry["max_per_scope"], stats.calls)
+        seen = entry["calls"]
+        for offset, duration in enumerate(stats.durations, start=1):
+            _reservoir_add(entry["durations"], seen + offset, duration, FP_RESERVOIR)
+        entry["calls"] += stats.calls
+        entry["total_ms"] += stats.total_ms
 
 
 def _record_unscoped(duration_ms: float, fp: str | None, error: bool = False) -> None:
     with _LOCK:
-        agg = _AGG.get(UNSCOPED)
-        if agg is None:
-            agg = _AGG[UNSCOPED] = _ScopeAgg(kind="op")
-        agg.calls += 1
-        agg.sql_ms += duration_ms
-        agg.errors += int(error)
-        if fp is not None:
-            entry = agg.fps.get(fp)
-            if entry is None:
-                entry = agg.fps[fp] = {"calls": 0, "scopes": 0, "max_per_scope": 0, "total_ms": 0.0, "durations": []}
-            entry["calls"] += 1
-            entry["total_ms"] += duration_ms
-            _reservoir_add(entry["durations"], entry["calls"], duration_ms, FP_RESERVOIR)
+        _unscoped_into(_AGG, duration_ms, fp, error)
+        for held in _COLLECTORS:
+            _unscoped_into(held.aggregate, duration_ms, fp, error)
+
+
+def _unscoped_into(aggregate: dict[str, _ScopeAgg], duration_ms: float, fp: str | None, error: bool) -> None:
+    """Count one unscoped statement in ``aggregate``. Caller holds ``_LOCK``."""
+    agg = aggregate.get(UNSCOPED)
+    if agg is None:
+        agg = aggregate[UNSCOPED] = _ScopeAgg(kind="op")
+    agg.calls += 1
+    agg.sql_ms += duration_ms
+    agg.errors += int(error)
+    if fp is not None:
+        entry = agg.fps.get(fp)
+        if entry is None:
+            entry = agg.fps[fp] = {"calls": 0, "scopes": 0, "max_per_scope": 0, "total_ms": 0.0, "durations": []}
+        entry["calls"] += 1
+        entry["total_ms"] += duration_ms
+        _reservoir_add(entry["durations"], entry["calls"], duration_ms, FP_RESERVOIR)
 
 
 def current() -> Scope | None:
@@ -422,33 +452,91 @@ def snapshot(reset: bool = False) -> dict[str, Any]:
     durations_ms}}}}, "normalized": {fp: text}}``. Parameters are never part of it.
     """
     with _LOCK:
-        scopes = {
-            name: {
-                "kind": agg.kind,
-                "scopes_seen": agg.scopes_seen,
-                "calls": agg.calls,
-                "max_per_scope": agg.max_per_scope,
-                "sql_ms": agg.sql_ms,
-                "errors": agg.errors,
-                "pool_wait_ms": agg.pool_wait_ms,
-                "durations_ms": list(agg.durations),
-                "sql_durations_ms": list(agg.sql_durations),
-                "fingerprints": {
-                    fp: {
-                        **{k: v for k, v in entry.items() if k != "durations"},
-                        "durations_ms": list(entry["durations"]),
-                    }
-                    for fp, entry in agg.fps.items()
-                },
-            }
-            for name, agg in _AGG.items()
-        }
-        used = {fp for scope in scopes.values() for fp in scope["fingerprints"]}
-        normalized = {fp: _NORMALIZED[fp] for fp in used if fp in _NORMALIZED}
+        result = _snapshot_of(_AGG, _NORMALIZED)
         if reset:
             _AGG.clear()
             _NORMALIZED.clear()  # repopulated the next time a statement shape is seen
+    return result
+
+
+def _snapshot_of(aggregate: dict[str, _ScopeAgg], texts: dict[str, str]) -> dict[str, Any]:
+    """Copy ``aggregate`` into the snapshot shape. Caller holds ``_LOCK``."""
+    scopes = {
+        name: {
+            "kind": agg.kind,
+            "scopes_seen": agg.scopes_seen,
+            "calls": agg.calls,
+            "max_per_scope": agg.max_per_scope,
+            "sql_ms": agg.sql_ms,
+            "errors": agg.errors,
+            "pool_wait_ms": agg.pool_wait_ms,
+            "durations_ms": list(agg.durations),
+            "sql_durations_ms": list(agg.sql_durations),
+            "fingerprints": {
+                fp: {
+                    **{k: v for k, v in entry.items() if k != "durations"},
+                    "durations_ms": list(entry["durations"]),
+                }
+                for fp, entry in agg.fps.items()
+            },
+        }
+        for name, agg in aggregate.items()
+    }
+    used = {fp for scope in scopes.values() for fp in scope["fingerprints"]}
+    normalized = {fp: texts[fp] for fp in used if fp in texts}
     return {"mode": _MODE, "scopes": scopes, "normalized": normalized}
+
+
+class Collector:
+    """A private aggregate that sees every scope closed while it is open (``collector()``).
+
+    The process aggregate is shared: ``snapshot(reset=True)`` by one consumer (the perf suite's
+    ``instrument_performance``) empties it for everyone, and it keeps no request ids. A collector keeps
+    its own copy in the same shape, and optionally one row per request scope, so a sweep can join a
+    browser request to its server scope by ``X-Request-ID``. Rows hold counts and timings only.
+
+    For bounded runs only (a sweep, a test): unlike the reservoirs, ``requests`` keeps every row and never
+    evicts, so a collector left open on a long-lived server grows without limit.
+    """
+
+    def __init__(self, keep_requests: bool = False) -> None:
+        self.keep_requests = keep_requests
+        self.aggregate: dict[str, _ScopeAgg] = {}
+        self.normalized: dict[str, str] = {}
+        self.requests: list[dict[str, Any]] = []
+
+    def snapshot(self) -> dict[str, Any]:
+        """This collector's aggregate in ``snapshot()``'s shape."""
+        with _LOCK:
+            return _snapshot_of(self.aggregate, self.normalized)
+
+    def request_rows(self) -> list[dict[str, Any]]:
+        with _LOCK:
+            return list(self.requests)
+
+
+_COLLECTORS: list[Collector] = []
+
+
+@contextlib.contextmanager
+def collector(keep_requests: bool = False) -> Iterator[Collector | None]:
+    """Collect every scope closed inside the block into a private ``Collector``.
+
+    Yields None (and attaches nothing) when the profiler is off. Additive: the process aggregate,
+    ``snapshot()`` and ``reset()`` behave exactly as without it.
+    """
+    if _MODE == "off":
+        yield None
+        return
+    held = Collector(keep_requests=keep_requests)
+    with _LOCK:
+        _COLLECTORS.append(held)
+    try:
+        yield held
+    finally:
+        with _LOCK:
+            if held in _COLLECTORS:
+                _COLLECTORS.remove(held)
 
 
 def normalized_text(fp: str) -> str | None:
@@ -494,6 +582,11 @@ def _attribute(statement: str, context: Any, error: bool) -> None:
         fp, normalized = _fingerprint_of(statement)
         if fp not in _NORMALIZED:
             _NORMALIZED[fp] = normalized
+        # Unlocked on purpose, like the _NORMALIZED write above: this runs once per statement. Iterate a
+        # snapshot so a collector closing on another thread can't change the list under us (free-threaded builds).
+        for held in tuple(_COLLECTORS):
+            if fp not in held.normalized:
+                held.normalized[fp] = normalized
     scope = current()
     if scope is None:
         _record_unscoped(duration_ms, fp, error)

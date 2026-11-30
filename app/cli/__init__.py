@@ -2,7 +2,20 @@
 
 import click
 
-from . import admin, api, costing, hub, lint, maintenance, mcp, migrations, observability, operational_cases, pulse
+from . import (
+    admin,
+    api,
+    costing,
+    hub,
+    lint,
+    maintenance,
+    mcp,
+    migrations,
+    observability,
+    operational_cases,
+    perf,
+    pulse,
+)
 
 
 @click.group()
@@ -13,6 +26,7 @@ def cli():
 
 # Register subcommands
 cli.add_command(api.start)
+cli.add_command(perf.perf)
 cli.add_command(api.serve)
 cli.add_command(migrations.migrate)
 cli.add_command(migrations.init_db)

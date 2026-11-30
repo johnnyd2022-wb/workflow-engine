@@ -4,6 +4,7 @@ import os
 from contextlib import contextmanager
 from urllib.parse import urlsplit
 
+from tests.e2e import sql_sweep
 from tests.e2e.test_perf_budgets import REGISTRY, instrument_performance, metrics_db
 
 SAMPLES: list[dict] = []
@@ -34,11 +35,21 @@ METRICS = """async () => {
 
 
 def measure_page(browser, app_url, route, storage_state=None, *, label=None):
-    if os.environ.get("PAGE_LOAD_AUDIT") != "1":
+    if os.environ.get("PAGE_LOAD_AUDIT") != "1" and not sql_sweep.ENABLED:
         return
     label = label or route
     selected = os.environ.get("PAGE_LOAD_ROUTES", "").split()
     if selected and label not in selected:
+        return
+    if sql_sweep.ENABLED:
+        # One tagged visit per page: the route handler that tags requests also disables the HTTP cache,
+        # so the cold/warm timings below would be meaningless under it.
+        record = sql_sweep.sweep_page(browser, app_url, route, storage_state, label=label)
+        assert record["error"] is None, f"{label}: {record['error']}"
+        assert record["status"] and record["status"] < 400, f"{label}: {record['status']}"
+        assert record["final_path"].rstrip("/") == urlsplit(route).path.rstrip("/"), (
+            f"{label} redirected away from the expected page"
+        )
         return
     for sample in range(int(os.environ.get("PAGE_LOAD_SAMPLES", "3"))):
         with browser.new_context(
@@ -75,7 +86,7 @@ def measure_page(browser, app_url, route, storage_state=None, *, label=None):
 
 def audit_current_page(page, label, *, url=None):
     """Measure a page reached using the state built by an existing browser journey."""
-    if os.environ.get("PAGE_LOAD_AUDIT") != "1":
+    if os.environ.get("PAGE_LOAD_AUDIT") != "1" or sql_sweep.ENABLED:
         return
     target = url or page.url
     location = urlsplit(page.url)
