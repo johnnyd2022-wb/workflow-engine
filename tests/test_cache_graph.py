@@ -424,6 +424,65 @@ def test_tuple_unpacking_types_each_element_by_position(tmp_path, annotation, us
     assert (flagged or missing_orders) is expect_unresolved, msgs
 
 
+@pytest.mark.parametrize("update_triggers", [False, True])
+def test_a_sequence_token_table_needs_update_triggers_for_its_non_insert_writers(tmp_path, update_triggers):
+    files = dict(COVERED)
+    files["app/core/cache/generations.py"] = 'SEQUENCE_TOKEN_TABLES = ("orders",)\n'
+    if update_triggers:
+        files["app/core/db/migrations/versions/gen_002.py"] = (
+            'CACHE_GENERATION_UPDATE_DELETE_TABLES_ADDED = ("orders",)\n'
+        )
+    files["app/stock.py"] = """
+        from app.core.cache import cached
+        from app.models import Order
+
+        @cached("inventory_summary", depends_on=("orders",))
+        def inventory_summary(session, org_id):
+            return session.query(Order).count()
+    """
+    files["app/orders.py"] = """
+        from sqlalchemy import text
+        from app.models import Order
+
+        def add(session, org_id):
+            session.add(Order(org_id=org_id))
+
+        def backdate(session):
+            session.execute(text("UPDATE orders SET created_at = now()"))
+    """
+    root = make_repo(tmp_path, files, covered=())
+    c = cache_graph.analyse(root)["caches"]["inventory_summary"]
+    msgs = [p["message"] for p in c["problems"]]
+    expected = (
+        []
+        if update_triggers
+        else ["Uncovered writer: backdate -> UPDATE (raw SQL) orders (its sequence token covers inserts only)"]
+    )
+    assert msgs == expected  # the INSERT writer is covered by the sequence either way
+    assert c["invalidation"]["orders"] == (
+        "sequence token + update/delete triggers" if update_triggers else "sequence token (inserts only)"
+    )
+
+
+def test_probe_analyses_an_uncached_function_without_failing_or_locking(tmp_path):
+    files = dict(COVERED)
+    files["app/orders.py"] = """
+        from app.models import Order
+
+        def heavy(session):
+            return session.query(Order).count()
+    """
+    root = make_repo(tmp_path, files)
+    result = cache_graph.analyse(root, ("app.orders:heavy",))
+    probe = result["caches"]["probe:heavy"]
+    assert sorted(probe["inferred_reads"]) == ["orders"] and probe["problems"]  # reported...
+    assert cache_graph.main(["--root", str(root), "--probe", "app.orders:heavy"]) == 0  # ...never fatal
+    cache_graph.main(["--root", str(root), "--probe", "app.orders:heavy", "--write"])
+    assert "probe:heavy" not in json.loads((root / cache_graph.LOCK_REL).read_text())["caches"]  # never locked
+    with pytest.raises(SystemExit):
+        cache_graph.analyse(root, ("app.orders:missing",))
+
+
 def test_raw_sql_is_read_and_dynamic_sql_is_unresolved(tmp_path):
     files = dict(COVERED)
     files["app/stock.py"] = """
@@ -570,7 +629,9 @@ def test_every_cached_root_in_this_repo_passes(real):
     assert real["caches"], "no @cached roots found: the analyser is not seeing app/"
     for name, c in real["caches"].items():
         assert c["problems"] == [], (name, c["problems"])
-        assert c["invalidation"] == {t: "generation triggers" for t in c["declared"]}, name
+        covered = {"generation triggers", "sequence token + update/delete triggers"}
+        assert set(c["invalidation"]) == set(c["declared"]), name
+        assert set(c["invalidation"].values()) <= covered, (name, c["invalidation"])
 
 
 def test_the_sales_dependencies_are_inferred_by_traversal_not_copied(real):
