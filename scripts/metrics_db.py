@@ -757,11 +757,106 @@ def latest_perf_run(branch: str | None = None) -> dict[str, Any] | None:
     }
 
 
-def perf_baseline() -> dict[tuple[str, str], tuple[float, int]]:
-    """{(route, metric): (median, samples)} over the last 20 main-branch runs."""
+BASELINE_RUNS = 20
+
+# The perf_baseline view's query, partitioned (PERF-SQLPROF-DETECT, assessment 3c): the same last-20-main-runs
+# median, but only over runs of one (suite, dataset, cache_state), so a 10x or cache-on run can never move a
+# fixture baseline. The view itself is unchanged (no bize_dev schema change); while every perf_budgets run is
+# fixture/absent, which is all of them today, the default partition returns exactly what the view returns.
+_BASELINE_SQL = (
+    "WITH recent AS (SELECT id FROM perf_runs WHERE is_main AND suite = %s AND dataset = %s AND cache_state = %s "
+    "ORDER BY measured_at DESC, id DESC LIMIT %s) "
+    "SELECT r.route, r.metric, percentile_cont(0.5) WITHIN GROUP (ORDER BY r.value) AS median, count(*) AS samples "
+    "FROM perf_results r JOIN recent ON recent.id = r.run_id GROUP BY r.route, r.metric"
+)
+
+
+def perf_baseline(
+    *, suite: str = "perf_budgets", dataset: str = "fixture", cache_state: str = "absent"
+) -> dict[tuple[str, str], tuple[float, int]]:
+    """{(route, metric): (median, samples)} over the last 20 main-branch runs of one partition.
+
+    The defaults are test_perf_budgets' own partition (what ``record_perf`` writes), so the MR gate's
+    semantics are unchanged: last 20 main runs, median, MRs only, 25% / +2 statements.
+    """
     with session() as conn, conn.cursor() as cur:
-        cur.execute("SELECT route, metric, median, samples FROM perf_baseline")
+        cur.execute(_BASELINE_SQL, (suite, dataset, cache_state, BASELINE_RUNS))
         return {(route, metric): (float(median), int(n)) for route, metric, median, n in cur.fetchall()}
+
+
+# --------------------------------------------------------------------------------------
+# Readers for detection (scripts/sql_detect.py, scripts/perf_triage.py --sql). Read-only.
+# --------------------------------------------------------------------------------------
+
+_RUN_READ_COLS = (
+    "id",
+    "measured_at",
+    "commit_sha",
+    "branch",
+    "is_main",
+    "source",
+    "suite",
+    "dataset",
+    "dataset_rows",
+    "concurrency",
+    "cache_state",
+    "db_transport",
+    "config",
+)
+
+
+def perf_runs_for(suites: list[str], *, per_partition: int = 60) -> list[dict[str, Any]]:
+    """The most recent ``per_partition`` runs of each (suite, dataset, cache_state), newest first."""
+    cols = ", ".join(_RUN_READ_COLS)
+    with session() as conn, conn.cursor() as cur:
+        cur.execute(
+            f"SELECT {cols} FROM (SELECT {cols}, row_number() OVER (PARTITION BY suite, dataset, cache_state "  # noqa: S608
+            "ORDER BY measured_at DESC, id DESC) AS rn FROM perf_runs WHERE suite = ANY(%s)) t "
+            "WHERE rn <= %s ORDER BY measured_at DESC, id DESC",
+            (list(suites), per_partition),
+        )
+        return [
+            {name: (_iso(v) if name == "measured_at" else v) for name, v in zip(_RUN_READ_COLS, row, strict=True)}
+            for row in cur.fetchall()
+        ]
+
+
+def perf_results_for(run_ids: list[int]) -> list[dict[str, Any]]:
+    with session() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT run_id, route, kind, metric, value FROM perf_results WHERE run_id = ANY(%s)", (list(run_ids),)
+        )
+        return [
+            {"run_id": r, "scope": route, "kind": kind, "metric": metric, "value": float(value)}
+            for r, route, kind, metric, value in cur.fetchall()
+        ]
+
+
+_PROFILE_READ_COLS = (
+    "run_id",
+    "scope",
+    "kind",
+    "fingerprint",
+    "scopes_seen",
+    "calls",
+    "max_per_scope",
+    "total_ms",
+    "p50_ms",
+    "p95_ms",
+    "max_ms",
+)
+
+
+def sql_profile_for(run_ids: list[int]) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """(per-(run, scope, fingerprint) rows, {fingerprint: normalised text}) for the given runs."""
+    cols = ", ".join(f"p.{c}" for c in _PROFILE_READ_COLS)
+    with session() as conn, conn.cursor() as cur:
+        cur.execute(f"SELECT {cols} FROM sql_profile p WHERE p.run_id = ANY(%s)", (list(run_ids),))  # noqa: S608
+        rows = [dict(zip(_PROFILE_READ_COLS, row, strict=True)) for row in cur.fetchall()]
+        fps = sorted({r["fingerprint"] for r in rows})
+        cur.execute("SELECT fingerprint, normalized FROM sql_fingerprints WHERE fingerprint = ANY(%s)", (fps,))
+        texts = dict(cur.fetchall())
+    return rows, texts
 
 
 # --------------------------------------------------------------------------------------

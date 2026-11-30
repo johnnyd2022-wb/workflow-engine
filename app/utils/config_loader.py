@@ -229,13 +229,25 @@ class Config:
     def port(self) -> int:
         return self.getint("app", "port", 5000)
 
+    def _private_db_override(self, name: str) -> str | None:
+        """``$BIZE_PRIVATE_DB_HOST`` / ``_PORT``: point a *private* DB run at another Postgres.
+
+        Only the SQL sweep's throwaway ``pg_stat_statements`` server uses it (scripts/sql_sweep.py
+        ``--pgss``). It applies in the local and test environments and only when ``PYTEST_XDIST_WORKER``
+        names a private copy, so it can never move the shared test DB or anything in production.
+        """
+        if self.environment not in {"local", "test"} or not os.getenv("PYTEST_XDIST_WORKER"):
+            return None
+        return os.getenv(f"BIZE_PRIVATE_DB_{name}") or None
+
     @property
     def db_host(self) -> str:
-        return self.get("database", "host", "localhost")
+        return self._private_db_override("HOST") or self.get("database", "host", "localhost")
 
     @property
     def db_port(self) -> int:
-        return self.getint("database", "port", 5432)
+        override = self._private_db_override("PORT")
+        return int(override) if override else self.getint("database", "port", 5432)
 
     @property
     def db_name(self) -> str:

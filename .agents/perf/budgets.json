@@ -23,7 +23,15 @@
     "requires a request body to be measured meaningfully (e.g. a POST-only solve/compute",
     "endpoint) uses the object form {route, method, body} instead \u2014 test_perf_budgets.py",
     "sends `body` as the JSON payload with CSRF headers attached, same as any other",
-    "mutating core-API call in the E2E suite."
+    "mutating core-API call in the E2E suite.",
+    "Recalibrated 2026-12-01 by PERF-SQLPROF-DETECT per the SKILL.md procedure: three local runs",
+    "of test_perf_budgets.py (bize_dev perf_runs 689-691, commit 67497008) checked against the",
+    "last 20 main runs. Query counts were identical in all three runs and matched main. Every",
+    "change is either a ratchet tightened to what main now measures, or known debt pinned at",
+    "its observed count with the commit that moved it (each override's _why). Timing budgets",
+    "were not breached on main (1 of 20 runs, noise) and are unchanged.",
+    "detect: thresholds for the advisory SQL detection (scripts/sql_detect.py, reported by",
+    "scripts/perf_triage.py --sql). Nothing in it gates; see its own _doc."
   ],
   "defaults": {
     "page": {
@@ -36,9 +44,15 @@
         "ceiling": 5000
       },
       "queries": {
-        "budget": 5,
+        "budget": 6,
         "ceiling": 20
-      }
+      },
+      "_why": [
+        "queries.budget 5 -> 6 (2026-12-01): every measured page shell went from 5 to 6 statements",
+        "on the same main commit, 3f50d8f5 (Merge feature/producer-hub, !777): the shell now asks",
+        "whether the Hub tab shows. 11 of 11 measured pages moved together, and three local runs",
+        "read 6 on each. The ceiling (20) is unchanged."
+      ]
     },
     "api": {
       "backend_ms": {
@@ -112,10 +126,11 @@
         "queries per additional expired raw material (1 -> 9 queries, 10 -> 27), so on a",
         "real org (whistlebird_test: ~47) this endpoint issues ~100 queries per request",
         "and a fixture-calibrated ceiling will never see it. Fixing that means one",
-        "multi-root traverse() instead of one per root -- see the review notes."
+        "multi-root traverse() instead of one per root -- see the review notes.",
+        "2026-12-01 recalibration (PERF-SQLPROF-DETECT): queries.budget 11 -> 22. Every main run on record (from 2026-09-29) and three local runs read 22. The growth since the 2026-09-04 calibration comes from the module checks added since then: compliance, excise, sites, tastings and stocktake each add their own statements, visible as distinct shapes in the profile (bize_dev run 675). One of them repeats: compliance_profiles runs 9 times a request and is listed as an N+1 candidate in .agents/reports/perf/sql-detect-2026-12-01.md. Pinned at what is observed, as known debt. Cold (no cache row) it runs 58 statements, and 470 on the 10x dataset."
       ],
       "queries": {
-        "budget": 11,
+        "budget": 22,
         "ceiling": 60
       },
       "backend_ms": {
@@ -137,10 +152,11 @@
         "route's fixture query count barely moved (38 -> 39 on a cold miss). The point of",
         "the change is that the count NO LONGER SCALES with expired-material history --",
         "measured warm on whistlebird_test: ~660ms -> ~100ms. queries.budget carries",
-        "headroom for the cold-miss bookkeeping; ceiling stays where only an N+1 lands."
+        "headroom for the cold-miss bookkeeping; ceiling stays where only an N+1 lands.",
+        "2026-12-01 recalibration (PERF-SQLPROF-DETECT): queries.budget 44 -> 41, a tightened ratchet. Main dropped from 44 to 41 at 3672817f (Merge feature/be-cache, !779), and every main run since then, plus three local runs, reads 41."
       ],
       "queries": {
-        "budget": 44,
+        "budget": 41,
         "ceiling": 60
       }
     },
@@ -160,15 +176,53 @@
         "11.5). queries.budget is PINNED at the observed 11 as a ratchet -- it must only",
         "ever go down; backend_ms.budget is ~4x the worst median (4 x 14.7). Ceilings are",
         "unchanged: the 25-query ceiling still trips if the bounded (<=20) active-execution",
-        "fetch regresses into a per-row N+1."
+        "fetch regresses into a per-row N+1.",
+        "2026-12-01 recalibration (PERF-SQLPROF-DETECT): queries.budget 11 -> 12, with the cause identified. The SQL profile (bize_dev run 675) shows 12 distinct statements, each run once, so there is no N+1. The 12th is the per-request role lookup (users.role, custom_role_id ... org_roles) that custom roles (93c624f7, plan 0.4c, 2026-09-28) added to every authenticated request. Every main run on record (from 2026-09-29) and three local runs read 12. The 25-query ceiling is unchanged."
       ],
       "queries": {
-        "budget": 11,
+        "budget": 12,
         "ceiling": 25
       },
       "backend_ms": {
         "budget": 60,
         "ceiling": 1000
+      }
+    },
+    "/api/core/inventory": {
+      "_why": [
+        "Added 2026-12-01 by PERF-SQLPROF-DETECT. This route had no override, so it was measured against the",
+        "default api budget of 15 and read over budget on every main run (21; it flipped between 20 and",
+        "21 on 2026-11-18 at b97a3369, 637b1d44 and 636872bc, then settled on 21). Known debt, pinned",
+        "at the observed 21 as a ratchet: three local runs read 21. The sweep measures 38-60",
+        "statements per request with a 9x repeat on the 10x dataset (sql-detect-2026-12-01.md).",
+        "The ceiling stays at the default 60."
+      ],
+      "queries": {
+        "budget": 21,
+        "ceiling": 60
+      }
+    },
+    "/api/crm/overview": {
+      "_why": [
+        "Added 2026-12-01 by PERF-SQLPROF-DETECT. This route was measured against the default api",
+        "budget of 15 and read 21 on every main run on record (from 2026-09-29) and on three",
+        "local runs. Known debt, pinned at 21 as a ratchet. The ceiling stays at the default 60."
+      ],
+      "queries": {
+        "budget": 21,
+        "ceiling": 60
+      }
+    },
+    "/core/settings": {
+      "_why": [
+        "Added 2026-12-01 by PERF-SQLPROF-DETECT. The settings shell runs one statement more than the",
+        "other pages. Main history: 9 -> 6 at 99212be8 (feat/live-cogs-cost-ui), then +1 to 7 at",
+        "3f50d8f5 (producer-hub), the same step every page took. Pinned at 7. Three local runs read 7.",
+        "The ceiling stays at the default 20."
+      ],
+      "queries": {
+        "budget": 7,
+        "ceiling": 20
       }
     }
   },
@@ -183,6 +237,58 @@
         "/api/crm/tastings/choices",
         "/api/crm/tastings/{event_id}"
       ]
+    }
+  },
+  "detect": {
+    "_doc": [
+      "Advisory SQL detection (PERF-SQLPROF-DETECT, assessment 3c), read by scripts/sql_detect.py.",
+      "Every finding is a candidate and nothing here gates. The mr_perf query-count gate keeps its",
+      "own constants in tests/e2e/test_perf_budgets.py.",
+      "Runs are compared only within one (suite, dataset, cache_state). The baseline is the median",
+      "of up to baseline_runs earlier main runs: CI main runs, or local sweeps of a commit on",
+      "origin/main.",
+      "repeat: one statement shape run at least min_per_scope times inside one request or operation",
+      "  counts as an N+1 candidate. Counts within cluster_tolerance of each other form one loop body.",
+      "scaling: statements per call that grow by at least min_delta_statements AND by a factor of",
+      "  min_ratio between dataset tiers (fixture -> synthetic-10x) or DAG sizes.",
+      "slow: a fingerprint p95 at or over p95_ms. Below min_samples_for_p95 the max is used",
+      "  and labelled as such.",
+      "sql_share: SQL p50 at or over min_share of the wall p50, for scopes of at least min_wall_ms.",
+      "regression: statements over max(median x queries_ratio, median + queries_abs), the same",
+      "  rule as the gate. Timings are listed when they move by timing_report_ratio and",
+      "  timing_min_ms. They are never gated.",
+      "Set from the 2026-12-01 sweep so the known hotspots surface (sales reconcile 3 per invoice,",
+      "FIFO 9 per lot, costing stock-value 183 repeats) and per-request noise below 5 repeats",
+      "does not."
+    ],
+    "baseline_runs": 20,
+    "repeat": {
+      "min_per_scope": 5,
+      "cluster_tolerance": 0.05
+    },
+    "scaling": {
+      "min_delta_statements": 5,
+      "min_ratio": 1.5
+    },
+    "slow": {
+      "p95_ms": 50,
+      "min_samples_for_p95": 20
+    },
+    "sql_share": {
+      "min_share": 0.6,
+      "min_wall_ms": 25
+    },
+    "regression": {
+      "queries_ratio": 1.25,
+      "queries_abs": 2,
+      "timing_report_ratio": 1.5,
+      "timing_min_ms": 5
+    },
+    "report": {
+      "top_scopes": 15,
+      "top_fingerprints": 15,
+      "top_candidates": 20,
+      "top_deltas": 20
     }
   }
 }

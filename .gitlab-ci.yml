@@ -481,8 +481,31 @@ mr_e2e:
 # see tests/e2e/test_perf_budgets.py). Both need the BIZE_METRICS_* CI/CD variables and a
 # runner that can reach the DB; without them they still run and just record nothing, and
 # mr_perf is advisory (allow_failure) until the baseline has enough history to trust.
+# PERF-SQLPROF-DETECT: the perf jobs (and only they) start their own postgres:16 with
+# pg_stat_statements preloaded; test_perf_budgets.py diffs it around the run (advisory) and
+# leaves perf-pgss.json. Other jobs' services and the shared local :8401 are untouched.
+.perf_pgss_service: &perf_pgss_service
+  services:
+    - name: postgres:16
+      alias: postgres
+      command: ["postgres", "-c", "max_connections=200", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "track_io_timing=on"]
+
 mr_perf:
   extends: mr_e2e
+  <<: *perf_pgss_service
+  variables:
+    ENVIRONMENT: test
+    GIT_DEPTH: 0
+    POSTGRES_DB: workflow-engine-test
+    POSTGRES_USER: workflow_rw
+    POSTGRES_PASSWORD: secret
+    POSTGRES_HOST_AUTH_METHOD: trust
+    PERF_PG_STAT_STATEMENTS: "1"
+  artifacts:
+    when: always
+    expire_in: 2 weeks
+    paths:
+      - perf-pgss.json
   script:
     - E2E_ALLOW_TEST_INPROCESS=1 ENVIRONMENT=test uv run pytest tests/e2e/test_perf_budgets.py -v
   only:
@@ -491,6 +514,20 @@ mr_perf:
 
 perf_baseline:
   extends: mr_e2e
+  <<: *perf_pgss_service
+  variables:
+    ENVIRONMENT: test
+    GIT_DEPTH: 0
+    POSTGRES_DB: workflow-engine-test
+    POSTGRES_USER: workflow_rw
+    POSTGRES_PASSWORD: secret
+    POSTGRES_HOST_AUTH_METHOD: trust
+    PERF_PG_STAT_STATEMENTS: "1"
+  artifacts:
+    when: always
+    expire_in: 2 weeks
+    paths:
+      - perf-pgss.json
   before_script:
     - *install_uv
     - uv sync --extra dev

@@ -130,8 +130,8 @@ def _e2e_skip_reason() -> str | None:
 
     from app.utils.config_loader import config
 
-    db_host = config.get("database", "host")
-    db_port = int(config.get("database", "port"))
+    db_host = config.db_host  # honours the sweep's private-server override (config_loader)
+    db_port = config.db_port
     if not _tcp_open(db_host, db_port):
         return (
             f"test database is not listening on {db_host}:{db_port} — "
