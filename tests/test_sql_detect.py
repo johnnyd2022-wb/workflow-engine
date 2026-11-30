@@ -339,3 +339,22 @@ def test_private_db_override_only_moves_a_private_local_db(monkeypatch, env, wor
         assert got == expected
     else:
         assert got != ("127.0.0.1", 55432)
+
+
+def test_timings_compare_only_runs_on_the_same_db_server():
+    runs = [
+        {**_run(1, main=True), "config": None},  # shared server (older runs have no db_server)
+        {**_run(2), "config": {"db_server": "throwaway-pgss"}},
+    ]
+    plan = d.heads_and_baselines(runs, lambda r: r["is_main"])
+    results = [
+        {"run_id": 1, "scope": "s", "kind": "api", "metric": "queries", "value": 10.0},
+        {"run_id": 1, "scope": "s", "kind": "api", "metric": "http_p50_ms", "value": 20.0},
+        {"run_id": 2, "scope": "s", "kind": "api", "metric": "queries", "value": 20.0},
+        {"run_id": 2, "scope": "s", "kind": "api", "metric": "http_p50_ms", "value": 90.0},
+    ]
+    out = d.analyse({"plan": plan, "results": results, "profile": [], "texts": {}}, CFG)
+    delta = out["deltas"][0]
+    assert delta["timing_baseline_runs"] == []
+    assert delta["scopes"]["timings"] == []  # a cold throwaway server is not a timing regression
+    assert [r["scope"] for r in delta["scopes"]["queries"]] == ["s"]  # counts still compare

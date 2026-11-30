@@ -92,6 +92,11 @@ def _median(values: list[float]) -> float | None:
 # --------------------------------------------------------------------------------------
 
 
+def db_server(run: dict[str, Any]) -> str:
+    """The DB server class a run measured against (``config.db_server``; older runs used the shared server)."""
+    return ((run.get("config") or {}).get("db_server")) or "shared-test-server"
+
+
 def heads_and_baselines(runs: list[dict[str, Any]], main_eligible, *, baseline_runs: int = 20) -> list[dict[str, Any]]:
     """For each partition: the newest run (head) and up to ``baseline_runs`` earlier main-eligible runs.
 
@@ -303,7 +308,11 @@ def _over(value: float, median: float, cfg: dict[str, Any]) -> bool:
 
 
 def scope_regressions(
-    head: dict[str, dict[str, float]], baseline: list[dict[str, dict[str, float]]], cfg: dict[str, Any]
+    head: dict[str, dict[str, float]],
+    baseline: list[dict[str, dict[str, float]]],
+    cfg: dict[str, Any],
+    *,
+    timing_baseline: list[dict[str, dict[str, float]]] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Per-scope statement-count regressions (the gate's own 25% / +2 rule) and timing deltas (reported only).
 
@@ -330,7 +339,11 @@ def scope_regressions(
         elif q is not None and med is not None and _over(med, q, cfg):
             out["improved"].append({"scope": scope, "baseline": med, "head": q, "runs": len(past_q)})
         for metric in ("sql_p50_ms", "http_p50_ms", "op_p50_ms", "backend_ms"):
-            past = [b[scope][metric] for b in baseline if metric in b.get(scope, {})]
+            past = [
+                b[scope][metric]
+                for b in (baseline if timing_baseline is None else timing_baseline)
+                if metric in b.get(scope, {})
+            ]
             if metric not in m or not past:
                 continue
             base_ms = _median(past)
@@ -592,8 +605,16 @@ def analyse(data: dict[str, Any], cfg: dict[str, Any], *, api_endpoints: dict[st
             "baseline_runs": [b["id"] for b in base],
             "baseline_commit": base[0]["commit_sha"] if base else None,
         }
+        # Timings only against runs on the same kind of DB server (a throwaway pg_stat_statements container is
+        # cold and slower): statement counts don't depend on it, so they use the whole baseline.
+        same_server = [b for b in base if db_server(b) == db_server(head)]
+        entry["timing_baseline_runs"] = [b["id"] for b in same_server]
+        entry["db_server"] = db_server(head)
         entry["scopes"] = scope_regressions(
-            scope_queries(results_by_run[head["id"]]), [scope_queries(results_by_run[b["id"]]) for b in base], cfg
+            scope_queries(results_by_run[head["id"]]),
+            [scope_queries(results_by_run[b["id"]]) for b in base],
+            cfg,
+            timing_baseline=[scope_queries(results_by_run[b["id"]]) for b in same_server],
         )
         if head["suite"] != BUDGET_SUITE:
             entry["fingerprints"] = fingerprint_regressions(

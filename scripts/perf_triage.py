@@ -548,6 +548,11 @@ def render_sql(sql: dict) -> str:
                 else ""
             )
         )
+        if d.get("timing_baseline_runs") is not None and len(d["timing_baseline_runs"]) < len(d["baseline_runs"]):
+            w(
+                f"Timings compared with {len(d['timing_baseline_runs'])} of those runs only: the head ran on "
+                f"`{d['db_server']}`, and timings are compared only on the same kind of DB server."
+            )
         if d.get("commits"):
             w("")
             w("Commits since the newest baseline run (first parent, newest first):")
