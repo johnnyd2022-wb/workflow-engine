@@ -42,6 +42,7 @@ def _month_bounds(today: date) -> tuple[date, date, date]:
     "home_sales_figures",
     depends_on=("xero_invoices", "xero_credit_notes", "costing_settings"),
     version=1,
+    requires=("sales.view",),
 )
 def home_sales_figures(session, org_id: UUID, *, today: date) -> dict:
     """Revenue this month and last (Decimal, ex GST, base currency), receivables, and daily MTD rows."""
