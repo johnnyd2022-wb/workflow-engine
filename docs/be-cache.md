@@ -51,7 +51,8 @@ invalidates anything itself.
 2. Run `python3 scripts/cache_graph.py`. It infers what the code reads. Any table not yet trigger-covered
    is reported as `Uncovered writer`, together with its writers.
 3. For each new table, add a migration that installs its two triggers (the deferred `cache_gen` row
-   trigger and `cache_gen_trunc`) and lists the table in `CACHE_GENERATION_TABLES_ADDED`. Copy the
+   trigger and `cache_gen_trunc`), lists the table in `CACHE_GENERATION_TABLES_ADDED`, and rotates
+   `cache_meta.incarnation` in both `upgrade()` and `downgrade()` (as `cache_generations_003` does). Copy the
    per-table block from `generation_triggers_sql` in `cache_generations_001`; the trigger *functions*
    already exist. This is the one deliberate copy: migrations in this repo never import app code, so
    history can't change under them. The analyser checks the declaration, and
@@ -152,7 +153,10 @@ once per transaction, under that counter row's lock. `TRUNCATE` bumps a nil-org 
   (`private_writes`). Its view includes changes the counter doesn't show yet.
 - **Rollback.** A rolled-back transaction never bumps anything (the trigger runs at commit).
 - **Installs.** `cache_meta.incarnation` is a new random id per install and part of every token: after a
-  downgrade and upgrade no old key is ever asked for again.
+  downgrade and upgrade no old key is ever asked for again. Every later trigger migration
+  (`cache_generations_002`, `_003`, and any new one) rotates it in both `upgrade()` and `downgrade()`, so a
+  partial downgrade, a write while its triggers are gone, and a re-upgrade can't revive a key either
+  (review M2 of MR !782; `tests/test_be_cache_review.py`). Copy that line into a new trigger migration.
 - **Every writer is covered** (ORM, bulk `query.update()`, raw SQL, `COPY`, scripts, cascades, the future Go
   service), because the triggers are in Postgres. `tests/test_be_cache.py` checks the catalogue: each trigger
   is enabled, deferred, wired to the right function and fires on the right events. The analyser checks the
@@ -227,6 +231,8 @@ today's load, never more.
   ini, then restart. Every read computes from Postgres exactly as before. No data to clean up.
 - **be-cache misbehaving:** `docker stop be-cache-prod`. The circuit opens and reads compute (one 100 ms
   timeout per process per 10 s).
+- **Partial downgrade** (to `cache_generations_002` or `_001`): safe with the cache on. The migration
+  rotates the incarnation both ways, so every key from before is retired.
 - **Full removal:** `alembic downgrade` past `cache_generations_001` drops the triggers, tables and
   sequence. The cache should be off first; otherwise every read logs `cache.generation_unavailable` and
   computes.

@@ -3,7 +3,9 @@
 ``sales_overview_analytics`` also reads Xero invoice lines, product mappings, Xero contacts and the sales
 traceability settings. Their writers are the Xero sync, mapping and contact edits, the settings page and
 seed/maintenance scripts (all listed by scripts/cache_graph.py); the deferred row trigger from
-cache_generations_001 covers every one of them at commit, including raw SQL and COPY. Reversible and additive.
+cache_generations_001 covers every one of them at commit, including raw SQL and COPY. Reversible and
+additive. Both directions rotate ``cache_meta.incarnation``, so no key survives a partial downgrade and
+re-upgrade.
 """
 
 from alembic import op
@@ -20,6 +22,11 @@ CACHE_GENERATION_TABLES_ADDED = (
     "xero_contacts",
     "crm_sales_traceability_config",
 )
+
+# Review M2 of MR !782: while this migration's triggers are absent, writes to its tables bump nothing, so a
+# token from before a downgrade would equal the token after the re-upgrade and serve a value cached before
+# the downgrade. A new incarnation on every crossing of this revision (either way) retires every key.
+_ROTATE_INCARNATION = "UPDATE cache_meta SET incarnation = gen_random_uuid() WHERE id = 1"
 
 
 def _create_sql(tables) -> str:
@@ -43,7 +50,9 @@ def _drop_sql(tables) -> str:
 
 def upgrade():
     op.execute(_create_sql(CACHE_GENERATION_TABLES_ADDED))
+    op.execute(_ROTATE_INCARNATION)
 
 
 def downgrade():
     op.execute(_drop_sql(CACHE_GENERATION_TABLES_ADDED))
+    op.execute(_ROTATE_INCARNATION)

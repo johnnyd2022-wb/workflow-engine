@@ -6,7 +6,8 @@ nothing. Rows are rewritten only by maintenance scripts (the Whistlebird timesta
 scripts/cache_graph.py); those statements now bump the org's generation at commit like any covered table,
 through the deferred row trigger from cache_generations_001.
 
-Reversible and additive.
+Reversible and additive. Both directions rotate ``cache_meta.incarnation``, so no key survives a
+partial downgrade and re-upgrade.
 """
 
 from alembic import op
@@ -20,6 +21,11 @@ depends_on = None
 # their inserts are covered by a sequence token.
 CACHE_GENERATION_UPDATE_DELETE_TABLES_ADDED = ("entity_events",)
 
+# Review M2 of MR !782: while this migration's triggers are absent, writes to its tables bump nothing, so a
+# token from before a downgrade would equal the token after the re-upgrade and serve a value cached before
+# the downgrade. A new incarnation on every crossing of this revision (either way) retires every key.
+_ROTATE_INCARNATION = "UPDATE cache_meta SET incarnation = gen_random_uuid() WHERE id = 1"
+
 
 def upgrade():
     op.execute(
@@ -30,9 +36,11 @@ def upgrade():
             FOR EACH STATEMENT EXECUTE FUNCTION cache_generation_bump_all();
         """
     )
+    op.execute(_ROTATE_INCARNATION)
 
 
 def downgrade():
     op.execute(
         "DROP TRIGGER IF EXISTS cache_gen ON entity_events; DROP TRIGGER IF EXISTS cache_gen_trunc ON entity_events;"
     )
+    op.execute(_ROTATE_INCARNATION)
