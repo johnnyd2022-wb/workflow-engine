@@ -23,8 +23,19 @@ DEV_SECRET_KEY = "dev-secret-key-change-in-production"
 class Config:
     """Configuration loader for environment-specific settings"""
 
+    @property
+    def backend_transport(self) -> BackendTransport:
+        """The PostgreSQL and be-cache transport (BE_BACKEND_TRANSPORT), read once per Config.
+
+        Lazily created so a Config built without __init__ (tests use Config.__new__) still has one.
+        """
+        transport = getattr(self, "_backend_transport", None)
+        if transport is None:
+            transport = self._backend_transport = BackendTransport.from_environment()
+        return transport
+
     def __init__(self):
-        self.backend_transport = BackendTransport.from_environment()
+        self._backend_transport: BackendTransport | None = BackendTransport.from_environment()
         self.config = configparser.ConfigParser()
         self.environment = os.getenv("ENVIRONMENT", "local")
         self._keepass_creds: dict | None = None
