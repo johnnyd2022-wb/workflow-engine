@@ -20,6 +20,8 @@ OUTCOMES = (
     "lock_wait_timeout",  # waited, the value never arrived, computed anyway
     "decode_error",  # a stored value was unsigned, oversized or unreadable: treated as a miss
     "private_writes",  # the transaction had written: computed for it alone, nothing read or stored
+    "foreign_org",  # the computed value held another org's org_id: returned, never stored (alert)
+    "denied",  # the caller lacked a permission the cache requires: refused before any read
 )
 
 _lock = threading.Lock()
