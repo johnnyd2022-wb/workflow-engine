@@ -90,3 +90,49 @@ def test_parse_learned_rules_extracts_id_and_provenance():
 
 def test_parse_empty_is_no_rules():
     assert rc.parse_learned_rules("rules:\n") == []
+
+
+def test_parse_reads_each_rules_languages():
+    text = """rules:
+  - id: py-rule
+    languages: [python]
+    patterns:
+      - pattern: foo(...)
+  - id: js-rule
+    languages: [javascript, typescript]
+    pattern: bar()
+"""
+    rules = rc.parse_learned_rules(text)
+    assert rules[0].languages == ("python",)
+    assert rules[1].languages == ("javascript", "typescript")
+
+
+def test_tested_rules_gates_performance_python_rules_and_skips_its_js_rules():
+    """performance.yml's Python rules are held to fixtures; its JS rules are not (yet).
+
+    Pins the wiring, not just the parser: if performance.yml dropped out of
+    TESTED_RULE_FILES, its five Python rules would silently stop being proven again."""
+    configs, rules = rc.tested_rules()
+    ids = {r.rule_id for r in rules}
+    perf = rc.REPO_ROOT / ".semgrep" / "rules" / "performance.yml"
+    assert perf in configs
+    assert {
+        "sqlalchemy-query-in-for-loop",
+        "repository-get-in-for-loop",
+        "sqlalchemy-all-without-limit",
+        "linear-search-in-sort-key",
+        "orm-relationship-access-in-loop",
+    } <= ids
+    assert "promise-all-map-individual-fetch" not in ids
+    assert "setinterval-result-discarded" not in ids
+    # every learned rule is still gated
+    learned = rc.parse_learned_rules(rc.RULES_FILE.read_text(encoding="utf-8"))
+    assert {r.rule_id for r in learned} <= ids
+
+
+def test_tested_rules_have_fixture_pairs_on_disk():
+    """Every gated rule resolves to a vulnerable/fixed pair, so verify can't pass by omission."""
+    _, rules = rc.tested_rules()
+    for rule in rules:
+        vuln, fixed = rc.resolve_fixtures(rule)
+        assert vuln is not None and fixed is not None, rule.rule_id
