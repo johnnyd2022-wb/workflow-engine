@@ -9,6 +9,7 @@ SQL, fingerprint drift and the merge-target diff. The last test runs it on this 
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -228,6 +229,17 @@ def test_an_unresolved_call_fails_until_it_is_reviewed(tmp_path):
     for bid in lock["caches"]["inventory_summary"]["reviewed"]:
         lock["caches"]["inventory_summary"]["reviewed"][bid] = {"reason": "reads nothing", "targets": []}
     lock_path.write_text(json.dumps(lock))
+    # ...and the call sites it covers (review M1 of MR !782).
+    missing_calls = [p for p in problems(root, "inventory_summary") if p["kind"] == "review-format"]
+    assert len(missing_calls) == 2 and all("does not name its call sites" in p["message"] for p in missing_calls)
+    calls = {p["message"].split(": ", 1)[1]: p["calls"] for p in missing_calls}
+    assert calls == {
+        "reflection: getattr(...) @ inventory_summary": ["getattr(session, 'custom_' + str(org_id))"],
+        "dynamic-call: handler(...) (a value, not a known function) @ inventory_summary": ["handler()"],
+    }
+    for bid, sites in calls.items():
+        lock["caches"]["inventory_summary"]["reviewed"][bid]["calls"] = sites
+    lock_path.write_text(json.dumps(lock))
     assert problems(root, "inventory_summary") == []
 
 
@@ -260,7 +272,11 @@ def test_a_reviewed_boundarys_targets_are_traversed_and_fingerprinted(tmp_path):
     (bid,) = [p["message"].removeprefix("Unresolved: ") for p in problems(root, "inventory_summary")]
     lock_path = root / cache_graph.LOCK_REL
     lock = json.loads(lock_path.read_text())
-    lock["caches"]["inventory_summary"]["reviewed"][bid] = {"reason": "a Total", "targets": ["app.stock:Total.add"]}
+    lock["caches"]["inventory_summary"]["reviewed"][bid] = {
+        "reason": "a Total",
+        "targets": ["app.stock:Total.add"],
+        "calls": ["make().add(1)"],
+    }
     lock_path.write_text(json.dumps(lock))
     c = cache_graph.analyse(root)["caches"]["inventory_summary"]
     assert "Total.add" in c["functions"]  # traversed
@@ -275,6 +291,114 @@ def test_a_reviewed_boundarys_targets_are_traversed_and_fingerprinted(tmp_path):
     assert "Reviewed target does not exist: app.stock:Nope.add" in {
         x["message"] for x in problems(root, "inventory_summary")
     }
+
+
+MASKED = {
+    "app/stock.py": """
+        from app.core.cache import cached
+        from app.models import Item, Order
+
+        class OrderRepo:
+            def __init__(self, session):
+                self.session = session
+
+            def get(self, org_id):  # a data-touching .get makes every .get on an unknown receiver unresolved
+                return self.session.query(Order).filter(Order.org_id == org_id).first()
+
+        def summarise(d):
+            return d["name"].get("after", "?"), d["status"].get("after", "?")
+
+        @cached("inventory_summary", depends_on=("items",))
+        def inventory_summary(session, org_id, diff):
+            return summarise(diff), session.query(Item).count()
+    """,
+}
+MASKED_BID = "dispatch: .get(...) on an unknown receiver; app candidates that touch data: OrderRepo.get @ summarise"
+
+
+def _review_masked(root: Path) -> Path:
+    lock_path = root / cache_graph.LOCK_REL
+    lock = json.loads(lock_path.read_text())
+    lock["caches"]["inventory_summary"]["reviewed"][MASKED_BID] = {
+        "reason": "the receivers are values inside an event's JSON diff; dict.get reads no data",
+        "targets": [],
+        "calls": ["d['name'].get('after', '?')", "d['status'].get('after', '?')"],
+    }
+    lock_path.write_text(json.dumps(lock))
+    return lock_path
+
+
+@pytest.mark.parametrize(
+    "new_call",
+    [
+        # the reviewer's mutation (MR !782 M1): a repository reached through a dict, same method name
+        'repos = {"s": OrderRepo(d)}\n    _flag = repos["s"].get(1)',
+        # a second call with exactly the text of a reviewed one is still a new site
+        'd["name"].get("after", "?")',
+    ],
+)
+def test_a_review_covers_its_call_sites_not_every_later_call_of_the_same_kind(tmp_path, new_call):
+    root = make_repo(tmp_path, MASKED)
+    _review_masked(root)
+    assert problems(root, "inventory_summary") == []
+    p = root / "app/stock.py"
+    p.write_text(p.read_text().replace("def summarise(d):\n", f"def summarise(d):\n    {new_call}\n"))
+    # The documented "review, then --write" step refreshes the fingerprint but never edits a review, so the
+    # new site must keep the run red.
+    assert cache_graph.main(["--root", str(root), "--write"]) == 1
+    probs = problems(root, "inventory_summary")
+    changed = [x for x in probs if x["kind"] == "review-sites-changed"]
+    assert len(changed) == 1 and changed[0]["message"].startswith(f"Reviewed call sites changed: {MASKED_BID}; new: ")
+    assert cache_graph.main(["--root", str(root)]) == 1
+    # Reviewing the new site (adding it to "calls") is what turns it green again.
+    lock_path = root / cache_graph.LOCK_REL
+    lock = json.loads(lock_path.read_text())
+    lock["caches"]["inventory_summary"]["reviewed"][MASKED_BID]["calls"] = changed[0]["calls"]
+    lock_path.write_text(json.dumps(lock))
+    assert [x["kind"] for x in problems(root, "inventory_summary") if x["kind"] != "unresolved"] == []
+
+
+def test_a_removed_call_site_also_needs_the_review_updated(tmp_path):
+    root = make_repo(tmp_path, MASKED)
+    _review_masked(root)
+    p = root / "app/stock.py"
+    p.write_text(p.read_text().replace(', d["status"].get("after", "?")', ""))
+    cache_graph.write_lock(root, cache_graph.analyse(root))
+    (changed,) = [x for x in problems(root, "inventory_summary") if x["kind"] == "review-sites-changed"]
+    assert changed["message"].endswith("; gone: d['status'].get('after', '?')")
+
+
+def test_the_reviewers_masked_get_in_home_activity_fails_after_write(tmp_path):
+    """MR !782 M1 on the real tree: a new SettingsRepository(...).get in _dashboard_event_log_period, then --write."""
+    root = tmp_path / "repo"
+    for d in cache_graph.SCAN_DIRS:
+        if (REPO / d).is_dir():
+            shutil.copytree(
+                REPO / d,
+                root / d,
+                ignore=lambda _dir, names: [
+                    n for n in names if not n.endswith((".py", ".json")) and "." in n or n == "__pycache__"
+                ],
+            )
+    rel = "app/features/dashboard/routes/dashboard_routes.py"
+    src = (root / rel).read_text()
+    assert src.count("    raw_total = q.count()\n") == 1
+    (root / rel).write_text(
+        src.replace(
+            "    raw_total = q.count()\n",
+            "    raw_total = q.count()\n"
+            '    repos = {"s": SettingsRepository(session)}\n'
+            '    _flag = repos["s"].get(org_id)\n',
+        )
+    )
+    assert cache_graph.main(["--root", str(root), "--write"]) == 1
+    c = cache_graph.analyse(root)["caches"]["home_activity"]
+    assert any(
+        p["kind"] == "review-sites-changed"
+        and "@ _dashboard_event_log_period" in p["message"]
+        and p["message"].endswith("new: repos['s'].get(org_id)")
+        for p in c["problems"]
+    ), c["problems"]
 
 
 def test_recursion_terminates_and_still_finds_reads_inside_the_cycle(tmp_path):

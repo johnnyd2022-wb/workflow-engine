@@ -57,9 +57,14 @@ invalidates anything itself.
    history can't change under them. The analyser checks the declaration, and
    `tests/test_be_cache.py::test_every_dependency_table_carries_working_generation_triggers` checks the
    catalogue (enabled, deferred, right function, right events).
-4. Review any `Unresolved` items. Each review in `graph_lock.json` is `{"reason": ..., "targets": [...]}`:
-   the functions the boundary really reaches (`[]` only for library receivers), which the analyser then
-   traverses and fingerprints. Then `--write` the fingerprint.
+4. Review any `Unresolved` items. Each review in `graph_lock.json` is
+   `{"reason": ..., "targets": [...], "calls": [...]}`. `targets` are the functions the boundary really
+   reaches (`[]` only for library receivers), which the analyser then traverses and fingerprints. `calls`
+   is the source text of every call site the review covers (the analyser prints the list to copy). A
+   review covers those sites only: a later call of the same kind in the same function, even one with the
+   same text, fails as `Reviewed call sites changed` until you review it and add it. `--write` refreshes
+   fingerprints and never edits a review, so it can't turn a new site green. Then `--write` the
+   fingerprint.
 5. Tests: import `be_cache` and `assert_reads_within_declaration` from `tests/cache_support.py`. Write a
    reference-equality test (cold, warm, off), a write-then-read test per dependency table, and an isolation
    test. The registry-wide checks (triggers, analyser, fingerprints) already cover the new cache.
@@ -245,6 +250,7 @@ and constant `text()` SQL, and finds writers across `app/`, `scripts/` and `bize
 | `Missing declared dependency: <t>` | code on the root's paths reads `<t>`; the chain is printed | add it to `depends_on` and install triggers on it in a migration |
 | `Uncovered writer: <fn> -> <op> <t>` | `<t>` has no generation triggers | add `<t>` to `CACHE_GENERATION_TABLES_ADDED` in a new migration |
 | `Unresolved: <kind>: ... @ <fn>` | a dynamic call, reflection, dynamic SQL, external I/O, clock or config read | make it resolvable, or review it and record why under `reviewed` in `graph_lock.json` |
+| `Reviewed call sites changed: <id>; new: ...` | a reviewed boundary now has a call site its review doesn't list (or lost one) | review the new call, then set the entry's `calls` to the printed list; `--write` won't do it for you |
 | `Nested cache` | a root reaches another root | call `.uncached()` or merge them |
 | `Fingerprint drift` | the root's transitive code changed | review, then `--write`. The fingerprint is in the key, so new code gets new keys on deploy. Bump `version` when only the data's meaning changed |
 

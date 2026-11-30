@@ -23,6 +23,8 @@ It then fails (exit 1) when:
   1. code reads a table the root does not declare in ``depends_on``  -> "Missing declared dependency"
   2. a declared or inferred table has no generation triggers         -> "Uncovered writer" for each writer
   3. an unresolved boundary on a root's paths is not reviewed        -> "Unresolved"
+     or its call sites differ from the ones the review lists         -> "Reviewed call sites changed"
+     (a review names each call it covers; ``--write`` never edits reviews, so a new site stays red)
   4. a cached root reaches another cached root                       -> "Nested cache"
   5. the root's transitive code changed but graph_lock.json did not  -> "Fingerprint drift"
      (``--write`` refreshes it. The fingerprint is in every cache key, so changed code gets new keys on the
@@ -58,7 +60,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -385,9 +387,9 @@ class Facts:
     calls: list = field(default_factory=list)  # (callee qual, line)
     reads: list = field(default_factory=list)  # (table, line, how)
     writes: list = field(default_factory=list)  # (table, line, op)
-    unresolved: list = field(default_factory=list)  # (kind, detail, line)
+    unresolved: list = field(default_factory=list)  # (kind, detail, line, call source text)
     cached_calls: list = field(default_factory=list)
-    dispatch: list = field(default_factory=list)  # (method name, candidate quals, line)
+    dispatch: list = field(default_factory=list)  # (method name, candidate quals, line, call source text)
 
 
 class FunctionAnalyzer(ast.NodeVisitor):
@@ -396,6 +398,7 @@ class FunctionAnalyzer(ast.NodeVisitor):
         self.local_imports: dict = {}
         self.types: dict[str, str] = {}  # local -> class qual or "builtin:<t>"
         self.model_vars: dict[str, str] = {}  # local -> model qual
+        self._call_stack: list = []
         self.nested_defs = {
             n.name
             for n in ast.walk(func.node)
@@ -658,7 +661,28 @@ class FunctionAnalyzer(ast.NodeVisitor):
                     pass
         self.generic_visit(node)
 
+    # -- call sites ----------------------------------------------------------------------------------
+    # Every unresolved boundary carries the source text of the call it came from, so a review can be
+    # pinned to the exact call sites it covers (review M1 of MR !782): a later call of the same kind in
+    # the same function is a new site, not one the review already excused.
+    def _site(self) -> str:
+        node = self._call_stack[-1] if self._call_stack else None
+        return " ".join(ast.unparse(node).split()) if node is not None else ""
+
+    def _unresolved(self, item: tuple) -> None:
+        self.facts.unresolved.append((*item, self._site()))
+
+    def _dispatch(self, item: tuple) -> None:
+        self.facts.dispatch.append((*item, self._site()))
+
     def visit_Call(self, node):
+        self._call_stack.append(node)
+        try:
+            self._visit_call(node)
+        finally:
+            self._call_stack.pop()
+
+    def _visit_call(self, node):
         f = node.func
         line = node.lineno
         # --- builtins & reflection
@@ -672,7 +696,7 @@ class FunctionAnalyzer(ast.NodeVisitor):
             if f.id in {"getattr"} and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant):
                 self.generic_visit(node)  # getattr(x, "const", default): an attribute read
                 return
-            self.facts.unresolved.append(("reflection", f"{f.id}(...)", line))
+            self._unresolved(("reflection", f"{f.id}(...)", line))
             self.generic_visit(node)
             return
         # --- another cached function's helpers: .uncached() is its plain body (traverse it);
@@ -699,9 +723,9 @@ class FunctionAnalyzer(ast.NodeVisitor):
             elif isinstance(arg, ast.JoinedStr):
                 consts = "".join(v.value for v in arg.values if isinstance(v, ast.Constant))
                 self._sql(consts, line)
-                self.facts.unresolved.append(("dynamic-sql", 'text(f"...") with interpolated parts', line))
+                self._unresolved(("dynamic-sql", 'text(f"...") with interpolated parts', line))
             else:
-                self.facts.unresolved.append(("dynamic-sql", "text(<expression>)", line))
+                self._unresolved(("dynamic-sql", "text(<expression>)", line))
             self.generic_visit(node)
             return
         # --- core update/delete/insert(Model)
@@ -743,18 +767,18 @@ class FunctionAnalyzer(ast.NodeVisitor):
             return
         # --- clock / config / external
         if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and (f.value.id, f.attr) in CLOCK_CALLS:
-            self.facts.unresolved.append(("clock", f"{f.value.id}.{f.attr}()", line))
+            self._unresolved(("clock", f"{f.value.id}.{f.attr}()", line))
         elif isinstance(f, ast.Name) and f.id in CLOCK_FUNCS:
-            self.facts.unresolved.append(("clock", f"{f.id}()", line))
+            self._unresolved(("clock", f"{f.id}()", line))
         if (
             isinstance(f, ast.Attribute)
             and isinstance(f.value, ast.Name)
             and f.value.id in CONFIG_NAMES
             and f.attr in CONFIG_ATTRS
         ):
-            self.facts.unresolved.append(("config", f"config.{f.attr}(...)", line))
+            self._unresolved(("config", f"config.{f.attr}(...)", line))
         if target and target.startswith("ext:") and target[4:].split(".")[0] in EXTERNAL_MODULES:
-            self.facts.unresolved.append(("external", target[4:], line))
+            self._unresolved(("external", target[4:], line))
         # --- app calls
         if target in self.ix.funcs:
             self.facts.calls.append((target, line))
@@ -774,7 +798,7 @@ class FunctionAnalyzer(ast.NodeVisitor):
             if f.id in self.nested_defs or hasattr(builtins, f.id):
                 return
             if f.id in self.params or f.id in self.types or True:
-                self.facts.unresolved.append(("dynamic-call", f"{f.id}(...) (a value, not a known function)", line))
+                self._unresolved(("dynamic-call", f"{f.id}(...) (a value, not a known function)", line))
             return
         if isinstance(f, ast.Attribute):
             name = f.attr
@@ -786,10 +810,10 @@ class FunctionAnalyzer(ast.NodeVisitor):
             candidates = self.ix.method_names.get(name, [])
             if not candidates:
                 return  # a library method (no app class defines it)
-            self.facts.dispatch.append((name, tuple(sorted(candidates)), line))
+            self._dispatch((name, tuple(sorted(candidates)), line))
             return
         if isinstance(f, (ast.Call, ast.Subscript, ast.Lambda)):
-            self.facts.unresolved.append(("dynamic-call", "a call on a computed value", line))
+            self._unresolved(("dynamic-call", "a call on a computed value", line))
 
     def _sql(self, sql: str, line: int):
         for m in SQL_WRITE.finditer(sql):
@@ -916,7 +940,7 @@ def analyse(root: Path, probes: tuple[str, ...] = ()) -> dict:
                     ok = False
                     break
         if ok:
-            for _name, cands, _line in fx.dispatch:
+            for _name, cands, _line, _call in fx.dispatch:
                 if not all(pure(c, stack + (q,)) for c in cands if c in ix.funcs):
                     ok = False
                     break
@@ -926,7 +950,7 @@ def analyse(root: Path, probes: tuple[str, ...] = ()) -> dict:
     def resolved_facts(q):
         fx = get_facts(q)
         if not getattr(fx, "_dispatch_done", False):
-            for name, cands, line in fx.dispatch:
+            for name, cands, line, call in fx.dispatch:
                 if all(pure(c) for c in cands if c in ix.funcs):
                     fx.calls.extend((c, line) for c in cands if c in ix.funcs)  # every candidate is data-free
                 else:
@@ -936,6 +960,7 @@ def analyse(root: Path, probes: tuple[str, ...] = ()) -> dict:
                             f".{name}(...) on an unknown receiver; app candidates that touch data: "
                             + ", ".join(_short(c) for c in cands if c in ix.funcs and not pure(c)),
                             line,
+                            call,
                         )
                     )
             fx._dispatch_done = True
@@ -986,7 +1011,7 @@ def analyse(root: Path, probes: tuple[str, ...] = ()) -> dict:
             """Functions a reviewed boundary in ``q`` reaches: traversed like calls, so their reads count and
             their code is in the fingerprint (review M4 of MR !779: a reviewed call must not hide code)."""
             out = []
-            for kind, detail, _line in resolved_facts(q).unresolved:
+            for kind, detail, _line, _call in resolved_facts(q).unresolved:
                 entry = reviewed.get(f"{kind}: {detail} @ {_short(q)}")
                 if not isinstance(entry, dict):
                     continue
@@ -1030,6 +1055,7 @@ def analyse(root: Path, probes: tuple[str, ...] = ()) -> dict:
 
         reads: dict[str, dict] = {}
         unresolved = []
+        site_calls: dict[str, list] = {}  # boundary id -> the source text of every call site behind it
         nested = []
         for q in order:
             fx = resolved_facts(q)
@@ -1038,8 +1064,9 @@ def analyse(root: Path, probes: tuple[str, ...] = ()) -> dict:
                 reads.setdefault(table, {"chains": set(), "sites": set()})
                 reads[table]["chains"].add(" -> ".join([*chain(q), table]))
                 reads[table]["sites"].add(f"{path}:{line} ({how})")
-            for kind, detail, line in fx.unresolved:
+            for kind, detail, line, call in fx.unresolved:
                 bid = f"{kind}: {detail} @ {_short(q)}"
+                site_calls.setdefault(bid, []).append(call)
                 unresolved.append({"id": bid, "kind": kind, "site": f"{path}:{line}", "chain": " -> ".join(chain(q))})
             # A call that reads through another cache (``inner(...)`` or ``inner.for_request(...)``); reaching
             # its body through ``inner.uncached(...)`` is ordinary traversal, not nesting.
@@ -1066,6 +1093,37 @@ def analyse(root: Path, probes: tuple[str, ...] = ()) -> dict:
                         "message": f"Reviewed entry needs a reason and its targets: {bid}",
                         "action": 'write {"reason": "...", "targets": ["module:Class.method", ...]} ([] only when '
                         "every receiver is a library object); the targets are traversed and fingerprinted",
+                    }
+                )
+        for bid, entry in sorted(reviewed.items()):
+            # A review covers the call sites it names, not the boundary id: the id has no receiver or line,
+            # so without this a new ``.get(...)`` on a data-reading receiver in the same function would be
+            # excused by an old review, and ``--write`` (which never edits reviews) would turn it green.
+            if not isinstance(entry, dict) or bid not in site_calls:
+                continue
+            current = sorted(site_calls[bid])
+            if not isinstance(entry.get("calls"), list):
+                problems.append(
+                    {
+                        "kind": "review-format",
+                        "message": f"Reviewed entry does not name its call sites: {bid}",
+                        "calls": current,
+                        "action": 'review each call and add "calls": ' + json.dumps(current),
+                    }
+                )
+            elif sorted(entry["calls"]) != current:
+                added = list((Counter(current) - Counter(entry["calls"])).elements())
+                gone = list((Counter(entry["calls"]) - Counter(current)).elements())
+                problems.append(
+                    {
+                        "kind": "review-sites-changed",
+                        "message": f"Reviewed call sites changed: {bid}"
+                        + (f"; new: {', '.join(added)}" if added else "")
+                        + (f"; gone: {', '.join(gone)}" if gone else ""),
+                        "calls": current,
+                        "action": 'review the new call(s), then set its "calls" to '
+                        + json.dumps(current)
+                        + " (--write never edits a review)",
                     }
                 )
         for target in sorted(set(review_problems)):
