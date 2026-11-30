@@ -909,8 +909,6 @@ def get_dashboard_summary():
 
     today = date.today()
     now_dt = datetime.now(_APP_TZ)
-    day_start = _local_midnight(today)
-    next_day_start = _local_midnight(today + timedelta(days=1))
     week_start, next_week_start, _prev_week_start = _dashboard_week_boundaries(today)
 
     # The DAG-heavy expired_materials check is served from the per-org system-findings
@@ -928,19 +926,12 @@ def get_dashboard_summary():
     compliance = _dashboard_build_compliance_summary(check_results, system_status)
 
     operations_day_summary, operations_week_summary = _dashboard_operations_summaries(org_id, db_session, now_dt, today)
-    operator_actions_this_week = (
-        db_session.query(EntityEvent)
-        .filter(EntityEvent.org_id == org_id)
-        .filter(EntityEvent.created_at >= week_start, EntityEvent.created_at < next_week_start)
-        .filter(EntityEvent.actor_type == "user")
-        .filter(EntityEvent.event_type.notin_(["user.login", "user.login_failed"]))
-        .count()
-    )
-    audit_log = {
-        "limit": 10,
-        "day": _dashboard_event_log_period(org_id, db_session, day_start, next_day_start, limit=10),
-        "week": _dashboard_event_log_period(org_id, db_session, week_start, next_week_start, limit=10),
-    }
+    # The activity block reads through be-cache (app/features/dashboard/services/home_activity.py).
+    from app.features.dashboard.services.home_activity import home_activity
+
+    activity = home_activity(db_session, g.current_org_id, today=today)
+    operator_actions_this_week = activity["operator_actions_week"]
+    audit_log = activity["audit_log"]
 
     tasks_summary: dict[str, Any] = {
         "enabled": False,
@@ -1018,7 +1009,7 @@ def get_dashboard_summary():
         extra=_attention_items(org_id),
     )
     operator_series = _dashboard_series_from_date_counts(
-        _dashboard_event_counts_by_day(org_id, db_session, week_start, next_week_start, actor_type="user"),
+        dict(activity["operator_counts_by_day"]),
         start_day=week_start.date(),
         end_day=today,
         cumulative=True,
