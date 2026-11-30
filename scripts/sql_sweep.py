@@ -67,6 +67,8 @@ EXCLUDED_PAGES: list[tuple[str, str]] = [
     (r"^/core/flows/executions/step$", "legacy step page, superseded by /core/executions/<>/steps/<>/record"),
     (r"^/core/site-transfers/<>/docket$", "printable docket, reached only from a dispatched transfer"),
     (r"^/hub/.+/<>(/edit)?$", "Hub detail page: needs a second business's records (follow-up)"),
+    (r"^/dashboard$", "legacy URL that redirects to /core/dashboard (visited)"),
+    (r"^/(favicon\.ico|healthcheck)$", "not a page: favicon and the load balancer's health check"),
     (r"^/hub/moderation$", "platform-admin only: 404 for every tenant user"),
     (r"^/core/tasks$", "redirect shim to /core?tab=tasks (visited as /core)"),
     (r"^/crm/tastings$", "redirect shim to /crm/tasks?type=tasting (visited as /crm/tasks)"),
