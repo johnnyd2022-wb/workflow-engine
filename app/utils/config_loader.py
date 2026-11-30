@@ -456,6 +456,16 @@ class Config:
         """Enable the Compliant product area without coupling it to the core tier."""
         return self.getboolean("features", "compliant_enabled", True)
 
+    def hub_switch_default(self, switch: str) -> bool:
+        """Platform default for a Producer Hub switch (spec producer-hub A14).
+
+        ``switch`` is ``"hub"`` (the master switch) or a pillar: offers, feed, dms, groups, events,
+        stories, or the anonymous writing switch. Off unless the ini says otherwise: prod.ini leaves them off, local/test turn them on.
+        A per-org override in ``hub_org_settings`` beats this default either way.
+        """
+        key = "hub_enabled" if switch == "hub" else f"hub_{switch}_enabled"
+        return self.getboolean("features", key, False)
+
     @property
     def operational_cases_enabled(self) -> bool:
         """Deployment-wide kill switch for the operational_cases capability (A1).

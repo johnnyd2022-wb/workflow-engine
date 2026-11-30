@@ -261,6 +261,7 @@ _HOME = {
     "production": "/core",
     "compliance": "/compliant",
     "sales": "/crm",
+    "hub": "/hub",
     "settings": "/core/settings",
 }
 

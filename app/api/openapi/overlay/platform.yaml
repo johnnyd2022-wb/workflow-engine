@@ -14,6 +14,59 @@ operations:
     description: >-
       Replaces the demo organisation's data with a fresh demo set. It does nothing for any other
       organisation, and it is only available in the local and test environments.
+  realtime_issue_ticket:
+    summary: Get a ticket for the real-time stream
+    description: >-
+      Returns a 60-second, single-use ticket for Pulse, the real-time service, and its URL. The ticket
+      grants your own user topic and any topics features grant you in this organisation. Send
+      {"topics": [...]} to ask for fewer; a topic you are not granted is refused with 403. Where real
+      time is switched off it answers {"enabled": false} and nothing else, and the page keeps polling.
+      Pulse accepts a ticket of at most 4096 bytes, so a grant too large for that is trimmed to the
+      topics that fit, your own first, with "truncated": true; asking explicitly for topics that can't
+      fit in one ticket is refused with 413 ticket_too_large.
+    request_body:
+      description: Optional. Leave it out to be granted every topic you may hear.
+      required: false
+      schema:
+        type: object
+        additionalProperties: false
+        properties:
+          topics:
+            type: array
+            minItems: 1
+            maxItems: 32
+            items: {type: string, description: "A topic such as user:<id> or org:<org_id>:<channel>."}
+    errors: [400, 413]
+    response:
+      description: >-
+        A ticket to open the stream with, at <url>/sse?ticket=… or <url>/ws?ticket=…; or only
+        {"enabled": false} where real time is switched off.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [enabled]
+        properties:
+          enabled: {type: boolean}
+          url: {type: string, description: "Pulse's origin, where the stream is opened."}
+          ticket: {type: string, description: "Single use, valid for 60 seconds."}
+          topics: {type: array, items: {type: string}}
+          expires_at: {type: integer, description: "Unix time the ticket expires."}
+          truncated: {type: boolean, description: "Present and true when the full grant did not fit in one ticket."}
+  realtime_ping:
+    summary: Send a test hint to your own real-time stream
+    description: >-
+      Publishes a pulse.ping hint, with no ids, to your own user topic, so you can check that real time
+      reaches your browser. Where real time is switched off it answers {"enabled": false, "sent": false}.
+    response:
+      description: The hint was queued.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [enabled, sent]
+        properties:
+          enabled: {type: boolean}
+          sent: {type: boolean}
+          cursor: {type: string, description: "The hint's cursor, milliseconds since 1970."}
   # ---- skeleton summaries: generated starting points, replace as a route is documented ----
   core_get_dashboard_summary:
     summary: Get dashboard summary

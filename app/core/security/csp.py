@@ -42,39 +42,66 @@ def _frame_ancestors(framable: bool) -> str:
     return "frame-ancestors 'self'" if framable else "frame-ancestors 'none'"
 
 
-def _shared(framable: bool) -> list[str]:
-    """Everything but script: the same in the enforced and the target policy."""
+def realtime_connect_sources() -> tuple[str, ...]:
+    """Pulse's origin, when real time is on here (spec .agents/specs/pulse.md, AC20).
+
+    Runs on every response, so it never raises: if the settings can't be read, Pulse is
+    left out of connect-src and the page keeps polling.
+    """
+    from app.core.realtime import settings as realtime
+
+    try:
+        origin = realtime.realtime_settings().origin
+    except Exception:
+        realtime.logger.warning("realtime_csp_settings_failed", exc_info=True)
+        return ()
+    return (origin,) if origin else ()
+
+
+def _shared(framable: bool, connect: tuple[str, ...] = (), frame_src: tuple[str, ...] = ()) -> list[str]:
+    """Everything but script: the same in the enforced and the target policy.
+
+    ``connect`` adds Pulse's origin where real time is on. ``frame_src`` is empty everywhere but the
+    Producer Hub story pages, which embed media from a fixed list of hosts
+    (``app.features.hub.services.stories.EMBED_HOSTS``).
+    """
+    extra = [f"frame-src {' '.join(frame_src)}"] if frame_src else []
     return [
         "default-src 'self'",
         "style-src 'self' 'unsafe-inline'",
         "font-src 'self'",
         "img-src 'self' data:",
-        f"connect-src 'self' {_CF_CONNECT}",
+        " ".join(["connect-src 'self'", _CF_CONNECT, *connect]),
         # PostHog's vendored session-recording bundle starts its rrweb compression worker
         # from a data: URI; without this no recording snapshots are captured.
         "worker-src 'self' data: blob:",
         "object-src 'none'",
         "base-uri 'self'",
         _frame_ancestors(framable),
+        *extra,
     ]
 
 
-def enforced_policy(nonce: str, *, framable: bool = False) -> str:
+def enforced_policy(
+    nonce: str, *, framable: bool = False, connect: tuple[str, ...] = (), frame_src: tuple[str, ...] = ()
+) -> str:
     """Only first-party scripts and inline blocks with this response's nonce may run."""
     return "; ".join(
         [
-            *_shared(framable),
+            *_shared(framable, connect, frame_src),
             f"script-src 'self' 'nonce-{nonce}' {_CF_SCRIPT}",
             "script-src-attr 'none'",
         ]
     )
 
 
-def report_only_policy(nonce: str, *, framable: bool = False) -> str:
+def report_only_policy(
+    nonce: str, *, framable: bool = False, connect: tuple[str, ...] = (), frame_src: tuple[str, ...] = ()
+) -> str:
     """The target: script only from our own files or a nonce, no handlers in attributes, no eval."""
     return "; ".join(
         [
-            *_shared(framable),
+            *_shared(framable, connect, frame_src),
             # report-sample: a report carries the first 40 characters of what was blocked.
             f"script-src 'self' 'nonce-{nonce}' 'report-sample' {_CF_SCRIPT}",
             "script-src-attr 'none' 'report-sample'",

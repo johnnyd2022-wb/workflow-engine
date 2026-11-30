@@ -81,6 +81,7 @@ SEED_KINDS = (
     "customer",
     "people",
     "cases",
+    "hub",
 )
 
 
@@ -2918,6 +2919,234 @@ def _seed_purchases(db, org_id, inv) -> None:
     db.commit()
 
 
+def _seed_hub(db, org_id, inv) -> None:
+    """Producer Hub: entitle the org, add two peer businesses with people, offers, posts, groups,
+    events, a conversation and a published story. Peer orgs are recorded in the state file and
+    purged with the seeded org."""
+    from datetime import UTC, datetime
+
+    from app.core.db.models.user import User, UserRole
+    from app.core.db.repositories.feature_subscription_repo import FeatureSubscriptionRepository
+    from app.features.hub.models import HubBusinessProfile, HubPlatformAdmin
+    from app.features.hub.services import events, feed, groups, messages, offers, profiles, stories
+    from app.features.hub.services.membership import resolve_viewer
+    from tests.factories import OrganisationFactory, UserFactory
+
+    state = json.loads(STATE.read_text())
+    run_id = state["email"].split("-")[-1].split("@")[0]
+    me = db.get(User, uuid.UUID(state["user_id"]))
+    me.first_name, me.last_name = "Jo", "Maker"
+    subs = FeatureSubscriptionRepository(db)
+    subs.grant(org_id, "hub")
+    peers, extra = [], []
+    for name, people in (
+        ("Kōwhai Ridge Distillery", (("Mere", "Head distiller"), ("Tom", "Sales"))),
+        ("Harbourside Cider Co.", (("Priya", "Founder"), ("Liam", "Cellar hand"))),
+    ):
+        org = OrganisationFactory(name=f"{ORG_PREFIX}{run_id} {name}")
+        db.commit()
+        subs.grant(org.id, "hub")
+        users = []
+        for i, (first, title) in enumerate(people):
+            u = UserFactory(
+                org_id=org.id,
+                email=f"ui-shots-{run_id}-{org.id.hex[:4]}{i}@example.test",
+                role=UserRole.ADMIN if i == 0 else UserRole.MEMBER,
+            )
+            u.first_name = first
+            users.append((u, title))
+        db.commit()
+        extra.append({"org_id": str(org.id), "user_id": str(users[0][0].id)})
+        peers.append((org, name, users))
+    state["extra_orgs"] = extra
+    STATE.write_text(json.dumps(state))
+    db.add(HubPlatformAdmin(user_id=me.id, org_id=org_id, granted_by="ui-shots"))
+    db.commit()
+    viewer = resolve_viewer(db, me)
+    profiles.update_me(db, viewer, {"job_title": "Owner and distiller", "bio": "Small-batch gin from the Wairarapa."})
+    profiles.update_business(
+        db,
+        viewer,
+        {
+            "display_name": "Kawakawa & Co",
+            "tagline": "Small-batch gin, foraged botanicals",
+            "industry": "Distillery",
+            "region": "Wairarapa",
+            "website": "https://example.nz",
+            "about": "We forage kawakawa and horopito for a gin that tastes of home.",
+        },
+    )
+    v = {}
+    for org, name, users in peers:
+        for u, title in users:
+            v[u.first_name] = resolve_viewer(db, u)
+            profiles.update_me(db, v[u.first_name], {"job_title": title})
+        profiles.update_business(
+            db,
+            v[users[0][0].first_name],
+            {
+                "display_name": name,
+                "industry": "Cidery" if "Cider" in name else "Distillery",
+                "region": "Nelson" if "Cider" in name else "Canterbury",
+                "tagline": "Made by hand, shared with friends",
+            },
+        )
+    later = datetime.now(UTC) + timedelta(days=12)
+    o1 = offers.create(
+        db,
+        v["Mere"],
+        {
+            "title": "Members save 20% on Ridge Dry Gin",
+            "kind": "member_price",
+            "product_name": "Ridge Dry Gin 700ml",
+            "product_details": "Juniper-forward London dry with mānuka honey on the finish.",
+            "pack_size": "6 × 700 ml",
+            "price": Decimal("38.00"),
+            "currency": "NZD",
+            "regular_price": Decimal("48.00"),
+            "availability": "Ships weekly",
+            "quantity_available": 120,
+            "eligibility": "all_members",
+            "expires_at": later,
+            "ordering_terms": "Minimum 6 bottles",
+            "delivery_terms": "Courier anywhere in NZ, free over 12 bottles",
+            "order_mode": "order_request",
+        },
+    )
+    offers.create(
+        db,
+        v["Priya"],
+        {
+            "title": "Surplus 20L kegs of dry cider",
+            "kind": "surplus",
+            "product_name": "Harbourside Dry 20L keg",
+            "price": Decimal("140.00"),
+            "currency": "NZD",
+            "availability": "8 kegs left",
+            "eligibility": "note",
+            "eligibility_note": "On-licence holders",
+            "order_mode": "checkout_link",
+            "checkout_url": "https://example.nz/members",
+        },
+    )
+    offers.create(
+        db,
+        v["Tom"],
+        {
+            "title": "Early access: Barrel Aged Batch 7",
+            "kind": "early_access",
+            "product_name": "Barrel Aged Gin, Batch 7",
+            "price": Decimal("72.00"),
+            "currency": "NZD",
+            "order_mode": "order_request",
+            "pack_size": "500 ml",
+        },
+    )
+    offers.create(
+        db,
+        viewer,
+        {
+            "title": "Botanical bundle for cocktail bars",
+            "kind": "bundle",
+            "product_name": "Gin + tonic syrup + garnish kit",
+            "price": Decimal("95.00"),
+            "currency": "NZD",
+            "order_mode": "order_request",
+        },
+    )
+    feed.create_post(
+        db,
+        v["Mere"],
+        kind="launch",
+        body="Batch 7 is out of the barrel after 14 months in ex-pinot oak. Members get first pick this week.",
+    )
+    p2 = feed.create_post(
+        db,
+        v["Priya"],
+        kind="question",
+        body="Anyone sharing a pallet to Auckland next month? We have half a pallet of cider to move and would love to split freight.",
+    )
+    feed.create_post(
+        db, v["Mere"], kind="offer", body="Our member price is live for the next fortnight.", offer_id=o1["id"]
+    )
+    feed.create_post(
+        db,
+        viewer,
+        kind="update",
+        body="We just finished our first foraging run of the season.\n\nKawakawa is looking amazing after all the rain.",
+    )
+    feed.add_comment(db, viewer, p2["id"], "We're sending a pallet up on the 14th. Message me.")
+    feed.add_comment(db, v["Liam"], p2["id"], "Count us in for a quarter pallet.")
+    feed.toggle_reaction(db, viewer, p2["id"], "like")
+    feed.toggle_reaction(db, v["Tom"], p2["id"], "insightful")
+    g = groups.create(
+        db,
+        viewer,
+        name="Distillers' bench",
+        category="industry",
+        description="Stills, cuts, botanicals and the craft of distilling.",
+    )
+    groups.join(db, v["Mere"], g["id"])
+    groups.create(
+        db,
+        viewer,
+        name="Top of the South",
+        category="region",
+        description="Producers in Nelson, Marlborough and Tasman.",
+    )
+    groups.create(
+        db,
+        v["Liam"],
+        name="Packaging buyers' club",
+        category="collaboration",
+        description="Pool orders for bottles, labels and cartons.",
+    )
+    events.create(
+        db,
+        v["Mere"],
+        {
+            "title": "Open still day at Kōwhai Ridge",
+            "kind": "visit",
+            "starts_at": datetime.now(UTC) + timedelta(days=9, hours=3),
+            "ends_at": datetime.now(UTC) + timedelta(days=9, hours=6),
+            "location": "Kōwhai Ridge, Canterbury",
+            "capacity": 30,
+            "description": "See our new column still, then a tasting flight in the barrel room.",
+        },
+    )
+    ev = events.create(
+        db,
+        viewer,
+        {
+            "title": "Wellington producers' tasting night",
+            "kind": "tasting",
+            "starts_at": datetime.now(UTC) + timedelta(days=4, hours=6),
+            "location": "The Still Room, Wellington",
+            "capacity": 40,
+        },
+    )
+    events.rsvp(db, v["Priya"], ev["id"], "going")
+    conv = messages.start(db, viewer, v["Mere"].id)
+    messages.send(db, v["Mere"], conv["id"], "Hi Jo, loved your kawakawa post. Do you sell the botanicals?")
+    messages.send(db, viewer, conv["id"], "Kia ora Mere! Not yet, but happy to swap some for a bottle of Batch 7.")
+    biz = db.query(HubBusinessProfile).filter_by(org_id=peers[0][0].id).one()
+    st = stories.create(
+        db,
+        viewer,
+        {
+            "business_id": biz.id,
+            "title": "The ridge, the still and the bees",
+            "summary": "Mere on mānuka, wild juniper and a still built from a dairy vat.",
+            "body": "Mere started distilling in a converted milking shed.\n\nThe first still was a dairy vat with a copper helmet.",
+            "media": [{"kind": "video", "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}],
+            "visibility": "public",
+        },
+    )
+    stories.request_approval(db, viewer, st["id"])
+    stories.decide(db, v["Mere"], st["id"], approve=True, note=None)
+    stories.publish(db, viewer, st["id"])
+
+
 def cmd_seed(args) -> int:
     _require_local()
     if STATE.exists():
@@ -2977,6 +3206,7 @@ def cmd_seed(args) -> int:
             "customers": _seed_customers,
             "suppliers": _seed_suppliers,
             "purchases": _seed_purchases,
+            "hub": _seed_hub,
         }[kind](db, org.id, inv)
         say(f"seeded {kind}")
     say(f"org {org.name!r}, sign-in {user.email}")
@@ -3056,6 +3286,10 @@ def cmd_purge(_args) -> int:
             say(f"refusing to purge {org.name!r}: not an org this script created")
             return 2
         purge_seeded_org(db, org_id, user_id)
+    for extra in state.get("extra_orgs", []):  # peer businesses the hub seed made
+        peer = db.get(Organisation, uuid.UUID(extra["org_id"]))
+        if peer is not None and peer.name.startswith(ORG_PREFIX):
+            purge_seeded_org(db, uuid.UUID(extra["org_id"]), uuid.UUID(extra["user_id"]))
     STATE.unlink()
     say("purged")
     return 0

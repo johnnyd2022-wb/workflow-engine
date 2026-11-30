@@ -66,7 +66,16 @@ PERMISSIONS: dict[str, str] = {
     "compliance.manage": "Configure compliance modules and their rules",
     "users.manage": "Invite and remove people, change roles and organisation details",
     "settings.manage": "Maintenance actions such as initialising or resetting data",
+    # Producer Hub (spec .agents/specs/producer-hub.md): separate from every operational
+    # permission, so someone can take part in Hub with no access to records, recipes or costs.
+    "hub.access": "Use Producer Hub: the feed, member offers, messages, groups, events and stories",
+    "hub.publish": "Publish member offers for your business in Hub and handle their order requests",
+    "hub.manage": "Edit your business's Hub profile and approve stories about it",
 }
+
+# The founder: Hub is on for every role but Auditor (spec A1, A18). Custom roles get them by migration,
+# except Auditor-based ones; ``services.membership`` refuses an Auditor-based user whatever the role says.
+HUB_PERMISSIONS = frozenset({"hub.access", "hub.publish", "hub.manage"})
 
 _ALL = frozenset(PERMISSIONS)
 
@@ -84,7 +93,8 @@ ROLE_PERMISSIONS: dict[UserRole, frozenset[str]] = {
             "compliance.view",
             "compliance.record",  # cleaning logs, checks done on the floor
         }
-    ),
+    )
+    | HUB_PERMISSIONS,
     UserRole.COMPLIANCE: frozenset(
         {
             "compliance.view",
@@ -93,8 +103,10 @@ ROLE_PERMISSIONS: dict[UserRole, frozenset[str]] = {
             "production.view",
             "inventory.view",
         }
-    ),
-    UserRole.SALES: frozenset({"sales.view", "sales.record", "inventory.view"}),
+    )
+    | HUB_PERMISSIONS,
+    UserRole.SALES: frozenset({"sales.view", "sales.record", "inventory.view"}) | HUB_PERMISSIONS,
+    # Founder, 2026-11-28: Auditors are external and time-limited, so they get no Hub at all.
     UserRole.AUDITOR: frozenset({"production.view", "inventory.view", "sales.view", "compliance.view"}),
 }
 
@@ -199,6 +211,12 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("costing.costing_me", _READ, SIGNED_IN),  # "may I see cost?" — answered for everyone
     ("costing.*", _READ, "costs.view"),
     ("costing.*", None, "costs.manage"),
+    # --- Producer Hub. Every route also checks live membership (entitlement, active user, not
+    # suspended) in the Hub blueprint's own before_request; finer rules (publish, manage, platform
+    # admin) are checked in the service. Approved public stories are the one public page.
+    ("hub_public.*", None, PUBLIC),
+    ("hub_api.*", None, "hub.access"),
+    ("hub_pages.*", None, "hub.access"),
     # --- public: landing, static assets, sign-in, telemetry ingest
     ("index", None, PUBLIC),
     ("favicon", None, PUBLIC),
@@ -221,6 +239,10 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("oauth.revoke", None, PUBLIC),
     ("oauth.authorize", None, SIGNED_IN),
     ("oauth.authorize_decision", None, SIGNED_IN),
+    # Real time (spec .agents/specs/pulse.md): a ticket grants only your own topic plus what
+    # feature providers decide for you, so no permission is needed to ask for one.
+    ("realtime.issue_ticket", None, SIGNED_IN),
+    ("realtime.ping", None, SIGNED_IN),
     ("mcp.get_me", _READ, SIGNED_IN),
     ("mcp.get_settings", _READ, "users.manage"),
     ("mcp.update_settings", None, "users.manage"),

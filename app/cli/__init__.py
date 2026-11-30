@@ -2,7 +2,7 @@
 
 import click
 
-from . import admin, api, costing, lint, maintenance, mcp, migrations, observability, operational_cases
+from . import admin, api, costing, hub, lint, maintenance, mcp, migrations, observability, operational_cases, pulse
 
 
 @click.group()
@@ -57,6 +57,8 @@ cli.add_command(observability.observability)
 cli.add_command(maintenance.warm_system_findings)
 cli.add_command(costing.costing)
 cli.add_command(mcp.mcp)
+cli.add_command(pulse.pulse)
+cli.add_command(hub.hub)
 cli.add_command(operational_cases.export_operational_cases, name="operational-cases-export")
 cli.add_command(operational_cases.rehearse_operational_cases, name="operational-cases-rehearse")
 
