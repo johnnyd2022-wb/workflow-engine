@@ -1,4 +1,4 @@
-"""``workflow pulse start|stop|status``: run Pulse, the real-time service, next to ``workflow start``.
+"""``workflow pulse start|stop|status|disconnect``: run Pulse, the real-time service, next to ``workflow start``.
 
 Local only. Builds ``services/pulse`` with the Go toolchain, runs it in the background on
 ``[realtime] public_url``'s port, and keeps its pid and log in ``.cache/pulse/``. Pulse and
@@ -162,3 +162,32 @@ def status():
         click.echo("Pulse: not running.")
         raise SystemExit(1)
     click.echo(f"Pulse: running (pid {pid}) at {url}, {'ready' if _ready(url) else 'NOT ready (bus not listening)'}.")
+
+
+@pulse.command()
+@click.option("--user", "user_id", help="Only this user's streams (a user id).")
+@click.option("--org", "org_id", help="Only this organisation's streams (an org id).")
+def disconnect(user_id: str | None, org_id: str | None):
+    """End open Pulse streams now, so they must re-ticket through Flask.
+
+    Use it after switching real time off (``PULSE_ENABLED=0``) or revoking someone's access:
+    every matching stream gets pulse.reauth, and Flask refuses the new ticket. Works against
+    whichever database this environment points at, so Pulse instances there all act on it.
+    """
+    from uuid import UUID
+
+    from app.core.db import db_session
+    from app.core.realtime.control import disconnect_streams
+
+    for name, value in (("--user", user_id), ("--org", org_id)):
+        if value is not None:
+            try:
+                UUID(value)
+            except ValueError:
+                raise click.BadParameter(f"{value!r} is not an id", param_hint=name) from None
+    try:
+        payload = disconnect_streams(user_id=user_id, org_id=org_id, session=db_session)
+        db_session.commit()
+    finally:
+        db_session.remove()
+    click.echo(f"Sent pulse_control {payload}.")

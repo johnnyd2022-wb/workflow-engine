@@ -9,13 +9,17 @@ Read on each request, so the kill switch and the e2e tests can change it without
 - ``PULSE_TICKET_SECRET`` (env), or locally the KeePassXC entry ``[realtime] keepass_secret_entry``
   (default ``workflow-engine/pulse/ticket_secret``). Never in an ini file.
 
-All three must be present for real time to be on.
+All three must be present for real time to be on. The URL is parsed once here: one with
+userinfo, a bad host or port, a query or a fragment turns real time off with a logged warning,
+so nothing later (the CSP hook runs on every response) has to parse it again or can fail on it.
 """
 
 from __future__ import annotations
 
 import functools
+import ipaddress
 import os
+import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -34,14 +38,12 @@ class RealtimeSettings:
     enabled: bool
     public_url: str | None
     secret: bytes | None
+    pulse_origin: str | None = None  # parsed once in realtime_settings()
 
     @property
     def origin(self) -> str | None:
         """``scheme://host[:port]`` of Pulse, for CSP ``connect-src``."""
-        if not self.enabled or not self.public_url:
-            return None
-        parts = urlsplit(self.public_url)
-        return f"{parts.scheme}://{parts.netloc}"
+        return self.pulse_origin if self.enabled else None
 
 
 @functools.cache
@@ -58,9 +60,32 @@ def _keepass_secret(entry_name: str) -> str:
         return ""
 
 
-def _valid_url(url: str) -> bool:
-    parts = urlsplit(url)
-    return parts.scheme in {"https", "http"} and bool(parts.netloc) and not parts.query and not parts.fragment
+_HOST_RE = re.compile(
+    r"^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
+)
+
+
+def _parse_origin(url: str) -> str | None:
+    """Pulse's ``scheme://host[:port]``, or None when ``url`` is not a plain http(s) URL."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port  # raises on a port that isn't a number in range
+        host = parts.hostname
+    except ValueError:
+        return None
+    if parts.scheme not in {"https", "http"} or parts.query or parts.fragment or not host:
+        return None
+    if "@" in parts.netloc or parts.username is not None or parts.password is not None:
+        return None
+    if ":" in host:  # IPv6
+        try:
+            ipaddress.IPv6Address(host)
+        except ValueError:
+            return None
+        host = f"[{host}]"
+    elif not _HOST_RE.match(host):
+        return None
+    return f"{parts.scheme}://{host}" + (f":{port}" if port is not None else "")
 
 
 def realtime_settings() -> RealtimeSettings:
@@ -77,6 +102,9 @@ def realtime_settings() -> RealtimeSettings:
     if not secret and config.environment == "local":
         secret = _keepass_secret(config.get("realtime", "keepass_secret_entry", DEFAULT_KEEPASS_ENTRY))
     secret_bytes = secret.encode()
-    if not url or not _valid_url(url) or len(secret_bytes) < MIN_SECRET_BYTES:
-        return RealtimeSettings(False, url or None, None)
-    return RealtimeSettings(True, url, secret_bytes)
+    origin = _parse_origin(url) if url else None
+    if url and origin is None:
+        logger.warning("realtime_public_url_invalid")  # the URL itself is not logged: it may hold credentials
+    if origin is None or len(secret_bytes) < MIN_SECRET_BYTES:
+        return RealtimeSettings(False, None, None)
+    return RealtimeSettings(True, url, secret_bytes, origin)

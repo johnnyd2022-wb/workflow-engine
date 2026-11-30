@@ -43,10 +43,18 @@ def _frame_ancestors(framable: bool) -> str:
 
 
 def realtime_connect_sources() -> tuple[str, ...]:
-    """Pulse's origin, when real time is on here (spec .agents/specs/pulse.md, AC20)."""
-    from app.core.realtime.settings import realtime_settings
+    """Pulse's origin, when real time is on here (spec .agents/specs/pulse.md, AC20).
 
-    origin = realtime_settings().origin
+    Runs on every response, so it never raises: if the settings can't be read, Pulse is
+    left out of connect-src and the page keeps polling.
+    """
+    from app.core.realtime import settings as realtime
+
+    try:
+        origin = realtime.realtime_settings().origin
+    except Exception:
+        realtime.logger.warning("realtime_csp_settings_failed", exc_info=True)
+        return ()
     return (origin,) if origin else ()
 
 

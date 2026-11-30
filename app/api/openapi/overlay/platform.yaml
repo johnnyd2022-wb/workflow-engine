@@ -21,6 +21,9 @@ operations:
       grants your own user topic and any topics features grant you in this organisation. Send
       {"topics": [...]} to ask for fewer; a topic you are not granted is refused with 403. Where real
       time is switched off it answers {"enabled": false} and nothing else, and the page keeps polling.
+      Pulse accepts a ticket of at most 4096 bytes, so a grant too large for that is trimmed to the
+      topics that fit, your own first, with "truncated": true; asking explicitly for topics that can't
+      fit in one ticket is refused with 413 ticket_too_large.
     request_body:
       description: Optional. Leave it out to be granted every topic you may hear.
       required: false
@@ -33,7 +36,7 @@ operations:
             minItems: 1
             maxItems: 32
             items: {type: string, description: "A topic such as user:<id> or org:<org_id>:<channel>."}
-    errors: [400]
+    errors: [400, 413]
     response:
       description: >-
         A ticket to open the stream with, at <url>/sse?ticket=… or <url>/ws?ticket=…; or only
@@ -48,6 +51,7 @@ operations:
           ticket: {type: string, description: "Single use, valid for 60 seconds."}
           topics: {type: array, items: {type: string}}
           expires_at: {type: integer, description: "Unix time the ticket expires."}
+          truncated: {type: boolean, description: "Present and true when the full grant did not fit in one ticket."}
   realtime_ping:
     summary: Send a test hint to your own real-time stream
     description: >-

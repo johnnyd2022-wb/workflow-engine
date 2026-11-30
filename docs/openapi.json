@@ -19214,7 +19214,7 @@
     },
     "/api/realtime/ticket": {
       "post": {
-        "description": "Returns a 60-second, single-use ticket for Pulse, the real-time service, and its URL. The ticket grants your own user topic and any topics features grant you in this organisation. Send {\"topics\": [...]} to ask for fewer; a topic you are not granted is refused with 403. Where real time is switched off it answers {\"enabled\": false} and nothing else, and the page keeps polling.",
+        "description": "Returns a 60-second, single-use ticket for Pulse, the real-time service, and its URL. The ticket grants your own user topic and any topics features grant you in this organisation. Send {\"topics\": [...]} to ask for fewer; a topic you are not granted is refused with 403. Where real time is switched off it answers {\"enabled\": false} and nothing else, and the page keeps polling. Pulse accepts a ticket of at most 4096 bytes, so a grant too large for that is trimmed to the topics that fit, your own first, with \"truncated\": true; asking explicitly for topics that can't fit in one ticket is refused with 413 ticket_too_large.",
         "operationId": "realtime_issue_ticket",
         "parameters": [],
         "requestBody": {
@@ -19264,6 +19264,10 @@
                       },
                       "type": "array"
                     },
+                    "truncated": {
+                      "description": "Present and true when the full grant did not fit in one ticket.",
+                      "type": "boolean"
+                    },
                     "url": {
                       "description": "Pulse's origin, where the stream is opened.",
                       "type": "string"
@@ -19286,6 +19290,9 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/ContentTooLarge"
           }
         },
         "security": [

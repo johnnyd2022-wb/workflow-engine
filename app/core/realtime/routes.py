@@ -13,7 +13,7 @@ from app.api.routes.auth_routes import limiter
 from app.core.db import db_session
 from app.core.realtime.events import publish
 from app.core.realtime.settings import realtime_settings
-from app.core.realtime.tickets import MAX_TOPICS, mint_ticket
+from app.core.realtime.tickets import MAX_TOPICS, TicketTooLargeError, mint_ticket
 from app.core.realtime.topics import granted_topics, user_topic
 from app.core.security.permissions import requires_auth
 from app.observability import get_logger
@@ -49,6 +49,10 @@ def issue_ticket():
     The ticket grants the caller's own ``user:`` topic and whatever topics features grant
     them in this organisation. Ask for a subset with ``{"topics": [...]}``; a topic outside
     the grant is refused. ``{"enabled": false}`` when real time is off here.
+
+    Pulse refuses a ticket over 4096 bytes, so none is issued: the full grant is trimmed to the
+    topics that fit (your own first) with ``"truncated": true``, and an explicit request that
+    can't fit is 413 ``ticket_too_large``.
     """
     settings = realtime_settings()
     if not settings.enabled:
@@ -69,16 +73,32 @@ def issue_ticket():
             logger.warning("realtime_topic_not_granted", user_id=str(user.id), org_id=str(org_id))
             return jsonify({"error": "topic_not_granted"}), 403
         topics = list(dict.fromkeys(requested))
-    ticket, claims = mint_ticket(settings.secret, user_id=user.id, org_id=org_id, topics=topics[:MAX_TOPICS])
-    response = jsonify(
-        {
-            "enabled": True,
-            "url": settings.public_url,
-            "ticket": ticket,
-            "topics": claims["topics"],
-            "expires_at": claims["exp"],
-        }
-    )
+    topics = topics[:MAX_TOPICS]
+    truncated = False
+    while True:
+        try:
+            ticket, claims = mint_ticket(settings.secret, user_id=user.id, org_id=org_id, topics=topics)
+            break
+        except TicketTooLargeError:
+            if requested is not None or len(topics) == 1:
+                logger.warning(
+                    "realtime_ticket_too_large", user_id=str(user.id), org_id=str(org_id), topics=len(topics)
+                )
+                return jsonify({"error": "ticket_too_large"}), 413
+            topics = topics[:-1]  # the grant is ordered: own topic first, providers after
+            truncated = True
+    if truncated:
+        logger.warning("realtime_grant_truncated", user_id=str(user.id), org_id=str(org_id), topics=len(topics))
+    body = {
+        "enabled": True,
+        "url": settings.public_url,
+        "ticket": ticket,
+        "topics": claims["topics"],
+        "expires_at": claims["exp"],
+    }
+    if truncated:
+        body["truncated"] = True
+    response = jsonify(body)
     response.headers["Cache-Control"] = "no-store"
     return response, 200
 

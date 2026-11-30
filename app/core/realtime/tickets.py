@@ -3,6 +3,9 @@
 ``v1.<base64url(claims)>.<base64url(HMAC-SHA256(secret, "v1." + base64url(claims)))>``.
 Pulse verifies it in ``services/pulse/internal/auth/ticket.go``; keep the two in step.
 A ticket lives 60 seconds and Pulse accepts it once.
+
+A ticket is at most ``MAX_TICKET_BYTES`` long. Pulse refuses anything longer
+(``MaxTicketBytes`` in ticket.go), so Flask refuses to mint it; keep the two equal.
 """
 
 from __future__ import annotations
@@ -18,7 +21,13 @@ from uuid import UUID
 LIFETIME_SECONDS = 60
 MAX_TOPICS = 32
 MIN_SECRET_BYTES = 32
+# Shared with services/pulse/internal/auth/ticket.go MaxTicketBytes: Pulse rejects a longer ticket.
+MAX_TICKET_BYTES = 4096
 _PREFIX = "v1."
+
+
+class TicketTooLargeError(ValueError):
+    """The grant signs to more than MAX_TICKET_BYTES, so Pulse would refuse the ticket."""
 
 
 def _b64(data: bytes) -> str:
@@ -50,7 +59,10 @@ def mint_ticket(
     }
     payload = _PREFIX + _b64(json.dumps(claims, separators=(",", ":")).encode())
     signature = hmac.new(secret, payload.encode(), hashlib.sha256).digest()
-    return f"{payload}.{_b64(signature)}", claims
+    ticket = f"{payload}.{_b64(signature)}"
+    if len(ticket) > MAX_TICKET_BYTES:
+        raise TicketTooLargeError(f"ticket would be {len(ticket)} bytes; Pulse accepts at most {MAX_TICKET_BYTES}")
+    return ticket, claims
 
 
 def read_ticket(secret: bytes, ticket: str) -> dict:

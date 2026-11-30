@@ -311,3 +311,176 @@ def test_pg_notify_is_the_only_sql(db):
         db.rollback()
     assert [s for s in statements if "pg_notify" in s] == statements[-1:]
     assert db.execute(text("SELECT 1")).scalar() == 1
+
+
+# --- review of MR !778: ticket size, malformed config, reaching open streams --------------------
+
+
+# The longest topic the wire rules allow: a 32-character name and four 64-character parts.
+def _long_topic(org_id, n: int) -> str:
+    return f"org:{org_id}:{n:064d}:{'x' * 64}:{'y' * 64}"
+
+
+def test_ticket_size_cap_matches_pulse():
+    """Pulse refuses a ticket over 4096 bytes (services/pulse/internal/auth/ticket.go MaxTicketBytes)."""
+    from app.core.realtime.tickets import MAX_TICKET_BYTES
+
+    assert MAX_TICKET_BYTES == 4096
+
+
+def test_mint_refuses_a_ticket_pulse_would_reject():
+    """At the boundary: the largest ticket within the cap is minted; one byte-group more is refused."""
+    from app.core.realtime.tickets import MAX_TICKET_BYTES, TicketTooLargeError
+
+    user_id, org_id = uuid4(), uuid4()
+    topics = [f"user:{user_id}"]
+    while True:
+        try:
+            ticket, _ = mint_ticket(SECRET.encode(), user_id=user_id, org_id=org_id, topics=topics + ["pad:x"])
+        except TicketTooLargeError:
+            break
+        assert len(ticket) <= MAX_TICKET_BYTES
+        topics.append(_long_topic(org_id, len(topics)))
+    topics.pop()  # the last one that fitted with a 1-character pad
+    largest = None
+    for pad in range(1, 257):
+        part = "pad" + "".join(f":{'p' * min(64, pad - i)}" for i in range(0, pad, 64))
+        try:
+            ticket, _ = mint_ticket(SECRET.encode(), user_id=user_id, org_id=org_id, topics=topics + [part])
+        except TicketTooLargeError:
+            break
+        largest = ticket
+    else:
+        pytest.fail("never reached the cap")
+    assert largest is not None and MAX_TICKET_BYTES - 4 <= len(largest) <= MAX_TICKET_BYTES
+
+
+def test_ticket_endpoint_never_issues_a_ticket_pulse_would_reject(orgs, realtime_on):
+    """16+ long topics would sign to ~6 KB. The default grant is trimmed to fit, own topic first,
+    and says so; asking explicitly for a set that can't fit is a clear 413."""
+    from app.core.realtime.tickets import MAX_TICKET_BYTES
+
+    me = orgs[0]
+    many = [_long_topic(me["org_id"], n) for n in range(30)]
+
+    def lots(user, org_id):
+        return many
+
+    register_topic_provider(lots)
+    try:
+        r = me["client"].post("/api/realtime/ticket")
+        assert r.status_code == 200, r.data
+        body = r.get_json()
+        assert body["enabled"] is True and body["truncated"] is True
+        assert len(body["ticket"]) <= MAX_TICKET_BYTES
+        assert body["topics"][0] == f"user:{me['user_id']}"
+        assert body["topics"][1:] == many[: len(body["topics"]) - 1]
+        assert read_ticket(SECRET.encode(), body["ticket"])["topics"] == body["topics"]
+
+        r = me["client"].post("/api/realtime/ticket", json={"topics": many})
+        assert r.status_code == 413 and r.get_json() == {"error": "ticket_too_large"}
+
+        small = me["client"].post("/api/realtime/ticket", json={"topics": many[:2]}).get_json()
+        assert small["topics"] == many[:2] and "truncated" not in small
+    finally:
+        unregister_topic_provider(lots)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://[::1",  # an unmatched IPv6 bracket: urlsplit raises
+        "https://user:pw@rt.example.test",  # userinfo must never reach the CSP
+        "https://user@rt.example.test",
+        "https://rt.example.test:99999",  # a port urlsplit can't read
+        "https://",
+        "https://rt example.test",
+    ],
+)
+def test_malformed_pulse_url_turns_real_time_off_and_pages_still_render(orgs, realtime_on, monkeypatch, url):
+    """A bad PULSE_PUBLIC_URL disables real time with a warning; it never raises from the CSP hook."""
+    from app.core.realtime import settings as rt_settings
+
+    warnings = []
+    monkeypatch.setattr(rt_settings.logger, "warning", lambda event, **kw: warnings.append(event))
+    monkeypatch.setenv("PULSE_PUBLIC_URL", url)
+    got = rt_settings.realtime_settings()
+    assert got.enabled is False and got.origin is None
+    assert "realtime_public_url_invalid" in warnings
+    page = orgs[0]["client"].get("/core/settings")
+    assert page.status_code == 200
+    policy = page.headers["Content-Security-Policy"]
+    assert _connect_src(policy) == _connect_src(csp.enforced_policy("n"))
+    assert "pw@" not in policy and "user@" not in policy
+    assert orgs[0]["client"].post("/api/realtime/ticket").get_json() == {"enabled": False}
+
+
+def test_csp_hook_survives_a_settings_failure(monkeypatch):
+    """Whatever goes wrong reading real-time settings, CSP falls back to no Pulse origin."""
+
+    def boom():
+        raise RuntimeError("settings broke")
+
+    monkeypatch.setattr("app.core.realtime.settings.realtime_settings", boom)
+    assert csp.realtime_connect_sources() == ()
+
+
+@pytest.fixture
+def control_listener():
+    raw = engine.raw_connection()
+    conn = raw.driver_connection
+    conn.autocommit = True
+    with conn.cursor() as cur:
+        cur.execute("LISTEN pulse_control")
+
+    def drain(timeout: float = 0.5) -> list[dict]:
+        deadline = time.monotonic() + timeout
+        out = []
+        while (remaining := deadline - time.monotonic()) > 0:
+            if select.select([conn], [], [], remaining) == ([], [], []):
+                break
+            conn.poll()
+            while conn.notifies:
+                note = conn.notifies.pop(0)
+                if note.channel == "pulse_control":
+                    out.append(json.loads(note.payload))
+        return out
+
+    yield drain
+    with conn.cursor() as cur:
+        cur.execute("UNLISTEN *")
+    raw.invalidate()
+
+
+def test_disconnect_streams_sends_a_control_on_commit(db, control_listener):
+    """The kill switch reaching open streams: Pulse ends matching streams on this NOTIFY
+    (services/pulse/internal/bus/control.go), and their re-ticket then goes through Flask."""
+    from app.core.realtime.control import CONTROL_CHANNEL, disconnect_streams
+
+    assert CONTROL_CHANNEL == "pulse_control"
+    user_id, org_id = uuid4(), uuid4()
+    disconnect_streams(user_id=user_id, session=db)
+    db.rollback()
+    assert control_listener() == [], "a rolled-back disconnect sends nothing"
+    disconnect_streams(user_id=user_id, session=db)
+    disconnect_streams(org_id=org_id, session=db)
+    disconnect_streams(session=db)
+    db.commit()
+    assert control_listener() == [
+        {"action": "disconnect", "user": str(user_id)},
+        {"action": "disconnect", "org": str(org_id)},
+        {"action": "disconnect"},
+    ]
+
+
+def test_disconnect_cli_sends_the_control(control_listener):
+    from click.testing import CliRunner
+
+    from app.cli.pulse import pulse
+
+    org_id = uuid4()
+    result = CliRunner().invoke(pulse, ["disconnect", "--org", str(org_id)])
+    assert result.exit_code == 0, result.output
+    assert control_listener() == [{"action": "disconnect", "org": str(org_id)}]
+    bad = CliRunner().invoke(pulse, ["disconnect", "--user", "not-a-uuid"])
+    assert bad.exit_code != 0
