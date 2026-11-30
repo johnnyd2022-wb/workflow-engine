@@ -414,6 +414,8 @@ class FunctionAnalyzer(ast.NodeVisitor):
 
     # -- types -----------------------------------------------------------------------------------
     def _value_type(self, v):
+        if isinstance(v, ast.Attribute):
+            return self._attribute_type(v)
         if isinstance(v, (ast.Dict, ast.DictComp)):
             return "builtin:dict"
         if isinstance(v, (ast.List, ast.ListComp)):
@@ -537,26 +539,48 @@ class FunctionAnalyzer(ast.NodeVisitor):
             return self.ix.resolve_expr(self.f.module, func, self.local_imports)
         return None
 
+    def _module_constant_type(self, name: str):
+        """A module-level ``NAME = {..}`` / ``[..]`` / ``frozenset(..)`` constant is a builtin container."""
+        mod = self.ix.modules.get(self.f.module)
+        for node in mod.tree.body if mod else []:
+            targets = (
+                node.targets
+                if isinstance(node, ast.Assign)
+                else [node.target]
+                if isinstance(node, ast.AnnAssign)
+                else []
+            )
+            if any(isinstance(t, ast.Name) and t.id == name for t in targets) and node.value is not None:
+                return self._value_type(node.value)
+        return None
+
+    def _attribute_type(self, node: ast.Attribute):
+        """``self.repo`` / ``service.repo``: the class an attribute was assigned in its owner's methods."""
+        if not isinstance(node.value, ast.Name):
+            return None
+        owner = self.types.get(node.value.id)
+        if node.value.id == "self" and self.f.cls:
+            owner = f"{self.f.module}:{self.f.cls}"
+        k = self.ix.classes.get(owner) if owner else None
+        return k.attrs.get(node.attr) if k else None
+
     def _receiver_type(self, recv):
         if isinstance(recv, ast.Name):
             if recv.id in self.types:
                 return self.types[recv.id]
+            constant = self._module_constant_type(recv.id)
+            if constant and constant.startswith("builtin:"):
+                return constant
             q = self.ix.resolve_name(self.f.module, recv.id, self.local_imports)
             if q in self.ix.classes:
                 return q
             return None
-        if (
-            isinstance(recv, ast.Attribute)
-            and isinstance(recv.value, ast.Name)
-            and recv.value.id == "self"
-            and self.f.cls
+        if isinstance(recv, ast.Attribute):
+            return self._attribute_type(recv)
+        if isinstance(
+            recv, (ast.Call, ast.BoolOp, ast.Dict, ast.DictComp, ast.List, ast.ListComp, ast.Constant, ast.JoinedStr)
         ):
-            k = self.ix.classes.get(f"{self.f.module}:{self.f.cls}")
-            if k and recv.attr in k.attrs:
-                return k.attrs[recv.attr]
-        if isinstance(recv, ast.Call):
-            t = self._value_type(recv)
-            return t
+            return self._value_type(recv)  # e.g. ``(ev.payload or {}).get(...)``
         return None
 
     def _model_ref(self, expr):
@@ -831,7 +855,26 @@ def _func_hash(fn: Func) -> str:
     return hashlib.sha256((fn.qual + head + dumped).encode()).hexdigest()
 
 
-def migration_tables(root: Path) -> set[str]:
+GENERATIONS_REL = Path("app/core/cache/generations.py")
+
+
+def sequence_tables(root: Path) -> set[str]:
+    """``SEQUENCE_TOKEN_TABLES`` in app/core/cache/generations.py: covered by their own sequence (inserts only)."""
+    path = root / GENERATIONS_REL
+    if not path.exists():
+        return set()
+    for node in ast.parse(path.read_text(encoding="utf-8")).body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "SEQUENCE_TOKEN_TABLES" for t in node.targets
+        ):
+            if isinstance(node.value, (ast.Tuple, ast.List)):
+                return {e.value for e in node.value.elts if isinstance(e, ast.Constant)}
+    return set()
+
+
+def migration_tables(
+    root: Path, names=("CACHE_GENERATION_TABLES_ADDED", "CACHE_GENERATION_TABLES_REMOVED")
+) -> set[str]:
     added, removed = set(), set()
     d = root / MIGRATIONS_REL
     for path in sorted(d.glob("*.py")) if d.is_dir() else []:
@@ -842,15 +885,13 @@ def migration_tables(root: Path) -> set[str]:
         for node in tree.body:
             if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
                 name = node.targets[0].id
-                if name in {"CACHE_GENERATION_TABLES_ADDED", "CACHE_GENERATION_TABLES_REMOVED"} and isinstance(
-                    node.value, (ast.Tuple, ast.List)
-                ):
+                if name in names and isinstance(node.value, (ast.Tuple, ast.List)):
                     vals = {e.value for e in node.value.elts if isinstance(e, ast.Constant)}
                     (added if name.endswith("ADDED") else removed).update(vals)
     return added - removed
 
 
-def analyse(root: Path) -> dict:
+def analyse(root: Path, probes: tuple[str, ...] = ()) -> dict:
     ix = Index(root)
     facts: dict[str, Facts] = {}
 
@@ -900,7 +941,12 @@ def analyse(root: Path) -> dict:
             fx._dispatch_done = True
         return fx
 
-    covered = migration_tables(root)
+    triggered = migration_tables(root)
+    sequenced = sequence_tables(root)
+    update_triggered = migration_tables(
+        root, ("CACHE_GENERATION_UPDATE_DELETE_TABLES_ADDED", "CACHE_GENERATION_UPDATE_DELETE_TABLES_REMOVED")
+    )
+    covered = triggered | sequenced
     lock = {}
     lock_path = root / LOCK_REL
     if lock_path.exists():
@@ -922,10 +968,17 @@ def analyse(root: Path) -> dict:
         writers[t] = [json.loads(w) for w in writers[t]]
 
     roots = sorted(q for q, fn in ix.funcs.items() if _is_cached(ix, fn) and fn.path.startswith("app/"))
+    # --probe: analyse a function that is not (yet) cached, as if it were: "what would caching it depend on?"
+    unknown = [p for p in probes if p not in ix.funcs]
+    if unknown:
+        raise SystemExit(f"--probe: no such function: {', '.join(unknown)} (use module.path:Class.method)")
+    roots = sorted(set(roots) | set(probes))
     out_roots = {}
     for rq in roots:
         fn = ix.funcs[rq]
         name, declared, version = _cached_args(fn)
+        if rq in probes and not name:
+            name = "probe:" + _short(rq)
         reviewed = (lock.get(name) or {}).get("reviewed", {})
         review_problems = []
 
@@ -1036,6 +1089,19 @@ def analyse(root: Path) -> dict:
                     }
                 )
         for table in sorted(set(inferred) | set(declared)):
+            if table in sequenced and table not in triggered:
+                # The token is the newest row's seq: an UPDATE or DELETE moves nothing.
+                for w in writers.get(table, []):
+                    if not w["op"].startswith("INSERT") and table not in update_triggered:
+                        problems.append(
+                            {
+                                "kind": "uncovered-writer",
+                                "message": f"Uncovered writer: {w['function']} -> {w['op']} {table} (its sequence token covers inserts only)",
+                                "sites": [f"{w['path']}:{w['line']}"],
+                                "action": f"make {table} append-only here, or install generation triggers on it",
+                            }
+                        )
+                continue
             if table not in covered:
                 for w in writers.get(table, []) or [
                     {"function": "(no writer found statically)", "path": "", "line": 0, "op": "?"}
@@ -1095,7 +1161,16 @@ def analyse(root: Path) -> dict:
             "reviewed_unused": stale_reviews,
             "writers": {t: writers.get(t, []) for t in sorted(set(inferred) | set(declared))},
             "invalidation": {
-                t: ("generation triggers" if t in covered else "NONE") for t in sorted(set(inferred) | set(declared))
+                t: (
+                    "generation triggers"
+                    if t in triggered
+                    else "sequence token + update/delete triggers"
+                    if t in sequenced and t in update_triggered
+                    else "sequence token (inserts only)"
+                    if t in sequenced
+                    else "NONE"
+                )
+                for t in sorted(set(inferred) | set(declared))
             },
             "fingerprint": fingerprint,
             "problems": problems,
@@ -1232,6 +1307,8 @@ def write_lock(root: Path, result: dict) -> None:
     data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     caches = data.setdefault("caches", {})
     for name, c in result["caches"].items():
+        if name.startswith("probe:"):
+            continue
         entry = caches.setdefault(name, {})
         entry["fingerprint"] = c["fingerprint"]
         entry.setdefault("reviewed", {})
@@ -1253,9 +1330,15 @@ def main(argv=None) -> int:
     ap.add_argument("--report", help="write the Markdown report here")
     ap.add_argument("--dot", help="write a Graphviz graph here")
     ap.add_argument("--write", action="store_true", help="refresh fingerprints in graph_lock.json")
+    ap.add_argument(
+        "--probe",
+        action="append",
+        default=[],
+        help="also analyse module:func as if it were cached (audit only; never fails the run)",
+    )
     args = ap.parse_args(argv)
     root = Path(args.root).resolve()
-    result = analyse(root)
+    result = analyse(root, tuple(args.probe))
     if args.write:
         write_lock(root, result)
         result = analyse(root)
@@ -1274,7 +1357,7 @@ def main(argv=None) -> int:
     if args.dot:
         Path(args.dot).write_text(dot(result), encoding="utf-8")
     print(text_report)
-    failed = [n for n, c in result["caches"].items() if c["problems"]]
+    failed = [n for n, c in result["caches"].items() if c["problems"] and not n.startswith("probe:")]
     if failed:
         print(f"cache_graph: FAIL ({', '.join(failed)})", file=sys.stderr)
         return 1
