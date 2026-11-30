@@ -503,6 +503,11 @@ class Config:
         return self.getboolean("observability", "posthog_data_enabled", False)
 
     @property
+    def sql_profile_mode(self) -> str:
+        """SQL profiler mode (off|counts|full); $BIZE_SQL_PROFILE overrides it (app/observability/sql_profile.py)."""
+        return self.get("observability", "sql_profile", "off")
+
+    @property
     def otel_enabled(self) -> bool:
         return self.getboolean("observability", "otel_enabled", True)
 

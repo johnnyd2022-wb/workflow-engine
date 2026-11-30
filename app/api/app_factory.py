@@ -20,6 +20,7 @@ from app.core.services.product_images import MAX_UPLOAD_BYTES
 from app.observability import (
     configure_logging,
     configure_metrics,
+    configure_sql_profile,
     configure_tracing,
     get_logger,
     setup_observability,
@@ -114,6 +115,8 @@ def create_app():
     # blueprint registration so request hooks and spans are available to all routes.
     configure_tracing(app, config)
     configure_metrics(config)
+    # PERF-SQLPROF-CORE: attaches no listener at all unless sql_profile is counts or full.
+    configure_sql_profile(app, config)
     if config.otel_enabled and config.grafana_data_enabled:
         try:
             from opentelemetry.instrumentation.requests import RequestsInstrumentor

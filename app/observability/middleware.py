@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from flask import g, request
 
+from app.observability import sql_profile
 from app.observability.context import feature_for_request
 from app.observability.logging_config import get_logger
 from app.observability.metrics import record_http_request
@@ -78,12 +79,17 @@ def setup_observability(app) -> None:
             status_code=response.status_code,
             duration_ms=duration_ms,
         )
+        fields = {}
+        sql_totals = sql_profile.request_totals()  # None when the profiler is off
+        if sql_totals is not None:
+            fields["sql_count"], fields["sql_ms"] = sql_totals
         _ACCESS_LOGGER.info(
             "http_request",
             status=response.status_code,
             duration_ms=duration_ms,
             bytes=body_bytes if body_bytes is not None else 0,
             feature=feature,
+            **fields,
         )
         return response
 

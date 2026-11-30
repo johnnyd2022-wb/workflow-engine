@@ -5,15 +5,19 @@ database (scripts/metrics_db.py: perf_runs / perf_results, keyed by commit, bran
 pipeline) for scripts/perf_triage.py to fold into the priority checklist. Two tiers per
 spec D2 (.agents/specs/playwright-e2e.md):
 
-- **ceiling** breaches FAIL (blocking): they are generous enough that only a real
+- **ceiling** breaches fail the test: they are generous enough that only a real
   regression trips them — an N+1 explosion, a hung query, a render stall.
-- **budget** breaches WARN and are reported (advisory): wall-clock on a dev laptop is
-  too noisy to block on, and a flaky gate gets disabled within a month.
-- **baseline** regressions FAIL, but only on `queries` and only in CI: the query count is
-  deterministic, so exceeding the rolling median of recent main-branch runs (the
-  `perf_baseline` view) by more than 25% / 2 statements is a real regression. Timings are
-  never gated against a baseline -- runner noise would make that gate flap. Locally the
-  same finding is a warning, because a dev database holds different data than CI's.
+- **budget** breaches WARN and are reported: wall-clock on a dev laptop is too noisy to
+  fail on, and a flaky gate gets disabled within a month.
+- **baseline** regressions fail the test, but only on `queries` and only on an MR in CI:
+  the query count is deterministic, so exceeding the rolling median of recent main-branch
+  runs (the `perf_baseline` view) by more than 25% / 2 statements is a real regression.
+  Timings are never gated against a baseline -- runner noise would make that gate flap.
+  Locally the same finding is a warning, because a dev database holds different data.
+
+A failing test here does **not** block a merge. CI runs this file in the `mr_perf` and
+`perf_baseline` jobs, and both are `allow_failure: true` (.gitlab-ci.yml), so every tier
+above is advisory at the pipeline level: a red `mr_perf` shows as a warning on the MR.
 
 What is measured, and why these measures:
 
@@ -21,8 +25,8 @@ What is measured, and why these measures:
   the app process (the E2E server boots in-process, tests/e2e/conftest.py:app_url), so
   TLS handshakes and client scheduling never pollute the number. Median of 5 after a
   warmup request.
-- **queries** — DB statements per request via a SQLAlchemy before_cursor_execute
-  listener. Fully deterministic: the runtime twin of .semgrep/rules/performance.yml's
+- **queries** — DB statements per request, counted by the central SQL profiler's
+  request scope (app/observability/sql_profile.py). Fully deterministic: the runtime twin of .semgrep/rules/performance.yml's
   static N+1 rules. Max over samples, because a query count that varies across identical
   requests is itself a smell.
 - **lcp_ms** — Chromium largest-contentful-paint, warm cache, median of 3 navigations.
@@ -137,44 +141,58 @@ RESULTS: list[dict] = []
 
 
 def instrument_performance():
-    """Attach Flask signals and a SQLAlchemy cursor listener; write the report on teardown.
+    """Feed REGISTRY from the central SQL profiler (app/observability/sql_profile.py); report on teardown.
 
-    Called by the shared session fixture after boot. Signals and engine events bind to
-    global objects, not Flask's setup phase, so this never hits the setup-after-first-request guard. Counters
-    live on `g`, so concurrent requests on the threaded dev server cannot cross-count.
+    The profiler owns the statement counting: its request scope opens on Flask's request_started
+    signal, so this only times the request and reads the scope's count at request_finished --
+    the same window the old private before_cursor_execute listener counted. The profiler is
+    switched on here (``full`` unless $BIZE_SQL_PROFILE says otherwise) and restored after.
+    Scopes live in a ContextVar per request thread, so concurrent requests on the threaded dev
+    server cannot cross-count. Nested use (page_load_audit inside the session fixture) is safe:
+    only the outermost call registers receivers and writes the report.
     """
-    from flask import g, has_request_context, request, request_finished, request_started
-    from sqlalchemy import event
+    from flask import g, request, request_finished, request_started
 
     from app.core.db import engine
+    from app.observability import sql_profile
+
+    global _ACTIVE
+    if _ACTIVE:
+        yield REGISTRY
+        return
 
     def _started(sender, **extra):
         g._perf_t0 = time.perf_counter()
-        g._perf_queries = 0
-
-    def _cursor(conn, cursor, statement, parameters, context, executemany):
-        if has_request_context() and hasattr(g, "_perf_queries"):
-            g._perf_queries += 1
 
     def _finished(sender, response, **extra):
         t0 = getattr(g, "_perf_t0", None)
-        if t0 is None:
+        totals = sql_profile.request_totals()
+        if t0 is None or totals is None:
             return
         ms = (time.perf_counter() - t0) * 1000.0
-        REGISTRY.record(request.method, request.path, ms, getattr(g, "_perf_queries", 0))
+        REGISTRY.record(request.method, request.path, ms, totals[0])
 
-    request_started.connect(_started)
-    request_finished.connect(_finished)
-    event.listen(engine, "before_cursor_execute", _cursor)
-    try:
-        yield REGISTRY
-    finally:
-        request_started.disconnect(_started)
-        request_finished.disconnect(_finished)
-        event.remove(engine, "before_cursor_execute", _cursor)
-        if RESULTS:
-            destination = metrics_db.record_perf(RESULTS)
-            print(f"\nperf results recorded: {destination} ({len(RESULTS)} routes)")
+    mode = sql_profile.resolve_mode("full")
+    if mode == "off":
+        mode = "counts"  # the perf tier needs counts; it cannot run with the profiler off
+    _ACTIVE = True
+    with sql_profile.enabled(engine, mode):
+        sql_profile.reset()
+        request_started.connect(_started)
+        request_finished.connect(_finished)
+        try:
+            yield REGISTRY
+        finally:
+            request_started.disconnect(_started)
+            request_finished.disconnect(_finished)
+            _ACTIVE = False
+            profile = sql_profile.snapshot(reset=True)
+            if RESULTS:
+                destination = metrics_db.record_perf(RESULTS, sql_profile=profile)
+                print(f"\nperf results recorded: {destination} ({len(RESULTS)} routes)")
+
+
+_ACTIVE = False
 
 
 # --------------------------------------------------------------------------------------
