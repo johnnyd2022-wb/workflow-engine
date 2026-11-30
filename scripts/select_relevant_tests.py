@@ -220,7 +220,8 @@ RULES = (
         ),
     ),
     Rule("Demo data product", ("app/features/demo_data/**",), ("tests/test_demo_data.py",)),
-    # The Go service itself is tested by the pulse_go job; its Flask, browser and e2e sides here.
+    # The Go service is tested by the pulse_go job, and the browser flow by pulse_e2e (relevant_tests
+    # runs e2e files without the in-process opt-in, so they skip here). Its Flask and JS sides here.
     Rule(
         "Real time (Pulse)",
         ("app/core/realtime/**", "app/ui/shared/pulse.js", "app/cli/pulse.py", "services/pulse/**"),

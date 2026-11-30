@@ -152,7 +152,12 @@ Browser (Playwright, `tests/e2e/test_pulse_realtime.py`):
   `Pulse.on('user:<id>', 'pulse.ping', fn)` callback within 1000 ms, measured in the test from the ping
   response to the callback firing.
 - AC23. With the Pulse process killed by the test, the page's `Pulse.onStatus` reports `fallback`, a poll
-  function the test passes as `fallback` is called at least twice, and the page logs no console errors.
+  function the test passes as `fallback` is called at least twice, and the page logs no console errors
+  other than Chromium's own network lines for the killed Pulse: `Failed to load resource:
+  net::ERR_INCOMPLETE_CHUNKED_ENCODING` (the cut stream) and `…net::ERR_CONNECTION_REFUSED` (refused
+  reconnects), and failed requests only as a `GET <pulse>/sse?…` with one of those two errors. No script
+  can suppress those lines; anything else, including any error from a script, fails the test. (Amended
+  after the MR !778 review: the original "no console errors" was not what the test could honestly assert.)
 - AC24. Tenant isolation end to end: two orgs, each with a provider granting `org:<own org>:demo`. Flask grants
   org A's user only A's topic (asking for B's is 403), and in Pulse an event on B's topic reaches B's
   connection and not A's.

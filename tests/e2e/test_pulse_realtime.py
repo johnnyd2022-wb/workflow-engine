@@ -2,9 +2,12 @@
 
 AC22: a ping from one browser reaches the other through Pulse within 1000 ms.
 AC23: with Pulse killed, the client reports 'fallback', the page's poll runs, and nothing logs a
-console error.
+console error except Chromium's own network lines for the cut stream and refused reconnects.
+The kill switch reaches an open stream: switched off plus a pulse_control disconnect, the page
+drops to its poll and gets no new stream.
 
-Pulse is built from services/pulse with the Go toolchain; without Go these skip with a reason.
+Pulse is built from services/pulse with the Go toolchain (or taken from PULSE_BINARY, as CI's
+pulse_e2e job does); without either these skip with a reason, unless PULSE_E2E_REQUIRED=1.
 The page is any signed-in page: pulse.js is in the shell, idle until Pulse.on() is called.
 """
 
@@ -49,8 +52,18 @@ def _database_url() -> str:
 
 @pytest.fixture(scope="module")
 def pulse_binary(tmp_path_factory) -> Path:
+    # CI's pulse_e2e job runs the binary pulse_go built, and sets PULSE_E2E_REQUIRED so that a
+    # missing binary or toolchain fails the job instead of quietly skipping the gate.
+    required = os.getenv("PULSE_E2E_REQUIRED") == "1"
+    prebuilt = os.getenv("PULSE_BINARY")
+    if prebuilt:
+        if not Path(prebuilt).is_file():
+            pytest.fail(f"PULSE_BINARY={prebuilt} does not exist")
+        return Path(prebuilt)
     go = _go()
     if not go:
+        if required:
+            pytest.fail("PULSE_E2E_REQUIRED is set but there is no Pulse binary and no Go to build one")
         pytest.skip("Go is not installed: cannot build Pulse for the real-time e2e tests")
     out = tmp_path_factory.mktemp("pulse") / "pulse"
     subprocess.run([go, "build", "-o", str(out), "./cmd/pulse"], cwd=SERVICE_DIR, check=True)  # noqa: S603
@@ -172,18 +185,51 @@ def test_with_pulse_killed_the_page_falls_back_to_its_poll(pulse, browser, stora
         page.wait_for_function("() => window.__pulse.polls >= 2", timeout=5000)
         statuses = page.evaluate("() => window.__pulse.statuses")
         assert statuses[:3] == ["idle", "connecting", "live"] and "fallback" in statuses, statuses
-        # Killing Pulse cuts the open stream and refuses the reconnects. Chromium itself logs those
-        # as network lines ("Failed to load resource: net::ERR_INCOMPLETE_CHUNKED_ENCODING" for the
-        # cut stream, which names no URL, and connection refused for the retries). Only those exact
-        # browser network lines are expected; anything from a script still fails the page.
-        browser_network = ("net::ERR_INCOMPLETE_CHUNKED_ENCODING", "net::ERR_CONNECTION_REFUSED")
-        page.probe.failed_requests = [r for r in page.probe.failed_requests if pulse.url not in r]
-        page.probe.console_errors = [
-            e
-            for e in page.probe.console_errors
-            if not (e.startswith("Failed to load resource: ") and e.endswith(browser_network))
-            and not (pulse.url in e and "ERR_CONNECTION_REFUSED" in e)
-        ]
+        _drop_expected_outage_lines(page, pulse.url)
+        assert_clean_page(page)
+    finally:
+        ctx.close()
+
+
+# Killing Pulse cuts the open stream and refuses the reconnects, and Chromium logs both itself; no
+# script can stop that. These exact lines are the whole allowance (AC23): the console line for a
+# failed load names only the net error, so it is matched in full, and a failed request must be a GET
+# of this Pulse's /sse with one of the two errors. Anything else, any script error included, fails.
+OUTAGE_NET_ERRORS = ("net::ERR_INCOMPLETE_CHUNKED_ENCODING", "net::ERR_CONNECTION_REFUSED")
+
+
+def _drop_expected_outage_lines(page, pulse_url: str) -> None:
+    expected_console = {f"Failed to load resource: {err}" for err in OUTAGE_NET_ERRORS}
+    page.probe.console_errors = [e for e in page.probe.console_errors if e not in expected_console]
+    page.probe.failed_requests = [
+        r
+        for r in page.probe.failed_requests
+        if not (r.startswith(f"GET {pulse_url}/sse?") and r.endswith(tuple(f" — {e}" for e in OUTAGE_NET_ERRORS)))
+    ]
+
+
+def test_the_kill_switch_reaches_an_open_stream(pulse, browser, storage_state_path, app_url, monkeypatch):
+    """Review of MR !778, finding 3: switching real time off plus a pulse_control disconnect ends a
+    stream that is already open. Pulse sends pulse.reauth, Flask answers {"enabled": false}, the page
+    polls, and no new stream is opened."""
+    from app.core.db import db_session
+    from app.core.realtime.control import disconnect_streams
+
+    ctx, page = _page(browser, storage_state_path, app_url)
+    try:
+        user = page.evaluate(SUBSCRIBE, {"pollMs": 300})
+        page.wait_for_function("() => Pulse.status() === 'live'", timeout=5000)
+        streams = []
+        page.on("request", lambda req: streams.append(req.url) if "/sse?" in req.url else None)
+        monkeypatch.setenv("PULSE_ENABLED", "0")
+        disconnect_streams(user_id=user, session=db_session)
+        db_session.commit()
+        db_session.remove()
+        page.wait_for_function("() => Pulse.status() === 'fallback'", timeout=5000)
+        page.wait_for_function("() => window.__pulse.polls >= 2", timeout=5000)
+        statuses = page.evaluate("() => window.__pulse.statuses")
+        assert statuses[:3] == ["idle", "connecting", "live"] and statuses[-2:] == ["connecting", "fallback"], statuses
+        assert streams == [], "no stream is opened once Flask says real time is off"
         assert_clean_page(page)
     finally:
         ctx.close()
