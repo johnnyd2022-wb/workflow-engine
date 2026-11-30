@@ -158,3 +158,17 @@ def test_the_password_resolver_uses_the_ci_variable_for_test_only():
 @pytest.mark.parametrize("bad", ["PROTECTED", "two words", "export X=y", "a\nb"])
 def test_the_password_resolver_rejects_what_is_not_a_password(bad):
     assert _resolve({"BE_CACHE_PASSWORD": bad}) == ""
+
+
+def test_the_ci_test_deploy_starts_be_cache_optionally_and_passes_the_password_by_name():
+    script = (ROOT / "scripts/deploy_test_simple.sh").read_text()
+    block = script[script.index("resolve_be_cache_password test") : script.index("# Build and run Docker container")]
+    assert 'run_be_cache.sh" test' in block and "exit" not in block  # optional: never stops the deploy
+    assert 'if [ -n "$BE_CACHE_READY" ]; then\n    DOCKER_RUN_ARGS+=(-e BE_CACHE_PASSWORD)' in script
+    assert "BE_CACHE_PASSWORD=" not in script.replace("BE_CACHE_PASSWORD_TEST", "")  # never by value
+
+
+def test_a_failing_be_cache_never_stops_the_test_deploy():
+    test_sh = (ROOT / "scripts/run_test.sh").read_text()
+    block = test_sh[test_sh.index("resolve_be_cache_password test") : test_sh.index("== Migrations")]
+    assert "if bash scripts/run_be_cache.sh test; then" in block  # set -e cannot abort on its failure

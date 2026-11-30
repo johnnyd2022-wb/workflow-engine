@@ -13,19 +13,20 @@ Author: be-cache worker, 2026-11-30. Nothing here is implemented in the be-cache
   which this work did not and may not read.
 - Ranking: expected value ÷ (effort + correctness risk + operational cost). S/M/L effort is roughly one session,
   a few sessions, or a project.
-- The constrained resource on today's shape is **application CPU in 2 gunicorn workers × 4 threads**
-  (`gunicorn.conf.py:45-50`). Python CPU is 55-75% of in-process wall time on every endpoint measured below.
-  Postgres was never the bottleneck in these runs. More workers are not free: each adds a 15-connection pool.
+- In these **in-process** runs the largest share of wall time was Python CPU (55-75% on every endpoint
+  measured below), and Postgres was never the bottleneck. That points at application CPU in the 2 gunicorn
+  workers × 4 threads (`gunicorn.conf.py:45-50`) as the likely constraint, but production's actual
+  constraint is **unknown** until it is measured there (CPU per container, pool waits, queueing). More workers are not free: each adds a 15-connection pool.
   Capacity work (less CPU per request, fewer requests) and latency work (one request faster) are marked separately.
 
 ## Baseline (measured, synthetic, 10x tenant unless noted)
 
 | Endpoint | p50 | app CPU | statements | bytes | Who calls it, how often |
 |---|---|---|---|---|---|
-| `GET /api/core/inventory` (full) | **289 ms** | **221 ms** | 25 | **5.0 MB** | Inventory page on load **and on every inventory event** (`inventory-view.js:1107,1151`), execution and process modals, `core.js:117` |
-| `GET /api/core/inventory?view=compact` | 73 ms | 60 ms | 5 | 1.37 MB | source map on load and on every inventory event (`sourcemap.js:75,105`), process modals |
+| `GET /api/core/inventory` (full) | **289 ms** | **221 ms** | 25 | **5.0 MB** | Inventory page on load **and on every batch of inventory events LiveSync delivers** (`inventory-view.js:1107,1151`), execution and process modals, `core.js:117` |
+| `GET /api/core/inventory?view=compact` | 73 ms | 60 ms | 5 | 1.37 MB | source map on load and after each burst of inventory events, 500 ms debounce (`sourcemap.js:75,105`), process modals |
 | `GET /api/core/inventory?limit=50` | 27 ms | 16 ms | 25 | 54 KB | (no SPA caller uses pages today) |
-| `GET /api/core/dashboard/summary` | 54 ms (1x: 40) | 30 ms | 44 | 10.5 KB | Home: load, every 60 s per visible tab, after any colleague's change (`dashboard.js:600-629`) |
+| `GET /api/core/dashboard/summary` | 54 ms (1x: 40) | 30 ms | 44 | 10.5 KB | Home: load, every 60 s per visible tab, and after changes to the five synced entity types, 500 ms debounce per tab (`dashboard.js:600-629`) |
 | `GET /api/core/system-findings` | 21 ms | 13 ms | 22 | **45 KB** (1x: 4.2 KB) | sidebar badge on **every boosted navigation** (`base_spa.html:1152`) and on LiveSync events |
 | `GET /api/core/getting-started` | 9 ms | 6 ms | 10 | 1.7 KB | every Home load until setup is complete |
 | `GET /api/core/changes` (poll) | 4 ms | 3 ms | 4 | 46 B | **every visible tab, every 3-15 s** (`live-sync.js:24-51`) |
@@ -46,9 +47,9 @@ concurrent load with overlapping writes, see the MR's load table.
 ### 1. Bound the inventory list (Bounded data loading; capacity and latency). Measured. Effort M. Risk low-medium.
 
 - **Evidence:** the full list is 289 ms / 221 ms CPU / 5.0 MB for a 4,670-lot tenant, and it scales linearly with
-  lots. The Inventory page refetches all of it on **every** `inventory_item` event from any colleague
-  (`inventory-view.js:1151-1156`, per the Pulse survey). The source map refetches the 1.37 MB compact view and
-  out-of-stock on every inventory event (`sourcemap.js:57-72`). The endpoint already supports `limit`/`cursor`
+  lots. The Inventory page refetches all of it for every batch of `inventory_item` events LiveSync delivers
+  (`inventory-view.js:1151-1161`, per the Pulse survey). The source map refetches the 1.37 MB compact view and
+  out-of-stock after each burst of inventory events, debounced by 500 ms (`sourcemap.js:55-76`). The endpoint already supports `limit`/`cursor`
   (`inventory_routes.py:153`); no SPA caller uses them. One busy tenant with five Inventory tabs open costs about
   1.1 CPU-seconds per stock movement, roughly a quarter of one worker's four threads for a second.
 - **Action:** page the Inventory grid (cursor, 50-100 rows, server-side search and filter), and on a LiveSync event
@@ -72,8 +73,11 @@ concurrent load with overlapping writes, see the MR's load table.
   polling. Recommended on top of the survey:
   - **Coalesce per org at publish**, for example at most one `org:<id>:inventory` hint per 1-2 s carrying the set of ids,
     and **jitter the client refetch** by 0-1 s, so a 200-row import is not 200 hints × N tabs.
-  - **Invalidate before notifying.** With be-cache's trigger design this is automatic: the generation is bumped
-    in the writer's transaction, and NOTIFY is delivered only on commit, so a refetch can never read the old value.
+  - **Invalidate before notifying.** With be-cache's design this holds: the org's generation is bumped by the
+    writer's own commit (a deferred trigger, under the counter row's lock), and NOTIFY is delivered only after
+    commit, so a refetch prompted by the notification reads the new token. (The first design bumped per
+    statement and could miss a commit; the MR !779 review found it, and the fix is covered by
+    `tests/test_be_cache_review.py`.)
   - **Reconnect bursts:** after a Pulse restart every client reconnects at once. Use exponential backoff with full
     jitter and a short-lived-ticket refresh (the plan has backoff; add jitter), plus a per-instance accept rate.
   - Keep the 60 s Home timer: it covers time-driven changes no event announces.
@@ -100,7 +104,8 @@ concurrent load with overlapping writes, see the MR's load table.
   `incremental_sync` runs inline after creating or authorising an invoice (`crm_service.py:533,592`). There is no job
   queue or worker in `app/` (Pulse survey and grep). A sync makes many Xero API calls and holds one DB
   transaction to the end (`xero_sync_service.py:729,813`). One sync occupies one of the eight request threads,
-  and gunicorn kills the worker at 60 s (`GUNICORN_TIMEOUT`), taking its other three in-flight requests with it.
+  and a request that runs past `GUNICORN_TIMEOUT` (60 s) can get its worker restarted by the arbiter, which also
+  ends that worker's other in-flight requests. How often syncs come near that is unknown.
   Xero's own rate limits can make a sync slow. Real durations are **unknown**: read the OTel spans or
   `xero_sync_jobs` timestamps in production telemetry.
 - **Action:** a DB-backed job table (`xero_sync_jobs` already exists) plus a small worker process from the same image

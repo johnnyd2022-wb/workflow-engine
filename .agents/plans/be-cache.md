@@ -13,7 +13,8 @@ private DB `workflow-engine-test_cache` (drop it after merge).
 - [x] Baseline (`scripts/perf_cache_baseline.py`, synthetic, 1x/10x Whistlebird Ltd volumes), per-section
       timing of `/api/core/dashboard/summary`, and selection of the use case (sales figures).
 - [x] Spec with ACs, assumptions and rejected alternatives.
-- [x] Migration `cache_generations_001`: table, sequence, statement-level triggers (reversible; up/down/up run
+- [x] Migration `cache_generations_001`: per-org counter, incarnation, deferred row triggers (revised after the
+      MR !779 review; reversible; up/down/up run
       on the private DB).
 - [x] `app/core/cache/`: settings, codec, store (pool, timeouts, circuit), generations, `@cached`, metrics, observe.
 - [x] The use case: `home_sales_figures`, read by `CRMService.get_dashboard_overview` / `daily_sales_for_period`,
@@ -44,3 +45,7 @@ private DB `workflow-engine-test_cache` (drop it after merge).
 6. Core owns every mechanism (including per-request reuse, `fn.for_request`, and shared test support
    `tests/cache_support.py`); a feature owns only its decorated function. The per-table trigger DDL is copied
    into each migration on purpose (migrations never import app code); the analyser and the trigger test check it.
+7. After the independent Codex review of !779 (`/tmp/review-mr779.md`): invalidation redesigned to a per-org
+   counter bumped at commit by deferred row triggers, private-write bypass, install incarnation, HMAC-signed
+   values, review targets traversed by the analyser, test-deploy wiring fixed. Regressions in
+   `tests/test_be_cache_review.py`.

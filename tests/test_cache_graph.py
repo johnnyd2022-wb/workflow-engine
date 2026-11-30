@@ -221,11 +221,60 @@ def test_an_unresolved_call_fails_until_it_is_reviewed(tmp_path):
     lock_path = root / cache_graph.LOCK_REL
     lock = json.loads(lock_path.read_text())
     for p in unresolved:
-        lock["caches"]["inventory_summary"]["reviewed"][p["message"].removeprefix("Unresolved: ")] = (
-            "reviewed: reads nothing"
-        )
+        bid = p["message"].removeprefix("Unresolved: ")
+        lock["caches"]["inventory_summary"]["reviewed"][bid] = "reviewed: reads nothing"  # a bare string
+    lock_path.write_text(json.dumps(lock))
+    assert {p["kind"] for p in problems(root, "inventory_summary")} == {"review-format"}  # must name targets
+    for bid in lock["caches"]["inventory_summary"]["reviewed"]:
+        lock["caches"]["inventory_summary"]["reviewed"][bid] = {"reason": "reads nothing", "targets": []}
     lock_path.write_text(json.dumps(lock))
     assert problems(root, "inventory_summary") == []
+
+
+def test_a_reviewed_boundarys_targets_are_traversed_and_fingerprinted(tmp_path):
+    files = dict(COVERED)
+    files["app/stock.py"] = """
+        from app.core.cache import cached
+        from app.models import Item
+
+        class Total:
+            def add(self, n):
+                self.n = n + 1
+
+        class Repo:
+            def __init__(self, session):
+                self.session = session
+
+            def add(self, n):  # a data-touching .add elsewhere makes the dispatch unresolved
+                return self.session.query(Item).count()
+
+        def make():
+            return Total()
+
+        @cached("inventory_summary", depends_on=("items",))
+        def inventory_summary(session, org_id):
+            make().add(1)
+            return session.query(Item).count()
+    """
+    root = make_repo(tmp_path, files)
+    (bid,) = [p["message"].removeprefix("Unresolved: ") for p in problems(root, "inventory_summary")]
+    lock_path = root / cache_graph.LOCK_REL
+    lock = json.loads(lock_path.read_text())
+    lock["caches"]["inventory_summary"]["reviewed"][bid] = {"reason": "a Total", "targets": ["app.stock:Total.add"]}
+    lock_path.write_text(json.dumps(lock))
+    c = cache_graph.analyse(root)["caches"]["inventory_summary"]
+    assert "Total.add" in c["functions"]  # traversed
+    cache_graph.write_lock(root, cache_graph.analyse(root))
+    assert problems(root, "inventory_summary") == []
+    p = root / "app/stock.py"
+    p.write_text(p.read_text().replace("self.n = n + 1", "self.n = n + 2"))  # a change inside the target
+    assert [x["kind"] for x in problems(root, "inventory_summary")] == ["fingerprint-drift"]
+    lock = json.loads(lock_path.read_text())
+    lock["caches"]["inventory_summary"]["reviewed"][bid]["targets"] = ["app.stock:Nope.add"]
+    lock_path.write_text(json.dumps(lock))
+    assert "Reviewed target does not exist: app.stock:Nope.add" in {
+        x["message"] for x in problems(root, "inventory_summary")
+    }
 
 
 def test_recursion_terminates_and_still_finds_reads_inside_the_cycle(tmp_path):

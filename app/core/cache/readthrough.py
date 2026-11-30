@@ -28,6 +28,7 @@ from __future__ import annotations
 import contextvars
 import functools
 import hashlib
+import hmac
 import inspect
 import json
 import secrets
@@ -225,6 +226,10 @@ def _read_through(spec: CacheSpec, session, org_id, kwargs: dict, compute):
         return compute(session, org_id, kwargs)
     try:
         generation = generations.current(session, org_id, spec.depends_on)
+    except generations.PrivateWritesError:
+        # This transaction has written: its view is its own. Compute it; never read or fill shared values.
+        metrics.record(spec.name, "private_writes")
+        return compute(session, org_id, kwargs)
     except generations.GenerationUnavailableError as exc:
         metrics.record(spec.name, "generation_error")
         logger.warning("cache.generation_unavailable", cache=spec.name, error=str(exc))
@@ -233,7 +238,7 @@ def _read_through(spec: CacheSpec, session, org_id, kwargs: dict, compute):
     ttl = spec.ttl_seconds or settings.ttl_seconds
 
     try:
-        value = _get(store, key)
+        value = _get(store, key, spec, settings)
     except StoreUnavailableError:
         metrics.record(spec.name, "fallback")
         return compute(session, org_id, kwargs)
@@ -252,7 +257,7 @@ def _read_through(spec: CacheSpec, session, org_id, kwargs: dict, compute):
         while time.monotonic() < deadline:
             time.sleep(_POLL_SECONDS)
             try:
-                value = _get(store, key)
+                value = _get(store, key, spec, settings)
             except StoreUnavailableError:
                 break
             if value is not _MISSING:
@@ -265,7 +270,7 @@ def _read_through(spec: CacheSpec, session, org_id, kwargs: dict, compute):
         started = time.perf_counter()
         value = compute(session, org_id, kwargs)
         metrics.record_fill(spec.name, (time.perf_counter() - started) * 1000)
-        _put(spec, store, key, value, ttl, settings.max_value_bytes)
+        _put(spec, store, key, value, ttl, settings)
         return value
     finally:
         if owns:
@@ -276,32 +281,44 @@ def _read_through(spec: CacheSpec, session, org_id, kwargs: dict, compute):
 
 
 _MISSING = object()
+_SIGNED = b"bc1."  # stored value: b"bc1." + hex(HMAC-SHA256(key + payload))[:32] + b"." + payload
 
 
-def _get(store, key):
+def _signature(settings, key: str, payload: bytes) -> bytes:
+    return hmac.new(settings.signing_key, key.encode() + b"\0" + payload, hashlib.sha256).hexdigest()[:32].encode()
+
+
+def _get(store, key, spec: CacheSpec, settings):
+    """The value stored under ``key``, or ``_MISSING``. Anything this deployment did not sign for this exact
+    key, anything oversized and anything that fails to decode is a miss (review M5 of MR !779)."""
     raw = store.get(key)
     if raw is None:
         return _MISSING
     try:
-        return codec.loads(raw)
-    except (ValueError, TypeError):
-        metrics.record(key.split(":", 3)[2], "decode_error")
+        if len(raw) > settings.max_value_bytes + 64 or not raw.startswith(_SIGNED):
+            raise ValueError("unsigned or oversized")
+        mac, payload = raw[len(_SIGNED) :].split(b".", 1)
+        if not hmac.compare_digest(mac, _signature(settings, key, payload)):
+            raise ValueError("bad signature")
+        return codec.loads(payload)
+    except Exception:  # never let a stored value break a read
+        metrics.record(spec.name, "decode_error")
         return _MISSING
 
 
-def _put(spec: CacheSpec, store, key: str, value, ttl: int, max_bytes: int) -> None:
+def _put(spec: CacheSpec, store, key: str, value, ttl: int, settings) -> None:
     try:
-        raw = codec.dumps(value)
+        payload = codec.dumps(value)
     except (codec.UncacheableError, ValueError) as exc:
         metrics.record(spec.name, "uncacheable")
         logger.warning("cache.uncacheable", cache=spec.name, reason=str(exc))
         return
-    if len(raw) > max_bytes:
+    if len(payload) > settings.max_value_bytes:
         metrics.record(spec.name, "uncacheable")
-        logger.warning("cache.value_too_large", cache=spec.name, size=len(raw), limit=max_bytes)
+        logger.warning("cache.value_too_large", cache=spec.name, size=len(payload), limit=settings.max_value_bytes)
         return
     try:
-        store.set(key, raw, ttl)
+        store.set(key, _SIGNED + _signature(settings, key, payload) + b"." + payload, ttl)
         metrics.record(spec.name, "miss")
     except StoreUnavailableError:
         metrics.record(spec.name, "fallback")

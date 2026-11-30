@@ -104,11 +104,9 @@ def _reference(db, org_id, today=TODAY):
 _org_keys = org_keys
 
 
-def _gen_row(db, org_id, table):
-    return db.execute(
-        text("SELECT generation FROM cache_generations WHERE org_id = :o AND table_name = :t"),
-        {"o": str(org_id), "t": table},
-    ).scalar()
+def _gen_row(db, org_id, table=None):
+    """The org's counter. One row per org (bumped at commit), so ``table`` only documents intent."""
+    return db.execute(text("SELECT generation FROM cache_generations WHERE org_id = :o"), {"o": str(org_id)}).scalar()
 
 
 # ----------------------------------------------------------------------------------------------
@@ -511,20 +509,30 @@ def test_with_autoflush_off_a_pending_write_is_still_kept_private(db, org, be_ca
     assert _figures(db, org.id) == committed == _reference(db, org.id)
 
 
-def test_every_dependency_table_carries_all_four_triggers(db):
+def test_every_dependency_table_carries_working_generation_triggers(db):
+    # tgtype bits: ROW 1, INSERT 4, DELETE 8, UPDATE 16, TRUNCATE 32. Checks the wiring, not just a name:
+    # enabled, deferred to commit, the right function and the right events (review of MR !779).
     rows = db.execute(
         text(
-            "SELECT c.relname, t.tgname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
-            "WHERE t.tgname LIKE 'cache_gen_%' AND NOT t.tgisinternal"
+            "SELECT c.relname AS tbl, t.tgname AS name, t.tgenabled AS enabled, t.tgdeferrable AS deferrable, "
+            "t.tginitdeferred AS initdeferred, t.tgtype AS type, p.proname AS fn "
+            "FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_proc p ON p.oid = t.tgfoid "
+            "WHERE t.tgname LIKE 'cache_gen%' AND NOT t.tgisinternal"
         )
     ).fetchall()
-    have = {(r.relname, r.tgname) for r in rows}
+    have = {(r.tbl, r.name): r for r in rows}
     for spec in cached_module.REGISTRY.values():
         if spec.module.startswith("tests."):
             continue
         for table in spec.depends_on:
-            for trig in ("cache_gen_ins", "cache_gen_upd", "cache_gen_del", "cache_gen_trunc"):
-                assert (table, trig) in have, f"{table} lacks {trig}: add it in a migration (docs/be-cache.md)"
+            row = have.get((table, "cache_gen"))
+            assert row is not None, f"{table} lacks cache_gen: add it in a migration (docs/be-cache.md)"
+            assert row.enabled == "O" and row.deferrable and row.initdeferred, table
+            assert row.fn == "cache_generation_bump_row" and row.type & 1, table  # row-level
+            assert row.type & 4 and row.type & 8 and row.type & 16, f"{table}: insert, delete and update"
+            trunc = have.get((table, "cache_gen_trunc"))
+            assert trunc is not None and trunc.enabled == "O" and trunc.fn == "cache_generation_bump_all", table
+            assert trunc.type & 32 and not trunc.type & 1, table  # statement-level TRUNCATE
 
 
 def test_truncate_bumps_the_global_generation(db):
@@ -551,19 +559,17 @@ def test_a_nil_org_bump_like_truncate_makes_a_warm_read_miss(db, org, be_cache):
     assert _figures(db, org.id) == _reference(db, org.id)
     assert metrics.snapshot()["home_sales_figures.hit"] == 1
     # What a TRUNCATE's trigger does (the shared test table can't be truncated): bump the nil-org row.
+    # Committed, so it is the public view (it only makes every org's next read miss once).
     db.execute(
         text(
-            "INSERT INTO cache_generations (org_id, table_name, generation) "
-            "VALUES (:nil, 'xero_invoices', nextval('cache_generation_seq')) "
-            "ON CONFLICT (org_id, table_name) DO UPDATE SET generation = EXCLUDED.generation"
+            "INSERT INTO cache_generations (org_id, generation) VALUES (:nil, nextval('cache_generation_seq')) "
+            "ON CONFLICT (org_id) DO UPDATE SET generation = nextval('cache_generation_seq')"
         ),
         {"nil": str(generations.NIL_ORG)},
     )
-    try:
-        assert _figures(db, org.id) == _reference(db, org.id)
-        assert metrics.snapshot()["home_sales_figures.miss"] == 2  # a new key: every org's values moved on
-    finally:
-        db.rollback()
+    db.commit()
+    assert _figures(db, org.id) == _reference(db, org.id)
+    assert metrics.snapshot()["home_sales_figures.miss"] == 2  # a new key: every org's values moved on
 
 
 # ----------------------------------------------------------------------------------------------
@@ -702,21 +708,14 @@ def test_a_failing_token_query_leaves_the_session_usable(db, org, be_cache, monk
     assert _reference(db, org.id)["current_month_revenue"] == Decimal("7.00")
 
 
-def test_missing_generation_table_means_uncached_not_an_error(db, org, be_cache, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(generations, "_ready", False)  # what to_regclass reports before the migration ran
+def test_missing_generation_schema_means_uncached_not_an_error(db, org, be_cache, monkeypatch):  # noqa: F811
+    # What a database without the migration looks like to the token query.
+    monkeypatch.setattr(generations, "_QUERY", text("SELECT 1 AS xid FROM cache_meta_not_migrated"))
     _invoice(db, org.id, sub_total="3.00")
     assert _figures(db, org.id) == _reference(db, org.id)
     assert metrics.snapshot().get("home_sales_figures.generation_error") == 1
     assert _org_keys(be_cache, org.id) == []
-
-
-def test_the_table_check_really_asks_postgres(db, monkeypatch):
-    monkeypatch.setattr(generations, "_ready", None)
-    assert generations._table_exists(db) is True
-    monkeypatch.setattr(generations, "_ready", None)
-    monkeypatch.setattr(generations, "_TABLE", "public.no_such_table_be_cache")  # no lock on the real one
-    assert generations._table_exists(db) is False
-    monkeypatch.setattr(generations, "_ready", None)
+    assert db.execute(text("SELECT 1")).scalar() == 1  # and the session is still usable
 
 
 # ----------------------------------------------------------------------------------------------

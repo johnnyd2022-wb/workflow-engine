@@ -926,6 +926,24 @@ def analyse(root: Path) -> dict:
     for rq in roots:
         fn = ix.funcs[rq]
         name, declared, version = _cached_args(fn)
+        reviewed = (lock.get(name) or {}).get("reviewed", {})
+        review_problems = []
+
+        def review_targets(q):
+            """Functions a reviewed boundary in ``q`` reaches: traversed like calls, so their reads count and
+            their code is in the fingerprint (review M4 of MR !779: a reviewed call must not hide code)."""
+            out = []
+            for kind, detail, _line in resolved_facts(q).unresolved:
+                entry = reviewed.get(f"{kind}: {detail} @ {_short(q)}")
+                if not isinstance(entry, dict):
+                    continue
+                for target in entry.get("targets", []):
+                    if target in ix.funcs:
+                        out.append(target)
+                    else:
+                        review_problems.append(target)
+            return out
+
         # BFS: shortest chain to every reachable function.
         parent = {rq: None}
         order = []
@@ -934,7 +952,8 @@ def analyse(root: Path) -> dict:
         while queue:
             q = queue.popleft()
             order.append(q)
-            for callee, _line in sorted(set(resolved_facts(q).calls)):
+            edges = {callee for callee, _line in resolved_facts(q).calls} | set(review_targets(q))
+            for callee in sorted(edges):
                 if callee not in ix.funcs:
                     continue
                 if callee in parent:
@@ -981,8 +1000,29 @@ def analyse(root: Path) -> dict:
                 sort_keys=True,
             ).encode()
         ).hexdigest()
-        reviewed = (lock.get(name) or {}).get("reviewed", {})
         problems = []
+        for bid, entry in sorted(reviewed.items()):
+            if not (
+                isinstance(entry, dict)
+                and isinstance(entry.get("reason"), str)
+                and isinstance(entry.get("targets"), list)
+            ):
+                problems.append(
+                    {
+                        "kind": "review-format",
+                        "message": f"Reviewed entry needs a reason and its targets: {bid}",
+                        "action": 'write {"reason": "...", "targets": ["module:Class.method", ...]} ([] only when '
+                        "every receiver is a library object); the targets are traversed and fingerprinted",
+                    }
+                )
+        for target in sorted(set(review_problems)):
+            problems.append(
+                {
+                    "kind": "review-format",
+                    "message": f"Reviewed target does not exist: {target}",
+                    "action": "name it as module.path:Class.method",
+                }
+            )
         inferred = sorted(reads)
         for table in inferred:
             if table not in declared:

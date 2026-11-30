@@ -87,8 +87,11 @@ fi
 resolve_be_cache_password test
 if [ -n "$BE_CACHE_PASSWORD" ]; then
     echo "== be-cache"
-    bash scripts/run_be_cache.sh test
-    APP_ARGS+=(-e BE_CACHE_PASSWORD)
+    if bash scripts/run_be_cache.sh test; then
+        APP_ARGS+=(-e BE_CACHE_PASSWORD)
+    else
+        echo "Note: be-cache-test did not start; the app runs uncached." >&2
+    fi
 else
     echo "Note: no BE_CACHE_PASSWORD; be-cache is not started and every cached read computes."
 fi
