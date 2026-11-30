@@ -44,6 +44,7 @@ sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 STATEMENT_TIMEOUT = "2s"
+SEED_ORG_PREFIX = "Perf Cache Synthetic x"  # scripts/perf_cache_baseline.py seed()
 SHARED_DB = "workflow-engine-test"
 NORMALIZED_MAX_CHARS = 4000  # app/observability/sql_profile.py truncates normalised text here
 LIMIT_VALUE, OFFSET_VALUE = 100, 0
@@ -101,14 +102,19 @@ def check_statement(normalized: str) -> str:
 # --------------------------------------------------------------------------------------
 
 
-def check_database(dbname: str, worker: str, comment: str | None) -> None:
-    """Refuse anything but the sweep's own private ``workflow-engine-test_<worker>`` copy."""
-    from sql_sweep import SWEEP_DB_MARK  # noqa: PLC0415
-
+def check_database_name(dbname: str, worker: str) -> None:
+    """The name half of :func:`check_database`, checked before anything connects."""
     if not _WORKER_RE.fullmatch(worker or "") or re.fullmatch(r"gw\d+", worker or ""):
         raise GuardError(f"--worker {worker!r} is not a sweep worker name")
     if dbname == SHARED_DB or dbname != f"{SHARED_DB}_{worker}":
         raise GuardError(f"database {dbname!r} is not the private copy {SHARED_DB}_{worker}")
+
+
+def check_database(dbname: str, worker: str, comment: str | None) -> None:
+    """Refuse anything but the sweep's own private ``workflow-engine-test_<worker>`` copy."""
+    from sql_sweep import SWEEP_DB_MARK  # noqa: PLC0415
+
+    check_database_name(dbname, worker)
     if comment != SWEEP_DB_MARK:
         raise GuardError(f"database {dbname!r} was not created by the SQL sweep, so it holds no synthetic seed")
 
@@ -151,15 +157,20 @@ class SeedPool:
         self.org_id = self._seed_org()
 
     def _seed_org(self) -> Any:
-        """The org with the most inventory: the sweep's signed-in org, grown by ``seed_rows``."""
+        """The newest synthetic tenant made by the sweep's seeder (``perf_cache_baseline.seed``, by its name).
+
+        The pages suite deletes its own signed-in org at teardown, so a kept sweep DB has no seed left until
+        ``--seed`` makes one. Any other org (a fixture, a real-looking name) is never a source of values.
+        """
         with self.conn.cursor() as cur:
             cur.execute(
-                "SELECT o.id FROM organisations o LEFT JOIN inventory_items i ON i.org_id = o.id "
-                "GROUP BY o.id ORDER BY count(i.id) DESC, o.id LIMIT 1"
+                "SELECT id FROM organisations WHERE name LIKE %s ORDER BY created_at DESC, id LIMIT 1",
+                (SEED_ORG_PREFIX + "%",),
             )
             row = cur.fetchone()
+        self.conn.rollback()
         if row is None:
-            raise GuardError("the private database has no seeded org")
+            raise GuardError("no synthetic seed in this database: run with --seed 1 (or 10) to make one")
         return row[0]
 
     def pick(self, ref: str) -> SeedValue:
@@ -214,6 +225,8 @@ def explain(conn, normalized: str, values: list[SeedValue], *, dbname: str, work
     statement = check_statement(normalized)
     check_database(dbname, worker, comment)
     query, params = bind(statement, values, dbname)
+    if not conn.autocommit:
+        conn.rollback()  # close any implicit transaction (catalog reads) so autocommit can be set
     conn.autocommit = True  # so BEGIN READ ONLY below is the transaction, not a nested no-op
     with conn.cursor() as cur:
         cur.execute("BEGIN READ ONLY")
@@ -240,6 +253,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--worker", required=True, help="the sweep's private DB suffix (printed by --keep-db)")
     ap.add_argument("--fingerprint", required=True, help="16-hex fingerprint from the detection report")
     ap.add_argument("--bind", action="append", default=[], help="table.column for each ?, in order")
+    ap.add_argument(
+        "--seed",
+        type=int,
+        default=0,
+        help="first add a synthetic tenant at this scale with the sweep's seeder (perf_cache_baseline.seed)",
+    )
     args = ap.parse_args(argv)
     try:
         check_environment()
@@ -260,11 +279,23 @@ def main(argv: list[str] | None = None) -> int:
         dbname = config.db_name
         if dbname != expected:
             raise GuardError(f"config resolved {dbname!r}, expected {expected!r}")
-        conn = psycopg2.connect(
-            host=config.db_host, port=config.db_port, user=config.db_user, password=config.db_password, dbname=dbname
-        )
+        check_database_name(dbname, args.worker)  # before connecting to anything
+        try:
+            conn = psycopg2.connect(
+                host=config.db_host,
+                port=config.db_port,
+                user=config.db_user,
+                password=config.db_password,
+                dbname=dbname,
+            )
+        except psycopg2.OperationalError as exc:
+            raise GuardError(f"cannot open {dbname!r} (kept by `workflow perf sweep --keep-db`?): {exc}") from exc
         try:
             check_database(dbname, args.worker, _db_comment(conn, dbname))
+            if args.seed:
+                from scripts.perf_cache_baseline import seed  # noqa: PLC0415 -- the sweep's own seeder
+
+                seed(args.seed)  # writes through the app's engine, i.e. into this same private DB
             pool = SeedPool(conn, dbname)
             values = [pool.pick(ref) for ref in args.bind]
             plan = explain(

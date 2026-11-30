@@ -191,11 +191,13 @@ def test_explain_runs_read_only_with_a_timeout_and_always_rolls_back():
     plan = _explain(conn)
     assert plan == [{"Plan": {"Node Type": "Seq Scan"}}]
     assert conn.autocommit is True
-    assert conn.log[0] == "BEGIN READ ONLY"
-    assert conn.log[1] == "SET LOCAL statement_timeout = '2s'"
-    assert conn.log[2] == "SHOW transaction_read_only"
-    assert conn.log[3][0].startswith("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT")
-    assert conn.log[-1] == "ROLLBACK"
+    assert conn.log[0] == "rollback()"  # any implicit transaction is closed before autocommit
+    sent = conn.log[1:]
+    assert sent[0] == "BEGIN READ ONLY"
+    assert sent[1] == "SET LOCAL statement_timeout = '2s'"
+    assert sent[2] == "SHOW transaction_read_only"
+    assert sent[3][0].startswith("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT")
+    assert sent[-1] == "ROLLBACK"
 
 
 def test_explain_rolls_back_when_the_statement_fails():
