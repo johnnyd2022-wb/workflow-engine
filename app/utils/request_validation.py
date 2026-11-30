@@ -100,7 +100,12 @@ class InvalidInputError(ValueError):
     """Field errors safe to display in JSON responses or HTML forms."""
 
     def __init__(
-        self, errors: dict[str, str], *, identify_field: bool = False, missing_fields: frozenset[str] = frozenset()
+        self,
+        errors: dict[str, str],
+        *,
+        identify_field: bool = False,
+        missing_fields: frozenset[str] = frozenset(),
+        status: int = 400,
     ):
         message = "Check the request fields."
         if len(errors) == 1:
@@ -109,20 +114,21 @@ class InvalidInputError(ValueError):
                 message = f"{field} needs attention. {message}"
         super().__init__(message)
         self.errors = errors
+        self.status = status
         self.missing_fields = missing_fields
 
     def response(self):
-        return jsonify(error=str(self), errors=self.errors), 400
+        return jsonify(error=str(self), errors=self.errors), self.status
 
 
-def read_json[Payload: JsonInput](schema: type[Payload]) -> Payload:
+def read_json[Payload: JsonInput](schema: type[Payload], *, validation_status: int = 400) -> Payload:
     """Read and validate a JSON object without reflecting caller-controlled values."""
     if not request.is_json:
         raise InvalidInputError({"_body": "Send an application/json request."})
     try:
         return schema.model_validate_json(request.get_data())
     except ValidationError as exc:
-        raise _format_errors(schema, exc) from None
+        raise _format_errors(schema, exc, status=validation_status) from None
 
 
 def read_service_json() -> dict:
@@ -145,7 +151,7 @@ def read_form[Payload: JsonInput](schema: type[Payload]) -> Payload:
         raise _format_errors(schema, exc) from None
 
 
-def _format_errors(schema: type[JsonInput], exc: ValidationError) -> InvalidInputError:
+def _format_errors(schema: type[JsonInput], exc: ValidationError, *, status: int = 400) -> InvalidInputError:
     errors: dict[str, str] = {}
     missing_fields = set()
     for error in exc.errors(include_url=False, include_context=False, include_input=False):
@@ -154,7 +160,7 @@ def _format_errors(schema: type[JsonInput], exc: ValidationError) -> InvalidInpu
         errors.setdefault(field, _MESSAGES.get(kind, "Enter a valid value."))
         if kind == "missing":
             missing_fields.add(field)
-    return InvalidInputError(errors, identify_field=True, missing_fields=frozenset(missing_fields))
+    return InvalidInputError(errors, identify_field=True, missing_fields=frozenset(missing_fields), status=status)
 
 
 def _field_path(schema: type[JsonInput], location: tuple) -> str:
