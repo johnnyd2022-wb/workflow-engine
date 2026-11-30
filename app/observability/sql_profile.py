@@ -494,6 +494,9 @@ class Collector:
     ``instrument_performance``) empties it for everyone, and it keeps no request ids. A collector keeps
     its own copy in the same shape, and optionally one row per request scope, so a sweep can join a
     browser request to its server scope by ``X-Request-ID``. Rows hold counts and timings only.
+
+    For bounded runs only (a sweep, a test): unlike the reservoirs, ``requests`` keeps every row and never
+    evicts, so a collector left open on a long-lived server grows without limit.
     """
 
     def __init__(self, keep_requests: bool = False) -> None:
@@ -579,7 +582,9 @@ def _attribute(statement: str, context: Any, error: bool) -> None:
         fp, normalized = _fingerprint_of(statement)
         if fp not in _NORMALIZED:
             _NORMALIZED[fp] = normalized
-        for held in _COLLECTORS:
+        # Unlocked on purpose, like the _NORMALIZED write above: this runs once per statement. Iterate a
+        # snapshot so a collector closing on another thread can't change the list under us (free-threaded builds).
+        for held in tuple(_COLLECTORS):
             if fp not in held.normalized:
                 held.normalized[fp] = normalized
     scope = current()
