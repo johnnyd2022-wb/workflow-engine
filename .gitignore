@@ -149,3 +149,6 @@ terraform/**/.ci/
 
 # Per-checkout scratch: receipts (scripts/receipt.py), MR body drafts
 .agents/tmp/
+
+# Pulse local build, pid and log (workflow pulse start)
+.cache/pulse/

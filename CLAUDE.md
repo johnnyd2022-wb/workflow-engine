@@ -35,6 +35,10 @@ uv run pytest tests/test_executions.py -v   # single file
 uv run python scripts/check_openapi.py --write   # regenerate after adding or changing a route; CI fails if stale
 # A new /api/ route needs a docstring (or an overlay summary) or tests/openapi/test_coverage.py fails.
 
+# Pulse, the real-time service (Go, services/pulse/README.md). Go is user-local: ~/.local/go/bin
+uv run workflow pulse start      # build + run next to `workflow start`; status | stop
+(cd services/pulse && go vet ./... && staticcheck ./... && go test -race ./...)
+
 # Database
 uv run workflow init-db          # create schema
 uv run alembic upgrade head      # run pending migrations

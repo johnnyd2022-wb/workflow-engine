@@ -157,6 +157,10 @@ def create_app():
     from app.core.attention import attention_bp  # features' "needs attention" items (Home, Notifications)
 
     app.register_blueprint(attention_bp)
+    # Real time through Pulse: tickets and a self-ping (spec .agents/specs/pulse.md).
+    from app.core.realtime.routes import bp as realtime_bp
+
+    app.register_blueprint(realtime_bp)
     # Go-live stocktake (plan 1.3), kept out of core_bp / backend.py.
     from app.core.backend.go_live import go_live_bp
 
@@ -593,14 +597,15 @@ def create_app():
             # GL-S03: the nonce policy is enforced; report-only remains for regression telemetry.
             framable = response.headers.get("X-Frame-Options") == "SAMEORIGIN"
             nonce = csp.csp_nonce()
+            connect = csp.realtime_connect_sources()
             # Producer Hub story pages set this to their fixed embed hosts; empty everywhere else.
             frame_src = tuple(g.pop("csp_frame_src", ()) or ())  # popped: g can outlive a request in tests
             response.headers["Content-Security-Policy"] = csp.enforced_policy(
-                nonce, framable=framable, frame_src=frame_src
+                nonce, framable=framable, connect=connect, frame_src=frame_src
             )
             if response.mimetype == "text/html":
                 response.headers["Content-Security-Policy-Report-Only"] = csp.report_only_policy(
-                    nonce, framable=framable, frame_src=frame_src
+                    nonce, framable=framable, connect=connect, frame_src=frame_src
                 )
 
         # HSTS (HTTP Strict Transport Security) - Force HTTPS for 1 year
