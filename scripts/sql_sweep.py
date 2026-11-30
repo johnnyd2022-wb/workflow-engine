@@ -21,6 +21,11 @@ Spec: .agents/specs/sql-sweep.md. Design: assessment section 3b. What it does, i
    (raw results stay in ``.agents/tmp/sql-sweep/<date>/<dataset>/``, gitignored) and prints a summary.
 5. Drops the private database unless ``--keep-db``.
 
+``--pgss`` (PERF-SQLPROF-DETECT) runs all of the above on a throwaway ``postgres:16`` container with
+``pg_stat_statements`` preloaded instead of the shared server (scripts/sql_pgss.py), snapshots the extension
+before and after each pytest run, and puts the per-``queryid`` diff in the raw results and the report. The
+container is removed at the end (kept with ``--keep-db``). The shared ``:8401`` server is never restarted.
+
 Limits: one client, one thread at a time, in-process werkzeug server, no network between app and DB, warm
 Postgres buffers. It tells you which requests and operations run the most SQL; it is not production latency.
 """
@@ -224,6 +229,26 @@ def migrate(worker: str) -> None:
 # --------------------------------------------------------------------------------------
 # Suites
 # --------------------------------------------------------------------------------------
+
+
+def with_pgss(db: dict[str, Any] | None, out: Path, key: str, run) -> int:
+    """Run ``run()``; with a pg_stat_statements server, save the before/after diff as ``pgss-<key>.json``."""
+    if db is None:
+        return run()
+    import sql_pgss
+
+    def snap() -> dict[str, dict[str, Any]]:
+        conn = _admin_connect(db, db["name"])
+        try:
+            return sql_pgss.snapshot(conn, db["name"])
+        finally:
+            conn.close()
+
+    before = snap()
+    code = run()
+    rows = sql_pgss.diff(before, snap())
+    (out / f"pgss-{key}.json").write_text(json.dumps({"server": db.get("server"), "statements": rows}) + "\n")
+    return code
 
 
 def run_pytest(worker: str, target: str, out: Path, extra_env: dict[str, str], extra_args: list[str]) -> int:
@@ -541,6 +566,29 @@ def build_report(day: str, commit: str | None) -> str:
                     f"{_fmt(_median(data.get('durations_ms', [])))} | {_fmt(repeat)} |"
                 )
             w("")
+        for key, label in (("pages", "pages + api replay"), ("dag", "DAG module")):
+            pgss = _load(raw, f"pgss-{key}")
+            if not pgss:
+                continue
+            stmts = pgss["statements"]
+            w(f"### `pg_stat_statements` on the throwaway server ({label})")
+            w("")
+            w(
+                f"{len(stmts)} distinct statements (`queryid`) ran {sum(r['calls'] for r in stmts)} times. Diff of two "
+                "snapshots taken around the pytest run, on the sweep's own `postgres:16` (never `:8401`). Busiest "
+                "15 by total execution time; constants are `$n`, as the extension stores them."
+            )
+            w("")
+            w("| Total ms | Calls | Mean ms | Shared hit / read | Temp blks | Statement (truncated) |")
+            w("|---|---|---|---|---|---|")
+            for r in stmts[:15]:
+                text = r["query"].replace("|", "\\|").replace("\n", " ")[:110]
+                temp = int(r["temp_blks_read"] + r["temp_blks_written"])
+                w(
+                    f"| {r['total_exec_time']:.1f} | {r['calls']} | {r['mean_exec_ms']:.2f} | "
+                    f"{int(r['shared_blks_hit'])} / {int(r['shared_blks_read'])} | {temp} | `{text}` |"
+                )
+            w("")
         snaps = [d["snapshot"] for d in (pages, api, dag) if d]
         repeats = [r for s in snaps for r in _top_repeats(s, 10)]
         if repeats:
@@ -662,6 +710,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--routes", default="", help="only these page labels (PAGE_LOAD_ROUTES), space separated")
     ap.add_argument("--keep-db", action="store_true", help="leave the private DB for inspection")
     ap.add_argument("--no-record", action="store_true", help="do not write to bize_dev")
+    ap.add_argument(
+        "--pgss",
+        action="store_true",
+        help="run on a throwaway postgres:16 with pg_stat_statements (needs docker); never the shared server",
+    )
     ap.add_argument("--report-only", action="store_true", help="rebuild today's report from saved results")
     ap.add_argument("--date", default=date.today().isoformat())
     args = ap.parse_args(argv)
@@ -675,7 +728,26 @@ def main(argv: list[str] | None = None) -> int:
         print("api replays what the pages suite discovers: running pages too", file=sys.stderr)
         suites.insert(0, "pages")
 
+    box = None
+    if args.pgss and not args.report_only:
+        import sql_pgss
+
+        os.environ["PYTEST_XDIST_WORKER"] = args.worker
+        from app.utils.config_loader import config
+
+        box = sql_pgss.start_throwaway(config.db_user, config.db_password)
+        # Children inherit these; config_loader honours them only for a private (PYTEST_XDIST_WORKER) DB.
+        os.environ["BIZE_PRIVATE_DB_HOST"] = box.host
+        os.environ["BIZE_PRIVATE_DB_PORT"] = str(box.port)
+        print(f"pg_stat_statements server: container {box.container} on {box.host}:{box.port}", flush=True)
+        if not args.keep_db:
+            import atexit
+
+            atexit.register(box.stop)  # also on a refusal (sys.exit) before the run starts
     db = _db_config(args.worker)
+    if box is not None:
+        sql_pgss.refuse_shared(db["port"])
+        db["server"] = f"throwaway {sql_pgss.IMAGE} {box.container}"
     raw = RAW_ROOT / args.date / args.dataset
     if not args.report_only:
         raw.mkdir(parents=True, exist_ok=True)
@@ -687,25 +759,45 @@ def main(argv: list[str] | None = None) -> int:
         exits: dict[str, int] = {}
         try:
             migrate(args.worker)
+            pgss_db = None
+            if box is not None:
+                conn = _admin_connect(db, db["name"])
+                try:
+                    sql_pgss.ensure_extension(conn)
+                finally:
+                    conn.close()
+                pgss_db = db
+            for suite in suites:
+                (raw / f"pgss-{'dag' if suite == 'dag' else 'pages'}.json").unlink(missing_ok=True)
             if "pages" in suites:
-                exits["pages"] = run_pytest(
-                    args.worker,
-                    "tests/e2e/test_page_load_audit.py",
+                exits["pages"] = with_pgss(
+                    pgss_db,
                     raw,
-                    {
-                        "SQL_SWEEP_SUITES": ",".join(s for s in suites if s != "dag"),
-                        "SQL_SWEEP_DATASET": args.dataset,
-                        "PAGE_LOAD_ROUTES": args.routes,
-                    },
-                    [],
+                    "pages",
+                    lambda: run_pytest(
+                        args.worker,
+                        "tests/e2e/test_page_load_audit.py",
+                        raw,
+                        {
+                            "SQL_SWEEP_SUITES": ",".join(s for s in suites if s != "dag"),
+                            "SQL_SWEEP_DATASET": args.dataset,
+                            "PAGE_LOAD_ROUTES": args.routes,
+                        },
+                        [],
+                    ),
                 )
             if "dag" in suites:
-                exits["dag"] = run_pytest(
-                    args.worker,
-                    "tests/test_sql_sweep_dag.py",
+                exits["dag"] = with_pgss(
+                    pgss_db,
                     raw,
-                    {"SQL_SWEEP_DAG_SIZES": args.dag_sizes, "SQL_SWEEP_DATASET": args.dataset},
-                    [],
+                    "dag",
+                    lambda: run_pytest(
+                        args.worker,
+                        "tests/test_sql_sweep_dag.py",
+                        raw,
+                        {"SQL_SWEEP_DAG_SIZES": args.dag_sizes, "SQL_SWEEP_DATASET": args.dataset},
+                        [],
+                    ),
                 )
             earlier = json.loads((raw / "exit.json").read_text()) if (raw / "exit.json").exists() else {}
             (raw / "exit.json").write_text(json.dumps({**earlier, **exits}) + "\n")
@@ -719,6 +811,7 @@ def main(argv: list[str] | None = None) -> int:
                     "dag_sizes": args.dag_sizes,
                     "routes": args.routes or "all",
                     "server": "werkzeug-threaded-inprocess",
+                    "db_server": "throwaway-pgss" if box is not None else "shared-test-server",
                 },
             }
             if not args.no_record:
@@ -726,7 +819,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"bize_dev perf_runs: {recorded}")
         finally:
             if args.keep_db:
-                print(f"kept {db['name']}")
+                print(f"kept {db['name']}" + (f" in container {box.container}" if box else ""))
+            elif box is not None:
+                box.stop()  # the whole throwaway server goes, private DB and all
             else:
                 drop_private_db(db)
         print_summary(raw)
@@ -736,6 +831,23 @@ def main(argv: list[str] | None = None) -> int:
     report = REPORT_DIR / f"sql-sweep-{args.date}.md"
     report.write_text(build_report(args.date, provenance().get("commit_sha")))
     print(f"\nreport: {report.relative_to(REPO_ROOT)}")
+    if not args.no_record:
+        # DETECT: rank, compare with the main baseline and write sql-detect-<date>.md from bize_dev.
+        env = {k: v for k, v in os.environ.items() if k not in ("PYTEST_XDIST_WORKER", "ENVIRONMENT")}
+        env = {k: v for k, v in env.items() if not k.startswith("BIZE_PRIVATE_DB_")}
+        subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "perf_triage.py"),
+                "--sql",
+                "--write-report",
+                "--date",
+                args.date,
+            ],
+            cwd=REPO_ROOT,
+            env=env,
+            check=False,
+        )
     failed = {
         k: v
         for k, v in (json.loads((raw / "exit.json").read_text()) if (raw / "exit.json").exists() else {}).items()

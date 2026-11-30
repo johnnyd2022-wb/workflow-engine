@@ -29,7 +29,8 @@ def sweep(dataset: str, suite: str, extra: tuple[str, ...]) -> None:
     """Private DB, seed, profile, flush to bize_dev, write .agents/reports/perf/sql-sweep-<date>.md.
 
     Extra options pass through to scripts/sql_sweep.py: --dag-sizes default|full, --routes, --keep-db,
-    --no-record, --report-only, --worker.
+    --no-record, --report-only, --worker, and --pgss (a throwaway postgres:16 with pg_stat_statements; needs
+    docker). Ends with the detection report, .agents/reports/perf/sql-detect-<date>.md.
     """
     cmd = [sys.executable, str(REPO_ROOT / "scripts" / "sql_sweep.py"), "--dataset", dataset, "--suite", suite, *extra]
     raise SystemExit(subprocess.call(cmd, cwd=REPO_ROOT))
