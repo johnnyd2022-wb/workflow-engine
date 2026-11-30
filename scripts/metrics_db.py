@@ -20,6 +20,7 @@ Admin (local only, drives the container via `docker exec`; needs $KEEPASS_PASSWO
     python3 scripts/metrics_db.py migrate          # re-apply schema.sql + grants.sql
     python3 scripts/metrics_db.py status           # connectivity + row counts
     python3 scripts/metrics_db.py check            # CI: exit 0 if reachable-and-sane, or skipped
+    python3 scripts/metrics_db.py prune --dry-run  # sql_profile retention: main 180 days, other runs 30
     python3 scripts/metrics_db.py import-legacy    # load the old JSONL / last-run.json files
 """
 
@@ -424,8 +425,13 @@ def market_indicator_history(scope_key: str) -> list[dict[str, Any]]:
 # --------------------------------------------------------------------------------------
 
 
-def record_perf(results: list[dict[str, Any]]) -> str:
-    """Store one perf run (the list perf tests build: route/kind/metrics/over_*)."""
+def record_perf(results: list[dict[str, Any]], *, sql_profile: dict[str, Any] | None = None) -> str:
+    """Store one perf run (the list perf tests build: route/kind/metrics/over_*).
+
+    ``sql_profile`` is an ``app.observability.sql_profile.snapshot()``; its per-fingerprint rows hang off the
+    same run. They are written under a savepoint, so a database whose schema predates PERF-SQLPROF-CORE
+    (no ``sql_profile`` table yet) still records the perf results and reports ``db (sql_profile skipped)``.
+    """
     prov = provenance()
     rows = []
     for r in results:
@@ -436,6 +442,8 @@ def record_perf(results: list[dict[str, Any]]) -> str:
             rows.append(
                 (r["route"], r["kind"], metric, float(value), flagged(r["over_budget"]), flagged(r["over_ceiling"]))
             )
+    # Built before anything is written: a malformed snapshot raises here, never mid-transaction.
+    profile_rows = sql_profile_rows(sql_profile) if sql_profile and sql_profile.get("scopes") else None
     try:
         with session() as conn, conn.cursor() as cur:
             cur.execute(
@@ -450,9 +458,197 @@ def record_perf(results: list[dict[str, Any]]) -> str:
                 "VALUES (%s, %s, %s, %s, %s, %s, %s)",
                 [(run_id, *row) for row in rows],
             )
-        return "db"
+            if profile_rows is None:
+                return "db"
+            import psycopg2  # noqa: PLC0415 -- connect() already proved it is installed
+            from psycopg2 import errors  # noqa: PLC0415
+
+            cur.execute("SAVEPOINT sql_profile")
+            try:
+                stored = _insert_sql_profile_rows(cur, run_id, *profile_rows)
+            except (errors.UndefinedTable, errors.UndefinedColumn) as e:
+                cur.execute("ROLLBACK TO SAVEPOINT sql_profile")
+                return f"db (sql_profile skipped: {type(e).__name__}; run metrics_db.py migrate)"
+            except psycopg2.Error as e:
+                # The perf results still count; the profile is the optional part of this run.
+                cur.execute("ROLLBACK TO SAVEPOINT sql_profile")
+                return f"db (sql_profile skipped: {type(e).__name__})"
+            return f"db ({stored} sql_profile rows)"
     except MetricsDBUnavailableError:
         return "unavailable"
+
+
+# --------------------------------------------------------------------------------------
+# SQL profile (PERF-SQLPROF-CORE): aggregates from app/observability/sql_profile.py
+# --------------------------------------------------------------------------------------
+
+# A percentile is written only with enough samples behind it; below that it is noise.
+PERCENTILE_MIN_SAMPLES = {50: 1, 90: 10, 95: 20, 99: 100}
+SQL_PROFILE_KINDS = ("api", "page", "dag", "op")
+RUN_CONTEXT_DEFAULTS = {
+    "suite": "perf_budgets",
+    "dataset": "fixture",
+    "dataset_rows": None,
+    "concurrency": 1,
+    "cache_state": "absent",
+    "db_transport": "tcp",
+    "config": None,
+}
+
+
+def percentile(values: list[float], pct: int) -> float | None:
+    """Nearest-rank percentile, or None when there are too few samples for it to mean anything."""
+    if len(values) < PERCENTILE_MIN_SAMPLES.get(pct, 1) or not values:
+        return None
+    ordered = sorted(values)
+    rank = max(1, -(-pct * len(ordered) // 100))  # ceil(pct/100 * n)
+    return float(ordered[rank - 1])
+
+
+def sql_profile_rows(snapshot: dict[str, Any]) -> tuple[list[tuple], list[tuple]]:
+    """(fingerprint rows, per-(scope, fingerprint) rows) for a snapshot. Pure, so it is unit-tested."""
+    normalized = snapshot.get("normalized", {})
+    fingerprints: dict[str, str] = {}
+    profile = []
+    for scope, data in snapshot.get("scopes", {}).items():
+        kind = data["kind"] if data["kind"] in SQL_PROFILE_KINDS else "op"
+        for fp, stats in data.get("fingerprints", {}).items():
+            text = normalized.get(fp)
+            if not text:
+                continue  # never invent a statement text; a row without one is skipped
+            fingerprints[fp] = text
+            durations = stats.get("durations_ms", [])
+            profile.append(
+                (
+                    scope,
+                    kind,
+                    fp,
+                    int(stats.get("scopes", 0)),
+                    int(stats["calls"]),
+                    int(stats.get("max_per_scope", 0)),
+                    float(stats.get("total_ms", 0.0)),
+                    percentile(durations, 50),
+                    percentile(durations, 95),
+                    max(durations) if durations else None,
+                )
+            )
+    return sorted(fingerprints.items()), profile
+
+
+def scope_metrics(data: dict[str, Any]) -> dict[str, float]:
+    """perf_results metrics for one profiled scope (requests: http_p*; operations: op_p*)."""
+    seen = max(int(data.get("scopes_seen", 0)), 1)
+    durations = data.get("durations_ms", [])
+    sql_durations = data.get("sql_durations_ms", [])
+    prefix = "http" if data.get("kind") in ("api", "page") else "op"
+    metrics: dict[str, float | None] = {
+        "queries": float(data.get("max_per_scope", 0)),
+        "sql_ms": percentile(sql_durations, 50),
+        "pool_wait_ms": float(data.get("pool_wait_ms", 0.0)) / seen,
+        "repeat_max": float(
+            max((fp.get("max_per_scope", 0) for fp in data.get("fingerprints", {}).values()), default=0)
+        ),
+    }
+    for pct in (50, 90, 95, 99):
+        metrics[f"{prefix}_p{pct}_ms"] = percentile(durations, pct)
+        metrics[f"sql_p{pct}_ms"] = percentile(sql_durations, pct)
+    return {name: value for name, value in metrics.items() if value is not None}
+
+
+def _insert_sql_profile(cur, run_id: int, snapshot: dict[str, Any]) -> int:
+    return _insert_sql_profile_rows(cur, run_id, *sql_profile_rows(snapshot))
+
+
+def _insert_sql_profile_rows(cur, run_id: int, fingerprints: list[tuple], profile: list[tuple]) -> int:
+    cur.executemany(
+        "INSERT INTO sql_fingerprints (fingerprint, normalized) VALUES (%s, %s) ON CONFLICT (fingerprint) DO NOTHING",
+        fingerprints,
+    )
+    cur.executemany(
+        "INSERT INTO sql_profile (run_id, scope, kind, fingerprint, scopes_seen, calls, max_per_scope, total_ms, "
+        "p50_ms, p95_ms, max_ms) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        [(run_id, *row) for row in profile],
+    )
+    return len(profile)
+
+
+def record_sql_profile(
+    snapshot: dict[str, Any],
+    *,
+    run_provenance: dict[str, Any] | None = None,
+    **context: Any,
+) -> int:
+    """Store a profiling run (sweep, DAG scale, load) with its run context; returns the perf_runs id.
+
+    ``context`` sets the equivalence keys (suite, dataset, dataset_rows, concurrency, cache_state,
+    db_transport, config); a run is only ever compared with runs that match them. ``suite`` is required
+    and must not be ``perf_budgets``, which is test_perf_budgets' own and feeds the perf_baseline view.
+    """
+    unknown = set(context) - set(RUN_CONTEXT_DEFAULTS)
+    if unknown:
+        raise ValueError(f"unknown run context: {sorted(unknown)}")
+    if not context.get("suite") or context["suite"] == "perf_budgets":
+        raise ValueError("record_sql_profile needs its own suite name (perf_budgets belongs to test_perf_budgets)")
+    run = {**RUN_CONTEXT_DEFAULTS, **context}
+    for key in ("dataset_rows", "config"):
+        run[key] = json.dumps(run[key]) if run[key] is not None else None
+    prov = provenance() if run_provenance is None else run_provenance
+    results = [
+        (scope, data["kind"] if data["kind"] in SQL_PROFILE_KINDS else "op", metric, value)
+        for scope, data in snapshot.get("scopes", {}).items()
+        for metric, value in scope_metrics(data).items()
+    ]
+    with session() as conn, conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO perf_runs (commit_sha, branch, is_main, mr_iid, pipeline_id, job_id, source, "
+            "suite, dataset, dataset_rows, concurrency, cache_state, db_transport, config) "
+            "VALUES (%(commit_sha)s, %(branch)s, %(is_main)s, %(mr_iid)s, %(pipeline_id)s, %(job_id)s, %(source)s, "
+            "%(suite)s, %(dataset)s, %(dataset_rows)s::jsonb, %(concurrency)s, %(cache_state)s, %(db_transport)s, "
+            "%(config)s::jsonb) RETURNING id",
+            {**prov, **run},
+        )
+        run_id = cur.fetchone()[0]
+        cur.executemany(
+            "INSERT INTO perf_results (run_id, route, kind, metric, value) VALUES (%s, %s, %s, %s, %s)",
+            [(run_id, *row) for row in results],
+        )
+        _insert_sql_profile(cur, run_id, snapshot)
+    return run_id
+
+
+# Retention (assessment 3a / founder brief section 3): sql_profile rows only. perf_runs and
+# perf_results are small and kept; fingerprints are tiny and kept, which also means a prune can
+# never race a writer that is about to reference one.
+PRUNE_MAIN_DAYS = 180
+PRUNE_OTHER_DAYS = 30
+
+
+def prune_sql(*, main_days: int = PRUNE_MAIN_DAYS, other_days: int = PRUNE_OTHER_DAYS, dry_run: bool) -> str:
+    """One statement returning (class, rows) for main and other runs; deletes them unless dry_run."""
+    if main_days < 1 or other_days < 1:
+        raise ValueError("retention windows must be at least one day")
+    doomed = (
+        "SELECT p.run_id, p.scope, p.fingerprint, r.is_main FROM metrics.sql_profile p "
+        "JOIN metrics.perf_runs r ON r.id = p.run_id "
+        f"WHERE (r.is_main AND r.measured_at < now() - make_interval(days => {int(main_days)})) "
+        f"OR (NOT r.is_main AND r.measured_at < now() - make_interval(days => {int(other_days)}))"
+    )
+    if dry_run:
+        affected = "SELECT is_main FROM doomed"
+    else:
+        affected = (
+            "gone AS (DELETE FROM metrics.sql_profile p USING doomed d "
+            "WHERE p.run_id = d.run_id AND p.scope = d.scope AND p.fingerprint = d.fingerprint "
+            "RETURNING d.is_main)"
+        )
+    # A data-modifying CTE must sit at the top level, so both forms share one WITH.
+    ctes = f"WITH doomed AS ({doomed})" + ("" if dry_run else f", {affected}")
+    counted = affected if dry_run else "SELECT is_main FROM gone"
+    return (
+        f"{ctes} SELECT c.label, coalesce(t.n, 0) FROM (VALUES ('main', true), ('other', false)) AS c(label, is_main) "
+        f"LEFT JOIN (SELECT is_main, count(*) AS n FROM ({counted}) s GROUP BY is_main) t USING (is_main) "
+        "ORDER BY c.label"
+    )
 
 
 def record_page_load(
@@ -586,6 +782,33 @@ def _psql(sql: str, *, user: str, database: str) -> None:
         raise RuntimeError("psql failed: " + ("; ".join(errors) or f"exit {result.returncode}"))
 
 
+def _psql_rows(sql: str, *, user: str, database: str) -> list[list[str]]:
+    result = subprocess.run(
+        ["docker", "exec", "-i", CONTAINER, "psql", "-X", "-v", "ON_ERROR_STOP=1", "-q", "-At", "-F", "|",
+         "-U", user, "-d", database],
+        input=sql,
+        text=True,
+        capture_output=True,
+    )  # fmt: skip
+    if result.returncode:
+        errors = [line for line in result.stderr.splitlines() if "ERROR" in line]
+        raise RuntimeError("psql failed: " + ("; ".join(errors) or f"exit {result.returncode}"))
+    return [line.split("|") for line in result.stdout.splitlines() if line]
+
+
+def cmd_prune(*, dry_run: bool, main_days: int, other_days: int, runner=None) -> int:
+    """Delete sql_profile rows past retention, as bize_dev_admin (bize_dev_rw cannot delete)."""
+    runner = runner or (lambda sql: _psql_rows(sql, user=ADMIN_ROLE, database=DATABASE))
+    rows = runner(prune_sql(main_days=main_days, other_days=other_days, dry_run=dry_run) + ";\n")
+    verb = "would delete" if dry_run else "deleted"
+    counts = {label: int(n) for label, n in rows}
+    print(
+        f"sql_profile: {verb} {counts.get('main', 0)} main-run rows (> {main_days} days) and "
+        f"{counts.get('other', 0)} other rows (> {other_days} days)"
+    )
+    return 0
+
+
 def _vault():
     sys.path.insert(0, str(REPO_ROOT / "terraform"))
     from tf import Secrets  # noqa: PLC0415
@@ -666,17 +889,13 @@ def cmd_status() -> int:
     try:
         with session() as conn, conn.cursor() as cur:
             print(f"connected: {conn.get_dsn_parameters()['host']}:{conn.get_dsn_parameters()['port']}/{DATABASE}")
-            cur.execute(
-                "SELECT 'skill_runs', count(*) FROM skill_runs UNION ALL "
-                "SELECT 'skill_outcomes', count(*) FROM skill_outcomes UNION ALL "
-                "SELECT 'perf_runs', count(*) FROM perf_runs UNION ALL "
-                "SELECT 'perf_results', count(*) FROM perf_results UNION ALL "
-                "SELECT 'page_load_runs', count(*) FROM page_load_runs UNION ALL "
-                "SELECT 'page_load_samples', count(*) FROM page_load_samples UNION ALL "
-                "SELECT 'market_indicators', count(*) FROM market_indicators"
-            )
-            for table, n in cur.fetchall():
-                print(f"  {table}: {n}")
+            for table in (*REQUIRED_TABLES, *OPTIONAL_TABLES):
+                cur.execute("SELECT to_regclass(%s) IS NOT NULL", (table,))
+                if not cur.fetchone()[0]:
+                    print(f"  {table}: missing (run metrics_db.py migrate)")
+                    continue
+                cur.execute(f"SELECT count(*) FROM {table}")  # table names are this module's constants
+                print(f"  {table}: {cur.fetchone()[0]}")
     except MetricsDBUnavailableError as e:
         print(f"unavailable: {e}", file=sys.stderr)
         return 1
@@ -684,35 +903,43 @@ def cmd_status() -> int:
     return 0
 
 
+REQUIRED_TABLES = (
+    "skill_runs",
+    "skill_outcomes",
+    "perf_runs",
+    "perf_results",
+    "page_load_runs",
+    "page_load_samples",
+    "market_indicators",
+)
+# Added by PERF-SQLPROF-CORE. Reported, not required, until the live bize_dev has been migrated:
+# record_perf degrades without them, so a missing one must not turn the data_stores job red.
+OPTIONAL_TABLES = ("sql_fingerprints", "sql_profile")
+
+
 def cmd_check() -> int:
     """CI gate. Reachable-and-broken fails; unreachable/unconfigured is a visible skip."""
     try:
         with session() as conn, conn.cursor() as cur:
             cur.execute(
-                "SELECT count(*) FROM information_schema.tables WHERE table_schema = %s AND table_name = ANY(%s)",
-                (
-                    os.environ.get("BIZE_METRICS_SCHEMA", SCHEMA),
-                    [
-                        "skill_runs",
-                        "skill_outcomes",
-                        "perf_runs",
-                        "perf_results",
-                        "page_load_runs",
-                        "page_load_samples",
-                        "market_indicators",
-                    ],
-                ),
+                "SELECT table_name FROM information_schema.tables WHERE table_schema = %s AND table_name = ANY(%s)",
+                (os.environ.get("BIZE_METRICS_SCHEMA", SCHEMA), [*REQUIRED_TABLES, *OPTIONAL_TABLES]),
             )
-            found = cur.fetchone()[0]
+            present = {row[0] for row in cur.fetchall()}
     except MetricsDBUnavailableError as e:
         print(f"SKIPPED: metrics DB not checked ({e}); this never blocks a merge")
         return 0
-    if found != 7:
+    found = len(present & set(REQUIRED_TABLES))
+    if found != len(REQUIRED_TABLES):
         print(
-            f"metrics DB reachable but schema incomplete ({found}/7 tables) -- run metrics_db.py migrate",
+            f"metrics DB reachable but schema incomplete ({found}/{len(REQUIRED_TABLES)} tables) "
+            "-- run metrics_db.py migrate",
             file=sys.stderr,
         )
         return 1
+    missing_optional = [table for table in OPTIONAL_TABLES if table not in present]
+    if missing_optional:
+        print(f"note: {', '.join(missing_optional)} not created yet -- metrics_db.py migrate adds them")
     print("metrics DB reachable, schema complete")
     return 0
 
@@ -769,6 +996,12 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("setup", "migrate", "status", "check"):
         sub.add_parser(name)
+    prune = sub.add_parser(
+        "prune", help=f"delete sql_profile rows past retention (main {PRUNE_MAIN_DAYS}d, other {PRUNE_OTHER_DAYS}d)"
+    )
+    prune.add_argument("--dry-run", action="store_true", help="count what would be deleted; delete nothing")
+    prune.add_argument("--main-days", type=int, default=PRUNE_MAIN_DAYS)
+    prune.add_argument("--other-days", type=int, default=PRUNE_OTHER_DAYS)
     imp = sub.add_parser("import-legacy")
     imp.add_argument("base", nargs="?", help="repo root holding the legacy files (default: this repo)")
     sub.add_parser("page-load-runs", help="list recent browser audit runs")
@@ -806,6 +1039,8 @@ def main(argv: list[str] | None = None) -> int:
             ]
             print(json.dumps(rows, indent=2))
             return 0
+        if args.cmd == "prune":
+            return cmd_prune(dry_run=args.dry_run, main_days=args.main_days, other_days=args.other_days)
         if args.cmd == "import-legacy":
             return cmd_import_legacy([args.base] if args.base else [])
         return {"setup": cmd_setup, "migrate": cmd_migrate, "status": cmd_status, "check": cmd_check}[args.cmd]()
