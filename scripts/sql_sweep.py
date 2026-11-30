@@ -6,8 +6,9 @@
 
 Spec: .agents/specs/sql-sweep.md. Design: assessment section 3b. What it does, in order:
 
-1. Creates the private database ``workflow-engine-test_<worker>`` (default worker ``sqlsweep``), dropping any
-   earlier copy, and runs ``alembic upgrade head`` on it. The shared ``workflow-engine-test`` is never touched:
+1. Creates the private database ``workflow-engine-test_<worker>`` (default worker ``sqlsweep_<hash of this
+   checkout>``, so sweeps from two worktrees never share a DB), dropping an earlier copy only if a sweep made it
+   and nobody is connected to it, and runs ``alembic upgrade head`` on it. The shared ``workflow-engine-test`` is never touched:
    every child process gets ``PYTEST_XDIST_WORKER=<worker>``, which config_loader appends to the DB name.
 2. Runs the suites with the profiler in ``full`` mode and be-cache forced off (``BIZE_CACHE_ENABLED=0``), so
    every number is Postgres-backed and runs compare like with like:
@@ -27,6 +28,7 @@ Postgres buffers. It tells you which requests and operations run the most SQL; i
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -41,13 +43,17 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-DEFAULT_WORKER = "sqlsweep"
+# One private DB per checkout: two agents sweeping from two worktrees must not drop each other's DB.
+DEFAULT_WORKER = f"sqlsweep_{hashlib.sha1(str(REPO_ROOT).encode()).hexdigest()[:8]}"  # noqa: S324 -- a name, not security
+# The DB comment that marks a private DB as the sweep's own, so it never drops a branch's or pytest's DB.
+SWEEP_DB_MARK = "sql-sweep private DB (scripts/sql_sweep.py)"
 SUITES = ("pages", "api", "dag")
 DATASETS = {"fixture": "fixture", "10x": "synthetic-10x"}
 RUN_SUITE_NAMES = {"pages": "sweep-pages", "api": "sweep-api", "dag": "dag_scale"}
 RAW_ROOT = REPO_ROOT / ".agents" / "tmp" / "sql-sweep"
 REPORT_DIR = REPO_ROOT / ".agents" / "reports" / "perf"
-BACKEND_TYPES = ("document", "xhr", "fetch", "eventsource")
+# One list for tagging (browser side) and for the report, so a request type can't be awaited but not counted.
+from tests.e2e.sql_sweep import BACKEND_TYPES  # noqa: E402
 
 # Page routes in app.url_map the sweep does not visit, and why. Anything else unvisited is reported as missing.
 EXCLUDED_PAGES: list[tuple[str, str]] = [
@@ -120,14 +126,52 @@ def _admin_connect(db: dict[str, Any], dbname: str = "postgres"):
     return conn
 
 
+def check_worker(worker: str) -> None:
+    """Refuse worker names that would point the sweep at somebody else's private DB."""
+    if not re.fullmatch(r"[a-z0-9_]{3,32}", worker):
+        sys.exit("--worker must be 3-32 of [a-z0-9_]")
+    if re.fullmatch(r"gw\d+", worker):
+        sys.exit(f"--worker {worker!r} is a pytest-xdist worker name: a concurrent `pytest -n` run owns that DB.")
+
+
+def _existing_db(cur, name: str) -> tuple[str | None, int] | None:
+    """(comment, live connections) for database ``name``, or None when it doesn't exist."""
+    cur.execute(
+        "SELECT shobj_description(d.oid, 'pg_database'), "
+        "(SELECT count(*) FROM pg_stat_activity a WHERE a.datname = d.datname) "
+        "FROM pg_database d WHERE d.datname = %s",
+        (name,),
+    )
+    row = cur.fetchone()
+    return (row[0], int(row[1])) if row else None
+
+
+def refuse_foreign_db(existing: tuple[str | None, int] | None, name: str) -> None:
+    """Exit unless ``name`` is absent, or is an idle DB an earlier sweep created."""
+    if existing is None:
+        return
+    comment, live = existing
+    if comment != SWEEP_DB_MARK:
+        sys.exit(
+            f"Refusing to drop {name!r}: a sweep didn't create it (a branch's or pytest's private DB?). "
+            "Pick another --worker."
+        )
+    if live:
+        sys.exit(f"Refusing to drop {name!r}: {live} live connection(s), another sweep is probably using it.")
+
+
 def create_private_db(db: dict[str, Any]) -> None:
     from psycopg2 import sql
 
+    name = sql.Identifier(db["name"])
     conn = _admin_connect(db)
     try:
         with conn.cursor() as cur:
-            cur.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(db["name"])))
-            cur.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(db["name"])))
+            refuse_foreign_db(_existing_db(cur, db["name"]), db["name"])
+            # No FORCE: if someone connected since the check, the DROP fails loudly instead of killing them.
+            cur.execute(sql.SQL("DROP DATABASE IF EXISTS {}").format(name))
+            cur.execute(sql.SQL("CREATE DATABASE {}").format(name))
+            cur.execute(sql.SQL("COMMENT ON DATABASE {} IS {}").format(name, sql.Literal(SWEEP_DB_MARK)))
     finally:
         conn.close()
 
@@ -138,7 +182,8 @@ def drop_private_db(db: dict[str, Any]) -> None:
     conn = _admin_connect(db)
     try:
         with conn.cursor() as cur:
-            cur.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(db["name"])))
+            # No FORCE: a connection left open by the run makes this fail loudly rather than be killed.
+            cur.execute(sql.SQL("DROP DATABASE IF EXISTS {}").format(sql.Identifier(db["name"])))
     finally:
         conn.close()
 
@@ -210,6 +255,11 @@ def db_transport(host: str) -> str:
     return "unix" if str(host).startswith("/") else "tcp"
 
 
+def dataset_rows_or_none(rows: dict[str, int] | None) -> dict[str, int] | None:
+    """The org's row counts for bize_dev, or None when there are none to scale by (never a dict of zeros)."""
+    return rows if rows and any(rows.values()) else None
+
+
 def record_runs(raw: Path, dataset: str, context: dict[str, Any], suites: list[str]) -> dict[str, Any]:
     """One perf_runs row per suite that ran now (a kept file from an earlier run is never recorded twice)."""
     import metrics_db
@@ -225,7 +275,8 @@ def record_runs(raw: Path, dataset: str, context: dict[str, Any], suites: list[s
                 data["snapshot"],
                 suite=RUN_SUITE_NAMES[suite],
                 dataset=DATASETS[dataset],
-                dataset_rows=data.get("dataset_rows") or None,
+                # All zeros means the counts are missing, not an empty org: DETECT divides by these.
+                dataset_rows=dataset_rows_or_none(data.get("dataset_rows")),
                 concurrency=1,
                 cache_state="off",
                 db_transport=context["db_transport"],
@@ -420,7 +471,14 @@ def build_report(day: str, commit: str | None) -> str:
             w("|---|---|---|---|---|---|---|---|")
             for row in _scope_table(pages["snapshot"], ("api", "page"), 15):
                 w("| `" + row[0] + "` | " + " | ".join(_fmt(v) for v in row[1:]) + " |")
-            w("")
+            unscoped = pages["snapshot"].get("scopes", {}).get("unscoped")
+            if unscoped and unscoped.get("calls"):
+                w(
+                    f"{unscoped['calls']} statements ran outside any request scope (`unscoped`). These are the pytest "
+                    "thread's own fixture setup (inserting the processes, contacts and contracts the pages show), "
+                    "not request SQL that escaped attribution, and they are left out of the tables above."
+                )
+                w("")
         if api:
             server_api = {row["request_id"]: row for row in api.get("requests", [])}
             w("### API replay (every GET the pages fired, plus `budgets.json` GETs)")
@@ -510,7 +568,8 @@ def build_report(day: str, commit: str | None) -> str:
         w(f"## Coverage inventory: page → backend requests → scope (from `{base.name}`)")
         w("")
         w("Every GET page rule in `app.url_map`. *Profiled* means every backend request the page fired was joined to")
-        w("its server scope. Statements are per request; `×n` means the page fired that endpoint n times.")
+        w("its server scope by `X-Request-ID`, whether or not that scope ran any statements (a public page that runs")
+        w("no SQL is still profiled, with 0). Statements are per request; `×n` means the page fired it n times.")
         w("")
         w("| Page | State | Backend requests → endpoint scope (statements) | Profiled |")
         w("|---|---|---|---|")
@@ -607,8 +666,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--date", default=date.today().isoformat())
     args = ap.parse_args(argv)
     _guard_environment()
-    if not re.fullmatch(r"[a-z0-9_]{3,32}", args.worker):
-        sys.exit("--worker must be 3-32 of [a-z0-9_]")
+    check_worker(args.worker)
     suites = [s.strip() for s in args.suite.split(",") if s.strip()]
     unknown = set(suites) - set(SUITES)
     if unknown:

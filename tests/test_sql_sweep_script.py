@@ -19,6 +19,17 @@ import sql_sweep  # noqa: E402
 from tests.e2e import sql_sweep as browser_sweep  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def no_real_sweep(monkeypatch):
+    """A test that calls main() must be stopped by a guard. If a guard regresses, fail here, before the sweep
+    creates, drops or migrates any database."""
+
+    def reached(worker):
+        pytest.fail(f"main() got past its guards and would sweep with worker {worker!r}")
+
+    monkeypatch.setattr(sql_sweep, "_db_config", reached)
+
+
 @pytest.mark.parametrize("env", ["production", "test"])
 def test_refuses_any_environment_but_local(monkeypatch, env):
     monkeypatch.setenv("ENVIRONMENT", env)
@@ -30,6 +41,88 @@ def test_refuses_a_worker_name_that_could_escape_the_private_db(monkeypatch):
     monkeypatch.delenv("ENVIRONMENT", raising=False)
     with pytest.raises(SystemExit, match="--worker"):
         sql_sweep.main(["--worker", "x; DROP"])
+
+
+@pytest.mark.parametrize("worker", ["gw0", "gw12"])
+def test_refuses_a_pytest_xdist_worker_name(monkeypatch, worker):
+    monkeypatch.delenv("ENVIRONMENT", raising=False)
+    with pytest.raises(SystemExit, match="pytest-xdist"):
+        sql_sweep.main(["--worker", worker])
+
+
+def test_default_worker_is_per_checkout_and_valid():
+    """Two worktrees sweeping at once get two DBs; the old fixed `sqlsweep` made them drop each other's."""
+    assert sql_sweep.DEFAULT_WORKER != "sqlsweep"
+    assert sql_sweep.DEFAULT_WORKER.startswith("sqlsweep_")
+    sql_sweep.check_worker(sql_sweep.DEFAULT_WORKER)  # does not exit
+
+
+def _admin_db(name: str) -> dict:
+    from app.utils.config_loader import config
+
+    return {
+        "host": config.db_host,
+        "port": config.db_port,
+        "user": config.db_user,
+        "password": config.db_password,
+        "name": name,
+    }
+
+
+def test_never_drops_a_db_it_did_not_create_or_that_is_in_use():
+    """m1 (MR !784): a --worker naming someone else's DB, or a DB with live connections, fails loudly."""
+    import uuid
+
+    import psycopg2
+    from psycopg2 import sql
+
+    db = _admin_db(f"workflow-engine-test_sweeptest_{uuid.uuid4().hex[:8]}")
+    ident = sql.Identifier(db["name"])
+    admin = sql_sweep._admin_connect(db)
+    try:
+        with admin.cursor() as cur:
+            cur.execute(sql.SQL("CREATE DATABASE {}").format(ident))
+        # A branch's or pytest's private DB: no sweep mark.
+        with pytest.raises(SystemExit, match="didn't create it"):
+            sql_sweep.create_private_db(db)
+        # A sweep's DB that another sweep is connected to.
+        with admin.cursor() as cur:
+            cur.execute(sql.SQL("COMMENT ON DATABASE {} IS {}").format(ident, sql.Literal(sql_sweep.SWEEP_DB_MARK)))
+        other = sql_sweep._admin_connect(db, db["name"])
+        try:
+            with pytest.raises(SystemExit, match="live connection"):
+                sql_sweep.create_private_db(db)
+            with pytest.raises(psycopg2.errors.ObjectInUse):
+                sql_sweep.drop_private_db(db)  # no FORCE: the other session is not killed
+            assert not other.closed
+            with other.cursor() as cur:
+                cur.execute("SELECT 1")
+        finally:
+            other.close()
+        # Idle and marked: the sweep may recreate it, and the new one carries the mark.
+        sql_sweep.create_private_db(db)
+        with admin.cursor() as cur:
+            assert sql_sweep._existing_db(cur, db["name"]) == (sql_sweep.SWEEP_DB_MARK, 0)
+        sql_sweep.drop_private_db(db)
+        with admin.cursor() as cur:
+            assert sql_sweep._existing_db(cur, db["name"]) is None
+    finally:
+        with admin.cursor() as cur:
+            cur.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(ident))
+        admin.close()
+
+
+def test_dataset_rows_are_never_recorded_as_all_zeros():
+    """m3: zeros would make DETECT's scaling slope divide by zero; record None instead."""
+    assert sql_sweep.dataset_rows_or_none({"processes": 0, "executions": 0}) is None
+    assert sql_sweep.dataset_rows_or_none({}) is None
+    assert sql_sweep.dataset_rows_or_none(None) is None
+    assert sql_sweep.dataset_rows_or_none({"processes": 3, "executions": 0}) == {"processes": 3, "executions": 0}
+
+
+def test_report_and_browser_share_one_backend_types_list():
+    assert sql_sweep.BACKEND_TYPES is browser_sweep.BACKEND_TYPES
+    assert "websocket" in sql_sweep.BACKEND_TYPES
 
 
 def test_every_child_gets_the_private_db_worker_full_profiling_and_no_cache(monkeypatch):
@@ -145,7 +238,7 @@ def test_report_is_built_from_the_saved_run(tmp_path, monkeypatch):
         ],
         "requests": [{"request_id": joined, "scope": "core.list_inventory", "queries": 40, "sql_ms": 12.0}],
         "snapshot": {
-            "scopes": {"core.list_inventory": scope},
+            "scopes": {"core.list_inventory": scope, "unscoped": {**scope, "kind": "op", "calls": 365}},
             "normalized": {"0123456789abcdef": "SELECT * FROM inventory_items WHERE id = ?"},
         },
     }
@@ -156,4 +249,6 @@ def test_report_is_built_from_the_saved_run(tmp_path, monkeypatch):
     assert "1/1 core page routes visited cleanly" in report
     assert "| `/core` | visited | `core.list_inventory` (40), 1 not joined | partial |" in report
     assert "| `/pricing` | excluded |" in report
+    assert "365 statements ran outside any request scope (`unscoped`)" in report
+    assert "whether or not that scope ran any statements" in report
     assert "| 30 | `core.list_inventory` | `0123456789abcdef` |" in report

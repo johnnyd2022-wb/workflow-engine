@@ -49,6 +49,19 @@ HUB_ROUTES = [
 DATASET_TABLES = ("processes", "executions", "inventory_items", "entity_events", "xero_invoices")
 
 
+def _count_dataset_rows(org_id) -> dict[str, int]:
+    from sqlalchemy import text
+
+    db = db_session()
+    try:
+        return {
+            table: db.execute(text(f"SELECT count(*) FROM {table} WHERE org_id = :o"), {"o": org_id}).scalar()  # noqa: S608 -- fixed table names
+            for table in DATASET_TABLES
+        }
+    finally:
+        db_session.remove()
+
+
 @pytest.fixture(scope="module", autouse=True)
 def page_audit_server_metrics(app_url):
     if os.environ.get("E2E_BASE_URL"):
@@ -71,8 +84,6 @@ def sql_sweep_run(page_audit_server_metrics, e2e_user, request):
         pytest.fail("the SQL sweep profiles the in-process app; unset E2E_BASE_URL")
     from uuid import UUID
 
-    from sqlalchemy import text
-
     db = db_session()
     org_id = UUID(e2e_user["org_id"])
     dataset = os.environ.get("SQL_SWEEP_DATASET", "fixture")
@@ -80,10 +91,6 @@ def sql_sweep_run(page_audit_server_metrics, e2e_user, request):
         from scripts.perf_cache_baseline import seed_rows
 
         seed_rows(db, org_id, 10)
-    sql_sweep.STATE.dataset_rows = {
-        table: db.execute(text(f"SELECT count(*) FROM {table} WHERE org_id = :o"), {"o": org_id}).scalar()  # noqa: S608 -- fixed table names
-        for table in DATASET_TABLES
-    }
     db_session.remove()
     from app.app import app
     from scripts.sql_sweep import page_routes
@@ -92,6 +99,11 @@ def sql_sweep_run(page_audit_server_metrics, e2e_user, request):
     if "pages" in sql_sweep.suites():
         sql_sweep.STATE.start("pages")
     yield
+    # Counted after the pages ran, not at setup: the page fixtures create the org's processes, executions, stock
+    # and contracts, so a setup-time count reads all zeros for the fixture dataset. The pages collector closes
+    # first, so these counts are not part of its SQL.
+    sql_sweep.STATE.finish()
+    sql_sweep.STATE.dataset_rows = _count_dataset_rows(org_id)
     if "api" in sql_sweep.suites():
         _replay_discovered_apis(
             request.getfixturevalue("browser"),

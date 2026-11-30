@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 
 ENABLED = os.environ.get("SQL_SWEEP") == "1"
 API_SAMPLES = int(os.environ.get("SQL_SWEEP_API_SAMPLES", "5"))
+# Request types the sweep tags, awaits and counts as backend requests. scripts/sql_sweep.py imports this one list.
 BACKEND_TYPES = ("document", "xhr", "fetch", "eventsource", "websocket")
 
 
