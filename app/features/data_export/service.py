@@ -57,6 +57,7 @@ ORG_TABLE = "organisations"
 NON_TENANT_TABLES: dict[str, str] = {
     "customers": "legacy table with no organisation; holds no business's records",
     "oauth_clients": "registered AI assistant apps, shared by every organisation; holds no business's records",
+    "xero_sync_heartbeats": "one row per Xero sync worker process (host, pid, last beat); holds no business's records",
 }
 
 # Columns dropped from an exported table: secrets and duplicate-request internals.
@@ -80,6 +81,7 @@ EXCLUDED_COLUMNS: dict[tuple[str, str], str] = {
 
 # Columns whose names look secret but hold ordinary business data.
 SAFE_LOOKING_SECRET: dict[tuple[str, str], str] = {
+    ("xero_sync_requests", "coalesce_key"): "the date range of a queued historical purchases run, so equal ones merge",
     ("mcp_allowed_roles", "role_key"): "which role may connect an AI assistant (a role name, not a secret)",
     ("cost_flows", "source_key"): "which stock write a cost movement came from",
     ("purchase_lines", "fingerprint"): "a hash of a purchase line's content, to notice edits",
