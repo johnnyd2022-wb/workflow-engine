@@ -55,8 +55,8 @@ def upgrade():
     op.add_column(TABLE, sa.Column("process_id", postgresql.UUID(as_uuid=True), nullable=True))
     # SET NULL (process_id) clears only the link when a workflow is deleted, never org_id.
     op.execute(
-        f"""
-        ALTER TABLE {TABLE}
+        """
+        ALTER TABLE compliance_alcohol_product_profiles
         ADD CONSTRAINT fk_compliance_alcohol_product_workflow
         FOREIGN KEY (org_id, process_id) REFERENCES processes (org_id, id)
         ON DELETE SET NULL (process_id)
