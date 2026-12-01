@@ -663,7 +663,7 @@ unit_tests:
 semgrep:
   stage: security
   needs: []
-  image: semgrep/semgrep:latest
+  image: semgrep/semgrep:1.139.0
   script:
     - semgrep --config .semgrep/rules/ app/ bize_mcp/ --include="*.py" --include="*.js" --error
   only:
@@ -674,7 +674,7 @@ semgrep:
 semgrep_observability:
   stage: security
   needs: []
-  image: semgrep/semgrep:latest
+  image: semgrep/semgrep:1.139.0
   script:
     - semgrep --config .semgrep/rules/observability.yml app/ --include="*.py" --severity ERROR --error
   only:
@@ -686,16 +686,37 @@ semgrep_observability:
 # prove it fires on its vulnerable fixture and stays silent on the fixed one. An untested
 # learned rule is decorative — green in the config while catching nothing. This gate makes
 # "write the rule, prove it catches the bug" (security-audit §3) mechanical, not a promise.
+# Since PERF-SQLPROF-SEMGREP it also proves the Python rules in .semgrep/rules/performance.yml
+# and the advisory rules in .semgrep/advisory/ (TESTED_RULE_FILES in the script): two of the
+# performance rules had silently gone to zero findings before anyone noticed.
+# The semgrep image is pinned here and in the two jobs above: a new semgrep release can
+# change what a rule matches, and `latest` would change the gate under everyone at once.
 semgrep_learned_rules:
   stage: security
   needs: []
-  image: semgrep/semgrep:latest
+  image: semgrep/semgrep:1.139.0
   script:
     - python3 scripts/rule_candidates.py verify
   only:
     - merge_requests
     - main
   allow_failure: false
+
+# Advisory performance rules (.semgrep/advisory/, all INFO) that have not soaked yet. They sit
+# outside .semgrep/rules/ because the blocking `semgrep` job's `--error` fails on a finding of
+# any severity, INFO included. No `--error` here: the job lists findings in its log and stays
+# green. Promote a rule into .semgrep/rules/performance.yml once its findings are dealt with.
+# The rules themselves are still proven on fixtures by semgrep_learned_rules above.
+semgrep_perf_advisory:
+  stage: security
+  needs: []
+  image: semgrep/semgrep:1.139.0
+  script:
+    - semgrep --config .semgrep/advisory/ app/ bize_mcp/ --include="*.py"
+  only:
+    - merge_requests
+    - main
+  allow_failure: true
 
 # Secret scanning — added by ci-gate. First run scanning full history found 32
 # pre-existing findings that predate this job (git history was never scanned before).
