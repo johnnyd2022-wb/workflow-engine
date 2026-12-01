@@ -100,6 +100,16 @@ def create_app():
 
         app.session_interface = ClockSkewTolerantTestSessionInterface()
 
+    from app.core.cache import settings as cache_settings
+
+    logger.info(
+        "backend.transport",
+        transport=config.backend_transport.mode,
+        postgres_host=config.backend_transport.postgres_host(config.db_host),
+        postgres_port=config.db_port,
+        **cache_settings.describe(cache_settings.load(config)),
+    )
+
     # Initialize rate limiter (IP-based)
     # Import limiter from auth_routes and initialize it with the app
     # Rate-limit counts must be shared by every gunicorn worker, or each limit is N x looser

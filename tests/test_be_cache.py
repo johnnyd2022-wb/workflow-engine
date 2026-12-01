@@ -671,7 +671,14 @@ def test_unlock_only_frees_a_lock_the_caller_still_owns(be_cache):  # noqa: F811
 # ----------------------------------------------------------------------------------------------
 def test_a_dead_cache_falls_back_quickly_and_opens_the_circuit(db, org, monkeypatch):
     monkeypatch.setenv("BIZE_CACHE_ENABLED", "1")
-    monkeypatch.setenv("BIZE_CACHE_URL", "redis://:x@127.0.0.1:1/0")  # nothing listens on port 1
+    from app.utils.config_loader import config
+
+    unavailable = (
+        "unix:///run/nonexistent-be-cache/valkey.sock?password=x"
+        if config.backend_transport.mode == "unix"
+        else "redis://:x@127.0.0.1:1/0"
+    )
+    monkeypatch.setenv("BIZE_CACHE_URL", unavailable)
     _reset()
     _invoice(db, org.id, sub_total="12.34")
     ref = _reference(db, org.id)

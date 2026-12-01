@@ -60,6 +60,10 @@ rules:
       `.all()` called without a preceding `.limit()`. For endpoints that return
       potentially large result sets, add `.limit(N)` or add pagination parameters.
       Queries scoped to a single entity (by primary key or unique FK) are acceptable.
+    metadata:
+      # The rule only runs on backend files (paths.include below), so its fixtures sit in a
+      # `backend/` directory for semgrep to apply it to them.
+      fixture: sqlalchemy-all-without-limit/backend
     patterns:
       - pattern: $Q.filter(...).all()
       - pattern-not: $Q.filter(...).limit(...).all()

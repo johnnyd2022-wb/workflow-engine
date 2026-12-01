@@ -8,16 +8,19 @@ enforces that last clause, so it is the first thing skipped at 3am, and an untes
 a false sense of security: it sits in the config looking like coverage while catching
 nothing.
 
-This script turns that manual step into a gate. Every rule in .semgrep/rules/learned.yml
-must ship with a fixture pair — .semgrep/fixtures/<fixture>/vulnerable.* and fixed.* — and
-this verifier proves the rule FIRES on vulnerable and stays SILENT on fixed. A rule that
-fails either half is a rule that isn't doing its job, and CI says so.
+This script turns that manual step into a gate. Every rule in a tested rule file (see
+TESTED_RULE_FILES: learned.yml, the Python rules of performance.yml, and the advisory
+performance rules) must ship with a fixture pair — .semgrep/fixtures/<fixture>/vulnerable.*
+and fixed.* — and this verifier proves the rule FIRES on vulnerable and stays SILENT on
+fixed. A rule that fails either half is a rule that isn't doing its job, and CI says so.
+performance.yml joined in PERF-SQLPROF-SEMGREP: its own comments record two rules that had
+silently gone to zero findings, which is exactly what this gate catches.
 
 That is the AER North Star made mechanical: each validated finding becomes a permanent,
 *tested* deterministic check, and the need for LLM reasoning over that class drops to zero.
 
 Usage:
-    python scripts/rule_candidates.py verify        # gate: exit 1 if any rule fails
+    python scripts/rule_candidates.py verify        # gate: exit 1 if any tested rule fails
     python scripts/rule_candidates.py verify --json
     python scripts/rule_candidates.py list          # learned rules + provenance
     python scripts/rule_candidates.py scaffold --id bize-<name> [--lang python|js]
@@ -41,6 +44,15 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 RULES_FILE = REPO_ROOT / ".semgrep" / "rules" / "learned.yml"
 FIXTURES_DIR = REPO_ROOT / ".semgrep" / "fixtures"
 
+# Every rule file whose rules must prove themselves on fixtures, with the languages that are
+# held to it (None = every rule in the file). performance.yml's JavaScript rules have no
+# fixtures yet, so only its Python rules are gated.
+TESTED_RULE_FILES: tuple[tuple[Path, frozenset[str] | None], ...] = (
+    (RULES_FILE, None),
+    (REPO_ROOT / ".semgrep" / "rules" / "performance.yml", frozenset({"python"})),
+    (REPO_ROOT / ".semgrep" / "advisory" / "performance.yml", None),
+)
+
 EXT = {"python": "py", "js": "js"}
 
 
@@ -50,6 +62,7 @@ class Rule:
     fixture: str
     born_from: str | None = None
     date: str | None = None
+    languages: tuple[str, ...] = ()
 
 
 @dataclass
@@ -83,15 +96,31 @@ def parse_learned_rules(text: str) -> list[Rule]:
                     return m.group(1).strip().strip('"').strip("'")
             return None
 
+        langs = field_in_block("languages") or ""
         rules.append(
             Rule(
                 rule_id=rule_id,
                 fixture=field_in_block("fixture") or rule_id,
                 born_from=field_in_block("born-from"),
                 date=field_in_block("date"),
+                languages=tuple(x.strip() for x in langs.strip("[]").split(",") if x.strip()),
             )
         )
     return rules
+
+
+def tested_rules() -> tuple[list[Path], list[Rule]]:
+    """The rule files that exist and the rules in them that must have fixtures."""
+    configs: list[Path] = []
+    rules: list[Rule] = []
+    for path, languages in TESTED_RULE_FILES:
+        if not path.exists():
+            continue
+        configs.append(path)
+        for rule in parse_learned_rules(path.read_text(encoding="utf-8")):
+            if languages is None or languages & set(rule.languages):
+                rules.append(rule)
+    return configs, rules
 
 
 def resolve_fixtures(rule: Rule) -> tuple[Path | None, Path | None]:
@@ -108,14 +137,16 @@ def resolve_fixtures(rule: Rule) -> tuple[Path | None, Path | None]:
 # semgrep. Degrades honestly (like scripts/perf_triage.py): no semgrep on PATH means we
 # say we could not prove the rules, never that they passed.
 # --------------------------------------------------------------------------------------
-def run_semgrep(files: list[Path]) -> dict[Path, set[str]] | None:
-    """Scan the given files with learned.yml. Returns {resolved_path: {rule_id, ...}}, or
-    None if semgrep is unavailable / errored. Files are passed explicitly so semgrep scans
-    them even though they live under the hidden .semgrep/ dir."""
+def run_semgrep(files: list[Path], configs: list[Path] | None = None) -> dict[Path, set[str]] | None:
+    """Scan the given files with the given rule files (default: learned.yml). Returns
+    {resolved_path: {rule_id, ...}}, or None if semgrep is unavailable / errored. Files are
+    passed explicitly so semgrep scans them even though they live under the hidden .semgrep/
+    dir."""
     if shutil.which("semgrep") is None or not files:
         return None
+    config_args = [arg for c in (configs or [RULES_FILE]) for arg in ("--config", str(c))]
     proc = subprocess.run(
-        ["semgrep", "--config", str(RULES_FILE), "--json", "--quiet", *[str(f) for f in files]],
+        ["semgrep", *config_args, "--json", "--quiet", *[str(f) for f in files]],
         capture_output=True,
         text=True,
         cwd=REPO_ROOT,
@@ -124,6 +155,9 @@ def run_semgrep(files: list[Path]) -> dict[Path, set[str]] | None:
     try:
         raw = json.loads(proc.stdout)
     except json.JSONDecodeError:
+        return None
+    # A rule file semgrep cannot load is not "no findings": report it as unproven.
+    if any(err.get("level") == "error" for err in raw.get("errors", [])):
         return None
     findings: dict[Path, set[str]] = {}
     for res in raw.get("results", []):
@@ -159,14 +193,13 @@ def evaluate(rule: Rule, vuln: Path | None, fixed: Path | None, findings: dict[P
 
 
 def verify() -> dict:
-    text = RULES_FILE.read_text(encoding="utf-8") if RULES_FILE.exists() else ""
-    rules = parse_learned_rules(text)
+    configs, rules = tested_rules()
     if not rules:
         return {"status": "empty", "rules": 0, "results": []}
 
     fixtures = {r.rule_id: resolve_fixtures(r) for r in rules}
     scan_files = [p for pair in fixtures.values() for p in pair if p is not None]
-    findings = run_semgrep(scan_files)
+    findings = run_semgrep(scan_files, configs)
     if findings is None:
         return {"status": "semgrep-unavailable", "rules": len(rules), "results": []}
 
@@ -216,10 +249,13 @@ def scaffold(rule_id: str, lang: str) -> int:
 def render(report: dict) -> str:
     status = report["status"]
     if status == "empty":
-        return "no learned rules yet — .semgrep/rules/learned.yml is empty"
+        return "no tested rules yet — every tested rule file is empty"
     if status == "semgrep-unavailable":
-        return f"semgrep not on PATH — cannot prove {report['rules']} learned rule(s). NOT reporting them as passed."
-    out = [f"learned rules: {report['rules']}"]
+        return (
+            f"semgrep not on PATH or a rule file failed to load — cannot prove {report['rules']} rule(s). "
+            "NOT reporting them as passed."
+        )
+    out = [f"tested rules: {report['rules']}"]
     for r in report["results"]:
         mark = "✓" if r["ok"] else "✗"
         out.append(f"  {mark} {r['rule_id']}")
@@ -227,9 +263,9 @@ def render(report: dict) -> str:
             out.append(f"      - {reason}")
     out.append("")
     out.append(
-        "✓ every learned rule fires on its bug and stays silent on the fix"
+        "✓ every tested rule fires on its bug and stays silent on the fix"
         if status == "ok"
-        else "✗ some learned rules are unproven — see above"
+        else "✗ some tested rules are unproven — see above"
     )
     return "\n".join(out)
 
@@ -238,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Verify finding-born semgrep rules against their fixtures.")
     sub = ap.add_subparsers(dest="cmd")
 
-    v = sub.add_parser("verify", help="prove every learned rule (default)")
+    v = sub.add_parser("verify", help="prove every tested rule (default)")
     v.add_argument("--json", action="store_true")
 
     sub.add_parser("list", help="list learned rules and their provenance")
