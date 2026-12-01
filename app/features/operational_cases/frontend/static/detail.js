@@ -92,7 +92,7 @@
     document.querySelector('[data-oc-status-badge]').textContent = statusLabel(data.status);
     document.querySelector('[data-oc-overdue-badge]').hidden = !isOverdue(data);
     document.querySelector('[data-oc-title]').textContent = data.title;
-    document.querySelector('[data-oc-owner]').textContent = data.owner_name || data.owner_email || data.owner_id;
+    document.querySelector('[data-oc-owner]').textContent = data.owner_name || data.owner_email || 'Unknown owner';
     document.querySelector('[data-oc-due-utc]').textContent = fmtUtcDate(data.due_at);
     document.querySelector('[data-oc-due-local]').textContent = fmtDate(data.due_at);
     document.querySelector('[data-oc-next-action]').textContent = data.next_action;
@@ -268,7 +268,7 @@
       }).catch(function () {});
     } else {
       var opt = document.createElement('option');
-      opt.textContent = caseData.owner_name || caseData.owner_email || caseData.owner_id;
+      opt.textContent = caseData.owner_name || caseData.owner_email || 'Unknown owner';
       ownerSelect.appendChild(opt);
     }
     ownerSelect.addEventListener('change', function () { markDirty(true); });
