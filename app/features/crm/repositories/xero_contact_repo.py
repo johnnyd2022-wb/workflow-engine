@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.utils.time import utc_now
 from app.features.crm.models.xero_contact import XeroContact
+from app.features.crm.repositories._changes import assign_changed
 
 
 class XeroContactRepository:
@@ -31,12 +32,10 @@ class XeroContactRepository:
         )
 
         if contact:
-            contact.xero_tenant_id = xero_tenant_id
-            contact.name = name
-            for k, v in fields.items():
-                setattr(contact, k, v)
-            contact.last_synced_at = utc_now()
-            contact.updated_at = utc_now()
+            # Only a real change is written (spec xero_sync AC5): an unchanged contact issues no UPDATE.
+            if assign_changed(contact, {"xero_tenant_id": xero_tenant_id, "name": name, **fields}):
+                contact.last_synced_at = utc_now()
+                contact.updated_at = utc_now()
         else:
             contact = XeroContact(
                 org_id=org_id,

@@ -4,8 +4,11 @@ import base64
 import binascii
 import gzip
 import json
+import threading
 import time
-from collections import deque
+from collections import defaultdict, deque
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, date, datetime
 from uuid import UUID, uuid4
 
@@ -17,41 +20,113 @@ from app.observability import get_logger
 
 logger = get_logger(__name__)
 
-# Xero rate limit: 60 calls per 60-second rolling window
+# Xero's limits are per connected tenant: 60 calls in any 60 seconds and 5,000 in any rolling 24 hours
+# (https://developer.xero.com/documentation/guides/oauth2/limits/). We stay just under both.
 _RATE_LIMIT_CALLS = 60
 _RATE_LIMIT_WINDOW = 62  # slight buffer
+_DAILY_LIMIT_CALLS = 4900
+_DAILY_LIMIT_WINDOW = 24 * 60 * 60
 
 # Retry config
 _MAX_RETRIES = 3
 _RETRY_BACKOFF = [2, 5, 10]
+# A 429 whose Retry-After is longer than this is not waited out: the caller gets XeroRateLimitedError (the
+# worker requeues the org's request for when Xero allows it). 10 s in a web request; the worker raises it to
+# 60 s with ``inline_retry_after_cap`` for the length of a run.
+_MAX_INLINE_RETRY_AFTER = 10
+_inline_retry_after_cap: ContextVar[float] = ContextVar("xero_inline_retry_after_cap", default=_MAX_INLINE_RETRY_AFTER)
+
+# Per-run call accounting for the sync worker's metrics (``xero_sync.api_calls`` / ``rate_limited``):
+# the worker sets a dict here for the duration of one org's run; nothing else needs to.
+_call_stats: ContextVar[dict | None] = ContextVar("xero_call_stats", default=None)
 
 
 class XeroInsufficientScopeError(Exception):
     """Raised when the connected Xero token is missing required scopes."""
 
 
+class XeroRateLimitedError(Exception):
+    """Xero (or our own budget for the tenant) says no more calls for ``retry_after`` seconds."""
+
+    def __init__(self, retry_after: float, message: str = "Xero rate limit reached"):
+        super().__init__(message)
+        self.retry_after = max(1.0, float(retry_after))
+
+
 class XeroRateLimiter:
-    """Thread-local rolling window rate limiter (60 calls/min)."""
+    """Rolling-window limits per Xero tenant: waits for a free slot in the minute window, and raises
+    ``XeroRateLimitedError`` once the tenant's 24-hour budget is spent. Thread-safe; one per process.
+
+    ``key`` is the Xero tenant id. ``None`` (no tenant known yet) is its own bucket.
+    """
 
     def __init__(self):
-        self._timestamps: deque = deque()
+        self._minute: dict = defaultdict(deque)
+        self._day: dict = defaultdict(deque)
+        self._lock = threading.Lock()
 
-    def wait_if_needed(self) -> None:
-        now = time.monotonic()
-        # Drop timestamps older than the window
-        while self._timestamps and now - self._timestamps[0] > _RATE_LIMIT_WINDOW:
-            self._timestamps.popleft()
-
-        if len(self._timestamps) >= _RATE_LIMIT_CALLS:
-            sleep_for = _RATE_LIMIT_WINDOW - (now - self._timestamps[0]) + 0.5
-            if sleep_for > 0:
-                logger.debug("Xero rate limit — sleeping %.1fs", sleep_for)
-                time.sleep(sleep_for)
-
-        self._timestamps.append(time.monotonic())
+    def wait_if_needed(self, key: str | None = None) -> None:
+        # Decide under the lock, sleep outside it: the limiter is shared by every request thread, and one
+        # tenant waiting out its minute must never hold up another tenant's call.
+        while True:
+            with self._lock:
+                now = time.monotonic()
+                day = self._day[key]
+                while day and now - day[0] > _DAILY_LIMIT_WINDOW:
+                    day.popleft()
+                if len(day) >= _DAILY_LIMIT_CALLS:
+                    raise XeroRateLimitedError(_DAILY_LIMIT_WINDOW - (now - day[0]) + 1, "Xero daily call budget spent")
+                minute = self._minute[key]
+                # Drop timestamps older than the window
+                while minute and now - minute[0] > _RATE_LIMIT_WINDOW:
+                    minute.popleft()
+                if len(minute) < _RATE_LIMIT_CALLS:
+                    minute.append(now)
+                    day.append(now)
+                    return
+                sleep_for = _RATE_LIMIT_WINDOW - (now - minute[0]) + 0.5
+            logger.debug("Xero rate limit — sleeping %.1fs", sleep_for)
+            time.sleep(max(sleep_for, 0.01))
 
 
 _rate_limiter = XeroRateLimiter()
+
+
+@contextmanager
+def worker_call_context(stats: dict):
+    """For the sync worker's run of one org: count calls and 429s into ``stats`` and allow waiting out a
+    ``Retry-After`` of up to a minute. Web requests never enter this, so they keep the 10 s cap."""
+    stats_token = _call_stats.set(stats)
+    cap_token = _inline_retry_after_cap.set(60)
+    try:
+        yield stats
+    finally:
+        _inline_retry_after_cap.reset(cap_token)
+        _call_stats.reset(stats_token)
+
+
+def _count(name: str) -> None:
+    stats = _call_stats.get()
+    if stats is not None:
+        stats[name] = stats.get(name, 0) + 1
+
+
+def _retry_after_seconds(error: Exception) -> float | None:
+    """Xero's ``Retry-After`` (seconds) on a 429, wherever the SDK put the headers."""
+    for source in (getattr(error, "headers", None), getattr(getattr(error, "http_resp", None), "headers", None)):
+        if source is None:
+            continue
+        try:
+            items = dict(source.items()) if hasattr(source, "items") else dict(source)
+        except Exception:
+            continue
+        for name, value in items.items():
+            if str(name).lower() == "retry-after":
+                try:
+                    return max(0.0, float(str(value).strip()))
+                except ValueError:
+                    return None
+    return None
 
 
 class XeroAPIClient:
@@ -101,9 +176,15 @@ class XeroAPIClient:
         self._get_api_client()
 
     def _call_with_retry(self, fn, *args, **kwargs):
-        """Execute fn(*args, **kwargs) with rate limiting and retry."""
+        """Execute fn(*args, **kwargs) with this tenant's rate limits and retry.
+
+        A 429 waits at least Xero's ``Retry-After`` before trying again; one longer than a minute, or a
+        429 that outlasts every retry, raises ``XeroRateLimitedError`` instead of holding the caller.
+        """
+        retry_after = None
         for attempt in range(_MAX_RETRIES):
-            _rate_limiter.wait_if_needed()
+            _rate_limiter.wait_if_needed(self._xero_tenant_id)
+            _count("api_calls")
             try:
                 return fn(*args, **kwargs)
             except Exception as e:
@@ -115,8 +196,14 @@ class XeroAPIClient:
                     ) from e
 
                 if code == 429:
-                    wait = _RETRY_BACKOFF[min(attempt, len(_RETRY_BACKOFF) - 1)]
-                    logger.warning("Xero 429 rate limit (attempt %d) — sleeping %ds", attempt + 1, wait)
+                    _count("rate_limited")
+                    retry_after = _retry_after_seconds(e)
+                    if retry_after is not None and retry_after > _inline_retry_after_cap.get():
+                        raise XeroRateLimitedError(retry_after) from e
+                    if attempt == _MAX_RETRIES - 1:
+                        raise XeroRateLimitedError(max(retry_after or 0, _RATE_LIMIT_WINDOW)) from e
+                    wait = max(retry_after or 0, _RETRY_BACKOFF[min(attempt, len(_RETRY_BACKOFF) - 1)])
+                    logger.warning("Xero 429 rate limit (attempt %d) — sleeping %ss", attempt + 1, wait)
                     time.sleep(wait)
                     continue
 

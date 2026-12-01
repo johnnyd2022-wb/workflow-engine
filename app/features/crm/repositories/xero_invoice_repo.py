@@ -11,6 +11,22 @@ from app.core.utils.time import utc_now
 from app.features.crm.models.xero_credit_note import XeroCreditNote
 from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
+from app.features.crm.repositories._changes import assign_changed, row_signature, values_signature
+
+# The line fields a sync writes; compared even when an incoming line omits one (stored value vs None).
+_LINE_KEYS = (
+    "xero_line_item_id",
+    "description",
+    "item_code",
+    "quantity",
+    "unit_amount",
+    "line_amount",
+    "account_code",
+    "tax_type",
+    "tax_amount",
+    "discount_rate",
+    "tracking",
+)
 
 
 class XeroInvoiceRepository:
@@ -35,12 +51,11 @@ class XeroInvoiceRepository:
         )
 
         if inv:
-            inv.xero_tenant_id = xero_tenant_id
-            inv.contact_id = contact_id
-            for k, v in fields.items():
-                setattr(inv, k, v)
-            inv.last_synced_at = utc_now()
-            inv.updated_at = utc_now()
+            # Only a real change is written (spec xero_sync AC5): this used to rewrite updated_at on every
+            # upsert, which bumped the be-cache generation on every sync.
+            if assign_changed(inv, {"xero_tenant_id": xero_tenant_id, "contact_id": contact_id, **fields}):
+                inv.last_synced_at = utc_now()
+                inv.updated_at = utc_now()
         else:
             inv = XeroInvoice(
                 id=uuid.uuid4(),  # generate now so inv.id is available before flush
@@ -55,7 +70,19 @@ class XeroInvoiceRepository:
 
         return inv
 
-    def replace_line_items(self, invoice_id: UUID, org_id: UUID, line_items: list[dict]) -> None:
+    def replace_line_items(self, invoice_id: UUID, org_id: UUID, line_items: list[dict]) -> bool:
+        """Replace the invoice's lines with ``line_items`` unless they are already exactly those (as a
+        multiset: stored order isn't reliable). True if anything was written."""
+        existing = (
+            self.db.query(XeroInvoiceLineItem)
+            .filter(XeroInvoiceLineItem.invoice_id == invoice_id, XeroInvoiceLineItem.org_id == org_id)
+            .all()
+        )
+        keys = sorted({k for item in line_items for k in item} | set(_LINE_KEYS))
+        stored = sorted((row_signature(row, keys) for row in existing), key=repr)
+        incoming = sorted((values_signature(XeroInvoiceLineItem, item, keys) for item in line_items), key=repr)
+        if stored == incoming:
+            return False
         self.db.query(XeroInvoiceLineItem).filter(
             XeroInvoiceLineItem.invoice_id == invoice_id, XeroInvoiceLineItem.org_id == org_id
         ).delete(synchronize_session=False)
@@ -67,6 +94,7 @@ class XeroInvoiceRepository:
                 **item,
             )
             self.db.add(li)
+        return True
 
     def mark_missing_as_deleted(self, org_id: UUID, xero_tenant_id: str, seen_xero_invoice_ids: set[str]) -> int:
         """During a full sync, mark local ACCREC invoices as DELETED if they are absent from Xero snapshot."""

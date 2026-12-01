@@ -17,7 +17,7 @@ from app.features.crm.repositories.xero_invoice_repo import XeroInvoiceRepositor
 from app.features.crm.repositories.xero_sync_job_repo import XeroSyncJobRepository
 from app.features.crm.repositories.xero_tenant_repo import XeroTenantRepository
 from app.features.crm.services.contact_service import SYNCED_FIELDS
-from app.features.crm.services.xero_api_client import XeroAPIClient
+from app.features.crm.services.xero_api_client import XeroAPIClient, XeroRateLimitedError
 from app.features.crm.services.xero_oauth_service import XeroTokenExpiredError
 from app.observability import get_logger, start_span
 
@@ -29,6 +29,10 @@ MAX_CREDIT_NOTE_TAX_BACKFILL = 500
 # margin for clock differences between us and Xero. Pulling a record twice is harmless: contact
 # and invoice upserts and FIFO matching are idempotent. Missing one is not.
 RESUME_OVERLAP = timedelta(minutes=5)
+
+# Commit after this many records inside a phase, so a long sync never holds one transaction (and its row
+# locks) for minutes (spec xero_sync, round 1 G3). Each record is already its own savepoint.
+COMMIT_EVERY = 200
 
 
 @dataclass
@@ -42,6 +46,7 @@ class SyncResult:
     purchases_synced: int = 0
     purchases_status: str | None = None  # live-cogs 8.1b: synced | not_enabled | needs_reconnect | failed
     sales_phases_ok: int = 0  # sales phases that finished without a phase-level exception
+    records_changed: int = 0  # contacts, invoices and credit notes actually written (spec xero_sync AC5)
     errors: list[str] = field(default_factory=list)
 
     @property
@@ -75,8 +80,9 @@ class PurchasesNeedReconnectError(Exception):
 class XeroSyncService:
     """Syncs Xero contacts and invoices into local CRM tables.
 
-    Designed to be called synchronously in Phase 1. Celery-ready: no Flask
-    context dependencies — only db, org_id, tenant_id.
+    Run only by the Xero sync worker (``app/features/xero_sync/services/runner.py``) and CLI commands,
+    never by a request handler (``tests/test_xero_sync_import_guard.py``). No Flask context dependencies:
+    only db and org_id. Commits per phase and every ``COMMIT_EVERY`` records; writes only rows that changed.
     """
 
     def __init__(self, db: Session):
@@ -112,10 +118,15 @@ class XeroSyncService:
                 ):
                     contacts_result = self._sync_contacts(api_client, org_id, tenant.xero_tenant_id, incremental=False)
                 result.contacts_synced = contacts_result.contacts_synced
+                result.records_changed += contacts_result.records_changed
+                self.db.commit()
                 result.errors.extend(contacts_result.errors)
                 result.sales_phases_ok += 0 if contacts_result.errors else 1
             except XeroTokenExpiredError:
                 self._fail_expired(job.id, org_id)
+                raise
+            except XeroRateLimitedError:
+                self._fail_rate_limited(job.id, org_id)
                 raise
             except Exception as e:
                 logger.exception("xero_contact_sync_failed", org_id=str(org_id))
@@ -130,6 +141,8 @@ class XeroSyncService:
                         api_client, org_id, tenant.xero_tenant_id, sync_job_id=job.id, incremental=False
                     )
                 result.invoices_synced = invoices_result.invoices_synced
+                result.records_changed += invoices_result.records_changed
+                self.db.commit()
                 result.sales_allocated = invoices_result.sales_allocated
                 result.sales_unmapped = invoices_result.sales_unmapped
                 result.sales_insufficient_stock = invoices_result.sales_insufficient_stock
@@ -137,6 +150,9 @@ class XeroSyncService:
                 result.sales_phases_ok += 0 if invoices_result.errors else 1
             except XeroTokenExpiredError:
                 self._fail_expired(job.id, org_id)
+                raise
+            except XeroRateLimitedError:
+                self._fail_rate_limited(job.id, org_id)
                 raise
             except Exception as e:
                 logger.exception("xero_invoice_sync_failed", org_id=str(org_id))
@@ -148,16 +164,25 @@ class XeroSyncService:
                         api_client, org_id, tenant.xero_tenant_id, incremental=False
                     )
                 result.credit_notes_synced = credit_result.credit_notes_synced
+                result.records_changed += credit_result.records_changed
+                self.db.commit()
                 result.errors.extend(credit_result.errors)
                 result.sales_phases_ok += 0 if credit_result.errors else 1
             except XeroTokenExpiredError:
                 self._fail_expired(job.id, org_id)
                 raise
+            except XeroRateLimitedError:
+                self._fail_rate_limited(job.id, org_id)
+                raise
             except Exception as e:
                 logger.exception("xero_credit_note_sync_failed", org_id=str(org_id))
                 result.errors.append(f"Credit note sync error: {e}")
 
-            self._run_purchases(api_client, org_id, tenant.xero_tenant_id, result, started_at=started_at)
+            try:
+                self._run_purchases(api_client, org_id, tenant.xero_tenant_id, result, started_at=started_at)
+            except XeroRateLimitedError:
+                self._fail_rate_limited(job.id, org_id)
+                raise
             self._record_purchases(job.id, org_id, result)
             self._take_month_end_snapshots(org_id)
             self._finalise_job(job.id, org_id, result, started_at=started_at)
@@ -191,8 +216,16 @@ class XeroSyncService:
                         api_client, org_id, tenant.xero_tenant_id, incremental=True, modified_after=modified_after
                     )
                 result.contacts_synced = r.contacts_synced
+                result.records_changed += r.records_changed
+                self.db.commit()
                 result.errors.extend(r.errors)
                 result.sales_phases_ok += 0 if r.errors else 1
+            except XeroTokenExpiredError:
+                self._fail_expired(job.id, org_id)
+                raise
+            except XeroRateLimitedError:
+                self._fail_rate_limited(job.id, org_id)
+                raise
             except Exception as e:
                 logger.exception("xero_incremental_contact_sync_failed", org_id=str(org_id))
                 result.errors.append(str(e))
@@ -209,8 +242,16 @@ class XeroSyncService:
                         modified_after=modified_after,
                     )
                 result.credit_notes_synced = r.credit_notes_synced
+                result.records_changed += r.records_changed
+                self.db.commit()
                 result.errors.extend(r.errors)
                 result.sales_phases_ok += 0 if r.errors else 1
+            except XeroTokenExpiredError:
+                self._fail_expired(job.id, org_id)
+                raise
+            except XeroRateLimitedError:
+                self._fail_rate_limited(job.id, org_id)
+                raise
             except Exception as e:
                 logger.exception("xero_incremental_credit_note_sync_failed", org_id=str(org_id))
                 result.errors.append(str(e))
@@ -229,16 +270,28 @@ class XeroSyncService:
                         modified_after=modified_after,
                     )
                 result.invoices_synced = r.invoices_synced
+                result.records_changed += r.records_changed
+                self.db.commit()
                 result.sales_allocated = r.sales_allocated
                 result.sales_unmapped = r.sales_unmapped
                 result.sales_insufficient_stock = r.sales_insufficient_stock
                 result.errors.extend(r.errors)
                 result.sales_phases_ok += 0 if r.errors else 1
+            except XeroTokenExpiredError:
+                self._fail_expired(job.id, org_id)
+                raise
+            except XeroRateLimitedError:
+                self._fail_rate_limited(job.id, org_id)
+                raise
             except Exception as e:
                 logger.exception("xero_incremental_invoice_sync_failed", org_id=str(org_id))
                 result.errors.append(str(e))
 
-            self._run_purchases(api_client, org_id, tenant.xero_tenant_id, result, started_at=started_at)
+            try:
+                self._run_purchases(api_client, org_id, tenant.xero_tenant_id, result, started_at=started_at)
+            except XeroRateLimitedError:
+                self._fail_rate_limited(job.id, org_id)
+                raise
             self._record_purchases(job.id, org_id, result)
             self._take_month_end_snapshots(org_id)
             self._finalise_job(job.id, org_id, result, started_at=started_at)
@@ -311,22 +364,27 @@ class XeroSyncService:
                 # instead of failing every record after it, and the invoice sync with them.
                 with self.db.begin_nested():
                     existing = self.contact_repo.get_by_xero_id(xero_contact_id, org_id)
+                    linked = False
                     if existing is None:
                         existing = self._link_contact_made_in_bize(org_id, name, xero_contact_id, tenant_id)
+                        linked = existing is not None
                     if existing is not None and existing.xero_push_status in ("pending", "failed"):
                         # Biz-E holds edits Xero has not seen yet; keep them until a send succeeds.
                         for key in SYNCED_FIELDS:
                             fields.pop(key, None)
                         name = existing.name
-                    self.contact_repo.upsert(
+                    stored = self.contact_repo.upsert(
                         org_id=org_id,
                         xero_contact_id=xero_contact_id,
                         xero_tenant_id=tenant_id,
                         name=name,
                         **fields,
                     )
+                    changed = linked or stored in self.db.new or self.db.is_modified(stored)
                     self.db.flush()
                 result.contacts_synced += 1
+                result.records_changed += 1 if changed else 0
+                self._commit_every(result.contacts_synced)
             except Exception as e:
                 logger.warning(
                     "xero_contact_sync_record_failed",
@@ -438,9 +496,12 @@ class XeroSyncService:
                             }
                         )
 
-                    self.invoice_repo.replace_line_items(inv.id, org_id, line_items)
+                    changed = inv in self.db.new or self.db.is_modified(inv)
+                    changed = self.invoice_repo.replace_line_items(inv.id, org_id, line_items) or changed
                     self.db.flush()
                 result.invoices_synced += 1
+                result.records_changed += 1 if changed else 0
+                self._commit_every(result.invoices_synced)
 
             except Exception as e:
                 logger.warning(
@@ -516,6 +577,7 @@ class XeroSyncService:
                         raw_fields=_credit_note_raw_fields(remote),
                         xero_updated_at=getattr(remote, "updated_date_utc", None),
                     )
+                    changed = note in self.db.new or self.db.is_modified(note)
                     self.db.flush()
                     line_values = []
                     for index, remote_line in enumerate(getattr(remote, "line_items", None) or [], start=1):
@@ -540,9 +602,11 @@ class XeroSyncService:
                                 "product_mapping_id": mapping.id if mapping else None,
                             }
                         )
-                    self.credit_note_repo.upsert_lines(org_id, note.id, line_values)
+                    changed = self.credit_note_repo.upsert_lines(org_id, note.id, line_values) or changed
                     self.db.flush()
                 result.credit_notes_synced += 1
+                result.records_changed += 1 if changed else 0
+                self._commit_every(result.credit_notes_synced)
             except Exception as e:
                 logger.warning("xero_credit_note_sync_record_failed", credit_note_id=xero_id, error=str(e))
                 result.errors.append(f"credit note {xero_id}: {e}")
@@ -651,13 +715,21 @@ class XeroSyncService:
                         upsert_bank_transactions(self.db, org_id, transactions, **common),
                         upsert_bills(self.db, org_id, bills, credits, **common),
                     )
-                    settings.base_currency = base_currency
-                    settings.purchases_tenant_id = tenant_id
-                    settings.purchases_cursor = started_at - RESUME_OVERLAP
+                    # Written only when they change (spec xero_sync AC5: costing_settings is a be-cache
+                    # dependency). The cursor moves only past a window that returned something: an empty
+                    # window has nothing to skip past, and re-asking from the same cursor is harmless.
+                    if settings.base_currency != base_currency:
+                        settings.base_currency = base_currency
+                    if settings.purchases_tenant_id != tenant_id:
+                        settings.purchases_tenant_id = tenant_id
+                    if bootstrap or transactions or bills or credits:
+                        settings.purchases_cursor = started_at - RESUME_OVERLAP
             result.purchases_synced = stats["documents"]
             result.purchases_status = "synced"
         except client_module.XeroInsufficientScopeError:
             result.purchases_status = "needs_reconnect"
+        except XeroRateLimitedError:
+            raise  # the worker requeues the whole request for when Xero allows calls again
         except XeroTokenExpiredError as e:
             # Recorded, not raised: the job must still be finalised with what sales did.
             logger.warning("xero_purchases_token_expired", org_id=str(org_id), detail=str(e)[:200])
@@ -727,6 +799,16 @@ class XeroSyncService:
         self.db.rollback()
         self.sync_job_repo.mark_failed(job_id, org_id, error_message="Xero connection expired; reconnect Xero")
         self.db.commit()
+
+    def _fail_rate_limited(self, job_id: UUID, org_id: UUID) -> None:
+        """Xero said stop for longer than a sync waits: close the job; the worker requeues the request."""
+        self.db.rollback()
+        self.sync_job_repo.mark_failed(job_id, org_id, error_message="Xero rate limit reached; the sync will resume")
+        self.db.commit()
+
+    def _commit_every(self, count: int) -> None:
+        if count % COMMIT_EVERY == 0:
+            self.db.commit()
 
     def _anchor_purchases(self, org_id: UUID) -> None:
         """Spec 8.1b: the first time a costing org syncs, today (NZ) becomes ``start_date``.
@@ -809,7 +891,10 @@ class XeroSyncService:
                 error_message=result.errors[0] if result.errors else "Unknown error",
                 error_details={"errors": result.errors},
             )
-        self._emit_sync_event(job_id=job_id, org_id=org_id, status=status, result=result)
+        # A completed sync that changed nothing leaves no event (spec xero_sync AC5): the hourly sync would
+        # otherwise add one an hour per org, which the Home feed hides anyway and which moves its cache token.
+        if status != "completed" or result.records_changed or result.purchases_synced:
+            self._emit_sync_event(job_id=job_id, org_id=org_id, status=status, result=result)
         self.db.commit()
 
     def _emit_sync_event(self, *, job_id: UUID, org_id: UUID, status: str, result: SyncResult) -> None:

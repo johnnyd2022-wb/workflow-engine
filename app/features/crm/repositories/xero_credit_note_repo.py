@@ -11,6 +11,7 @@ from app.core.utils.time import utc_now
 from app.features.crm.models.product_mapping import ProductMapping
 from app.features.crm.models.xero_credit_note import XeroCreditNote
 from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
+from app.features.crm.repositories._changes import assign_changed
 
 
 class XeroCreditNoteRepository:
@@ -41,15 +42,14 @@ class XeroCreditNoteRepository:
                 **fields,
             )
             self.db.add(note)
-        else:
-            note.xero_tenant_id = xero_tenant_id
-            for key, value in fields.items():
-                setattr(note, key, value)
+        elif assign_changed(note, {"xero_tenant_id": xero_tenant_id, **fields}):
+            # Only a real change is written (spec xero_sync AC5).
             note.last_synced_at = utc_now()
             note.updated_at = utc_now()
         return note
 
-    def upsert_lines(self, org_id: UUID, credit_note_id: UUID, line_values: list[dict]) -> None:
+    def upsert_lines(self, org_id: UUID, credit_note_id: UUID, line_values: list[dict]) -> bool:
+        """Insert, update or retire the note's lines; True if anything was written."""
         existing = (
             self.db.query(XeroCreditNoteLine)
             .filter(XeroCreditNoteLine.org_id == org_id, XeroCreditNoteLine.credit_note_id == credit_note_id)
@@ -57,6 +57,7 @@ class XeroCreditNoteRepository:
         )
         by_key = {line.line_key: line for line in existing}
         seen: set[str] = set()
+        changed = False
         for values in line_values:
             key = str(values["line_key"])
             seen.add(key)
@@ -69,17 +70,17 @@ class XeroCreditNoteRepository:
                     **{k: v for k, v in values.items() if k != "line_key"},
                 )
                 self.db.add(line)
-            else:
-                for field, value in values.items():
-                    if field != "line_key":
-                        setattr(line, field, value)
-                line.is_current = True
+                changed = True
+            elif assign_changed(line, {**{k: v for k, v in values.items() if k != "line_key"}, "is_current": True}):
                 line.updated_at = utc_now()
+                changed = True
         # Keep a removed line and any user's no-return decision as durable history.
         for line in existing:
-            if line.line_key not in seen:
+            if line.line_key not in seen and line.is_current:
                 line.is_current = False
                 line.updated_at = utc_now()
+                changed = True
+        return changed
 
     def missing_line_tax_snapshots(
         self, org_id: UUID, xero_tenant_id: str, *, limit: int = 500
