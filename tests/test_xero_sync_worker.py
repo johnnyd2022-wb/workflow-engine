@@ -364,65 +364,77 @@ def test_ac3_a_failing_org_never_stops_the_others(db, three_orgs, xero, monkeypa
 
 
 def test_ac4_two_workers_never_sync_one_org_at_the_same_time(db, org, xero, monkeypatch):
+    """Worker 2 tries the org while worker 1 is mid-run (after a commit, which would end a transaction-level
+    lock): it must defer its row, not run alongside. Ordered with events, not sleeps, so it can't race.
+
+    The two rows are a sync and a historical purchases run: a finished sync legitimately answers (absorbs) an
+    earlier waiting incremental, which would hide the deferral this test is about."""
     from app.features.crm.services.xero_sync_service import XeroSyncService
 
     _connect(db, org.id)
     inflight = {"now": 0, "max": 0}
     lock = threading.Lock()
+    first_inside = threading.Event()
+    second_done = threading.Event()
 
-    def slow(self, org_id, triggered_by="manual"):
+    def busy(self):
         with lock:
             inflight["now"] += 1
             inflight["max"] = max(inflight["max"], inflight["now"])
         try:
             self.db.commit()  # the real sync commits mid-run; a transaction-level lock would end here
-            time.sleep(0.4)
+            first_inside.set()
+            assert second_done.wait(30), "the second worker never finished trying"
             self.db.commit()
-            return SimpleNamespace(
-                success=True,
-                partial=False,
-                errors=[],
-                **dict.fromkeys(
-                    (
-                        "contacts_synced",
-                        "invoices_synced",
-                        "credit_notes_synced",
-                        "sales_allocated",
-                        "sales_unmapped",
-                        "sales_insufficient_stock",
-                        "records_changed",
-                    ),
-                    0,
-                ),
-            )
         finally:
             with lock:
                 inflight["now"] -= 1
 
-    monkeypatch.setattr(XeroSyncService, "incremental_sync", slow)
-    monkeypatch.setattr(XeroSyncService, "full_sync", slow)
+    def sync(self, org_id, triggered_by="manual"):
+        busy(self)
+        fields = ("contacts_synced", "invoices_synced", "credit_notes_synced", "sales_allocated", "sales_unmapped")
+        return SimpleNamespace(
+            success=True,
+            partial=False,
+            errors=[],
+            sales_insufficient_stock=0,
+            records_changed=0,
+            **dict.fromkeys(fields, 0),
+        )
+
+    def history(self, org_id, date_from, date_to):
+        busy(self)
+        return {"documents": 0, "lines": 0}
+
+    monkeypatch.setattr(XeroSyncService, "incremental_sync", sync)
+    monkeypatch.setattr(XeroSyncService, "historical_purchases", history)
     queue.enqueue_sync(db, org.id, "incremental", triggered_by="test")
-    queue.enqueue_sync(db, org.id, "full", triggered_by="test")
+    queue.enqueue_historical_purchases(db, org.id, date(2026, 1, 1), date(2026, 1, 31))
     db.commit()
 
-    workers = [XeroSyncWorker(settings=ON), XeroSyncWorker(settings=ON)]
-    barrier = threading.Barrier(2)
-    outcomes = []
+    outcomes = {}
 
-    def run(w):
-        barrier.wait()
-        outcomes.extend(o.status for o in w.run_pending(limit=1, org_ids=[org.id]))
+    def first():
+        outcomes["first"] = [o.status for o in XeroSyncWorker(settings=ON).run_pending(limit=1, org_ids=[org.id])]
 
-    threads = [threading.Thread(target=run, args=(w,)) for w in workers]
+    def second():
+        assert first_inside.wait(30), "the first worker never started its run"
+        try:
+            outcomes["second"] = [o.status for o in XeroSyncWorker(settings=ON).run_pending(limit=1, org_ids=[org.id])]
+        finally:
+            second_done.set()
+
+    threads = [threading.Thread(target=first), threading.Thread(target=second)]
     for t in threads:
         t.start()
     for t in threads:
-        t.join()
+        t.join(60)
 
     assert inflight["max"] == 1
-    assert sorted(outcomes) == ["deferred", "done"]
+    assert (outcomes["first"], outcomes["second"]) == (["done"], ["deferred"])
     deferred = [r for r in requests_for(db, org.id) if r.status == "queued"]
     assert len(deferred) == 1 and deferred[0].not_before > utc_now()
+    assert deferred[0].attempts == 0  # a deferral spends no attempt
 
 
 # --- AC5: an unchanged sync writes nothing -------------------------------------------------------
