@@ -51,17 +51,6 @@ class ProductMappingRepository:
             q = q.filter(ProductMapping.is_active == True)  # noqa: E712
         return q.order_by(ProductMapping.biz_e_product_name.asc()).all()
 
-    def list_for_product(self, org_id: UUID, biz_e_product_name: str) -> list[ProductMapping]:
-        return (
-            self.db.query(ProductMapping)
-            .filter(
-                ProductMapping.org_id == org_id,
-                ProductMapping.biz_e_product_name == biz_e_product_name,
-                ProductMapping.is_active == True,  # noqa: E712
-            )
-            .all()
-        )
-
     def update(self, mapping: ProductMapping, **fields) -> ProductMapping:
         for k, v in fields.items():
             setattr(mapping, k, v)

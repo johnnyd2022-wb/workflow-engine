@@ -508,3 +508,22 @@ def test_legacy_incompatible_identity_is_rejected_before_debit(transfers, db):
         assert db.get(InventoryItem, stock_id).quantity == 20
         assert incompatible.quantity == 5
         db.rollback()
+
+
+def test_docket_names_the_stock_without_showing_ids(transfers, db):
+    """AUDIT-NAME-AS-ID: the printed docket carried the transfer's and the lot's UUIDs, and a lot
+    with no supplier batch printed its batch's UUID as the batch."""
+    from tests.uuid_text import visible_uuids
+
+    org, admin, *_rest, stock_id, _actor = transfers
+    with unscoped():
+        item = db.get(InventoryItem, stock_id)
+        item.supplier_batch_number = None
+        item.extra_data = {**(item.extra_data or {}), "batch_number": 7}
+        item.barcode = f"DOCKET-{uuid4().hex}"  # the fixture's barcode embeds a UUID; a real one doesn't
+        db.commit()
+    transfer = start(transfers)
+    html = admin.get(f"/core/site-transfers/{transfer['id']}/docket").get_data(as_text=True)
+    assert visible_uuids(html) == []
+    assert "<dt>Batch / supplier lot</dt><dd>7</dd>" in html
+    assert "House Gin" in html and "DOCKET-123" in html

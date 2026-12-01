@@ -682,6 +682,7 @@ class InventoryRepository:
         existing = None
         if item.supplier_batch_number:
             existing = (
+                # nosemgrep: name-as-identifier-filter -- name is one of 15 equal lot-identity columns and a recorded StockTransfer must link the two rows
                 self.db.query(InventoryItem)
                 .filter(
                     InventoryItem.org_id == org_id,
@@ -732,6 +733,7 @@ class InventoryRepository:
                 existing = None
         if existing is None and item.supplier_batch_number:
             occupied = (
+                # nosemgrep: name-as-identifier-filter -- only refuses a move; it never picks a row to write to
                 self.db.query(InventoryItem.id)
                 .filter(
                     InventoryItem.org_id == org_id,
