@@ -216,3 +216,20 @@ workflow photo on a stock lot. A legacy lot may have only its source batch. A re
 agree with the recorded batch. Lists use a single metadata query for their returned lots and
 the binary photo loads through an authenticated endpoint. See
 `app/core/db/repositories/product_image_repo.py:72` and `tests/test_product_images.py:66`.
+
+## 12. Slow third-party work runs in a worker; a request only queues it (Xero sync, XERO-BG-SYNC)
+
+- **A request handler never runs Xero sync code.** It calls `app/features/xero_sync/services/queue.py`
+  (`enqueue_sync`, `enqueue_sync_quietly` for a follow-up that must not fail its caller) and answers 202; the
+  `workflow xero worker` process runs it. `tests/test_xero_sync_import_guard.py` walks the static import graph
+  from every route module, function-local imports included, and fails if `xero_sync_service` is reachable.
+- **Coalesce with a partial unique index, not read-then-insert**: `INSERT … ON CONFLICT DO NOTHING` against
+  `uq_xero_sync_requests_queued (org_id, kind, coalesce_key) WHERE status='queued'`
+  (`repositories/sync_request_repo.py`). Proved with four racing threads in `tests/test_xero_sync_worker.py`.
+- **A lock that must survive commits is session-level, on its own connection** (`runner.org_lock`). A
+  transaction-level advisory lock ends at the sync's first per-phase commit.
+- **An upsert into a be-cache dependency table compares before it writes** (`crm/repositories/_changes.py`).
+  Any UPDATE fires the generation trigger whatever it wrote, and a Xero float `0.1` vs a stored
+  `Decimal('0.1000')` is unequal to SQLAlchemy, so compare the way the column stores the value.
+- **Tests drain only their own org** (`XeroSyncWorker(...).run_pending(org_ids=[org.id])`), and stub Xero at
+  `XeroAPIClient`'s methods, so a row another test left behind can never reach the real Xero API.
