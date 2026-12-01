@@ -202,3 +202,26 @@ resolve_be_cache_password() {
     esac
     export BE_CACHE_PASSWORD
 }
+
+# start_xero_sync_worker: (re)start the standalone Xero sync worker (wb XERO-BG-SYNC, spec
+# .agents/specs/xero_sync.md) as xero-sync-$DEPLOY_ENV, from the image the app was just deployed from, with the
+# app's own environment (APP_ARGS) and network. Call it after deploy_app has committed, and never let it fail
+# the deploy: `start_xero_sync_worker || echo "Note: ..."`. The worker never runs migrations, and it does
+# nothing while [xero_sync] enabled = false (prod ships off; only an ini change turns it on).
+# The old container is stopped first (SIGTERM: it finishes or abandons the current org's run; a run it
+# abandons is requeued by the next worker once the old heartbeat goes stale).
+start_xero_sync_worker() {
+    : "${IMAGE:?}" "${NETWORK:?}" "${DEPLOY_ENV:?}"
+    local name="xero-sync-${DEPLOY_ENV}"
+    if docker container inspect "$name" >/dev/null 2>&1; then
+        docker stop "$name" >/dev/null 2>&1 || true
+        docker rm "$name" >/dev/null 2>&1 || return 1
+    fi
+    docker run -d --name "$name" --restart unless-stopped --network "$NETWORK" \
+        --security-opt no-new-privileges:true \
+        --health-cmd 'uv run workflow xero health' \
+        --health-interval 60s --health-timeout 30s --health-retries 3 --health-start-period 90s \
+        "${APP_ARGS[@]}" \
+        "$IMAGE" uv run workflow xero worker >/dev/null || return 1 # set -e is off under the caller's `||`
+    echo "Started $name (the Xero sync worker; [xero_sync] enabled in app/config/${DEPLOY_ENV}.ini decides whether it syncs)."
+}

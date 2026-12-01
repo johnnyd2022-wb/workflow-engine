@@ -99,3 +99,8 @@ echo "== Migrations"
 docker run --rm --network "$NETWORK" "${APP_ARGS[@]}" "$IMAGE" uv run alembic upgrade head
 
 deploy_app
+
+# The standalone Xero sync worker (spec .agents/specs/xero_sync.md): same image, its own container. Optional, as
+# be-cache is: a failed start never fails the deploy, and the app only queues syncs, so nothing is lost meanwhile.
+echo "== Xero sync worker"
+start_xero_sync_worker || echo "Note: xero-sync-test did not start; queued Xero syncs wait until it does." >&2

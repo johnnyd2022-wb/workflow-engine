@@ -13,7 +13,8 @@
 #   4. backs the database up (including on first deploy) -- a failed backup stops the deploy
 #   5. runs migrations with the new image
 #   6. checks a candidate alongside the old app, then hands over the port with rollback
-#   7. once the app is healthy, starts the public MCP server from the same commit
+#   7. once the app is healthy, starts the Xero sync worker (xero-sync-prod; optional, never fails the deploy)
+#      and then the public MCP server from the same commit
 #      (scripts/run_mcp.sh prod). Its failure fails this script but never rolls the app back.
 #
 # The app listens on 127.0.0.1:${PROD_HOST_PORT} only; whatever fronts production (the
@@ -99,6 +100,12 @@ APP_ARGS=("${SECRET_ENV[@]}" -e VALKEY_PASSWORD "${BE_CACHE_ARGS[@]}"
     -v workflow-engine-prod-process-docs:/data/process_docs
 )
 deploy_app
+
+# The standalone Xero sync worker (spec .agents/specs/xero_sync.md): same image and environment, its own container.
+# Optional, as be-cache is: a failed start never fails the deploy or rolls the app back. prod.ini ships
+# [xero_sync] enabled = false, so the worker only beats its heartbeat until the founder turns it on.
+echo "== Xero sync worker"
+start_xero_sync_worker || echo "Note: xero-sync-prod did not start; run the deploy again, or see scripts/deploy_common.sh." >&2
 
 # The public MCP server (bize_mcp, roadmap 8.2d) goes in once the app is healthy, from the same
 # commit. deploy_app has committed by now, so nothing below can roll the app back: an MCP failure
