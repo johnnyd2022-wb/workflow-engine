@@ -351,6 +351,7 @@ class ContactSyncService:
 
     def _refuse_duplicate_name(self, org_id: UUID, name: str, exclude: UUID | None = None) -> None:
         # Xero refuses two contacts with the same name, so Biz-E does too.
+        # nosemgrep: name-as-identifier-filter -- uniqueness check: Xero refuses two contacts with one name
         query = self.db.query(XeroContact.id).filter(
             XeroContact.org_id == org_id, func.lower(XeroContact.name) == name.casefold()
         )

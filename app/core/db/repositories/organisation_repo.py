@@ -37,6 +37,7 @@ class OrganisationRepository:
 
     def get_org_by_name(self, name: str) -> Organisation | None:
         """Get organisation by name"""
+        # nosemgrep: name-as-identifier-filter -- uniqueness check on sign-up and staff org creation, not a lookup that resolves a tenant
         return self.db.query(Organisation).filter(Organisation.name == name).first()
 
     def list_orgs(self, status: OrganisationStatus | None = None) -> list[Organisation]:

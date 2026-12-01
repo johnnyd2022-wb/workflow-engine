@@ -51,6 +51,9 @@ TESTED_RULE_FILES: tuple[tuple[Path, frozenset[str] | None], ...] = (
     (RULES_FILE, None),
     (REPO_ROOT / ".semgrep" / "rules" / "performance.yml", frozenset({"python"})),
     (REPO_ROOT / ".semgrep" / "advisory" / "performance.yml", None),
+    # AUDIT-NAME-AS-ID: ids, not names (the display rule blocks; the lookup rules are advisory).
+    (REPO_ROOT / ".semgrep" / "rules" / "ids-not-names.yml", None),
+    (REPO_ROOT / ".semgrep" / "advisory" / "ids-not-names.yml", None),
 )
 
 EXT = {"python": "py", "js": "js"}
