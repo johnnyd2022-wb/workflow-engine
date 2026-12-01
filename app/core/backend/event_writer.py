@@ -21,8 +21,8 @@ from decimal import Decimal
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from sqlalchemy import text
-from sqlalchemy.orm import Session
+from sqlalchemy import event, text
+from sqlalchemy.orm import Session, SessionTransaction, scoped_session
 
 from app.core.db.models.entity_event import EntityEvent
 from app.observability import get_logger
@@ -53,14 +53,72 @@ def _next_feed_seq(session: Session, org_id: UUID) -> int:
     seq order == commit order per org, so the feed needs no settle window and has no gaps.
     entity_events.seq has no DB default (the IDENTITY was dropped once every writer used
     this allocator), so this is the only path that assigns it.
+
+    The lock is held to COMMIT, so once this transaction holds it no other transaction can
+    allocate for the org: the head is read once per (transaction, org) and later events in the
+    same transaction take the next value from ``session.info``. ``_FeedSeqCounters`` explains
+    when that cache is dropped.
     """
-    session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": _feed_cursor_lock_key(org_id)})
-    return int(
-        session.execute(
-            text("SELECT COALESCE(MAX(seq), 0) + 1 FROM entity_events WHERE org_id = :org"),
-            {"org": str(org_id)},
-        ).scalar_one()
-    )
+    counters = _feed_seq_counters(session)
+    next_seq = counters.next_by_org.get(org_id)
+    if next_seq is None:
+        session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": _feed_cursor_lock_key(org_id)})
+        next_seq = int(
+            session.execute(
+                text("SELECT COALESCE(MAX(seq), 0) + 1 FROM entity_events WHERE org_id = :org"),
+                {"org": str(org_id)},
+            ).scalar_one()
+        )
+    counters.next_by_org[org_id] = next_seq + 1
+    return next_seq
+
+
+_FEED_SEQ_INFO_KEY = "entity_events_feed_seq"
+
+
+class _FeedSeqCounters:
+    """Next ``entity_events.seq`` per org, valid only inside one root transaction.
+
+    It is bound to the root ``SessionTransaction`` it was built in, so a counter can never
+    outlive the database transaction whose advisory lock makes it safe: a lookup from any
+    other root transaction starts afresh. The Session listeners below also drop it
+
+    - when the root transaction ends (commit, rollback or close), and
+    - on any rollback, including a savepoint's (``begin_nested``). Rolling back to a
+      savepoint discards the events written inside it, and Postgres releases a lock taken
+      after the savepoint, so the next emit must re-lock and re-read the head. Otherwise
+      the feed would show a gap where those events were.
+    """
+
+    __slots__ = ("next_by_org", "root")
+
+    def __init__(self, root: SessionTransaction | None):
+        self.root = root
+        self.next_by_org: dict[UUID, int] = {}
+
+
+def _feed_seq_counters(session: Session | scoped_session) -> _FeedSeqCounters:
+    if isinstance(session, scoped_session):  # the request's db_session proxy: use the Session it holds
+        session = session()
+    session.connection()  # autobegin, so an emit that opens the transaction binds to it
+    root = session.get_transaction()
+    counters = session.info.get(_FEED_SEQ_INFO_KEY)
+    if counters is None or counters.root is not root:
+        counters = session.info[_FEED_SEQ_INFO_KEY] = _FeedSeqCounters(root)
+    return counters
+
+
+# Registered on the Session class, so they cover every session: the request-scoped
+# ``db_session``, ``SessionLocal()`` in CLI commands and scripts, and test sessions.
+@event.listens_for(Session, "after_soft_rollback")
+def _forget_feed_seq_on_rollback(session: Session, previous_transaction: SessionTransaction) -> None:
+    session.info.pop(_FEED_SEQ_INFO_KEY, None)
+
+
+@event.listens_for(Session, "after_transaction_end")
+def _forget_feed_seq_on_end(session: Session, transaction: SessionTransaction) -> None:
+    if transaction.parent is None:
+        session.info.pop(_FEED_SEQ_INFO_KEY, None)
 
 
 def _get_g_attr(name: str, default=None):
