@@ -69,7 +69,18 @@ For the whole surface rather than the gated list, run the SQL sweep (in the back
 every request it fires, replays the GET APIs, and runs the DAG engine at growing sizes, on a private DB. It
 writes `sweep-pages` / `sweep-api` / `dag_scale` runs to `bize_dev` and the coverage inventory to
 `.agents/reports/perf/sql-sweep-<date>.md` (spec `.agents/specs/sql-sweep.md`). It discovers; `budgets.json`
-still gates.
+still gates. Add `--pgss` to run it on a throwaway `postgres:16` with `pg_stat_statements` (needs docker; the
+shared `:8401` is never restarted).
+
+The sweep ends with the **detection report**, `.agents/reports/perf/sql-detect-<date>.md`
+(`uv run python scripts/perf_triage.py --sql --write-report`; spec `.agents/specs/sql-detect.md`). It covers
+the top scopes by SQL time × frequency, the top fingerprints, N+1 candidates grouped as *k statements per
+item × n items*, scaling between dataset tiers and DAG sizes, slow statements, SQL share of wall time, baseline
+deltas with the commits between them, and coverage gaps. Thresholds are the `detect` block of `budgets.json`.
+Every finding is a **candidate**. Nothing there gates, and `--check` ignores it. To look at a plan, run
+`scripts/sql_explain.py --worker <w> --fingerprint <fp> --bind table.column ...` against a `--keep-db` sweep DB.
+It is guarded: it explains read-only SELECTs only, inside `BEGIN READ ONLY … ROLLBACK` with a 2 s timeout, only
+on the sweep's private DB, and binds parameters only from the seed. Never run it in CI.
 
 ### 2. When a page or flow changes (the self-updating part)
 
@@ -100,14 +111,18 @@ Budgets came from a real run (2026-07-18 baseline: API medians 3.6–34ms, page 
 ~4ms, warm LCP 56–108ms, queries 2–11). To calibrate a new route or recalibrate after a
 legitimate change: run the measurement three times, set `budget ≈ 4x` the worst median,
 keep ceilings where only a real regression lands. Known debt gets a pinned override at
-its current observed value (`/api/core/dashboard/summary` is pinned at 38 queries) so
+its current observed value (`/api/core/dashboard/summary` is pinned at 41 queries) so
 any new query trips the advisory — the ratchet only ever tightens. Raising a budget or
 ceiling to silence a red run is the perf version of deleting a failing test
 (`.agents/autonomy.md`, "weaken a gate"): it needs a written justification in the MR.
+Evidence for that justification: the main history in `bize_dev` shows the commit where a count stepped (the
+detection report's baseline deltas), and the route's `sql_profile` rows show whether the new statements are
+distinct shapes or a repeat (an N+1 is never pinned, it is listed). The 2026-12-01 recalibration
+(PERF-SQLPROF-DETECT) is the worked example. Every override's `_why` names its step commit.
 
 ## Report contract
 
-- `perf_runs` / `perf_results` in the `bize_dev` metrics DB — raw measurements, written by the test (`python3 scripts/metrics_db.py status` to check connectivity). CI keeps a rolling main-branch baseline (`perf_baseline` view, jobs `perf_baseline` / `mr_perf`): an MR that issues more DB queries per route than main's median fails `mr_perf`. Timings are recorded but never gated against the baseline.
+- `perf_runs` / `perf_results` in the `bize_dev` metrics DB — raw measurements, written by the test (`python3 scripts/metrics_db.py status` to check connectivity). CI keeps a rolling main-branch baseline (`metrics_db.perf_baseline()`, the last 20 main runs of the suite's own (suite, dataset, cache_state) partition; jobs `perf_baseline` / `mr_perf`, whose own Postgres service also gives an advisory `pg_stat_statements` diff, artifact `perf-pgss.json`): an MR that issues more DB queries per route than main's median fails `mr_perf`. Timings are recorded but never gated against the baseline.
 - `perf_triage.py --markdown` prints the ordered checklist from the database and local scan.
 - A sweep summary in the MR or user-facing report records the database run IDs, findings and fixes.
   Verdict vocabulary: `within-budget | advisory-breaches | regression | degraded`

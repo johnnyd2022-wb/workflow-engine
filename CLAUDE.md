@@ -41,7 +41,10 @@ uv run workflow pulse start      # build + run next to `workflow start`; status 
 
 # SQL profiling sweep: private DB, every page + its XHRs, the APIs, the DAG engine; writes bize_dev and
 # .agents/reports/perf/sql-sweep-<date>.md (spec .agents/specs/sql-sweep.md). Slow: run it in the background.
-uv run workflow perf sweep [--dataset fixture|10x] [--suite pages,api,dag]
+uv run workflow perf sweep [--dataset fixture|10x] [--suite pages,api,dag] [--pgss]
+# --pgss: throwaway postgres:16 with pg_stat_statements (docker), never :8401. Ends with the advisory detection
+# report .agents/reports/perf/sql-detect-<date>.md (N+1 candidates, scaling, baseline deltas; spec .agents/specs/sql-detect.md)
+uv run python scripts/perf_triage.py --sql --markdown   # the same detection, from bize_dev, without a sweep
 
 # Database
 uv run workflow init-db          # create schema
