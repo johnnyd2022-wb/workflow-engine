@@ -11,7 +11,7 @@ from werkzeug.datastructures import MultiDict
 
 from app.features.crm.repositories.xero_token_repo import XeroTokenRepository
 from app.features.crm.services.xero_oauth_service import XeroOAuthService
-from app.features.crm.services.xero_sync_service import XeroSyncService
+from app.features.xero_sync.models.sync_request import XeroSyncRequest
 from tests.test_compliant_routes import _admin_client, flask_app  # noqa: F401 -- fixture re-export
 from tests.test_crm_contact_sync import _connect
 
@@ -19,8 +19,32 @@ PICKER = "/crm/xero/select-tenant"
 TOKEN_DATA = {"access_token": "oauth-access", "refresh_token": "oauth-refresh", "expires_in": 1800}
 
 
+class QueuedFirstSync:
+    """What the callback asks of the Xero sync worker: since XERO-BG-SYNC it queues the first (full) sync
+    instead of running it in the request. Same assertions as the old ``full_sync`` mock, read off the queue."""
+
+    def __init__(self, db):
+        self.db = db
+        self.since = datetime.now(UTC)
+
+    def _rows(self):
+        self.db.expire_all()
+        return (
+            self.db.query(XeroSyncRequest)
+            .filter(XeroSyncRequest.triggered_by == "oauth_connect", XeroSyncRequest.requested_at >= self.since)
+            .all()
+        )
+
+    def assert_not_called(self):
+        assert self._rows() == []
+
+    def assert_called_once_with(self, org_id, *, triggered_by):
+        rows = self._rows()
+        assert [(r.org_id, r.kind, r.triggered_by) for r in rows] == [(org_id, "full", triggered_by)]
+
+
 @pytest.fixture
-def oauth_provider(monkeypatch):
+def oauth_provider(monkeypatch, db):
     monkeypatch.setattr(XeroOAuthService, "exchange_code", Mock(return_value=TOKEN_DATA))
     connections = Mock(
         return_value=[
@@ -29,9 +53,7 @@ def oauth_provider(monkeypatch):
         ]
     )
     monkeypatch.setattr(XeroOAuthService, "get_connections", connections)
-    sync = Mock()
-    monkeypatch.setattr(XeroSyncService, "full_sync", sync)
-    return connections, sync
+    return connections, QueuedFirstSync(db)
 
 
 def _callback(client):

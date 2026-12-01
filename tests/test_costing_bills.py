@@ -14,7 +14,7 @@ from xero_python.accounting import Contact, CreditNote, CurrencyCode, Invoice, L
 
 from app.features.costing.models import PurchaseAllocation, PurchaseDocument, PurchaseLine
 from app.features.costing.purchase_sources import nz_today
-from tests.costing_helpers import user_client
+from tests.costing_helpers import run_historical, user_client
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- fixture re-export
 from tests.test_costing_allocations import (  # noqa: F401 -- fixture re-export
     _assert_success,
@@ -175,8 +175,8 @@ def test_ac100_historical_run_fetches_bills_for_the_range(flask_app, world, db):
     fake.bills = [bill([_bill_line("55")], on=old)]
     client = user_client(db, flask_app, org)
     frm, to = (date.today() - timedelta(days=300)).isoformat(), date.today().isoformat()
-    run = client.post(f"{API}/purchases/historical-run", json={"from": frm, "to": to})
-    assert run.status_code == 200, run.get_json()
+    posted, run = run_historical(client, org.id, {"from": frm, "to": to})
+    assert (posted, run["status"]) == (202, "done"), run
     (call,) = [c[1] for c in fake.calls if c[0] == "bills"]
     assert (call["from_date"].isoformat(), call["to_date"].isoformat()) == (frm, to)
     assert len(_docs(db, org.id, "xero_bill")) == 1

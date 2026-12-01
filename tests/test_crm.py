@@ -2381,7 +2381,10 @@ class TestCustomerStatusFilter:
 
 class TestManualSyncFailures:
     """POST /api/crm/xero/sync answered 200 ``ok: true`` whatever happened, and the three pages
-    that call it only look at the status, so a sync that failed looked like one that worked."""
+    that call it only look at the status, so a sync that failed looked like one that worked.
+
+    Since XERO-BG-SYNC the POST only queues (202) and the Xero sync worker runs it; the outcome reaches the
+    page through ``GET /api/crm/xero/status`` (``sync``). Each guarantee below is the same, read there."""
 
     def _fail(self, monkeypatch, *, contacts=None, invoices=None, contacts_reply=()):
         from app.features.crm.services import xero_api_client as xero_api_client_module
@@ -2398,16 +2401,24 @@ class TestManualSyncFailures:
         monkeypatch.setattr(xero_api_client_module.XeroAPIClient, "get_all_invoices", outcome(invoices))
         monkeypatch.setattr(xero_api_client_module.XeroAPIClient, "fetch_all_credit_notes", outcome([]))
 
+    def _sync(self, app_client, org):
+        from app.features.xero_sync.services.settings import XeroSyncSettings
+        from app.features.xero_sync.services.worker import XeroSyncWorker
+
+        resp = app_client.post("/api/crm/xero/sync")
+        assert resp.status_code == 202, resp.data
+        XeroSyncWorker(settings=XeroSyncSettings(enabled=True)).run_pending(org_ids=[org.id])
+        return json.loads(app_client.get("/api/crm/xero/status").data)["sync"]
+
     def test_a_sync_that_failed_outright_is_an_error_the_page_shows(self, app_client, db, org, monkeypatch):
         _connect_xero(db, org.id)
         self._fail(monkeypatch, contacts=RuntimeError("Xero is down"), invoices=RuntimeError("Xero is down"))
 
-        resp = app_client.post("/api/crm/xero/sync")
+        sync = self._sync(app_client, org)
 
-        assert resp.status_code == 502
-        body = json.loads(resp.data)
-        assert body["ok"] is False
-        assert "Xero is down" in body["error"]
+        assert sync["error_code"] == "failed"
+        assert sync["error"] and "didn't finish" in sync["error"]
+        assert sync["last_success_at"] is None
 
     def test_a_partly_failed_sync_says_it_did_not_finish(self, app_client, db, org, monkeypatch):
         _connect_xero(db, org.id)
@@ -2429,23 +2440,24 @@ class TestManualSyncFailures:
         )
         self._fail(monkeypatch, invoices=RuntimeError("Invoices timed out"), contacts_reply=[xero_contact])
 
-        resp = app_client.post("/api/crm/xero/sync")
+        sync = self._sync(app_client, org)
 
         # The contact came in, so this is a partial sync: kept, but reported as not finished.
-        assert resp.status_code == 200
-        body = json.loads(resp.data)
-        assert (body["ok"], body["contacts_synced"]) == (False, 1)
-        assert "Invoices timed out" in body["error"]
+        assert sync["error_code"] == "partial"
+        assert "didn't bring everything in" in sync["error"]
+        from app.features.crm.models.xero_contact import XeroContact
+
+        assert db.query(XeroContact).filter(XeroContact.org_id == org.id).count() == 1
 
     def test_a_clean_sync_is_still_ok(self, app_client, db, org, monkeypatch):
         """[CONTROL]"""
         _connect_xero(db, org.id)
         self._fail(monkeypatch)
 
-        resp = app_client.post("/api/crm/xero/sync")
+        sync = self._sync(app_client, org)
 
-        assert resp.status_code == 200
-        assert json.loads(resp.data)["ok"] is True
+        assert (sync["error_code"], sync["error"]) == (None, None)
+        assert sync["last_success_at"] is not None
 
 
 class TestCustomersPageXeroButtons:
@@ -2477,7 +2489,7 @@ class TestCustomersPageXeroButtons:
 
         assert client.post("/api/crm/xero/sync").status_code == 403  # why the button must not show
         assert "data-new-customer" in page  # they can still add customers
-        assert "doSync()" not in page
+        assert "data-xero-sync-now" not in page
         assert "beginXeroConnect()" not in page
 
     def test_a_sales_user_is_not_sent_to_the_configuration_page_they_cannot_open(self, db, org):
@@ -2500,7 +2512,7 @@ class TestCustomersPageXeroButtons:
         client = self._client_as(db, org, "member")
         page = client.get("/crm/customers").get_data(as_text=True)
 
-        assert "doSync()" in page
+        assert "data-xero-sync-now" in page  # the shared Xero sync line's "Sync now" (crm/_xero_sync_button.html)
         assert "beginXeroConnect()" in page
         for path in ("/crm", "/crm/matching"):
             assert "/crm/configuration" in client.get(path).get_data(as_text=True), path

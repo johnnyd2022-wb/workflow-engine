@@ -1,6 +1,6 @@
 """CRMService — high-level CRM queries, notes, tasks, and product mapping."""
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from types import SimpleNamespace
 from typing import Any
@@ -97,14 +97,29 @@ class CRMService:
         token = self.token_repo.get(org_id)
         latest_job = self.sync_job_repo.get_latest(org_id)
 
+        from app.features.xero_sync.services.queue import sync_enabled, sync_status
+
         if not tenant or not token:
             return {"connected": False, "is_connected": False}
 
-        # Touch token validity so near-expiry tokens are refreshed during normal CRM use.
-        try:
-            XeroOAuthService(self.db).get_valid_token(org_id)
-        except XeroTokenExpiredError:
-            return {"connected": False, "is_connected": False, "reconnect_required": True}
+        # While the Xero sync worker is switched off, keep refreshing a near-expiry token during normal CRM
+        # use, as before, so an idle org's refresh token doesn't lapse (spec xero_sync R2-G7). Once it is on,
+        # its hourly sync keeps tokens alive and this read never calls Xero.
+        if not sync_enabled():
+            try:
+                XeroOAuthService(self.db).get_valid_token(org_id)
+            except XeroTokenExpiredError:
+                return {"connected": False, "is_connected": False, "reconnect_required": True}
+
+        sync = sync_status(self.db, org_id, connected=True)
+        # The worker found the connection dead after it was last (re)connected: say so, as the refresh did.
+        failed_at = sync["last_finished_at"]
+        if (
+            sync["error_code"] == "reconnect_required"
+            and failed_at
+            and (tenant.connected_at is None or datetime.fromisoformat(failed_at) > tenant.connected_at)
+        ):
+            return {"connected": False, "is_connected": False, "reconnect_required": True, "sync": sync}
 
         return {
             "connected": True,
@@ -118,6 +133,7 @@ class CRMService:
             "contacts_count": self.contact_repo.count_for_org(org_id),
             "invoices_count": self.invoice_repo.count_for_org(org_id),
             "latest_sync": _serialise_sync_job(latest_job) if latest_job else None,
+            "sync": sync,
         }
 
     # ------------------------------------------------------------------
@@ -497,7 +513,7 @@ class CRMService:
                 )
 
             from app.features.crm.services.xero_api_client import XeroAPIClient
-            from app.features.crm.services.xero_sync_service import XeroSyncService
+            from app.features.xero_sync.services.queue import enqueue_sync_quietly
 
             created = XeroAPIClient(self.db, org_id).create_invoice(
                 contact_xero_id=contact.xero_contact_id,
@@ -526,14 +542,10 @@ class CRMService:
                 entity_id=event_entity_id,
                 payload=event_payload,
             )
+            # The Xero sync worker brings the new invoice (and its FIFO allocation) into Biz-E; queued in the
+            # same commit as the event, never run here (spec xero_sync: no request handler syncs).
+            enqueue_sync_quietly(self.db, org_id, "incremental", triggered_by="crm_invoice_create")
             self.db.commit()
-
-            # Refresh local records so the new invoice appears in CRM without waiting for manual sync.
-            try:
-                XeroSyncService(self.db).incremental_sync(org_id, triggered_by="crm_invoice_create")
-            except Exception:
-                # Keep created invoice response even if sync fails.
-                pass
 
             return {
                 "xero_invoice_id": xero_invoice_id,
@@ -546,7 +558,7 @@ class CRMService:
 
     def authorise_invoice(self, invoice_id: UUID, org_id: UUID) -> dict:
         from app.features.crm.services.xero_api_client import XeroAPIClient
-        from app.features.crm.services.xero_sync_service import XeroSyncService
+        from app.features.xero_sync.services.queue import enqueue_sync_quietly
 
         with start_span(
             "crm.invoice.authorise",
@@ -588,13 +600,9 @@ class CRMService:
                 )
                 self.db.commit()
 
-            try:
-                XeroSyncService(self.db).incremental_sync(org_id, triggered_by="crm_invoice_authorise")
-                refreshed = self.invoice_repo.get_by_id(invoice_id, org_id)
-                if refreshed:
-                    return _serialise_invoice(refreshed, with_line_items=True, db=self.db)
-            except Exception:
-                pass
+            # The local copy already carries Xero's new status; the worker's sync brings the rest.
+            if enqueue_sync_quietly(self.db, org_id, "incremental", triggered_by="crm_invoice_authorise"):
+                self.db.commit()
 
             return _serialise_invoice(inv, with_line_items=True, db=self.db)
 
@@ -1671,7 +1679,8 @@ def _serialise_sync_job(j) -> dict:
         "credit_notes_synced": j.credit_notes_synced,
         "started_at": j.started_at.isoformat() if j.started_at else None,
         "completed_at": j.completed_at.isoformat() if j.completed_at else None,
-        "error_message": j.error_message,
+        # The job's error text can carry SQL or Xero data; the page shows sync["error"] (plain words) instead.
+        "has_error": bool(j.error_message),
         "triggered_by": j.triggered_by,
     }
 
