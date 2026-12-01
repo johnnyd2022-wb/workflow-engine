@@ -7,7 +7,7 @@
 <script src="{{ url_for('crm.serve_crm_js', filename='configuration.js') }}" defer data-alpine-component="crmConfiguration"></script>
 <link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='sales-settings.css') }}">
 {# Alpine calls init() itself; an x-init="init()" here loaded every setting twice. #}
-<div class="max-content crm-root workspace-overview sales-settings" x-data="crmConfiguration()" :aria-busy="loading ? 'true' : 'false'" aria-busy="true">
+<div class="max-content crm-root workspace-overview sales-settings" x-data="crmConfiguration()" @xero-synced.window="afterXeroSync()" :aria-busy="loading ? 'true' : 'false'" aria-busy="true">
 
   <header class="workspace-header ss-header">
     <div>
@@ -41,8 +41,8 @@
             </dd>
           </div>
           <div class="ss-row" x-show="xero.connected">
-            <dt>Last sync</dt>
-            <dd x-text="lastSyncLabel || 'Not yet'"></dd>
+            <dt>Sync</dt>
+            <dd><template x-if="xero.connected">{% include "crm/_xero_sync.html" %}</template></dd>
           </div>
         </dl>
         <p class="ss-note" x-show="syncSummary" x-cloak>
@@ -50,7 +50,6 @@
         </p>
         <div class="ss-actions">
           <a class="workspace-button" href="/core/integrations" x-text="xero.connected ? 'Manage connection' : 'Connect Xero'">Connect Xero</a>
-          <button type="button" class="workspace-button" x-show="xero.connected" @click="doSync()" :disabled="syncing" x-text="syncing ? 'Syncing…' : 'Sync now'">Sync now</button>
         </div>
       </div>
     </section>

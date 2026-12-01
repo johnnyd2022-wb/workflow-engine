@@ -157,33 +157,34 @@ test('saving configuration sends the tenant sales-figure obfuscation preference'
 
 // The sync route answers 200 with ok:false when part of a sync failed (the rest is kept); the
 // page used to read only the counts, so a sync that half-failed looked like a clean one.
-function makeSyncPage(syncReply) {
+// "Sync now" and what a failed sync says moved to the shared Xero sync line (XERO-BG-SYNC):
+// tests/js/xero-sync-status.test.js keeps those guarantees. The "Sales matched" note stays here, read
+// from the last sync the worker ran.
+function makeStatusPage(status) {
   const CRMAPI = {
     ensureBackButton() {},
-    triggerSync: async () => syncReply,
-    getXeroStatus: async () => ({ connected: true }),
+    getXeroStatus: async () => status,
   };
   const context = vm.createContext({ CRMAPI, window: {}, console });
   vm.runInContext(SRC, context);
   return context.crmConfiguration();
 }
 
-test('a sync that only partly finished shows why on the page', async () => {
-  const page = makeSyncPage({
-    ok: false,
-    sales_allocated: 3,
-    errors: ['Invoice sync error: timed out'],
-    error: 'The Xero sync did not finish: Invoice sync error: timed out',
+test('the last sync\'s matching counts show as "Sales matched" and refresh when a sync lands', async () => {
+  const page = makeStatusPage({
+    connected: true,
+    sync: { last_result: { sales_allocated: 3, sales_unmapped: 2, sales_insufficient_stock: 1 } },
   });
-  await page.doSync();
-  assert.equal(page.error, 'The Xero sync did not finish: Invoice sync error: timed out');
+  await page.afterXeroSync();
   assert.equal(page.syncSummary.allocated, 3);
+  assert.equal(page.syncSummary.unmapped, 2);
+  assert.equal(page.syncSummary.insufficientStock, 1);
 });
 
-test('a clean sync leaves no error', async () => {
-  const page = makeSyncPage({ ok: true, sales_allocated: 1, errors: [] });
-  await page.doSync();
-  assert.equal(page.error, null);
+test('before any sync there is no "Sales matched" note', async () => {
+  const page = makeStatusPage({ connected: true, sync: { last_result: null } });
+  await page.afterXeroSync();
+  assert.equal(page.syncSummary, null);
 });
 
 // Each Save on Sales settings used to send the whole form; one section's Save now sends the saved

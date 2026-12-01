@@ -562,6 +562,22 @@
     }
 
     // --- historical runs ----------------------------------------------------------------------
+    /* Poll a queued historical run every 2 s for up to 10 minutes. Resolves with the finished run, or null if it
+       is still going (the run carries on in the worker); rejects with the run's plain-words error if it failed. */
+    async function followHistoricalRun(requestId) {
+      var deadline = Date.now() + 10 * 60 * 1000;
+      while (Date.now() < deadline) {
+        var run = await call(API + '/purchases/historical-run/' + encodeURIComponent(requestId));
+        if (run.status === 'done') return run;
+        if (run.status === 'failed') {
+          var err = new Error(run.error || 'Loading purchases from Xero failed.');
+          err.code = run.code;
+          throw err;
+        }
+        await new Promise(function (resolve) { setTimeout(resolve, 2000); });
+      }
+      return null;
+    }
     var historyDialog = root.querySelector('[data-history-dialog]');
     var historyOpen = root.querySelector('[data-history-open]');
     if (historyOpen && historyDialog) {
@@ -589,10 +605,17 @@
         hSave.textContent = 'Loading from Xero…';
         hError.hidden = true;
         try {
-          var res = await post(API + '/historical-run', range);
+          // The Xero sync worker runs it (spec xero_sync): queue it, then follow it until it's done.
+          var queued = await post(API + '/historical-run', range);
+          var run = await followHistoricalRun(queued.request_id);
           historyDialog.close();
+          if (!run) {
+            showToast('Still loading from Xero. The purchases appear here when it finishes.');
+            return;
+          }
           history = range;
-          showToast(res.documents + (res.documents === 1 ? ' purchase' : ' purchases') + ' loaded from Xero');
+          var docs = (run.result && run.result.documents) || 0;
+          showToast(docs + (docs === 1 ? ' purchase' : ' purchases') + ' loaded from Xero');
           await load();
         } catch (err) {
           hError.textContent = err.code === 'needs_reconnect'

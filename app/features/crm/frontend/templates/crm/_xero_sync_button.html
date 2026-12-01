@@ -1,0 +1,3 @@
+{#- "Sync now": queues a sync and returns; the line beside it says "Syncing…" until it lands. Optional: delete
+    the include in crm/_xero_sync.html to remove it. -#}
+<button type="button" class="workspace-button xero-sync__button" data-xero-sync-now @click="syncNow()" :disabled="buttonDisabled" :title="buttonHint" x-text="buttonLabel">Sync now</button>

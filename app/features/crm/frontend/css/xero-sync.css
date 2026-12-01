@@ -1,0 +1,60 @@
+/* The Xero sync line (templates/crm/_xero_sync.html). Every selector sits under .xero-sync. */
+.xero-sync {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.xero-sync .xero-sync__line {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  min-width: 0;
+  color: var(--text-secondary, #5b6472);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+.xero-sync .xero-sync__dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--success, #2f9e6b);
+}
+.xero-sync .xero-sync__dot--busy {
+  background: var(--accent, #4f6bed);
+  animation: xero-sync-pulse 1.2s ease-in-out infinite;
+}
+.xero-sync .xero-sync__dot--error {
+  background: var(--danger, #c8443a);
+  animation: none;
+}
+.xero-sync .xero-sync__dot--off {
+  background: var(--text-muted, #9aa3af);
+  animation: none;
+}
+.xero-sync .xero-sync__button {
+  flex: none;
+}
+.xero-sync .xero-sync__error,
+.xero-sync .xero-sync__stale {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+.xero-sync .xero-sync__error {
+  color: var(--danger, #c8443a);
+}
+.xero-sync .xero-sync__stale {
+  color: var(--warning-text, #8a5a00);
+}
+@keyframes xero-sync-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .xero-sync .xero-sync__dot--busy { animation: none; }
+}

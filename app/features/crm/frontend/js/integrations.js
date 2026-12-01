@@ -17,10 +17,8 @@ function xeroIntegration() {
     connected: false,
     reconnect: false,
     tenantName: '',
-    lastSync: '',
     contacts: 0,
     invoices: 0,
-    syncing: false,
     disconnecting: false,
     error: null,
     notice: '',
@@ -42,10 +40,6 @@ function xeroIntegration() {
         this.tenantName = data.tenant_name || '';
         this.contacts = Number(data.contacts_count || 0);
         this.invoices = Number(data.invoices_count || 0);
-        const d = data.last_successful_sync_at ? new Date(data.last_successful_sync_at) : null;
-        this.lastSync = d && !Number.isNaN(d.getTime())
-          ? d.toLocaleString('en-NZ', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
-          : '';
       } catch (e) {
         this.error = e.message || 'The Xero connection could not be checked.';
       } finally {
@@ -56,23 +50,6 @@ function xeroIntegration() {
     get countsWords() {
       const plural = (n, one, many) => `${n.toLocaleString('en-NZ')} ${n === 1 ? one : many}`;
       return `${plural(this.contacts, 'contact', 'contacts')} · ${plural(this.invoices, 'invoice', 'invoices')}`;
-    },
-
-    async doSync() {
-      if (this.syncing) return;
-      this.syncing = true;
-      this.error = null;
-      this.notice = '';
-      try {
-        const result = await CRMAPI.triggerSync();
-        await this.load();
-        if (result?.ok === false) this.error = result.error || 'The Xero sync did not finish.';
-        else this.notice = 'Synced.';
-      } catch (e) {
-        this.error = e.message || 'Sync failed.';
-      } finally {
-        this.syncing = false;
-      }
     },
 
     // A confirm dialog in the page, rather than window.confirm.

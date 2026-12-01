@@ -4,7 +4,7 @@
 {% block content %}
 <script src="{{ url_for('crm.serve_crm_js', filename='customers.js') }}" defer data-alpine-component="crmCustomers"></script>
 <link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='customers.css') }}">
-<div id="customers-page" class="crm-root workspace-overview customers-page" x-data="crmCustomers()"
+<div id="customers-page" class="crm-root workspace-overview customers-page" x-data="crmCustomers()" @xero-synced.window="afterXeroSync()"
      @keydown.escape.window="closePreview()">
   <header class="workspace-header">
     <div><h1>Customers</h1><p>Find a customer. Keep their contact details ready.</p></div>
@@ -17,9 +17,9 @@
   </header>
 
   <div class="customers-connection">
-    <p x-text="syncSubtitle" aria-live="polite">Loading connection…</p>
+    <p x-show="!isConnected" x-text="syncSubtitle" aria-live="polite">Loading connection…</p>
+    <template x-if="isConnected">{% include "crm/_xero_sync.html" %}</template>
     {% if can('sales.manage') %}
-    <button type="button" class="customers-text-action" x-show="isConnected" @click="doSync()" :disabled="syncing" x-text="syncing ? 'Syncing…' : 'Sync Xero'">Sync Xero</button>
     <button type="button" class="customers-text-action" x-show="xeroStatus && !isConnected" x-cloak @click="beginXeroConnect()">Connect Xero</button>
     {% endif %}
     <span x-show="xeroStatus && !isConnected" x-cloak class="customers-connection-hint">Customers you add here stay available without Xero.</span>
@@ -122,7 +122,7 @@
             <dt>Phone</dt><dd><a x-show="selected.phone_number" :href="'tel:' + selected.phone_number" x-text="selected.phone_number"></a><span x-show="!selected.phone_number">No phone recorded</span></dd>
             <dt>Last contact</dt><dd x-text="selected.last_contact_date ? formatDate(selected.last_contact_date) + ' · ' + selected.last_contact_source : 'None recorded'"></dd>
             <dt>Xero</dt><dd x-text="selected.xero_push_status === 'failed' ? 'Not sent to Xero' : selected.in_xero ? 'In Xero' : 'Biz-E only'"></dd>
-            <dt>Last synced</dt><dd x-text="formatDate(selected.last_synced_at)"></dd>
+            <dt>Updated from Xero</dt><dd x-text="formatDate(selected.last_synced_at)"></dd>
           </dl>
           <a class="workspace-button workspace-button--primary" :href="customerUrl(selected.id)">Open customer</a>
           <p class="customers-meta customers-preview-note">Details, invoices, notes and follow-ups live in the customer record.</p>

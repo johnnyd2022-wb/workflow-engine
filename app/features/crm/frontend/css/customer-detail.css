@@ -65,3 +65,6 @@ html[data-spa-theme="dark"] #page-content .cd-fact--bad .cd-fact__value, html[da
   #page-content .cd-returns__when { grid-column: 1 / -1; }
   #page-content .cd-return-form__fields > label:first-child { grid-column: 1 / -1; }
 }
+
+/* The Xero sync line above the invoices (crm/_xero_sync.html). */
+#page-content .cd-xero-sync { margin: 0 0 12px; }

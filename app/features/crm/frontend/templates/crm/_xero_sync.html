@@ -1,0 +1,15 @@
+{#- The Xero sync line (spec .agents/specs/xero_sync.md AC7). Include it inside a page's x-data, where Xero is
+    connected. "Last synced from Xero: N min ago" / "Syncing…" / the error state, refreshed by Pulse or a poll.
+    To take the "Sync now" button away, delete the include of crm/_xero_sync_button.html below: nothing else
+    reads it. Component: js/xero-sync-status.js (loaded by base_spa.html). One root element. -#}
+<div class="xero-sync" x-data="xeroSyncStatus()" data-xero-sync data-org-id="{{ g.current_org_id or '' }}">
+  {#- Inside the root: the pages include this in an x-if template, which keeps only its first element. -#}
+  <link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='xero-sync.css') }}">
+  <p class="xero-sync__line" aria-live="polite">
+    <span class="xero-sync__dot" :class="dotClass" aria-hidden="true"></span>
+    <span data-xero-sync-line x-text="line">Checking Xero…</span>
+  </p>
+  {% if can('sales.manage') %}{% include "crm/_xero_sync_button.html" %}{% endif %}
+  <p class="xero-sync__error" role="alert" data-xero-sync-error x-show="hasError" x-cloak x-text="shownError"></p>
+  <p class="xero-sync__stale" data-xero-sync-stale x-show="showStale" x-cloak>No sync from Xero for over 3 hours. Biz-E will keep trying.</p>
+</div>
