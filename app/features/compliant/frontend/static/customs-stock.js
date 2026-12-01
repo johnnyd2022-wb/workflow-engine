@@ -135,8 +135,10 @@
       ]);
       var pos = both[0];
       var images = {};
+      var workflows = {};
       (both[1].inventory_items || both[1].items || []).forEach(function (i) {
         if (i.product_image_url) images[i.id] = { url: i.product_image_url, id: i.product_image_id };
+        if (i.process_name) workflows[i.id] = i.process_name;
       });
       var wrap = page.querySelector('[data-stock-places]'); wrap.replaceChildren();
       var places = pos.places || [];
@@ -147,10 +149,15 @@
         var byProduct = {};
         place.lots.forEach(function (lot) {
           if (LIBRARY.test(lot.name)) { library.push({ place: place, lot: lot }); return; }
-          var key = lot.name.replace(/ - final product$/i, '') + (lot.stage === 'In progress' ? ' (in progress)' : '');
-          var p = byProduct[key] = byProduct[key] || { qty: 0, unit: lot.unit, lots: 0, ids: [] };
+          var label = lot.name.replace(/ - final product$/i, '') + (lot.stage === 'In progress' ? ' (in progress)' : '');
+          // Lots of one name made by different workflows are different products: the key carries
+          // the photo's id (one per workflow), never just the name (IMG-COMPLIANT).
+          var key = label + '\u0000' + ((images[lot.id] || {}).id || '');
+          var p = byProduct[key] = byProduct[key] || { label: label, workflow: workflows[lot.id] || '', qty: 0, unit: lot.unit, lots: 0, ids: [] };
           p.qty += Number(lot.quantity); p.lots += 1; p.ids.push(lot.id);
         });
+        var rows = Object.keys(byProduct).map(function (key) { return byProduct[key]; });
+        U.disambiguate(rows);
         var card = el('article', { className: 'customs-place customs-place--' + (place.inside_licensed_area ? 'inside' : 'outside') });
         card.append(el('div', { className: 'customs-place__head' }, [
           el('strong', { text: place.name }),
@@ -158,10 +165,9 @@
         ]));
         if (place.total_measure && Number(place.total_measure)) card.append(el('p', { className: 'customs-place__lal', text: num(place.total_measure, 3) + ' LAL' }));
         var ul = el('ul', { className: 'customs-place__list' });
-        Object.keys(byProduct).sort().forEach(function (name) {
-          var p = byProduct[name];
+        rows.sort(function (a, b) { return a.shown.localeCompare(b.shown); }).forEach(function (p) {
           ul.append(el('li', {}, [
-            el('span', { className: 'product-image-heading' }, [U.productImage(U.lotGroupImage(p.ids, images)), el('span', { text: name })]),
+            el('span', { className: 'product-image-heading' }, [U.productImage(U.lotGroupImage(p.ids, images)), el('span', { text: p.shown })]),
             el('strong', { text: U.amount(p.qty, p.unit) }),
           ]));
         });

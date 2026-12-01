@@ -37,3 +37,17 @@ test('ac10: an empty group or no images is a placeholder', () => {
 test('productImage is a no-op without Core\'s product-image.js', () => {
   assert.equal(U.productImage('/x'), null);
 });
+
+test('ac15: colliding stock labels gain their workflow, then a number; others stay as they are', () => {
+  const rows = U.disambiguate([
+    { label: 'Gin', workflow: 'Harbour' },
+    { label: 'gin', workflow: 'Island' },
+    { label: 'Rum', workflow: 'Twin' },
+    { label: 'Rum', workflow: 'Twin' },
+    { label: 'Vodka', workflow: '' },
+  ]);
+  assert.deepEqual(rows.map((r) => r.shown), [
+    'Harbour – Gin', 'Island – gin', 'Twin – Rum · 1', 'Twin – Rum · 2', 'Vodka',
+  ]);
+  assert.ok(rows.every((r) => !('wider' in r)));
+});

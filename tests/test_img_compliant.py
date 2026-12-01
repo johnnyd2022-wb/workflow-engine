@@ -1,7 +1,9 @@
 """IMG-COMPLIANT: Core product photos in the NZ Alcohol Compliance module.
 
-Spec: .agents/specs/img_compliant.md. Compliance reads photos through Core only; nothing is
-copied into Compliance tables, and another organisation's photo never resolves.
+Spec: .agents/specs/img_compliant.md. Identity is always a key, never a name: a workflow's photo is
+found by its id, a stock lot's through its recorded batch, and a Customs product through the
+workflow id it is linked to. Colliding names are disambiguated for display, never resolved by
+picking one. Compliance reads photos through Core only, and another organisation's never resolves.
 """
 
 import json
@@ -12,17 +14,18 @@ from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from flask import g
 from PIL import Image
 from pypdf import PdfReader
+from sqlalchemy import text
 
-from app.core.db.models.inventory_item import InventoryType
+from app.core.db.migrations.versions.alcohol_product_workflow_001 import BACKFILL_SQL
+from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.organisation import Organisation
 from app.core.db.models.stock_location import StockLocation, StockTransfer
-from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.features.compliant import product_images
 from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
 from app.features.compliant.models.excise import ExciseLodgement, ExciseRate
@@ -35,7 +38,9 @@ GIN = "Harbour Gin 700 mL"
 VODKA = "Harbour Vodka 700 mL"
 PRODUCTS_API = "/api/compliant/nz-alcohol/excise/products"
 SEPTEMBER = "/api/compliant/nz-alcohol/excise?period=2026-09-01"
-IMAGE_URL = re.compile(r"^/api/core/processes/([0-9a-f-]{36})/product-image\?v=[0-9a-f-]{36}$")
+WORKFLOW_URL = re.compile(r"^/api/core/processes/([0-9a-f-]{36})/product-image\?v=[0-9a-f-]{36}$")
+LOT_URL = re.compile(r"^/api/core/inventory/([0-9a-f-]{36})/product-image\?v=[0-9a-f-]{36}$")
+UUID_TEXT = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 
 
 def _photo(color="red", *, noise=False, seed=7, size=(1600, 1200)):
@@ -51,7 +56,7 @@ def _photo(color="red", *, noise=False, seed=7, size=(1600, 1200)):
 
 
 def _workflow(client, name, output, photo=None):
-    """A one-step workflow whose final output is ``output``; returns its id."""
+    """A one-step workflow whose final output is ``output``; returns (process id, step id)."""
     response = client.post("/api/core/processes", json={"name": name})
     assert response.status_code == 201, response.get_json()
     pid = response.get_json()["id"]
@@ -65,7 +70,67 @@ def _workflow(client, name, output, photo=None):
             f"/api/core/processes/{pid}/product-image", data={"file": (BytesIO(photo), "photo.jpg", "image/jpeg")}
         )
         assert upload.status_code == 200, upload.get_json()
-    return pid
+    return pid, step.get_json()["id"]
+
+
+def _batch(client, db, pid, output, quantity=50):
+    """Run the workflow once; its final step makes a lot. Returns the lot (linked by its batch)."""
+    made = client.post("/api/core/executions", json={"process_id": pid})
+    assert made.status_code == 201, made.get_json()
+    eid = made.get_json()["id"]
+    step_id = client.get(f"/api/core/executions/{eid}").get_json()["execution_steps"][0]["id"]
+    done = client.post(
+        f"/api/core/executions/{eid}/steps/{step_id}/complete",
+        json={"actual_inputs": [], "actual_outputs": [{"name": output, "quantity": quantity, "unit": "bottles"}]},
+    )
+    assert done.status_code == 200, done.get_json()
+    db.expire_all()
+    return db.query(InventoryItem).filter(InventoryItem.source_execution_id == UUID(eid)).one()
+
+
+def _excise_setup(db, org, name=GIN):
+    db.add(
+        AlcoholProductProfile(
+            org_id=org.id,
+            inventory_name=name,
+            product_type="spirits",
+            pack_volume_ml=Decimal("700"),
+            abv_percent=Decimal("42"),
+            customs_product_code="2208.50.00",
+        )
+    )
+    db.add(
+        ExciseRate(
+            org_id=org.id, tariff_item="2208.50.00", rate_per_lal=Decimal("64.10"), effective_from=date(2026, 7, 1)
+        )
+    )
+    db.commit()
+
+
+def _sell(db, org, lot, quantity="12", number="INV-0901"):
+    invoice = XeroInvoice(
+        org_id=org.id,
+        xero_invoice_id=f"inv-{uuid4()}",
+        xero_tenant_id="t",
+        invoice_type="ACCREC",
+        status="AUTHORISED",
+        invoice_number=number,
+        date=date(2026, 9, 10),
+    )
+    db.add(invoice)
+    db.flush()
+    db.add(
+        SalesFifoAllocation(
+            org_id=org.id,
+            xero_invoice_id=invoice.xero_invoice_id,
+            xero_line_key="l1",
+            inventory_item_id=lot.id,
+            product_name=lot.name,
+            quantity=Decimal(quantity),
+            unit="bottles",
+        )
+    )
+    db.commit()
 
 
 def _org_world(db, flask_app):  # noqa: F811
@@ -98,56 +163,6 @@ def orgs(db, flask_app):  # noqa: F811
     _teardown(db, b.id)
 
 
-def _sell_september(db, org, name=GIN):
-    """One September sale of a gin lot, set up for excise (700 mL, 42%, a rate)."""
-    lot = InventoryRepository(db).create_inventory_item(
-        org_id=org.id,
-        name=name,
-        quantity="50",
-        unit="bottles",
-        inventory_type=InventoryType.FINAL_PRODUCT.value,
-        supplier_batch_number="HG-01",
-        extra_data={"abv_percent": "42"},
-    )
-    invoice = XeroInvoice(
-        org_id=org.id,
-        xero_invoice_id=f"inv-{uuid4()}",
-        xero_tenant_id="t",
-        invoice_type="ACCREC",
-        status="AUTHORISED",
-        invoice_number="INV-0901",
-        date=date(2026, 9, 10),
-    )
-    db.add(invoice)
-    db.flush()
-    db.add(
-        SalesFifoAllocation(
-            org_id=org.id,
-            xero_invoice_id=invoice.xero_invoice_id,
-            xero_line_key="l1",
-            inventory_item_id=lot.id,
-            product_name=lot.name,
-            quantity=Decimal("12"),
-            unit="bottles",
-        )
-    )
-    db.add(
-        AlcoholProductProfile(
-            org_id=org.id,
-            inventory_name=name,
-            product_type="spirits",
-            pack_volume_ml=Decimal("700"),
-            customs_product_code="2208.50.00",
-        )
-    )
-    db.add(
-        ExciseRate(
-            org_id=org.id, tariff_item="2208.50.00", rate_per_lal=Decimal("64.10"), effective_from=date(2026, 7, 1)
-        )
-    )
-    db.commit()
-
-
 def _pdf_images(pdf_bytes):
     """(width, height, filter) of every image XObject in the PDF."""
     found = []
@@ -164,110 +179,226 @@ def _pdf_text(pdf_bytes):
     return "\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(pdf_bytes)).pages)
 
 
-# --- AC1: Customs settings products -------------------------------------------------------------
+def _rows(client):
+    return client.get(PRODUCTS_API).get_json()["products"]
 
 
-def test_ac1_products_api_gives_the_workflow_photo_or_null(orgs):
+def _same_photo(client, url, pid):
+    """The bytes behind ``url`` are workflow ``pid``'s photo."""
+    return client.get(url).data == client.get(f"/api/core/processes/{pid}/product-image").data
+
+
+# --- AC1: Customs products link to their workflow by id ------------------------------------------
+
+
+def test_ac1_products_api_gives_the_linked_workflows_photo_or_null(orgs):
     client = orgs["client_a"]
-    gin_pid = _workflow(client, "Harbour Gin", GIN, _photo())
+    gin_pid, _ = _workflow(client, "Harbour Gin", GIN, _photo())
     _workflow(client, "Harbour Vodka", VODKA)
 
-    rows = {row["name"]: row for row in client.get(PRODUCTS_API).get_json()["products"]}
+    rows = {row["name"]: row for row in _rows(client)}
 
-    match = IMAGE_URL.match(rows[GIN]["product_image_url"])
-    assert match and match.group(1) == gin_pid
+    assert rows[GIN]["process_id"] == gin_pid
+    assert WORKFLOW_URL.match(rows[GIN]["product_image_url"]).group(1) == gin_pid
     assert rows[VODKA]["product_image_url"] is None
     photo = client.get(rows[GIN]["product_image_url"])
     assert photo.status_code == 200 and photo.mimetype == "image/webp"
 
 
-# --- AC2 / AC11: excise lines, returns and transfers; lodged snapshots stay clean ---------------
+def test_ac12_identically_named_outputs_wait_for_a_choice_then_show_the_chosen_workflows_photo(orgs):
+    client = orgs["client_a"]
+    harbour, _ = _workflow(client, "Harbour Gin", GIN, _photo("red"))
+    island, _ = _workflow(client, "Island Gin", GIN, _photo("blue"))
+
+    (row,) = _rows(client)
+    # Two workflows make "Harbour Gin 700 mL": no guess, the placeholder, and a labelled choice.
+    assert row["process_id"] is None and row["product_image_url"] is None
+    assert {w["label"]: w["process_id"] for w in row["workflows"]} == {
+        f"Harbour Gin – {GIN}": harbour,
+        f"Island Gin – {GIN}": island,
+    }
+
+    saved = client.put(PRODUCTS_API, json={"name": GIN, "process_id": island, "pack_volume_ml": "700"})
+    assert saved.status_code == 200, saved.get_json()
+    (row,) = saved.get_json()["products"]
+    assert row["process_id"] == island
+    assert WORKFLOW_URL.match(row["product_image_url"]).group(1) == island
+    assert _same_photo(client, row["product_image_url"], island)
 
 
-def test_ac2_ac11_excise_lines_carry_the_photo_but_a_lodged_snapshot_never_stores_it(orgs):
+def test_ac12_a_product_cannot_be_linked_to_another_orgs_workflow(orgs):
+    b_pid, _ = _workflow(orgs["client_b"], "Harbour Gin", GIN, _photo("blue"))
+    _workflow(orgs["client_a"], "Harbour Gin", GIN)
+
+    refused = orgs["client_a"].put(PRODUCTS_API, json={"name": GIN, "process_id": b_pid})
+
+    assert refused.status_code == 400
+    (row,) = _rows(orgs["client_a"])
+    assert row["product_image_url"] is None
+
+
+def test_ac13_renaming_the_workflow_or_its_output_keeps_the_same_photo(orgs):
     db, org, client = orgs["db"], orgs["a"], orgs["client_a"]
-    _workflow(client, "Harbour Gin", GIN, _photo())
-    _sell_september(db, org)
+    pid, step_id = _workflow(client, "Harbour Gin", GIN, _photo())
+    _excise_setup(db, org)
+    lot = _batch(client, db, pid, GIN)
+    _sell(db, org, lot)
+    linked = client.put(
+        PRODUCTS_API, json={"name": GIN, "process_id": pid, "pack_volume_ml": "700", "abv_fallback": "42"}
+    )
+    assert linked.status_code == 200, linked.get_json()
 
-    draft = client.get(SEPTEMBER).get_json()["draft"]
-    (line,) = draft["lines"]
-    assert line["product"] == GIN and IMAGE_URL.match(line["product_image_url"])
-    # Entry lines are per tariff item, not per product: they get no photo.
-    assert all("product_image_url" not in entry_line for entry_line in draft["entry"]["lines"])
+    assert client.put(f"/api/core/processes/{pid}", json={"name": "Harbour Gin (2027 recipe)"}).status_code == 200
+    renamed = client.put(
+        f"/api/core/processes/{pid}/steps/{step_id}",
+        json={"outputs": [{"name": "Harbour Gin Reserve 700 mL", "quantity": 1, "unit": "bottles"}]},
+    )
+    assert renamed.status_code == 200, renamed.get_json()
+
+    rows = [row for row in _rows(client) if row["process_id"] == pid]
+    assert rows and all(_same_photo(client, row["product_image_url"], pid) for row in rows)
+    (product,) = client.get("/api/compliant/np3-audit").get_json()["products"]
+    assert product["name"] == "Harbour Gin Reserve 700 mL" and _same_photo(client, product["product_image_url"], pid)
+    (line,) = client.get(SEPTEMBER).get_json()["draft"]["lines"]  # the lot keeps its batch, so its photo
+    assert _same_photo(client, line["product_image_url"], pid)
+
+
+def test_ac14_backfill_links_only_unambiguous_legacy_profiles(orgs):
+    db, org, client = orgs["db"], orgs["a"], orgs["client_a"]
+    vodka_pid, _ = _workflow(client, "Harbour Vodka", VODKA, _photo())
+    _workflow(client, "Harbour Gin", GIN, _photo("red"))
+    _workflow(client, "Island Gin", GIN, _photo("blue"))
+    for name in (GIN, VODKA, "Harbour Rum 700 mL"):
+        db.add(AlcoholProductProfile(org_id=org.id, inventory_name=name.upper(), product_type="spirits"))
+    db.commit()
+
+    db.execute(text(BACKFILL_SQL), {"org_id": str(org.id)})
+    db.commit()
+
+    linked = {
+        p.inventory_name: p.process_id
+        for p in db.query(AlcoholProductProfile).filter(AlcoholProductProfile.org_id == org.id)
+    }
+    assert linked == {GIN.upper(): None, VODKA.upper(): UUID(vodka_pid), "HARBOUR RUM 700 ML": None}
+    rows = {row["name"]: row for row in _rows(client)}
+    assert rows[GIN.upper()]["product_image_url"] is None  # ambiguous: the placeholder, not a guess
+    assert len(rows[GIN.upper()]["workflows"]) == 2
+    assert _same_photo(client, rows[VODKA.upper()]["product_image_url"], vodka_pid)
+
+
+# --- AC2 / AC11: excise follows each lot's batch; lodged snapshots hold no URL -------------------
+
+
+def test_ac2_ac11_excise_photos_follow_each_lot_and_a_lodged_snapshot_never_stores_one(orgs):
+    db, org, client = orgs["db"], orgs["a"], orgs["client_a"]
+    harbour, _ = _workflow(client, "Harbour Gin", GIN, _photo("red"))
+    island, _ = _workflow(client, "Island Gin", GIN, _photo("blue"))
+    _excise_setup(db, org)
+    harbour_lot, island_lot = _batch(client, db, harbour, GIN), _batch(client, db, island, GIN)
+    _sell(db, org, harbour_lot, number="INV-H")
+    _sell(db, org, island_lot, number="INV-I")
+
+    (line,) = client.get(SEPTEMBER).get_json()["draft"]["lines"]
+    assert line["product_image_url"] is None  # two workflows' lots: no single photo for the line
+    by_lot = {r["item_id"]: r["product_image_url"] for r in line["removals"]}
+    assert LOT_URL.match(by_lot[str(harbour_lot.id)]) and _same_photo(client, by_lot[str(harbour_lot.id)], harbour)
+    assert LOT_URL.match(by_lot[str(island_lot.id)]) and _same_photo(client, by_lot[str(island_lot.id)], island)
 
     lodged = client.post(
         "/api/compliant/nz-alcohol/excise/lodge", json={"period_start": "2026-09-01", "lodged_on": "2026-10-15"}
     )
     assert lodged.status_code == 201, lodged.get_json()
-    assert IMAGE_URL.match(lodged.get_json()["draft"]["lines"][0]["product_image_url"])
-
     db.expire_all()
     record = db.query(ExciseLodgement).filter(ExciseLodgement.org_id == org.id).one()
     assert "product_image_url" not in json.dumps(record.snapshot)
+    assert {r["item_id"] for r in record.snapshot["lines"][0]["removals"]} == {str(harbour_lot.id), str(island_lot.id)}
 
     again = client.get(SEPTEMBER).get_json()["draft"]
     assert again["status"] == "lodged"
-    assert IMAGE_URL.match(again["lines"][0]["product_image_url"])
+    assert {r["item_id"]: r["product_image_url"] for r in again["lines"][0]["removals"]} == by_lot
     db.expire_all()
     record = db.query(ExciseLodgement).filter(ExciseLodgement.org_id == org.id).one()
     assert "product_image_url" not in json.dumps(record.snapshot)
 
 
-def test_ac2_returns_and_transfers_resolve_by_product_name_without_touching_the_input(orgs, flask_app):  # noqa: F811
+def test_ac2_one_workflows_lots_share_the_lines_photo(orgs):
+    db, org, client = orgs["db"], orgs["a"], orgs["client_a"]
+    pid, _ = _workflow(client, "Harbour Gin", GIN, _photo())
+    _excise_setup(db, org)
+    for number in ("INV-1", "INV-2"):
+        _sell(db, org, _batch(client, db, pid, GIN), number=number)
+
+    (line,) = client.get(SEPTEMBER).get_json()["draft"]["lines"]
+
+    assert len(line["removals"]) == 2
+    assert _same_photo(client, line["product_image_url"], pid)
+
+
+def test_ac2_returns_transfers_and_old_rows_resolve_by_lot_without_touching_the_input(orgs, flask_app):  # noqa: F811
     from app.features.compliant.routes.api_routes import _with_product_images
 
-    org, client = orgs["a"], orgs["client_a"]
-    _workflow(client, "Harbour Gin", GIN, _photo())
+    db, org, client = orgs["db"], orgs["a"], orgs["client_a"]
+    pid, _ = _workflow(client, "Harbour Gin", GIN, _photo())
+    lot = _batch(client, db, pid, GIN)
     stored = {
-        "lines": [],
-        "returns": [{"product": GIN.upper(), "quantity": "2", "unit": "bottles"}],
-        "cca_transfers": [{"product": VODKA, "quantity": "6", "unit": "bottles"}],
+        # A period lodged before lot ids were kept has none: it gets the placeholder.
+        "lines": [{"product": GIN, "removals": [{"kind": "sale", "quantity": "1"}]}],
+        "returns": [{"product": GIN, "item_id": str(lot.id), "quantity": "2", "unit": "bottles"}],
+        "cca_transfers": [{"product": GIN, "item_id": None, "quantity": "6", "unit": "bottles"}],
     }
     with flask_app.test_request_context():
         g.org_id, g.current_org_id = str(org.id), org.id
         shown = _with_product_images(stored)
 
-    assert IMAGE_URL.match(shown["returns"][0]["product_image_url"])  # names match case-insensitively
+    assert _same_photo(client, shown["returns"][0]["product_image_url"], pid)
     assert shown["cca_transfers"][0]["product_image_url"] is None
+    assert shown["lines"][0]["product_image_url"] is None
+    assert shown["lines"][0]["removals"][0]["product_image_url"] is None
     assert "product_image_url" not in stored["returns"][0]  # the stored rows are copied, not changed
+    assert "product_image_url" not in stored["lines"][0]["removals"][0]
 
 
 # --- AC3 / AC4: the NP3 pack --------------------------------------------------------------------
 
 
-def test_ac3_np3_json_lists_each_product_with_its_photo_or_null(orgs):
+def test_ac3_np3_json_lists_each_workflow_output_with_its_own_photo(orgs):
     client = orgs["client_a"]
-    gin_pid = _workflow(client, "Harbour Gin", GIN, _photo())
+    harbour, _ = _workflow(client, "Harbour Gin", GIN, _photo("red"))
+    island, _ = _workflow(client, "Island Gin", GIN, _photo("blue"))
     _workflow(client, "Harbour Vodka", VODKA)
 
     response = client.get("/api/compliant/np3-audit")
     assert response.status_code == 200, response.get_json()
-    products = {p["name"]: p for p in response.get_json()["products"]}
+    products = {p["label"]: p for p in response.get_json()["products"]}
 
-    assert set(products) == {GIN, VODKA}
-    assert products[GIN]["workflow"] == "Harbour Gin"
-    assert IMAGE_URL.match(products[GIN]["product_image_url"]).group(1) == gin_pid
+    assert set(products) == {f"Harbour Gin – {GIN}", f"Island Gin – {GIN}", VODKA}
+    assert _same_photo(client, products[f"Harbour Gin – {GIN}"]["product_image_url"], harbour)
+    assert _same_photo(client, products[f"Island Gin – {GIN}"]["product_image_url"], island)
     assert products[VODKA]["product_image_url"] is None
 
 
-def test_ac4_np3_pdf_embeds_a_small_jpeg_with_a_photo_and_a_placeholder_without(orgs):
+def test_ac4_np3_pdf_embeds_each_workflows_photo_and_a_placeholder_without_showing_ids(orgs):
     client = orgs["client_a"]
     _workflow(client, "Harbour Vodka", VODKA)
 
     without = client.get("/api/compliant/np3-audit?format=pdf")
     assert without.status_code == 200 and without.mimetype == "application/pdf"
-    assert "Finished products" in _pdf_text(without.data)
-    assert "No photo" in _pdf_text(without.data)
+    assert "Finished products" in _pdf_text(without.data) and "No photo" in _pdf_text(without.data)
     assert _pdf_images(without.data) == []
 
-    _workflow(client, "Harbour Gin", GIN, _photo())
-    with_photo = client.get("/api/compliant/np3-audit?format=pdf")
-    assert with_photo.status_code == 200
-    ((width, height, codec),) = _pdf_images(with_photo.data)
-    assert max(width, height) <= product_images.PDF_IMAGE_SIDE
-    assert "/DCTDecode" in codec  # JPEG (ReportLab adds an ASCII85 wrapper), not Core's stored WebP
-    text = _pdf_text(with_photo.data)
-    assert GIN in text and VODKA in text and "No photo" in text  # vodka keeps its placeholder
+    _workflow(client, "Harbour Gin", GIN, _photo("red"))
+    _workflow(client, "Island Gin", GIN, _photo("blue"))
+    with_photos = client.get("/api/compliant/np3-audit?format=pdf")
+    assert with_photos.status_code == 200
+    images = _pdf_images(with_photos.data)
+    assert len(images) == 2  # one per workflow, though both outputs share a name
+    for width, height, codec in images:
+        assert max(width, height) <= product_images.PDF_IMAGE_SIDE
+        assert "/DCTDecode" in codec  # JPEG (ReportLab adds an ASCII85 wrapper), not Core's stored WebP
+    pdf_text = _pdf_text(with_photos.data)
+    assert f"Harbour Gin – {GIN}" in pdf_text and f"Island Gin – {GIN}" in pdf_text and VODKA in pdf_text
+    assert "No photo" in pdf_text  # vodka keeps its placeholder
+    assert not UUID_TEXT.search(pdf_text)
 
 
 def test_ac4_a_photo_pillow_cannot_read_becomes_the_placeholder():
@@ -284,39 +415,73 @@ def test_ac4_pdf_photo_is_flattened_and_resized():
         assert image.getpixel((10, 10)) == (255, 255, 255)  # transparency flattened on white
 
 
+# --- AC15: colliding labels are disambiguated, never resolved -------------------------------------
+
+
+def test_ac15_colliding_labels_gain_context_only_as_needed():
+    def entry(workflow, name, step="Bottle"):
+        return {"workflow": workflow, "name": name, "step": step}
+
+    entries = [
+        entry("Harbour Gin", GIN),
+        entry("Island Gin", GIN.upper()),  # names collide case-insensitively
+        entry("Harbour Gin", VODKA, "Proof"),
+        entry("Harbour Gin", VODKA, "Bottle"),  # same workflow name: the final step tells them apart
+        entry("Twin", "Rum"),
+        entry("Twin", "Rum"),  # nothing else differs: numbered
+        entry("Solo", "Brandy"),
+    ]
+
+    assert product_images.disambiguate(entries) == [
+        f"Harbour Gin – {GIN}",
+        f"Island Gin – {GIN.upper()}",
+        f"Harbour Gin – {VODKA} (Proof)",
+        f"Harbour Gin – {VODKA} (Bottle)",
+        "Twin – Rum (Bottle) · 1",
+        "Twin – Rum (Bottle) · 2",
+        "Brandy",
+    ]
+
+
 # --- AC5: another organisation's photo never appears --------------------------------------------
 
 
 def test_ac5_another_orgs_photo_with_the_same_product_name_never_appears(orgs):
-    db, client_a, client_b = orgs["db"], orgs["client_a"], orgs["client_b"]
-    # B makes a product with exactly A's product name, and has a photo for it. A has none.
-    b_pid = _workflow(client_b, "Harbour Gin", GIN, _photo("blue"))
-    _workflow(client_a, "Harbour Gin", GIN)
-    _sell_september(db, orgs["a"])
-    b_url = client_b.get(PRODUCTS_API).get_json()["products"][0]["product_image_url"]
-    assert IMAGE_URL.match(b_url).group(1) == b_pid
+    db, a, client_a, client_b = orgs["db"], orgs["a"], orgs["client_a"], orgs["client_b"]
+    # B makes a product with exactly A's product name and has a photo. A has none.
+    b_pid, _ = _workflow(client_b, "Harbour Gin", GIN, _photo("blue"))
+    b_lot = _batch(client_b, db, b_pid, GIN)
+    a_pid, _ = _workflow(client_a, "Harbour Gin", GIN)
+    _excise_setup(db, a)
+    _sell(db, a, _batch(client_a, db, a_pid, GIN))
+    (b_row,) = _rows(client_b)
+    b_url = b_row["product_image_url"]
+    assert WORKFLOW_URL.match(b_url).group(1) == b_pid
 
-    (product,) = client_a.get(PRODUCTS_API).get_json()["products"]
+    (product,) = _rows(client_a)
     assert product["product_image_url"] is None
     (line,) = client_a.get(SEPTEMBER).get_json()["draft"]["lines"]
-    assert line["product_image_url"] is None
+    assert line["product_image_url"] is None and line["removals"][0]["product_image_url"] is None
     (pack_product,) = client_a.get("/api/compliant/np3-audit").get_json()["products"]
     assert pack_product["product_image_url"] is None
     pdf = client_a.get("/api/compliant/np3-audit?format=pdf")
     assert pdf.status_code == 200 and _pdf_images(pdf.data) == []
     assert client_a.get(urlsplit(b_url).path).status_code == 404
     assert client_a.get(b_url).status_code == 404
+    assert client_a.get(f"/api/core/inventory/{b_lot.id}/product-image").status_code == 404
 
 
-def test_ac5_resolver_is_keyed_on_the_callers_org(orgs, flask_app):  # noqa: F811
+def test_ac5_resolvers_are_keyed_on_the_callers_org(orgs, flask_app):  # noqa: F811
     db, a, b = orgs["db"], orgs["a"], orgs["b"]
-    _workflow(orgs["client_b"], "Harbour Gin", GIN, _photo("blue"))
-    b_products = product_images.final_products(db, b.id)
+    b_pid, _ = _workflow(orgs["client_b"], "Harbour Gin", GIN, _photo("blue"))
+    b_lot = _batch(orgs["client_b"], db, b_pid, GIN)
     with flask_app.test_request_context():
-        # Even handed B's own workflow list, a lookup for A finds no photo.
-        assert product_images.image_urls_by_name(db, a.id, b_products) == {}
-        assert product_images.pdf_images(db, a.id, [{**b_products[0], "product_image_url": "x"}]) == {}
-        assert set(product_images.image_urls_by_name(db, b.id, b_products)) == {GIN.casefold()}
+        # Even handed B's own ids, a lookup for A finds no photo.
+        assert product_images.workflow_image_urls(db, a.id, [UUID(b_pid)]) == {}
+        assert product_images.lot_images(db, a.id, [b_lot.id]) == {}
+        assert product_images.pdf_images(db, a.id, [{"process_id": b_pid, "product_image_url": "x"}]) == {}
+        assert set(product_images.workflow_image_urls(db, b.id, [UUID(b_pid)])) == {UUID(b_pid)}
+        assert set(product_images.lot_images(db, b.id, [b_lot.id])) == {str(b_lot.id)}
 
 
 # --- AC7: exports stay small --------------------------------------------------------------------
@@ -325,7 +490,7 @@ def test_ac5_resolver_is_keyed_on_the_callers_org(orgs, flask_app):  # noqa: F81
 def test_ac7_three_photos_add_less_than_150_kb_to_the_np3_pdf(orgs, capsys):
     client = orgs["client_a"]
     pids = [
-        _workflow(client, f"Harbour {n}", f"Harbour {n} 700 mL", _photo(noise=True, seed=seed))
+        _workflow(client, f"Harbour {n}", f"Harbour {n} 700 mL", _photo(noise=True, seed=seed))[0]
         for seed, n in enumerate(("Gin", "Vodka", "Rum"))
     ]
     after = client.get("/api/compliant/np3-audit?format=pdf").data

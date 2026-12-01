@@ -1,12 +1,15 @@
 """IMG-COMPLIANT in the browser: Core's product photos on the Customs and NP3 pages.
 
-Spec .agents/specs/img_compliant.md, AC6 (placeholder vs photo), AC9 (excise entry) and AC10 (stock
-rows). Photos are uploaded through Core's own API; the batch lot is made by completing a real
-Production step, so the stock row resolves its photo through the lot's recorded lineage.
+Spec .agents/specs/img_compliant.md, AC6 (placeholder vs photo), AC9 (excise entry), AC10 (stock
+rows), AC12 (picking the workflow) and AC15/AC16 (colliding names are told apart, ids never shown).
+Two workflows make a gin with the same name, each with its own photo: identity is the workflow and
+the lot, never the name. Photos are uploaded through Core's own API, and the lots are made by
+completing real Production steps so their photos resolve through each lot's recorded batch.
 """
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import date, timedelta
 from decimal import Decimal
@@ -27,10 +30,20 @@ def _months_back(n: int) -> date:
     return date(serial // 12, serial % 12 + 1, 1)
 
 
-def _photo() -> bytes:
+UUID_TEXT = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
+
+
+def _photo(color="darkgreen") -> bytes:
     out = BytesIO()
-    Image.new("RGB", (120, 180), "darkgreen").save(out, "JPEG")
+    Image.new("RGB", (120, 180), color).save(out, "JPEG")
     return out.getvalue()
+
+
+def _no_ids_shown(page):
+    """Rule 2: ids are for the API; nothing a person reads (text or a tooltip) is a UUID."""
+    assert not UUID_TEXT.search(page.locator("body").inner_text())
+    titles = page.locator("body [title]").evaluate_all("nodes => nodes.map(n => n.title)")
+    assert not any(UUID_TEXT.search(t) for t in titles)
 
 
 def _assert_loaded(locator):
@@ -40,7 +53,7 @@ def _assert_loaded(locator):
     assert locator.evaluate("image => image.naturalWidth > 0")
 
 
-def _workflow(page, name: str, output: str, photo: bool) -> tuple[str, str]:
+def _workflow(page, name: str, output: str, photo: str | None) -> tuple[str, str]:
     headers = csrf_headers(page)
     made = page.request.post("/api/core/processes", headers=headers, data={"name": name})
     assert made.status == 201, made.text()
@@ -55,7 +68,7 @@ def _workflow(page, name: str, output: str, photo: bool) -> tuple[str, str]:
         upload = page.request.put(
             f"/api/core/processes/{pid}/product-image",
             headers=headers,
-            multipart={"file": {"name": "gin.jpg", "mimeType": "image/jpeg", "buffer": _photo()}},
+            multipart={"file": {"name": "gin.jpg", "mimeType": "image/jpeg", "buffer": _photo(photo)}},
         )
         assert upload.status == 200, upload.text()
     return pid, step.json()["id"]
@@ -75,13 +88,13 @@ def _make_batch(page, pid: str, output: str) -> str:
     )
     assert done.status == 200, done.text()
     items = page.request.get("/api/core/inventory?type=final_product").json()["inventory_items"]
-    return next(i["id"] for i in items if i["name"] == output)
+    return next(i["id"] for i in items if i["source_execution_id"] == eid)
 
 
 @pytest.fixture()
 def world(browser, app_url, fresh_user):
-    """An NZ Alcohol org: a gin with a photo (batch-made, sold and partly returned two months
-    back) and a vodka without one (a lot with no recorded batch)."""
+    """An NZ Alcohol org where two workflows make a gin with the same name, each with its own photo
+    (both batches sold two months back, one partly returned), and a vodka without a photo."""
     from app.core.db import db_session
     from app.core.db.models.inventory_item import InventoryType
     from app.core.db.models.user import UserRole
@@ -94,7 +107,8 @@ def world(browser, app_url, fresh_user):
     from app.features.crm.models.xero_invoice import XeroInvoice
 
     tag = uuid.uuid4().hex[:6]
-    gin, vodka = f"E2E Photo Gin {tag}", f"E2E Plain Vodka {tag}"
+    gin, vodka = f"E2E Gin {tag}", f"E2E Plain Vodka {tag}"
+    harbour, island = f"Harbour gin {tag}", f"Island gin {tag}"
     user = fresh_user(UserRole.ADMIN)
     org_id = uuid.UUID(user["org_id"])
     db = db_session()
@@ -128,36 +142,38 @@ def world(browser, app_url, fresh_user):
     attach_probe(page)
     login_through_ui(page, user["email"], user["password"])
     page.goto("/compliant/nz-alcohol/customs/settings")
-    gin_pid, _ = _workflow(page, f"Photo gin {tag}", gin, photo=True)
-    _workflow(page, f"Plain vodka {tag}", vodka, photo=False)
-    gin_lot = uuid.UUID(_make_batch(page, gin_pid, gin))
+    harbour_pid, _ = _workflow(page, harbour, gin, photo="darkgreen")
+    island_pid, _ = _workflow(page, island, gin, photo="darkblue")
+    _workflow(page, f"Plain vodka {tag}", vodka, photo=None)
+    lots = [uuid.UUID(_make_batch(page, pid, gin)) for pid in (harbour_pid, island_pid)]
     InventoryRepository(db).create_inventory_item(
         org_id=org_id, name=vodka, quantity="24", unit="bottles", inventory_type=InventoryType.FINAL_PRODUCT.value
     )
 
     sold_on = _months_back(2) + timedelta(days=9)
-    invoice = XeroInvoice(
-        org_id=org_id,
-        xero_invoice_id=f"inv-{uuid.uuid4()}",
-        xero_tenant_id="e2e",
-        invoice_type="ACCREC",
-        status="AUTHORISED",
-        invoice_number="INV-E2E-PHOTO",
-        date=sold_on,
-    )
-    db.add(invoice)
-    db.flush()
-    db.add(
-        SalesFifoAllocation(
+    for n, lot in enumerate(lots):
+        invoice = XeroInvoice(
             org_id=org_id,
-            xero_invoice_id=invoice.xero_invoice_id,
-            xero_line_key="l1",
-            inventory_item_id=gin_lot,
-            product_name=gin,
-            quantity=Decimal("12"),
-            unit="bottles",
+            xero_invoice_id=f"inv-{uuid.uuid4()}",
+            xero_tenant_id="e2e",
+            invoice_type="ACCREC",
+            status="AUTHORISED",
+            invoice_number=f"INV-E2E-PHOTO-{n}",
+            date=sold_on,
         )
-    )
+        db.add(invoice)
+        db.flush()
+        db.add(
+            SalesFifoAllocation(
+                org_id=org_id,
+                xero_invoice_id=invoice.xero_invoice_id,
+                xero_line_key="l1",
+                inventory_item_id=lot,
+                product_name=gin,
+                quantity=Decimal("12"),
+                unit="bottles",
+            )
+        )
     db.add(
         SalesReturn(
             org_id=org_id,
@@ -166,12 +182,12 @@ def world(browser, app_url, fresh_user):
             unit="bottles",
             condition="resaleable",
             received_on=sold_on + timedelta(days=5),
-            original_lot_id=gin_lot,
-            resulting_lot_id=gin_lot,
+            original_lot_id=lots[0],
+            resulting_lot_id=lots[0],
         )
     )
     db.commit()
-    yield {"page": page, "gin": gin, "vodka": vodka}
+    yield {"page": page, "gin": gin, "vodka": vodka, "harbour": harbour, "island": island}
     context.close()
 
 
@@ -180,46 +196,75 @@ def _placeholder_only(frame):
     expect(frame.locator("img")).to_have_count(0)
 
 
-def test_ac6_customs_settings_show_the_photo_or_the_placeholder(world):
+def test_ac6_ac12_customs_settings_wait_for_a_workflow_choice_then_show_its_photo(world):
     page, gin, vodka = world["page"], world["gin"], world["vodka"]
     page.goto("/compliant/nz-alcohol/customs/settings")
     cards = page.locator("[data-excise-products] .customs-product")
-    gin_card = cards.filter(has_text=gin)
-    _assert_loaded(gin_card.locator(".product-image img"))
+    gin_card = cards.filter(has=page.locator(".customs-product__name", has_text=gin))
+    # Two workflows make it: the placeholder, and a choice labelled by workflow, never a guess.
+    _placeholder_only(gin_card.locator(".product-image"))
+    made_by = gin_card.get_by_label(f"Workflow that makes {gin}")
+    expect(made_by.locator("option")).to_have_text(
+        ["Choose the workflow…", f"{world['harbour']} – {gin}", f"{world['island']} – {gin}"]
+    )
     _placeholder_only(cards.filter(has_text=vodka).locator(".product-image"))
+    _no_ids_shown(page)
+
+    made_by.select_option(label=f"{world['island']} – {gin}")
+    gin_card.get_by_role("button", name="Save").click()
+    gin_card = page.locator("[data-excise-products] .customs-product").filter(
+        has=page.locator(".customs-product__name", has_text=gin)
+    )
+    _assert_loaded(gin_card.locator(".product-image img"))
+    expect(gin_card.get_by_label(f"Workflow that makes {gin}")).to_have_value(re.compile(r".+"))
+    _no_ids_shown(page)
     assert_clean_page(page)
 
 
-def test_ac9_excise_entry_shows_the_photo_on_its_breakdown_and_return(world):
+def test_ac9_excise_entry_shows_each_lots_own_photo_and_the_returns(world):
     page, gin = world["page"], world["gin"]
     page.goto("/compliant/nz-alcohol/customs")
     page.locator("[data-excise-draft] .customs-entry-head").first.wait_for()
     breakdown = page.locator("details.customs-breakdown")
     breakdown.locator("summary").click()
-    _assert_loaded(breakdown.locator("h4", has_text=gin).locator(".product-image img"))
+    # The two batches come from different workflows: the line has no single photo, each lot has its own.
+    _placeholder_only(breakdown.locator("h4", has_text=gin).locator(".product-image"))
+    lots = breakdown.locator(".customs-breakdown__lots li")
+    expect(lots).to_have_count(2)
+    for n in range(2):
+        _assert_loaded(lots.nth(n).locator(".product-image img"))
+    sources = lots.locator("img").evaluate_all("images => images.map(i => i.getAttribute('src'))")
+    assert len(set(sources)) == 2
     returned = page.locator("[data-excise-returns] li", has_text=gin)
     expect(returned).to_contain_text("2 bottles")
     _assert_loaded(returned.locator(".product-image img"))
+    _no_ids_shown(page)
     assert_clean_page(page)
 
 
-def test_ac10_stock_rows_follow_each_lots_recorded_batch(world):
+def test_ac10_ac15_stock_rows_follow_each_lots_batch_and_name_their_workflow(world):
     page, gin, vodka = world["page"], world["gin"], world["vodka"]
     page.goto("/compliant/nz-alcohol/customs/stock")
     rows = page.locator("[data-stock-places] .customs-place__list li")
     rows.first.wait_for()
-    _assert_loaded(rows.filter(has_text=gin).locator(".product-image img"))
+    for workflow in (world["harbour"], world["island"]):
+        row = rows.filter(has_text=f"{workflow} – {gin}")
+        expect(row).to_have_count(1)
+        _assert_loaded(row.locator(".product-image img"))
     _placeholder_only(rows.filter(has_text=vodka).locator(".product-image"))
+    _no_ids_shown(page)
     assert_clean_page(page)
 
 
-def test_ac6_np3_summary_lists_the_products_in_the_pack(world):
+def test_ac6_ac15_np3_summary_lists_each_workflows_product_told_apart(world):
     page, gin, vodka = world["page"], world["gin"], world["vodka"]
     page.set_viewport_size({"width": 390, "height": 844})
     page.goto("/compliant/nz-alcohol/food-safety")
     section = page.get_by_role("region", name="Products in this pack")
     expect(section).to_be_visible()
-    _assert_loaded(section.locator(".np3-product", has_text=gin).locator("img"))
+    for workflow in (world["harbour"], world["island"]):
+        _assert_loaded(section.locator(".np3-product", has_text=f"{workflow} – {gin}").locator("img"))
     _placeholder_only(section.locator(".np3-product", has_text=vodka).locator(".product-image"))
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    _no_ids_shown(page)
     assert_clean_page(page)

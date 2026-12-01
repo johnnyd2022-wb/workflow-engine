@@ -70,32 +70,62 @@ def _org_id() -> UUID:
     return UUID(g.org_id)
 
 
-def workflow_outputs(session, org_id: UUID) -> dict:
-    """Final outputs (one per workflow's last step) and intermediate outputs, by name."""
+def _ordered_steps(session, org_id: UUID):
+    """Each workflow (by name) with its steps in run order; the last step makes the final outputs."""
     processes = session.query(Process).filter(Process.org_id == org_id).order_by(Process.name.asc()).all()
     steps = session.query(Step).filter(Step.org_id == org_id).yield_per(200)
     by_process: dict = {}
     for step in steps:
         by_process.setdefault(step.process_id, []).append(step)
-
-    finals, intermediates, seen_final, seen_mid = [], [], set(), set()
     for process in processes:
-        ordered = sorted(
-            by_process.get(process.id, []),
-            key=lambda s: (s.position if s.position is not None else 0, s.step_number or 0),
+        yield (
+            process,
+            sorted(
+                by_process.get(process.id, []),
+                key=lambda s: (s.position if s.position is not None else 0, s.step_number or 0),
+            ),
         )
+
+
+def final_outputs_by_workflow(session, org_id: UUID) -> list[dict]:
+    """Every workflow's final outputs, keyed by the workflow's id, never merged by name.
+
+    ``output_index`` is the output's position in the final step: an output has no id of its own.
+    """
+    entries = []
+    for process, ordered in _ordered_steps(session, org_id):
+        if not ordered:
+            continue
+        last = ordered[-1]
+        for index, output in enumerate(last.outputs or []):
+            if not isinstance(output, dict) or not (output.get("name") or "").strip():
+                continue
+            entries.append(
+                {
+                    "process_id": process.id,
+                    "output_index": index,
+                    "workflow": process.name,
+                    "step": last.name,
+                    "name": output["name"].strip(),
+                    "unit": (output.get("unit") or "units").strip(),
+                }
+            )
+    return entries
+
+
+def workflow_outputs(session, org_id: UUID) -> dict:
+    """Final outputs (one per workflow's last step) and intermediate outputs, by name."""
+    finals, intermediates, seen_final, seen_mid = [], [], set(), set()
+    workflow_count = 0
+    for process, ordered in _ordered_steps(session, org_id):
+        workflow_count += 1
         for index, step in enumerate(ordered):
             last = index == len(ordered) - 1
             for output in step.outputs or []:
                 if not isinstance(output, dict) or not (output.get("name") or "").strip():
                     continue
                 name = output["name"].strip()
-                entry = {
-                    "name": name,
-                    "unit": (output.get("unit") or "units").strip(),
-                    "workflow": process.name,
-                    "process_id": str(process.id),
-                }
+                entry = {"name": name, "unit": (output.get("unit") or "units").strip(), "workflow": process.name}
                 entry["counted"] = is_count_unit(entry["unit"])
                 if last and name.casefold() not in seen_final:
                     seen_final.add(name.casefold())
@@ -103,7 +133,7 @@ def workflow_outputs(session, org_id: UUID) -> dict:
                 elif not last and name.casefold() not in seen_mid:
                     seen_mid.add(name.casefold())
                     intermediates.append(entry)
-    return {"final_outputs": finals, "intermediate_outputs": intermediates, "workflow_count": len(processes)}
+    return {"final_outputs": finals, "intermediate_outputs": intermediates, "workflow_count": workflow_count}
 
 
 def _opening_items(session, org_id: UUID) -> list[dict]:

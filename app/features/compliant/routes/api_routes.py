@@ -857,12 +857,32 @@ def get_excise_period():
 
 
 def _with_product_images(draft: dict) -> dict:
-    """Add each product's Core photo URL to a period read. Never called on the way to a lodgement
-    snapshot: ``excise.lodge`` builds its own, so a stored snapshot never holds a URL."""
-    urls = product_images.image_urls_by_name(db_session, _org_id())
+    """Add Core's photo URL to a period read, resolved from each removal's lot id (IMG-COMPLIANT).
+
+    A line shows a photo only when every lot in it resolves to the same one; each removal, return
+    and transfer shows its own lot's. Rows without a lot id (periods lodged before lot ids were kept)
+    get the placeholder. Everything is copied: a lodged period's rows are the stored snapshot's own
+    dicts, and the snapshot must never hold a URL.
+    """
+    lines, returns, transfers = draft.get("lines") or [], draft.get("returns") or [], draft.get("cca_transfers") or []
+    item_ids = [r.get("item_id") for line in lines for r in line.get("removals") or []]
+    item_ids += [r.get("item_id") for r in (*returns, *transfers)]
+    images = product_images.lot_images(db_session, _org_id(), item_ids)
+
+    def lot_url(row):
+        image = images.get(str(row.get("item_id")))
+        return image[1] if image else None
+
+    shown_lines = []
+    for line in lines:
+        removals = [{**r, "product_image_url": lot_url(r)} for r in line.get("removals") or []]
+        url = product_images.shared_image([r.get("item_id") for r in removals], images)
+        shown_lines.append({**line, "removals": removals, "product_image_url": url})
     return {
         **draft,
-        **{key: product_images.with_image_urls(draft.get(key), urls) for key in ("lines", "returns", "cca_transfers")},
+        "lines": shown_lines,
+        "returns": [{**r, "product_image_url": lot_url(r)} for r in returns],
+        "cca_transfers": [{**r, "product_image_url": lot_url(r)} for r in transfers],
     }
 
 
@@ -1064,21 +1084,45 @@ def list_excise_categories():
 @api_bp.route("/api/compliant/nz-alcohol/excise/products", methods=["GET"])
 @requires_auth
 def list_excise_products():
-    """Final outputs of every workflow, with their excise setup (pack volume, tariff item)."""
-    from app.core.backend.go_live import workflow_outputs
+    """Final outputs of every workflow, with their excise setup (pack volume, tariff item).
 
+    Excise still counts a product by its name (one row per name); which workflow makes it, and so
+    its photo, is an id: the profile's ``process_id``. A row that more than one workflow could be,
+    and that nobody has linked, lists the workflows to choose from and shows the placeholder.
+    """
     profiles = {p.inventory_name.casefold(): p for p in _service().product_profiles(_org_id())}
-    outputs = workflow_outputs(db_session, _org_id())["final_outputs"]
-    image_urls = product_images.image_urls_by_name(db_session, _org_id(), outputs)
-    rows = []
+    outputs = product_images.final_outputs(db_session, _org_id())
+    by_process = {}
     for output in outputs:
-        p = profiles.get(output["name"].casefold())
+        by_process.setdefault(output["process_id"], output)
+    groups: dict[str, list[dict]] = {}
+    for output in outputs:
+        groups.setdefault(output["name"].casefold(), []).append(output)
+    image_urls = product_images.workflow_image_urls(
+        db_session, _org_id(), [o["process_id"] for o in outputs] + [p.process_id for p in profiles.values()]
+    )
+    rows = []
+    for key, group in groups.items():
+        p = profiles.get(key)
+        choices = {o["process_id"]: o for o in group}
+        if p is not None and p.process_id is not None and p.process_id in by_process:
+            choices.setdefault(p.process_id, by_process[p.process_id])
+        if p is not None:
+            linked = p.process_id if p.process_id in choices else None
+        else:
+            # Not yet a Customs product: the row is the output itself when only one workflow makes it.
+            linked = group[0]["process_id"] if len(group) == 1 else None
+        made_by = choices.get(linked)
         rows.append(
             {
-                "name": output["name"],
-                "unit": output["unit"],
-                "workflow": output["workflow"],
-                "product_image_url": image_urls.get(output["name"].casefold()),
+                "name": p.inventory_name if p is not None else group[0]["name"],
+                "unit": (made_by or group[0])["unit"],
+                "workflow": made_by["workflow"] if made_by else None,
+                "process_id": str(linked) if linked else None,
+                "workflows": [{"process_id": str(pid), "label": o["label"]} for pid, o in choices.items()]
+                if linked is None or len(choices) > 1
+                else [],
+                "product_image_url": image_urls.get(linked) if linked else None,
                 "configured": p is not None,
                 "pack_volume_ml": f"{Decimal(str(p.pack_volume_ml)).normalize():f}"
                 if p is not None and p.pack_volume_ml
@@ -1105,6 +1149,12 @@ def save_excise_product():
     category = data.excise_category or None
     if category is not None and excise_tariff.category(category) is None:
         return jsonify({"error": "Unknown product type"}), 400
+    if data.process_id is not None:
+        from app.core.db.models.process import Process
+
+        owned = db_session.query(Process.id).filter(Process.org_id == _org_id(), Process.id == data.process_id)
+        if owned.first() is None:
+            return InvalidInputError({"process_id": "Choose one of your workflows."}).response()
     profile = (
         db_session.query(AlcoholProductProfile)
         .filter(AlcoholProductProfile.org_id == _org_id(), AlcoholProductProfile.inventory_name == data.name)
@@ -1119,6 +1169,8 @@ def save_excise_product():
     profile.abv_percent = data.abv_fallback
     profile.customs_product_code = data.tariff_item or None
     profile.excise_category = category
+    if data.process_id is not None:
+        profile.process_id = data.process_id
     profile.is_active = True
     db_session.commit()
     return list_excise_products()

@@ -396,7 +396,7 @@ def _products_story(
         [
             _product_photo(images.get(str(product.get("process_id"))), styles),
             [
-                Paragraph(_text(product.get("name")), styles["check"]),
+                Paragraph(_text(product.get("label") or product.get("name")), styles["check"]),
                 Paragraph(_text(f"Made by the {product.get('workflow')} workflow"), styles["muted"]),
             ],
         ]

@@ -4398,6 +4398,7 @@
     },
     "/api/compliant/nz-alcohol/excise/products": {
       "get": {
+        "description": "Excise still counts a product by its name (one row per name); which workflow makes it, and so\nits photo, is an id: the profile's ``process_id``. A row that more than one workflow could be,\nand that nobody has linked, lists the workflows to choose from and shows the placeholder.",
         "operationId": "compliant_compliant_api_list_excise_products",
         "parameters": [],
         "responses": {

@@ -62,7 +62,21 @@
           el('strong', { className: 'customs-product__name', text: p.name }),
           el('span', { className: 'customs-chip customs-chip--' + (gaps.length ? 'open' : 'complete'), text: gaps.length ? 'Needs ' + gaps.join(' and ') : 'Ready' }),
         ]);
-        if (p.workflow) head.append(el('span', { className: 'customs-product__from', text: 'From ' + p.workflow }));
+        // Which workflow makes it is an id. When more than one could, the person picks; until then
+        // the photo is the placeholder (IMG-COMPLIANT: never a guess by name).
+        var madeBy = null;
+        if ((p.workflows || []).length) {
+          madeBy = el('select', { name: 'process_id', className: 'customs-product__made-by', id: id + '-made-by', 'aria-label': 'Workflow that makes ' + p.name });
+          if (!p.process_id) madeBy.append(el('option', { value: '', text: 'Choose the workflow…' }));
+          p.workflows.forEach(function (w) {
+            var option = el('option', { value: w.process_id, text: w.label });
+            if (w.process_id === p.process_id) option.selected = true;
+            madeBy.append(option);
+          });
+          head.append(el('label', { className: 'customs-product__made-by-field' }, [el('span', { text: 'Made by' }), madeBy]));
+        } else if (p.workflow) {
+          head.append(el('span', { className: 'customs-product__from', text: 'From ' + p.workflow }));
+        }
         var who = el('div', { className: 'product-image-heading customs-product__who' }, [U.productImage(p.product_image_url, 'workflow'), head]);
         var type = categorySelect(id, p.name, p.excise_category);
         var vol = el('input', { name: 'pack_volume_ml', id: id + '-vol', type: 'number', min: '0.01', max: '100000', step: '0.01', placeholder: '700', 'aria-label': 'Pack size in mL for ' + p.name });
@@ -77,7 +91,7 @@
         f.addEventListener('submit', async function (e) {
           e.preventDefault(); fail(''); save.disabled = true;
           try {
-            await api('PUT', '/api/compliant/nz-alcohol/excise/products', { name: p.name, excise_category: type.value, pack_volume_ml: vol.value, tariff_item: tar.value, abv_fallback: abv.value });
+            await api('PUT', '/api/compliant/nz-alcohol/excise/products', { name: p.name, process_id: (madeBy ? madeBy.value : p.process_id) || null, excise_category: type.value, pack_volume_ml: vol.value, tariff_item: tar.value, abv_fallback: abv.value });
             await loadProducts();
             var again = document.getElementById(id); if (again) again.classList.add('customs-product--saved');
           } catch (err) { fail(err.message); save.disabled = false; }

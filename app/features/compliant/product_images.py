@@ -1,50 +1,105 @@
-"""Core's final-product photos for the products Compliance shows.
+"""Core's final-product photos for the products Compliance shows (IMG-COMPLIANT).
 
-Compliance never stores or copies a photo. It names a product the way the Customs settings do,
-by a workflow's final output, and asks Core for that workflow's photo: pages get Core's
-authenticated image URL, and the PDF export reads the bytes through Core's repository and
-embeds a small JPEG copy. Every lookup is keyed on the caller's organisation.
+Identity is always a key, never a name:
+- a workflow's final output is its workflow's id (``process_id``), and its photo is that workflow's;
+- a stock lot is its inventory item id, and Core resolves its photo through the lot's recorded batch;
+- a Customs product profile points at its workflow by ``process_id``. An unlinked profile shows the
+  placeholder; it is never matched to a workflow by name.
+
+Names are only shown. When two shown names collide, the label is disambiguated
+(``"Workflow – Output"``), never resolved by picking one. Compliance never stores or copies a photo:
+pages get Core's authenticated URL, and the PDF embeds a small JPEG read through Core's repository.
 """
 
+from collections.abc import Iterable
 from io import BytesIO
 from uuid import UUID
 
+from flask import url_for
 from PIL import Image, UnidentifiedImageError
 from sqlalchemy.orm import Session
 
-from app.core.backend.go_live import workflow_outputs
+from app.core.backend.go_live import final_outputs_by_workflow
 from app.core.backend.product_image_routes import workflow_image_url
 from app.core.db.repositories.product_image_repo import ProductImageRepository
 
 # A thumbnail beside a product name in an A4 register: 240 px is sharp at 30 mm.
 PDF_IMAGE_SIDE = 240
 PDF_JPEG_QUALITY = 72
+DASH = " – "
 
 
-def final_products(session: Session, org_id: UUID) -> list[dict]:
-    """Each workflow's final output, once per name, with the workflow that makes it."""
-    return workflow_outputs(session, org_id)["final_outputs"]
+def final_outputs(session: Session, org_id: UUID) -> list[dict]:
+    """Every workflow's final outputs, one entry per (workflow id, output), with a display label."""
+    entries = final_outputs_by_workflow(session, org_id)
+    for entry, label in zip(entries, disambiguate(entries), strict=True):
+        entry["label"] = label
+    return entries
 
 
-def image_urls_by_name(session: Session, org_id: UUID, products: list[dict] | None = None) -> dict[str, str]:
-    """Product name (casefolded) -> Core's URL for its workflow's photo, for products that have one."""
-    products = final_products(session, org_id) if products is None else products
-    process_ids = {UUID(p["process_id"]) for p in products}
-    versions = ProductImageRepository(session).workflow_image_versions(org_id, process_ids)
-    urls = {}
-    for product in products:
-        url = workflow_image_url(UUID(product["process_id"]), versions)
-        if url:
-            urls[product["name"].casefold()] = url
-    return urls
+def disambiguate(entries: list[dict]) -> list[str]:
+    """Display labels for final outputs: the output's name, or more context when names collide.
 
-
-def with_image_urls(rows: list[dict] | None, urls: dict[str, str], key: str = "product") -> list[dict]:
-    """Copies of ``rows`` with ``product_image_url`` from each product name; ``None`` shows the placeholder.
-
-    Copies, because a lodged period's rows are the stored snapshot's own dicts.
+    ``Output`` → ``Workflow – Output`` → ``Workflow – Output (final step)`` → a running number.
+    Only labels change; identity stays each entry's workflow id.
     """
-    return [{**row, "product_image_url": urls.get(str(row.get(key) or "").casefold())} for row in rows or []]
+
+    def collisions(labels):
+        counts: dict[str, int] = {}
+        for label in labels:
+            counts[label.casefold()] = counts.get(label.casefold(), 0) + 1
+        return {key for key, n in counts.items() if n > 1}
+
+    labels = [e["name"] for e in entries]
+    for widen in (
+        lambda e, label: f"{e['workflow']}{DASH}{e['name']}",
+        lambda e, label: f"{label} ({e['step']})" if e.get("step") else label,
+    ):
+        clash = collisions(labels)
+        if not clash:
+            return labels
+        labels = [
+            widen(e, label) if label.casefold() in clash else label for e, label in zip(entries, labels, strict=True)
+        ]
+    clash = collisions(labels)
+    seen: dict[str, int] = {}
+    numbered = []
+    for label in labels:
+        if label.casefold() in clash:
+            seen[label.casefold()] = seen.get(label.casefold(), 0) + 1
+            label = f"{label} · {seen[label.casefold()]}"
+        numbered.append(label)
+    return numbered
+
+
+def workflow_image_urls(session: Session, org_id: UUID, process_ids: Iterable[UUID | None]) -> dict[UUID, str]:
+    """Workflow id -> Core's URL for its photo, for the caller's workflows that have one."""
+    ids = {pid for pid in process_ids if pid is not None}
+    versions = ProductImageRepository(session).workflow_image_versions(org_id, ids)
+    return {pid: workflow_image_url(pid, versions) for pid in versions}
+
+
+def lot_images(session: Session, org_id: UUID, item_ids: Iterable[UUID | str | None]) -> dict[str, tuple[str, str]]:
+    """Inventory item id -> (Core image id, Core URL), through each lot's recorded batch."""
+    ids = set()
+    for item_id in item_ids:
+        try:
+            ids.add(UUID(str(item_id)))
+        except (TypeError, ValueError):
+            continue
+    found = ProductImageRepository(session).inventory_images(org_id, ids)
+    return {
+        str(item_id): (str(image_id), url_for("core.get_inventory_product_image", item_id=item_id, v=version))
+        for item_id, (image_id, version) in found.items()
+    }
+
+
+def shared_image(item_ids: list, images: dict[str, tuple[str, str]]) -> str | None:
+    """The URL when every lot resolves to one and the same photo; otherwise ``None`` (placeholder)."""
+    resolved = [images.get(str(item_id)) for item_id in item_ids]
+    if not resolved or any(image is None for image in resolved):
+        return None
+    return resolved[0][1] if len({image_id for image_id, _ in resolved}) == 1 else None
 
 
 def pdf_image(content: bytes | None) -> bytes | None:
@@ -66,17 +121,21 @@ def pdf_image(content: bytes | None) -> bytes | None:
 
 
 def pack_products(session: Session, org_id: UUID) -> list[dict]:
-    """The products section of an audit pack: name, workflow and photo URL (or ``None``)."""
-    products = final_products(session, org_id)
-    urls = image_urls_by_name(session, org_id, products)
+    """The products section of an audit pack: one entry per workflow final output.
+
+    ``label`` is what people read; ``process_id`` is for the PDF builder and the frontend only.
+    """
+    outputs = final_outputs(session, org_id)
+    urls = workflow_image_urls(session, org_id, (o["process_id"] for o in outputs))
     return [
         {
-            "name": p["name"],
-            "workflow": p["workflow"],
-            "process_id": p["process_id"],
-            "product_image_url": urls.get(p["name"].casefold()),
+            "label": o["label"],
+            "name": o["name"],
+            "workflow": o["workflow"],
+            "process_id": str(o["process_id"]),
+            "product_image_url": urls.get(o["process_id"]),
         }
-        for p in products
+        for o in outputs
     ]
 
 
@@ -84,10 +143,8 @@ def pdf_images(session: Session, org_id: UUID, products: list[dict]) -> dict[str
     """process_id -> embeddable JPEG, for the pack products that have a photo."""
     repo = ProductImageRepository(session)
     images = {}
-    for product in products:
-        if not product.get("product_image_url"):
-            continue
-        jpeg = pdf_image(repo.workflow_image(org_id, UUID(product["process_id"])))
+    for process_id in {p["process_id"] for p in products if p.get("product_image_url")}:
+        jpeg = pdf_image(repo.workflow_image(org_id, UUID(process_id)))
         if jpeg:
-            images[product["process_id"]] = jpeg
+            images[process_id] = jpeg
     return images

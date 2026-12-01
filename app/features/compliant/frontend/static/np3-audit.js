@@ -144,8 +144,9 @@
       return el('li', { className: 'np3-product' }, [
         photo,
         el('span', { className: 'np3-product__text' }, [
-          el('strong', { text: p.name }),
-          el('span', { className: 'np3-product__from', text: 'From ' + p.workflow }),
+          el('strong', { text: p.label || p.name }),
+          // A label that collided already names its workflow (“Workflow – Output”).
+          (p.label || p.name) === p.name ? el('span', { className: 'np3-product__from', text: 'From ' + p.workflow }) : null,
         ]),
       ]);
     }));

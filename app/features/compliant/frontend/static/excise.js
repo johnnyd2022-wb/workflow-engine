@@ -335,8 +335,15 @@
     (d.lines || []).forEach(function (l) {
       det.append(el('h4', { className: 'product-image-heading' }, [U.productImage(l.product_image_url), el('span', { text: l.product + ' · ' + U.amount(l.units, l.unit) + ' · ' + l.lal + ' LAL' })]));
       var ul = el('ul');
+      // Lots from different workflows share a line's name but not its photo: then each removal
+      // shows its own lot's photo (or the placeholder) instead of one for the line.
+      var perLot = !l.product_image_url && l.removals.some(function (r) { return r.product_image_url; });
+      if (perLot) ul.className = 'customs-breakdown__lots';
       l.removals.forEach(function (r) {
-        ul.append(el('li', { text: fmtDate(r.date) + ' · ' + (kinds[r.kind] || r.kind) + ' · ' + r.quantity + (r.batch ? ' from ' + r.batch : '') + ' at ' + r.abv_percent + '% · ' + r.reference + (r.customer ? ' · ' + r.customer : '') + ' · ' + r.lal + ' LAL' }));
+        var text = fmtDate(r.date) + ' · ' + (kinds[r.kind] || r.kind) + ' · ' + r.quantity + (r.batch ? ' from ' + r.batch : '') + ' at ' + r.abv_percent + '% · ' + r.reference + (r.customer ? ' · ' + r.customer : '') + ' · ' + r.lal + ' LAL';
+        ul.append(perLot
+          ? el('li', { className: 'product-image-heading' }, [U.productImage(r.product_image_url), el('span', { text: text })])
+          : el('li', { text: text }));
       });
       det.append(ul);
     });
