@@ -11,9 +11,16 @@ spec D2 (.agents/specs/playwright-e2e.md):
   fail on, and a flaky gate gets disabled within a month.
 - **baseline** regressions fail the test, but only on `queries` and only on an MR in CI:
   the query count is deterministic, so exceeding the rolling median of recent main-branch
-  runs (the `perf_baseline` view) by more than 25% / 2 statements is a real regression.
+  runs by more than 25% / 2 statements is a real regression. The baseline is
+  `metrics_db.perf_baseline()`: the last 20 main runs of this suite's own (suite, dataset,
+  cache_state) partition, so a sweep or 10x run never mixes in.
   Timings are never gated against a baseline -- runner noise would make that gate flap.
   Locally the same finding is a warning, because a dev database holds different data.
+
+In the CI perf jobs only (`PERF_PG_STAT_STATEMENTS=1`, their own `postgres:16` service started
+with `shared_preload_libraries=pg_stat_statements`), the run also diffs `pg_stat_statements`
+before and after and prints the busiest statements; `perf-pgss.json` is the job artifact. It
+is advisory and never touches the shared local test server.
 
 A failing test here does **not** block a merge. CI runs this file in the `mr_perf` and
 `perf_baseline` jobs, and both are `allow_failure: true` (.gitlab-ci.yml), so every tier
@@ -138,6 +145,43 @@ class _Registry:
 
 REGISTRY = _Registry()
 RESULTS: list[dict] = []
+PGSS_REPORT = REPO_ROOT / "perf-pgss.json"  # a CI artifact of mr_perf / perf_baseline
+
+
+def _pgss_enabled() -> bool:
+    """Only the CI perf jobs, whose own postgres:16 service preloads the extension (.gitlab-ci.yml)."""
+    return os.environ.get("PERF_PG_STAT_STATEMENTS") == "1" and os.environ.get("GITLAB_CI") == "true"
+
+
+def _pgss_snapshot(engine):
+    """pg_stat_statements for this DB, or None (advisory: a failure here never fails the perf test)."""
+    import sql_pgss
+
+    try:
+        sql_pgss.refuse_shared(engine.url.port or 5432)
+        conn = engine.raw_connection()  # DBAPI cursor: the profiler's listeners never see these
+        try:
+            sql_pgss.ensure_extension(conn)
+            conn.commit()
+            return sql_pgss.snapshot(conn, engine.url.database)
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 -- advisory
+        print(f"\npg_stat_statements unavailable: {exc}")
+        return None
+
+
+def _pgss_report(engine, before) -> None:
+    import sql_pgss
+
+    after = _pgss_snapshot(engine)
+    if before is None or after is None:
+        return
+    rows = sql_pgss.diff(before, after)
+    PGSS_REPORT.write_text(json.dumps({"database": engine.url.database, "statements": rows}, indent=1) + "\n")
+    print(f"\npg_stat_statements: {len(rows)} statements; busiest by total execution time (advisory):")
+    for r in rows[:15]:
+        print(f"  {r['total_exec_time']:9.1f} ms  {r['calls']:6} calls  {r['query'][:100]!r}")
 
 
 def instrument_performance():
@@ -176,6 +220,7 @@ def instrument_performance():
     if mode == "off":
         mode = "counts"  # the perf tier needs counts; it cannot run with the profiler off
     _ACTIVE = True
+    pgss_before = _pgss_snapshot(engine) if _pgss_enabled() else None
     with sql_profile.enabled(engine, mode):
         sql_profile.reset()
         request_started.connect(_started)
@@ -187,6 +232,8 @@ def instrument_performance():
             request_finished.disconnect(_finished)
             _ACTIVE = False
             profile = sql_profile.snapshot(reset=True)
+            if _pgss_enabled():
+                _pgss_report(engine, pgss_before)
             if RESULTS:
                 destination = metrics_db.record_perf(RESULTS, sql_profile=profile)
                 print(f"\nperf results recorded: {destination} ({len(RESULTS)} routes)")

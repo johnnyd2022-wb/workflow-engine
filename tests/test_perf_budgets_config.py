@@ -90,9 +90,15 @@ def test_override_metrics_are_ordered_budget_le_ceiling(route):
 def test_hub_overview_query_budget_is_pinned_at_the_observed_floor():
     """The endpoint's whole value is a query count that does not scale with history, so its
     override pins `queries.budget` at the measured value as a ratchet. If a change pushes the
-    real count up, the pin must come *down* to match a new (lower) measurement — never up."""
+    real count up, the pin must come *down* to match a new (lower) measurement — never up.
+
+    Recalibrated 11 -> 12 on 2026-12-01 (PERF-SQLPROF-DETECT) with the evidence, not to get green:
+    the SQL profile of this endpoint (bize_dev run 675) shows 12 distinct statements, each run
+    once (no repeat, so no N+1). The 12th is the per-request role lookup (`users.role,
+    users.custom_role_id ... org_roles`) that custom roles (93c624f7, plan 0.4c, 2026-09-28)
+    added to every authenticated request. Every main run on record reads 12."""
     q = OVERRIDES["/api/core/hub/overview"]["queries"]
-    assert q["budget"] == 11, "calibrated 2026-09-03 at 11 queries; raising this pin hides an N+1"
+    assert q["budget"] == 12, "calibrated 2026-12-01 at 12 queries; raising this pin hides an N+1"
     assert q["ceiling"] == 25
 
 
