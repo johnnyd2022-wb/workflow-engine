@@ -44,7 +44,8 @@ SEQUENCE_TOKEN_TABLES = ("entity_events",)
 # newest (seq, id), so it is right only if every insert takes seq from the per-org allocator; an insert that
 # picks its own (a gap) seq would leave the token unchanged. scripts/cache_graph.py fails on any other
 # inserter (review L4 of MR !782).
-# - EventWriter.emit allocates seq as MAX+1 under pg_advisory_xact_lock(org) held to commit.
+# - EventWriter.emit allocates seq as MAX+1 under pg_advisory_xact_lock(org) held to commit (the head is
+#   read once per transaction and org, then counted on in memory; see event_writer._next_feed_seq).
 # - perf_cache_baseline.seed numbers the events of the synthetic org it has just created (MAX+1 onwards),
 #   single-process, before anything can read or cache that org.
 SEQUENCE_TOKEN_INSERTERS = {
