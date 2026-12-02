@@ -6,7 +6,7 @@ Nothing here calls Xero or imports the sync code, so a request handler never wai
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -95,11 +95,12 @@ def enqueue_historical_purchases(
         raise XeroSyncDisabledError(DISABLED_MESSAGE)
     key = f"{date_from.isoformat()}:{date_to.isoformat()}"
     repo = XeroSyncRequestRepository(db)
-    # One historical run per org at a time: the worker serves every org from one queue, so an org must not be
-    # able to stack up range after range ahead of everyone's hourly sync (security review F3).
+    repo.lock_history_enqueue(org_id)
     active = repo.active_historical(org_id)
-    if active is not None and active.coalesce_key != key:
-        raise HistoricalRunBusyError("Purchases from Xero are already loading. Try again when that run finishes.")
+    if active is not None:
+        if active.coalesce_key != key:
+            raise HistoricalRunBusyError("Purchases from Xero are already loading. Try again when that run finishes.")
+        return active, False
     row, created = repo.enqueue(
         org_id,
         "historical_purchases",
@@ -141,13 +142,15 @@ def _message(row: XeroSyncRequest) -> str | None:
     return ERROR_MESSAGES.get(row.error_code)
 
 
-def sync_status(db: Session, org_id: UUID, *, connected: bool) -> dict:
+def sync_status(
+    db: Session, org_id: UUID, *, connected: bool, tenant_id: str | None = None, connected_at: datetime | None = None
+) -> dict:
     """Where the org's Xero sync stands, for "Last synced from Xero" and the error state."""
     settings = xero_sync_settings()
     repo = XeroSyncRequestRepository(db)
     active = repo.active_sync(org_id)
-    last = repo.latest_finished_sync(org_id)
-    last_success_at = _last_success_at(db, org_id)
+    last = repo.latest_finished_sync(org_id, started_after=connected_at)
+    last_success_at = _last_success_at(db, org_id, tenant_id)
     now = utc_now()
     stale = bool(connected) and (
         last_success_at is None or now - last_success_at > timedelta(minutes=settings.stale_after_minutes)
@@ -176,15 +179,13 @@ def _match_counts(result: dict | None) -> dict | None:
     return {key: int(result.get(key) or 0) for key in keys}
 
 
-def _last_success_at(db: Session, org_id: UUID):
+def _last_success_at(db: Session, org_id: UUID, tenant_id: str | None):
     from app.features.crm.models.xero_sync_job import XeroSyncJob
 
-    row = (
-        db.query(XeroSyncJob.completed_at)
-        .filter(XeroSyncJob.org_id == org_id, XeroSyncJob.status == "completed")
-        .order_by(XeroSyncJob.completed_at.desc().nulls_last())
-        .first()
-    )
+    query = db.query(XeroSyncJob.completed_at).filter(XeroSyncJob.org_id == org_id, XeroSyncJob.status == "completed")
+    if tenant_id is not None:
+        query = query.filter(XeroSyncJob.xero_tenant_id == tenant_id)
+    row = query.order_by(XeroSyncJob.completed_at.desc().nulls_last()).first()
     return row[0] if row else None
 
 

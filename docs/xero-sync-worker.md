@@ -22,19 +22,22 @@ connecting Xero, invoice create and authorise, and the costing historical purcha
 - **Failures.** One org's failure never reaches another. Transient errors retry after 1 min and then 5 min, three
   attempts in all. A dead connection fails at once with `reconnect_required`. A historical purchases run never
   retries by itself, because someone is waiting on its dialog.
-- **Small transactions.** The sync commits per phase and every 200 records.
+- **Transactions.** Contacts and credit notes commit every 200 records. The invoice phase commits prices,
+  lines and FIFO inventory changes together so all three survive or roll back together.
 - **Write only changes.** An unchanged record is not written, so an hourly sync with nothing new bumps no be-cache
   generation and adds no event.
 - **Crash recovery.** A row left `running` by a worker whose heartbeat is more than 5 min old is requeued (or
-  failed, after three attempts).
+  failed, after three attempts). A worker also retries finalizing a claim that it abandoned after a
+  database failure. A live org lock prevents recovery from reclaiming an active run.
 - **Pulse.** When a run finishes, it publishes `xero.synced` on `org:<org_id>:xero`, if Pulse is on. Pages also
   poll, so they refresh either way.
 
 ## Turning it on in production
 
-Production ships with it **off**. While it's off, nothing syncs from Xero: "Sync now" says sync is switched off,
-and invoice create/authorise and connecting Xero queue nothing. The Xero status read still refreshes a near-expiry
-token, so connections don't lapse.
+Production ships with it **off**. Routine imports and web historical purchases pause. Invoice
+create/authorise and OAuth connect still perform their user-requested actions and queue no sync. The Xero status
+read still refreshes a near-expiry token. The operator command `workflow costing enable --history-from …`
+can still import historical purchases under the org lock.
 
 1. Set `enabled = true` under `[xero_sync]` in `app/config/prod.ini` (and `prod.ini.template`), and merge.
 2. Deploy as usual (`scripts/run_prod.sh`). The deploy already starts `xero-sync-prod` from the new image.

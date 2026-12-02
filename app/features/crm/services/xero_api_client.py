@@ -61,9 +61,14 @@ class XeroRateLimiter:
     """
 
     def __init__(self):
+        self._paused_until: dict = {}
         self._minute: dict = defaultdict(deque)
         self._day: dict = defaultdict(deque)
         self._lock = threading.Lock()
+
+    def defer(self, key: str | None, seconds: float) -> None:
+        with self._lock:
+            self._paused_until[key] = max(self._paused_until.get(key, 0), time.monotonic() + seconds)
 
     def wait_if_needed(self, key: str | None = None) -> None:
         # Decide under the lock, sleep outside it: the limiter is shared by every request thread, and one
@@ -71,6 +76,10 @@ class XeroRateLimiter:
         while True:
             with self._lock:
                 now = time.monotonic()
+                pause = self._paused_until.get(key, 0)
+                if pause > now:
+                    raise XeroRateLimitedError(pause - now)
+                self._paused_until.pop(key, None)
                 day = self._day[key]
                 while day and now - day[0] > _DAILY_LIMIT_WINDOW:
                     day.popleft()
@@ -132,12 +141,13 @@ def _retry_after_seconds(error: Exception) -> float | None:
 class XeroAPIClient:
     """Provides high-level, paginated access to Xero Accounting API."""
 
-    def __init__(self, db: Session, org_id: UUID):
+    def __init__(self, db: Session, org_id: UUID, *, expected_tenant_id: str | None = None):
         self.db = db
         self.org_id = org_id
         self._oauth_service = XeroOAuthService(db)
         self._api_client = None
         self._xero_tenant_id: str | None = None
+        self._expected_tenant_id = expected_tenant_id
 
     def _get_api_client(self):
         """Lazily build an authenticated xero-python api_client."""
@@ -148,7 +158,11 @@ class XeroAPIClient:
         from xero_python.api_client.configuration import Configuration
         from xero_python.api_client.oauth2 import OAuth2Token
 
-        access_token, tenant_id = self._oauth_service.get_valid_token(self.org_id)
+        expected = self._expected_tenant_id
+        if expected is None:
+            access_token, tenant_id = self._oauth_service.get_valid_token(self.org_id)
+        else:
+            access_token, tenant_id = self._oauth_service.get_valid_token(self.org_id, expected_tenant_id=expected)
         self._xero_tenant_id = tenant_id
 
         # The SDK's OAuth2Token is populated at request time via the getter.
@@ -199,9 +213,12 @@ class XeroAPIClient:
                     _count("rate_limited")
                     retry_after = _retry_after_seconds(e)
                     if retry_after is not None and retry_after > _inline_retry_after_cap.get():
+                        _rate_limiter.defer(self._xero_tenant_id, retry_after)
                         raise XeroRateLimitedError(retry_after) from e
                     if attempt == _MAX_RETRIES - 1:
-                        raise XeroRateLimitedError(max(retry_after or 0, _RATE_LIMIT_WINDOW)) from e
+                        delay = max(retry_after or 0, _RATE_LIMIT_WINDOW)
+                        _rate_limiter.defer(self._xero_tenant_id, delay)
+                        raise XeroRateLimitedError(delay) from e
                     wait = max(retry_after or 0, _RETRY_BACKOFF[min(attempt, len(_RETRY_BACKOFF) - 1)])
                     logger.warning("Xero 429 rate limit (attempt %d) — sleeping %ss", attempt + 1, wait)
                     time.sleep(wait)

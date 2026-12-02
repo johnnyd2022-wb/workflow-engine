@@ -13,13 +13,14 @@ import json
 import re
 import unicodedata
 from collections.abc import Iterable
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
+from app.core.db.column_values import assign_changed
 from app.core.utils.time import utc_now
 from app.features.costing.models import PurchaseDocument, PurchaseLine
 from app.features.crm.models.xero_account import TREATMENTS, XeroAccount
@@ -111,18 +112,28 @@ def sync_accounts(db: Session, org_id: UUID, accounts: Iterable) -> dict[str, Xe
             continue
         xero_id = str(xero_id)
         row = existing.get(xero_id)
-        if row is None:
+        created = row is None
+        if created:
             row = XeroAccount(org_id=org_id, xero_account_id=xero_id)
             db.add(row)
             existing[xero_id] = row
         before = row.treatment
-        row.code = getattr(raw, "code", None)
-        row.name = getattr(raw, "name", None)
-        row.type = _text(getattr(raw, "type", None))
-        row.account_class = _text(getattr(raw, "_class", None))
-        row.status = _text(getattr(raw, "status", None))
-        row.default_treatment = default_treatment(row.type, row.account_class, row.name)
-        row.last_synced_at = now
+        account_type = _text(getattr(raw, "type", None))
+        account_class = _text(getattr(raw, "_class", None))
+        name = getattr(raw, "name", None)
+        changed_fields = assign_changed(
+            row,
+            {
+                "code": getattr(raw, "code", None),
+                "name": name,
+                "type": account_type,
+                "account_class": account_class,
+                "status": _text(getattr(raw, "status", None)),
+                "default_treatment": default_treatment(account_type, account_class, name),
+            },
+        )
+        if created or changed_fields:
+            row.last_synced_at = now
         if row.id is not None and row.treatment != before and row.default_treatment is not None:
             changed.append(row)
     db.flush()
@@ -397,7 +408,14 @@ def _upsert_documents(
     for acct in accounts.values():
         if acct.code:
             by_code.setdefault(acct.code, []).append(acct)
-    stats = {"documents": 0, "lines": 0, "skipped_lines": 0, "skipped_documents": 0, "auto_recorded": 0}
+    stats = {
+        "documents": 0,
+        "changed_documents": 0,
+        "lines": 0,
+        "skipped_lines": 0,
+        "skipped_documents": 0,
+        "auto_recorded": 0,
+    }
     newly_created: list[tuple[PurchaseLine, PurchaseDocument]] = []
     now = utc_now()
     from app.features.costing.rules import active_rules
@@ -475,29 +493,37 @@ def _upsert_documents(
         if doc is None and (not incoming or voided):
             stats["skipped_documents"] += 1  # never stored, and nothing to keep
             continue
-        if doc is None:
+        created = doc is None
+        if created:
             doc = PurchaseDocument(org_id=org_id, source=source, external_id=external_id)
             db.add(doc)
         contact = h["contact"]
-        doc.xero_tenant_id = xero_tenant_id
-        doc.kind = kind
-        doc.payee_name = getattr(contact, "name", None) if contact is not None else None
-        contact_id = getattr(contact, "contact_id", None) if contact is not None else None
-        doc.xero_contact_id = str(contact_id) if contact_id else None
-        doc.document_date = when
-        doc.reference = h["reference"]
-        doc.currency_code = currency or None
-        doc.currency_rate = _dec(h["rate"])
-        doc.fx_status = fx_status
+        contact_id = getattr(contact, "contact_id", None)
         was_active = doc.status in (None, "active")  # a new document has nothing to restore
-        doc.status = "voided" if voided else "active"
-        doc.bank_account_name = h["bank_account_name"]
-        doc.is_reconciled = h["is_reconciled"]
         updated = h["updated"]
-        if isinstance(updated, datetime) and updated.tzinfo is None:
-            updated = updated.replace(tzinfo=UTC)
-        doc.external_updated_at = updated if isinstance(updated, datetime) else None
-        doc.last_synced_at = now
+        changed = (
+            assign_changed(
+                doc,
+                {
+                    "xero_tenant_id": xero_tenant_id,
+                    "kind": kind,
+                    "payee_name": getattr(contact, "name", None),
+                    "xero_contact_id": str(contact_id) if contact_id else None,
+                    "document_date": when,
+                    "reference": h["reference"],
+                    "currency_code": currency or None,
+                    "currency_rate": _dec(h["rate"]),
+                    "fx_status": fx_status,
+                    "status": "voided" if voided else "active",
+                    "bank_account_name": h["bank_account_name"],
+                    "is_reconciled": h["is_reconciled"],
+                    "external_updated_at": updated if isinstance(updated, datetime) else None,
+                },
+            )
+            or created
+        )
+        if changed:
+            doc.last_synced_at = now
         db.flush()
         from app.features.costing.actions import on_line_amount_changed, on_line_gone, on_line_treatment_changed
 
@@ -519,6 +545,7 @@ def _upsert_documents(
                     on_line_gone(db, ln, cause="void")
                 db.flush()
             stats["documents"] += 1
+            stats["changed_documents"] += int(changed)
             continue
 
         live = {
@@ -548,12 +575,13 @@ def _upsert_documents(
                 db.add(current)
                 classify_line(current, acct, payee=doc.payee_name, rules=rules)
                 newly_created.append((current, doc))
+                changed = True
             else:
                 before_amount = current.amount_ex_tax
                 before_treatment = current.treatment
-                for name, value in row.items():
-                    setattr(current, name, value)
+                assign_changed(current, row)
                 classify_line(current, acct, payee=doc.payee_name, rules=rules)
+                changed = db.is_modified(current) or changed
                 db.flush()
                 if was_active:
                     on_line_amount_changed(db, current, before_amount)
@@ -566,6 +594,7 @@ def _upsert_documents(
             if key not in keep:
                 ln.superseded_at = now
                 on_line_gone(db, ln)
+                changed = True
         db.flush()
         if not was_active:  # voided before, active again: after the incoming values are applied
             from app.features.costing.actions import on_document_restored
@@ -593,10 +622,15 @@ def _upsert_documents(
             .all()
         )
         if any(r[0] is None or r[1] is None for r in totals):
-            doc.total_ex_tax, doc.total_tax = None, None
+            amounts = {"total_ex_tax": None, "total_tax": None}
         else:
-            doc.total_ex_tax = sum((r[0] for r in totals), Decimal("0"))
-            doc.total_tax = sum((r[1] for r in totals), Decimal("0"))
+            amounts = {
+                "total_ex_tax": sum((r[0] for r in totals), Decimal("0")),
+                "total_tax": sum((r[1] for r in totals), Decimal("0")),
+            }
+        if assign_changed(doc, amounts) or changed:
+            doc.last_synced_at = now
+            stats["changed_documents"] += 1
         if incoming:
             stats["documents"] += 1
     db.flush()

@@ -247,7 +247,7 @@ the binary photo loads through an authenticated endpoint. See
   (`repositories/sync_request_repo.py`). Proved with four racing threads in `tests/test_xero_sync_worker.py`.
 - **A lock that must survive commits is session-level, on its own connection** (`runner.org_lock`). A
   transaction-level advisory lock ends at the sync's first per-phase commit.
-- **An upsert into a be-cache dependency table compares before it writes** (`crm/repositories/_changes.py`).
+- **An upsert into a be-cache dependency table compares before it writes** (`app/core/db/column_values.py`).
   Any UPDATE fires the generation trigger whatever it wrote, and a Xero float `0.1` vs a stored
   `Decimal('0.1000')` is unequal to SQLAlchemy, so compare the way the column stores the value.
 - **Tests drain only their own org** (`XeroSyncWorker(...).run_pending(org_ids=[org.id])`), and stub Xero at

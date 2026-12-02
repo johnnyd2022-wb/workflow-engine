@@ -588,7 +588,8 @@ def test_ac6_in_the_worker_a_retry_after_over_a_minute_raises_and_a_web_request_
     assert fake_clock["slept"] == []
 
     with client_module.worker_call_context({}), pytest.raises(client_module.XeroRateLimitedError):
-        _client()._call_with_retry(always)  # the worker waits 30 s, twice, then gives the org back
+        # Use an independent tenant to exercise the worker's own inline limit.
+        _client("tenant-b")._call_with_retry(always)
     assert fake_clock["slept"] == [30, 30]
 
 
@@ -965,3 +966,319 @@ def test_a_request_is_found_only_under_its_own_org(db, org):
         assert repo.get_for_org(other.id, row.id) is None
     finally:
         purge(db, other_ref)
+
+
+def test_enqueue_during_requeue_can_strand_a_running_row(db, org, xero, monkeypatch):
+    from app.core.db import SessionLocal
+    from app.features.xero_sync.repositories.sync_request_repo import XeroSyncRequestRepository
+
+    _connect(db, org.id)
+    queued, _ = queue.enqueue_sync(db, org.id, "incremental", triggered_by="test")
+    request_id = queued.id
+    org_id = org.id
+    db.commit()
+    worker = XeroSyncWorker(settings=ON)
+    worker.beat()
+    assert worker.claim(org_ids=[org_id]) == (request_id, org_id)
+    original = XeroSyncRequestRepository.queued
+    injected = False
+
+    def enqueue_after_read(self, org_id_arg, kind, coalesce_key="", *, lock=False):
+        nonlocal injected
+        current = original(self, org_id_arg, kind, coalesce_key, lock=lock)
+        if not injected:
+            assert current is None
+            injected = True
+            with SessionLocal() as other:
+                XeroSyncRequestRepository(other).enqueue(org_id_arg, kind, triggered_by="later")
+                other.commit()
+        return current
+
+    retry_at = utc_now() + timedelta(hours=2)
+    with monkeypatch.context() as patch:
+        patch.setattr(XeroSyncRequestRepository, "queued", enqueue_after_read)
+        runner._record(SessionLocal, org_id, request_id, runner.RunOutcome("requeued", "rate_limited", retry_at))
+    assert worker.recover_stuck() == 0
+    old, new = requests_for(db, org_id)
+    assert (old.status, new.status) == ("queued", "done")
+    assert old.not_before == retry_at and new.coalesced_into == old.id
+    assert queue.sync_status(db, org_id, connected=True)["state"] == "queued"
+
+
+def test_retry_after_survives_a_repeat_historical_request_and_blocks_other_kinds(db, org, xero):
+    from app.core.db import SessionLocal
+
+    _connect(db, org.id)
+    org_id = org.id
+    start, end = date(2026, 1, 1), date(2026, 1, 31)
+    first, _ = queue.enqueue_historical_purchases(db, org_id, start, end)
+    first_id = first.id
+    db.commit()
+    worker = XeroSyncWorker(settings=ON)
+    worker.beat()
+    assert worker.claim(org_ids=[org_id]) == (first_id, org_id)
+    again, created = queue.enqueue_historical_purchases(db, org_id, start, end)
+    assert (again.id, created) == (first_id, False)
+    queue.enqueue_sync(db, org_id, "incremental", triggered_by="test")
+    db.commit()
+    retry_at = utc_now() + timedelta(hours=2)
+    runner._record(SessionLocal, org_id, first_id, runner.RunOutcome("requeued", "rate_limited", retry_at))
+    waiting, other_kind = requests_for(db, org_id)
+    assert waiting.not_before == retry_at
+    assert waiting.status == other_kind.status == "queued"
+    assert worker.claim(org_ids=[org_id]) is None
+
+
+def test_invoice_batch_cannot_commit_before_fifo_reconcile(db, org, xero, monkeypatch):
+    from app.features.crm.models.xero_invoice import XeroInvoice
+    from app.features.crm.services import xero_sync_service
+    from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
+
+    _connect(db, org.id)
+    xero.invoices = [_invoice("batch-invoice", "contact")]
+    org_id = org.id
+    queue.enqueue_sync(db, org_id, "incremental", triggered_by="test")
+    db.commit()
+    monkeypatch.setattr(xero_sync_service, "COMMIT_EVERY", 1)
+
+    def stop_before_reconciliation(self, *args, **kwargs):
+        raise RuntimeError("injected after invoice batch")
+
+    monkeypatch.setattr(SalesTraceabilityService, "reconcile_org", stop_before_reconciliation)
+    assert drain(org_id)[0].status == "failed"
+    db.expire_all()
+    assert db.query(XeroInvoice).filter_by(org_id=org_id).count() == 0
+
+
+def test_rounding_matches_postgres(db):
+    from sqlalchemy import Numeric
+
+    from app.core.db.column_values import normalise
+
+    incoming = Decimal("0.10005")
+    persisted = db.execute(text("SELECT CAST(:incoming AS NUMERIC(18, 4))"), {"incoming": incoming}).scalar()
+    assert normalise(Numeric(18, 4), incoming) == persisted
+
+
+def test_unchanged_nonempty_purchases_dont_bump_cache(db, monkeypatch):
+    from tests.test_costing_purchases import FakeXero, connect, line, new_org, txn
+
+    costing_org = new_org(db)
+    org_id = costing_org.id
+    try:
+        connect(db, org_id)
+        fake = FakeXero()
+        fake.transactions = [txn([line("310", "7.50", line_item_id=str(uuid4()))])]
+        fake.install(monkeypatch)
+        _sync_once(db, org_id)
+        gen = _generation(db, org_id)
+        events = _event_count(db, org_id)
+        _sync_once(db, org_id)
+        assert (_generation(db, org_id), _event_count(db, org_id)) == (gen, events)
+    finally:
+        purge(db, SimpleNamespace(id=org_id))
+
+
+def test_reconnect_during_sync_does_not_advance_new_tenants_cursor(db, org, xero, monkeypatch):
+    from app.core.db import SessionLocal
+    from app.features.crm.repositories.xero_tenant_repo import XeroTenantRepository
+    from app.features.crm.services.xero_oauth_service import XeroOAuthService
+
+    _connect(db, org.id)
+    org_id = org.id
+    worker = XeroSyncWorker(settings=ON)
+    queue.enqueue_sync(db, org_id, "incremental", triggered_by="test")
+    db.commit()
+
+    def fetch_contacts(self, **kwargs):
+        with SessionLocal() as other:
+            XeroOAuthService(other).store_tokens(
+                org_id,
+                {"access_token": "other-fake", "refresh_token": "other-fake", "expires_in": 1800},
+                {"tenantId": "other-fake-tenant", "tenantName": "Other Fake Tenant"},
+            )
+        return []
+
+    monkeypatch.setattr(client_module.XeroAPIClient, "get_all_contacts", fetch_contacts)
+    assert worker.run_pending(limit=1, org_ids=[org_id])[0].status == "done"
+    db.expire_all()
+    tenant = XeroTenantRepository(db).get_connected(org_id)
+    assert tenant.xero_tenant_id == "other-fake-tenant"
+    assert tenant.last_successful_sync_at is None
+
+
+def test_credit_note_tax_backfill_does_not_swallow_retry_after(db, org, xero, monkeypatch):
+    from app.features.crm.repositories.xero_credit_note_repo import XeroCreditNoteRepository
+
+    _connect(db, org.id)
+    org_id = org.id
+    queue.enqueue_sync(db, org_id, "incremental", triggered_by="test")
+    db.commit()
+    monkeypatch.setattr(XeroCreditNoteRepository, "missing_line_tax_snapshots", lambda *a, **kw: [(uuid4(), "old")])
+
+    def rate_limited(*args, **kwargs):
+        raise client_module.XeroRateLimitedError(3600)
+
+    monkeypatch.setattr(client_module.XeroAPIClient, "fetch_credit_notes_by_ids", rate_limited)
+    assert drain(org_id)[0].status == "requeued"
+
+
+def test_a_db_pulse_error_cannot_leave_request_running(db, org, xero, monkeypatch):
+    import app.core.realtime
+    from app.core.realtime import settings as realtime_settings_module
+
+    _connect(db, org.id)
+    org_id = org.id
+    queue.enqueue_sync(db, org_id, "incremental", triggered_by="test")
+    db.commit()
+    worker = XeroSyncWorker(settings=ON)
+    worker.beat()
+    monkeypatch.setattr(realtime_settings_module, "realtime_settings", lambda: SimpleNamespace(enabled=True))
+
+    def broken_hint(*args, session=None, **kwargs):
+        session.execute(text("SELECT 1 / 0"))
+
+    monkeypatch.setattr(app.core.realtime, "publish", broken_hint)
+    assert worker.run_pending(limit=1, org_ids=[org_id])[0].status == "done"
+    assert requests_for(db, org_id)[0].status == "done"
+
+
+def test_concurrent_historical_ranges_share_one_active_slot(db, org):
+    from app.core.db import SessionLocal
+
+    org_id = org.id
+    barrier = threading.Barrier(2)
+    results = []
+
+    def enqueue(window_start):
+        with SessionLocal() as session:
+            barrier.wait(5)
+            try:
+                _, created = queue.enqueue_historical_purchases(session, org_id, window_start, date(2026, 1, 31))
+            except queue.HistoricalRunBusyError:
+                session.rollback()
+                results.append("busy")
+            else:
+                session.commit()
+                results.append("created" if created else "shared")
+
+    workers = [threading.Thread(target=enqueue, args=(date(2026, 1, day),)) for day in (1, 2)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(10)
+    assert sorted(results) == ["busy", "created"]
+    assert len(requests_for(db, org_id)) == 1
+
+
+def test_failed_full_does_not_absorb_waiting_incremental(db, org):
+    from app.core.db import SessionLocal
+
+    org_id = org.id
+    incremental, _ = queue.enqueue_sync(db, org_id, "incremental", triggered_by="invoice")
+    incremental.not_before = utc_now() + timedelta(minutes=5)
+    full, _ = queue.enqueue_sync(db, org_id, "full", triggered_by="test")
+    full_id = full.id
+    db.commit()
+    worker = XeroSyncWorker(settings=ON)
+    assert worker.claim(org_ids=[org_id]) == (full_id, org_id)
+    runner._record(SessionLocal, org_id, full_id, runner.RunOutcome("failed", "failed"))
+    assert [row.status for row in requests_for(db, org_id)] == ["queued", "failed"]
+
+
+def test_a_live_worker_recovers_a_claim_after_an_outcome_transaction_fails(db, org, xero, monkeypatch):
+    _connect(db, org.id)
+    org_id = org.id
+    queue.enqueue_sync(db, org_id, "incremental", triggered_by="test")
+    db.commit()
+    worker = XeroSyncWorker(settings=ON)
+    worker.beat()
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("database unavailable during result recording")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runner, "_record", unavailable)
+        assert worker.run_pending(limit=1, org_ids=[org_id])[0].status == "abandoned"
+    assert worker.recover_stuck() == 1
+    assert worker.run_pending(limit=1, org_ids=[org_id])[0].status == "done"
+
+
+def test_pinned_oauth_client_cannot_use_the_replacement_accounts_token(db, org):
+    from app.features.crm.services.xero_oauth_service import XeroConnectionChangedError, XeroOAuthService
+
+    _connect(db, org.id)
+    with pytest.raises(XeroConnectionChangedError):
+        XeroOAuthService(db).get_valid_token(org.id, expected_tenant_id="former-tenant")
+
+
+def test_actual_token_invalidation_keeps_the_reconnect_state(app_client, db, org, xero, monkeypatch):
+    _connect(db, org.id)
+    org_id = org.id
+
+    def provider_rejects_refresh(self, **kwargs):
+        svc = self._oauth_service
+        stored = svc.token_repo.get(org_id)
+        return svc._reject_refresh(org_id, stored.refresh_token_encrypted, "rejected fake token")
+
+    monkeypatch.setattr(client_module.XeroAPIClient, "get_all_contacts", provider_rejects_refresh)
+    assert app_client.post("/api/crm/xero/sync").status_code == 202
+    assert drain(org_id)[0].error_code == "reconnect_required"
+    body = app_client.get("/api/crm/xero/status").get_json()
+    assert body["reconnect_required"] is True
+    assert body["sync"]["error_code"] == "reconnect_required"
+
+
+def test_worker_schedules_between_requests_when_queue_stays_busy(monkeypatch):
+    from app.features.xero_sync.services import worker as worker_module
+
+    worker = XeroSyncWorker(settings=ON)
+    now, passes, runs = [100.0], [], []
+    monkeypatch.setattr(worker_module, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(worker, "beat", lambda: None)
+    monkeypatch.setattr(worker, "prune_heartbeats", lambda: None)
+    monkeypatch.setattr(worker, "recover_stuck", lambda: 0)
+    monkeypatch.setattr(worker, "schedule_due", lambda: passes.append(now[0]))
+
+    def busy_queue(limit=None):
+        for _ in range(limit or 3):
+            runs.append(now[0])
+            now[0] += 61
+            if len(runs) == 3:
+                worker.stop()
+        return [runner.RunOutcome("done")]
+
+    monkeypatch.setattr(worker, "run_pending", busy_queue)
+    worker.serve_forever()
+    assert passes == runs == [100.0, 161.0, 222.0]
+
+
+def test_a_long_retry_after_pauses_other_requests_to_the_same_xero_account(fake_clock):
+    attempts = []
+
+    def blocked():
+        attempts.append("called")
+        raise _Http429Error(900)
+
+    with client_module.worker_call_context({}):
+        with pytest.raises(client_module.XeroRateLimitedError):
+            _client("tenant-a")._call_with_retry(blocked)
+        with pytest.raises(client_module.XeroRateLimitedError) as retry:
+            _client("tenant-a")._call_with_retry(lambda: pytest.fail("must wait for Retry-After"))
+        assert retry.value.retry_after == 900
+        assert _client("tenant-b")._call_with_retry(lambda: "ok") == "ok"
+    assert attempts == ["called"]
+
+
+def test_stale_heartbeat_does_not_reclaim_the_owner_of_a_live_org_lock(db, org):
+    org_id = org.id
+    worker = XeroSyncWorker(settings=ON)
+    row, _ = queue.enqueue_sync(db, org_id, "incremental", triggered_by="test")
+    row_id = row.id
+    db.commit()
+    assert worker.claim(org_ids=[org_id]) == (row_id, org_id)
+    with runner.org_lock(worker.engine, org_id) as taken:
+        assert taken
+        assert XeroSyncWorker(settings=ON).recover_stuck() == 0
+    assert requests_for(db, org_id)[0].status == "running"
+    assert XeroSyncWorker(settings=ON).recover_stuck() == 1

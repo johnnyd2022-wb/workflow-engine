@@ -5,9 +5,9 @@ from uuid import UUID
 from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
+from app.core.db.column_values import assign_changed
 from app.core.utils.time import utc_now
 from app.features.crm.models.xero_contact import XeroContact
-from app.features.crm.repositories._changes import assign_changed
 
 
 class XeroContactRepository:

@@ -37,6 +37,7 @@ def publish_synced(db, org_id: UUID, row) -> None:
 
         if not realtime_settings().enabled:
             return
-        publish(xero_topic(org_id), KIND, ids=[row.id], session=db)
+        with db.begin_nested():
+            publish(xero_topic(org_id), KIND, ids=[row.id], session=db)
     except Exception:  # a missing hint only means the page's poll catches up
         logger.exception("xero_sync.pulse_publish_failed", org_id=str(org_id))

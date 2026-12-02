@@ -69,8 +69,9 @@ class XeroTenantRepository:
         now = utc_now()
         query.update({"is_connected": False, "disconnected_at": now, "updated_at": now})
 
-    def update_last_sync(self, org_id: UUID, synced_at: datetime) -> None:
+    def update_last_sync(self, org_id: UUID, tenant_id: str, synced_at: datetime) -> None:
         self.db.query(XeroTenant).filter(
             XeroTenant.org_id == org_id,
+            XeroTenant.xero_tenant_id == tenant_id,
             XeroTenant.is_connected == True,  # noqa: E712
         ).update({"last_successful_sync_at": synced_at, "updated_at": utc_now()})

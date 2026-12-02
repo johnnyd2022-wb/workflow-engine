@@ -11,7 +11,7 @@ written. ``assign_changed`` compares the way the column stores the value.
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from sqlalchemy import Date, DateTime, Numeric, inspect
 
@@ -26,7 +26,10 @@ def normalise(column_type, value):
         except (InvalidOperation, ValueError):
             return value
         scale = getattr(column_type, "scale", None)
-        return number.quantize(Decimal(1).scaleb(-scale)) if scale is not None else number.normalize()
+        if scale is None:
+            return number.normalize()
+        # PostgreSQL NUMERIC rounds a half tie away from zero.
+        return number.quantize(Decimal(1).scaleb(-scale), rounding=ROUND_HALF_UP)
     if isinstance(column_type, DateTime) and isinstance(value, datetime):
         return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
     if isinstance(column_type, Date) and isinstance(value, datetime):
@@ -52,6 +55,8 @@ def assign_changed(obj, values: dict) -> bool:
     for key, value in values.items():
         column_type = types.get(key)
         if normalise(column_type, getattr(obj, key, None)) != normalise(column_type, value):
+            if isinstance(column_type, (Date, DateTime)):
+                value = normalise(column_type, value)
             setattr(obj, key, value)
             changed = True
     return changed

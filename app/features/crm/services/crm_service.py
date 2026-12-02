@@ -1,6 +1,6 @@
 """CRMService — high-level CRM queries, notes, tasks, and product mapping."""
 
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from types import SimpleNamespace
 from typing import Any
@@ -99,8 +99,14 @@ class CRMService:
 
         from app.features.xero_sync.services.queue import sync_enabled, sync_status
 
-        if not tenant or not token:
+        if not tenant:
             return {"connected": False, "is_connected": False}
+
+        sync = sync_status(
+            self.db, org_id, connected=True, tenant_id=tenant.xero_tenant_id, connected_at=tenant.connected_at
+        )
+        if not token:
+            return {"connected": False, "is_connected": False, "reconnect_required": True, "sync": sync}
 
         # While the Xero sync worker is switched off, keep refreshing a near-expiry token during normal CRM
         # use, as before, so an idle org's refresh token doesn't lapse (spec xero_sync R2-G7). Once it is on,
@@ -109,16 +115,9 @@ class CRMService:
             try:
                 XeroOAuthService(self.db).get_valid_token(org_id)
             except XeroTokenExpiredError:
-                return {"connected": False, "is_connected": False, "reconnect_required": True}
+                return {"connected": False, "is_connected": False, "reconnect_required": True, "sync": sync}
 
-        sync = sync_status(self.db, org_id, connected=True)
-        # The worker found the connection dead after it was last (re)connected: say so, as the refresh did.
-        failed_at = sync["last_finished_at"]
-        if (
-            sync["error_code"] == "reconnect_required"
-            and failed_at
-            and (tenant.connected_at is None or datetime.fromisoformat(failed_at) > tenant.connected_at)
-        ):
+        if sync["error_code"] == "reconnect_required":
             return {"connected": False, "is_connected": False, "reconnect_required": True, "sync": sync}
 
         return {

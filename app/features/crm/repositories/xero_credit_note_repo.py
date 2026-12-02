@@ -7,11 +7,11 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.db.column_values import assign_changed
 from app.core.utils.time import utc_now
 from app.features.crm.models.product_mapping import ProductMapping
 from app.features.crm.models.xero_credit_note import XeroCreditNote
 from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
-from app.features.crm.repositories._changes import assign_changed
 
 
 class XeroCreditNoteRepository:

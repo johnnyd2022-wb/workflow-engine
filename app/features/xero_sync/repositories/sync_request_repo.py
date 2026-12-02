@@ -10,14 +10,16 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import text
+from sqlalchemy import exists, func, text
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.core.utils.time import utc_now
 from app.features.xero_sync.models.sync_request import XeroSyncRequest
 
 SYNC_KINDS = ("incremental", "full")
+QUEUED_UNIQUE_INDEX = "uq_xero_sync_requests_queued"
+_HISTORY_ENQUEUE_LOCK_NAMESPACE = 0x58485351
 
 
 class XeroSyncRequestRepository:
@@ -87,23 +89,31 @@ class XeroSyncRequestRepository:
             )
         return existing, False
 
-    def get_for_org(self, org_id: UUID, request_id: UUID) -> XeroSyncRequest | None:
-        return (
-            self.db.query(XeroSyncRequest)
-            .filter(XeroSyncRequest.org_id == org_id, XeroSyncRequest.id == request_id)
-            .one_or_none()
+    def get_for_org(self, org_id: UUID, request_id: UUID, *, lock=False) -> XeroSyncRequest | None:
+        query = self.db.query(XeroSyncRequest).filter(
+            XeroSyncRequest.org_id == org_id, XeroSyncRequest.id == request_id
         )
+        return (query.with_for_update() if lock else query).one_or_none()
 
-    def queued(self, org_id: UUID, kind: str, coalesce_key: str = "") -> XeroSyncRequest | None:
+    def queued(self, org_id: UUID, kind: str, coalesce_key: str = "", *, lock=False) -> XeroSyncRequest | None:
+        query = self.db.query(XeroSyncRequest).filter(
+            XeroSyncRequest.org_id == org_id,
+            XeroSyncRequest.kind == kind,
+            XeroSyncRequest.coalesce_key == coalesce_key,
+            XeroSyncRequest.status == "queued",
+        )
+        return (query.with_for_update() if lock else query).one_or_none()
+
+    def cooldown_until(self, org_id: UUID, now: datetime) -> datetime | None:
         return (
-            self.db.query(XeroSyncRequest)
+            self.db.query(func.max(XeroSyncRequest.not_before))
             .filter(
                 XeroSyncRequest.org_id == org_id,
-                XeroSyncRequest.kind == kind,
-                XeroSyncRequest.coalesce_key == coalesce_key,
                 XeroSyncRequest.status == "queued",
+                XeroSyncRequest.error_code == "rate_limited",
+                XeroSyncRequest.not_before > now,
             )
-            .one_or_none()
+            .scalar()
         )
 
     def active_sync(self, org_id: UUID) -> XeroSyncRequest | None:
@@ -119,6 +129,13 @@ class XeroSyncRequestRepository:
             .first()
         )
 
+    def lock_history_enqueue(self, org_id: UUID) -> None:
+        """Hold a short transaction lock across the active-range check and enqueue."""
+        self.db.execute(
+            text("SELECT pg_advisory_xact_lock(:namespace, hashtext(:org_id))"),
+            {"namespace": _HISTORY_ENQUEUE_LOCK_NAMESPACE, "org_id": str(org_id)},
+        )
+
     def active_historical(self, org_id: UUID) -> XeroSyncRequest | None:
         """The org's queued or running historical purchases run, if any."""
         return (
@@ -132,18 +149,16 @@ class XeroSyncRequestRepository:
             .first()
         )
 
-    def latest_finished_sync(self, org_id: UUID) -> XeroSyncRequest | None:
-        return (
-            self.db.query(XeroSyncRequest)
-            .filter(
-                XeroSyncRequest.org_id == org_id,
-                XeroSyncRequest.kind.in_(SYNC_KINDS),
-                XeroSyncRequest.status.in_(("done", "failed")),
-                XeroSyncRequest.coalesced_into.is_(None),
-            )
-            .order_by(XeroSyncRequest.finished_at.desc().nulls_last())
-            .first()
+    def latest_finished_sync(self, org_id: UUID, *, started_after: datetime | None = None) -> XeroSyncRequest | None:
+        query = self.db.query(XeroSyncRequest).filter(
+            XeroSyncRequest.org_id == org_id,
+            XeroSyncRequest.kind.in_(SYNC_KINDS),
+            XeroSyncRequest.status.in_(("done", "failed")),
+            XeroSyncRequest.coalesced_into.is_(None),
         )
+        if started_after is not None:
+            query = query.filter(XeroSyncRequest.started_at >= started_after)
+        return query.order_by(XeroSyncRequest.finished_at.desc().nulls_last()).first()
 
     def last_sync_activity(self, org_id: UUID) -> datetime | None:
         """When the org's newest incremental/full request was asked for (any status): the scheduler's clock."""
@@ -183,8 +198,15 @@ class XeroSyncRequestRepository:
     def claim_next(self, now: datetime, org_ids=None) -> XeroSyncRequest | None:
         """Lock the oldest due queued row (``SKIP LOCKED``, so two workers never take the same row) and
         mark it running. ``org_ids`` narrows it (an operator's one-org run, and tests). The caller commits."""
+        cooldown = aliased(XeroSyncRequest)
+        blocked = exists().where(
+            cooldown.org_id == XeroSyncRequest.org_id,
+            cooldown.status == "queued",
+            cooldown.error_code == "rate_limited",
+            cooldown.not_before > now,
+        )
         query = self.db.query(XeroSyncRequest).filter(
-            XeroSyncRequest.status == "queued", XeroSyncRequest.not_before <= now
+            XeroSyncRequest.status == "queued", XeroSyncRequest.not_before <= now, ~blocked
         )
         if org_ids is not None:
             query = query.filter(XeroSyncRequest.org_id.in_(list(org_ids)))

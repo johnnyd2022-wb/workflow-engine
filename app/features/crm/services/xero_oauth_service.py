@@ -38,6 +38,10 @@ class XeroTokenExpiredError(Exception):
     """Raised when the stored Xero token is invalid or cannot be refreshed."""
 
 
+class XeroConnectionChangedError(Exception):
+    """The connection switched to a different Xero tenant during an operation."""
+
+
 class XeroOAuthService:
     def __init__(self, db: Session):
         self.db = db
@@ -183,12 +187,14 @@ class XeroOAuthService:
     # Get a valid (auto-refreshed) access token
     # ------------------------------------------------------------------
 
-    def get_valid_token(self, org_id: UUID) -> tuple[str, str]:
+    def get_valid_token(self, org_id: UUID, *, expected_tenant_id: str | None = None) -> tuple[str, str]:
         """Return (access_token, xero_tenant_id). Auto-refreshes if near expiry."""
         token_record = self.token_repo.get(org_id)
         if not token_record:
             raise XeroTokenExpiredError("No Xero token found — connect Xero first.")
 
+        if expected_tenant_id is not None and token_record.xero_tenant_id != expected_tenant_id:
+            raise XeroConnectionChangedError("Xero account changed; a new sync is needed.")
         now = datetime.now(UTC)
         expires_at = token_record.expires_at
         if expires_at.tzinfo is None:
@@ -196,6 +202,8 @@ class XeroOAuthService:
 
         if now >= expires_at - timedelta(minutes=5):
             token_record = self._refresh_token(org_id, token_record)
+            if expected_tenant_id is not None and token_record.xero_tenant_id != expected_tenant_id:
+                raise XeroConnectionChangedError("Xero account changed while refreshing; a new sync is needed.")
 
         try:
             access_token = self.decrypt(token_record.access_token_encrypted)

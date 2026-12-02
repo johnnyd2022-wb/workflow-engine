@@ -7,11 +7,11 @@ from uuid import UUID
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
+from app.core.db.column_values import assign_changed, row_signature, values_signature
 from app.core.utils.time import utc_now
 from app.features.crm.models.xero_credit_note import XeroCreditNote
 from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
-from app.features.crm.repositories._changes import assign_changed, row_signature, values_signature
 
 # The line fields a sync writes; compared even when an incoming line omits one (stored value vs None).
 _LINE_KEYS = (

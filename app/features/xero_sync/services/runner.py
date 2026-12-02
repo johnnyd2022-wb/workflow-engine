@@ -17,6 +17,7 @@ from datetime import date, timedelta
 from uuid import UUID
 
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.security.tenant_scope import tenant_scope
@@ -29,7 +30,10 @@ from app.features.crm.services.xero_api_client import (
 from app.features.crm.services.xero_oauth_service import XeroTokenExpiredError
 from app.features.crm.services.xero_sync_service import PurchasesNeedReconnectError, XeroSyncService
 from app.features.xero_sync.models.sync_request import XeroSyncRequest
-from app.features.xero_sync.repositories.sync_request_repo import XeroSyncRequestRepository
+from app.features.xero_sync.repositories.sync_request_repo import (
+    QUEUED_UNIQUE_INDEX,
+    XeroSyncRequestRepository,
+)
 from app.features.xero_sync.services import metrics
 from app.observability import get_logger, start_span
 
@@ -71,14 +75,16 @@ def org_lock(engine, org_id: UUID) -> Iterator[bool]:
 
 @dataclass
 class RunOutcome:
-    status: str  # done | failed | retry | requeued | deferred | skipped
+    status: str  # done | failed | retry | requeued | deferred | skipped | abandoned
     error_code: str | None = None
     retry_at: object = None
     result: dict | None = None
     stats: dict = field(default_factory=dict)
 
 
-def run_claimed(session_factory, engine, request_id: UUID, org_id: UUID, *, publish_hint=None) -> RunOutcome:
+def run_claimed(
+    session_factory, engine, request_id: UUID, org_id: UUID, *, worker_id=None, publish_hint=None
+) -> RunOutcome:
     """Run the claimed (``running``) request ``request_id`` of ``org_id`` and record how it ended.
 
     Every failure stays inside this org: the caller moves on to the next request whatever happens here.
@@ -88,21 +94,27 @@ def run_claimed(session_factory, engine, request_id: UUID, org_id: UUID, *, publ
     with org_lock(engine, org_id) as taken:
         if not taken:
             # Another worker is syncing this org right now (AC4): try again shortly, don't run alongside it.
-            return _defer(session_factory, org_id, request_id)
+            return _defer(session_factory, org_id, request_id, worker_id=worker_id)
         db: Session = session_factory()
         try:
             with tenant_scope(org_id), worker_call_context(stats):
-                row = XeroSyncRequestRepository(db).get_for_org(org_id, request_id)
-                if row is None or row.status != "running":
+                repo = XeroSyncRequestRepository(db)
+                row = repo.get_for_org(org_id, request_id, lock=True)
+                if not _owns_claim(row, worker_id):
                     return RunOutcome("skipped")
-                kind, params, started_at = row.kind, dict(row.params or {}), row.started_at
+                retry_at = repo.cooldown_until(org_id, utc_now())
+                if retry_at is not None:
+                    _back_to_queue(db, row, retry_at, spend_attempt=False)
+                    db.commit()
+                    return RunOutcome("deferred")
+                kind, params = row.kind, dict(row.params or {})
                 db.commit()  # don't hold a snapshot open over the sync
                 with start_span(
                     "xero_sync.run",
                     attributes={"org_id": str(org_id), "request_id": str(request_id), "kind": kind},
                 ):
                     logger.info("xero_sync.run_started", org_id=str(org_id), request_id=str(request_id), kind=kind)
-                    outcome = _execute(db, org_id, request_id, kind, params, started_at)
+                    outcome = _execute(db, org_id, request_id, kind, params)
         except Exception as exc:  # noqa: BLE001 - one org's failure never reaches the others
             db.rollback()
             outcome = _classify(exc)
@@ -116,7 +128,7 @@ def run_claimed(session_factory, engine, request_id: UUID, org_id: UUID, *, publ
         finally:
             db.close()
         outcome.stats = stats
-        _record(session_factory, org_id, request_id, outcome, publish_hint=publish_hint)
+        _record(session_factory, org_id, request_id, outcome, worker_id=worker_id, publish_hint=publish_hint)
     duration_ms = (time.monotonic() - started) * 1000
     metrics.record_run(org_id, outcome.status, duration_ms, stats)
     logger.info(
@@ -132,7 +144,7 @@ def run_claimed(session_factory, engine, request_id: UUID, org_id: UUID, *, publ
     return outcome
 
 
-def _execute(db: Session, org_id: UUID, request_id: UUID, kind: str, params: dict, started_at) -> RunOutcome:
+def _execute(db: Session, org_id: UUID, request_id: UUID, kind: str, params: dict) -> RunOutcome:
     service = XeroSyncService(db)
     if kind == "historical_purchases":
         stats = service.historical_purchases(
@@ -178,12 +190,16 @@ def _classify(exc: Exception) -> RunOutcome:
     return RunOutcome("retry", "failed")
 
 
-def _defer(session_factory, org_id: UUID, request_id: UUID) -> RunOutcome:
+def _owns_claim(row: XeroSyncRequest | None, worker_id: str | None) -> bool:
+    return row is not None and row.status == "running" and (worker_id is None or row.worker_id == worker_id)
+
+
+def _defer(session_factory, org_id: UUID, request_id: UUID, *, worker_id=None) -> RunOutcome:
     db: Session = session_factory()
     try:
         with tenant_scope(org_id):
-            row = XeroSyncRequestRepository(db).get_for_org(org_id, request_id)
-            if row is not None and row.status == "running":
+            row = XeroSyncRequestRepository(db).get_for_org(org_id, request_id, lock=True)
+            if _owns_claim(row, worker_id):
                 _back_to_queue(db, row, utc_now() + timedelta(seconds=30), spend_attempt=False)
             db.commit()
     finally:
@@ -193,33 +209,46 @@ def _defer(session_factory, org_id: UUID, request_id: UUID) -> RunOutcome:
 
 
 def _back_to_queue(db: Session, row: XeroSyncRequest, not_before, *, spend_attempt: bool) -> None:
-    """Put a running row back in the queue, unless another queued row for the same work exists (then this one
-    is answered by it). Runs in a savepoint: the partial unique index is the arbiter."""
+    """Keep the original claim and its attempt count when it converges with a newer request."""
     now = utc_now()
-    existing = XeroSyncRequestRepository(db).queued(row.org_id, row.kind, row.coalesce_key)
-    if existing is not None:
-        row.status = "done"
-        row.coalesced_into = existing.id
-        row.finished_at = now
-        row.updated_at = now
-        return
-    row.status = "queued"
-    row.not_before = not_before
-    row.worker_id = None
-    if not spend_attempt:
-        row.attempts = max(0, (row.attempts or 1) - 1)
-    row.updated_at = now
-    db.flush()
+    repo = XeroSyncRequestRepository(db)
+    while True:
+        try:
+            with db.begin_nested():
+                existing = repo.queued(row.org_id, row.kind, row.coalesce_key, lock=True)
+                if existing is not None:
+                    not_before = max(not_before, existing.not_before)
+                    if existing.error_code == "rate_limited":
+                        row.error_code = existing.error_code
+                    existing.status = "done"
+                    existing.coalesced_into = row.id
+                    existing.finished_at = now
+                    existing.updated_at = now
+                    db.flush()  # Vacate the unique queued slot before moving the original row.
+                row.status = "queued"
+                row.not_before = not_before
+                row.worker_id = None
+                if not spend_attempt:
+                    row.attempts = max(0, (row.attempts or 1) - 1)
+                row.updated_at = now
+                db.flush()
+            return
+        except IntegrityError as exc:
+            # An enqueue can win between the lookup and flush. The savepoint leaves the claim usable.
+            if getattr(getattr(exc.orig, "diag", None), "constraint_name", None) != QUEUED_UNIQUE_INDEX:
+                raise
 
 
-def _record(session_factory, org_id: UUID, request_id: UUID, outcome: RunOutcome, *, publish_hint=None) -> None:
+def _record(
+    session_factory, org_id: UUID, request_id: UUID, outcome: RunOutcome, *, worker_id=None, publish_hint=None
+) -> None:
     """Write how the run ended, absorb the requests it answered, and send the Pulse hint, in one commit."""
     db: Session = session_factory()
     try:
         with tenant_scope(org_id):
             repo = XeroSyncRequestRepository(db)
-            row = repo.get_for_org(org_id, request_id)
-            if row is None:
+            row = repo.get_for_org(org_id, request_id, lock=True)
+            if not _owns_claim(row, worker_id):
                 return
             now = utc_now()
             code = outcome.error_code
@@ -244,7 +273,7 @@ def _record(session_factory, org_id: UUID, request_id: UUID, outcome: RunOutcome
                 row.error_message = None if final == "done" else code
                 row.finished_at = now
                 row.updated_at = now
-                if row.kind in ("incremental", "full") and row.started_at is not None:
+                if final == "done" and row.kind in ("incremental", "full") and row.started_at is not None:
                     repo.absorb_waiting_incrementals(org_id, into=row.id, requested_before=row.started_at)
                 if publish_hint is not None:
                     publish_hint(db, org_id, row)

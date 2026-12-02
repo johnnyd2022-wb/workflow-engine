@@ -65,7 +65,8 @@ class XeroSyncWorker:
         self.worker_id = worker_id or f"{socket.gethostname()[:40]}-{uuid4().hex[:12]}"
         self.hostname = socket.gethostname()[:255]
         self._stop = threading.Event()
-        self._last_schedule = 0.0
+        self._last_schedule = float("-inf")
+        self._abandoned: set[UUID] = set()
         self._stale_logged: dict[str, float] = {}
 
     @property
@@ -116,7 +117,7 @@ class XeroSyncWorker:
     def recover_stuck(self) -> int:
         """Requeue (or fail, after MAX_ATTEMPTS) rows whose worker has stopped beating."""
         db = self.session_factory()
-        recovered = 0
+        recovered_ids = set()
         try:
             with unscoped():  # cross-org by design: the worker serves every org
                 now = utc_now()
@@ -133,16 +134,19 @@ class XeroSyncWorker:
                     .all()
                 )
                 for row in rows:
-                    if row.worker_id in alive:
+                    if row.worker_id in alive and row.id not in self._abandoned:
                         continue
-                    recovered += 1
-                    if (row.attempts or 0) >= runner.MAX_ATTEMPTS:
-                        row.status = "failed"
-                        row.error_code = "failed"
-                        row.finished_at = now
-                        row.updated_at = now
-                    else:
-                        with db.begin_nested():
+                    # A paused heartbeat does not mean ownership was lost. Never recover a live org run.
+                    with runner.org_lock(self.engine, row.org_id) as taken:
+                        if not taken:
+                            continue
+                        recovered_ids.add(row.id)
+                        if (row.attempts or 0) >= runner.MAX_ATTEMPTS:
+                            row.status = "failed"
+                            row.error_code = "failed"
+                            row.finished_at = now
+                            row.updated_at = now
+                        else:
                             runner._back_to_queue(db, row, now, spend_attempt=True)
                     logger.warning(
                         "xero_sync.recovered_stuck",
@@ -152,9 +156,10 @@ class XeroSyncWorker:
                         status=row.status,
                     )
             db.commit()
+            self._abandoned.difference_update(recovered_ids)
         finally:
             db.close()
-        return recovered
+        return len(recovered_ids)
 
     # --- scheduler ------------------------------------------------------------------------------
 
@@ -258,13 +263,24 @@ class XeroSyncWorker:
             if claimed is None:
                 break
             request_id, org_id = claimed
-            outcome = runner.run_claimed(
-                self.session_factory, self.engine, request_id, org_id, publish_hint=topics.publish_synced
-            )
+            try:
+                outcome = runner.run_claimed(
+                    self.session_factory,
+                    self.engine,
+                    request_id,
+                    org_id,
+                    worker_id=self.worker_id,
+                    publish_hint=topics.publish_synced,
+                )
+            except Exception:
+                # The claim transaction already committed. Recover this row even if our heartbeat stays fresh.
+                self._abandoned.add(request_id)
+                logger.exception("xero_sync.claim_abandoned", org_id=str(org_id), request_id=str(request_id))
+                outcome = runner.RunOutcome("abandoned")
             outcomes.append(outcome)
         return outcomes
 
-    def tick(self) -> list[runner.RunOutcome]:
+    def tick(self, *, limit: int | None = None) -> list[runner.RunOutcome]:
         """One pass. The heartbeat thread beats; ``serve_forever`` starts it."""
         if not self.settings.enabled:
             return []
@@ -272,7 +288,7 @@ class XeroSyncWorker:
         if time.monotonic() - self._last_schedule >= SCHEDULE_EVERY:
             self._last_schedule = time.monotonic()
             self.schedule_due()
-        return self.run_pending()
+        return self.run_pending(limit=limit)
 
     # --- process --------------------------------------------------------------------------------
 
@@ -293,7 +309,8 @@ class XeroSyncWorker:
         try:
             while not self._stop.is_set():
                 try:
-                    self.tick()
+                    if self.tick(limit=1):
+                        continue
                 except Exception:  # never let one bad tick end the service
                     logger.exception("xero_sync.tick_failed", worker_id=self.worker_id)
                 self._stop.wait(POLL_EVERY)
