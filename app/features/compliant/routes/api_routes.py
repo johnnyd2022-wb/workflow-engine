@@ -1083,46 +1083,45 @@ def list_excise_categories():
 
 @api_bp.route("/api/compliant/nz-alcohol/excise/products", methods=["GET"])
 @requires_auth
-def list_excise_products():
+def list_excise_products(saved_profile_id=None):
     """Final outputs of every workflow, with their excise setup (pack volume, tariff item).
 
     Excise still counts a product by its name (one row per name); which workflow makes it, and so
     its photo, is an id: the profile's ``process_id``. A row that more than one workflow could be,
     and that nobody has linked, lists the workflows to choose from and shows the placeholder.
     """
-    profiles = {p.inventory_name.casefold(): p for p in _service().product_profiles(_org_id())}
-    outputs = product_images.final_outputs(db_session, _org_id())
-    by_process = {}
-    for output in outputs:
-        by_process.setdefault(output["process_id"], output)
-    groups: dict[str, list[dict]] = {}
-    for output in outputs:
-        groups.setdefault(output["name"].casefold(), []).append(output)
-    image_urls = product_images.workflow_image_urls(
-        db_session, _org_id(), [o["process_id"] for o in outputs] + [p.process_id for p in profiles.values()]
-    )
+    org_id = g.current_org_id
+    profiles = _service().product_profiles(org_id)
+    outputs = product_images.final_outputs(db_session, org_id)
+    image_urls = product_images.workflow_image_urls(db_session, org_id, (o["process_id"] for o in outputs))
     rows = []
-    for key, group in groups.items():
-        p = profiles.get(key)
-        choices = {o["process_id"]: o for o in group}
-        if p is not None and p.process_id is not None and p.process_id in by_process:
-            choices.setdefault(p.process_id, by_process[p.process_id])
-        if p is not None:
-            linked = p.process_id if p.process_id in choices else None
-        else:
-            # Not yet a Customs product: the row is the output itself when only one workflow makes it.
-            linked = group[0]["process_id"] if len(group) == 1 else None
-        made_by = choices.get(linked)
+    for p, output, choices in product_images.customs_product_rows(outputs, profiles):
+        display = output or (choices[0] if choices else None)
+        linked = output["process_id"] if output else None
         rows.append(
             {
-                "name": p.inventory_name if p is not None else group[0]["name"],
-                "unit": (made_by or group[0])["unit"],
-                "workflow": made_by["workflow"] if made_by else None,
+                "name": (
+                    p.inventory_name
+                    if p and (not output or p.inventory_name.casefold() == output["name"].casefold())
+                    else display["name"]
+                ),
+                "inventory_name": p.inventory_name if p else None,
+                "profile_id": str(p.id) if p else None,
+                "unit": display["unit"] if display else None,
+                "workflow": output["workflow"] if output else None,
                 "process_id": str(linked) if linked else None,
-                "workflows": [{"process_id": str(pid), "label": o["label"]} for pid, o in choices.items()]
+                "output_id": str(output["output_id"]) if output and output["output_id"] else None,
+                "workflows": [
+                    {
+                        "process_id": str(o["process_id"]),
+                        "output_id": str(o["output_id"]) if o["output_id"] else None,
+                        "label": o["label"],
+                    }
+                    for o in choices
+                ]
                 if linked is None or len(choices) > 1
                 else [],
-                "product_image_url": image_urls.get(linked) if linked else None,
+                "product_image_url": image_urls.get(linked),
                 "configured": p is not None,
                 "pack_volume_ml": f"{Decimal(str(p.pack_volume_ml)).normalize():f}"
                 if p is not None and p.pack_volume_ml
@@ -1134,7 +1133,10 @@ def list_excise_products():
                 else None,
             }
         )
-    return jsonify({"products": rows}), 200
+    body = {"products": rows}
+    if saved_profile_id is not None:
+        body["saved_profile_id"] = str(saved_profile_id)
+    return jsonify(body), 200
 
 
 @api_bp.route("/api/compliant/nz-alcohol/excise/products", methods=["PUT"])
@@ -1149,28 +1151,63 @@ def save_excise_product():
     category = data.excise_category or None
     if category is not None and excise_tariff.category(category) is None:
         return jsonify({"error": "Unknown product type"}), 400
-    if data.process_id is not None:
-        from app.core.db.models.process import Process
+    org_id = g.current_org_id
+    query = db_session.query(AlcoholProductProfile).filter(AlcoholProductProfile.org_id == org_id)
+    if data.profile_id:
+        profile = query.filter(AlcoholProductProfile.id == data.profile_id).one_or_none()
+        if profile is None:
+            return InvalidInputError({"profile_id": "Choose one of your Customs product profiles."}).response()
+    else:
+        # Old clients can still create a name-only duty profile or finish linking an unlinked one.
+        # nosemgrep: name-as-identifier-filter -- legacy duty profile bootstrap; never reassign an ID-linked profile.
+        profile = query.filter(AlcoholProductProfile.inventory_name == data.name).one_or_none()
+        if profile is not None and profile.process_id is not None:
+            return InvalidInputError({"profile_id": "Reload Customs settings to update this product."}).response()
 
-        owned = db_session.query(Process.id).filter(Process.org_id == _org_id(), Process.id == data.process_id)
-        if owned.first() is None:
-            return InvalidInputError({"process_id": "Choose one of your workflows."}).response()
-    profile = (
-        db_session.query(AlcoholProductProfile)
-        .filter(AlcoholProductProfile.org_id == _org_id(), AlcoholProductProfile.inventory_name == data.name)
-        .one_or_none()
-    )
-    if profile is None:
+    selection = None
+    if data.process_id is not None:
+        outputs = product_images.final_outputs(db_session, org_id)
+        display = None
+        if profile is not None and profile.process_id:
+            display = product_images.linked_output(
+                profile, [o for o in outputs if o["process_id"] == profile.process_id]
+            )
+        product_name = display["name"] if display else (profile.inventory_name if profile is not None else data.name)
+        candidates = [
+            o
+            for o in outputs
+            if o["process_id"] == data.process_id
+            and (data.output_id is None or o["output_id"] == data.output_id)
+            and o["name"].casefold() == product_name.strip().casefold()
+        ]
+        if len(candidates) != 1:
+            return InvalidInputError({"process_id": "Choose a workflow that makes this product."}).response()
+        selection = candidates[0]
+    created = profile is None
+    if created:
         profile = AlcoholProductProfile(
-            org_id=_org_id(), inventory_name=data.name, product_type=data.product_type or "spirits"
+            org_id=org_id, inventory_name=data.name, product_type=data.product_type or "spirits"
         )
         db_session.add(profile)
+    previous_link = (profile.process_id, profile.output_id)
     profile.pack_volume_ml = data.pack_volume_ml
     profile.abv_percent = data.abv_fallback
     profile.customs_product_code = data.tariff_item or None
     profile.excise_category = category
-    if data.process_id is not None:
-        profile.process_id = data.process_id
+    if selection:
+        profile.process_id = selection["process_id"]
+        profile.output_id = selection["output_id"]
     profile.is_active = True
     db_session.commit()
-    return list_excise_products()
+    if previous_link != (profile.process_id, profile.output_id):
+        log_action(
+            "create" if created else "update",
+            "compliance_alcohol_product_profile",
+            profile.id,
+            {
+                "previous_process_id": str(previous_link[0]) if previous_link[0] else None,
+                "process_id": str(profile.process_id),
+                "output_id": str(profile.output_id) if profile.output_id else None,
+            },
+        )
+    return list_excise_products(saved_profile_id=profile.id)

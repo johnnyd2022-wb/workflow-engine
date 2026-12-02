@@ -54,7 +54,14 @@
     return qty(q) + (u ? ' ' + u : '');
   }
   function plural(n, word, many) { return n + ' ' + (n === 1 ? word : (many || word + 's')); }
-  function slug(text) { return String(text || '').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase(); }
+  function displayReference(reference) {
+    return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(reference || '') ? 'Reference unavailable' : reference;
+  }
+
+  function stockProductKey(lot) {
+    if (!lot.source_output_id || !lot.process_id) return lot.id;
+    return JSON.stringify([lot.process_id, lot.source_output_id, lot.stage, lot.unit]);
+  }
 
   // Errors go to the page's one error line; console too, so the screenshot harness sees them.
   // A "Loading…" placeholder ([data-loading]) still on the page when something fails never
@@ -124,7 +131,7 @@
 
   window.CustomsUI = {
     api: api, saveKey: saveKey, keepKeyAfter: keepKeyAfter, el: el, fmtDate: fmtDate, shortDate: shortDate, money: money, wholeMoney: wholeMoney, num: num,
-    qty: qty, amount: amount, dayMonth: dayMonth, todayIso: todayIso, daysUntil: daysUntil, plural: plural, slug: slug, failer: failer, markNotLoaded: markNotLoaded, fact: fact,
+    qty: qty, amount: amount, dayMonth: dayMonth, todayIso: todayIso, daysUntil: daysUntil, plural: plural, displayReference: displayReference, stockProductKey: stockProductKey, failer: failer, markNotLoaded: markNotLoaded, fact: fact,
     productImage: productImage, lotGroupImage: lotGroupImage, disambiguate: disambiguate,
   };
 })();

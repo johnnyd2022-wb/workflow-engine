@@ -67,6 +67,8 @@ class ExciseProductInput(JsonInput):
     excise_category: CleanText | None = Field(default=None, max_length=40)
     # The workflow that makes this product (IMG-COMPLIANT): links its photo by id, not by name.
     process_id: UUID | None = None
+    profile_id: UUID | None = None
+    output_id: UUID | None = None
 
 
 class VerificationContextInput(JsonInput):

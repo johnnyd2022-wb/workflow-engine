@@ -173,7 +173,7 @@
         items.push({ text: U.plural(p.removals, 'sale') + ' to another CCA: ' + p.reason.charAt(0).toLowerCase() + p.reason.slice(1) + '.', href: TRANSFERS, link: 'Record the movement' });
         return;
       }
-      items.push({ text: p.product + ': ' + p.reason + (p.removals ? ' (' + U.plural(p.removals, 'removal') + ' left out)' : ''), href: SETTINGS + '#product-' + U.slug(p.product) });
+      items.push({ text: p.product + ': ' + p.reason + (p.removals ? ' (' + U.plural(p.removals, 'removal') + ' left out)' : ''), href: SETTINGS + '?product=' + encodeURIComponent(p.product) });
     });
     if (!items.length) return null;
     var box = el('div', { className: 'customs-attention', role: 'note' });
@@ -316,7 +316,7 @@
         U.productImage(r.product_image_url),
         el('span', {}, [
           el('strong', { text: r.product }),
-          el('span', { className: 'customs-returns__meta', text: U.qty(r.quantity) + ' ' + r.unit + ' · ' + fmtDate(r.date) + (r.reference ? ' · ' + r.reference : '') }),
+          el('span', { className: 'customs-returns__meta', text: U.qty(r.quantity) + ' ' + r.unit + ' · ' + fmtDate(r.date) + (r.reference ? ' · ' + U.displayReference(r.reference) : '') }),
         ]),
       ]));
     });
@@ -340,7 +340,7 @@
       var perLot = !l.product_image_url && l.removals.some(function (r) { return r.product_image_url; });
       if (perLot) ul.className = 'customs-breakdown__lots';
       l.removals.forEach(function (r) {
-        var text = fmtDate(r.date) + ' · ' + (kinds[r.kind] || r.kind) + ' · ' + r.quantity + (r.batch ? ' from ' + r.batch : '') + ' at ' + r.abv_percent + '% · ' + r.reference + (r.customer ? ' · ' + r.customer : '') + ' · ' + r.lal + ' LAL';
+        var text = fmtDate(r.date) + ' · ' + (kinds[r.kind] || r.kind) + ' · ' + r.quantity + (r.batch ? ' from ' + r.batch : '') + ' at ' + r.abv_percent + '% · ' + U.displayReference(r.reference) + (r.customer ? ' · ' + r.customer : '') + ' · ' + r.lal + ' LAL';
         ul.append(perLot
           ? el('li', { className: 'product-image-heading' }, [U.productImage(r.product_image_url), el('span', { text: text })])
           : el('li', { text: text }));
@@ -350,7 +350,7 @@
     if ((d.adjustments || []).length) {
       det.append(el('h4', { text: 'Carried in from lodged periods' }));
       var adj = el('ul');
-      d.adjustments.forEach(function (a) { adj.append(el('li', { text: a.product + ': ' + a.quantity + ' on ' + fmtDate(a.date) + ' (' + a.reference + '), ' + a.lal + ' LAL, belongs to ' + a.belongs_to_label + ' but was recorded after it was lodged' })); });
+      d.adjustments.forEach(function (a) { adj.append(el('li', { text: a.product + ': ' + a.quantity + ' on ' + fmtDate(a.date) + ' (' + U.displayReference(a.reference) + '), ' + a.lal + ' LAL, belongs to ' + a.belongs_to_label + ' but was recorded after it was lodged' })); });
       det.append(adj);
     }
     return det;

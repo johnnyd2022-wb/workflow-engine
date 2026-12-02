@@ -154,11 +154,11 @@ def world(browser, app_url, fresh_user):
     for n, lot in enumerate(lots):
         invoice = XeroInvoice(
             org_id=org_id,
-            xero_invoice_id=f"inv-{uuid.uuid4()}",
+            xero_invoice_id=str(uuid.uuid4()),
             xero_tenant_id="e2e",
             invoice_type="ACCREC",
             status="AUTHORISED",
-            invoice_number=f"INV-E2E-PHOTO-{n}",
+            invoice_number=f"INV-E2E-PHOTO-{n}" if n else None,
             date=sold_on,
         )
         db.add(invoice)
@@ -187,7 +187,14 @@ def world(browser, app_url, fresh_user):
         )
     )
     db.commit()
-    yield {"page": page, "gin": gin, "vodka": vodka, "harbour": harbour, "island": island}
+    yield {
+        "page": page,
+        "gin": gin,
+        "vodka": vodka,
+        "harbour": harbour,
+        "island": island,
+        "workflows": (harbour_pid, island_pid),
+    }
     context.close()
 
 
@@ -235,6 +242,7 @@ def test_ac9_excise_entry_shows_each_lots_own_photo_and_the_returns(world):
         _assert_loaded(lots.nth(n).locator(".product-image img"))
     sources = lots.locator("img").evaluate_all("images => images.map(i => i.getAttribute('src'))")
     assert len(set(sources)) == 2
+    expect(lots.filter(has_text="Reference unavailable")).to_have_count(1)
     returned = page.locator("[data-excise-returns] li", has_text=gin)
     expect(returned).to_contain_text("2 bottles")
     _assert_loaded(returned.locator(".product-image img"))
@@ -267,4 +275,38 @@ def test_ac6_ac15_np3_summary_lists_each_workflows_product_told_apart(world):
     _placeholder_only(section.locator(".np3-product", has_text=vodka).locator(".product-image"))
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     _no_ids_shown(page)
+    assert_clean_page(page)
+
+
+def test_same_named_stock_without_photos_still_has_two_workflow_rows(world):
+    page, gin = world["page"], world["gin"]
+    for process_id in world["workflows"]:
+        response = page.request.delete(f"/api/core/processes/{process_id}/product-image", headers=csrf_headers(page))
+        assert response.ok, response.text()
+    page.goto("/compliant/nz-alcohol/customs/stock")
+    for workflow in (world["harbour"], world["island"]):
+        row = page.locator("[data-stock-places] .customs-place__list li", has_text=f"{workflow} – {gin}")
+        expect(row).to_have_count(1)
+        _placeholder_only(row.locator(".product-image"))
+    _no_ids_shown(page)
+    assert_clean_page(page)
+
+
+def test_colliding_product_names_keep_unique_fields_and_mark_the_saved_card(world):
+    page = world["page"]
+    tag = uuid.uuid4().hex[:6]
+    _workflow(page, "First recipe", f"Dry Gin {tag}", photo=None)
+    _workflow(page, "Second recipe", f"Dry-Gin {tag}", photo=None)
+    page.goto("/compliant/nz-alcohol/customs/settings")
+    cards = page.locator(".customs-product").filter(has_text=tag)
+    expect(cards).to_have_count(2)
+    ids = cards.evaluate_all(
+        "cards => cards.flatMap(card => [...card.querySelectorAll('[id]'), card].map(el => el.id))"
+    )
+    assert len(set(ids)) == len(ids)
+    second = cards.filter(has_text=f"Dry-Gin {tag}")
+    second.get_by_label("Pack size in mL", exact=False).fill("700")
+    second.get_by_role("button", name="Save").click()
+    expect(second).to_have_class(re.compile(r"customs-product--saved"))
+    expect(cards.filter(has_text=f"Dry Gin {tag}")).not_to_have_class(re.compile(r"customs-product--saved"))
     assert_clean_page(page)

@@ -48,6 +48,7 @@ class AlcoholProductProfile(Base):
     # The workflow whose final output this product is (IMG-COMPLIANT): identity by id, never by name.
     # NULL until linked; the product then shows Core's photo placeholder.
     process_id = Column(UUID(as_uuid=True), nullable=True)
+    output_id = Column(UUID(as_uuid=True), nullable=True)
     is_active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)

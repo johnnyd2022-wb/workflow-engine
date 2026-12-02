@@ -135,10 +135,8 @@
       ]);
       var pos = both[0];
       var images = {};
-      var workflows = {};
       (both[1].inventory_items || both[1].items || []).forEach(function (i) {
         if (i.product_image_url) images[i.id] = { url: i.product_image_url, id: i.product_image_id };
-        if (i.process_name) workflows[i.id] = i.process_name;
       });
       var wrap = page.querySelector('[data-stock-places]'); wrap.replaceChildren();
       var places = pos.places || [];
@@ -150,10 +148,8 @@
         place.lots.forEach(function (lot) {
           if (LIBRARY.test(lot.name)) { library.push({ place: place, lot: lot }); return; }
           var label = lot.name.replace(/ - final product$/i, '') + (lot.stage === 'In progress' ? ' (in progress)' : '');
-          // Lots of one name made by different workflows are different products: the key carries
-          // the photo's id (one per workflow), never just the name (IMG-COMPLIANT).
-          var key = label + '\u0000' + ((images[lot.id] || {}).id || '');
-          var p = byProduct[key] = byProduct[key] || { label: label, workflow: workflows[lot.id] || '', qty: 0, unit: lot.unit, lots: 0, ids: [] };
+          var key = U.stockProductKey(lot);
+          var p = byProduct[key] = byProduct[key] || { label: label, workflow: lot.process_name || '', qty: 0, unit: lot.unit, lots: 0, ids: [] };
           p.qty += Number(lot.quantity); p.lots += 1; p.ids.push(lot.id);
         });
         var rows = Object.keys(byProduct).map(function (key) { return byProduct[key]; });

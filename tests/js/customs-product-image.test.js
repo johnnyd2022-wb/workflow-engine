@@ -51,3 +51,19 @@ test('ac15: colliding stock labels gain their workflow, then a number; others st
   ]);
   assert.ok(rows.every((r) => !('wider' in r)));
 });
+
+test('stock identity survives a display rename and does not depend on photos', () => {
+  const original = { id: 'lot-a', process_id: 'gin', source_output_id: 'bottled', stage: 'Finished', unit: 'bottles', name: 'Gin' };
+  assert.equal(U.stockProductKey(original), U.stockProductKey({ ...original, id: 'lot-b', name: 'Dry gin' }));
+  assert.notEqual(U.stockProductKey(original), U.stockProductKey({ ...original, process_id: 'other gin' }));
+  assert.notEqual(U.stockProductKey(original), U.stockProductKey({ ...original, unit: 'litres' }));
+  assert.notEqual(
+    U.stockProductKey({ ...original, source_output_id: null }),
+    U.stockProductKey({ ...original, id: 'lot-b', source_output_id: null }),
+  );
+});
+
+test('an excise reference displays a human fallback for a UUID and keeps invoice numbers', () => {
+  assert.equal(U.displayReference('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'), 'Reference unavailable');
+  assert.equal(U.displayReference('INV-0042'), 'INV-0042');
+});

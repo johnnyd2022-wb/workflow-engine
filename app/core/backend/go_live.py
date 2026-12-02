@@ -90,7 +90,7 @@ def _ordered_steps(session, org_id: UUID):
 def final_outputs_by_workflow(session, org_id: UUID) -> list[dict]:
     """Every workflow's final outputs, keyed by the workflow's id, never merged by name.
 
-    ``output_index`` is the output's position in the final step: an output has no id of its own.
+    ``output_id`` is available for workflows with recorded output IDs.
     """
     entries = []
     for process, ordered in _ordered_steps(session, org_id):
@@ -104,6 +104,7 @@ def final_outputs_by_workflow(session, org_id: UUID) -> list[dict]:
                 {
                     "process_id": process.id,
                     "output_index": index,
+                    "output_id": output.get("id"),
                     "workflow": process.name,
                     "step": last.name,
                     "name": output["name"].strip(),

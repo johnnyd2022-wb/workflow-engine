@@ -11,6 +11,7 @@ Names are only shown. When two shown names collide, the label is disambiguated
 pages get Core's authenticated URL, and the PDF embeds a small JPEG read through Core's repository.
 """
 
+from collections import defaultdict
 from collections.abc import Iterable
 from io import BytesIO
 from uuid import UUID
@@ -34,6 +35,10 @@ def final_outputs(session: Session, org_id: UUID) -> list[dict]:
     entries = final_outputs_by_workflow(session, org_id)
     for entry, label in zip(entries, disambiguate(entries), strict=True):
         entry["label"] = label
+        try:
+            entry["output_id"] = UUID(str(entry["output_id"]))
+        except ValueError:
+            entry["output_id"] = None
     return entries
 
 
@@ -70,6 +75,45 @@ def disambiguate(entries: list[dict]) -> list[str]:
             label = f"{label} · {seen[label.casefold()]}"
         numbered.append(label)
     return numbered
+
+
+def linked_output(profile, workflow_outputs):
+    """Resolve a saved output key, with a single-output workflow fallback for older keys."""
+    if profile.output_id is None and len(workflow_outputs) != 1:
+        return None
+    matches = [output for output in workflow_outputs if output["output_id"] == profile.output_id]
+    return matches[0] if len(matches) == 1 else None
+
+
+def customs_product_rows(outputs, profiles):
+    """Pair a saved profile with its output by key, then assemble the legacy Customs name groups."""
+    by_workflow = defaultdict(list)
+    by_label = defaultdict(list)
+    for output in outputs:
+        by_workflow[output["process_id"]].append(output)
+        by_label[output["name"].casefold()].append(output)
+
+    linked = defaultdict(list)
+    legacy = defaultdict(list)
+    for profile in profiles:
+        if profile.process_id is None:
+            legacy[profile.inventory_name.strip().casefold()].append(profile)
+            continue
+        known_output = linked_output(profile, by_workflow[profile.process_id])
+        if known_output is None:
+            # Keep the saved profile editable. Its old label cannot identify a different workflow's output.
+            yield profile, None, []
+        else:
+            linked[known_output["name"].casefold()].append((profile, known_output))
+
+    for key, choices in by_label.items():
+        if key in linked:
+            for profile, output in linked[key]:
+                yield profile, output, choices
+        elif len(legacy[key]) == 1:
+            yield legacy[key][0], None, choices
+        else:
+            yield None, choices[0] if len(choices) == 1 else None, choices
 
 
 def workflow_image_urls(session: Session, org_id: UUID, process_ids: Iterable[UUID | None]) -> dict[UUID, str]:

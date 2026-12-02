@@ -20,9 +20,9 @@ import pytest
 from flask import g
 from PIL import Image
 from pypdf import PdfReader
-from sqlalchemy import text
 
-from app.core.db.migrations.versions.alcohol_product_workflow_001 import BACKFILL_SQL
+from app.core.db.migrations.versions.alcohol_product_workflow_001 import backfill_profiles
+from app.core.db.models.audit_log import AuditLog
 from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.organisation import Organisation
 from app.core.db.models.stock_location import StockLocation, StockTransfer
@@ -255,12 +255,59 @@ def test_ac13_renaming_the_workflow_or_its_output_keeps_the_same_photo(orgs):
     )
     assert renamed.status_code == 200, renamed.get_json()
 
-    rows = [row for row in _rows(client) if row["process_id"] == pid]
-    assert rows and all(_same_photo(client, row["product_image_url"], pid) for row in rows)
+    (row,) = _rows(client)
+    assert row["process_id"] == pid
+    assert row["configured"] and row["pack_volume_ml"] == "700"
+    assert row["name"] == "Harbour Gin Reserve 700 mL"
+    assert _same_photo(client, row["product_image_url"], pid)
     (product,) = client.get("/api/compliant/np3-audit").get_json()["products"]
     assert product["name"] == "Harbour Gin Reserve 700 mL" and _same_photo(client, product["product_image_url"], pid)
-    (line,) = client.get(SEPTEMBER).get_json()["draft"]["lines"]  # the lot keeps its batch, so its photo
+    (line,) = client.get(SEPTEMBER).get_json()["draft"]["lines"]
     assert _same_photo(client, line["product_image_url"], pid)
+
+    replacement, _ = _workflow(client, "New recipe", GIN, _photo("blue"))
+    rows = {row["name"]: row for row in _rows(client)}
+    assert not rows[GIN]["configured"]
+    assert _same_photo(client, rows[GIN]["product_image_url"], replacement)
+    assert rows[row["name"]]["profile_id"] == row["profile_id"]
+    saved = client.put(
+        PRODUCTS_API,
+        json={"name": row["name"], "profile_id": row["profile_id"], "process_id": pid, "pack_volume_ml": "710"},
+    )
+    assert saved.status_code == 200
+    assert next(p for p in _rows(client) if p["profile_id"] == row["profile_id"])["pack_volume_ml"] == "710"
+
+
+def test_workflow_choice_accepts_only_a_producer_and_is_audited(orgs):
+    db, org, client = orgs["db"], orgs["a"], orgs["client_a"]
+    gin, _ = _workflow(client, "Gin workflow", GIN, _photo())
+    vodka, _ = _workflow(client, "Vodka workflow", VODKA, _photo("blue"))
+    response = client.put(PRODUCTS_API, json={"name": GIN, "process_id": vodka})
+    assert response.status_code == 400
+    saved = client.put(PRODUCTS_API, json={"name": GIN, "process_id": gin})
+    assert saved.status_code == 200
+    profile_id = UUID(saved.get_json()["saved_profile_id"])
+    assert (
+        client.put(PRODUCTS_API, json={"name": GIN, "profile_id": str(profile_id), "process_id": vodka}).status_code
+        == 400
+    )
+    event = db.query(AuditLog).filter_by(org_id=org.id, entity_id=profile_id).one()
+    assert event.meta_data["process_id"] == gin
+
+
+def test_backfill_casefolds_like_the_choices_api(orgs):
+    db, org, client = orgs["db"], orgs["a"], orgs["client_a"]
+    _workflow(client, "Traditional", "Straße", _photo())
+    _workflow(client, "Modern", "STRASSE", _photo("blue"))
+    profile = AlcoholProductProfile(org_id=org.id, inventory_name="Straße", product_type="spirits")
+    db.add(profile)
+    db.commit()
+    backfill_profiles(db.connection(), org.id)
+    db.commit()
+    db.refresh(profile)
+    assert profile.process_id is None
+    (row,) = _rows(client)
+    assert row["product_image_url"] is None and len(row["workflows"]) == 2
 
 
 def test_ac14_backfill_links_only_unambiguous_legacy_profiles(orgs):
@@ -272,7 +319,7 @@ def test_ac14_backfill_links_only_unambiguous_legacy_profiles(orgs):
         db.add(AlcoholProductProfile(org_id=org.id, inventory_name=name.upper(), product_type="spirits"))
     db.commit()
 
-    db.execute(text(BACKFILL_SQL), {"org_id": str(org.id)})
+    backfill_profiles(db.connection(), org.id)
     db.commit()
 
     linked = {
