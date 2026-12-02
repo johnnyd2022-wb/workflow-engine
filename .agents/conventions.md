@@ -144,6 +144,25 @@ and the factories, not the `tests/unit/<slug>/` shape in `new-feature`'s SKILL.m
   dumping ground) — confirmed by `app/utils/` holding only genuinely global things
   (`config_loader.py`) versus `app/core/utils/` and per-feature dirs holding the rest.
 
+## 7a. IDs, not names (AUDIT-NAME-AS-ID, founder's rule of 2026-12-01)
+
+- **A name is display text, never an identifier.** Joins, lookups, matching, dedupe, resolution and cache
+  keys use UUIDs and foreign keys: a lot by its id or `source_output_id`, a product by its workflow output
+  id, a customer by its contact id. Two products can share a name and any of them can be renamed.
+  `consume_final_product_fifo` draining stock by product name is the cautionary case
+  (`app/core/db/repositories/inventory_repo.py:456`, wb NAMEID-FIFO).
+- **Legitimate name matches say so.** A uniqueness check on a display name, a search over what a person
+  typed, or an import that refuses an ambiguous match is fine; it carries
+  `# nosemgrep: name-as-identifier-filter -- <reason>` (e.g. `app/features/inventory/suppliers.py:138`).
+  The advisory rules are `.semgrep/advisory/ids-not-names.yml`.
+- **No UUID in text a person reads**: HTML text, `title`/`aria-*`/`alt`/`placeholder`, PDFs, CSVs, emails.
+  APIs, URLs and `data-*` attributes may carry ids. A missing name falls back to a word ("Unknown
+  owner"), never `|| x.id`: the blocking rule `ui-text-falls-back-to-id` (`.semgrep/rules/ids-not-names.yml`)
+  and `tests/test_no_uuid_in_rendered_text.py` enforce it. Scan new rendered output with `tests/uuid_text.py`.
+- **When labels collide, disambiguate the display** ("Workflow – Output"); never silently pick one
+  (`app/features/crm/services/sales_returns.py:172` does, wb NAMEID-RETURN-CONTACT).
+- The full sweep: `.agents/reports/audit/name-as-id-2026-12.md`.
+
 ## Open items for Johnny (from this pass, not silently changed)
 
 1. `g.org_id` vs `g.current_org_id` duplication (§3) — consider a repo-wide migration to

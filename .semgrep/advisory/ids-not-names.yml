@@ -1,0 +1,90 @@
+# IDs, not names (AUDIT-NAME-AS-ID, founder's rule of 2026-12-01; .agents/conventions.md §7a).
+#
+# A name, label or user-typed SKU is display text. Two products can share one, and a rename
+# silently re-points everything keyed on it. Joins, lookups, matching, dedupe and cache keys use
+# UUIDs and foreign keys. The full sweep, with every hit sized and classified, is
+# .agents/reports/audit/name-as-id-2026-12.md.
+#
+# These rules are advisory (INFO) and live outside .semgrep/rules/ for the same reason as
+# performance.yml here: the blocking `semgrep` job's `--error` fails on any severity, and on day
+# one they fire on findings that change stock, sales or compliance behaviour to fix (wb tasks
+# NAMEID-*). They run in the non-blocking `semgrep_perf_advisory` job (it scans this whole
+# directory) and are proven on fixtures by `scripts/rule_candidates.py verify`. A legitimate use
+# (a uniqueness check on a display name, matching a person's search text, an import that refuses
+# an ambiguous match) carries `# nosemgrep: <rule-id>` with a one-line reason. Promote a rule into
+# .semgrep/rules/ once its open findings are fixed or suppressed: it must then have zero findings.
+
+rules:
+
+  - id: name-as-identifier-filter
+    languages: [python]
+    severity: INFO
+    message: >
+      Rows are being found by a display name ($M.$F). Names collide and get renamed, so this can
+      pick the wrong row, or more than one. Filter on the UUID or foreign key (for stock, the lot's
+      id or `source_output_id`; for a product profile, the workflow output's id). If this is a
+      uniqueness check on a display name or a search over what a person typed, say so with
+      `# nosemgrep: name-as-identifier-filter -- <reason>`.
+    metadata:
+      category: correctness
+      fixture: name-as-identifier-filter
+      references:
+        - .agents/reports/audit/name-as-id-2026-12.md
+    paths:
+      exclude:
+        - "app/core/db/migrations/"
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: $Q.filter(..., $M.$F == $X, ...)
+              - pattern: $Q.filter(..., $X == $M.$F, ...)
+              - pattern: $Q.filter(..., $M.$F.in_($X), ...)
+              - pattern: $Q.filter(..., $FN.lower($M.$F) == $X, ...)
+              - pattern: $Q.where(..., $M.$F == $X, ...)
+          # A model class (`InventoryItem.name`), not a dialect's or a table object's `.name`.
+          - metavariable-regex:
+              metavariable: $M
+              regex: ^[A-Z]\w*$
+          - metavariable-regex:
+              metavariable: $F
+              regex: ^(name|title|label|sku|inventory_name|product_name|biz_e_product_name|display_name|display_label)$
+      - pattern: $Q.filter_by(..., name=$X, ...)
+      - pattern: $Q.filter_by(..., inventory_name=$X, ...)
+      - pattern: $Q.filter_by(..., product_name=$X, ...)
+      - pattern: $Q.filter_by(..., biz_e_product_name=$X, ...)
+
+  - id: name-keyed-lookup-dict
+    languages: [python]
+    severity: INFO
+    message: >
+      A lookup keyed on a display name: two rows with one name collapse into one entry and a
+      renamed row stops matching. Key it on the row's UUID (or the foreign key you resolve
+      through). If the dict only groups rows for display, or the key is a person's search text,
+      say so with `# nosemgrep: name-keyed-lookup-dict -- <reason>`.
+    metadata:
+      category: correctness
+      fixture: name-keyed-lookup-dict
+      references:
+        - .agents/reports/audit/name-as-id-2026-12.md
+    paths:
+      exclude:
+        - "app/core/db/migrations/"
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: "{$X.$F: $V for $X in $IT}"
+              - pattern: "{$X.$F: $V for $X in $IT if $C}"
+              - pattern: "{$X.$F.$NORM(): $V for $X in $IT}"
+              - pattern: "{$X.$F.$NORM(): $V for $X in $IT if $C}"
+              - pattern: $D[$X.$F].append(...)
+              - pattern: $D.setdefault($X.$F, ...)
+          - metavariable-regex:
+              metavariable: $F
+              regex: ^(name|title|label|sku|inventory_name|product_name|biz_e_product_name|display_name)$
+      - patterns:
+          - pattern-either:
+              - pattern: "{$X[$K]: $V for $X in $IT}"
+              - pattern: "{$X[$K].$NORM(): $V for $X in $IT}"
+          - metavariable-regex:
+              metavariable: $K
+              regex: ^["'](name|title|label|sku|inventory_name|product_name|biz_e_product_name)["']$

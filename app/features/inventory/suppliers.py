@@ -135,6 +135,7 @@ def _add(session: Session, org_id: UUID, actor_id: UUID | None, values: dict[str
     if not name:
         raise SupplierError("Supplier name is required")
     exists = (
+        # nosemgrep: name-as-identifier-filter -- uniqueness check, backed by uq_suppliers_org_name_lower
         session.query(Supplier.id).filter(Supplier.org_id == org_id, func.lower(Supplier.name) == name.lower()).first()
     )
     if exists:
@@ -173,6 +174,7 @@ def update_supplier(
     values = clean_fields(data)
     if values.get("name") and values["name"].lower() != supplier.name.lower():
         clash = (
+            # nosemgrep: name-as-identifier-filter -- uniqueness check on rename, backed by uq_suppliers_org_name_lower
             session.query(Supplier.id)
             .filter(Supplier.org_id == org_id, func.lower(Supplier.name) == values["name"].lower())
             .first()

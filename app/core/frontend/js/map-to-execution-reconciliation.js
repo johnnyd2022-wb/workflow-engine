@@ -223,7 +223,7 @@
       processesList.forEach(function (p) {
         var opt = document.createElement('option');
         opt.value = p.id;
-        opt.textContent = p.name || p.id || '—';
+        opt.textContent = p.name || 'Untitled workflow';
         getEl('map-to-exec-process').appendChild(opt);
       });
     });

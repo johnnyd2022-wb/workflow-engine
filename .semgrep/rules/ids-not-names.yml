@@ -1,0 +1,42 @@
+# IDs, not names: the display half (AUDIT-NAME-AS-ID; .agents/conventions.md §7a).
+#
+# Ids may travel in APIs, URLs and data-* attributes, never in text a person reads. The common way
+# one leaks is a fallback: `name || id` puts a UUID on screen the moment a name is missing. Show a
+# plain word instead ("Unknown owner", "Untitled workflow"). Server-rendered pages and the PDF
+# builders are held to the same rule by tests/test_no_uuid_in_rendered_text.py.
+#
+# Blocking: it had zero findings on app/ once the three fallbacks the audit found were fixed. Its
+# fixtures are proven by `scripts/rule_candidates.py verify` (semgrep_learned_rules).
+
+rules:
+
+  - id: ui-text-falls-back-to-id
+    languages: [javascript]
+    severity: ERROR
+    message: >
+      This text falls back to an id ($O.$ID) when the name is missing, so a person sees a UUID.
+      Fall back to a plain word ("Unknown owner", "Untitled") instead; keep the id in a data-*
+      attribute or the URL if code needs it.
+    metadata:
+      category: correctness
+      fixture: ui-text-falls-back-to-id
+      references:
+        - .agents/reports/audit/name-as-id-2026-12.md
+    patterns:
+      - pattern-either:
+          - pattern: $EL.textContent = <... $A || $O.$ID ...>
+          - pattern: $EL.innerText = <... $A || $O.$ID ...>
+          - pattern: $EL.title = <... $A || $O.$ID ...>
+          - pattern: document.createTextNode(<... $A || $O.$ID ...>)
+          - patterns:
+              - pattern: $EL.setAttribute($ATTR, <... $A || $O.$ID ...>)
+              - metavariable-regex:
+                  metavariable: $ATTR
+                  regex: ^["'](title|aria-label|aria-description|alt|placeholder)["']$
+      - metavariable-regex:
+          metavariable: $ID
+          regex: ^(id|uuid|[a-z]+_id)$
+      # Codes that are words, not UUIDs: a system finding's check, a framework control.
+      - metavariable-regex:
+          metavariable: $ID
+          regex: ^(?!check_id$|control_id$)
