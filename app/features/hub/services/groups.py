@@ -100,6 +100,7 @@ def list_groups(db: Session, viewer: Viewer, *, status: str = "active") -> dict:
 
 def create(db: Session, viewer: Viewer, *, name: str, category: str, description: str | None) -> dict:
     duplicate = (
+        # nosemgrep: name-as-identifier-filter -- uniqueness check on a new group's display name
         db.query(HubGroup.id)
         .filter(func.lower(HubGroup.name) == name.lower(), HubGroup.status.in_(("active", "proposed")))
         .first()

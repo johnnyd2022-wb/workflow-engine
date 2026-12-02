@@ -152,6 +152,7 @@ def save_site(session, org_id, data, site=None):
         setattr(site, key, value)
     if not site.name:
         raise SiteScopeError("Give the site a name")
+    # nosemgrep: name-as-identifier-filter -- uniqueness check, backed by uq_sites_org_name
     duplicate = session.query(Site).filter(Site.org_id == org_id, func.lower(Site.name) == site.name.lower()).all()
     if any(row.id != site.id for row in duplicate):
         raise SiteScopeError("A site with that name already exists")
@@ -284,6 +285,7 @@ def site_named(session, org_id, name):
     if not wanted:
         return None
     return (
+        # nosemgrep: name-as-identifier-filter -- resolves a site a person typed in an import file; uq_sites_org_name makes it unambiguous
         session.query(Site)
         .filter(Site.org_id == org_id, Site.is_active.is_(True), func.lower(Site.name) == wanted)
         .one_or_none()

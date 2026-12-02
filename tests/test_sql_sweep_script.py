@@ -69,6 +69,20 @@ def _admin_db(name: str) -> dict:
     }
 
 
+def _wait_for_no_connections(admin, name: str, timeout: float = 10.0) -> None:
+    import time
+
+    deadline = time.monotonic() + timeout
+    while True:
+        with admin.cursor() as cur:
+            cur.execute("SELECT count(*) FROM pg_stat_activity WHERE datname = %s", (name,))
+            if cur.fetchone()[0] == 0:
+                return
+        if time.monotonic() > deadline:
+            raise AssertionError(f"{name} still has connections after {timeout}s")
+        time.sleep(0.05)
+
+
 def test_never_drops_a_db_it_did_not_create_or_that_is_in_use():
     """m1 (MR !784): a --worker naming someone else's DB, or a DB with live connections, fails loudly."""
     import uuid
@@ -99,6 +113,9 @@ def test_never_drops_a_db_it_did_not_create_or_that_is_in_use():
                 cur.execute("SELECT 1")
         finally:
             other.close()
+        # close() returns before the server backend has exited; wait until Postgres no longer
+        # lists the connection, or the next step can still see it as live (flaky on busy CI).
+        _wait_for_no_connections(admin, db["name"])
         # Idle and marked: the sweep may recreate it, and the new one carries the mark.
         sql_sweep.create_private_db(db)
         with admin.cursor() as cur:
