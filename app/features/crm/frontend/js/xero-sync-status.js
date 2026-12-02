@@ -19,6 +19,7 @@ function xeroSyncStatus() {
     disabledMessage: '',
     state: 'idle',
     lastSuccessAt: null,
+    lastFinishedAt: null,
     errorText: '',
     stale: false,
     pressing: false,
@@ -58,15 +59,21 @@ function xeroSyncStatus() {
     },
 
     async load() {
-      var before = this.state;
+      var changed = false;
       try {
         var data = await CRMAPI.getXeroStatus();
         var sync = (data && data.sync) || null;
         if (!sync) { this.loaded = true; return; }
         this.enabled = sync.enabled !== false;
         this.disabledMessage = sync.disabled_message || '';
-        this.state = sync.state || 'idle';
+        var nextState = sync.state || 'idle';
+        var nextFinished = sync.last_finished_at || null;
+        var finishedSinceLoad = this.loaded && nextFinished &&
+          (!this.lastFinishedAt || Date.parse(nextFinished) > Date.parse(this.lastFinishedAt));
+        changed = finishedSinceLoad || (this.state !== 'idle' && nextState === 'idle');
+        this.state = nextState;
         this.lastSuccessAt = sync.last_success_at ? new Date(sync.last_success_at) : null;
+        this.lastFinishedAt = nextFinished;
         this.errorText = sync.error || '';
         this.stale = sync.stale === true;
       } catch (e) {
@@ -74,7 +81,7 @@ function xeroSyncStatus() {
       } finally {
         this.loaded = true;
       }
-      if (before !== 'idle' && this.state === 'idle') {
+      if (changed) {
         window.dispatchEvent(new CustomEvent('xero-synced'));
       }
       this.schedule();

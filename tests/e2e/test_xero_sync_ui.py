@@ -106,6 +106,31 @@ def test_sync_now_queues_shows_syncing_then_last_synced_without_a_reload(xero, s
     assert sorted(set(xero)) == ["contacts", "credit_notes", "invoices"]
 
 
+def test_an_idle_page_refreshes_when_a_background_sync_finished_between_status_reads(xero, sales_page, db, org):
+    from app.features.xero_sync.services.queue import enqueue_sync
+
+    page = sales_page
+    _connect(db, org.id)
+    _synced(db, org.id, minutes_ago=42)
+    page.goto(INTEGRATIONS)
+    expect(_line(page)).to_have_text("Last synced from Xero: 42 min ago")
+    page.evaluate("""
+        () => {
+            window.reviewSyncEvents = 0;
+            window.addEventListener('xero-synced', () => window.reviewSyncEvents++);
+        }
+    """)
+
+    enqueue_sync(db, org.id, "incremental", triggered_by="scheduled")
+    db.commit()
+    XeroSyncWorker(settings=XeroSyncSettings(enabled=True)).run_pending(org_ids=[org.id])
+    assert sorted(set(xero)) == ["contacts", "credit_notes", "invoices"]
+    # The Pulse hint and disabled-Pulse fallback call this same status loader from idle.
+    page.evaluate("() => Alpine.$data(document.querySelector('[data-xero-sync]')).load()")
+    expect(_line(page)).to_have_text("Last synced from Xero: just now")
+    assert page.evaluate("window.reviewSyncEvents") == 1
+
+
 def test_a_failed_run_shows_plain_words_not_the_error(xero, sales_page, db, org, monkeypatch):
     page = sales_page
     _connect(db, org.id)

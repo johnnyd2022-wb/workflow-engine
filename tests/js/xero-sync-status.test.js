@@ -100,3 +100,15 @@ test('a 409 from Sync now (switched off since the page loaded) explains itself',
   assert.equal(line.enabled, false);
   assert.equal(line.shownError, 'Xero sync is switched off on this server.');
 });
+
+test('an idle page reloads its lists if a scheduled sync completes between status polls', async () => {
+  const { line, events } = makeLine({
+    statuses: [
+      idle({ last_success_at: '2026-01-01T10:00:00Z', last_finished_at: '2026-01-01T10:00:00Z' }),
+      idle({ last_success_at: '2026-01-01T11:00:00Z', last_finished_at: '2026-01-01T11:00:00Z' }),
+    ],
+  });
+  await line.load();
+  await line.load();
+  assert.deepEqual(events, ['xero-synced']);
+});
