@@ -52,13 +52,17 @@ class CrmMapping:
         """Identity the server uses to reject duplicates: name and phrase, ignoring case."""
         return (self.biz_e_product_name.casefold(), self.xero_description_pattern.casefold())
 
-    def payload(self) -> dict[str, Any]:
-        return {
+    def payload(self, source_output_id: str | None = None) -> dict[str, Any]:
+        body = {
             "biz_e_product_name": self.biz_e_product_name,
             "xero_description_pattern": self.xero_description_pattern,
             "match_type": self.match_type,
             "notes": self.notes,
         }
+        if source_output_id:
+            # The product by identity, its workflow output: sales draw stock by it (NAMEID-FIFO).
+            body["biz_e_source_output_id"] = source_output_id
+        return body
 
 
 @dataclass(frozen=True)
@@ -162,22 +166,42 @@ def replay_crm_config(client: Any, manifest: CrmManifest) -> dict[str, int]:
     """
     # Refuse a mapping to a product the tenant does not have: the API would accept it and it
     # would simply never match, which is the failure this replay exists to prevent.
-    products = {
-        str(option.get("name") or "").strip().casefold()
-        for option in client.get("/api/crm/final-products").get("final_products", [])
-    }
+    # The manifest names products; a mapping must carry the product's identity, its workflow
+    # output (NAMEID-FIFO). A name made by more than one workflow is refused, never guessed.
+    outputs: dict[str, set[str]] = {}
+    for option in client.get("/api/crm/final-products").get("final_products", []):
+        name = str(option.get("name") or "").strip().casefold()
+        # nosemgrep: name-keyed-lookup-dict -- an import resolving a manifest's names; ambiguity is refused below
+        found = outputs.setdefault(name, set())
+        if option.get("source_output_id"):
+            found.add(str(option["source_output_id"]))
     unknown = sorted(
-        {m.biz_e_product_name for m in manifest.mappings if m.biz_e_product_name.casefold() not in products}
+        {m.biz_e_product_name for m in manifest.mappings if m.biz_e_product_name.casefold() not in outputs}
     )
     if unknown:
         raise CrmReplayError(f"CRM manifest maps to final product(s) that do not exist in the target: {unknown}")
+    unresolved = sorted(
+        {m.biz_e_product_name for m in manifest.mappings if len(outputs[m.biz_e_product_name.casefold()]) != 1}
+    )
+    if unresolved:
+        raise CrmReplayError(
+            "CRM manifest maps to final product(s) with no single workflow output in the target "
+            f"(none, or more than one workflow makes that name): {unresolved}"
+        )
 
     client.put("/api/crm/traceability-config", dict(manifest.traceability_config))
 
     existing = client.get("/api/crm/product-mappings").get("product_mappings", [])
     to_create = missing_mappings(manifest, existing)
     if to_create:
-        client.post("/api/crm/product-mappings/bulk", {"mappings": [mapping.payload() for mapping in to_create]})
+        client.post(
+            "/api/crm/product-mappings/bulk",
+            {
+                "mappings": [
+                    mapping.payload(next(iter(outputs[mapping.biz_e_product_name.casefold()]))) for mapping in to_create
+                ]
+            },
+        )
     return {
         "config": 1,
         "mappings_created": len(to_create),

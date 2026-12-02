@@ -17,7 +17,9 @@
     .mt-pick input { padding: 6px 8px; border: 1px solid var(--border-default, #d1d5db); border-radius: 8px; font: inherit; width: 100%; }
     .mt-total { font-size: .86rem; font-variant-numeric: tabular-nums; }
     .mt-total--bad { color: #b42318; }
-    @media (max-width: 640px) { .mt-line { grid-template-columns: 1fr; } .mt-actions { justify-content: flex-start; } }
+    .mt-choose { display: flex; gap: 8px; align-items: center; justify-content: flex-end; width: 100%; }
+    .mt-select { flex: 1 1 auto; min-width: 0; max-width: 17rem; min-height: 0; height: auto; line-height: 1.3; padding: 5px 10px; border: 1px solid var(--border-default, #d1d5db); border-radius: 8px; font: inherit; font-size: .86rem; background: var(--surface-default, #fff); color: inherit; }
+    @media (max-width: 640px) { .mt-root { padding-bottom: calc(var(--spa-mobile-bottom-tab-height, 66px) + 16px + env(safe-area-inset-bottom, 0px)); } .mt-line { grid-template-columns: 1fr; } .mt-actions { justify-content: flex-start; } .mt-choose { flex-direction: column; align-items: stretch; } .mt-select { max-width: none; } .mt-choose button { justify-content: center; text-align: center; min-height: 40px; } }
   </style>
 {% endblock %}
 
@@ -26,7 +28,7 @@
 <script src="{{ url_for('crm.serve_crm_js', filename='matching.js') }}" defer data-alpine-component="crmMatching"></script>
 {# /matching/assign and /matching/run need sales.record (policy table) AND inventory.adjust (route check); can() is any-of, so ask twice. #}
 {% set can_pick = can('sales.record') and can('inventory.adjust') %}
-<div class="max-content crm-root" x-data="crmMatching()">
+<div class="max-content crm-root mt-root" x-data="crmMatching()">
   {% set crm_heading = "Batch matching" %}
   {% set crm_subtitle = "Which batch each sale came from, for recalls and stock" %}
   {% include "crm/_crm_banner.html" %}
@@ -54,7 +56,7 @@
   <template x-if="picker">
     <div class="crm-card mt-picker">
       <div class="mt-title">Choose batches for <span x-text="picker.line.invoice_number || 'this sale'"></span>
-        <span class="mt-meta" x-text="('· ' + (picker.line.product_name) + ' · needs ' + (picker.needed))"></span></div>
+        <span class="mt-meta" x-text="('· ' + productLabel(picker.line) + ' · needs ' + (picker.needed))"></span></div>
       <template x-for="b in picker.batches" :key="b.inventory_item_id">
         <div class="mt-pick">
           <span><strong x-text="b.batch || 'No batch ID'"></strong> <span class="mt-meta" x-text="('made ' + (fmtDate(b.made_on)))"></span></span>
@@ -77,8 +79,8 @@
     <div x-show="!toAssign.length" class="mt-meta" style="padding:14px 16px;">Nothing waiting.</div>
     <template x-for="line in toAssign" :key="line.invoice_id + line.line_key">
       <div class="mt-line">
-        <div><div class="mt-title" x-text="line.description || line.product_name"></div>
-          <div class="mt-meta" x-text="('' + (line.invoice_number || 'Invoice') + ' · ' + (fmtDate(line.invoice_date)) + ' · ' + (line.quantity) + ' × ' + (line.product_name))"></div></div>
+        <div><div class="mt-title" x-text="line.description || productLabel(line)"></div>
+          <div class="mt-meta" x-text="('' + (line.invoice_number || 'Invoice') + ' · ' + (fmtDate(line.invoice_date)) + ' · ' + (line.quantity) + ' × ' + productLabel(line))"></div></div>
         <div></div>
         <div class="mt-actions">{% if can_pick %}<button class="crm-btn crm-btn--primary crm-btn--sm" @click="openPicker(line)">Choose batch</button>{% endif %}</div>
       </div>
@@ -90,7 +92,7 @@
     <div x-show="!loading && !pending.length" class="mt-meta" style="padding:14px 16px;">Nothing to review.</div>
     <template x-for="line in pending" :key="line.invoice_id + line.line_key">
       <div class="mt-line">
-        <div><div class="mt-title"><span x-text="line.product_name"></span><span class="mt-flag" x-show="line.presold">Pre-sold</span></div>
+        <div><div class="mt-title"><span x-text="productLabel(line)"></span><span class="mt-flag" x-show="line.presold">Pre-sold</span></div>
           <div class="mt-meta" x-text="('' + (line.invoice_number || 'Invoice') + ' · ' + (fmtDate(line.invoice_date)))"></div></div>
         <div class="mt-meta"><template x-for="b in line.batches" :key="b.inventory_item_id"><div x-text="('' + (b.quantity) + ' ' + (b.unit) + ' from ' + (b.batch || 'unlabelled batch'))"></div></template>
           <div x-text="('Confirms itself ' + (fmtDate(line.review_due_at)))"></div></div>
@@ -109,14 +111,25 @@
     <template x-for="line in unmatched" :key="line.invoice_id + line.line_key">
       <div class="mt-line">
         <div><div class="mt-title" x-text="line.description || line.item_code || 'Unlabelled sale'"></div>
-          <div class="mt-meta" x-text="('' + (line.invoice_number || 'Invoice') + ' · ' + (fmtDate(line.invoice_date)) + ' · ' + (line.quantity || '—') + ' ' + (line.product_name || ''))"></div></div>
+          <div class="mt-meta" x-text="('' + (line.invoice_number || 'Invoice') + ' · ' + (fmtDate(line.invoice_date)) + ' · ' + (line.quantity || '—') + ' ' + (line.product_name ? productLabel(line) : ''))"></div></div>
         <div class="mt-meta" x-text="unmatchedReason(line)"></div>
         <div class="mt-actions">
+          {% if can('sales.manage') %}
+          <template x-if="line.reason === 'needs_product'">
+            <div class="mt-choose">
+              <select class="mt-select" x-model="productChoice[line.product_mapping_id]" :aria-label="('Product for ' + (line.description || 'this sale'))">
+                <option value="">Choose the product…</option>
+                <template x-for="p in products" :key="p.source_output_id"><option :value="p.source_output_id" x-text="p.label"></option></template>
+              </select>
+              <button class="crm-btn crm-btn--primary crm-btn--sm" @click="setProduct(line)" :disabled="!productChoice[line.product_mapping_id]">Save product</button>
+            </div>
+          </template>
+          {% endif %}
           {% if can_pick %}
           <button class="crm-btn crm-btn--primary crm-btn--sm" x-show="line.reason === 'awaiting_replay' || line.reason === 'allocation_mismatch'" @click="runNow()">Re-run matching</button>
           <button class="crm-btn crm-btn--primary crm-btn--sm" x-show="line.reason === 'awaiting_assignment'" @click="openPicker(line)">Choose batch</button>
           {% endif %}
-          <a class="crm-btn crm-btn--primary crm-btn--sm" x-show="line.reason !== 'awaiting_replay' &amp;&amp; line.reason !== 'allocation_mismatch' &amp;&amp; line.reason !== 'awaiting_assignment'" :href="fixLink(line)" x-text="fixLabel(line)"></a>
+          <a class="crm-btn crm-btn--primary crm-btn--sm" x-show="line.reason !== 'awaiting_replay' &amp;&amp; line.reason !== 'allocation_mismatch' &amp;&amp; line.reason !== 'awaiting_assignment' &amp;&amp; line.reason !== 'needs_product'" :href="fixLink(line)" x-text="fixLabel(line)"></a>
         </div>
       </div>
     </template>

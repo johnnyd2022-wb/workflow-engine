@@ -1143,11 +1143,14 @@ def get_matching_queue():
 @api_bp.route("/api/crm/matching/candidates", methods=["GET"])
 @requires_auth
 def get_matching_candidates():
-    product = (request.args.get("product") or "").strip()
-    if not product:
-        return jsonify({"error": "product is required"}), 400
+    # Batches of one product in stock, oldest first, for the owner to pick. The product is the
+    # workflow output its batches were made from (source_output_id), never a name: two workflows
+    # can make products with one name (wb NAMEID-FIFO).
+    output_id = _uuid_or_none((request.args.get("source_output_id") or "").strip())
+    if output_id is None:
+        return jsonify({"error": "source_output_id is required"}), 400
     try:
-        batches = _traceability().lot_candidates(UUID(g.org_id), product, site_id=request.args.get("site_id"))
+        batches = _traceability().lot_candidates(UUID(g.org_id), output_id, site_id=request.args.get("site_id"))
     except ValueError as error:
         db_session.rollback()
         return jsonify({"error": str(error)}), 400

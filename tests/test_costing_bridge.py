@@ -20,6 +20,7 @@ from app.core.db.models.inventory_item import InventoryType
 from app.core.db.models.user import UserRole
 from app.core.db.repositories.inventory_repo import InventoryRepository
 from tests.costing_helpers import D, complete, lot, new_org, price, produced_lots, purge, user_client, workflow
+from tests.product_outputs import link_product
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- fixture re-export
 from tests.test_costing_allocations import _record, _row, _sync_purchase
 from tests.test_costing_purchases import FULL_SCOPES, FakeXero, connect
@@ -286,7 +287,7 @@ def test_ac140_opening_plus_purchases_minus_closing_is_what_left_stock(world, db
     execution, (step,) = workflow(db, org.id, [[{"name": "Gin", "unit": "bottles"}]])
     complete(client, execution, step, [(juniper, 6, "kg")], [{"name": "Gin", "quantity": 10, "unit": "bottles"}])
     (gin,) = produced_lots(db, org.id, step.id)
-    InventoryRepository(db).consume_final_product_fifo(org.id, "Gin", "4")  # sold: 4 x $3
+    InventoryRepository(db).consume_final_product_fifo(org.id, link_product(db, org.id, "Gin"), "4")  # sold: 4 x $3
     sample(db, org, gin, 1)
     waste(client, gin, 1)
     InventoryRepository(db).set_inventory_item_quantity(gin.id, org.id, "3")  # counted: one fewer

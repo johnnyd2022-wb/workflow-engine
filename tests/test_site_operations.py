@@ -14,6 +14,7 @@ from app.core.db.site_guard import SiteScopeError
 from app.core.security.tenant_scope import unscoped
 from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 from tests.factories import InventoryItemFactory, ProcessFactory
+from tests.product_outputs import link_product
 from tests.test_sites import _add, _enable, flask_app, world  # noqa: F401 -- shared fixtures
 
 
@@ -60,7 +61,9 @@ def test_fifo_and_manual_sales_default_or_explicit_shipping_site(released, db):
             extra_data={"batch_number": 1},
         )
         repo = InventoryRepository(db)
-        assert repo.consume_final_product_fifo(org.id, "House Gin", "4")[0]["inventory_item_id"] == str(local.id)
+        assert repo.consume_final_product_fifo(org.id, link_product(db, org.id, "House Gin"), "4")[0][
+            "inventory_item_id"
+        ] == str(local.id)
         assert remote.quantity == 20
         with pytest.raises(ValueError, match="shipping site"):
             repo.consume_final_product_lot(org.id, remote.id, "1")
@@ -68,14 +71,16 @@ def test_fifo_and_manual_sales_default_or_explicit_shipping_site(released, db):
         assert repo.consume_final_product_lot(org.id, remote.id, "3", site_id=UUID(additional["id"]))[
             "inventory_item_id"
         ] == str(remote.id)
-        assert repo.consume_final_product_fifo(org.id, "House Gin", "2", site_id=UUID(additional["id"]))[0][
-            "inventory_item_id"
-        ] == str(remote.id)
-        candidates = SalesTraceabilityService(db).lot_candidates(org.id, "House Gin")
+        assert repo.consume_final_product_fifo(
+            org.id, link_product(db, org.id, "House Gin"), "2", site_id=UUID(additional["id"])
+        )[0]["inventory_item_id"] == str(remote.id)
+        candidates = SalesTraceabilityService(db).lot_candidates(org.id, link_product(db, org.id, "House Gin"))
         assert [row["inventory_item_id"] for row in candidates] == [str(local.id)]
         assert [
             row["inventory_item_id"]
-            for row in SalesTraceabilityService(db).lot_candidates(org.id, "House Gin", site_id=UUID(additional["id"]))
+            for row in SalesTraceabilityService(db).lot_candidates(
+                org.id, link_product(db, org.id, "House Gin"), site_id=UUID(additional["id"])
+            )
         ] == [str(remote.id)]
         assert str(local.site_id) == default["id"]
 
@@ -196,11 +201,14 @@ def test_xero_default_shipping_and_explicit_manual_rematch(released, db):
             db.commit()
 
             assert local.quantity == 8 and remote.quantity == 20
-            candidates = admin.get("/api/crm/matching/candidates", query_string={"product": "Gin"})
+            candidates = admin.get(
+                "/api/crm/matching/candidates", query_string={"source_output_id": str(link_product(db, org.id, "Gin"))}
+            )
             assert candidates.status_code == 200, candidates.get_json()
             assert [row["inventory_item_id"] for row in candidates.get_json()["batches"]] == [str(local.id)]
             candidates = admin.get(
-                "/api/crm/matching/candidates", query_string={"product": "Gin", "site_id": additional["id"]}
+                "/api/crm/matching/candidates",
+                query_string={"source_output_id": str(link_product(db, org.id, "Gin")), "site_id": additional["id"]},
             )
             assert candidates.status_code == 200, candidates.get_json()
             assert [row["inventory_item_id"] for row in candidates.get_json()["batches"]] == [str(remote.id)]

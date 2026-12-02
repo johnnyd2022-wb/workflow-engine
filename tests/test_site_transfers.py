@@ -22,6 +22,7 @@ from app.core.security.tenant_scope import unscoped
 from app.features.site_transfers import routes, service
 from app.features.sites.service import configure
 from tests.factories import InventoryItemFactory
+from tests.product_outputs import link_product
 from tests.test_site_operations import released  # noqa: F401
 from tests.test_sites import flask_app, world  # noqa: F401
 
@@ -111,7 +112,9 @@ def test_partial_receipt_exact_conservation_and_fifo(transfers, db):
         assert db.query(InventoryItem).filter(InventoryItem.org_id == org.id).count() == 1
         # Transit is not a candidate for either shipping site's FIFO.
         with pytest.raises(ValueError, match="Insufficient stock"):
-            InventoryRepository(db).consume_final_product_fifo(org.id, "House Gin", "1", site_id=UUID(additional["id"]))
+            InventoryRepository(db).consume_final_product_fifo(
+                org.id, link_product(db, org.id, "House Gin"), "1", site_id=UUID(additional["id"])
+            )
         db.rollback()
     with unscoped():
         service.receive(db, org.id, transfers[7], transfer["id"], str(uuid4()), {"quantity": "4"}, permit)

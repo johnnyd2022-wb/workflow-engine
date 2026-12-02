@@ -113,15 +113,20 @@ def _seed_exceptions(db, org_id, user) -> None:
         raise RuntimeError("demo seed: no sale of 2+ bottles to credit; the exception loop needs one")
     if returnable:
         allocation, invoice = returnable[0]
+        # The sale's own mapping, by id; else one for the sold lot's product by identity (NAMEID-FIFO).
         mapping = (
             db.query(ProductMapping)
-            .filter(ProductMapping.org_id == org_id, ProductMapping.biz_e_product_name == allocation.product_name)
+            .filter(ProductMapping.org_id == org_id, ProductMapping.id == allocation.product_mapping_id)
             .first()
+            if allocation.product_mapping_id
+            else None
         )
         if mapping is None:
+            sold_lot = db.get(InventoryItem, allocation.inventory_item_id)
             mapping = ProductMapping(
                 org_id=org_id,
                 biz_e_product_name=allocation.product_name,
+                biz_e_source_output_id=sold_lot.source_output_id if sold_lot is not None else None,
                 xero_description_pattern=allocation.product_name,
                 match_type="exact",
             )

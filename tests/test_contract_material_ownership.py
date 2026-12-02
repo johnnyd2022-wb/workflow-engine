@@ -24,6 +24,7 @@ from app.features.contract_manufacturing.services.materials import MaterialScope
 from app.features.contract_manufacturing.services.orders import ContractOrderService
 from app.features.site_transfers import routes as transfer_routes
 from tests.factories import InventoryItemFactory, ProcessFactory, UserFactory, grant_multi_site
+from tests.product_outputs import link_product
 from tests.test_compliant_routes import flask_app  # noqa: F401
 from tests.test_contract_orders import _customer, _login, _order, world  # noqa: F401
 
@@ -517,10 +518,11 @@ def test_unresolved_legacy_final_stock_excluded_from_sales_and_reversal(owned, d
     )
     db.commit()
     assert CRMService(db).list_final_products(org_id) == []
-    assert SalesTraceabilityService(db).lot_candidates(org_id, item.name) == []
+    product = item.source_output_id or link_product(db, org_id, item.name)
+    assert SalesTraceabilityService(db).lot_candidates(org_id, product) == []
     repo = InventoryRepository(db)
     with pytest.raises(ValueError):
-        repo.consume_final_product_fifo(org_id, item.name, "1")
+        repo.consume_final_product_fifo(org_id, product, "1")
     db.rollback()
     with pytest.raises(ValueError):
         repo.consume_final_product_lot(org_id, item.id, "1")

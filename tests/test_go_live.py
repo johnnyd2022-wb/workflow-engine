@@ -14,6 +14,7 @@ from app.core.db.repositories.user_repo import UserRepository
 from app.core.security.auth_service import AuthService
 from tests.dag_traversal_helpers import clear_org_synthetic_data
 from tests.factories import DEFAULT_TEST_PASSWORD
+from tests.product_outputs import link_product
 from tests.test_compliant_routes import _admin_client, flask_app  # noqa: F401 -- fixture re-export
 
 
@@ -179,11 +180,13 @@ def test_sales_before_go_live_are_reported_but_not_matched(db, flask_app):  # no
             inventory_type=InventoryType.FINAL_PRODUCT.value,
             supplier_batch_number="VAT60",
         )
+        gin = link_product(db, org.id, "Gin - final product")  # sales draw by identity (NAMEID-FIFO)
         db.commit()
         client.post(
             "/api/crm/product-mappings",
             json={
                 "biz_e_product_name": "Gin - final product",
+                "biz_e_source_output_id": str(gin),
                 "xero_description_pattern": "Gin 700ml",
                 "match_type": "exact",
             },

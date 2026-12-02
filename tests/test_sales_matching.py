@@ -19,6 +19,7 @@ from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 from tests.dag_traversal_helpers import clear_org_synthetic_data
 from tests.factories import DEFAULT_TEST_PASSWORD
+from tests.product_outputs import declare_output
 from tests.test_compliant_routes import _admin_client, flask_app  # noqa: F401 -- fixture re-export
 
 PRODUCT = "Gin - final product"
@@ -28,6 +29,8 @@ PRODUCT = "Gin - final product"
 def world(db, flask_app):  # noqa: F811
     org, client = _admin_client(db, flask_app)
     repo = InventoryRepository(db)
+    output_id = declare_output(db, org.id, PRODUCT)  # the product's identity (NAMEID-FIFO)
+    db.commit()
 
     def lot(batch, qty, bottled_on):
         item = repo.create_inventory_item(
@@ -38,6 +41,7 @@ def world(db, flask_app):  # noqa: F811
             inventory_type=InventoryType.FINAL_PRODUCT.value,
             supplier_batch_number=batch,
             purchase_date=bottled_on,
+            source_output_id=output_id,
             extra_data={"bottled_on": bottled_on.isoformat()},
             commit=True,
         )
@@ -101,9 +105,15 @@ def world(db, flask_app):  # noqa: F811
 
     client.post(
         "/api/crm/product-mappings",
-        json={"biz_e_product_name": PRODUCT, "xero_description_pattern": "Gin 700ml", "match_type": "exact"},
+        json={
+            "biz_e_product_name": PRODUCT,
+            "biz_e_source_output_id": str(output_id),
+            "xero_description_pattern": "Gin 700ml",
+            "match_type": "exact",
+        },
     )
     yield {
+        "output_id": str(output_id),
         "org": org,
         "client": client,
         "login_as": login_as,
@@ -170,7 +180,12 @@ def test_hybrid_reviews_loose_mappings_and_owner_can_confirm(world):
     world["mode"]("hybrid")
     world["client"].post(
         "/api/crm/product-mappings",
-        json={"biz_e_product_name": PRODUCT, "xero_description_pattern": "Wildflower", "match_type": "contains"},
+        json={
+            "biz_e_product_name": PRODUCT,
+            "biz_e_source_output_id": world["output_id"],
+            "xero_description_pattern": "Wildflower",
+            "match_type": "contains",
+        },
     )
     world["lot"]("VAT40", 10, date(2026, 9, 1))
     inv, line = world["invoice"](date(2026, 10, 1), "2", description="Whistlebird Wildflower 700ml - x1")
@@ -196,7 +211,7 @@ def test_manual_mode_waits_for_the_owner_to_pick_batches(world):
     assert [row["invoice_id"] for row in queue["to_assign"]] == [inv.xero_invoice_id]
     assert queue["to_assign"][0]["quantity"] == "6"
 
-    candidates = client.get(f"/api/crm/matching/candidates?product={PRODUCT}").get_json()["batches"]
+    candidates = client.get(f"/api/crm/matching/candidates?source_output_id={world['output_id']}").get_json()["batches"]
     assert [c["batch"] for c in candidates] == ["VAT40", "VAT44"]  # oldest first
 
     ref = {"invoice_id": inv.xero_invoice_id, "line_key": line.xero_line_item_id}
@@ -296,7 +311,12 @@ def test_sales_can_still_review_matching_without_moving_stock(world):
     world["mode"]("hybrid")
     world["client"].post(
         "/api/crm/product-mappings",
-        json={"biz_e_product_name": PRODUCT, "xero_description_pattern": "Wildflower", "match_type": "contains"},
+        json={
+            "biz_e_product_name": PRODUCT,
+            "biz_e_source_output_id": world["output_id"],
+            "xero_description_pattern": "Wildflower",
+            "match_type": "contains",
+        },
     )
     lot = world["lot"]("VAT40", 10, date(2026, 9, 1))
     inv, line = world["invoice"](date(2026, 10, 1), "2", description="Whistlebird Wildflower 700ml - x1")
@@ -305,7 +325,7 @@ def test_sales_can_still_review_matching_without_moving_stock(world):
     sales = world["login_as"]("sales")
     queue = sales.get("/api/crm/matching")
     assert queue.status_code == 200 and len(queue.get_json()["pending_review"]) == 1
-    assert sales.get(f"/api/crm/matching/candidates?product={PRODUCT}").status_code == 200
+    assert sales.get(f"/api/crm/matching/candidates?source_output_id={world['output_id']}").status_code == 200
     confirmed = sales.post(
         "/api/crm/matching/confirm", json={"invoice_id": inv.xero_invoice_id, "line_key": line.xero_line_item_id}
     )

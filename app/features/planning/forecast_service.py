@@ -83,7 +83,6 @@ def window_weeks(value) -> int:
 
 def sales_history(db, org_id: UUID, *, today: date) -> SalesHistory:
     """The last 52 weeks of sales, by workflow output."""
-    from app.features.crm.models.product_mapping import ProductMapping
     from app.features.crm.services.sales_sources import connected_sources, first_sale, sale_lines
 
     if not connected_sources(db, org_id):
@@ -91,15 +90,6 @@ def sales_history(db, org_id: UUID, *, today: date) -> SalesHistory:
     first = first_sale(db, org_id)
     history = SalesHistory(connected=True, has_year=first is not None and first <= today - YEAR)
     history.mapped_outputs = _mapped_outputs(db, org_id)
-    outputs: dict[str, set[str]] = {}
-    for name, output_id in (
-        db.query(ProductMapping.biz_e_product_name, ProductMapping.biz_e_source_output_id)
-        .filter(ProductMapping.org_id == org_id, ProductMapping.is_active.is_(True))
-        .all()
-    ):
-        outputs.setdefault(name, set())
-        if output_id is not None:
-            outputs[name].add(str(output_id))
     # Back to the org's first sale (at most 3 years) so each output's own first sale is known;
     # rates and seasons read the last 52 weeks plus last year's trailing window (at most 52 more).
     start = today - YEAR
@@ -107,17 +97,15 @@ def sales_history(db, org_id: UUID, *, today: date) -> SalesHistory:
         start = max(first, today - 3 * YEAR)
     lines, _ = sale_lines(db, org_id, start, today)
     for line in lines:
-        targets = outputs.get(line.product_name, set())
-        if len(targets) != 1:
+        # Each sale counts for the workflow output its own mapping sells (wb NAMEID-FIFO), never
+        # for whatever output another mapping with the same product name points at.
+        if line.source_output_id is None:
             if line.sold_on < today - YEAR:
                 continue  # only this year's unlinked sales are worth fixing
-            history.unmapped_products[line.product_name] = (
-                "Sold, but its product mapping has no workflow output"
-                if not targets
-                else "Sold, but its product mappings point at different workflow outputs"
-            )
+            # Keyed by name only to list each unlinked product once for display.
+            history.unmapped_products[line.product_name] = "Sold, but its product mapping has no workflow output"
             continue
-        output_id = next(iter(targets))
+        output_id = str(line.source_output_id)
         if line.sold_on < history.first_by_output.get(output_id, date.max):
             history.first_by_output[output_id] = line.sold_on
         if line.sold_on >= today - YEAR - timedelta(weeks=MAX_WINDOW_WEEKS):
