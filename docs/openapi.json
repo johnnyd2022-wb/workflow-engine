@@ -1905,8 +1905,31 @@
           "name": {
             "type": "string"
           },
+          "process_id": {
+            "description": "The recorded producing workflow.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "process_name": {
+            "description": "Display name of the recorded producing workflow.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "quantity": {
             "type": "string"
+          },
+          "source_output_id": {
+            "description": "The recorded workflow output, when known.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "stage": {
             "description": "Finished or In progress.",
