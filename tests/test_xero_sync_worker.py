@@ -1282,3 +1282,18 @@ def test_stale_heartbeat_does_not_reclaim_the_owner_of_a_live_org_lock(db, org):
         assert XeroSyncWorker(settings=ON).recover_stuck() == 0
     assert requests_for(db, org_id)[0].status == "running"
     assert XeroSyncWorker(settings=ON).recover_stuck() == 1
+
+
+@pytest.mark.parametrize("commit_that_fails", [1, 2])
+def test_org_lock_discards_the_physical_connection_if_lock_state_is_uncertain(commit_that_fails):
+    from unittest.mock import Mock
+
+    engine = Mock()
+    conn = engine.connect.return_value
+    conn.execute.return_value.scalar.return_value = True
+    conn.commit.side_effect = [None] * (commit_that_fails - 1) + [RuntimeError("lock commit failed")]
+    with pytest.raises(RuntimeError, match="lock commit failed"):
+        with runner.org_lock(engine, uuid4()) as taken:
+            assert taken
+    conn.invalidate.assert_called_once_with()
+    conn.close.assert_called_once_with()

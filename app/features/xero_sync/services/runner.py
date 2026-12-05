@@ -54,21 +54,26 @@ def org_lock_key(org_id: UUID) -> int:
 def org_lock(engine, org_id: UUID) -> Iterator[bool]:
     """Try the org's session-level advisory lock on a dedicated connection. Yields whether it was taken."""
     conn = engine.connect()
+    params = {"ns": _LOCK_NAMESPACE, "key": org_lock_key(org_id)}
     try:
-        taken = bool(
-            conn.execute(
-                text("SELECT pg_try_advisory_lock(:ns, :key)"), {"ns": _LOCK_NAMESPACE, "key": org_lock_key(org_id)}
-            ).scalar()
-        )
-        conn.commit()
+        try:
+            taken = bool(conn.execute(text("SELECT pg_try_advisory_lock(:ns, :key)"), params).scalar())
+            conn.commit()
+        except Exception:
+            # The server may have acquired the lock before the connection reported an error.
+            conn.invalidate()
+            raise
         try:
             yield taken
         finally:
             if taken:
-                conn.execute(
-                    text("SELECT pg_advisory_unlock(:ns, :key)"), {"ns": _LOCK_NAMESPACE, "key": org_lock_key(org_id)}
-                )
-                conn.commit()
+                try:
+                    conn.execute(text("SELECT pg_advisory_unlock(:ns, :key)"), params)
+                    conn.commit()
+                except Exception:
+                    # Discard the physical session so a pooled connection cannot retain the lock.
+                    conn.invalidate()
+                    raise
     finally:
         conn.close()
 
