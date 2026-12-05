@@ -19,7 +19,10 @@ def _jobs() -> dict[str, str]:
 
 def _excludes_nightly(body: str) -> bool:
     m = re.search(r"(?m)^  except:\n((?:    .*\n)+)", body)
-    return bool(m) and NIGHTLY in m.group(1)
+    if m and NIGHTLY in m.group(1):
+        return True
+    # First-match rules must deny this schedule before any branch allow rule.
+    return bool(re.search(rf"(?m)^  rules:\n    - if: {re.escape(NIGHTLY)}\n      when: never\s*$", body))
 
 
 def test_build_and_deploy_jobs_skip_the_nightly_pipeline():

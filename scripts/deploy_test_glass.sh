@@ -41,7 +41,7 @@ docker build --target test -f Dockerfile.multi -t "$IMAGE" .
 docker stop $(docker ps -aqf "name=^${NAME}$") 2>/dev/null || true
 docker rm $(docker ps -aqf "name=^${NAME}$") 2>/dev/null || true
 
-docker run -d --name "$NAME" -p "${PORT}:8001" --network workflow-observability \
+docker run -d --name "$NAME" -p "127.0.0.1:${PORT}:8001" --network workflow-observability \
     --restart unless-stopped --env-file "$ENV_FILE" \
     --label "glass.commit=$(git rev-parse --short HEAD)" "$IMAGE" >/dev/null
 

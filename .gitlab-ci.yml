@@ -918,6 +918,8 @@ deploy_test_glass:
     name: test-glass
     url: https://test-glass.biz-e.app
   rules:
+    - if: $E2E_NIGHTLY == "1"
+      when: never
     - if: $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == "proto/glass-theme"
     - if: $CI_COMMIT_BRANCH == "proto/glass-theme"
   needs: []
