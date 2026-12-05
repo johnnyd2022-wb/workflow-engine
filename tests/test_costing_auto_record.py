@@ -10,7 +10,7 @@ from sqlalchemy import text
 from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.features.costing.models import CostFlow, PurchaseAllocation, PurchaseDocument, PurchaseLine
-from tests.costing_helpers import user_client
+from tests.costing_helpers import run_historical, user_client
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- fixture re-export
 from tests.test_costing_allocations import EARLY_START, _set_start_date, world  # noqa: F401 -- fixture re-export
 from tests.test_costing_purchases import line, sync, txn
@@ -287,12 +287,9 @@ def test_historical_upsert_auto_records_and_reports_count(flask_app, world, db, 
             amounts="NoTax",
         )
     ]
-    response = client.post(
-        f"{API}/purchases/historical-run",
-        json={"from": "2026-11-01", "to": "2026-11-12"},
-    )
-    assert response.status_code == 200, response.get_json()
-    assert response.get_json()["auto_recorded"] == 1
+    posted, run = run_historical(client, world["org"].id, {"from": "2026-11-01", "to": "2026-11-12"})
+    assert (posted, run["status"]) == (202, "done"), run
+    assert run["result"]["auto_recorded"] == 1
     assert "'auto_recorded': 1" in caplog.text
     db.expire_all()
     purchase_line = db.query(PurchaseLine).filter(PurchaseLine.org_id == world["org"].id).one()

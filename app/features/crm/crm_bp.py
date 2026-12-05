@@ -16,6 +16,12 @@ def create_crm_blueprint() -> Blueprint:
     """Create and return the assembled CRM blueprint."""
     crm_bp = Blueprint("crm", __name__)
 
+    # Real-time "Xero sync finished" hints (org:<id>:xero) for people who can see Sales (spec xero_sync AC11).
+    from app.core.realtime import register_topic_provider
+    from app.features.xero_sync.services.topics import xero_topics
+
+    register_topic_provider(xero_topics)
+
     crm_bp.register_blueprint(oauth_bp)
     crm_bp.register_blueprint(api_bp)
     crm_bp.register_blueprint(page_bp)

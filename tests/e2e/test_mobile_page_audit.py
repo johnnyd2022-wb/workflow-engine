@@ -25,7 +25,6 @@ from app.features.compliant.service import ComplianceService
 from app.features.contract_manufacturing.models.orders import ContractCustomer, ContractOrder
 from app.features.crm.models.xero_contact import XeroContact
 from app.features.crm.services.xero_oauth_service import XeroOAuthService
-from app.features.crm.services.xero_sync_service import XeroSyncService
 from app.features.operational_cases.models.operational_case import OperationalCase
 from app.utils.config_loader import config
 from tests.e2e.conftest import assert_clean_page, attach_probe, login_through_ui
@@ -330,6 +329,20 @@ def test_valid_invitation_at_phone_width(browser, app_url, mobile_detail_records
         context.close()
 
 
+def _queued_first_syncs(org_id) -> list[str]:
+    from app.core.db import SessionLocal
+    from app.features.xero_sync.models.sync_request import XeroSyncRequest
+
+    db = SessionLocal()
+    try:
+        rows = db.query(XeroSyncRequest.kind).filter(
+            XeroSyncRequest.org_id == UUID(str(org_id)), XeroSyncRequest.triggered_by == "oauth_connect"
+        )
+        return [kind for (kind,) in rows]
+    finally:
+        db.close()
+
+
 @pytest.mark.parametrize(("width", "height"), [(390, 844), (1280, 800), (1440, 900)])
 def test_xero_tenant_picker_activates_the_explicit_choice(browser, app_url, fresh_user, monkeypatch, width, height):
     user = fresh_user(UserRole.ADMIN)
@@ -350,8 +363,6 @@ def test_xero_tenant_picker_activates_the_explicit_choice(browser, app_url, fres
             ]
         ),
     )
-    sync = Mock()
-    monkeypatch.setattr(XeroSyncService, "full_sync", sync)
     context = browser.new_context(
         base_url=app_url,
         ignore_https_errors=True,
@@ -378,7 +389,7 @@ def test_xero_tenant_picker_activates_the_explicit_choice(browser, app_url, fres
         expect(page.get_by_role("radio")).to_have_count(2)
         for choice in page.get_by_role("radio").all():
             expect(choice).not_to_be_checked()
-        sync.assert_not_called()
+        assert _queued_first_syncs(user["org_id"]) == []
         assert_clean_page(page)
 
         page.get_by_text("Second test organisation", exact=True).click()
@@ -390,7 +401,8 @@ def test_xero_tenant_picker_activates_the_explicit_choice(browser, app_url, fres
         status = page.request.get("/api/crm/xero/status").json()
         assert status["connected"] is True
         assert status["tenant_id"] == "audit-second"
-        sync.assert_called_once_with(UUID(user["org_id"]), triggered_by="oauth_connect")
+        # XERO-BG-SYNC: the callback queues the first sync for the Xero sync worker instead of running it.
+        assert _queued_first_syncs(user["org_id"]) == ["full"]
     finally:
         context.close()
 

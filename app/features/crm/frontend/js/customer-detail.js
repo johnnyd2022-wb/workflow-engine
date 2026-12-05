@@ -614,12 +614,18 @@ function crmCustomerDetail(contactId) {
       return status === 'DRAFT';
     },
 
+    // The Xero sync worker finished a sync (js/xero-sync-status.js): show what it brought in.
+    async afterXeroSync() {
+      await this.loadInvoices(this.invoicePage || 1);
+    },
+
     async authoriseInvoice(inv) {
       if (!inv?.id) return;
       if (!this.canAuthoriseInvoice(inv)) return;
       this.authorisingInvoiceId = inv.id;
       try {
         const { invoice } = await CRMAPI.authoriseInvoice(inv.id);
+        window.dispatchEvent(new CustomEvent('xero-sync-queued'));
         const idx = this.invoices.findIndex((x) => x.id === inv.id);
         if (idx !== -1 && invoice) {
           this.invoices[idx] = invoice;
@@ -845,6 +851,8 @@ function crmCustomerDetail(contactId) {
         });
         await this.loadInvoices(1);
         this.closeInvoiceModal();
+        // Xero has it; the Xero sync worker brings it into this list (js/xero-sync-status.js follows it).
+        window.dispatchEvent(new CustomEvent('xero-sync-queued'));
       } catch (e) {
         alert(e.message || 'Failed to create invoice.');
       } finally {

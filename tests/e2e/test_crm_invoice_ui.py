@@ -153,6 +153,20 @@ def xero_invoices(monkeypatch):
     assert fake.unfaked == [], "the app reached for Xero somewhere this test did not fake"
 
 
+def _run_queued_sync(org):
+    """Creating or authorising an invoice queues a Xero sync (XERO-BG-SYNC); run it as the worker would. The
+    page follows the queued sync and reloads its invoices when it finishes (js/xero-sync-status.js)."""
+    from app.features.xero_sync.services.settings import XeroSyncSettings
+    from app.features.xero_sync.services.worker import XeroSyncWorker
+
+    outcomes = XeroSyncWorker(settings=XeroSyncSettings(enabled=True)).run_pending(org_ids=[org.id])
+    assert [o.status for o in outcomes] == ["done"], outcomes
+
+
+# The page polls the queued sync every 4 s; allow two polls.
+SYNC_WAIT_MS = 12_000
+
+
 def _open_the_invoice_form(page, contact):
     page.goto(f"https://crm.test/crm/customers/{contact.id}")
     page.get_by_role("tab", name=re.compile(r"^Invoices")).click()
@@ -198,8 +212,9 @@ def test_a_draft_invoice_reaches_xero_as_typed_and_is_listed(xero_invoices, sale
     form.get_by_role("button", name="Create Draft").click()
 
     expect(form).to_be_hidden()
+    _run_queued_sync(org)
     row = page.locator(".crm-invoice-row").filter(has_text="INV-0001")
-    expect(row).to_have_count(1)
+    expect(row).to_have_count(1, timeout=SYNC_WAIT_MS)
     expect(row.locator(".crm-badge")).to_have_text("DRAFT")
 
     (sent,) = xero_invoices.created
@@ -224,8 +239,9 @@ def test_choosing_authorised_sends_it_authorised(xero_invoices, sales_page, db, 
     form.get_by_role("button", name="Create & Authorise").click()
 
     expect(form).to_be_hidden()
+    _run_queued_sync(org)
     expect(page.locator(".crm-invoice-row").filter(has_text="INV-0001").locator(".crm-badge")).to_have_text(
-        "AUTHORISED"
+        "AUTHORISED", timeout=SYNC_WAIT_MS
     )
     assert [sent["status"] for sent in xero_invoices.created] == ["AUTHORISED"]
 
@@ -300,8 +316,9 @@ def _a_listed_invoice(page, db, org, status):
     else:
         form.get_by_role("button", name="Create Draft").click()
     expect(form).to_be_hidden()
+    _run_queued_sync(org)
     row = page.locator(".crm-invoice-row").filter(has_text="INV-0001")
-    expect(row.locator(".crm-badge")).to_have_text(status)
+    expect(row.locator(".crm-badge")).to_have_text(status, timeout=SYNC_WAIT_MS)
     return row
 
 

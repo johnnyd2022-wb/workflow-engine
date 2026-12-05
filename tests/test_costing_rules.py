@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from app.features.costing.models import CostingSettings, PurchaseLine
-from tests.costing_helpers import lot_cost, new_org, purge, user_client
+from tests.costing_helpers import lot_cost, new_org, purge, run_historical, user_client
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- fixture re-export
 from tests.test_costing_allocations import (  # noqa: F401 -- fixture re-export
     PURCHASE_DATE,
@@ -480,9 +480,9 @@ def test_ac18_ac20_historical_run_fetches_lists_and_is_idempotent(flask_app, wor
     assert client.get(f"{API}/purchases?tab=to_record").get_json()["counts"]["to_record"] == 0, "before start_date"
 
     calls_before = len(fake.bank_calls())
-    run = client.post(f"{API}/purchases/historical-run", json={"from": "2026-10-01", "to": "2026-10-31"})
-    assert run.status_code == 200, run.get_json()
-    assert run.get_json()["documents"] == 1
+    posted, run = run_historical(client, org.id, {"from": "2026-10-01", "to": "2026-10-31"})
+    assert (posted, run["status"]) == (202, "done"), run
+    assert run["result"]["documents"] == 1
     call = fake.bank_calls()[calls_before]
     assert call["from_date"] == date(2026, 10, 1) and call["to_date"] == date(2026, 10, 31)
     assert call["modified_after"] is None
@@ -493,8 +493,8 @@ def test_ac18_ac20_historical_run_fetches_lists_and_is_idempotent(flask_app, wor
     hist = client.get(f"{API}/purchases?tab=to_record&historical=1&from=2026-10-01&to=2026-10-31").get_json()
     assert hist["counts"]["to_record"] == 1
 
-    again = client.post(f"{API}/purchases/historical-run", json={"from": "2026-10-01", "to": "2026-10-31"})
-    assert again.status_code == 200 and len(fake.bank_calls()) == calls_before + 2, "always refetches"
+    _, again = run_historical(client, org.id, {"from": "2026-10-01", "to": "2026-10-31"})
+    assert again["status"] == "done" and len(fake.bank_calls()) == calls_before + 2, "always refetches"
     from tests.test_costing_purchases import documents
 
     assert len([d for d in documents(db, org.id) if d.payee_name == "Old Co"]) == 1
@@ -531,6 +531,41 @@ def test_ac85_historical_run_validation(flask_app, world, db, body):  # noqa: F8
     assert client.post(f"{API}/purchases/historical-run", json=body).status_code == 400
 
 
+def test_historical_run_status_is_404_for_another_orgs_run(flask_app, world, db):  # noqa: F811
+    """Spec xero_sync AC2 / security review F2: a run id from another organisation reads as not found."""
+    other = new_org(db)
+    try:
+        theirs = user_client(db, flask_app, other)
+        queued = theirs.post(f"{API}/purchases/historical-run", json={"from": "2026-10-01", "to": "2026-10-31"})
+        assert queued.status_code == 202, queued.get_json()
+        their_id = queued.get_json()["request_id"]
+        mine = user_client(db, flask_app, world["org"])
+
+        assert mine.get(f"{API}/purchases/historical-run/{their_id}").status_code == 404
+        assert theirs.get(f"{API}/purchases/historical-run/{their_id}").status_code == 200  # [CONTROL]
+        assert mine.get(f"{API}/purchases/historical-run/not-a-uuid").status_code == 404
+        assert mine.get(f"{API}/purchases/historical-run/{uuid4()}").status_code == 404
+        # A Sales sync's id is not a historical run, even in the asker's own org.
+        from app.features.xero_sync.services.queue import enqueue_sync
+
+        sync_row, _ = enqueue_sync(db, world["org"].id, "full", triggered_by="test")
+        db.commit()
+        assert mine.get(f"{API}/purchases/historical-run/{sync_row.id}").status_code == 404
+    finally:
+        purge(db, other)
+
+
+def test_a_second_historical_range_while_one_loads_is_409(flask_app, world, db):  # noqa: F811
+    client = user_client(db, flask_app, world["org"])
+    first = client.post(f"{API}/purchases/historical-run", json={"from": "2026-10-01", "to": "2026-10-31"})
+    again = client.post(f"{API}/purchases/historical-run", json={"from": "2026-10-01", "to": "2026-10-31"})
+    other = client.post(f"{API}/purchases/historical-run", json={"from": "2026-09-01", "to": "2026-09-30"})
+
+    assert (first.status_code, again.status_code) == (202, 202)
+    assert again.get_json()["request_id"] == first.get_json()["request_id"]
+    assert other.status_code == 409 and other.get_json()["code"] == "historical_busy"
+
+
 def test_ac85_historical_run_without_scopes_is_409(flask_app, db, monkeypatch):  # noqa: F811
     from tests.test_costing_purchases import FakeXero, connect
 
@@ -539,8 +574,8 @@ def test_ac85_historical_run_without_scopes_is_409(flask_app, db, monkeypatch): 
         connect(db, org.id, scopes="openid accounting.contacts accounting.invoices offline_access")
         FakeXero().install(monkeypatch)
         client = user_client(db, flask_app, org)
-        response = client.post(f"{API}/purchases/historical-run", json={"from": "2026-10-01", "to": "2026-10-31"})
-        assert response.status_code == 409 and response.get_json()["code"] == "needs_reconnect"
+        posted, run = run_historical(client, org.id, {"from": "2026-10-01", "to": "2026-10-31"})
+        assert posted == 202 and (run["status"], run["code"]) == ("failed", "needs_reconnect")
     finally:
         purge(db, org)
 
@@ -747,7 +782,7 @@ def test_r1_historical_run_is_three_calendar_years(flask_app, world, db, date_fr
     client = user_client(db, flask_app, world["org"])
     sync(db, world["org"].id)
     status = client.post(f"{API}/purchases/historical-run", json={"from": date_from, "to": date_to}).status_code
-    assert (status == 200) is ok, status
+    assert (status == 202) is ok, status
 
 
 def test_r1_historical_run_failure_after_accounts_rolls_back_and_is_sanitized(flask_app, world, db, monkeypatch):  # noqa: F811
@@ -772,10 +807,9 @@ def test_r1_historical_run_failure_after_accounts_rolls_back_and_is_sanitized(fl
         raise RuntimeError("SECRET relation purchase_lines value Botanical")
 
     monkeypatch.setattr(module.XeroAPIClient, "get_bank_transactions", explode)
-    response = client.post(f"{API}/purchases/historical-run", json={"from": "2026-10-01", "to": "2026-10-31"})
-    assert response.status_code == 502
-    payload = response.get_json()
-    assert payload["code"] == "historical_failed" and "SECRET" not in payload["error"]
+    posted, payload = run_historical(client, org.id, {"from": "2026-10-01", "to": "2026-10-31"})
+    assert (posted, payload["status"], payload["error_code"]) == (202, "failed", "failed")
+    assert "SECRET" not in str(payload)
     db.expire_all()
     settings = db.query(CostingSettings).filter(CostingSettings.org_id == org.id).one()
     assert (settings.start_date, settings.purchases_cursor, settings.last_history_from) == before

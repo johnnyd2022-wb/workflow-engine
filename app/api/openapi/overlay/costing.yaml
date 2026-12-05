@@ -48,6 +48,37 @@ schemas:
             name: {type: string}
       warnings: {type: array, items: {type: string}}
 operations:
+  costing_historical_run_status:
+    summary: Follow a historical purchases run
+    description: >-
+      Where a historical purchases run queued by POST purchases/historical-run stands. The Xero sync worker runs
+      it (no request waits on Xero): status is queued, running, done or failed. Once done, result holds the
+      documents and lines fetched and how many lines a rule recorded. A failed run carries a plain-words error,
+      never Xero's or the database's own text; code needs_reconnect means the Xero connection can't read
+      purchases. 404 for an unknown id or another organisation's.
+    parameters:
+      - name: request_id
+        in: path
+        description: The request_id POST purchases/historical-run returned.
+        schema: {type: string, format: uuid}
+    errors: [404]
+    response:
+      description: The run's state.
+      schema:
+        type: object
+        additionalProperties: true
+        required: [request_id, kind, status]
+        properties:
+          request_id: {type: string, format: uuid}
+          kind: {type: string, enum: [historical_purchases]}
+          status: {type: string, enum: [queued, running, done, failed]}
+          requested_at: {type: [string, "null"]}
+          started_at: {type: [string, "null"]}
+          finished_at: {type: [string, "null"]}
+          result: {type: [object, "null"], additionalProperties: true}
+          error_code: {type: [string, "null"]}
+          error: {type: [string, "null"]}
+          code: {type: string}
   costing_get_lot_cost:
     summary: Cost of one lot
     description: >-

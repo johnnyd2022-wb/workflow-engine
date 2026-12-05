@@ -569,8 +569,19 @@ def bulk_purchases():
 @costing_bp.route(f"{API}/purchases/historical-run", methods=["POST"])
 @requires_auth
 def historical_run():
+    """Queue a historical purchases run (live-cogs 8.1c-2) for the Xero sync worker; 202 at once.
+
+    The worker fetches every purchase dated in [from, to]. Follow it on
+    ``GET .../purchases/historical-run/<request_id>``. 409 when Xero sync is switched off, or when a different
+    range is already loading for this organisation (one at a time; the same range returns the waiting run).
+    """
     from app.features.costing.purchase_sources import nz_today
-    from app.features.crm.services.xero_sync_service import PurchasesNeedReconnectError, XeroSyncService
+    from app.features.xero_sync.services.queue import (
+        HistoricalRunBusyError,
+        XeroSyncDisabledError,
+        enqueue_historical_purchases,
+        request_state,
+    )
 
     data = read_service_json()
     if set(data) - {"from", "to"} or not data.get("from") or not data.get("to"):
@@ -586,28 +597,39 @@ def historical_run():
         three_years_on = date_from.replace(year=date_from.year + 3, day=28)
     if date_to >= three_years_on:
         raise service.CostingError("A historical run covers at most 3 years")
+    user = getattr(g, "current_user", None)
     try:
-        stats = XeroSyncService(db_session).historical_purchases(_org(), date_from, date_to)
-    except PurchasesNeedReconnectError as error:
+        row, created = enqueue_historical_purchases(
+            db_session, _org(), date_from, date_to, requested_by=getattr(user, "id", None)
+        )
+    except XeroSyncDisabledError as error:
         db_session.rollback()
-        return jsonify({"error": str(error), "code": "needs_reconnect"}), 409
-    except Exception as error:  # noqa: BLE001 - never echo Xero/SQL internals to the caller
-        from uuid import uuid4
-
+        return jsonify({"error": str(error), "code": "xero_sync_disabled"}), 409
+    except HistoricalRunBusyError as error:
         db_session.rollback()
-        ref = uuid4().hex[:12]
-        logger.exception("costing_historical_run_failed", org_id=str(_org()), ref=ref, error_type=type(error).__name__)
-        return jsonify({"error": f"The historical run failed (ref {ref})", "code": "historical_failed"}), 502
+        return jsonify({"error": str(error), "code": "historical_busy"}), 409
     db_session.commit()
-    return jsonify(
-        {
-            "documents": stats["documents"],
-            "lines": stats["lines"],
-            "auto_recorded": stats.get("auto_recorded", 0),
-            "from": date_from.isoformat(),
-            "to": date_to.isoformat(),
-        }
-    )
+    return jsonify({"queued": True, "created": created, **request_state(row)}), 202
+
+
+@costing_bp.route(f"{API}/purchases/historical-run/<request_id>", methods=["GET"])
+@requires_auth
+def historical_run_status(request_id: str):
+    """Where a queued historical purchases run stands: status, counts once done, a plain-words error."""
+    from app.features.xero_sync.repositories.sync_request_repo import XeroSyncRequestRepository
+    from app.features.xero_sync.services.queue import request_state
+
+    try:
+        rid = UUID(request_id)
+    except ValueError:
+        return jsonify({"error": "not found"}), 404
+    row = XeroSyncRequestRepository(db_session).get_for_org(_org(), rid)
+    if row is None or row.kind != "historical_purchases":
+        return jsonify({"error": "not found"}), 404
+    body = request_state(row)
+    if row.status == "failed" and row.error_code == "reconnect_required":
+        body["code"] = "needs_reconnect"
+    return jsonify(body)
 
 
 # --- 8.1e-1: readiness --------------------------------------------------------------------------------

@@ -377,6 +377,7 @@ ENDPOINT_COVERAGE = {
     ("costing.create_rule", "POST"): "blocked",
     ("costing.delete_rule", "DELETE"): "blocked",
     ("costing.historical_run", "POST"): "blocked",
+    ("costing.historical_run_status", "GET"): "blocked",
     ("costing.list_rules", "GET"): "blocked",
     ("costing.remember_purchase", "POST"): "blocked",
     ("costing.update_rule", "PUT"): "blocked",

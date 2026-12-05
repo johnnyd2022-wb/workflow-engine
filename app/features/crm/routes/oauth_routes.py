@@ -1,4 +1,8 @@
-"""OAuth2 routes — connect, callback, tenant picker, status, disconnect, manual sync."""
+"""OAuth2 routes — connect, callback, tenant picker, status, disconnect, manual sync.
+
+No route here runs a Xero sync: "Sync now" and the first sync after connecting are queued for the Xero sync
+worker (app/features/xero_sync, spec .agents/specs/xero_sync.md).
+"""
 
 from typing import Annotated
 from uuid import UUID
@@ -9,9 +13,13 @@ from pydantic import StringConstraints
 from app.core.db import db_session
 from app.core.security.permissions import requires_auth
 from app.core.utils.emit_event import emit_event
-from app.features.crm.services.xero_api_client import XeroInsufficientScopeError
-from app.features.crm.services.xero_oauth_service import XeroOAuthService, XeroTokenExpiredError
-from app.features.crm.services.xero_sync_service import XeroSyncService
+from app.features.crm.services.xero_oauth_service import XeroOAuthService
+from app.features.xero_sync.services.queue import (
+    XeroSyncDisabledError,
+    enqueue_sync,
+    enqueue_sync_quietly,
+    request_state,
+)
 from app.observability import get_logger
 from app.utils.config_loader import config
 from app.utils.request_validation import CleanName, InvalidInputError, JsonInput, query_text, read_form
@@ -251,12 +259,9 @@ def _finish_connection(org_id: UUID, service: XeroOAuthService, connection: dict
     except Exception:
         logger.exception("xero_connection_event_failed", org_id=str(org_id))
 
-    try:
-        sync_service = XeroSyncService(service.db)
-        sync_service.full_sync(org_id, triggered_by="oauth_connect")
-        logger.info("xero_initial_sync_completed", org_id=str(org_id))
-    except Exception:
-        logger.exception("xero_initial_sync_failed", org_id=str(org_id))
+    # The first sync runs in the Xero sync worker; the customers page shows "Syncing…" until it lands.
+    if enqueue_sync_quietly(service.db, org_id, "full", triggered_by="oauth_connect") is not None:
+        service.db.commit()
 
     return redirect("/crm/customers?xero_connected=1")
 
@@ -274,12 +279,13 @@ def xero_status():
 @oauth_bp.route("/api/crm/xero/sync", methods=["POST"])
 @requires_auth
 def xero_sync():
-    """Trigger a manual sync.
+    """Queue a Xero sync for the Xero sync worker and return at once (202).
 
-    Defaults to full sync so deleted/missing invoice reconciliation is applied.
-    Pass ?mode=incremental to run a lighter incremental sync.
+    Defaults to a full sync so deleted/missing invoice reconciliation is applied; ``?mode=incremental``
+    queues a lighter one. A second request while one is still waiting gets the same ``request_id``.
+    Follow progress on ``GET /api/crm/xero/status`` (``sync``). 409 when Xero sync is switched off.
     """
-    org_id = UUID(g.org_id)
+    org_id = g.current_org_id
     db = db_session()
     try:
         mode = query_text("mode", default="full", max_length=16).lower()
@@ -289,36 +295,18 @@ def xero_sync():
         return exc.response()
 
     try:
-        sync_service = XeroSyncService(db)
-        if mode == "incremental":
-            result = sync_service.incremental_sync(org_id, triggered_by="manual_incremental")
-        else:
-            result = sync_service.full_sync(org_id, triggered_by="manual_full")
-        body = {
-            "ok": result.success,
-            "contacts_synced": result.contacts_synced,
-            "invoices_synced": result.invoices_synced,
-            "credit_notes_synced": result.credit_notes_synced,
-            "sales_allocated": result.sales_allocated,
-            "sales_unmapped": result.sales_unmapped,
-            "sales_insufficient_stock": result.sales_insufficient_stock,
-            "errors": result.errors,
-        }
-        if result.success:
-            return jsonify(body), 200
-        more = len(result.errors) - 1
-        body["error"] = f"The Xero sync did not finish: {result.errors[0]}" + (f" (and {more} more)" if more else "")
-        # A sync that brought nothing in failed; one that brought some in is reported with its errors.
-        return jsonify(body), 200 if result.partial else 502
-    except XeroTokenExpiredError:
-        return jsonify({"error": "reconnect_required", "message": "Xero token expired — please reconnect."}), 401
-    except XeroInsufficientScopeError as e:
-        return jsonify({"error": "xero_insufficient_scope", "message": str(e), "action": "reconnect_xero"}), 401
-    except ValueError as e:
-        return jsonify({"error": str(e)}), 400
-    except Exception as e:
-        logger.exception("xero_manual_sync_failed", org_id=str(org_id))
-        return jsonify({"error": "Sync failed", "message": str(e)}), 500
+        row, created = enqueue_sync(
+            db,
+            org_id,
+            mode,
+            triggered_by="manual_incremental" if mode == "incremental" else "manual_full",
+            requested_by=UUID(g.user_id) if g.user_id else None,
+        )
+        db.commit()
+    except XeroSyncDisabledError as exc:
+        db.rollback()
+        return jsonify({"error": "xero_sync_disabled", "message": str(exc)}), 409
+    return jsonify({"queued": True, "created": created, **request_state(row)}), 202
 
 
 @oauth_bp.route("/api/crm/xero/disconnect", methods=["POST"])

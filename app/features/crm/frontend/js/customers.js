@@ -28,7 +28,6 @@ function crmCustomers() {
     statusFilter: '',
     missingContactOnly: false,
     xeroStatus: null,
-    syncing: false,
     newCustomer: { open: false, saving: false, error: '', hint: '', form: blankCustomerForm() },
     importer: { open: false, format: 'csv', text: '', fileName: '', busy: false, error: '', result: null, saved: false },
 
@@ -271,20 +270,10 @@ function crmCustomers() {
       window.location.assign('/crm/xero/auth');
     },
 
-    async doSync() {
-      if (this.syncing) return;
-      this.syncing = true;
-      try {
-        const result = await CRMAPI.triggerSync();
-        await this.loadXeroStatus();
-        this.page = 1;
-        await this.loadCustomers();
-        if (result?.ok === false) this.error = result.error || 'The Xero sync did not finish.';
-      } catch (e) {
-        this.error = e.message || 'Sync failed.';
-      } finally {
-        this.syncing = false;
-      }
+    // The Xero sync worker finished a sync (js/xero-sync-status.js): show what it brought in.
+    async afterXeroSync() {
+      await this.loadXeroStatus();
+      await this.loadCustomers();
     },
 
     statusBadgeClass(status) {

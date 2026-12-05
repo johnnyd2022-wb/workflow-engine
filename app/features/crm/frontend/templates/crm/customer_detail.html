@@ -12,7 +12,7 @@
 <script src="{{ url_for('crm.serve_crm_js', filename='customer-detail.js') }}" defer data-alpine-component="crmCustomerDetail"></script>
 <link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='customer-detail.css') }}">
 {# Alpine calls init() itself; an x-init="init()" here loaded the customer twice. #}
-<div class="max-content crm-root workspace-overview customer-page" x-data="crmCustomerDetail('{{ contact_id }}')" data-can-record-returns="{{ 'true' if can('sales.record') else 'false' }}"
+<div class="max-content crm-root workspace-overview customer-page" x-data="crmCustomerDetail('{{ contact_id }}')" @xero-synced.window="afterXeroSync()" data-can-record-returns="{{ 'true' if can('sales.record') else 'false' }}"
      :aria-busy="loading ? 'true' : 'false'" aria-busy="true">
 
   {# Loading #}
@@ -164,7 +164,7 @@
               <span>Yes</span>
             </div>
             <div class="crm-detail-field" x-show="customer.last_synced_at">
-              <label>Last synced from Xero</label>
+              <label>Updated from Xero</label>
               <span x-text="formatDate(customer.last_synced_at)">—</span>
             </div>
           </div>
@@ -247,6 +247,8 @@
           </ul>
         </section>
         <div class="crm-card">
+          {# A new or authorised invoice comes in with the next Xero sync; this line says when that was. #}
+          <div class="cd-xero-sync">{% include "crm/_xero_sync.html" %}</div>
           <p class="crm-empty" role="status" x-show="invoicesLoading">Loading invoices…</p>
           <div class="crm-error-banner" role="alert" x-show="invoiceError" x-cloak><span x-text="invoiceError"></span> <button type="button" class="crm-btn crm-btn--secondary crm-btn--sm" @click="loadInvoices(invoicePage)">Retry</button></div>
           <template x-if="invoicesLoaded && !invoicesLoading && invoices.length === 0">

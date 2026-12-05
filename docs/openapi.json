@@ -8054,6 +8054,7 @@
     },
     "/api/core/costing/purchases/historical-run": {
       "post": {
+        "description": "The worker fetches every purchase dated in [from, to]. Follow it on\n``GET .../purchases/historical-run/<request_id>``. 409 when Xero sync is switched off, or when a different\nrange is already loading for this organisation (one at a time; the same range returns the waiting run).",
         "operationId": "costing_historical_run",
         "parameters": [],
         "responses": {
@@ -8082,6 +8083,128 @@
           "mcp": false,
           "permission": "costs.manage",
           "schema_status": "skeleton"
+        }
+      }
+    },
+    "/api/core/costing/purchases/historical-run/{request_id}": {
+      "get": {
+        "description": "Where a historical purchases run queued by POST purchases/historical-run stands. The Xero sync worker runs it (no request waits on Xero): status is queued, running, done or failed. Once done, result holds the documents and lines fetched and how many lines a rule recorded. A failed run carries a plain-words error, never Xero's or the database's own text; code needs_reconnect means the Xero connection can't read purchases. 404 for an unknown id or another organisation's.",
+        "operationId": "costing_historical_run_status",
+        "parameters": [
+          {
+            "description": "The request_id POST purchases/historical-run returned.",
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "error_code": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "finished_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "kind": {
+                      "enum": [
+                        "historical_purchases"
+                      ],
+                      "type": "string"
+                    },
+                    "request_id": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "requested_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "result": {
+                      "additionalProperties": true,
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "started_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "status": {
+                      "enum": [
+                        "queued",
+                        "running",
+                        "done",
+                        "failed"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "request_id",
+                    "kind",
+                    "status"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The run's state."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Follow a historical purchases run",
+        "tags": [
+          "costing"
+        ],
+        "x-bize": {
+          "domain": "costing",
+          "feature": "costing",
+          "mcp": false,
+          "permission": "costs.view",
+          "schema_status": "documented"
         }
       }
     },
@@ -20152,7 +20275,7 @@
     },
     "/api/crm/xero/sync": {
       "post": {
-        "description": "Defaults to full sync so deleted/missing invoice reconciliation is applied.\nPass ?mode=incremental to run a lighter incremental sync.",
+        "description": "Defaults to a full sync so deleted/missing invoice reconciliation is applied; ``?mode=incremental``\nqueues a lighter one. A second request while one is still waiting gets the same ``request_id``.\nFollow progress on ``GET /api/crm/xero/status`` (``sync``). 409 when Xero sync is switched off.",
         "operationId": "crm_crm_oauth_xero_sync",
         "parameters": [],
         "responses": {
@@ -20171,7 +20294,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Trigger a manual sync.",
+        "summary": "Queue a Xero sync for the Xero sync worker and return at once (202).",
         "tags": [
           "sales"
         ],

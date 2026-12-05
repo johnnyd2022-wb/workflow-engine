@@ -84,6 +84,7 @@ elif command == "docker":
                 is_final = name == app_name
                 # Simulate Docker creating a container, then failing to publish the port.
                 rc = int(is_final and scenario == "final_start")
+                if name.startswith("xero-sync-") and scenario == "xero_start": rc = 1
                 s["containers"][name] = {"running": not rc, "image": a[-1]}
                 if is_final and scenario == "signal": os.kill(os.getppid(), signal.SIGTERM)
                 if is_final and scenario == "launcher_signal":
@@ -440,3 +441,36 @@ def test_s4_valkey_is_up_before_the_app_and_the_app_gets_its_password_by_name(de
     ]
     assert app_runs and all("VALKEY_PASSWORD" in c for c in app_runs)
     assert not any("VALKEY_PASSWORD=" in x for c in calls for x in c), "passed by name, never by value"
+
+
+def test_the_xero_sync_worker_starts_after_the_app_from_the_same_image(deploy):
+    """XERO-BG-SYNC: the worker is the app's image with its own command and container, started once the app
+    is live, with the app's own environment (it reads the same database and Xero credentials)."""
+    deploy.run()
+    assert deploy.result.returncode == 0, deploy.result.stderr
+    worker = f"xero-sync-{deploy.kind}"
+    runs = [c for c in deploy.calls if c[:2] == ["docker", "run"] and worker in c]
+    assert len(runs) == 1
+    run = runs[0]
+    assert run[-5:] == ["uv", "run", "workflow", "xero", "worker"]
+    image = run[-6]
+    app_image = deploy.state["containers"][deploy.app_name]["image"]
+    assert image == app_image
+    assert "--restart" in run and "unless-stopped" in run
+    assert any("workflow xero health" in part for part in run)
+    calls = deploy.calls
+    app_live = max(
+        i
+        for i, c in enumerate(calls)
+        if c[:2] == ["docker", "run"] and "--name" in c and c[c.index("--name") + 1] == deploy.app_name
+    )
+    assert calls.index(run) > app_live
+    assert "--rm" not in run and not any("alembic" in part for part in run)  # it never migrates
+
+
+def test_a_failed_xero_sync_worker_start_never_fails_the_deploy(deploy):
+    deploy.run("xero_start")
+    assert deploy.result.returncode == 0, deploy.result.stderr
+    assert "did not start" in deploy.result.stderr
+    app = deploy.state["containers"][deploy.app_name]
+    assert app["running"] and app["image"] != "old"

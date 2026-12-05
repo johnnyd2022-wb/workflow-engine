@@ -406,6 +406,8 @@
   {# CRM pages supply their own controllers and use this shared client. #}
   {% if crm_enabled %}
   <script src="{{ url_for('crm.serve_crm_js', filename='crm-api.js') }}" defer></script>
+  {# The shared Xero sync line (crm/_xero_sync.html) on Customers, Sales settings and Integrations. #}
+  <script src="{{ url_for('crm.serve_crm_js', filename='xero-sync-status.js') }}" defer></script>
   {% endif %}
   {# GL-S03 step 3: Alpine's CSP build (no eval). Components are named in x-data and registered
      with Alpine.data() below; the page scripts above define them. #}
@@ -416,7 +418,7 @@
       // swap (a page's inline script may define its component only then).
       var COMPONENTS = [
         'coreTasksBoard', 'coreTaskConfiguration', 'crmAnalytics', 'crmConfiguration', 'crmCustomerDetail',
-        'crmCustomers', 'crmExcise', 'crmMatching', 'crmOverview', 'crmTasks', 'xeroIntegration',
+        'crmCustomers', 'crmExcise', 'crmMatching', 'crmOverview', 'crmTasks', 'xeroIntegration', 'xeroSyncStatus',
       ];
       var done = {};
       window.spaRegisterAlpineData = function () {

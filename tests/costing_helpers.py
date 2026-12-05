@@ -212,3 +212,18 @@ def purge(db, *orgs):
     db.rollback()
     purge_orgs(db, [o.id for o in orgs])
     db.commit()
+
+
+def run_historical(client, org_id, body):
+    """A historical purchases run as the page drives it since XERO-BG-SYNC: POST queues it (202), the Xero sync
+    worker runs it, GET reads how it ended. Returns ``(post_status, run)``; ``run`` is the POST's body when it
+    was refused, else the finished run (``status``, ``result``, ``error_code``, ``error``, maybe ``code``)."""
+    from app.features.xero_sync.services.settings import XeroSyncSettings
+    from app.features.xero_sync.services.worker import XeroSyncWorker
+
+    posted = client.post("/api/core/costing/purchases/historical-run", json=body)
+    if posted.status_code != 202:
+        return posted.status_code, posted.get_json()
+    XeroSyncWorker(settings=XeroSyncSettings(enabled=True)).run_pending(org_ids=[org_id])
+    request_id = posted.get_json()["request_id"]
+    return 202, client.get(f"/api/core/costing/purchases/historical-run/{request_id}").get_json()

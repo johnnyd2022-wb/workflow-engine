@@ -1,6 +1,7 @@
 # Plan: Xero sync service (wb XERO-BG-SYNC)
 
-Status: founder-approved direction, 2026-12-01. Not started. It runs after PERF-EVENT-SEQ and AUDIT-NAME-AS-ID on wb.
+Status: founder-approved direction, 2026-12-01. Built in the XERO-BG-SYNC MR (spec `.agents/specs/xero_sync.md`,
+operations `docs/xero-sync-worker.md`); shipped switched off in prod.
 
 ## Why
 

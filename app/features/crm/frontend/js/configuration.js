@@ -1,4 +1,16 @@
 /* CRM Configuration page */
+// "Sales matched: N; N need a mapping; N waiting for stock" from the last Xero sync the worker ran
+// (GET /api/crm/xero/status -> sync.last_result), or null before the first one.
+function summariseSync(xero) {
+  const counts = xero && xero.sync && xero.sync.last_result;
+  if (!counts) return null;
+  return {
+    allocated: Number(counts.sales_allocated || 0),
+    unmapped: Number(counts.sales_unmapped || 0),
+    insufficientStock: Number(counts.sales_insufficient_stock || 0),
+  };
+}
+
 function crmConfiguration() {
   return {
     loading: true,
@@ -6,7 +18,6 @@ function crmConfiguration() {
     // Settings that failed to load are not shown, so their defaults can't be saved over the real ones.
     loadFailed: false,
     xero: { connected: false },
-    syncing: false,
     syncSummary: null,
     disconnecting: false,
     showDisconnectModal: false,
@@ -65,6 +76,7 @@ function crmConfiguration() {
           CRMAPI.getTraceabilityConfig(),
         ]);
         this.xero = xero || { connected: false };
+        this.syncSummary = summariseSync(this.xero);
         this.mappings = mappings?.product_mappings || [];
         this.finalProducts = finalProducts?.final_products || [];
         this.lineItemOptions = lineItems?.line_item_options || [];
@@ -245,30 +257,13 @@ function crmConfiguration() {
       return this.xero?.tenant_name || '';
     },
 
-    get lastSyncLabel() {
-      const raw = this.xero?.last_successful_sync_at;
-      if (!raw) return '';
-      const dt = new Date(raw);
-      if (Number.isNaN(dt.getTime())) return '';
-      return dt.toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' });
-    },
-
-    async doSync() {
-      if (this.syncing) return;
-      this.syncing = true;
+    // The Xero sync worker finished a sync (js/xero-sync-status.js): refresh the connection details.
+    async afterXeroSync() {
       try {
-        const result = await CRMAPI.triggerSync();
-        this.syncSummary = {
-          allocated: Number(result?.sales_allocated || 0),
-          unmapped: Number(result?.sales_unmapped || 0),
-          insufficientStock: Number(result?.sales_insufficient_stock || 0),
-        };
-        if (result?.ok === false) this.error = result.error || 'The Xero sync did not finish.';
-        this.xero = await CRMAPI.getXeroStatus();
-      } catch (e) {
-        this.error = e.message || 'Sync failed.';
-      } finally {
-        this.syncing = false;
+        this.xero = (await CRMAPI.getXeroStatus()) || { connected: false };
+        this.syncSummary = summariseSync(this.xero);
+      } catch (_) {
+        /* the sync line shows its own error */
       }
     },
 
