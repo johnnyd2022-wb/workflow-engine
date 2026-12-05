@@ -110,22 +110,39 @@
   // Labels that collide get their workflow's name ("Workflow – Product"), then a number, so two
   // different products never read the same. Sets ``shown`` on each row; identity is untouched.
   function disambiguate(rows) {
-    function clashes(label) {
-      var key = label.toLowerCase();
-      return rows.filter(function (r) { return r.shown.toLowerCase() === key; }).length > 1;
+    function counts() {
+      var countsByLabel = new Map();
+      rows.forEach(function (row) {
+        var key = row.shown.toLowerCase();
+        countsByLabel.set(key, (countsByLabel.get(key) || 0) + 1);
+      });
+      return countsByLabel;
     }
-    rows.forEach(function (r) { r.shown = r.label; });
-    rows.forEach(function (r) { r.wider = clashes(r.shown); });
-    rows.forEach(function (r) { if (r.wider && r.workflow) r.shown = r.workflow + ' \u2013 ' + r.label; });
-    var seen = {};
-    rows.forEach(function (r) { r.wider = clashes(r.shown); });
-    rows.forEach(function (r) {
-      if (!r.wider) return;
-      var key = r.shown.toLowerCase();
-      seen[key] = (seen[key] || 0) + 1;
-      r.shown = r.shown + ' \u00b7 ' + seen[key];
+
+    rows.forEach(function (row) { row.shown = row.label; });
+    var original = counts();
+    rows.forEach(function (row) {
+      if (original.get(row.shown.toLowerCase()) > 1 && row.workflow) {
+        row.shown = row.workflow + ' \u2013 ' + row.label;
+      }
     });
-    rows.forEach(function (r) { delete r.wider; });
+
+    var widened = counts();
+    var reserved = new Set(widened.keys());
+    var next = new Map();
+    rows.forEach(function (row) {
+      var label = row.shown;
+      var key = label.toLowerCase();
+      if (widened.get(key) < 2) return;
+      var number = next.get(key) || 1;
+      var shown;
+      do {
+        shown = label + ' \u00b7 ' + number++;
+      } while (reserved.has(shown.toLowerCase()));
+      next.set(key, number);
+      reserved.add(shown.toLowerCase());
+      row.shown = shown;
+    });
     return rows;
   }
 

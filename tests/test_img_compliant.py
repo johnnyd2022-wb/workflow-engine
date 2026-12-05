@@ -575,3 +575,16 @@ def test_ac8_core_product_image_code_never_imports_compliance():
         if re.search(r"^\s*(from|import)\s+app\.features\.compliant\b", (core / name).read_text(), re.MULTILINE)
     ]
     assert offenders == []
+
+
+def test_disambiguation_preserves_existing_numbered_label():
+    entries = [
+        {"name": "Gin", "workflow": "Bottling"},
+        {"name": "Gin", "workflow": "Bottling"},
+        {"name": "Bottling – Gin · 1", "workflow": "Workshop"},
+    ]
+    assert product_images.disambiguate(entries) == [
+        "Bottling – Gin · 2",
+        "Bottling – Gin · 3",
+        "Bottling – Gin · 1",
+    ]

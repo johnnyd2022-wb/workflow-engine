@@ -67,12 +67,20 @@ def disambiguate(entries: list[dict]) -> list[str]:
             widen(e, label) if label.casefold() in clash else label for e, label in zip(entries, labels, strict=True)
         ]
     clash = collisions(labels)
-    seen: dict[str, int] = {}
+    reserved = {label.casefold() for label in labels}
+    next_number: dict[str, int] = {}
     numbered = []
     for label in labels:
-        if label.casefold() in clash:
-            seen[label.casefold()] = seen.get(label.casefold(), 0) + 1
-            label = f"{label} · {seen[label.casefold()]}"
+        key = label.casefold()
+        if key in clash:
+            number = next_number.get(key, 1)
+            candidate = f"{label} · {number}"
+            while candidate.casefold() in reserved:
+                number += 1
+                candidate = f"{label} · {number}"
+            next_number[key] = number + 1
+            reserved.add(candidate.casefold())
+            label = candidate
         numbered.append(label)
     return numbered
 

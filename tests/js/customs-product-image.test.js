@@ -67,3 +67,8 @@ test('an excise reference displays a human fallback for a UUID and keeps invoice
   assert.equal(U.displayReference('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'), 'Reference unavailable');
   assert.equal(U.displayReference('INV-0042'), 'INV-0042');
 });
+
+test('stock labels preserve existing numeric suffixes and handle prototype-like product names', () => {
+  const rows = ['Gin', 'Gin', 'Gin · 1', 'constructor', 'constructor'].map(label => ({ label }));
+  assert.deepEqual(U.disambiguate(rows).map(row => row.shown), ['Gin · 2', 'Gin · 3', 'Gin · 1', 'constructor · 1', 'constructor · 2']);
+});
