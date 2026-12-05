@@ -1,0 +1,33 @@
+"""The standalone concepts let a drinks maker trace a batch without an app or network."""
+
+from pathlib import Path
+
+import pytest
+from playwright.sync_api import expect
+
+pytestmark = pytest.mark.e2e
+
+CONCEPTS = Path(__file__).resolve().parents[2] / "docs" / "design-options" / "nz-drinks-landing"
+
+
+@pytest.mark.parametrize("filename", ["index.html", "glass.html"])
+def test_producer_links_open_the_matching_batch(browser, filename):
+    context = browser.new_context(java_script_enabled=False, offline=True)
+    try:
+        page = context.new_page()
+        page.goto((CONCEPTS / filename).as_uri())
+        page.get_by_role("link", name="Explore the beer example").focus()
+        page.keyboard.press("Enter")
+        expect(page.get_by_role("heading", name="Southern pale ale")).to_be_visible()
+
+        switcher = page.get_by_role("navigation", name="Choose a producer example")
+        switcher.get_by_role("link", name="Wine", exact=True).click()
+        wine = page.get_by_role("article", name="Hillside pinot noir")
+        wine.get_by_text("Follow the sale", exact=True).click()
+        expect(wine.get_by_text("A mapped Xero invoice line", exact=False)).to_contain_text("588 bottles")
+        expect(page.get_by_role("heading", name="Southern pale ale")).to_be_hidden()
+
+        page.go_back()
+        expect(page.get_by_role("heading", name="Southern pale ale")).to_be_visible()
+    finally:
+        context.close()
