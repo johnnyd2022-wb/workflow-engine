@@ -59,6 +59,24 @@ def test_production_tabs_are_in_the_new_order(logged_in_page):
     assert [t.strip() for t in tabs][:5] == ["Overview", "Inventory", "Workflows", "Planner", "Tasks"]
 
 
+def test_overview_and_action_tray_share_one_dashboard_request(logged_in_page):
+    page = logged_in_page
+    summary_requests = []
+
+    def remember_summary(request):
+        if "/api/core/dashboard/summary?" in request.url:
+            summary_requests.append(request.url)
+
+    page.on("request", remember_summary)
+    page.goto("/core")
+    _settle(page)
+    page.wait_for_function(
+        """() => document.querySelector('[data-gpo-ops-week]').textContent !== '–' &&
+        !/Loading|could not load/.test(document.getElementById('g-act-cap').textContent)"""
+    )
+    assert len(summary_requests) == 1, summary_requests
+
+
 @pytest.mark.parametrize("path", SAMPLE)
 def test_every_page_has_the_glass_top_bar_and_no_sideways_scroll(logged_in_page, path):
     page = logged_in_page

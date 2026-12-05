@@ -114,7 +114,8 @@
     if (!force && Date.now() - loadedAt < REFRESH_MS) return Promise.resolve();
     const api = window.CoreAPI;
     if (!api || typeof api.getDashboardSummary !== 'function') return Promise.resolve();
-    loading = api.getDashboardSummary(30)
+    // The Production overview reads the same summary, so CoreAPI can share the in-flight GET.
+    loading = api.getDashboardSummary(7)
       .then((data) => {
         if (!data || data._status >= 400) throw new Error('summary unavailable');
         const board = data.action_board || (data.data && data.data.action_board) || [];
@@ -132,5 +133,9 @@
   document.body.addEventListener('htmx:afterSettle', () => { syncNav(); load(false); });
   window.addEventListener('pageshow', syncNav);
   syncNav();
-  load(true);
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => load(true), { once: true });
+  } else {
+    load(true);
+  }
 })();
