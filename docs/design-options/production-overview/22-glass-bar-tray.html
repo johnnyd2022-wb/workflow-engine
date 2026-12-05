@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="en">
 <head>
+<meta name="referrer" content="no-referrer">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Production · Glass L Tray</title>
@@ -738,7 +739,7 @@ svg{flex:none}
   var tray = document.getElementById('actmenu'), trayHome = tray.parentNode, phoneMq = matchMedia('(max-width:720px)');
   function placeTray() { (phoneMq.matches ? document.body : trayHome).appendChild(tray); }
   placeTray(); phoneMq.addEventListener('change', placeTray);
-  if (/[?&]tray=open/.test(location.search)) setTimeout(function () { document.getElementById('actbtn').click(); }, 50);
+  if (q.get('tray') === 'open') setTimeout(function () { document.getElementById('actbtn').click(); }, 50);
 })();
 </script>
 </body>
