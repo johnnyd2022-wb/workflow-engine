@@ -21,6 +21,7 @@
   var queue = root.querySelector('[data-np3-work-queue]');
   var queueItems = root.querySelector('[data-np3-work-queue-items]');
   var prep = root.querySelector('[data-np3-preparation]');
+  var products = root.querySelector('[data-np3-products]');
   var filters = root.querySelector('[data-np3-filters]');
   var sections = root.querySelector('[data-np3-category-tabs]');
   var listRoot = root.querySelector('[data-np3-categories]');
@@ -131,6 +132,25 @@
       document.createTextNode(' · '),
       el('a', { href: '/core/inventory/live', text: plural(live.supplier_identified_materials || 0, 'material') + ' with a supplier' })
     );
+  }
+
+  // IMG-COMPLIANT: each finished product with Core's photo, or Core's placeholder frame.
+  function renderProducts() {
+    if (!products) return;
+    var list = products.querySelector('[data-np3-products-items]');
+    var items = audit.products || [];
+    list.replaceChildren.apply(list, items.map(function (p) {
+      var photo = window.ProductImage ? window.ProductImage.thumbnail(p.product_image_url || '', 'workflow', '') : null;
+      return el('li', { className: 'np3-product' }, [
+        photo,
+        el('span', { className: 'np3-product__text' }, [
+          el('strong', { text: p.label || p.name }),
+          // A label that collided already names its workflow (“Workflow – Output”).
+          (p.label || p.name) === p.name ? el('span', { className: 'np3-product__from', text: 'From ' + p.workflow }) : null,
+        ]),
+      ]);
+    }));
+    products.hidden = !items.length;
   }
 
   function renderQueue() {
@@ -252,6 +272,7 @@
       renderFacts();
       renderCore();
       renderQueue();
+      renderProducts();
       prep.replaceChildren.apply(prep, (audit.preparation_items || []).map(function (t) { return el('li', { text: t }); }));
     } else {
       renderChecks();

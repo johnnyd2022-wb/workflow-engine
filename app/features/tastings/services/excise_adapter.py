@@ -33,6 +33,12 @@ def legacy_removals(db, org_id, start, end):
     return result
 
 
+def _lot_id(removal):
+    """The removed lot's id (IMG-COMPLIANT: its photo is resolved by id); ``None`` when not known."""
+    lot_id = getattr(getattr(removal, "item", None), "id", None)
+    return str(lot_id) if lot_id else None
+
+
 def add_frozen_lines(result, removals):
     """Each recorded lot retains its original rate/rounding; do not merge/reprice it."""
     entry = result["entry"]
@@ -61,6 +67,7 @@ def add_frozen_lines(result, removals):
             "removals": [
                 {
                     "kind": "tasting",
+                    "item_id": _lot_id(removal),
                     "date": removal.occurred_on.isoformat(),
                     "reference": removal.reference,
                     "customer": None,

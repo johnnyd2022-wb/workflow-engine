@@ -35,7 +35,7 @@
       return el('label', { className: 'customs-field' }, [el('span', { className: 'customs-field__label', text: label }), suffix ? el('span', { className: 'customs-field__with' }, [input, el('span', { className: 'customs-field__suffix', text: suffix })]) : input]);
     }
 
-    async function loadProducts() {
+    async function loadProducts(savedProfileId) {
       if (categories === null) {
         var cat = await api('GET', '/api/compliant/nz-alcohol/excise/categories');
         categories = cat.categories; source = cat.source; guide = cat.guide;
@@ -54,15 +54,34 @@
       products.sort(function (a, b) { return (missing(b).length > 0) - (missing(a).length > 0) || a.name.localeCompare(b.name); });
       var todo = products.filter(function (p) { return missing(p).length; }).length;
       if (summary) summary.textContent = todo ? U.plural(todo, 'product') + ' still need setting up before their removals can go on an entry.' : (products.length === 1 ? 'Your product is set up for Customs.' : 'All ' + products.length + ' products are set up for Customs.');
-      products.forEach(function (p) {
-        var id = 'product-' + U.slug(p.name);
+      var targetName = new URLSearchParams(window.location.search).get('product');
+      var target = null;
+      products.forEach(function (p, index) {
+        var id = 'customs-product-' + index;
         var gaps = missing(p);
         var f = el('form', { className: 'customs-product' + (gaps.length ? ' customs-product--todo' : ''), id: id });
+        if (savedProfileId && p.profile_id === savedProfileId) f.classList.add('customs-product--saved');
+        if (!target && targetName && (p.name === targetName || p.inventory_name === targetName)) target = f;
         var head = el('div', { className: 'customs-product__head' }, [
           el('strong', { className: 'customs-product__name', text: p.name }),
           el('span', { className: 'customs-chip customs-chip--' + (gaps.length ? 'open' : 'complete'), text: gaps.length ? 'Needs ' + gaps.join(' and ') : 'Ready' }),
         ]);
-        if (p.workflow) head.append(el('span', { className: 'customs-product__from', text: 'From ' + p.workflow }));
+        // Which workflow makes it is an id. When more than one could, the person picks; until then
+        // the photo is the placeholder (IMG-COMPLIANT: never a guess by name).
+        var madeBy = null;
+        if ((p.workflows || []).length) {
+          madeBy = el('select', { name: 'process_id', className: 'customs-product__made-by', id: id + '-made-by', 'aria-label': 'Workflow that makes ' + p.name });
+          if (!p.process_id) madeBy.append(el('option', { value: '', text: 'Choose the workflow…' }));
+          p.workflows.forEach(function (w, index) {
+            var option = el('option', { value: String(index), text: w.label });
+            if (w.process_id === p.process_id && w.output_id === p.output_id) option.selected = true;
+            madeBy.append(option);
+          });
+          head.append(el('label', { className: 'customs-product__made-by-field' }, [el('span', { text: 'Made by' }), madeBy]));
+        } else if (p.workflow) {
+          head.append(el('span', { className: 'customs-product__from', text: 'From ' + p.workflow }));
+        }
+        var who = el('div', { className: 'product-image-heading customs-product__who' }, [U.productImage(p.product_image_url, 'workflow'), head]);
         var type = categorySelect(id, p.name, p.excise_category);
         var vol = el('input', { name: 'pack_volume_ml', id: id + '-vol', type: 'number', min: '0.01', max: '100000', step: '0.01', placeholder: '700', 'aria-label': 'Pack size in mL for ' + p.name });
         var abv = el('input', { name: 'abv_fallback', id: id + '-abv', type: 'number', min: '0', max: '100', step: '0.0001', placeholder: '—', 'aria-label': 'Fallback ABV for ' + p.name });
@@ -72,21 +91,25 @@
         var fields = el('div', { className: 'customs-product__fields' }, [
           field('Product type', type), field('Pack size', vol, 'mL'), field('ABV fallback', abv, '%'), field('Tariff item override', tar),
         ]);
-        f.append(head, fields, el('div', { className: 'customs-product__actions' }, [save]));
+        f.append(who, fields, el('div', { className: 'customs-product__actions' }, [save]));
         f.addEventListener('submit', async function (e) {
           e.preventDefault(); fail(''); save.disabled = true;
           try {
-            await api('PUT', '/api/compliant/nz-alcohol/excise/products', { name: p.name, excise_category: type.value, pack_volume_ml: vol.value, tariff_item: tar.value, abv_fallback: abv.value });
-            await loadProducts();
-            var again = document.getElementById(id); if (again) again.classList.add('customs-product--saved');
+            var selection = madeBy ? p.workflows[madeBy.value] : p;
+            var saved = await api('PUT', '/api/compliant/nz-alcohol/excise/products', {
+              name: p.name, profile_id: p.profile_id, process_id: selection ? selection.process_id : null,
+              output_id: selection ? selection.output_id : null, excise_category: type.value,
+              pack_volume_ml: vol.value, tariff_item: tar.value, abv_fallback: abv.value,
+            });
+            await loadProducts(saved.saved_profile_id);
           } catch (err) { fail(err.message); save.disabled = false; }
         });
         wrap.append(f);
       });
       renderRates(products);
-      if (window.location.hash) {
-        var target = document.getElementById(window.location.hash.slice(1));
-        if (target) { target.classList.add('customs-product--focus'); target.scrollIntoView({ block: 'center' }); }
+      if (target) {
+        target.classList.add('customs-product--focus');
+        target.scrollIntoView({ block: 'center' });
       }
     }
 

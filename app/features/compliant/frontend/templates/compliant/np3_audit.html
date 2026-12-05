@@ -1,7 +1,7 @@
 {% extends "shared/base_spa.html" %}
 {% block title %}{{ programme_short }} · NZ Alcohol · Compliance{% endblock %}
 {% block body_class %}compliant-page{% endblock %}
-{% block head_extras %}<link rel="stylesheet" href="/compliant/static/compliant.css"><link rel="stylesheet" href="/compliant/static/np3.css">{% endblock %}
+{% block head_extras %}<link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='product-image.css') }}"><link rel="stylesheet" href="/compliant/static/compliant.css"><link rel="stylesheet" href="/compliant/static/np3.css">{% endblock %}
 {% block content %}
 <main class="max-content workspace-overview workspace-page np3-page np3-summary-page" data-np3-audit-root data-np3-view="summary" data-programme-short="{{ programme_short }}" aria-busy="true">
   {% include "compliant/_np3_header.html" %}
@@ -23,10 +23,18 @@
     <a class="np3-next__all" href="/compliant/nz-alcohol/food-safety/checks">All {{ programme_short }} checks →</a>
   </section>
 
+  <section class="workspace-card np3-products" data-np3-products aria-labelledby="np3-products-title" hidden>
+    <div class="np3-section-head">
+      <h2 id="np3-products-title">Products in this pack</h2>
+      <p class="workspace-caption">What your verifier will see on the shelf. Photos come from each Production workflow.</p>
+    </div>
+    <ul class="np3-products__list" data-np3-products-items></ul>
+  </section>
+
   <details class="workspace-card np3-prep">
     <summary>Before the visit</summary>
     <ul data-np3-preparation></ul>
   </details>
 </main>
 {% endblock %}
-{% block scripts %}<script src="/compliant/static/np3-audit.js"></script><script src="/compliant/static/verification.js"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('core.serve_core_js', filename='product-image.js') }}"></script><script src="/compliant/static/np3-audit.js"></script><script src="/compliant/static/verification.js"></script>{% endblock %}

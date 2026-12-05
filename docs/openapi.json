@@ -1905,8 +1905,31 @@
           "name": {
             "type": "string"
           },
+          "process_id": {
+            "description": "The recorded producing workflow.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "process_name": {
+            "description": "Display name of the recorded producing workflow.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "quantity": {
             "type": "string"
+          },
+          "source_output_id": {
+            "description": "The recorded workflow output, when known.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "stage": {
             "description": "Finished or In progress.",
@@ -4398,6 +4421,7 @@
     },
     "/api/compliant/nz-alcohol/excise/products": {
       "get": {
+        "description": "Excise still counts a product by its name (one row per name); which workflow makes it, and so\nits photo, is an id: the profile's ``process_id``. A row that more than one workflow could be,\nand that nobody has linked, lists the workflows to choose from and shows the placeholder.",
         "operationId": "compliant_compliant_api_list_excise_products",
         "parameters": [],
         "responses": {

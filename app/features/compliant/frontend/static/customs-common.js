@@ -54,7 +54,14 @@
     return qty(q) + (u ? ' ' + u : '');
   }
   function plural(n, word, many) { return n + ' ' + (n === 1 ? word : (many || word + 's')); }
-  function slug(text) { return String(text || '').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase(); }
+  function displayReference(reference) {
+    return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(reference || '') ? 'Reference unavailable' : reference;
+  }
+
+  function stockProductKey(lot) {
+    if (!lot.source_output_id || !lot.process_id) return lot.id;
+    return JSON.stringify([lot.process_id, lot.source_output_id, lot.stage, lot.unit]);
+  }
 
   // Errors go to the page's one error line; console too, so the screenshot harness sees them.
   // A "Loading…" placeholder ([data-loading]) still on the page when something fails never
@@ -86,8 +93,62 @@
     ]);
   }
 
+  // IMG-COMPLIANT: Core's product photo frame (product-image.js), or its placeholder when there is
+  // no photo. Decorative: the product's name is always written beside it.
+  function productImage(url, size) {
+    return window.ProductImage ? window.ProductImage.thumbnail(url || '', size || 'compact', '') : null;
+  }
+
+  // A row of stock lots shows a photo only when every lot in it has the same one (Core's rule).
+  // ``images`` maps lot id -> { url, id } from Core's inventory list; a lot it lacks has none.
+  function lotGroupImage(lotIds, images) {
+    var first = lotIds.length ? images[lotIds[0]] : null;
+    if (!first || !first.id) return '';
+    return lotIds.every(function (id) { return images[id] && images[id].id === first.id; }) ? first.url : '';
+  }
+
+  // Labels that collide get their workflow's name ("Workflow – Product"), then a number, so two
+  // different products never read the same. Sets ``shown`` on each row; identity is untouched.
+  function disambiguate(rows) {
+    function counts() {
+      var countsByLabel = new Map();
+      rows.forEach(function (row) {
+        var key = row.shown.toLowerCase();
+        countsByLabel.set(key, (countsByLabel.get(key) || 0) + 1);
+      });
+      return countsByLabel;
+    }
+
+    rows.forEach(function (row) { row.shown = row.label; });
+    var original = counts();
+    rows.forEach(function (row) {
+      if (original.get(row.shown.toLowerCase()) > 1 && row.workflow) {
+        row.shown = row.workflow + ' \u2013 ' + row.label;
+      }
+    });
+
+    var widened = counts();
+    var reserved = new Set(widened.keys());
+    var next = new Map();
+    rows.forEach(function (row) {
+      var label = row.shown;
+      var key = label.toLowerCase();
+      if (widened.get(key) < 2) return;
+      var number = next.get(key) || 1;
+      var shown;
+      do {
+        shown = label + ' \u00b7 ' + number++;
+      } while (reserved.has(shown.toLowerCase()));
+      next.set(key, number);
+      reserved.add(shown.toLowerCase());
+      row.shown = shown;
+    });
+    return rows;
+  }
+
   window.CustomsUI = {
     api: api, saveKey: saveKey, keepKeyAfter: keepKeyAfter, el: el, fmtDate: fmtDate, shortDate: shortDate, money: money, wholeMoney: wholeMoney, num: num,
-    qty: qty, amount: amount, dayMonth: dayMonth, todayIso: todayIso, daysUntil: daysUntil, plural: plural, slug: slug, failer: failer, markNotLoaded: markNotLoaded, fact: fact,
+    qty: qty, amount: amount, dayMonth: dayMonth, todayIso: todayIso, daysUntil: daysUntil, plural: plural, displayReference: displayReference, stockProductKey: stockProductKey, failer: failer, markNotLoaded: markNotLoaded, fact: fact,
+    productImage: productImage, lotGroupImage: lotGroupImage, disambiguate: disambiguate,
   };
 })();

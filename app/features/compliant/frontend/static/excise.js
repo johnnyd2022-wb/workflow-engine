@@ -173,7 +173,7 @@
         items.push({ text: U.plural(p.removals, 'sale') + ' to another CCA: ' + p.reason.charAt(0).toLowerCase() + p.reason.slice(1) + '.', href: TRANSFERS, link: 'Record the movement' });
         return;
       }
-      items.push({ text: p.product + ': ' + p.reason + (p.removals ? ' (' + U.plural(p.removals, 'removal') + ' left out)' : ''), href: SETTINGS + '#product-' + U.slug(p.product) });
+      items.push({ text: p.product + ': ' + p.reason + (p.removals ? ' (' + U.plural(p.removals, 'removal') + ' left out)' : ''), href: SETTINGS + '?product=' + encodeURIComponent(p.product) });
     });
     if (!items.length) return null;
     var box = el('div', { className: 'customs-attention', role: 'note' });
@@ -244,6 +244,10 @@
     d.lines.forEach(function (l) {
       var row = el('tr');
       [[l.tariff_item, 'mono', 'Excise item'], [l.product, '', 'Product'], [U.qty(l.units) + ' ' + l.unit, 'num', 'Units'], [num(l.litres, 3), 'num', 'Litres'], [num(l.lal, 3), 'num', 'LAL'], [rateText(l), 'num', 'Rate'], [money(l.duty), 'num', 'Duty']].forEach(function (c) {
+        if (c[2] === 'Product') {
+          row.append(el('td', { 'data-label': c[2] }, [el('span', { className: 'product-image-heading customs-product-cell' }, [U.productImage(l.product_image_url), el('span', { text: String(c[0]) })])]));
+          return;
+        }
         row.append(el('td', { className: c[1], text: String(c[0]), 'data-label': c[2] }));
       });
       body.append(row);
@@ -306,8 +310,20 @@
 
   function creditPiece(d) {
     if (!(d.returns || []).length) return null;
-    var what = d.returns.map(function (r) { return U.qty(r.quantity) + ' ' + r.unit + ' ' + r.product; }).join(', ');
-    return el('p', { className: 'customs-note', text: 'Stock came back into the licensed area this period (' + what + '). If duty was paid when it left, it may be a duty credit: Trade Single Window has a separate Duty credit field.' });
+    var list = el('ul', { className: 'customs-returns', 'data-excise-returns': '' });
+    d.returns.forEach(function (r) {
+      list.append(el('li', { className: 'product-image-heading' }, [
+        U.productImage(r.product_image_url),
+        el('span', {}, [
+          el('strong', { text: r.product }),
+          el('span', { className: 'customs-returns__meta', text: U.qty(r.quantity) + ' ' + r.unit + ' · ' + fmtDate(r.date) + (r.reference ? ' · ' + U.displayReference(r.reference) : '') }),
+        ]),
+      ]));
+    });
+    return el('div', { className: 'customs-note' }, [
+      el('p', { text: 'Stock came back into the licensed area this period. If duty was paid when it left, it may be a duty credit: Trade Single Window has a separate Duty credit field.' }),
+      list,
+    ]);
   }
 
   function breakdownPiece(d) {
@@ -317,17 +333,24 @@
     det.append(el('summary', { text: 'Where these figures come from · ' + U.plural(count, 'removal') }));
     var kinds = { sale: 'Sold', moved_out: 'Moved out', contract_dispatch: 'Contract dispatch' };
     (d.lines || []).forEach(function (l) {
-      det.append(el('h4', { text: l.product + ' · ' + U.amount(l.units, l.unit) + ' · ' + l.lal + ' LAL' }));
+      det.append(el('h4', { className: 'product-image-heading' }, [U.productImage(l.product_image_url), el('span', { text: l.product + ' · ' + U.amount(l.units, l.unit) + ' · ' + l.lal + ' LAL' })]));
       var ul = el('ul');
+      // Lots from different workflows share a line's name but not its photo: then each removal
+      // shows its own lot's photo (or the placeholder) instead of one for the line.
+      var perLot = !l.product_image_url && l.removals.some(function (r) { return r.product_image_url; });
+      if (perLot) ul.className = 'customs-breakdown__lots';
       l.removals.forEach(function (r) {
-        ul.append(el('li', { text: fmtDate(r.date) + ' · ' + (kinds[r.kind] || r.kind) + ' · ' + r.quantity + (r.batch ? ' from ' + r.batch : '') + ' at ' + r.abv_percent + '% · ' + r.reference + (r.customer ? ' · ' + r.customer : '') + ' · ' + r.lal + ' LAL' }));
+        var text = fmtDate(r.date) + ' · ' + (kinds[r.kind] || r.kind) + ' · ' + r.quantity + (r.batch ? ' from ' + r.batch : '') + ' at ' + r.abv_percent + '% · ' + U.displayReference(r.reference) + (r.customer ? ' · ' + r.customer : '') + ' · ' + r.lal + ' LAL';
+        ul.append(perLot
+          ? el('li', { className: 'product-image-heading' }, [U.productImage(r.product_image_url), el('span', { text: text })])
+          : el('li', { text: text }));
       });
       det.append(ul);
     });
     if ((d.adjustments || []).length) {
       det.append(el('h4', { text: 'Carried in from lodged periods' }));
       var adj = el('ul');
-      d.adjustments.forEach(function (a) { adj.append(el('li', { text: a.product + ': ' + a.quantity + ' on ' + fmtDate(a.date) + ' (' + a.reference + '), ' + a.lal + ' LAL, belongs to ' + a.belongs_to_label + ' but was recorded after it was lodged' })); });
+      d.adjustments.forEach(function (a) { adj.append(el('li', { text: a.product + ': ' + a.quantity + ' on ' + fmtDate(a.date) + ' (' + U.displayReference(a.reference) + '), ' + a.lal + ' LAL, belongs to ' + a.belongs_to_label + ' but was recorded after it was lodged' })); });
       det.append(adj);
     }
     return det;
