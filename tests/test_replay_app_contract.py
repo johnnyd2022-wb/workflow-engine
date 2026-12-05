@@ -159,7 +159,7 @@ class _WsgiSession:
         return url[len(BASE_URL) :]
 
     def get(self, url, timeout=None):
-        return _Response(self._client.get(self._path(url)))
+        return _Response(self._client.get(self._path(url), follow_redirects=True))
 
     def post(self, url, json=None, headers=None, timeout=None):
         return _Response(self._client.post(self._path(url), json=json, headers=headers or {}))

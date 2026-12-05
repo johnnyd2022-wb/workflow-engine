@@ -62,7 +62,7 @@ def test_dashboard_does_not_read_planning_or_render_cards_without_permission(boa
     summary = client.get("/api/core/dashboard/summary")
     assert summary.status_code == 200, summary.get_json()
     assert summary.get_json()["planned_work"]["total"] == 3
-    assert "data-planned-work-list" in client.get("/core/dashboard").get_data(as_text=True)
+    assert "data-gpo-plan" in client.get("/core").get_data(as_text=True)
     user = db.query(User).filter_by(org_id=org_id).one()
     user.role = UserRole.SALES
     db.commit()
@@ -73,4 +73,6 @@ def test_dashboard_does_not_read_planning_or_render_cards_without_permission(boa
     monkeypatch.setattr(dashboard_service, "today_work", forbidden)
     response = client.get("/api/core/dashboard/summary")
     assert response.status_code == 200 and response.get_json()["planned_work"] is None
-    assert "data-planned-work-list" not in client.get("/core/dashboard").get_data(as_text=True)
+    page = client.get("/core")
+    assert page.status_code == 200
+    assert "data-gpo-plan" not in page.get_data(as_text=True)

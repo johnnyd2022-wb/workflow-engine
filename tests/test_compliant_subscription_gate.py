@@ -199,23 +199,23 @@ def test_ac6_deployment_flag_off_removes_the_blueprint(db, monkeypatch):
 # ── AC7 ────────────────────────────────────────────────────────────────────────
 
 
-def _sidebar_has_compliance(html: str) -> bool:
-    return 'href="/compliant"' in html and "Compliance" in html
+def _workspace_nav_has_compliance(html: str) -> bool:
+    return 'data-nav-section="compliance"' in html
 
 
 def test_ac7_nav_item_visibility(db, app_ctx):
     sub_org, sub_email = _mk_user(db, subscribed=True)
     unsub_org, unsub_email = _mk_user(db, subscribed=False)
     try:
-        subbed = _client(app_ctx, sub_email).get("/core/dashboard").get_data(as_text=True)
-        assert _sidebar_has_compliance(subbed)
+        subbed = _client(app_ctx, sub_email).get("/core/dashboard", follow_redirects=True).get_data(as_text=True)
+        assert _workspace_nav_has_compliance(subbed)
         assert 'href="/compliant"' in subbed
 
-        unsubbed = _client(app_ctx, unsub_email).get("/core/dashboard").get_data(as_text=True)
-        assert not _sidebar_has_compliance(unsubbed)
+        unsubbed = _client(app_ctx, unsub_email).get("/core/dashboard", follow_redirects=True).get_data(as_text=True)
+        assert not _workspace_nav_has_compliance(unsubbed)
 
         loggedout = _client(app_ctx).get("/", follow_redirects=False).get_data(as_text=True)
-        assert not _sidebar_has_compliance(loggedout)
+        assert not _workspace_nav_has_compliance(loggedout)
     finally:
         _cleanup(db, [sub_org.id, unsub_org.id])
 
@@ -232,8 +232,8 @@ def test_ac7_nav_state_does_not_leak_across_orgs_in_a_reused_context(db, app_ctx
         # subscribed org first — visits a /compliant page so before_request caches True on g
         assert sub_client.get("/compliant/tools").status_code == 200
         # then the unsubscribed org renders a non-compliant page in the same app context
-        html = unsub_client.get("/core/dashboard").get_data(as_text=True)
-        assert not _sidebar_has_compliance(html)
+        html = unsub_client.get("/core/dashboard", follow_redirects=True).get_data(as_text=True)
+        assert not _workspace_nav_has_compliance(html)
     finally:
         _cleanup(db, [sub_org.id, unsub_org.id])
 
@@ -249,8 +249,8 @@ def test_ac7_nav_hidden_when_deployment_flag_off_even_if_subscribed(db, monkeypa
     with app.app_context():
         org, email = _mk_user(db, subscribed=True)
         try:
-            html = _client(app, email).get("/core/dashboard").get_data(as_text=True)
-            assert not _sidebar_has_compliance(html)
+            html = _client(app, email).get("/core/dashboard", follow_redirects=True).get_data(as_text=True)
+            assert not _workspace_nav_has_compliance(html)
         finally:
             _cleanup(db, [org.id])
 

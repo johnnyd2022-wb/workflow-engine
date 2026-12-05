@@ -90,7 +90,9 @@
               <p class="g-cap gpo-cap" data-gpo-rows-cap aria-live="polite">Loading batches…</p>
               <div class="gpo-rows" data-gpo-rows></div>
               <button class="gpo-showall" type="button" data-gpo-showall hidden>Show all batches</button>
+              {% if can('production.view') %}
               <div class="gpo-plan" data-gpo-plan hidden></div>
+              {% endif %}
             </section>
           </div>
 

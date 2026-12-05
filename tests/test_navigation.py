@@ -1,4 +1,4 @@
-"""The five-tab sidebar and the shared section sub-nav (docs/ux-overhaul-plan.md 2.1, 2.2)."""
+"""The Glass workspace bar and the shared section sub-nav (docs/ux-overhaul-plan.md 2.1, 2.2)."""
 
 import re
 from uuid import uuid4
@@ -67,8 +67,10 @@ def _client(flask_app, db, role, subscribed=True):  # noqa: F811
     return org, client
 
 
-def _sidebar_labels(html: str) -> list[str]:
-    return re.findall(r'<span class="nav-link-text">([^<]+)</span>', html)
+def _phone_workspace_tabs(html: str) -> list[str]:
+    tabbar = re.search(r"<nav[^>]+data-glass-tabbar[^>]*>(.*?)</nav>", html, re.S)
+    assert tabbar is not None
+    return re.findall(r'data-nav-section="([^"]+)"', tabbar.group(1))
 
 
 def _tabs(html: str) -> list[tuple[str, bool]]:
@@ -79,15 +81,14 @@ def _tabs(html: str) -> list[tuple[str, bool]]:
     ]
 
 
-def test_admin_sees_exactly_five_main_tabs_and_the_production_sub_nav(db, flask_app):  # noqa: F811
+def test_admin_sees_four_workspace_links_and_the_glass_production_sub_nav(db, flask_app):  # noqa: F811
     org, client = _client(flask_app, db, UserRole.ADMIN)
     try:
         html = client.get("/core/planner").get_data(as_text=True)
-        assert _sidebar_labels(html) == ["Home", "Production", "Compliance", "Sales", "Settings"]
-        assert 'href="/core/planner"' in html  # a sub-nav tab, not a sidebar item
-        assert re.search(r'class="nav-link active"[^>]*>\s*<div[^>]*>.*?Production', html, re.S) or "active" in html
+        assert _phone_workspace_tabs(html) == ["production", "compliance", "sales", "settings"]
+        assert 'data-nav-section="production" aria-current="page"' in html
         tabs = _tabs(html)
-        assert [key for key, _ in tabs] == ["overview", "planner", "workflows", "inventory"]
+        assert [key for key, _ in tabs] == ["overview", "inventory", "workflows", "planner", "tasks"]
         assert [key for key, active in tabs if active] == ["planner"]
     finally:
         db.query(Organisation).filter(Organisation.id == org.id).delete(synchronize_session=False)
@@ -98,7 +99,7 @@ def test_sub_nav_shows_only_the_tabs_a_role_may_open(db, flask_app):  # noqa: F8
     org, client = _client(flask_app, db, UserRole.SALES)
     try:
         html = client.get("/core/contracts").get_data(as_text=True)
-        assert "Production" in _sidebar_labels(html)
+        assert _phone_workspace_tabs(html) == ["production", "sales", "settings"]
         keys = [key for key, _ in _tabs(html)]
         assert "contracts" in keys and "inventory" in keys
         assert not {"planner", "batches", "workflows"} & set(keys)  # need production.view
@@ -189,7 +190,7 @@ def test_registered_child_pages_list_their_tab_and_parents():
         ("Add to inventory", "/core/inventory/add"),
         ("Add inventory manually", None),
     ]
-    assert _trail("/core/go-live") == [("Home", "/core/dashboard"), ("Go live", None)]
+    assert _trail("/core/go-live") == [("Production", "/core"), ("Go live", None)]
 
 
 def test_a_detail_page_hangs_off_its_registered_ancestor():
@@ -241,13 +242,23 @@ def test_rendered_pages_tell_the_back_arrow_where_up_is(db, flask_app):  # noqa:
 
 
 @pytest.mark.parametrize("role", list(UserRole))
-def test_every_role_has_at_most_four_workspace_destinations(role):
+def test_workspace_destinations_respect_role_and_glass_tab_layout(role):
     from types import SimpleNamespace
 
     from app.ui.navigation import section_tabs
 
     user = SimpleNamespace(role=role)
-    for section in ("production", "compliance", "sales"):
+    if role in {UserRole.ADMIN, UserRole.MEMBER, UserRole.PRODUCTION, UserRole.COMPLIANCE, UserRole.AUDITOR}:
+        assert [tab.key for tab in section_tabs("production", user)] == [
+            "overview",
+            "inventory",
+            "workflows",
+            "planner",
+            "tasks",
+        ]
+    else:
+        assert len(section_tabs("production", user)) <= 4
+    for section in ("compliance", "sales"):
         assert len(section_tabs(section, user)) <= 4
 
 

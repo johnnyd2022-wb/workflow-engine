@@ -28,7 +28,7 @@ def signed_in(_account):  # noqa: F811
 
 
 def test_a_page_carries_one_nonce_on_every_inline_script_and_in_the_report_only_policy(signed_in):
-    resp = signed_in.get("/core/dashboard")
+    resp = signed_in.get("/core/dashboard", follow_redirects=True)
     assert resp.status_code == 200
     html = resp.get_data(as_text=True)
     target = _directives(resp.headers["Content-Security-Policy-Report-Only"])
@@ -40,7 +40,7 @@ def test_a_page_carries_one_nonce_on_every_inline_script_and_in_the_report_only_
     assert "'unsafe-eval'" not in enforced["script-src"]
 
     inline = re.findall(r"<script(?![^>]*\bsrc=)([^>]*)>", html)
-    assert inline, "the dashboard has inline scripts to check"
+    assert inline, "the signed-in workspace has inline scripts to check"
     for attrs in inline:
         if 'type="application/json"' in attrs:
             continue
@@ -53,13 +53,13 @@ def test_a_page_carries_one_nonce_on_every_inline_script_and_in_the_report_only_
 
 
 def test_every_response_gets_a_fresh_nonce(signed_in):
-    first = signed_in.get("/core/dashboard").headers["Content-Security-Policy-Report-Only"]
-    second = signed_in.get("/core/dashboard").headers["Content-Security-Policy-Report-Only"]
+    first = signed_in.get("/core/dashboard", follow_redirects=True).headers["Content-Security-Policy-Report-Only"]
+    second = signed_in.get("/core/dashboard", follow_redirects=True).headers["Content-Security-Policy-Report-Only"]
     assert first != second
 
 
 def test_the_enforced_policy_closes_plugins_base_tags_and_framing(signed_in):
-    resp = signed_in.get("/core/dashboard")
+    resp = signed_in.get("/core/dashboard", follow_redirects=True)
     enforced = _directives(resp.headers["Content-Security-Policy"])
     assert enforced["object-src"] == "'none'"
     assert enforced["base-uri"] == "'self'"
@@ -290,5 +290,5 @@ def test_no_template_or_script_writes_an_inline_handler():
 
 
 def test_the_enforced_policy_now_forbids_handler_attributes(signed_in):
-    enforced = _directives(signed_in.get("/core/dashboard").headers["Content-Security-Policy"])
+    enforced = _directives(signed_in.get("/core/dashboard", follow_redirects=True).headers["Content-Security-Policy"])
     assert enforced["script-src-attr"] == "'none'"
