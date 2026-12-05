@@ -32,15 +32,16 @@ depends_on = None
 
 _CANDIDATES = """
 WITH last_steps AS (
-    SELECT DISTINCT ON (s.process_id) s.org_id, s.outputs
+    SELECT DISTINCT ON (s.org_id, s.process_id) s.org_id, s.outputs
     FROM steps s
-    WHERE jsonb_typeof(s.outputs) = 'array'
-    ORDER BY s.process_id, s.position DESC, s.step_number DESC
+    ORDER BY s.org_id, s.process_id, COALESCE(s.position, 0) DESC, COALESCE(s.step_number, 0) DESC
 ),
 outputs AS (
     SELECT ls.org_id, lower(btrim(o ->> 'name')) AS name_key, (o ->> 'id')::uuid AS output_id
     FROM last_steps ls
-    CROSS JOIN LATERAL jsonb_array_elements(ls.outputs) o
+    CROSS JOIN LATERAL jsonb_array_elements(
+        CASE WHEN jsonb_typeof(ls.outputs) = 'array' THEN ls.outputs ELSE '[]'::jsonb END
+    ) o
     WHERE jsonb_typeof(o) = 'object'
       AND coalesce(o ->> 'id', '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
       AND btrim(coalesce(o ->> 'name', '')) <> ''
