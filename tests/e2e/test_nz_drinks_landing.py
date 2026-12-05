@@ -31,3 +31,21 @@ def test_producer_links_open_the_matching_batch(browser, filename):
         expect(page.get_by_role("heading", name="Southern pale ale")).to_be_visible()
     finally:
         context.close()
+
+
+@pytest.mark.parametrize("filename", ["index.html", "glass.html"])
+def test_scene_tracks_a_pointer_and_respects_reduced_motion(browser, filename):
+    page = browser.new_page(viewport={"width": 1440, "height": 900}, reduced_motion="no-preference")
+    try:
+        page.goto((CONCEPTS / filename).as_uri())
+        image = page.get_by_role("img", name="Daylight crosses", exact=False)
+        image.hover()
+        scene = page.locator(".panorama")
+        expect(scene).to_have_attribute("data-tracking", "")
+        page.emulate_media(reduced_motion="reduce")
+        expect(scene).not_to_have_attribute("data-tracking", "")
+        expect(image).to_have_css("transform", "none")
+        page.get_by_role("link", name="Explore the wine example").click()
+        expect(page.get_by_role("heading", name="Hillside pinot noir")).to_be_visible()
+    finally:
+        page.close()
