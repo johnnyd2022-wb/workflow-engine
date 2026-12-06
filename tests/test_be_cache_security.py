@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from flask import Flask, g
@@ -34,6 +35,11 @@ def org(db):
     o = OrganisationFactory()
     db.commit()
     return o
+
+
+def _app_today() -> date:
+    """The app's local day (Pacific/Auckland), whatever TZ the test process runs in."""
+    return datetime.now(ZoneInfo("Pacific/Auckland")).date()
 
 
 def _event(db, org_id, *, event_type="inventory_item.updated", commit=True, actor_type="user", label="thing"):
@@ -185,7 +191,7 @@ def test_scope_and_requires_are_validated_at_decoration():
 # the entity_events sequence token and home_activity
 # ------------------------------------------------------------------------------------------------
 def test_home_activity_cold_warm_off_equal_the_reference_and_each_event_refreshes(db, org, be_cache, monkeypatch):  # noqa: F811
-    today = date.today()
+    today = _app_today()
     _event(db, org.id, label="first")
     ref = home_activity.uncached(db, org.id, today=today)
     assert home_activity(db, org.id, today=today) == ref == home_activity(db, org.id, today=today)
@@ -221,7 +227,7 @@ def test_home_activity_counts_only_operators_and_keeps_its_day_and_week(db, org,
 
 
 def test_a_rolled_back_event_cannot_alias_the_next_committed_one(db, org, be_cache):  # noqa: F811
-    today = date.today()
+    today = _app_today()
     _event(db, org.id, label="base")
     committed = home_activity(db, org.id, today=today)
     ghost = _event(db, org.id, label="ghost", commit=False)  # takes seq N, never commits
@@ -242,7 +248,7 @@ def test_a_rolled_back_event_cannot_alias_the_next_committed_one(db, org, be_cac
 
 
 def test_rewriting_an_events_timestamp_like_the_replay_scripts_refreshes(db, org, be_cache):  # noqa: F811
-    today = date.today()
+    today = _app_today()
     ev = _event(db, org.id, label="moved")
     before = home_activity(db, org.id, today=today)
     db.execute(
@@ -265,7 +271,7 @@ def test_the_sequence_token_pairs_seq_with_the_row_id(db, org):
 def test_home_activity_reads_only_entity_events(db, org):
     _event(db, org.id)
     _event(db, org.id, event_type="crm_xero.sync_completed")
-    seen = assert_reads_within_declaration(home_activity, db, org.id, today=date.today())
+    seen = assert_reads_within_declaration(home_activity, db, org.id, today=_app_today())
     assert seen == {"entity_events"}
 
 
@@ -274,7 +280,7 @@ def test_two_orgs_activity_never_mixes(db, be_cache):  # noqa: F811
     db.commit()
     ea = _event(db, a.id)
     eb = _event(db, b.id)
-    today = date.today()
+    today = _app_today()
     ra, rb = home_activity(db, a.id, today=today), home_activity(db, b.id, today=today)
     assert str(ea.id) in str(ra) and str(eb.id) not in str(ra)
     assert str(eb.id) in str(rb) and str(ea.id) not in str(rb)
@@ -311,14 +317,14 @@ def test_sales_trend_matches_the_reference_and_refreshes_on_a_sale(db, org, be_c
     from app.features.crm.services.sales_trend import sales_monthly_trend
 
     for months_ago, sub in ((0, "10.00"), (1, "20.00"), (14, "30.00")):
-        _sale(db, org.id, date.today().replace(day=1) - timedelta(days=31 * months_ago), sub)
-    kw = {"months": 12, "current_month": date.today().strftime("%Y-%m")}
+        _sale(db, org.id, _app_today().replace(day=1) - timedelta(days=31 * months_ago), sub)
+    kw = {"months": 12, "current_month": _app_today().strftime("%Y-%m")}
     ref = sales_monthly_trend.uncached(db, org.id, **kw)
     assert CRMService(db).monthly_sales(org.id, months=12) == ref  # the service reads through it
     assert sales_monthly_trend(db, org.id, **kw) == ref
     assert metrics.snapshot()["sales_monthly_trend.hit"] == 1
     assert ref[0]["period_complete"] is False and all(r["period_complete"] for r in ref[1:])
-    _sale(db, org.id, date.today(), "5.00")
+    _sale(db, org.id, _app_today(), "5.00")
     fresh = sales_monthly_trend(db, org.id, **kw)
     assert fresh == sales_monthly_trend.uncached(db, org.id, **kw) != ref
     # months and current_month are part of the key
@@ -334,9 +340,9 @@ def test_sales_trend_is_refused_without_sales_view_and_never_shared_across_orgs(
 
     a, b = OrganisationFactory(), OrganisationFactory()
     db.commit()
-    _sale(db, a.id, date.today(), "11.00")
-    _sale(db, b.id, date.today(), "22.00")
-    kw = {"months": 12, "current_month": date.today().strftime("%Y-%m")}
+    _sale(db, a.id, _app_today(), "11.00")
+    _sale(db, b.id, _app_today(), "22.00")
+    kw = {"months": 12, "current_month": _app_today().strftime("%Y-%m")}
     maker = UserFactory(org_id=a.id, role=UserRole.PRODUCTION)
     db.commit()
     app = Flask(__name__)
@@ -354,14 +360,14 @@ def test_sales_trend_is_refused_without_sales_view_and_never_shared_across_orgs(
 def test_sales_trend_reads_only_its_declared_tables(db, org):
     from app.features.crm.services.sales_trend import sales_monthly_trend
 
-    _sale(db, org.id, date.today())
+    _sale(db, org.id, _app_today())
     db.execute(
         text("INSERT INTO costing_settings (id, org_id, base_currency) VALUES (gen_random_uuid(), :o, 'NZD')"),
         {"o": str(org.id)},
     )
     db.commit()
     seen = assert_reads_within_declaration(
-        sales_monthly_trend, db, org.id, months=12, current_month=date.today().strftime("%Y-%m")
+        sales_monthly_trend, db, org.id, months=12, current_month=_app_today().strftime("%Y-%m")
     )
     assert {"xero_invoices", "costing_settings"} <= seen
 
@@ -409,14 +415,14 @@ def test_sales_overview_is_identical_cached_and_uncached_and_tracks_each_new_tab
         contact_id=contact.id,
         status="PAID",
         invoice_type="ACCREC",
-        date=date.today(),
+        date=_app_today(),
         sub_total=Decimal("120.00"),
         total_tax=Decimal("0"),
         total=Decimal("120.00"),
         amount_due=Decimal("0"),
     )
     db.add(inv)
-    month_start = date.today().replace(day=1)
+    month_start = _app_today().replace(day=1)
     for day, amount in ((month_start - timedelta(days=1), "100.00"), (month_start - timedelta(days=40), "50.00")):
         db.add(
             XeroInvoice(
@@ -466,7 +472,7 @@ def test_sales_overview_is_identical_cached_and_uncached_and_tracks_each_new_tab
     ctx = _request(Flask(__name__), org.id, maker)
     try:
         with pytest.raises(CachePermissionError):  # core enforces sales.view on the cached analytics itself
-            sales_overview_analytics(db, org.id, today=date.today())
+            sales_overview_analytics(db, org.id, today=_app_today())
     finally:
         ctx.pop()
 
@@ -524,9 +530,9 @@ def test_sales_overview_is_never_shared_across_orgs(db, be_cache):  # noqa: F811
 
     a, b = OrganisationFactory(), OrganisationFactory()
     db.commit()
-    _sale(db, a.id, date.today(), "11.00")
-    _sale(db, b.id, date.today(), "22.00")
-    today = date.today()
+    _sale(db, a.id, _app_today(), "11.00")
+    _sale(db, b.id, _app_today(), "22.00")
+    today = _app_today()
     first_a = sales_overview_analytics(db, a.id, today=today)
     first_b = sales_overview_analytics(db, b.id, today=today)
     assert first_a["current_month_revenue"] == 11.0 and first_b["current_month_revenue"] == 22.0
@@ -541,7 +547,7 @@ def test_home_sales_figures_is_refused_without_sales_view(db, org, be_cache):  #
     from app.features.crm.services.home_sales import home_sales_figures
 
     assert home_sales_figures.cache_spec.requires == ("sales.view",)
-    _sale(db, org.id, date.today(), "11.00")
+    _sale(db, org.id, _app_today(), "11.00")
     maker = UserFactory(org_id=org.id, role=UserRole.PRODUCTION)  # no sales.view
     seller = UserFactory(org_id=org.id, role=UserRole.SALES)
     db.commit()
@@ -549,15 +555,15 @@ def test_home_sales_figures_is_refused_without_sales_view(db, org, be_cache):  #
     ctx = _request(app, org.id, maker)
     try:
         with pytest.raises(CachePermissionError):
-            home_sales_figures(db, org.id, today=date.today())
+            home_sales_figures(db, org.id, today=_app_today())
         with pytest.raises(CachePermissionError):  # memo hits are guarded too
-            home_sales_figures.for_request(db, org.id, today=date.today())
+            home_sales_figures.for_request(db, org.id, today=_app_today())
     finally:
         ctx.pop()
     ctx = _request(app, org.id, seller)
     try:
-        assert home_sales_figures(db, org.id, today=date.today()) == home_sales_figures.uncached(
-            db, org.id, today=date.today()
+        assert home_sales_figures(db, org.id, today=_app_today()) == home_sales_figures.uncached(
+            db, org.id, today=_app_today()
         )
     finally:
         ctx.pop()

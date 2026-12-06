@@ -907,8 +907,9 @@ def get_dashboard_summary():
     if not 7 <= window_days <= 180:
         return jsonify(error="window_days must be between 7 and 180"), 400
 
-    today = date.today()
     now_dt = datetime.now(_APP_TZ)
+    # The app's local day, not the process's: the boundaries below are NZ midnights, and CI runs in UTC.
+    today = now_dt.date()
     week_start, next_week_start, _prev_week_start = _dashboard_week_boundaries(today)
 
     # The DAG-heavy expired_materials check is served from the per-org system-findings
