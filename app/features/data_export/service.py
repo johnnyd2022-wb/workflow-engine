@@ -40,6 +40,8 @@ EXCLUDED_TABLES: dict[str, str] = {
     "contract_portal_sessions": "customer portal sign-in sessions (security internals)",
     "trusted_devices": "remembered-device sign-in tokens (security internals)",
     "two_factor_backup_codes": "two-factor backup codes (secrets)",
+    "user_passkeys": "passkey sign-in keys (security internals)",
+    "webauthn_challenges": "one-time passkey sign-in challenges (security internals)",
     "xero_oauth_tokens": "Xero access tokens (secrets)",
     "xero_pending_connections": "Xero credentials awaiting account selection (secrets)",
     "user_identities": "Google sign-in links (security internals)",

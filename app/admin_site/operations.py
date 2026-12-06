@@ -31,6 +31,7 @@ from app.core.db.repositories.audit_repo import AuditRepository
 from app.core.db.repositories.feature_subscription_repo import FeatureSubscriptionRepository
 from app.core.db.repositories.organisation_repo import OrganisationRepository
 from app.core.db.repositories.trusted_device_repo import TrustedDeviceRepository
+from app.features.passkeys.repositories.passkey_repo import PasskeyRepository
 from app.core.db.repositories.user_repo import EmailConflictError, UserRepository
 from app.core.security.auth_service import AuthService
 from app.core.security.org_manager import OrgManager
@@ -516,7 +517,7 @@ def change_user_email(db: Session, org_id, user_id, email: str, *, actor: str) -
 
 def reset_two_factor(db: Session, org_id, user_id, *, actor: str) -> User:
     """Switch 2FA off for someone who has lost their authenticator, with everything tied to
-    that enrolment: backup codes and remembered devices. An admin is asked to enrol again
+    that enrolment: backup codes, remembered devices and passkeys. An admin is asked to enrol again
     the next time they sign in."""
     org = get_organisation(db, org_id)
     with unscoped():
@@ -527,6 +528,8 @@ def reset_two_factor(db: Session, org_id, user_id, *, actor: str) -> User:
             TwoFactorBackupCode.org_id == org.id, TwoFactorBackupCode.user_id == user.id
         ).delete(synchronize_session=False)
         TrustedDeviceRepository(db).delete_user_devices(user.id)
+        # Passkeys belong to the same enrolment (wb AUTH-PASSKEYS): a person who lost their devices loses them too.
+        PasskeyRepository(db).delete_all_for_user(org.id, user.id)
         UserRepository(db).disable_two_factor(user.id)  # commits
     _audit(org.id, "reset_two_factor", "user", user.id, actor, email=user.email)
     return user
