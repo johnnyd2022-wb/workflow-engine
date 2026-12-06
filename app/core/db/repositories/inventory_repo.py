@@ -235,7 +235,8 @@ class InventoryRepository:
         from app.core.db.models.step import Step
 
         ids: set[UUID] = set()
-        for (outputs,) in self.db.query(Step.outputs).filter(Step.org_id == org_id):
+        declared = self.db.query(Step.outputs).filter(Step.org_id == org_id).all()
+        for (outputs,) in declared:
             for output in outputs or []:
                 if isinstance(output, dict) and _is_uuid(output.get("id")):
                     ids.add(library_output_id(output["id"]))

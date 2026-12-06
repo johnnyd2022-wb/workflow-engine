@@ -27,6 +27,7 @@ from app.core.db.models.step import Step
 from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.core.db.repositories.process_repo import ProcessRepository
 from app.core.domain.library_stock import library_output_id
+from app.core.services.product_identity import output_labels, product_outputs
 from app.features.crm.models.product_mapping import ProductMapping
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from app.features.crm.models.sales_return import SalesReturn
@@ -36,7 +37,6 @@ from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
 from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from app.features.crm.services import sales_returns
-from app.core.services.product_identity import output_labels, product_outputs
 from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 from tests.dag_traversal_helpers import clear_org_synthetic_data
 from tests.test_compliant_routes import _admin_client, flask_app  # noqa: F401 -- fixture re-export
