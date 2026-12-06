@@ -78,6 +78,7 @@
   }
 
   async function post(url, body, csrf) {
+    // nosemgrep: raw-fetch-post -- X-CSRFToken attached below (headers); these routes are CSRF-protected
     var res = await fetch(url, {
       method: 'POST',
       credentials: 'same-origin',

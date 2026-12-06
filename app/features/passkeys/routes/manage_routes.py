@@ -6,21 +6,21 @@ Every query is the caller's own (``g.current_user``) in their own org; another p
 
 from __future__ import annotations
 
-import time
-from datetime import UTC, datetime
 from uuid import UUID
 
 from flask import Blueprint, current_app, g, jsonify, request, session
 
 from app.api.routes.auth_routes import limiter
 from app.core.db import db_session
-from app.core.security.auth_service import AuthService
+from app.core.db.models.user import User
 from app.core.security.permissions import requires_auth
 from app.core.security.two_factor_policy import two_factor_required
 from app.core.utils.log_action import log_action
 from app.features.passkeys.config import relying_party
 from app.features.passkeys.repositories.passkey_repo import PasskeyRepository
+from app.features.passkeys.routes import reauth
 from app.features.passkeys.routes.payloads import (
+    ReauthInput,
     RegisterInput,
     RegistrationOptionsInput,
     RemoveInput,
@@ -36,16 +36,12 @@ logger = get_logger(__name__)
 
 passkeys_bp = Blueprint("passkeys", __name__, url_prefix="/api/core/passkeys", template_folder="../frontend/templates")
 
-# A sign-in this recent counts as re-authentication for adding a passkey (and, for an account with no
-# password, for removing the last factor). Matches Google sign-in's window for adding a password.
-REAUTH_WINDOW_SECONDS = 600
 _REGISTER_SESSION_KEY = "passkey_register_challenge"
 
 DEVICE_LABELS = {"multi_device": "Synced passkey", "single_device": "This device only"}
 
-
-def _user_rate_key() -> str:
-    return f"passkeys:{session.get('user_id') or request.remote_addr}"
+# One bucket for every route here that checks a password (security audit F6).
+_reauth_limit = limiter.shared_limit(reauth.REAUTH_RATE_LIMIT, scope=reauth.REAUTH_RATE_SCOPE, key_func=reauth.rate_key)
 
 
 def _rp_or_404():
@@ -53,25 +49,6 @@ def _rp_or_404():
     if rp is None:
         return None, (jsonify({"error": "Passkeys aren't available here.", "code": "passkeys_unavailable"}), 404)
     return rp, None
-
-
-def _signed_in_recently() -> bool:
-    created = session.get("created_at")
-    if not created:
-        return False
-    try:
-        signed_in_at = datetime.fromisoformat(created)
-    except (TypeError, ValueError):
-        return False
-    if signed_in_at.tzinfo is None:
-        signed_in_at = signed_in_at.replace(tzinfo=UTC)
-    age = (datetime.now(UTC) - signed_in_at).total_seconds()
-    google_age = time.time() - float(session.get("google_authenticated_at", 0) or 0)
-    return 0 <= age <= REAUTH_WINDOW_SECONDS or 0 <= google_age <= REAUTH_WINDOW_SECONDS
-
-
-def _password_ok(user, password: str | None) -> bool:
-    return bool(password and user.password_hash and AuthService.verify_password(password, user.password_hash))
 
 
 def _reauth_failed():
@@ -135,9 +112,26 @@ def list_passkeys():
     )
 
 
+@passkeys_bp.route("/reauth", methods=["POST"])
+@requires_auth
+@_reauth_limit
+def confirm_identity():
+    """Confirm it's you before changing how you sign in: your password, or a sign-in in the last 10 minutes."""
+    try:
+        data = read_json(ReauthInput)
+    except InvalidInputError as exc:
+        return exc.response()
+    user = g.current_user
+    if not reauth.reauthenticated(user, data.password):
+        if data.password:
+            log_action("passkey_reauth_failed", "user", user.id, None, user.org_id, user.id)
+        return _reauth_failed()
+    return jsonify({"confirmed": True})
+
+
 @passkeys_bp.route("/register/options", methods=["POST"])
 @requires_auth
-@limiter.limit("10 per minute", key_func=_user_rate_key)
+@_reauth_limit
 def registration_options():
     """Start adding a passkey. Needs your password, or a sign-in within the last 10 minutes."""
     rp, error = _rp_or_404()
@@ -148,7 +142,7 @@ def registration_options():
     except InvalidInputError as exc:
         return exc.response()
     user = g.current_user
-    if not (_password_ok(user, data.password) or _signed_in_recently()):
+    if not reauth.reauthenticated(user, data.password):
         log_action("passkey_reauth_failed", "user", user.id, None, user.org_id, user.id)
         return _reauth_failed()
     db = db_session()
@@ -165,7 +159,7 @@ def registration_options():
 
 @passkeys_bp.route("/register", methods=["POST"])
 @requires_auth
-@limiter.limit("10 per minute", key_func=_user_rate_key)
+@limiter.limit("10 per minute", key_func=reauth.rate_key)
 def register_passkey():
     """Finish adding a passkey. If it is your first second factor, backup codes come back once."""
     rp, error = _rp_or_404()
@@ -221,6 +215,7 @@ def register_passkey():
 
 @passkeys_bp.route("/<passkey_id>", methods=["PATCH"])
 @requires_auth
+@limiter.limit("30 per minute", key_func=reauth.rate_key)
 def rename_passkey(passkey_id: str):
     """Rename one of your passkeys (1-64 characters)."""
     try:
@@ -247,7 +242,7 @@ def rename_passkey(passkey_id: str):
 
 @passkeys_bp.route("/<passkey_id>", methods=["DELETE"])
 @requires_auth
-@limiter.limit("10 per minute", key_func=_user_rate_key)
+@_reauth_limit
 def remove_passkey(passkey_id: str):
     """Remove one of your passkeys. Removing your last second factor needs your password, and is refused while
     your organisation requires administrators to use two-factor authentication."""
@@ -258,13 +253,18 @@ def remove_passkey(passkey_id: str):
     pid = _passkey_id(passkey_id)
     user = g.current_user
     db = db_session()
+    # Lock the person's row first, so two removals (or a removal and turning the authenticator app off) can't
+    # both see "another factor remains" and leave 2FA on with nothing but backup codes (security audit F3).
+    db.query(User).filter(User.org_id == g.current_org_id, User.id == user.id).with_for_update().one()
     passkey = PasskeyRepository(db).get_for_user(g.current_org_id, user.id, pid) if pid else None
     if passkey is None:
+        db.rollback()
         return _not_found()
 
     last_factor = factors.is_last_factor(db, user)
     if last_factor:
         if two_factor_required(user):
+            db.rollback()
             return jsonify(
                 {
                     "error": "Administrators must keep two-factor authentication on. Add another passkey or an "
@@ -272,8 +272,10 @@ def remove_passkey(passkey_id: str):
                     "code": "two_factor_required",
                 }
             ), 403
-        reauthed = _password_ok(user, data.password) or (not user.password_hash and _signed_in_recently())
+        # Strictly the password here; only an account without one may lean on a recent sign-in.
+        reauthed = reauth.password_ok(user, data.password) or (not user.password_hash and reauth.signed_in_recently())
         if not reauthed:
+            db.rollback()
             log_action("passkey_reauth_failed", "user", user.id, None, user.org_id, user.id)
             return _reauth_failed()
 

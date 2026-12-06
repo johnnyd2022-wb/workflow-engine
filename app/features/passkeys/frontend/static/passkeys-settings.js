@@ -72,7 +72,15 @@
     var icon = document.createElement('span');
     icon.className = 'pk-item__icon';
     icon.setAttribute('aria-hidden', 'true');
-    icon.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="' + KEY_ICON + '"/></svg>';
+    var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', '18');
+    svg.setAttribute('height', '18');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'currentColor');
+    var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', KEY_ICON);
+    svg.appendChild(path);
+    icon.appendChild(svg);
 
     var text = document.createElement('div');
     text.className = 'pk-item__text';
@@ -340,14 +348,40 @@
     });
   }
 
+  function openAuthenticatorSetup() {
+    var legacy = document.getElementById('enable-2fa-btn');
+    if (legacy) legacy.click();
+  }
+
+  // With a passkey already protecting the account, adding an authenticator app needs the same fresh proof as
+  // adding a passkey: a recent sign-in, or the password.
+  async function startAuthenticatorApp() {
+    if (!state.twoFactor) { openAuthenticatorSetup(); return; }
+    try {
+      await request('POST', '/api/core/passkeys/reauth', {});
+      openAuthenticatorSetup();
+      return;
+    } catch (err) {
+      if (err.code !== 'reauth_required') { showError(err.userMessage); return; }
+    }
+    openSheet({
+      title: 'Confirm it’s you',
+      lead: 'Enter your password to add an authenticator app.',
+      password: true,
+      ok: 'Continue',
+      submit: async function (values) {
+        await request('POST', '/api/core/passkeys/reauth', { password: values.password });
+        closeSheet();
+        openAuthenticatorSetup();
+      }
+    });
+  }
+
   card.addEventListener('click', function (event) {
     var target = event.target.closest('button');
     if (!target) return;
     if (target.hasAttribute('data-pk-add')) openAdd();
-    else if (target.hasAttribute('data-pk-totp-start')) {
-      var legacy = document.getElementById('enable-2fa-btn');
-      if (legacy) legacy.click();
-    } else if (target.hasAttribute('data-pk-totp-off')) openTotpOff();
+    else if (target.hasAttribute('data-pk-totp-start')) startAuthenticatorApp(); else if (target.hasAttribute('data-pk-totp-off')) openTotpOff();
     else if (target.hasAttribute('data-pk-dismiss')) {
       try { localStorage.setItem(NUDGE_KEY, '1'); } catch (e) { /* private mode: dismiss for this view only */ }
       $('[data-pk-nudge]').hidden = true;

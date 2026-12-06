@@ -8,7 +8,7 @@ from uuid import UUID
 
 import pyotp
 import qrcode
-from flask import Blueprint, g, jsonify, make_response, request, session
+from flask import Blueprint, current_app, g, jsonify, make_response, request, session
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 
@@ -145,7 +145,9 @@ def _pending_2fa_rate_limit_key():
     return f"2fa:{pending}" if pending else f"2fa-ip:{get_remote_address()}"
 
 
-# The second-factor limit, shared by /auth/verify-2fa and /auth/passkey/verify (same key, same counter).
+# The second-factor limit for /auth/verify-2fa and /auth/passkey/verify. Same rate and key, but Flask-Limiter counts
+# each route on its own; what the two do share is MAX_2FA_FAILURES_PER_PENDING_SESSION, which ends the pending
+# sign-in after five failures of either kind (F6), so the pair still allows only five guesses per sign-in.
 SECOND_FACTOR_RATE_LIMIT = "5 per minute;20 per hour"
 
 
@@ -1136,27 +1138,47 @@ def verify_two_factor():
     # Don't close session here - let middleware teardown handle it
 
 
-# A passkey-only user adding an authenticator app (wb AUTH-PASSKEYS): the unconfirmed secret lives here, for
-# at most PENDING_TOTP_SECRET_MINUTES, never on the user row.
+# A passkey-only user adding an authenticator app (wb AUTH-PASSKEYS): the unconfirmed secret waits in the
+# session, never on the user row, for at most PENDING_TOTP_SECRET_MINUTES. The session is a signed, not encrypted,
+# cookie, so the secret is Fernet-encrypted under a key derived from SECRET_KEY: a copied cookie can't be read for
+# working codes. Fernet's timestamp carries the expiry.
 _PENDING_TOTP_SECRET_KEY = "pending_totp_secret"
-_PENDING_TOTP_SECRET_AT_KEY = "pending_totp_secret_at"
 PENDING_TOTP_SECRET_MINUTES = 10
 
 
-def _pending_totp_secret() -> str | None:
-    secret = session.get(_PENDING_TOTP_SECRET_KEY)
-    started = session.get(_PENDING_TOTP_SECRET_AT_KEY)
-    try:
-        fresh = bool(started) and datetime.now(UTC) - datetime.fromisoformat(started) <= timedelta(
-            minutes=PENDING_TOTP_SECRET_MINUTES
-        )
-    except (TypeError, ValueError):
-        fresh = False
-    if secret and fresh:
-        return secret
+def _pending_totp_fernet():
+    import base64
+    import hashlib
+
+    from cryptography.fernet import Fernet
+
+    secret_key = current_app.config["SECRET_KEY"]
+    if isinstance(secret_key, str):
+        secret_key = secret_key.encode()
+    digest = hashlib.sha256(b"bize:pending-totp-secret:" + secret_key).digest()
+    return Fernet(base64.urlsafe_b64encode(digest))
+
+
+def _store_pending_totp_secret(secret: str) -> None:
+    session[_PENDING_TOTP_SECRET_KEY] = _pending_totp_fernet().encrypt(secret.encode()).decode()
+
+
+def _clear_pending_totp_secret() -> None:
     session.pop(_PENDING_TOTP_SECRET_KEY, None)
-    session.pop(_PENDING_TOTP_SECRET_AT_KEY, None)
-    return None
+
+
+def _pending_totp_secret() -> str | None:
+    from cryptography.fernet import InvalidToken
+
+    token = session.get(_PENDING_TOTP_SECRET_KEY)
+    if not isinstance(token, str):
+        _clear_pending_totp_secret()
+        return None
+    try:
+        return _pending_totp_fernet().decrypt(token.encode(), ttl=PENDING_TOTP_SECRET_MINUTES * 60).decode()
+    except (InvalidToken, ValueError):
+        _clear_pending_totp_secret()
+        return None
 
 
 def _totp_enrolment_body(user, secret: str) -> dict:
@@ -1185,8 +1207,7 @@ def _enable_totp_alongside_passkey(db, auth_service, user, token1: str, token2: 
             return jsonify({"error": f"Invalid {label} token"}), 400
     user.totp_secret = secret
     db.commit()
-    session.pop(_PENDING_TOTP_SECRET_KEY, None)
-    session.pop(_PENDING_TOTP_SECRET_AT_KEY, None)
+    _clear_pending_totp_secret()
     log_action(
         "2fa_enabled",
         "user",
@@ -1238,13 +1259,18 @@ def enroll_2fa():
             return jsonify({"error": "2FA is already enabled. Disable it first to re-enroll."}), 400
 
         if user.two_factor_enabled:
+            # Adding a second way in to an account a passkey protects needs the same fresh proof as adding a
+            # passkey (security audit F4): the Settings card confirms it through /api/core/passkeys/reauth first.
+            from app.features.passkeys.routes.reauth import signed_in_recently
+
+            if not signed_in_recently():
+                return jsonify({"error": "Confirm your password to continue.", "code": "reauth_required"}), 401
             # 2FA is on through a passkey only (wb AUTH-PASSKEYS). The new secret waits in the session until two
             # codes confirm it: on the user row, two_factor_enabled + totp_secret would already count as a
             # working authenticator app.
             pending = _pending_totp_secret()
             new_secret = pending or pyotp.random_base32()
-            session[_PENDING_TOTP_SECRET_KEY] = new_secret
-            session[_PENDING_TOTP_SECRET_AT_KEY] = datetime.now(UTC).isoformat()
+            _store_pending_totp_secret(new_secret)
             if not pending:
                 log_action("2fa_enrolled", "user", user.id, {"alongside": "passkey"}, user.org_id, user.id)
             return jsonify(_totp_enrolment_body(user, new_secret)), 200
@@ -1434,13 +1460,18 @@ def disable_2fa():
     All operations (delete codes, disable 2FA) are wrapped in a transaction.
     """
     user = g.current_user
+    from app.core.db.models.user import User
     from app.features.passkeys.services.factors import passkey_count
 
+    # Lock the person's row before counting factors: a passkey removal racing this can't then leave 2FA on with
+    # neither a passkey nor an authenticator app (security audit F3).
+    db_session().query(User).filter(User.id == user.id).with_for_update().one()
     if user.two_factor_enabled and passkey_count(db_session(), user):
         # Passkeys remain (wb AUTH-PASSKEYS): only the authenticator app goes. 2FA stays on, so backup codes and
         # remembered devices stay too, and an administrator still meets the policy.
         return _disable_totp_keep_passkeys(user)
     if two_factor_required(user):
+        db_session().rollback()
         return jsonify(
             {"error": "Administrators must keep two-factor authentication on.", "code": "two_factor_required"}
         ), 403

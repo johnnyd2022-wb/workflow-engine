@@ -47,6 +47,8 @@ def _unavailable():
     return jsonify({"error": "Passkeys aren't available here.", "code": "passkeys_unavailable"}), 404
 
 
+# Second step of sign-in, so no session yet: PUBLIC in POLICY, gated on the pending 2FA sign-in instead.
+# nosemgrep: route-missing-requires-auth
 @passkey_login_bp.route("/options", methods=["POST"])
 @limiter.limit(
     "1000 per minute" if USE_RELAXED_AUTH_RATE_LIMITS else "10 per minute", key_func=_pending_2fa_rate_limit_key
@@ -80,6 +82,8 @@ def login_options():
     return jsonify({"options": ceremony.options})
 
 
+# Second step of sign-in, so no session yet: PUBLIC in POLICY, gated on the pending 2FA sign-in instead.
+# nosemgrep: route-missing-requires-auth
 @passkey_login_bp.route("/verify", methods=["POST"])
 @limiter.limit(
     "1000 per minute" if USE_RELAXED_AUTH_RATE_LIMITS else SECOND_FACTOR_RATE_LIMIT,

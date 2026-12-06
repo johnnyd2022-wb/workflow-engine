@@ -56,6 +56,10 @@ class AuthenticationCredential(_Credential):
     response: AssertionResponse
 
 
+class ReauthInput(JsonInput):
+    password: Password | None = None
+
+
 class RegistrationOptionsInput(JsonInput):
     password: Password | None = None
 

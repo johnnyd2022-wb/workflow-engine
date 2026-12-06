@@ -6,6 +6,7 @@ real py_webauthn verifies. Tests are named after the spec's acceptance criteria.
 
 from __future__ import annotations
 
+import json
 import time
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -75,8 +76,7 @@ def world(db):
 
     db.rollback()
     with unscoped():
-        for org_id in orgs.values():
-            db.query(Organisation).filter(Organisation.id == org_id).delete(synchronize_session=False)
+        db.query(Organisation).filter(Organisation.id.in_(list(orgs.values()))).delete(synchronize_session=False)
     db.commit()
 
 
@@ -841,3 +841,104 @@ def test_ac21_passkey_tables_are_not_exported():
 
     assert "user_passkeys" in EXCLUDED_TABLES
     assert "webauthn_challenges" in EXCLUDED_TABLES
+
+
+# --- Security audit follow-ups (.agents/reports/passkeys/security-audit.md) -------------------------------
+
+
+def _session_payload(c) -> str:
+    """The session cookie as the browser holds it, decoded: what anyone with a copy of the cookie can read."""
+    from flask import current_app
+
+    cookie = c.get_cookie(current_app.config.get("SESSION_COOKIE_NAME", "session"))
+    serializer = current_app.session_interface.get_signing_serializer(current_app)
+    return json.dumps(serializer.loads(cookie.value), default=str)
+
+
+def test_audit_f2_the_pending_authenticator_secret_is_not_readable_from_the_cookie(world):
+    _, _, c = enrol(world, "alice")
+    secret = c.post("/auth/2fa/enroll").get_json()["secret"]
+    payload = _session_payload(c)
+    assert "pending_totp_secret" in payload  # it is in the session...
+    assert secret not in payload  # ...but not in the clear
+    # And it still confirms: two codes from that secret turn the authenticator app on.
+    totp = pyotp.TOTP(secret)
+    now = time.time()
+    assert c.post("/auth/2fa/enable", json={"token1": totp.at(now - 30), "token2": totp.at(now)}).status_code == 200
+
+
+def test_audit_f2_a_pending_authenticator_secret_expires(world, db, monkeypatch):
+    from app.api.routes import auth_routes
+
+    _, _, c = enrol(world, "alice")
+    secret = c.post("/auth/2fa/enroll").get_json()["secret"]
+    monkeypatch.setattr(auth_routes, "PENDING_TOTP_SECRET_MINUTES", 0)
+    time.sleep(1.1)
+    totp = pyotp.TOTP(secret)
+    now = time.time()
+    resp = c.post("/auth/2fa/enable", json={"token1": totp.at(now - 30), "token2": totp.at(now)})
+    assert resp.status_code == 400
+    assert user_row(db, world, "alice").totp_secret is None
+
+
+def test_audit_f4_adding_an_authenticator_app_to_a_passkey_account_needs_reauth(world):
+    _, _, c = enrol(world, "alice")
+    age_session(c)
+    refused = c.post("/auth/2fa/enroll")
+    assert refused.status_code == 401 and refused.get_json()["code"] == "reauth_required"
+    assert c.post("/api/core/passkeys/reauth", json={}).status_code == 401
+    assert c.post("/api/core/passkeys/reauth", json={"password": "not-the-password"}).status_code == 401
+    assert c.post("/auth/2fa/enroll").status_code == 401
+    assert c.post("/api/core/passkeys/reauth", json={"password": PASSWORD}).status_code == 200
+    assert c.post("/auth/2fa/enroll").status_code == 200
+
+
+def test_audit_f4_a_fresh_sign_in_counts_as_reauth(world):
+    _, _, c = enrol(world, "alice")
+    assert c.post("/api/core/passkeys/reauth", json={}).get_json() == {"confirmed": True}
+    assert c.post("/auth/2fa/enroll").status_code == 200
+
+
+def test_audit_f6_password_checks_share_one_tight_bucket():
+    from app.api.routes import auth_routes
+    from app.features.passkeys.routes import manage_routes, reauth
+
+    assert manage_routes.passkeys_bp  # imported, so its limits are registered
+    manager = auth_routes.limiter.limit_manager
+    scopes = set()
+    for view in ("confirm_identity", "registration_options", "remove_passkey"):
+        registered = [name for name in manager._decorated_limits if name.endswith(f"manage_routes.{view}.{view}")]
+        assert len(registered) == 1, registered
+        limits = list(manager.decorated_limits(registered[0]))
+        assert {str(limit.limit) for limit in limits} == {"5 per 1 minute", "20 per 1 hour"}
+        assert all(limit.shared for limit in limits)
+        scopes |= {limit.scope for limit in limits}
+    assert scopes == {reauth.REAUTH_RATE_SCOPE}
+
+
+def test_audit_f3_removing_a_passkey_waits_for_the_person_row_lock(world, db):
+    """A removal locks the person's row before it counts the remaining factors, so a second removal (or turning
+    the authenticator app off) racing it sees the first one's result instead of the same stale count."""
+    import threading
+
+    from app.core.db import engine
+
+    _, _, c = enrol(world, "alice")
+    auth2 = SoftAuthenticator(origin=ORIGIN, rp_id=RP_ID)
+    opts = c.post("/api/core/passkeys/register/options", json={}).get_json()["options"]
+    assert c.post("/api/core/passkeys/register", json={"credential": auth2.create(opts)}).status_code == 201
+    first = passkeys_of(db, world, "alice")[0]
+
+    holder = engine.connect()
+    tx = holder.begin()
+    holder.exec_driver_sql("SELECT 1 FROM users WHERE id = %s FOR UPDATE", (str(world["users"]["alice"]["id"]),))
+    result = {}
+    worker = threading.Thread(target=lambda: result.setdefault("resp", c.delete(f"/api/core/passkeys/{first.id}")))
+    worker.start()
+    worker.join(timeout=1.5)
+    blocked = worker.is_alive()
+    tx.rollback()
+    holder.close()
+    worker.join(timeout=15)
+    assert blocked, "the removal didn't wait for the row lock"
+    assert result["resp"].status_code == 200
