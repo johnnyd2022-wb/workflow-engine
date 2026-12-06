@@ -16,6 +16,7 @@ from app.core.db.models.execution_evidence import EVIDENCE_STATUS_ACTIVE, Execut
 from app.core.db.models.user import User, UserRole
 from app.core.security.permissions import requires_auth, requires_role
 from app.core.utils.log_action import log_action
+from app.features.compliant import product_images
 from app.features.compliant import record_files as record_files_module
 from app.features.compliant.models import ComplianceRecord, ComplianceReport
 from app.features.compliant.modules.nz_alcohol import excise_tariff
@@ -157,6 +158,7 @@ def np3_audit():
         if export_format not in {"", "json", "csv", "pdf"}:
             raise InvalidInputError({"format": "Choose json, csv or pdf."})
         audit = _service().np3_audit(_org_id())
+        audit["products"] = product_images.pack_products(db_session, _org_id())
     except InvalidInputError as exc:
         return exc.response()
     except ValueError as exc:
@@ -198,7 +200,12 @@ def np3_audit():
                         "content": record_files_module.read_content(stored) if stored else None,
                     }
         return Response(
-            build_np3_evidence_register_pdf(audit, uploaded_evidence, record_files),
+            build_np3_evidence_register_pdf(
+                audit,
+                uploaded_evidence,
+                record_files,
+                product_images.pdf_images(db_session, _org_id(), audit["products"]),
+            ),
             mimetype="application/pdf",
             headers={"Content-Disposition": "attachment; filename=np3-verification-evidence.pdf"},
         )
@@ -846,7 +853,37 @@ def get_excise_period():
         return InvalidInputError({"period": "Choose a date within a valid excise period."}).response()
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
-    return jsonify({"settings": cfg, "draft": current}), 200
+    return jsonify({"settings": cfg, "draft": _with_product_images(current)}), 200
+
+
+def _with_product_images(draft: dict) -> dict:
+    """Add Core's photo URL to a period read, resolved from each removal's lot id (IMG-COMPLIANT).
+
+    A line shows a photo only when every lot in it resolves to the same one; each removal, return
+    and transfer shows its own lot's. Rows without a lot id (periods lodged before lot ids were kept)
+    get the placeholder. Everything is copied: a lodged period's rows are the stored snapshot's own
+    dicts, and the snapshot must never hold a URL.
+    """
+    lines, returns, transfers = draft.get("lines") or [], draft.get("returns") or [], draft.get("cca_transfers") or []
+    item_ids = [r.get("item_id") for line in lines for r in line.get("removals") or []]
+    item_ids += [r.get("item_id") for r in (*returns, *transfers)]
+    images = product_images.lot_images(db_session, _org_id(), item_ids)
+
+    def lot_url(row):
+        image = images.get(str(row.get("item_id")))
+        return image[1] if image else None
+
+    shown_lines = []
+    for line in lines:
+        removals = [{**r, "product_image_url": lot_url(r)} for r in line.get("removals") or []]
+        url = product_images.shared_image([r.get("item_id") for r in removals], images)
+        shown_lines.append({**line, "removals": removals, "product_image_url": url})
+    return {
+        **draft,
+        "lines": shown_lines,
+        "returns": [{**r, "product_image_url": lot_url(r)} for r in returns],
+        "cca_transfers": [{**r, "product_image_url": lot_url(r)} for r in transfers],
+    }
 
 
 def _cca_param(value):
@@ -974,7 +1011,8 @@ def lodge_excise_period():
             "total_lal": (record.snapshot or {}).get("total_lal"),
         },
     )
-    return jsonify({"draft": excise.draft(db_session, _org_id(), start, cfg["frequency"], licence_id=licence_id)}), 201
+    lodged = excise.draft(db_session, _org_id(), start, cfg["frequency"], licence_id=licence_id)
+    return jsonify({"draft": _with_product_images(lodged)}), 201
 
 
 @api_bp.route("/api/compliant/nz-alcohol/excise/rates", methods=["GET"])
@@ -1045,19 +1083,45 @@ def list_excise_categories():
 
 @api_bp.route("/api/compliant/nz-alcohol/excise/products", methods=["GET"])
 @requires_auth
-def list_excise_products():
-    """Final outputs of every workflow, with their excise setup (pack volume, tariff item)."""
-    from app.core.backend.go_live import workflow_outputs
+def list_excise_products(saved_profile_id=None):
+    """Final outputs of every workflow, with their excise setup (pack volume, tariff item).
 
-    profiles = {p.inventory_name.casefold(): p for p in _service().product_profiles(_org_id())}
+    Excise still counts a product by its name (one row per name); which workflow makes it, and so
+    its photo, is an id: the profile's ``process_id``. A row that more than one workflow could be,
+    and that nobody has linked, lists the workflows to choose from and shows the placeholder.
+    """
+    org_id = g.current_org_id
+    profiles = _service().product_profiles(org_id)
+    outputs = product_images.final_outputs(db_session, org_id)
+    image_urls = product_images.workflow_image_urls(db_session, org_id, (o["process_id"] for o in outputs))
     rows = []
-    for output in workflow_outputs(db_session, _org_id())["final_outputs"]:
-        p = profiles.get(output["name"].casefold())
+    for p, output, choices in product_images.customs_product_rows(outputs, profiles):
+        display = output or (choices[0] if choices else None)
+        linked = output["process_id"] if output else None
         rows.append(
             {
-                "name": output["name"],
-                "unit": output["unit"],
-                "workflow": output["workflow"],
+                "name": (
+                    p.inventory_name
+                    if p and (not output or p.inventory_name.casefold() == output["name"].casefold())
+                    else display["name"]
+                ),
+                "inventory_name": p.inventory_name if p else None,
+                "profile_id": str(p.id) if p else None,
+                "unit": display["unit"] if display else None,
+                "workflow": output["workflow"] if output else None,
+                "process_id": str(linked) if linked else None,
+                "output_id": str(output["output_id"]) if output and output["output_id"] else None,
+                "workflows": [
+                    {
+                        "process_id": str(o["process_id"]),
+                        "output_id": str(o["output_id"]) if o["output_id"] else None,
+                        "label": o["label"],
+                    }
+                    for o in choices
+                ]
+                if linked is None or len(choices) > 1
+                else [],
+                "product_image_url": image_urls.get(linked),
                 "configured": p is not None,
                 "pack_volume_ml": f"{Decimal(str(p.pack_volume_ml)).normalize():f}"
                 if p is not None and p.pack_volume_ml
@@ -1069,7 +1133,10 @@ def list_excise_products():
                 else None,
             }
         )
-    return jsonify({"products": rows}), 200
+    body = {"products": rows}
+    if saved_profile_id is not None:
+        body["saved_profile_id"] = str(saved_profile_id)
+    return jsonify(body), 200
 
 
 @api_bp.route("/api/compliant/nz-alcohol/excise/products", methods=["PUT"])
@@ -1084,20 +1151,63 @@ def save_excise_product():
     category = data.excise_category or None
     if category is not None and excise_tariff.category(category) is None:
         return jsonify({"error": "Unknown product type"}), 400
-    profile = (
-        db_session.query(AlcoholProductProfile)
-        .filter(AlcoholProductProfile.org_id == _org_id(), AlcoholProductProfile.inventory_name == data.name)
-        .one_or_none()
-    )
-    if profile is None:
+    org_id = g.current_org_id
+    query = db_session.query(AlcoholProductProfile).filter(AlcoholProductProfile.org_id == org_id)
+    if data.profile_id:
+        profile = query.filter(AlcoholProductProfile.id == data.profile_id).one_or_none()
+        if profile is None:
+            return InvalidInputError({"profile_id": "Choose one of your Customs product profiles."}).response()
+    else:
+        # Old clients can still create a name-only duty profile or finish linking an unlinked one.
+        # nosemgrep: name-as-identifier-filter -- legacy duty profile bootstrap; never reassign an ID-linked profile.
+        profile = query.filter(AlcoholProductProfile.inventory_name == data.name).one_or_none()
+        if profile is not None and profile.process_id is not None:
+            return InvalidInputError({"profile_id": "Reload Customs settings to update this product."}).response()
+
+    selection = None
+    if data.process_id is not None:
+        outputs = product_images.final_outputs(db_session, org_id)
+        display = None
+        if profile is not None and profile.process_id:
+            display = product_images.linked_output(
+                profile, [o for o in outputs if o["process_id"] == profile.process_id]
+            )
+        product_name = display["name"] if display else (profile.inventory_name if profile is not None else data.name)
+        candidates = [
+            o
+            for o in outputs
+            if o["process_id"] == data.process_id
+            and (data.output_id is None or o["output_id"] == data.output_id)
+            and o["name"].casefold() == product_name.strip().casefold()
+        ]
+        if len(candidates) != 1:
+            return InvalidInputError({"process_id": "Choose a workflow that makes this product."}).response()
+        selection = candidates[0]
+    created = profile is None
+    if created:
         profile = AlcoholProductProfile(
-            org_id=_org_id(), inventory_name=data.name, product_type=data.product_type or "spirits"
+            org_id=org_id, inventory_name=data.name, product_type=data.product_type or "spirits"
         )
         db_session.add(profile)
+    previous_link = (profile.process_id, profile.output_id)
     profile.pack_volume_ml = data.pack_volume_ml
     profile.abv_percent = data.abv_fallback
     profile.customs_product_code = data.tariff_item or None
     profile.excise_category = category
+    if selection:
+        profile.process_id = selection["process_id"]
+        profile.output_id = selection["output_id"]
     profile.is_active = True
     db_session.commit()
-    return list_excise_products()
+    if previous_link != (profile.process_id, profile.output_id):
+        log_action(
+            "create" if created else "update",
+            "compliance_alcohol_product_profile",
+            profile.id,
+            {
+                "previous_process_id": str(previous_link[0]) if previous_link[0] else None,
+                "process_id": str(profile.process_id),
+                "output_id": str(profile.output_id) if profile.output_id else None,
+            },
+        )
+    return list_excise_products(saved_profile_id=profile.id)

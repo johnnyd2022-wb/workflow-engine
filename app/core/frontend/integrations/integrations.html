@@ -12,7 +12,7 @@
   {% endif %}
   <link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='integrations.css') }}">
   {# Alpine calls init() itself; an x-init="init()" here loaded the Xero status twice. #}
-  <div class="max-content workspace-overview ig-page"{% if crm_enabled %} x-data="xeroIntegration()"
+  <div class="max-content workspace-overview ig-page"{% if crm_enabled %} x-data="xeroIntegration()" @xero-synced.window="load()"
        :aria-busy="loading ? 'true' : 'false'" aria-busy="true"{% endif %}>
     <header class="workspace-header">
       <div>
@@ -47,14 +47,11 @@
                 <dd><span class="ig-state" :class="connected ? 'ig-state--good' : (reconnect ? 'ig-state--warn' : 'ig-state--off')" x-text="connected ? 'Connected' : (reconnect ? 'Needs reconnecting' : 'Not connected')"></span></dd>
               </div>
               <div class="ig-row" x-show="connected && tenantName"><dt>Organisation</dt><dd x-text="tenantName"></dd></div>
-              <div class="ig-row" x-show="connected"><dt>Last sync</dt><dd x-text="lastSync || 'Not yet'"></dd></div>
               <div class="ig-row" x-show="connected"><dt>In Biz-E</dt><dd x-text="countsWords"></dd></div>
+              <div class="ig-row" x-show="connected"><dt>Sync</dt><dd><template x-if="connected">{% include "crm/_xero_sync.html" %}</template></dd></div>
             </dl>
             <p class="ig-note" x-show="reconnect" x-cloak>Xero's permission has run out. Connect again to carry on syncing; nothing already synced is lost.</p>
             <div class="ig-actions">
-              <template x-if="connected">
-                <button type="button" class="workspace-button workspace-button--primary" @click="doSync()" :disabled="syncing === true" x-text="syncing ? 'Syncing…' : 'Sync now'"></button>
-              </template>
               <template x-if="!connected">
                 <a href="/crm/xero/auth" hx-boost="false" class="workspace-button workspace-button--primary" x-text="reconnect ? 'Connect again' : 'Connect Xero'">Connect Xero</a>
               </template>

@@ -78,6 +78,9 @@ schemas:
       id: {type: string, format: uuid}
       name: {type: string}
       batch: {type: [string, "null"]}
+      process_id: {type: [string, "null"], format: uuid, description: "The recorded producing workflow."}
+      process_name: {type: [string, "null"], description: "Display name of the recorded producing workflow."}
+      source_output_id: {type: [string, "null"], format: uuid, description: "The recorded workflow output, when known."}
       stage: {type: string, description: "Finished or In progress."}
       quantity: {type: string}
       unit: {type: string}

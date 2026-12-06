@@ -15,6 +15,7 @@ from . import (
     operational_cases,
     perf,
     pulse,
+    xero,
 )
 
 
@@ -73,6 +74,7 @@ cli.add_command(costing.costing)
 cli.add_command(mcp.mcp)
 cli.add_command(pulse.pulse)
 cli.add_command(hub.hub)
+cli.add_command(xero.xero)
 cli.add_command(operational_cases.export_operational_cases, name="operational-cases-export")
 cli.add_command(operational_cases.rehearse_operational_cases, name="operational-cases-rehearse")
 

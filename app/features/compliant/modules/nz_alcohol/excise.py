@@ -641,6 +641,8 @@ def compute_lines(session: Session, org_id: UUID, removals: list[Removal], rate_
             returns.append(
                 {
                     "product": product,
+                    # The lot, by id: what its photo and lineage are resolved from (IMG-COMPLIANT).
+                    "item_id": str(r.item.id),
                     "quantity": _s(r.quantity),
                     "unit": r.item.unit,
                     "date": r.occurred_on.isoformat(),
@@ -656,6 +658,7 @@ def compute_lines(session: Session, org_id: UUID, removals: list[Removal], rate_
             transfers.append(
                 {
                     "product": product,
+                    "item_id": str(r.item.id),
                     "quantity": _s(r.quantity),
                     "unit": r.item.unit,
                     "date": r.occurred_on.isoformat(),
@@ -699,6 +702,7 @@ def compute_lines(session: Session, org_id: UUID, removals: list[Removal], rate_
         line["removals"].append(
             {
                 "kind": r.kind,
+                "item_id": str(r.item.id),
                 "date": r.occurred_on.isoformat(),
                 "reference": r.reference,
                 "customer": r.customer,

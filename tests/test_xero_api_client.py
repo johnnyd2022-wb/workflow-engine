@@ -36,7 +36,7 @@ def sleeps(monkeypatch):
     """Record back-off sleeps instead of sleeping, and neutralise the shared rate limiter."""
     recorded: list = []
     monkeypatch.setattr(client_module, "time", SimpleNamespace(sleep=recorded.append, monotonic=lambda: 0.0))
-    monkeypatch.setattr(client_module, "_rate_limiter", SimpleNamespace(wait_if_needed=lambda: None))
+    monkeypatch.setattr(client_module, "_rate_limiter", SimpleNamespace(wait_if_needed=lambda *a, **k: None))
     return recorded
 
 

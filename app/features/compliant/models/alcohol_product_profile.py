@@ -2,7 +2,17 @@
 
 import uuid
 
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, Numeric, String, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Numeric,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import UUID
 
 from app.core.db.models.models import Base
@@ -14,6 +24,14 @@ class AlcoholProductProfile(Base):
     __table_args__ = (
         UniqueConstraint("org_id", "inventory_name", name="uq_compliance_alcohol_product_org_name"),
         Index("ix_compliance_alcohol_product_org_type", "org_id", "product_type"),
+        Index("ix_compliance_alcohol_product_process", "org_id", "process_id"),
+        # Deleting the workflow clears only the link (Postgres 15+ column list), never org_id.
+        ForeignKeyConstraint(
+            ["org_id", "process_id"],
+            ["processes.org_id", "processes.id"],
+            name="fk_compliance_alcohol_product_workflow",
+            ondelete="SET NULL (process_id)",
+        ),
     )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -27,6 +45,10 @@ class AlcoholProductProfile(Base):
     customs_product_code = Column(String(100), nullable=True)
     # Product type in the built-in Customs guide (excise_tariff.CATEGORIES), e.g. "gin".
     excise_category = Column(String(40), nullable=True)
+    # The workflow whose final output this product is (IMG-COMPLIANT): identity by id, never by name.
+    # NULL until linked; the product then shows Core's photo placeholder.
+    process_id = Column(UUID(as_uuid=True), nullable=True)
+    output_id = Column(UUID(as_uuid=True), nullable=True)
     is_active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)

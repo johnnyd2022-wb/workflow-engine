@@ -112,3 +112,15 @@ resource = http://localhost:8030/mcp
 # Docker network. A bearer request that came through Cloudflare (CF-Connecting-IP / CF-Ray) is
 # refused 401 before the token is looked up (design review S1).
 bearer_internal_only = false
+
+[xero_sync]
+# The standalone Xero sync worker (wb XERO-BG-SYNC, spec .agents/specs/xero_sync.md): `workflow xero worker`,
+# container xero-sync-<env>. Web requests only queue a sync; the worker runs it. enabled is the kill switch:
+# off, the worker claims and schedules nothing (it keeps its heartbeat) and "Sync now" says sync is switched
+# off. BIZE_XERO_SYNC_ENABLED=0 forces it off; nothing in the environment can force it on.
+enabled = true
+# Minutes between each connected org's scheduled incremental sync, plus up to jitter_minutes (stable per org).
+interval_minutes = 60
+jitter_minutes = 10
+# An org with a connected tenant and no successful sync for this long is logged xero_sync.stale.
+stale_after_minutes = 180

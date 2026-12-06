@@ -109,6 +109,19 @@ services:
       timeout: 4s
       retries: 6
 
+  # The standalone Xero sync worker (spec .agents/specs/xero_sync.md): the same image and environment as the app,
+  # its own process. It never runs migrations; [xero_sync] enabled in the environment's ini decides whether it syncs.
+  xero-sync:
+    <<: *python-app
+    restart: unless-stopped
+    command: ["/app/.venv/bin/workflow", "xero", "worker"]
+    healthcheck:
+      test: ["CMD", "/app/.venv/bin/workflow", "xero", "health"]
+      interval: 60s
+      timeout: 30s
+      retries: 3
+      start_period: 90s
+
   runner:
     <<: *python-app
     profiles: [tools]

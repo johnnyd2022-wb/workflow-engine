@@ -239,3 +239,14 @@ html[data-spa-theme="dark"] #page-content .np3-chip.is-active { background: rgba
   #page-content .np3-training-table td { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; border: 0; white-space: normal; text-align: right; }
   #page-content .np3-training-table td::before { content: attr(data-label); color: var(--ui-text-muted, #64748b); text-align: left; }
 }
+
+/* IMG-COMPLIANT: products in the pack, with Core's photo frame (product-image.css). */
+#page-content .np3-products { display: flex; flex-direction: column; gap: 14px; padding: 28px 32px; }
+#page-content .np3-products__list { display: grid; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; }
+#page-content .np3-product { display: flex; align-items: center; gap: 14px; min-width: 0; padding: 12px; border: 1px solid var(--ui-border, #e2e8f0); border-radius: var(--ui-radius-md, 10px); }
+#page-content .np3-product__text { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; font-size: 14px; color: var(--ui-text, #172033); }
+#page-content .np3-product__from { font-size: 12px; color: var(--ui-text-muted, #64748b); }
+@media (max-width: 640px) {
+  #page-content .np3-products { padding: 18px; }
+  #page-content .np3-products__list { grid-template-columns: 1fr; }
+}

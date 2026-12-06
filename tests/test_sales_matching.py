@@ -404,9 +404,32 @@ def draft_invoice(world, monkeypatch):
     def sync(self, org_id, triggered_by="manual"):
         SalesTraceabilityService(self.db).reconcile_org(org_id)
         self.db.commit()
+        return _ok_sync()
 
     monkeypatch.setattr(XeroSyncService, "incremental_sync", sync)
     return inv
+
+
+def _ok_sync(**counts):
+    from types import SimpleNamespace
+
+    fields = ("contacts_synced", "invoices_synced", "credit_notes_synced", "sales_allocated", "sales_unmapped")
+    return SimpleNamespace(
+        success=True,
+        partial=False,
+        errors=[],
+        sales_insufficient_stock=0,
+        records_changed=0,
+        **{**dict.fromkeys(fields, 0), **counts},
+    )
+
+
+def _run_queued_syncs(world):
+    """Authorise and "Sync now" queue a sync (XERO-BG-SYNC); run what this org queued, as the worker would."""
+    from app.features.xero_sync.services.settings import XeroSyncSettings
+    from app.features.xero_sync.services.worker import XeroSyncWorker
+
+    return XeroSyncWorker(settings=XeroSyncSettings(enabled=True)).run_pending(org_ids=[world["org"].id])
 
 
 def test_in_fifo_mode_a_sales_person_authorising_an_invoice_takes_its_stock_off(world, draft_invoice):
@@ -416,6 +439,7 @@ def test_in_fifo_mode_a_sales_person_authorising_an_invoice_takes_its_stock_off(
 
     resp = sales.post(f"/api/crm/invoices/{draft_invoice.id}/authorise")
     assert resp.status_code == 200, resp.get_json()
+    assert [o.status for o in _run_queued_syncs(world)] == ["done"]
     (allocation,) = world["allocations"]()
     assert allocation.inventory_item_id == lot.id and Decimal(str(allocation.quantity)) == 4
     assert _stock(world, lot) == 6
@@ -427,6 +451,7 @@ def test_in_manual_mode_authorising_leaves_stock_until_someone_with_stock_access
     sales = world["login_as"]("sales")
 
     assert sales.post(f"/api/crm/invoices/{draft_invoice.id}/authorise").status_code == 200
+    _run_queued_syncs(world)
     assert world["allocations"]() == [] and _stock(world, lot) == 10
     queue = world["client"].get("/api/crm/matching").get_json()
     assert [row["invoice_id"] for row in queue["to_assign"]] == [draft_invoice.xero_invoice_id]
@@ -524,6 +549,7 @@ def test_in_fifo_mode_a_manual_xero_sync_under_sales_manage_applies_authorised_s
             sales_allocated=summary.get("allocated", 0),
             sales_unmapped=0,
             sales_insufficient_stock=0,
+            records_changed=0,
             errors=[],
         )
 
@@ -534,7 +560,8 @@ def test_in_fifo_mode_a_manual_xero_sync_under_sales_manage_applies_authorised_s
 
     manager = world["login_as"](world["custom_role"]("sales.view", "sales.manage", "inventory.view"))
     resp = manager.post("/api/crm/xero/sync")
-    assert resp.status_code == 200, resp.get_json()
+    assert resp.status_code == 202, resp.get_json()
+    assert [o.status for o in _run_queued_syncs(world)] == ["done"]
     assert _stock(world, lot) == 7
 
 

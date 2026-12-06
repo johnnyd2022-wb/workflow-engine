@@ -27,6 +27,15 @@ PULSE_URL = "https://rt.example.test"
 
 @pytest.fixture
 def realtime_on(monkeypatch):
+    # These tests pin core's grant (own topic, then what the test registers). Features register their own
+    # providers at app start (CRM's org:<id>:xero, spec xero_sync AC11; tested in test_xero_sync_worker.py),
+    # so start each test from an empty provider list.
+    import app.core.realtime as realtime_package
+    from app.core.realtime import topics as topics_module
+
+    monkeypatch.setattr(topics_module, "_providers", [])
+    # An app created during the test (whichever fixture runs first) must not add them back.
+    monkeypatch.setattr(realtime_package, "register_topic_provider", lambda provider: None)
     monkeypatch.setenv("PULSE_ENABLED", "1")
     monkeypatch.setenv("PULSE_PUBLIC_URL", PULSE_URL)
     monkeypatch.setenv("PULSE_TICKET_SECRET", SECRET)

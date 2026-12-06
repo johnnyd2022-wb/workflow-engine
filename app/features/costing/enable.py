@@ -70,12 +70,18 @@ def enable_costing(db: Session, org_id: UUID, *, history_from: date | None = Non
 
 
 def _load_history(db: Session, org_id: UUID, history_from: date, today: date) -> dict:
+    from app.core.db import engine
     from app.features.crm.services.xero_sync_service import PurchasesNeedReconnectError, XeroSyncService
+    from app.features.xero_sync.services.runner import org_lock
     from app.observability import get_logger
 
     try:
-        stats = XeroSyncService(db).historical_purchases(org_id, history_from, today)
-        db.commit()
+        # The same per-org lock as the Xero sync worker, so this CLI run never overlaps a sync of the org.
+        with org_lock(engine, org_id) as taken:
+            if not taken:
+                return {"status": "failed", "message": "A Xero sync is running for this org; try again shortly"}
+            stats = XeroSyncService(db).historical_purchases(org_id, history_from, today)
+            db.commit()
     except PurchasesNeedReconnectError as error:
         db.rollback()
         return {"status": "needs_reconnect", "message": str(error)}

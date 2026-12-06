@@ -45,13 +45,16 @@ from uuid import UUID
 
 from flask import Blueprint, Response, g, jsonify, render_template, request
 from pydantic import Field, StringConstraints
-from sqlalchemy import func
+from sqlalchemy import and_, func
 
 from app.core.db import db_session
+from app.core.db.models.execution import Execution
+from app.core.db.models.execution_step import ExecutionStep
 from app.core.db.models.inventory_item import InventoryItem, InventoryType
 from app.core.db.models.inventory_movement import InventoryMovement, InventoryMovementType
 from app.core.db.models.inventory_wastage import InventoryWastage
 from app.core.db.models.organisation import Organisation
+from app.core.db.models.process import Process
 from app.core.db.models.stock_location import StockLocation
 from app.core.db.models.stocktake import Stocktake, StocktakeLine, StocktakeResolution
 from app.core.db.repositories.inventory_repo import InventoryRepository
@@ -149,6 +152,28 @@ def stock_position(session, org_id: UUID, today: date) -> dict:
         .order_by(InventoryItem.name.asc(), InventoryItem.supplier_batch_number.asc())
         .all()
     )
+    batch_ids = {i.source_execution_id for i in items if i.source_execution_id}
+    step_ids = {i.source_execution_step_id for i in items if i.source_execution_step_id and not i.source_execution_id}
+    batch_by_step = (
+        dict(
+            session.query(ExecutionStep.id, ExecutionStep.execution_id)
+            .filter(ExecutionStep.org_id == org_id, ExecutionStep.id.in_(step_ids))
+            .all()
+        )
+        if step_ids
+        else {}
+    )
+    batch_ids.update(batch_by_step.values())
+    workflows = (
+        {
+            execution_id: (process_id, process_name)
+            for execution_id, process_id, process_name in session.query(Execution.id, Process.id, Process.name)
+            .join(Process, and_(Process.id == Execution.process_id, Process.org_id == org_id))
+            .filter(Execution.org_id == org_id, Execution.id.in_(batch_ids))
+        }
+        if batch_ids
+        else {}
+    )
     measures = _measure(session, org_id, [(i, i.quantity) for i in items], today)
     places: dict = {}
     for item, m in zip(items, measures, strict=True):
@@ -163,11 +188,17 @@ def stock_position(session, org_id: UUID, today: date) -> dict:
                 "total_measure": Decimal("0"),
             },
         )
+        process_id, workflow = workflows.get(
+            item.source_execution_id or batch_by_step.get(item.source_execution_step_id), (None, None)
+        )
         place["lots"].append(
             {
                 "id": str(item.id),
                 "name": item.name,
                 "batch": _batch(item),
+                "process_id": str(process_id) if process_id else None,
+                "process_name": workflow,
+                "source_output_id": str(item.source_output_id) if item.source_output_id else None,
                 "stage": "In progress" if item.inventory_type == InventoryType.WORK_IN_PROGRESS.value else "Finished",
                 "quantity": _s(item.quantity),
                 "unit": item.unit,

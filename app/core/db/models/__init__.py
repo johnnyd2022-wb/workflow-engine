@@ -75,3 +75,4 @@ from app.features.crm.models import crm_task as _crm_task_models  # noqa: F401,E
 from app.features.hub import models as _hub_models  # noqa: F401,E402
 from app.features.mcp_oauth import models as _mcp_oauth_models  # noqa: F401,E402
 from app.features.tastings import models as _tasting_models  # noqa: F401,E402
+from app.features.xero_sync import models as _xero_sync_models  # noqa: F401,E402

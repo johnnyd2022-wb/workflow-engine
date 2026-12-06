@@ -181,6 +181,7 @@ def test_moving_stock_out_is_the_removal_and_its_later_sale_isnt_counted_again(w
     assert d["returns"] == [
         {
             "product": GIN,
+            "item_id": str(moved.id),  # the lot that came back, by id (IMG-COMPLIANT)
             "quantity": "3",
             "unit": "bottles",
             "date": "2026-09-20",
