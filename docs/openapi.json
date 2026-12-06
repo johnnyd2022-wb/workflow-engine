@@ -13022,13 +13022,81 @@
         ],
         "responses": {
           "200": {
-            "description": "The request succeeded. The response body is not described yet."
+            "content": {
+              "application/json": {
+                "example": {
+                  "final_outputs": [],
+                  "opening_items": [],
+                  "products": [
+                    {
+                      "label": "Navy Strength – Gin 700ml",
+                      "source_output_id": "7b0f7c1e-4a51-4c1a-9d1e-0b3f6c2a9e11"
+                    }
+                  ]
+                },
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "final_outputs": {
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "opening_items": {
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "products": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "label": {
+                            "type": "string"
+                          },
+                          "source_output_id": {
+                            "format": "uuid",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "source_output_id",
+                          "label"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "opening_items",
+                    "products",
+                    "final_outputs"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The go-live status, with the line now carrying its product."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         },
         "security": [
@@ -13036,7 +13104,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Say which product an opening-stock line is, so it can be sold.",
+        "summary": "Say which product an opening-stock line is",
         "tags": [
           "inventory"
         ],
@@ -13044,7 +13112,7 @@
           "domain": "inventory",
           "mcp": false,
           "permission": "inventory.adjust",
-          "schema_status": "skeleton"
+          "schema_status": "documented"
         }
       }
     },
