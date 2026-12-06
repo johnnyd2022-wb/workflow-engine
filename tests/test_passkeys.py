@@ -41,7 +41,10 @@ def world(db):
     """Two orgs: A has a member (alice) and an admin; B has a member (bob). Passkeys on, admin policy on."""
     orgs, users = {}, {}
     repo = UserRepository(db)
-    for org_key, people in (("a", (("alice", UserRole.MEMBER), ("admin", UserRole.ADMIN))), ("b", (("bob", UserRole.MEMBER),))):
+    for org_key, people in (
+        ("a", (("alice", UserRole.MEMBER), ("admin", UserRole.ADMIN))),
+        ("b", (("bob", UserRole.MEMBER),)),
+    ):
         org = OrganisationFactory()
         db.commit()
         orgs[org_key] = org.id
@@ -697,7 +700,11 @@ def test_ac16_an_invalid_relying_party_is_refused(rp_id, origins):
         ("biz-e.app", ["https://biz-e.app"], ("https://biz-e.app",)),
         ("test.biz-e.app", ["https://test.biz-e.app/"], ("https://test.biz-e.app",)),
         ("biz-e.app", ["https://glass.biz-e.app"], ("https://glass.biz-e.app",)),
-        ("localhost", ["https://localhost:8005", " http://localhost:8005"], ("https://localhost:8005", "http://localhost:8005")),
+        (
+            "localhost",
+            ["https://localhost:8005", " http://localhost:8005"],
+            ("https://localhost:8005", "http://localhost:8005"),
+        ),
     ],
 )
 def test_ac16_valid_relying_parties(rp_id, origins, expected):
@@ -761,8 +768,15 @@ def test_ac19_a_passkey_finishes_a_google_started_sign_in_and_checks_the_link(wo
     alice = world["users"]["alice"]
     subject = f"google-{uuid4()}"
     with unscoped():
-        db.add(UserIdentity(org_id=alice["org_id"], user_id=alice["id"], provider="google", subject=subject,
-                            email_at_link=alice["email"]))
+        db.add(
+            UserIdentity(
+                org_id=alice["org_id"],
+                user_id=alice["id"],
+                provider="google",
+                subject=subject,
+                email_at_link=alice["email"],
+            )
+        )
         db.commit()
 
     def google_pending():

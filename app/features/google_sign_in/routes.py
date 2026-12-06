@@ -243,7 +243,20 @@ def record_google_session(user, subject):
 def challenge():
     if session.get("pending_auth_method") != "google" or not session.get("pending_2fa_user_id"):
         return redirect("/?login=1")
-    return render_template("google_sign_in.html", requires_2fa=True)
+    return render_template("google_sign_in.html", requires_2fa=True, offer_passkey=_pending_user_has_passkey())
+
+
+def _pending_user_has_passkey() -> bool:
+    """Offer "Use your passkey" first when the person signing in has one (wb AUTH-PASSKEYS)."""
+    if not current_app.config.get("PASSKEYS_ENABLED"):
+        return False
+    from app.features.passkeys.repositories.passkey_repo import PasskeyRepository
+
+    try:
+        user = db_session().query(User).filter_by(id=UUID(session["pending_2fa_user_id"])).one_or_none()
+    except (TypeError, ValueError):
+        return False
+    return bool(user and PasskeyRepository(db_session()).count_for_user(user.org_id, user.id))
 
 
 @google_auth_bp.route("/methods", methods=["GET"])

@@ -34,7 +34,7 @@ from app.utils.request_validation import InvalidInputError, read_json
 
 logger = get_logger(__name__)
 
-passkeys_bp = Blueprint("passkeys", __name__, url_prefix="/api/core/passkeys")
+passkeys_bp = Blueprint("passkeys", __name__, url_prefix="/api/core/passkeys", template_folder="../frontend/templates")
 
 # A sign-in this recent counts as re-authentication for adding a passkey (and, for an account with no
 # password, for removing the last factor). Matches Google sign-in's window for adding a password.

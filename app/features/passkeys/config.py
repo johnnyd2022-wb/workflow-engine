@@ -64,7 +64,9 @@ def validate(rp_id: str, origins: list[str] | tuple[str, ...], rp_name: str = DE
         cleaned.append(f"{parts.scheme}://{parts.netloc.lower()}")
     if not cleaned:
         raise PasskeyConfigError("no origins")
-    return RelyingParty(rp_id=rp_id, rp_name=(rp_name or DEFAULT_RP_NAME).strip() or DEFAULT_RP_NAME, origins=tuple(cleaned))
+    return RelyingParty(
+        rp_id=rp_id, rp_name=(rp_name or DEFAULT_RP_NAME).strip() or DEFAULT_RP_NAME, origins=tuple(cleaned)
+    )
 
 
 def setup_passkeys(app, config) -> None:

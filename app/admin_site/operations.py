@@ -31,7 +31,6 @@ from app.core.db.repositories.audit_repo import AuditRepository
 from app.core.db.repositories.feature_subscription_repo import FeatureSubscriptionRepository
 from app.core.db.repositories.organisation_repo import OrganisationRepository
 from app.core.db.repositories.trusted_device_repo import TrustedDeviceRepository
-from app.features.passkeys.repositories.passkey_repo import PasskeyRepository
 from app.core.db.repositories.user_repo import EmailConflictError, UserRepository
 from app.core.security.auth_service import AuthService
 from app.core.security.org_manager import OrgManager
@@ -43,6 +42,7 @@ from app.core.security.people import (
     validate_new_password,
 )
 from app.core.security.tenant_scope import unscoped
+from app.features.passkeys.repositories.passkey_repo import PasskeyRepository
 from app.observability import get_logger
 
 LOGGER = get_logger(__name__)

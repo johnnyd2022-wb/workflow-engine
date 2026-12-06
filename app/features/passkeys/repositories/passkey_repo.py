@@ -55,9 +55,7 @@ class PasskeyRepository:
         one account, ever), and the answer is a yes/no that reveals nothing else.
         """
         with unscoped():
-            return (
-                self.db.query(UserPasskey.id).filter(UserPasskey.credential_id == credential_id).first() is not None
-            )
+            return self.db.query(UserPasskey.id).filter(UserPasskey.credential_id == credential_id).first() is not None
 
     def add(self, passkey: UserPasskey) -> UserPasskey:
         self.db.add(passkey)

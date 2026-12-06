@@ -39,9 +39,7 @@ class SoftCredential:
 
     def cose_public_key(self) -> bytes:
         numbers = self.private_key.public_key().public_numbers()
-        return cbor2.dumps(
-            {1: 2, 3: -7, -1: 1, -2: numbers.x.to_bytes(32, "big"), -3: numbers.y.to_bytes(32, "big")}
-        )
+        return cbor2.dumps({1: 2, 3: -7, -1: 1, -2: numbers.x.to_bytes(32, "big"), -3: numbers.y.to_bytes(32, "big")})
 
 
 @dataclass
@@ -69,8 +67,9 @@ class SoftAuthenticator:
             {"type": kind, "challenge": challenge, "origin": origin, "crossOrigin": False}, separators=(",", ":")
         ).encode()
 
-    def create(self, options: dict, *, origin: str | None = None, rp_id: str | None = None,
-               credential_id: bytes | None = None) -> dict:
+    def create(
+        self, options: dict, *, origin: str | None = None, rp_id: str | None = None, credential_id: bytes | None = None
+    ) -> dict:
         """Answer registration options. ``credential_id`` lets a test reuse an id (uniqueness checks)."""
         rp_id = rp_id or options["rp"]["id"]
         cred = SoftCredential(
@@ -97,8 +96,16 @@ class SoftAuthenticator:
             },
         }
 
-    def get(self, options: dict, *, credential: SoftCredential | None = None, origin: str | None = None,
-            rp_id: str | None = None, sign_count: int | None = None, challenge: str | None = None) -> dict:
+    def get(
+        self,
+        options: dict,
+        *,
+        credential: SoftCredential | None = None,
+        origin: str | None = None,
+        rp_id: str | None = None,
+        sign_count: int | None = None,
+        challenge: str | None = None,
+    ) -> dict:
         """Answer authentication options with the first allowed credential this authenticator holds."""
         if credential is None:
             allowed = {unb64url(c["id"]) for c in options.get("allowCredentials", [])}

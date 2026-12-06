@@ -507,8 +507,9 @@
             const returnTo = data.user.return_to;
             twoFactorReturnTo = (typeof returnTo === 'string' && returnTo.indexOf('/oauth/authorize?') === 0) ? returnTo : null;
             update2FAUI();
-            if (twoFactorEnrollmentRequired && !autoEnrollmentOffered) {
-              // Open enrolment straight away: nothing else works until it's done.
+            if (twoFactorEnrollmentRequired && !autoEnrollmentOffered && !window.bizePasskeysOffered) {
+              // Open enrolment straight away: nothing else works until it's done. With passkeys on offer the
+              // card shows "Passkey (recommended)" and "Authenticator app" side by side instead (wb AUTH-PASSKEYS).
               autoEnrollmentOffered = true;
               const enableBtn = document.getElementById('enable-2fa-btn');
               if (enableBtn) enableBtn.click();
@@ -812,11 +813,12 @@
             } else {
               // Backup codes not in response - this shouldn't happen, but handle gracefully
               // Don't log backup codes - they may be present in data.backup_codes
-              console.error('Backup codes not received in response or invalid format');
+              // No codes: 2FA was already on through a passkey, whose backup codes stay valid (wb AUTH-PASSKEYS).
               close2FAModal();
               current2FAStatus = true;
               update2FAUI();
-              showSuccessNotification('Two-factor authentication has been enabled successfully!');
+              document.dispatchEvent(new Event('bize:2fa-changed'));
+              showSuccessNotification('Authenticator app added.');
             }
           } else {
             // Response says not enabled - show error
@@ -903,6 +905,7 @@
       // Update status
       current2FAStatus = true;
       update2FAUI();
+      document.dispatchEvent(new Event('bize:2fa-changed'));
       showSuccessNotification('Two-factor authentication has been enabled successfully!');
       if (twoFactorEnrollmentRequired) {
         // Enrolment was the only thing this session could do; carry on into the app.

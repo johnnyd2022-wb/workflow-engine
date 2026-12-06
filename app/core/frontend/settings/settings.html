@@ -11,6 +11,7 @@
 
   <meta name="description" content="Configure your account and preferences">
   <link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='settings-design.css') }}">
+  {% if passkeys_enabled %}<link rel="stylesheet" href="{{ url_for('passkey_login.static', filename='passkeys.css') }}">{% endif %}
 {% endblock %}
 
 {% block content %}
@@ -116,7 +117,7 @@
         </section>
 
         <section class="settings-group" id="settings-security" data-settings-group="security">
-          <div class="settings-group-heading" role="heading" aria-level="2"><span>Security and sign-in</span><small>Password, two-factor authentication and sessions</small></div>
+          <div class="settings-group-heading" role="heading" aria-level="2"><span>Security and sign-in</span><small>Password, passkeys, two-factor authentication and sessions</small></div>
           <div class="settings-group-content">
           <section class="workspace-card settings-card">
             <div class="card-header">
@@ -189,6 +190,7 @@
               <button id="disable-2fa-btn" class="workspace-button" style="display: none;">Disable 2FA</button>
             </div>
           </div>
+          {% include 'passkeys_card.html' %}
             </div>
           </section>
 
@@ -448,5 +450,9 @@
       
   </template>
   <script src="/ui/shared/password-policy.js"></script>
+  {% if passkeys_enabled %}
+  <script src="{{ url_for('passkey_login.static', filename='passkeys.js') }}" defer></script>
+  <script src="{{ url_for('passkey_login.static', filename='passkeys-settings.js') }}" defer></script>
+  {% endif %}
   <script src="{{ url_for('core.serve_core_js', filename='settings-controller.js') }}" defer></script>
 {% endblock %}

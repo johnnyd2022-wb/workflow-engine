@@ -31,7 +31,14 @@ from app.utils.request_validation import InvalidInputError, read_json
 
 logger = get_logger(__name__)
 
-passkey_login_bp = Blueprint("passkey_login", __name__, url_prefix="/auth/passkey")
+passkey_login_bp = Blueprint(
+    "passkey_login",
+    __name__,
+    url_prefix="/auth/passkey",
+    # The browser side (passkeys.js and the Settings card) is served from here: public, like every static file.
+    static_folder="../frontend/static",
+    static_url_path="/static",
+)
 
 _LOGIN_SESSION_KEY = "passkey_login_challenge"
 
