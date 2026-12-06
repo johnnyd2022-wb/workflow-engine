@@ -334,6 +334,7 @@ ENDPOINT_COVERAGE = {
     ("crm.serve_crm_css", "GET"): "blocked",
     ("crm.serve_crm_js", "GET"): "blocked",
     ("go_live.create_opening_stock", "POST"): "blocked",
+    ("go_live.set_opening_stock_product", "PUT"): "blocked",
     ("go_live.get_go_live", "GET"): "blocked",
     ("go_live.go_live_page", "GET"): "blocked",
     # Real time (spec .agents/specs/pulse.md): a ticket binds a principal to topics; blocked for

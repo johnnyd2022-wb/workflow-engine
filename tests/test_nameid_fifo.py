@@ -26,6 +26,7 @@ from app.core.db.models.process import ProcessCategory
 from app.core.db.models.step import Step
 from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.core.db.repositories.process_repo import ProcessRepository
+from app.core.domain.library_stock import library_output_id
 from app.features.crm.models.product_mapping import ProductMapping
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from app.features.crm.models.sales_return import SalesReturn
@@ -35,7 +36,7 @@ from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
 from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from app.features.crm.services import sales_returns
-from app.features.crm.services.product_identity import output_labels, product_outputs
+from app.core.services.product_identity import output_labels, product_outputs
 from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 from tests.dag_traversal_helpers import clear_org_synthetic_data
 from tests.test_compliant_routes import _admin_client, flask_app  # noqa: F401 -- fixture re-export
@@ -272,6 +273,47 @@ def test_xero_sync_end_to_end_each_sale_takes_its_own_products_stock(shop):
     XeroSyncService(shop.db)._sync_invoices(api, shop.org.id, "t", incremental=True)
     shop.db.commit()
     assert (shop.qty(a_lot), shop.qty(b_lot)) == (Decimal(7), Decimal(6))
+
+
+def test_library_stock_is_its_own_product_sold_by_its_own_mapping_never_by_a_bottle_sale(shop):
+    """A run's part-filled remainder (plan 1.2) is sellable through its own mapping, by identity."""
+    from app.core.db.models.step import Step
+    from app.core.db.repositories.execution_repo import ExecutionRepository
+
+    process_id = (
+        shop.db.query(Step.process_id)
+        .filter(Step.org_id == shop.org.id, Step.outputs.contains([{"id": str(shop.a)}]))
+        .scalar()
+    )
+    execution = ExecutionRepository(shop.db).create_execution(org_id=shop.org.id, process_id=process_id)
+    shop.db.commit()
+    step = execution.execution_steps[0]
+    done = shop.client.post(
+        f"/api/core/executions/{execution.id}/steps/{step.id}/complete",
+        json={
+            "actual_inputs": [],
+            "actual_outputs": [{"name": NAME, "quantity": 6, "unit": "bottles", "library_remainder_ml": "350"}],
+            "execution_data": {},
+        },
+    )
+    assert done.status_code == 200, done.get_json()
+    made = shop.db.query(InventoryItem).filter(InventoryItem.source_execution_step_id == step.id).all()
+    (bottles,) = [i for i in made if not (i.extra_data or {}).get("library_stock")]
+    (library,) = [i for i in made if (i.extra_data or {}).get("library_stock")]
+    assert bottles.source_output_id == shop.a
+    assert library.source_output_id == library_output_id(shop.a) != shop.a
+
+    # Selling 7 bottles takes the 6 bottles and stops: the mL are never drawn as bottles.
+    shop.mapping(shop.a, "Navy Strength Gin")
+    shop.mapping(library.source_output_id, "Navy Strength Gin library", name=library.name)
+    shop.invoice("Navy Strength Gin", "7")
+    shop.invoice("Navy Strength Gin library", "200")
+    summary = shop.reconcile()
+    assert (shop.qty(bottles), shop.qty(library)) == (Decimal(6), Decimal(150))
+    assert summary["allocated"] == 1
+    # It is offered by name in the product picker, never by id.
+    labels = {p["label"] for p in shop.client.get("/api/crm/matching").get_json()["products"]}
+    assert library.name in labels
 
 
 def test_a_mapping_with_no_output_lands_in_review_and_takes_nothing(shop):
@@ -595,7 +637,7 @@ def test_backfill_fills_only_unambiguous_rows_and_reverses_exactly(db, monkeypat
                 "CREATE TABLE product_mappings(id uuid PRIMARY KEY, org_id uuid, biz_e_product_name text,"
                 " biz_e_source_output_id uuid)",
                 "CREATE TABLE inventory_items(id uuid PRIMARY KEY, org_id uuid, name text, inventory_type text,"
-                " source_output_id uuid, extra_data jsonb DEFAULT '{}')",
+                " source_output_id uuid, extra_data jsonb DEFAULT '{}', source_execution_step_id uuid)",
             ):
                 connection.execute(text(ddl))
             ids = {k: uuid4() for k in ("org", "other", "solo", "gin_a", "gin_b", "theirs", "kept")}
@@ -615,24 +657,36 @@ def test_backfill_fills_only_unambiguous_rows_and_reverses_exactly(db, monkeypat
             # Only another org makes a Vodka: it must not count for ours.
             step(ids["other"], p4, 1, json.dumps([{"id": str(ids["theirs"]), "name": "Vodka"}]))
 
-            rows = {k: uuid4() for k in ("m_solo", "m_gin", "m_vodka", "m_set", "l_solo", "l_gin", "l_lib", "l_kept")}
+            rows = {
+                k: uuid4()
+                for k in (
+                    *("m_solo", "m_gin", "m_vodka", "m_set", "m_lib"),
+                    *("l_solo", "l_gin", "l_lib", "l_kept", "l_batch", "l_batch_lib"),
+                )
+            }
+            rows["run"] = uuid4()
             connection.execute(
                 text(
                     "INSERT INTO product_mappings VALUES"
                     " (:m_solo, :org, 'Limoncello 500ml', NULL),"
                     " (:m_gin, :org, 'Gin 700ml', NULL),"
                     " (:m_vodka, :org, 'Vodka', NULL),"
-                    " (:m_set, :org, 'Gin 700ml', :gin_a)"
+                    " (:m_set, :org, 'Gin 700ml', :gin_a),"
+                    " (:m_lib, :org, 'Gin 700ml - Library stock', NULL)"
                 ),
                 {**rows, **ids},
             )
             connection.execute(
                 text(
                     "INSERT INTO inventory_items VALUES"
-                    " (:l_solo, :org, 'Limoncello 500ml', 'final_product', NULL, '{\"opening_stock\": true}'),"
-                    " (:l_gin, :org, 'Gin 700ml', 'final_product', NULL, '{}'),"
-                    " (:l_lib, :org, 'Limoncello 500ml', 'final_product', NULL, '{\"library_stock\": true}'),"
-                    " (:l_kept, :org, 'Gin 700ml', 'final_product', :kept, '{}')"
+                    " (:l_solo, :org, 'Limoncello 500ml', 'final_product', NULL, '{\"opening_stock\": true}', NULL),"
+                    " (:l_gin, :org, 'Gin 700ml', 'final_product', NULL, '{}', NULL),"
+                    " (:l_lib, :org, 'Limoncello 500ml', 'final_product', NULL, '{\"library_stock\": true}', NULL),"
+                    " (:l_kept, :org, 'Gin 700ml', 'final_product', :kept, '{}', NULL),"
+                    # A batch's bottles and the part-filled remainder it made alongside them.
+                    " (:l_batch, :org, 'Gin 700ml', 'final_product', :gin_a, '{}', :run),"
+                    " (:l_batch_lib, :org, 'Gin 700ml - Library stock', 'final_product', NULL,"
+                    '  \'{"library_stock": true, "library_stock_of": "Gin 700ml"}\', :run)'
                 ),
                 {**rows, **ids},
             )
@@ -652,11 +706,17 @@ def test_backfill_fills_only_unambiguous_rows_and_reverses_exactly(db, monkeypat
             assert mapping("m_solo") == ids["solo"] and lot("l_solo") == ids["solo"]
             assert mapping("m_gin") is None and lot("l_gin") is None  # two (three) Gin 700ml outputs
             assert mapping("m_vodka") is None  # only another org makes a Vodka
-            assert lot("l_lib") is None  # library stock has no output on purpose
+            assert lot("l_lib") is None  # library stock with no batch: nothing says whose it is
+            # A batch's library stock is its own product, derived from the bottles' output, and
+            # a mapping to it resolves through it.
+            assert lot("l_batch_lib") == library_output_id(ids["gin_a"]) != ids["gin_a"]
+            assert mapping("m_lib") == library_output_id(ids["gin_a"])
             assert mapping("m_set") == ids["gin_a"] and lot("l_kept") == ids["kept"]
 
             migration.downgrade()
             assert mapping("m_solo") is None and lot("l_solo") is None
+            assert lot("l_batch_lib") is None and mapping("m_lib") is None
+            assert lot("l_batch") == ids["gin_a"]  # made by its batch: never the backfill's
             assert mapping("m_set") == ids["gin_a"] and lot("l_kept") == ids["kept"]
         finally:
             transaction.rollback()

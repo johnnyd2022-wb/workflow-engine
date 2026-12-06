@@ -13,6 +13,7 @@ from app.core.domain.inventory_quantity_guard import (
     InventoryQuantityWriteReason,
     allow_inventory_quantity_write,
 )
+from app.core.domain.library_stock import library_output_id
 from app.core.utils.inventory_quantity import coerce_stored_quantity, parse_stored_quantity_to_decimal
 from app.core.utils.unit_conversion import is_count_unit, whole_count_error
 from app.observability import get_logger, start_span
@@ -100,6 +101,14 @@ def _require_whole_count(quantity, unit, name) -> None:
         raise ValueError(message)
 
 
+def _is_uuid(value) -> bool:
+    try:
+        UUID(str(value))
+    except (TypeError, ValueError, AttributeError):
+        return False
+    return True
+
+
 class InventoryRepository:
     """Repository for inventory operations with automatic tenancy enforcement"""
 
@@ -134,10 +143,11 @@ class InventoryRepository:
 
         `source_output_id` is the odd one out: it is `steps.outputs[].id` inside a JSONB
         array with no foreign key at all, so there is nothing to join against. With a step,
-        it must be one of that step's declared outputs. Without one (opening stock, a customer
-        return booked into a lot of its own), it must be one of this organisation's own
-        outputs: declared by one of its workflow steps or already carried by its stock. Any
-        other id is refused rather than trusted.
+        it must be one of that step's declared outputs, or the library stock of one
+        (`app.core.domain.library_stock`). Without one (opening stock, a customer return booked
+        into a lot of its own), it must be one of this organisation's own outputs: declared by
+        one of its workflow steps (or the library stock of one), or already carried by its
+        stock. Any other id is refused rather than trusted.
 
         Same shape as `ExecutionRepository.create_execution`, which already refuses to build
         an execution against a process outside the org.
@@ -206,6 +216,7 @@ class InventoryRepository:
                     .filter(Step.org_id == org_id, Step.outputs.contains([{"id": str(source_output_id)}]))
                     .first()
                     is not None
+                    or source_output_id in self._library_ids_of_org_outputs(org_id)
                 )
                 if not declared_here:
                     _deny("source_output_not_in_org", "source_output_id", source_output_id)
@@ -213,9 +224,22 @@ class InventoryRepository:
                 return
             step_def = self.db.query(Step).filter(Step.id == owned_step_row.step_id).first()
             declared = (step_def.outputs if step_def else None) or []
-            if not any(str(o.get("id")) == str(source_output_id) for o in declared if isinstance(o, dict)):
+            declared_ids = {str(o.get("id")) for o in declared if isinstance(o, dict) and o.get("id")}
+            library_ids = {str(library_output_id(output_id)) for output_id in declared_ids if _is_uuid(output_id)}
+            if str(source_output_id) not in declared_ids | library_ids:
                 _deny("source_output_not_declared_by_step", "source_output_id", source_output_id)
                 raise ValueError("source_output_id is not an output of that execution step")
+
+    def _library_ids_of_org_outputs(self, org_id: UUID) -> set[UUID]:
+        """The library-stock identity of every output this organisation's steps declare."""
+        from app.core.db.models.step import Step
+
+        ids: set[UUID] = set()
+        for (outputs,) in self.db.query(Step.outputs).filter(Step.org_id == org_id):
+            for output in outputs or []:
+                if isinstance(output, dict) and _is_uuid(output.get("id")):
+                    ids.add(library_output_id(output["id"]))
+        return ids
 
     def create_inventory_item(
         self,

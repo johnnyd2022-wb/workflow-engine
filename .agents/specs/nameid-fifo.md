@@ -38,7 +38,7 @@ A finished product is a **workflow output**, `steps.outputs[].id`:
 
 Everything that sells, assigns, returns or forecasts now keys on that id. Names are display text.
 When two products share a name, the label says which is which: "Workflow – Output"
-(`app/features/crm/services/product_identity.py`). No id is ever shown.
+(`app/core/services/product_identity.py`). No id is ever shown.
 
 ## Behaviour
 

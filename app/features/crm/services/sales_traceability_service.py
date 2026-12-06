@@ -393,7 +393,7 @@ class SalesTraceabilityService:
         to_assign = self._lines_to_assign(org_id, limit) if strategy == "manual" else []
         unmatched = self._unmatched_sales_lines(org_id, limit)
         # Labels say which product is which when two share a name ("Workflow – Output").
-        from app.features.crm.services.product_identity import NEEDS_PRODUCT_MESSAGE, product_outputs
+        from app.core.services.product_identity import NEEDS_PRODUCT_MESSAGE, product_outputs
 
         products = product_outputs(self.db, org_id)
         labels = {p["source_output_id"]: p["label"] for p in products}

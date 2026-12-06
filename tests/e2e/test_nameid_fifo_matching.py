@@ -122,7 +122,7 @@ def test_owner_picks_the_product_for_an_ambiguous_mapping_and_only_its_stock_is_
     assert Decimal(str(db.get(InventoryItem, lots[navy].id).quantity)) == Decimal(10)
 
 
-def _shots(page):
+def _shots(page, prefix="matching", button="Save product"):
     """Screenshots for review when NAMEID_SHOTS_DIR is set: three layouts, light and dark."""
     target = os.environ.get("NAMEID_SHOTS_DIR")
     if not target:
@@ -137,11 +137,58 @@ def _shots(page):
             if width <= 480:
                 overflow = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
                 assert overflow <= 0, f"the page scrolls sideways by {overflow}px on a phone"
-            page.screenshot(path=str(out / f"matching-{layout}-{theme}.png"), full_page=True)
+            page.screenshot(path=str(out / f"{prefix}-{layout}-{theme}.png"), full_page=True)
             if width <= 480:  # fixed chrome is judged in the viewport: the button must clear the bottom nav
-                page.mouse.move(195, 400)
-                page.mouse.wheel(0, 2000)
+                page.get_by_role("button", name=button).first.evaluate("b => b.scrollIntoView({block: 'center'})")
                 page.wait_for_timeout(250)
-                page.screenshot(path=str(out / f"matching-{layout}-{theme}-viewport.png"))
+                page.screenshot(path=str(out / f"{prefix}-{layout}-{theme}-viewport.png"))
     page.evaluate("document.documentElement.setAttribute('data-spa-theme', 'light')")
     page.set_viewport_size({"width": 1440, "height": 900})
+
+
+def test_go_live_counts_each_same_named_product_by_its_own_output_and_asks_about_the_rest(sales_page, client, db, org):  # noqa: F811
+    """Opening stock: one row per workflow output; a line with no product waits for a pick."""
+    navy = declare_output(db, org.id, "Gin 700ml", workflow="Navy Strength")
+    seasonal = declare_output(db, org.id, "Gin 700ml", workflow="Seasonal Batch")
+    assert client.put("/api/core/go-live", json={"go_live_date": "2026-10-01"}).status_code == 200
+    # A line recorded before opening stock carried its product: nothing says whose it is.
+    waiting = InventoryRepository(db).create_inventory_item(
+        org_id=org.id,
+        name="Gin 700ml",
+        quantity="4",
+        unit="bottles",
+        inventory_type="final_product",
+        supplier_batch_number="OLD-1",
+        extra_data={"opening_stock": True, "opening_as_of": "2026-10-01"},
+    )
+    db.commit()
+
+    page = sales_page
+    page.goto("https://crm.test/core/go-live")
+    boxes = page.locator("[data-gl-products] .gl-product")
+    expect(boxes).to_have_count(2)
+    seasonal_box = boxes.filter(has_text="Seasonal Batch")
+    seasonal_box.locator('[data-k="quantity"]').fill("12")
+    seasonal_box.locator('[data-k="batch_id"]').fill("S-1")
+    page.locator("[data-gl-save-count]").click()
+    expect(page.get_by_text("Recorded 1 line of opening stock.")).to_be_visible()
+
+    row = page.locator("[data-gl-opening-rows] tr", has_text="OLD-1")
+    picker = row.get_by_role("combobox", name="Product for Gin 700ml")
+    expect(picker.locator("option")).to_have_text(
+        ["Choose the product…", "Navy Strength – Gin 700ml", "Seasonal Batch – Gin 700ml"]
+    )
+    assert visible_uuids(page.content()) == []
+    _shots(page, "go-live", button="Save product")
+    picker.select_option(label="Navy Strength – Gin 700ml")
+    row.get_by_role("button", name="Save product").click()
+    expect(page.locator("[data-gl-opening-rows] tr", has_text="OLD-1")).to_contain_text("Navy Strength – Gin 700ml")
+
+    db.expire_all()
+    assert db.get(InventoryItem, waiting.id).source_output_id == navy
+    counted = (
+        db.query(InventoryItem)
+        .filter(InventoryItem.org_id == org.id, InventoryItem.supplier_batch_number == "S-1")
+        .one()
+    )
+    assert counted.source_output_id == seasonal

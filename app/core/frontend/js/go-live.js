@@ -81,7 +81,9 @@
         add.addEventListener('click', function () { lots.append(lotRow(product)); });
         var name = el('div', { className: 'gl-product-name', text: product.name });
         name.append(el('span', { className: 'gl-product-meta', text: product.workflow }));
-        var box = el('div', { className: 'gl-product', 'data-gl-product': product.name, 'data-unit': product.unit }, [name, lots, add]);
+        // The product is its workflow output, by id (wb NAMEID-FIFO): sales draw stock by it.
+        var box = el('div', { className: 'gl-product', 'data-gl-product': product.name, 'data-unit': product.unit,
+          'data-output-id': product.source_output_id || '' }, [name, lots, add]);
         if (product.counted) {
           box.append(el('div', { className: 'gl-row' }, [
             field('Library stock (mL, part-filled)', el('input', { type: 'number', min: '1', max: '99999999999999', step: '1', inputmode: 'numeric', 'data-gl-library': product.name, placeholder: '0' }))
@@ -107,13 +109,35 @@
       return row;
     }
 
-    function renderOpening(items) {
+    // A finished line with no product identity can't be sold: ask which product it is.
+    function productPicker(item, products) {
+      var box = el('div', { className: 'gl-needs-product' });
+      box.append(el('p', { className: 'gl-hint', text: 'Which product is this? It can\'t be sold until you say.' }));
+      var select = el('select', { className: 'gl-select', 'aria-label': 'Product for ' + item.name });
+      select.append(el('option', { value: '', text: 'Choose the product…' }));
+      (products || []).forEach(function (p) { select.append(el('option', { value: p.source_output_id, text: p.label })); });
+      var save = el('button', { type: 'button', className: 'gl-link-btn', text: 'Save product' });
+      save.addEventListener('click', async function () {
+        if (!select.value) { select.focus(); return; }
+        try {
+          render(await api('PUT', '/api/core/opening-stock/' + encodeURIComponent(item.id) + '/product',
+            { source_output_id: select.value }));
+          say('Saved: ' + item.name + ' is ' + select.options[select.selectedIndex].text + '.', true);
+        } catch (err) { say(err.message, false); }
+      });
+      box.append(el('div', { className: 'gl-choose' }, [select, save]));
+      return box;
+    }
+
+    function renderOpening(items, products) {
       var wrap = $('[data-gl-opening-wrap]');
       var body = $('[data-gl-opening-rows]');
       body.replaceChildren();
       (items || []).forEach(function (i) {
+        var what = el('td', { 'data-label': 'Item' }, [document.createTextNode(i.product_label || i.name)]);
+        if (i.needs_product) what.append(productPicker(i, products));
         body.append(el('tr', {}, [
-          el('td', { text: i.name, 'data-label': 'Item' }), el('td', { text: i.batch_id || '—', 'data-label': 'Batch' }),
+          what, el('td', { text: i.batch_id || '—', 'data-label': 'Batch' }),
           el('td', { text: plainQuantity(i.quantity) + ' ' + ({ l: 'L', ml: 'mL' }[String(i.unit).toLowerCase()] || i.unit), 'data-label': 'Quantity' }),
           el('td', { text: i.abv_percent ? plainQuantity(i.abv_percent) + '%' : '—', 'data-label': 'ABV' }),
           el('td', { text: i.bottled_on || '—', 'data-label': 'Bottled' })
@@ -138,7 +162,7 @@
       dl.replaceChildren();
       (status.intermediate_outputs || []).forEach(function (o) { dl.append(el('option', { value: o.name })); });
       if (!$('[data-gl-wip-rows]').children.length) $('[data-gl-wip-rows]').append(wipRow());
-      renderOpening(status.opening_items);
+      renderOpening(status.opening_items, status.products);
       root.querySelector('[data-gl-step="count"]').classList.toggle('gl-step--done', !!(status.opening_items || []).length);
     }
 
@@ -166,15 +190,18 @@
       root.querySelectorAll('[data-gl-product]').forEach(function (box) {
         var name = box.getAttribute('data-gl-product');
         var unit = box.getAttribute('data-unit');
+        var outputId = box.getAttribute('data-output-id') || null;
         box.querySelectorAll('[data-gl-lot]').forEach(function (lot) {
           var get = function (k) { var i = lot.querySelector('[data-k="' + k + '"]'); return i ? i.value.trim() : ''; };
           if (!get('quantity')) return;
           rows.push({ name: name, unit: unit, inventory_type: 'final_product', quantity: get('quantity'),
-            batch_id: get('batch_id'), bottled_on: get('bottled_on'), abv_percent: get('abv_percent') });
+            batch_id: get('batch_id'), bottled_on: get('bottled_on'), abv_percent: get('abv_percent'),
+            source_output_id: outputId });
         });
         var lib = box.querySelector('[data-gl-library]');
         if (lib && lib.value.trim()) {
-          rows.push({ name: name + ' - Library stock', unit: 'ml', inventory_type: 'final_product', quantity: lib.value.trim() });
+          rows.push({ name: name + ' - Library stock', unit: 'ml', inventory_type: 'final_product', quantity: lib.value.trim(),
+            source_output_id: outputId, library: !!outputId });
         }
       });
       root.querySelectorAll('[data-gl-wip]').forEach(function (w) {
@@ -210,7 +237,8 @@
         var result = await api('POST', '/api/core/opening-stock', body);
         $('[data-gl-wip-rows]').replaceChildren();
         render(result);
-        say('Recorded ' + result.created + (result.created === 1 ? ' line' : ' lines') + ' of opening stock.', true);
+        say('Recorded ' + result.created + (result.created === 1 ? ' line' : ' lines') + ' of opening stock.' +
+          (result.needs_product ? ' ' + result.needs_product + ' need you to say which product they are.' : ''), true);
       } catch (err) { error.textContent = err.message; error.hidden = false; }
     });
 

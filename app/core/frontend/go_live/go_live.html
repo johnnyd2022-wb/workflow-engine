@@ -28,6 +28,9 @@
     .gl-product-meta { color: var(--text-secondary); font-size: 13px; font-weight: 400; margin-left: 6px; }
     .gl-lot { display: grid; grid-template-columns: 1.1fr .8fr 1fr .7fr auto; gap: 8px; align-items: end; }
     .gl-wip { display: grid; grid-template-columns: 1.6fr .8fr .7fr .7fr 1fr auto; gap: 8px; align-items: end; }
+    .gl-needs-product { margin-top: 6px; display: grid; gap: 6px; }
+    .gl-choose { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .gl-select { min-width: 0; width: 20rem; max-width: 100%; padding: 6px 10px; border: 1px solid var(--border-default, #d1d5db); border-radius: 8px; font: inherit; font-size: 14px; background: var(--surface-default, #fff); color: inherit; }
     .gl-link-btn { background: none; border: 0; color: var(--azure-blue); cursor: pointer; font: inherit; font-size: 13px; padding: 6px 0; text-decoration: underline; justify-self: start; align-self: flex-start; }
     .gl-remove { background: none; border: 0; color: var(--error, #b42318); cursor: pointer; font-size: 18px; line-height: 1; padding: 8px 4px; }
     .gl-message { padding: 12px 14px; border-radius: var(--radius-md); font-size: 14px; }
@@ -45,6 +48,9 @@
       .gl-table, .gl-table tbody, .gl-table tr, .gl-table td { display: block; width: auto; }
       .gl-table tr { padding: 10px 0; border-bottom: 1px solid var(--border-default); }
       .gl-table td { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; border: 0; text-align: right; }
+      .gl-table td { flex-wrap: wrap; }
+      .gl-table td .gl-needs-product { flex-basis: 100%; text-align: left; }
+      .gl-table td .gl-select { width: 100%; }
       .gl-table td::before { content: attr(data-label); color: var(--text-secondary); text-align: left; }
     }
     .gl-actions { display: flex; flex-wrap: wrap; gap: 10px; }
