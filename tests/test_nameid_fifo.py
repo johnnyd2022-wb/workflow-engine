@@ -720,3 +720,11 @@ def test_backfill_fills_only_unambiguous_rows_and_reverses_exactly(db, monkeypat
             assert mapping("m_set") == ids["gin_a"] and lot("l_kept") == ids["kept"]
         finally:
             transaction.rollback()
+
+
+def test_the_migration_derives_library_identity_exactly_as_the_app_does():
+    """A backfilled library lot and a newly made one of the same product must be one product."""
+    from app.core.domain import library_stock
+
+    migration = importlib.import_module("app.core.db.migrations.versions.nameid_fifo_backfill_001")
+    assert migration._LIBRARY_STOCK_NAMESPACE == library_stock.LIBRARY_STOCK_NAMESPACE

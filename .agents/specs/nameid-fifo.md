@@ -59,8 +59,13 @@ When two products share a name, the label says which is which: "Workflow – Out
 7. **Tastings**: an invoice line links to bottles only when the mapping's output is the bottles'.
 8. **Forecast**: a sale counts for its own mapping's output (`SaleLine.source_output_id`).
 9. **Provenance check**: a lot may carry an output id without a batch step only if the output is
-   the org's own (declared by one of its steps or already on its stock). Needed by returns and
-   (after !790) opening stock.
+   the org's own (declared by one of its steps, the library stock of one, or already on its
+   stock). With a step, the id must be one of that step's outputs or the library stock of one.
+10. **Library stock** (plan 1.2, a run's part-filled remainder in mL) is its own product with
+    its own identity, `library_output_id(output)` (`app/core/domain/library_stock.py`, uuid5 of
+    the bottles' output id under a fixed namespace). It is sold through its own mapping; a bottle
+    sale never drains it, and it still takes no share of batch cost (the cost engine excludes
+    library lots by their `library_stock` flag, as before).
 
 ## Legacy data (migration `nameid_fifo_backfill_001`)
 
@@ -68,14 +73,23 @@ Fills `product_mappings.biz_e_source_output_id` and final-product
 `inventory_items.source_output_id` only where **exactly one** output of the same org has that
 name (a final step's output, or one finished stock already carries; trimmed, case-insensitive).
 Ambiguous or unknown rows stay NULL: their sales wait in Batch matching as `needs_product`.
-Library stock is skipped (it has no output on purpose). Every filled row is recorded in
-`nameid_fifo_backfill`; the downgrade restores NULL on exactly those rows and drops the table.
+A library lot made by a batch gets the library identity of its batch lot's output (same
+execution step, `library_stock_of` = that lot's name); one with no batch stays NULL. Order:
+finished lots, library lots, then mappings (so a mapping to a library product resolves through
+its lots). Every filled row is recorded in `nameid_fifo_backfill`; the downgrade restores NULL
+on exactly those rows and drops the table.
 
-## Opening stock (after !790 merges)
+## Opening stock (`app/core/backend/go_live.py`)
 
-`POST /api/core/opening-stock` (`app/core/backend/go_live.py`, owned by !790 until it merges)
-creates finished lots by name. The opening row will pick a "Workflow – Output" and store its id,
-so new opening stock can be sold. Ambiguous rows go to review. Added to this MR once !790 lands.
+- `GET /api/core/go-live` lists one finished-goods row per final workflow output, never merged
+  by name, each with `source_output_id` and a `label` ("Workflow – Output" where names collide).
+- `POST /api/core/opening-stock`: a finished row carries `source_output_id` (the page always
+  sends it) and `library: true` for that product's library stock. The id must be the org's own
+  product. A row with no id is recorded with none (never matched by its name) and counted in
+  the response's `needs_product`.
+- Such lines are listed with `needs_product: true`, and `products` (id + label) offers what they
+  can be. `PUT /api/core/opening-stock/<id>/product` (inventory.adjust) stores the chosen id,
+  once: a line that already says which product it is can't be moved (409).
 
 ## Acceptance criteria → tests (`tests/test_nameid_fifo.py`)
 
@@ -94,9 +108,13 @@ so new opening stock can be sold. Ambiguous rows go to review. Added to this MR 
 | Returns restore to the right lots | `test_a_return_finds_the_sale_line_by_product_identity_not_name`, `test_a_return_into_a_new_lot_keeps_the_products_identity_and_sells_again`, `test_a_credited_product_with_no_sale_line_reads_its_unit_by_identity` |
 | Tastings and forecast | `test_a_tasting_line_links_only_to_bottles_of_the_same_product`, `test_a_forecast_counts_each_sale_for_its_own_mappings_output` |
 | Backfill only unambiguous rows, reversible | `test_backfill_fills_only_unambiguous_rows_and_reverses_exactly` |
+| Library stock sells by its own identity, never by a bottle sale | `test_library_stock_is_its_own_product_sold_by_its_own_mapping_never_by_a_bottle_sale` |
+| Opening stock by output, sellable; library by its own id | `tests/test_go_live.py::test_opening_stock_is_counted_against_each_products_own_output_and_can_be_sold` |
+| An opening row with no product waits for review, picked once, org-scoped | `tests/test_go_live.py::test_an_opening_row_with_no_product_waits_for_review_and_is_never_matched_by_name` |
+| UI: Batch matching and Go live pickers, labels only | `tests/e2e/test_nameid_fifo_matching.py` |
 
 ## Out of scope
 
 - `CRMService` mapping import dedupe on `(biz_e_product_name, pattern)` (audit F10) and the
-  table's unique constraint: `crm_service.py` is in open MR !794.
-- Excise by name (wb NAMEID-EXCISE, waits for !790).
+  table's unique constraint: its own item, not needed for FIFO.
+- Excise by name (wb NAMEID-EXCISE).
