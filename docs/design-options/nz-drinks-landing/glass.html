@@ -354,6 +354,52 @@ footer { color: #cccbdc; }
   .panorama figcaption a:focus-visible { outline-color: Highlight; }
 }
 
+.contact .wrap {
+  display: grid;
+  grid-template-columns: .86fr 1.14fr;
+  gap: clamp(30px, 6vw, 100px);
+  align-items: start;
+  text-align: left;
+}
+.contact .contact-intro { padding-top: 10px; }
+.contact .contact-intro h2 { margin: 0 0 20px; }
+.contact .maker-credit { color: #dbd9eb; max-width: 38ch; margin: 0; font-size: .96rem; }
+.contact-form {
+  padding: clamp(19px, 3vw, 32px);
+  border: 1px solid rgb(238 236 255 / 23%);
+  border-radius: 19px;
+  background: rgb(25 25 38 / 88%);
+  box-shadow: inset 0 1px rgb(255 255 255 / 11%);
+}
+.editorial .contact-form { background: rgb(29 34 28 / 94%); }
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 15px 16px; }
+.form-wide { grid-column: 1 / -1; }
+.contact-form label { display: grid; gap: 5px; font-size: .88rem; font-weight: 550; }
+.contact-form input:not([type="hidden"]), .contact-form textarea {
+  width: 100%;
+  min-height: 43px;
+  border: 1px solid rgb(238 236 255 / 29%);
+  border-radius: 8px;
+  padding: 8px 10px;
+  color: #faf9ff;
+  background: rgb(8 8 15 / 38%);
+  font: 400 1rem/1.45 Inter, Arial, sans-serif;
+}
+.contact-form textarea { resize: vertical; }
+.contact-form button { border: 0; cursor: pointer; font-family: inherit; }
+.contact-form button:disabled { cursor: wait; opacity: .65; transform: none; }
+.contact-form .button { margin: 19px 0 0; }
+.contact-form .form-status { color: #dbd9eb; margin: 12px 0 0; }
+.contact-form .form-status:empty { margin: 0; }
+.contact-form .form-status[data-error] { color: #ffccbf; }
+@media (max-width: 720px) {
+  .contact .wrap { grid-template-columns: 1fr; gap: 23px; }
+  .contact .contact-intro { padding-top: 0; }
+}
+@media (max-width: 390px) {
+  .form-grid { grid-template-columns: 1fr; }
+}
+
 </style>
 <!-- Embedded Inter and DM Sans typeface licences
 Copyright 2014 The DM Sans Project Authors (https://github.com/googlefonts/dm-fonts)
@@ -471,7 +517,6 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       <nav aria-label="Main navigation"><a href="#explorer">Batch explorer</a><a href="#evidence">Compliance</a></nav>
       <a class="button nav-cta" href="#contact">Get in touch<svg class="icon" aria-hidden="true" focusable="false"><use href="#arrow"/></svg></a></div></header><main id="main"><section class="hero wrap" aria-labelledby="headline">
       <div class="intro"><p class="eyebrow"><svg class="icon" aria-hidden="true" focusable="false"><use href="#eye"/></svg> Production software for NZ drink producers</p>
-      <p class="maker-credit">Made by NZ drink producers, for producers. Built by the team at Whistlebird Ltd, a New Zealand gin distillery.</p>
       <h1 id="headline">Production, compliance and sales made <em>simple.</em></h1>
       <p class="lead">Keep doing what works. Biz-e connects the dots, takes care of admin and gives you a clear picture of your entire operation.</p>
       <div class="actions"><a class="button primary" href="#explorer">Explore a batch<svg class="icon" aria-hidden="true" focusable="false"><use href="#arrow"/></svg></a><a class="button secondary" href="#contact">Talk to biz-e<svg class="icon" aria-hidden="true" focusable="false"><use href="#arrow"/></svg></a></div></div>
@@ -515,8 +560,25 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       <article><svg class="icon" aria-hidden="true" focusable="false"><use href="#wine"/></svg><div><h3>From grape intake to bottled blend</h3><p>See which Wine Standards Management Plan (WSMP) checks have evidence. Download a batch trace and mass balance showing grape lots, blend inputs and volumes through bottling.</p></div></article>
       <article><svg class="icon" aria-hidden="true" focusable="false"><use href="#doc"/></svg><div><h3>Excise already worked out</h3><p>Biz-e calculates a duty draft from recorded removals for each reporting period and flags missing product details. Confirm the figures against the batches, then lodge with Customs.</p></div></article>
       </div></div></section><section id="contact" class="contact" aria-labelledby="contact-title"><div class="wrap">
-    <h2 id="contact-title">Run your next batch with <em>Biz-e</em></h2>
-    <a class="button primary" href="mailto:support@biz-e.app?subject=NZ%20drinks%20production%20enquiry">Talk to Biz-e<svg class="icon" aria-hidden="true" focusable="false"><use href="#arrow"/></svg></a></div></section>
+    <div class="contact-intro">
+      <h2 id="contact-title">Run your next batch with <em>Biz-e</em></h2>
+      <p class="maker-credit">Made by NZ drink producers, for producers. Built by the team at Whistlebird Ltd, a New Zealand gin distillery.</p>
+    </div>
+    <form class="contact-form" method="post" aria-label="Register your interest in Biz-e"
+      action="https://formsubmit.co/johnny@whistlebird.co.nz"
+      data-ajax-action="https://formsubmit.co/ajax/johnny@whistlebird.co.nz">
+      <input type="hidden" name="_subject" value="New biz-e early access registration">
+      <div class="form-grid">
+        <label>Name (required)<input name="name" autocomplete="name" required></label>
+        <label>Work email (required)<input type="email" name="email" autocomplete="email" required></label>
+        <label>Company<input name="company" autocomplete="organization"></label>
+        <label>Role<input name="role" autocomplete="organization-title"></label>
+        <label class="form-wide">Industry<input name="industry"></label>
+        <label class="form-wide">Current tools used<textarea name="tools_used" rows="3"></textarea></label>
+      </div>
+      <button class="button primary" type="submit">Register interest <svg class="icon" aria-hidden="true" focusable="false"><use href="#arrow"/></svg></button>
+      <p class="form-status" id="contact-status" role="status"></p>
+    </form></div></section>
     </main><footer><div class="wrap"><a class="brand" href="#top" aria-label="biz-e home"><svg class="icon" aria-hidden="true" focusable="false"><use href="#brand"/></svg>biz-e</a><div><a href="https://biz-e.com/privacy">Privacy</a><a href="#top">Back to top ↑</a></div></div></footer>
 <script>
 /* Track the pointer only on the photograph. The producer links also work by keyboard and touch. */
@@ -557,5 +619,39 @@ scene.addEventListener('pointermove', (event) => {
 scene.addEventListener('pointerleave', resetScene);
 scene.addEventListener('pointercancel', resetScene);
 motion.addEventListener('change', resetScene);
+
+const contactForm = document.querySelector('.contact-form');
+const submitButton = contactForm.querySelector('button[type="submit"]');
+const formStatus = document.getElementById('contact-status');
+
+contactForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (submitButton.disabled) return;
+
+  const fields = Object.fromEntries(new FormData(contactForm));
+  fields.email = fields.email.trim();
+  submitButton.disabled = true;
+  delete formStatus.dataset.error;
+  formStatus.textContent = 'Sending your details…';
+
+  try {
+    const response = await fetch(contactForm.dataset.ajaxAction, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(fields)
+    });
+    if (!response.ok) throw new Error('Request failed');
+    const result = await response.json();
+    if (result.success !== true && result.success !== 'true') throw new Error('Submission rejected');
+
+    contactForm.reset();
+    formStatus.textContent = 'Thanks for registering your interest. We’ll be in touch.';
+  } catch {
+    formStatus.dataset.error = '';
+    formStatus.textContent = 'We couldn’t send your details. Please try again.';
+  } finally {
+    submitButton.disabled = false;
+  }
+});
 </script>
 </body></html>

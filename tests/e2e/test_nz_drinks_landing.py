@@ -49,3 +49,46 @@ def test_scene_tracks_a_pointer_and_respects_reduced_motion(browser, filename):
         expect(page.get_by_role("heading", name="Hillside pinot noir")).to_be_visible()
     finally:
         page.close()
+
+
+@pytest.mark.parametrize("filename", ["index.html", "glass.html"])
+def test_registration_uses_existing_form_and_allows_retry(browser, filename):
+    page = browser.new_page()
+    requests = []
+
+    def handle_submission(route):
+        requests.append(route.request.post_data_json)
+        accepted = len(requests) == 2
+        route.fulfill(status=200, json={"success": str(accepted).lower()})
+
+    page.route("https://formsubmit.co/ajax/johnny@whistlebird.co.nz", handle_submission)
+    try:
+        page.goto((CONCEPTS / filename).as_uri())
+        page.get_by_role("link", name="Get in touch").click()
+        form = page.get_by_role("form", name="Register your interest in Biz-e")
+        values = {
+            "Name (required)": "Test Producer",
+            "Work email (required)": "producer@example.invalid",
+            "Company": "Sample Drinks Ltd",
+            "Role": "Producer",
+            "Industry": "Wine",
+            "Current tools used": "Spreadsheet",
+        }
+        for label, value in values.items():
+            form.get_by_label(label).fill(value)
+
+        button = form.get_by_role("button", name="Register interest")
+        button.click()
+        expect(form.get_by_role("status")).to_contain_text("Please try again")
+        expect(form.get_by_label("Company")).to_have_value(values["Company"])
+
+        button.click()
+        expect(form.get_by_role("status")).to_contain_text("Thanks for registering")
+        expect(form.get_by_label("Work email (required)")).to_have_value("")
+        expected = dict(
+            zip(("name", "email", "company", "role", "industry", "tools_used"), values.values(), strict=True)
+        )
+        expected["_subject"] = "New biz-e early access registration"
+        assert requests == [expected, expected]
+    finally:
+        page.close()
