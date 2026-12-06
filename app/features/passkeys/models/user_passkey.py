@@ -8,6 +8,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
+    ForeignKey,
     ForeignKeyConstraint,
     Index,
     LargeBinary,
@@ -27,6 +28,8 @@ NAME_MAX_LENGTH = 64
 
 class UserPasskey(TenantScoped, Base):
     __tablename__ = "user_passkeys"
+    # Matches the migration: a removed organisation takes its passkeys with it (TenantScoped has no ondelete).
+    org_id = Column(UUID(as_uuid=True), ForeignKey("organisations.id", ondelete="CASCADE"), nullable=False, index=True)
     __table_args__ = (
         # The user must be in the same org as the row: a passkey can never point across tenants.
         ForeignKeyConstraint(

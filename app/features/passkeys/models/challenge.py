@@ -6,7 +6,7 @@ old cookie again. The session holds only this row's id; ``consumed_at`` is set e
 
 import uuid
 
-from sqlalchemy import TIMESTAMP, CheckConstraint, Column, ForeignKeyConstraint, Index, LargeBinary, String
+from sqlalchemy import TIMESTAMP, CheckConstraint, Column, ForeignKey, ForeignKeyConstraint, Index, LargeBinary, String
 from sqlalchemy.dialects.postgresql import UUID
 
 from app.core.db.models import user as _user  # noqa: F401  (FK target, so this module imports alone)
@@ -19,6 +19,8 @@ PURPOSES = ("register", "authenticate")
 
 class WebAuthnChallenge(TenantScoped, Base):
     __tablename__ = "webauthn_challenges"
+    # Matches the migration: a removed organisation takes its passkeys with it (TenantScoped has no ondelete).
+    org_id = Column(UUID(as_uuid=True), ForeignKey("organisations.id", ondelete="CASCADE"), nullable=False, index=True)
     __table_args__ = (
         ForeignKeyConstraint(
             ["org_id", "user_id"],
