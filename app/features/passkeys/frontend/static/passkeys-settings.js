@@ -146,7 +146,10 @@
 
     var dismissed = false;
     try { dismissed = localStorage.getItem(NUDGE_KEY) === '1'; } catch (e) { dismissed = false; }
-    $('[data-pk-nudge]').hidden = !(supported && state.totp && state.passkeys.length === 0 && !dismissed);
+    var nudge = supported && state.totp && state.passkeys.length === 0 && !dismissed;
+    $('[data-pk-nudge]').hidden = !nudge;
+    // The nudge stands in for the empty Passkeys list, so "Add a passkey" isn't offered twice.
+    $('[data-pk-passkeys-section]').hidden = nudge;
   }
 
   async function load() {
@@ -348,6 +351,7 @@
     else if (target.hasAttribute('data-pk-dismiss')) {
       try { localStorage.setItem(NUDGE_KEY, '1'); } catch (e) { /* private mode: dismiss for this view only */ }
       $('[data-pk-nudge]').hidden = true;
+      $('[data-pk-passkeys-section]').hidden = false;
     }
   });
 

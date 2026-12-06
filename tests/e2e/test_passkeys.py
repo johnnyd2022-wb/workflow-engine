@@ -1,0 +1,200 @@
+"""Passkeys in a real browser (spec .agents/specs/passkeys.md, AC1, AC2, AC3, AC11, AC12, AC15).
+
+Chromium's virtual authenticator (CDP ``WebAuthn.addVirtualAuthenticator``) stands in for Touch ID / Windows
+Hello, so no real device is needed. The browser goes to ``https://localhost:<port>``, not the suite's 127.0.0.1
+address: an IP address can never be a WebAuthn relying party, which is also why the relying party here is set to
+``localhost`` for the in-process server.
+"""
+
+from __future__ import annotations
+
+import re
+import uuid
+
+import pyotp
+import pytest
+from playwright.sync_api import Page, expect
+
+from tests.e2e.conftest import assert_clean_page, attach_probe
+
+pytestmark = pytest.mark.e2e
+
+
+@pytest.fixture(scope="module")
+def passkey_url(app_url):
+    """The app's address on localhost, with passkeys pointed at it (restored afterwards)."""
+    from app.app import app
+    from app.features.passkeys import config as passkey_config
+
+    url = re.sub(r"^https://127\.0\.0\.1", "https://localhost", app_url)
+    saved = {k: app.config.get(k) for k in ("PASSKEYS_ENABLED", "PASSKEY_RP_ID", "PASSKEY_RP_NAME", "PASSKEY_ORIGINS")}
+    passkey_config.apply(app.config, passkey_config.validate("localhost", [url]))
+    try:
+        yield url
+    finally:
+        app.config.update(saved)
+
+
+@pytest.fixture
+def person():
+    """A fresh org and member with a password and no 2FA, removed afterwards."""
+    from app.core.db import db_session
+    from app.core.db.models.organisation import Organisation
+    from app.core.db.models.user import User
+    from app.core.security.tenant_scope import unscoped
+    from tests.e2e.conftest import purge_org
+    from tests.factories import DEFAULT_TEST_PASSWORD, OrganisationFactory, UserFactory
+
+    run_id = uuid.uuid4().hex[:8]
+    session = db_session()
+    org = OrganisationFactory(name=f"E2E Passkeys {run_id}")
+    user = UserFactory(org_id=org.id, email=f"e2e-passkey-{run_id}@example.test")
+    session.commit()
+    record = {"email": user.email, "password": DEFAULT_TEST_PASSWORD, "user_id": user.id, "org_id": org.id}
+    try:
+        yield record
+    finally:
+        session.rollback()
+        with unscoped():
+            purge_org(session, org.id, user.id)
+            session.query(User).filter(User.id == user.id).delete(synchronize_session=False)
+            session.query(Organisation).filter(Organisation.id == org.id).delete(synchronize_session=False)
+        session.commit()
+        db_session.remove()
+
+
+@pytest.fixture
+def passkey_page(browser, passkey_url):
+    context = browser.new_context(base_url=passkey_url, ignore_https_errors=True, bypass_csp=True)
+    page = context.new_page()
+    attach_probe(page)
+    cdp = context.new_cdp_session(page)
+    cdp.send("WebAuthn.enable")
+    cdp.send(
+        "WebAuthn.addVirtualAuthenticator",
+        {
+            "options": {
+                "protocol": "ctap2",
+                "transport": "internal",
+                "hasResidentKey": True,
+                "hasUserVerification": True,
+                "isUserVerified": True,
+                "automaticPresenceSimulation": True,
+            }
+        },
+    )
+    try:
+        yield page
+    finally:
+        context.close()
+
+
+def _sign_in_with_password(page: Page, person: dict) -> None:
+    page.goto("/")
+    page.get_by_role("button", name="Sign In").first.click()
+    expect(page.locator("#login-email")).to_be_visible()
+    page.locator("#login-email").fill(person["email"])
+    page.locator("#login-password").fill(person["password"])
+    page.locator("#login-submit-btn").click()
+
+
+def _sign_out(page: Page) -> None:
+    page.context.clear_cookies()
+
+
+def test_passkey_enrol_sign_in_fallback_and_remove(passkey_page: Page, person: dict):
+    page = passkey_page
+
+    # No 2FA yet: signs straight in.
+    _sign_in_with_password(page, person)
+    page.wait_for_url(re.compile(r"/(core/)?dashboard"), timeout=15_000)
+
+    # Settings recommends a passkey, above the authenticator app (AC15).
+    page.goto("/core/settings#settings-security")
+    card = page.locator("[data-passkeys-card]")
+    expect(card).to_be_visible()
+    recommended = card.locator(".pk-option--recommended")
+    expect(recommended).to_contain_text("Recommended")
+    expect(recommended).to_contain_text("Passkey")
+    options = card.locator(".pk-option").all_inner_texts()
+    assert "Passkey" in options[0] and "Authenticator app" in options[1]
+
+    # Enrol (AC1): the sheet asks for a name, the device does the rest, backup codes are shown once.
+    recommended.get_by_role("button", name="Set up a passkey").click()
+    sheet = page.locator("[data-pk-sheet]")
+    expect(sheet).to_be_visible()
+    sheet.locator("[data-pk-input-name]").fill("Work laptop")
+    sheet.get_by_role("button", name="Continue").click()
+    expect(sheet.get_by_role("heading", name="Save your backup codes")).to_be_visible()
+    codes = sheet.locator("[data-pk-codes] li").all_inner_texts()
+    assert len(codes) == 10
+    sheet.get_by_role("button", name="I’ve saved them").click()
+    item = card.locator(".pk-item")
+    expect(item).to_have_count(1)
+    expect(item).to_contain_text("Work laptop")
+    expect(item).to_contain_text("Added")
+    assert not re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-", card.inner_text()), "an id reached the card text"
+    assert_clean_page(page)
+
+    # Sign in with the passkey (AC2): offered first.
+    _sign_out(page)
+    _sign_in_with_password(page, person)
+    expect(page.get_by_role("button", name="Use your passkey")).to_be_visible()
+    expect(page.get_by_role("button", name="Use another method")).to_be_visible()
+    expect(page.locator("#login-2fa-code")).to_be_hidden()
+    page.get_by_role("button", name="Use your passkey").click()
+    page.wait_for_url(re.compile(r"/(core/)?dashboard"), timeout=15_000)
+
+    # Another method (AC3): the code box, with a backup code.
+    _sign_out(page)
+    _sign_in_with_password(page, person)
+    page.get_by_role("button", name="Use another method").click()
+    expect(page.locator("#login-2fa-code")).to_be_visible()
+    page.locator("#login-2fa-code").fill(codes[0])
+    page.locator("#login-submit-btn").click()
+    page.wait_for_url(re.compile(r"/(core/)?dashboard"), timeout=15_000)
+
+    # Remove the only passkey (AC11, AC12): needs the password, then 2FA is off and the choice is back.
+    page.goto("/core/settings#settings-security")
+    expect(card.locator(".pk-item")).to_have_count(1)
+    card.get_by_role("button", name="Remove Work laptop").click()
+    expect(sheet.locator("[data-pk-input-password]")).to_be_visible()
+    sheet.locator("[data-pk-input-password]").fill(person["password"])
+    sheet.get_by_role("button", name="Remove").click()
+    expect(card.locator(".pk-option--recommended")).to_be_visible()
+    expect(page.locator('[id="2fa-status-value"]')).to_have_text("Off")
+    assert_clean_page(page)
+
+
+def test_authenticator_only_user_gets_a_dismissible_passkey_nudge(passkey_page: Page, person: dict):
+    from app.core.db import db_session
+    from app.core.db.models.user import User
+    from app.core.security.tenant_scope import unscoped
+
+    page = passkey_page
+    secret = pyotp.random_base32()
+    session = db_session()
+    with unscoped():
+        user = session.query(User).filter(User.id == person["user_id"]).one()
+        user.totp_secret = secret
+        user.two_factor_enabled = True
+    session.commit()
+
+    _sign_in_with_password(page, person)
+    # TOTP only: the modal goes straight to the code box.
+    expect(page.locator("#login-2fa-code")).to_be_visible()
+    expect(page.get_by_role("button", name="Use your passkey")).to_be_hidden()
+    page.locator("#login-2fa-code").fill(pyotp.TOTP(secret).now())
+    page.locator("#login-submit-btn").click()
+    page.wait_for_url(re.compile(r"/(core/)?dashboard"), timeout=15_000)
+
+    page.goto("/core/settings#settings-security")
+    nudge = page.locator("[data-pk-nudge]")
+    expect(nudge).to_be_visible()
+    expect(nudge).to_contain_text("Add a passkey")
+    nudge.get_by_role("button", name="Not now").click()
+    expect(nudge).to_be_hidden()
+    page.reload()
+    expect(page.locator("[data-passkeys-card]")).to_be_visible()
+    expect(nudge).to_be_hidden()
+    assert_clean_page(page)
