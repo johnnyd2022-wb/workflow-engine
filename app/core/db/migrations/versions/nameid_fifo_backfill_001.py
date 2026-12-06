@@ -1,7 +1,7 @@
 """NAMEID-FIFO: say which workflow output each product mapping and finished lot is, where it's certain.
 
 Revision ID: nameid_fifo_backfill_001
-Revises: cache_generations_003
+Revises: merge_img_xero_heads_001
 Create Date: 2026-12-02
 
 Sales now draw finished stock by the workflow output it was made from
@@ -34,7 +34,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "nameid_fifo_backfill_001"
-down_revision = "cache_generations_003"
+down_revision = "merge_img_xero_heads_001"
 branch_labels = None
 depends_on = None
 
