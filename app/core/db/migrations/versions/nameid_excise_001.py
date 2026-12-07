@@ -208,10 +208,10 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_index(INDEX, table_name=TABLE)
     op.execute(
-        f"""
-        UPDATE {TABLE} p
+        """
+        UPDATE compliance_alcohol_product_profiles p
         SET process_id = r.old_process_id, output_id = r.old_output_id
-        FROM {RECORD} r
+        FROM nameid_excise_backfill r
         WHERE p.id = r.profile_id
           AND p.output_id IS NOT DISTINCT FROM r.new_output_id
           AND p.process_id IS NOT DISTINCT FROM r.new_process_id
