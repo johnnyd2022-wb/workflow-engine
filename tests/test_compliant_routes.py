@@ -847,6 +847,61 @@ def test_np3_source_labels_are_org_scoped_unambiguous_and_dated_in_nz(db, flask_
         db.commit()
 
 
+def test_np3_export_lists_the_newest_records_and_says_how_many_were_left_out(db, flask_app):
+    """Past 25 records the audit keeps the most recent and says "+N more"; it never drops them silently."""
+    from datetime import UTC, datetime, timedelta
+
+    org, client = _admin_client(db, flask_app)
+    try:
+        assert (
+            client.put(
+                "/api/compliant/profile",
+                json={"enabled": True, "settings": {"food_control_programme": "np3"}},
+            ).status_code
+            == 200
+        )
+        graph = build_linear_dag(db, org.id)
+        start = datetime(2026, 9, 1, tzinfo=UTC)
+        files = []
+        for day in range(27):
+            evidence = ExecutionEvidence(
+                org_id=org.id,
+                execution_id=graph["execution_id"],
+                file_name=f"log-{day:02d}.pdf",
+                storage_path=f"test/log-{day:02d}.pdf",
+                mime_type="application/pdf",
+                file_size=1,
+                checksum_sha256="0" * 64,
+                created_at=start + timedelta(days=day),
+            )
+            db.add(evidence)
+            files.append(evidence)
+        db.commit()
+
+        observations, _ = derive_np3_core_evidence(db, org.id)
+        listed = next(item for item in observations if item["source_kind"] == "core-evidence-file")
+        assert listed["source_refs"] == [str(evidence.id) for evidence in reversed(files)][:25]
+        assert listed["source_refs_omitted"] == 2
+
+        audit = client.get("/api/compliant/np3-audit").get_json()
+        row = next(
+            row
+            for row in audit["rows"]
+            if any(item["source_kind"] == "core-evidence-file" for item in row["derived_evidence"])
+        )
+        assert sum(item["source_refs_omitted"] for item in row["derived_evidence"]) == 2
+
+        csv_rows = csv.DictReader(io.StringIO(client.get("/api/compliant/np3-audit?format=csv").get_data(as_text=True)))
+        cell = next(line["Production records"] for line in csv_rows if line["Verification topic"] == row["topic"])
+        assert cell.endswith("+2 more")
+        assert "log-26.pdf" in cell and "log-02.pdf" in cell
+        assert "log-00.pdf" not in cell and "log-01.pdf" not in cell
+    finally:
+        clear_org_synthetic_data(db, org.id)
+        db.query(Organisation).filter(Organisation.id == org.id).delete(synchronize_session=False)
+        db.commit()
+
+
 def test_np3_required_capture_policy_blocks_direct_core_step_completion(db, flask_app):
     """The UI shelf is not the security boundary: direct completion must not bypass NP3 policy."""
     from app.core.db.models.execution import Execution

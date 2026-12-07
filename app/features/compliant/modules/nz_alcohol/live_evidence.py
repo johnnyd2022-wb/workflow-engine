@@ -30,9 +30,18 @@ from app.features.traceability.dagtraversal import DAGTracer
 NZ = ZoneInfo("Pacific/Auckland")
 
 
-def _limited_ids(values: Iterable[UUID | str | None], limit: int = 25) -> list[str]:
-    """Return stable, bounded source IDs for UI/CSV and avoid unbounded audit payloads."""
-    return sorted({str(value) for value in values if value is not None})[:limit]
+SOURCE_REF_LIMIT = 25
+
+
+def _limited_ids(values: Iterable[UUID | str | None], limit: int = SOURCE_REF_LIMIT) -> tuple[list[str], int]:
+    """The first ``limit`` distinct ids in the order given (callers pass newest first), and how
+    many distinct ids that left out, so an export can say "+N more" instead of hiding them."""
+    seen: dict[str, None] = {}
+    for value in values:
+        if value is not None:
+            seen.setdefault(str(value), None)
+    ids = list(seen)
+    return ids[:limit], max(len(ids) - limit, 0)
 
 
 def _nz(moment: datetime | None) -> datetime | None:
@@ -158,7 +167,7 @@ def _observation(
     control_id: str,
     title: str,
     source_kind: str,
-    source_refs: list[str],
+    source_refs: tuple[list[str], int],
     observed_at: Any,
     detail: str,
 ) -> dict[str, Any]:
@@ -173,7 +182,9 @@ def _observation(
         "control_id": control_id,
         "title": title,
         "source_kind": source_kind,
-        "source_refs": source_refs,
+        "source_refs": source_refs[0],
+        # Records that exist but were left out of ``source_refs`` to keep the payload bounded.
+        "source_refs_omitted": source_refs[1],
         "observed_at": observed_at,
         "detail": detail,
         # Stable human destinations make the live dashboard useful to an auditor without
@@ -218,9 +229,13 @@ def derive_np3_core_evidence(session: Session, org_id: UUID) -> tuple[list[dict[
         # A final product with a producing step is a useful source pointer; a connected
         # DAG edge is the stronger traceability fact.  Keep the distinction visible in
         # the description rather than inventing a pass from disconnected data.
+        # Newest final product first, each followed by the step and batch that made it.
         refs = _limited_ids(
-            [item.id for item in final_products]
-            + [item.source_execution_step_id for item in final_products]
+            [
+                ref
+                for item in final_products
+                for ref in (item.id, item.source_execution_step_id, item.source_execution_id)
+            ]
             + [edge["execution_id"] for edge in trace.edges if edge.get("execution_id")]
         )
         if trace.edges:

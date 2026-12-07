@@ -84,12 +84,15 @@ def _csv_safe(value):
     return text
 
 
-def _production_records_cell(refs: list[str], labels: dict[str, str]) -> str:
-    """The CSV's "Production records" cell: readable labels in order, never a raw id."""
+def _production_records_cell(refs: list[str], labels: dict[str, str], omitted: int = 0) -> str:
+    """The CSV's "Production records" cell: readable labels in order, never a raw id, and a
+    "+N more" when the audit listed only the most recent records."""
     named = sorted({labels[ref] for ref in refs if ref in labels}, key=str.casefold)
     missing = len({ref for ref in refs if ref not in labels})
     if missing:
         named.append(f"{missing} production record{'s' if missing != 1 else ''} unavailable")
+    if omitted:
+        named.append(f"+{omitted} more")
     return "; ".join(named)
 
 
@@ -243,7 +246,11 @@ def np3_audit():
                 _csv_safe(row["state"]),
                 _csv_safe("; ".join(row["evidence_titles"])),
                 _csv_safe("; ".join(row["evidence_references"])),
-                _csv_safe(_production_records_cell(row_refs, labels)),
+                _csv_safe(
+                    _production_records_cell(
+                        row_refs, labels, sum(item.get("source_refs_omitted", 0) for item in row["derived_evidence"])
+                    )
+                ),
                 _csv_safe(row["latest_recorded_at"] or ""),
             ]
         )
