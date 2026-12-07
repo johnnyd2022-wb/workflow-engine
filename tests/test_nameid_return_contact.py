@@ -205,6 +205,25 @@ def test_sale_customer_conflicting_with_the_credit_is_refused(db, org, credited)
     assert db.query(SalesReturn).filter_by(org_id=org.id).count() == 0
 
 
+def test_invoice_only_return_does_not_use_a_contact_from_another_xero_connection(db, org, credited):  # noqa: F811
+    contact = _contact(db, org.id)
+    contact.xero_tenant_id = "different-connection"
+    _invoice(db, org.id, contact)
+    db.commit()
+
+    ret = sales_returns.record_return(
+        db,
+        org.id,
+        None,
+        condition="resaleable",
+        quantity="1",
+        received_on=TODAY,
+        allocation_id=credited["allocation"].id,
+    )
+    assert ret.contact_id is None
+    db.rollback()
+
+
 def test_incomplete_allocated_invoices_do_not_supply_a_customer(db, org, credited):  # noqa: F811
     contact, _ = _twins(db, org.id)
     _invoice(db, org.id, contact)

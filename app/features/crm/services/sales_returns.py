@@ -205,14 +205,16 @@ def _customer_identity(
     remote_id = next(iter(remote_ids)) if len(remote_ids) == 1 else None
     found = None
     if remote_id:
-        contact = session.query(XeroContact.id).filter(
-            XeroContact.org_id == org_id, XeroContact.xero_contact_id == remote_id
-        )
-        if note is not None:
-            contact = contact.filter(
-                (XeroContact.xero_tenant_id == note.xero_tenant_id) | XeroContact.xero_tenant_id.is_(None)
+        tenant_id = note.xero_tenant_id if note is not None else invoices[0].xero_tenant_id
+        found = (
+            session.query(XeroContact.id)
+            .filter(
+                XeroContact.org_id == org_id,
+                XeroContact.xero_contact_id == remote_id,
+                (XeroContact.xero_tenant_id == tenant_id) | XeroContact.xero_tenant_id.is_(None),
             )
-        found = contact.scalar()
+            .scalar()
+        )
         if found is not None:
             local_ids.add(found)
     if len(remote_ids) > 1 or len(local_ids) > 1:
