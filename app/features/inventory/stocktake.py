@@ -49,7 +49,7 @@ from uuid import UUID
 
 from flask import Blueprint, Response, g, jsonify, render_template, request
 from pydantic import Field, StringConstraints
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, func, text
 from sqlalchemy.exc import IntegrityError
 
 from app.core.db import db_session
@@ -60,7 +60,7 @@ from app.core.db.models.inventory_movement import InventoryMovement, InventoryMo
 from app.core.db.models.inventory_wastage import InventoryWastage
 from app.core.db.models.organisation import Organisation
 from app.core.db.models.process import Process
-from app.core.db.models.stock_location import STOCKTAKE_LOSS, STOCKTAKE_REMOVED, StockLocation, StockTransfer
+from app.core.db.models.stock_location import STOCKTAKE_LOSS, STOCKTAKE_REMOVED, StockLocation
 from app.core.db.models.stocktake import Stocktake, StocktakeLine, StocktakeResolution
 from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.core.db.repositories.wastage_repo import WastageRepository
@@ -398,20 +398,21 @@ def _system_place(session, org_id: UUID, kind: str, label: str) -> StockLocation
 
 def _linked_lots(session, org_id: UUID, item_id: UUID) -> set:
     """Every lot joined to this one by recorded moves (StockTransfer), either way and transitively."""
-    seen, frontier = {item_id}, {item_id}
-    while frontier:
-        rows = (
-            session.query(StockTransfer.from_item_id, StockTransfer.to_item_id)
-            .filter(
-                StockTransfer.org_id == org_id,
-                or_(StockTransfer.from_item_id.in_(frontier), StockTransfer.to_item_id.in_(frontier)),
+    rows = session.execute(
+        text("""
+            WITH RECURSIVE linked(id) AS (
+                SELECT CAST(:item_id AS uuid)
+                UNION
+                SELECT CASE WHEN t.from_item_id = l.id THEN t.to_item_id ELSE t.from_item_id END
+                FROM stock_transfers t
+                JOIN linked l ON l.id IN (t.from_item_id, t.to_item_id)
+                WHERE t.org_id = :org_id
             )
-            .all()
-        )
-        frontier = {lot for row in rows for lot in row} - seen
-        seen |= frontier
-    seen.discard(item_id)
-    return seen
+            SELECT id FROM linked WHERE id <> CAST(:item_id AS uuid)
+        """),
+        {"org_id": org_id, "item_id": item_id},
+    )
+    return {row[0] for row in rows}
 
 
 def _parse_parts(line: StocktakeLine, parts: list[dict], variance: Decimal) -> list:
@@ -465,13 +466,16 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
     # The same stock at other places, for "returned": lots joined to this one by recorded moves.
     linked = _linked_lots(session, org_id, item.id)
     siblings: dict = {}
-    if linked:
-        for lot in (
-            session.query(InventoryItem)
-            .filter(InventoryItem.org_id == org_id, InventoryItem.id.in_(linked))
-            .order_by(InventoryItem.created_at.asc(), InventoryItem.id.asc())
-        ):
-            siblings.setdefault(lot.location_id, []).append(lot)
+    lots = (
+        session.query(InventoryItem)
+        .filter(InventoryItem.org_id == org_id, InventoryItem.id.in_(linked))
+        .order_by(InventoryItem.created_at.asc(), InventoryItem.id.asc())
+        .all()
+        if linked
+        else []
+    )
+    for lot in lots:
+        siblings.setdefault(lot.location_id, []).append(lot)
     repo = InventoryRepository(session)
     records = []
     investigating = False

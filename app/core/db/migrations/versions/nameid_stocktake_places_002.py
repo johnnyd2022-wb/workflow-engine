@@ -43,45 +43,55 @@ def upgrade() -> None:
             )
         """)
     )
-    for kind, (name, reason) in KINDS.items():
-        connection.execute(
-            sa.text(f"""
-                WITH candidates AS (
-                    SELECT loc.id, loc.org_id
-                    FROM stock_locations loc
-                    WHERE loc.name = :name
-                      AND loc.inside_licensed_area = false
-                      AND loc.system_kind IS NULL
-                      AND EXISTS (
-                          SELECT 1 FROM stocktake_resolutions r
-                          WHERE r.org_id = loc.org_id AND r.location_id = loc.id AND r.reason = :reason
-                      )
-                      AND NOT EXISTS (
-                          SELECT 1 FROM stocktake_resolutions r
-                          WHERE r.org_id = loc.org_id AND r.location_id = loc.id AND r.reason <> :reason
-                      )
-                      AND NOT EXISTS (
-                          SELECT 1 FROM stock_locations other
-                          WHERE other.org_id = loc.org_id AND other.system_kind = :kind
-                      )
-                ),
-                single AS (
-                    SELECT org_id FROM candidates GROUP BY org_id HAVING COUNT(*) = 1
-                ),
-                marked AS (
-                    UPDATE stock_locations loc
-                    SET system_kind = :kind
-                    FROM candidates c
-                    JOIN single s ON s.org_id = c.org_id
-                    WHERE loc.id = c.id
-                    RETURNING loc.id
-                )
-                INSERT INTO {RECORD} (location_id, system_kind)
-                SELECT id, :kind FROM marked
-                ON CONFLICT (location_id) DO NOTHING
-            """),
-            {"name": name, "reason": reason, "kind": kind},
+    # One statement over both kinds: (kind, name, reason) rows from KINDS.
+    kinds = sa.text(
+        " UNION ALL ".join(
+            f"SELECT CAST(:kind{i} AS varchar) AS kind, CAST(:name{i} AS text) AS name, CAST(:reason{i} AS text) AS reason"
+            for i in range(len(KINDS))
         )
+    )
+    params = {}
+    for i, (kind, (name, reason)) in enumerate(KINDS.items()):
+        params.update({f"kind{i}": kind, f"name{i}": name, f"reason{i}": reason})
+    connection.execute(
+        sa.text(f"""
+            WITH k AS ({kinds.text}),
+            candidates AS (
+                SELECT loc.id, loc.org_id, k.kind
+                FROM stock_locations loc
+                JOIN k ON loc.name = k.name
+                WHERE loc.inside_licensed_area = false
+                  AND loc.system_kind IS NULL
+                  AND EXISTS (
+                      SELECT 1 FROM stocktake_resolutions r
+                      WHERE r.org_id = loc.org_id AND r.location_id = loc.id AND r.reason = k.reason
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM stocktake_resolutions r
+                      WHERE r.org_id = loc.org_id AND r.location_id = loc.id AND r.reason <> k.reason
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM stock_locations other
+                      WHERE other.org_id = loc.org_id AND other.system_kind = k.kind
+                  )
+            ),
+            single AS (
+                SELECT org_id, kind FROM candidates GROUP BY org_id, kind HAVING COUNT(*) = 1
+            ),
+            marked AS (
+                UPDATE stock_locations loc
+                SET system_kind = c.kind
+                FROM candidates c
+                JOIN single s ON s.org_id = c.org_id AND s.kind = c.kind
+                WHERE loc.id = c.id
+                RETURNING loc.id, loc.system_kind
+            )
+            INSERT INTO {RECORD} (location_id, system_kind)
+            SELECT id, system_kind FROM marked
+            ON CONFLICT (location_id) DO NOTHING
+        """),
+        params,
+    )
 
 
 def downgrade() -> None:
