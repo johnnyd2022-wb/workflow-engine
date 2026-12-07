@@ -654,7 +654,10 @@ def create_app():
         # a CSRF header. The SPA may still send X-CSRFToken; exemption only skips validation.
         # SameSite=Strict on the session cookie limits cross-site cookie use in browsers.
         for endpoint, view in app.view_functions.items():
-            if endpoint.startswith("auth.") or endpoint in {
+            if (
+                endpoint.startswith("auth.")
+                and endpoint not in {"auth.enroll_2fa", "auth.enable_2fa", "auth.disable_2fa"}
+            ) or endpoint in {
                 "ingest_faro_telemetry",
                 "ingest_posthog_telemetry",
                 "csp_report",

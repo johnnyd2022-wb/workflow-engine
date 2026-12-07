@@ -522,6 +522,7 @@ def reset_two_factor(db: Session, org_id, user_id, *, actor: str) -> User:
     org = get_organisation(db, org_id)
     with unscoped():
         user = _user_in_org(db, org, user_id=user_id)
+        db.refresh(user, with_for_update={"key_share": True})
         if not user.two_factor_enabled and not user.totp_secret:
             raise AdminOperationError(f"{user.email} does not have 2FA switched on.")
         db.query(TwoFactorBackupCode).filter(

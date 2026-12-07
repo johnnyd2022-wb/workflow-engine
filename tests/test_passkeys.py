@@ -502,16 +502,23 @@ def test_ac8_a_colleagues_passkey_cannot_finish_your_sign_in(world):
 # --- AC9 limits --------------------------------------------------------------------------------------------
 
 
-def test_ac9_five_wrong_second_factors_of_either_kind_end_the_pending_sign_in(world):
+def test_ac9_five_wrong_second_factors_of_either_kind_end_the_pending_sign_in(world, db):
+    from app.features.passkeys.models.pending_login import PendingTwoFactorLogin
+
     auth, _, _ = enrol(world, "alice")
     c, _ = pending(world, "alice")
-    for _ in range(4):
+    with c.session_transaction() as session:
+        login_id = session["pending_2fa_id"]
+    for failures in range(1, 5):
         opts = passkey_options(c)
         bad = c.post("/auth/passkey/verify", json={"credential": auth.get(opts, origin="https://evil.example")})
         assert bad.status_code == 401
+        db.expire_all()
+        assert db.get(PendingTwoFactorLogin, login_id).failures == failures
     fifth = c.post("/auth/verify-2fa", json={"token": "000000"})
     assert fifth.get_json()["error"] == "Too many incorrect codes. Please sign in again."
-    # The pending sign-in is gone: even a good passkey can't finish it.
+    db.expire_all()
+    assert db.get(PendingTwoFactorLogin, login_id) is None
     assert c.post("/auth/passkey/options", json={}).status_code == 401
 
 
@@ -826,10 +833,8 @@ def test_ac19_a_passkey_finishes_a_google_started_sign_in_and_checks_the_link(wo
         db.commit()
 
     def google_pending():
-        c = world["client"]()
+        c, _ = pending(world, "alice")
         with c.session_transaction() as sess:
-            sess["pending_2fa_user_id"] = str(alice["id"])
-            sess["pending_2fa_created_at"] = datetime.now(UTC).isoformat()
             sess["pending_auth_method"] = "google"
             sess["pending_google_sub"] = subject
         return c
@@ -887,6 +892,7 @@ def test_ac21_passkey_tables_are_not_exported():
 
     assert "user_passkeys" in EXCLUDED_TABLES
     assert "webauthn_challenges" in EXCLUDED_TABLES
+    assert "pending_two_factor_logins" in EXCLUDED_TABLES
 
 
 # --- Security audit follow-ups (.agents/reports/passkeys/security-audit.md) -------------------------------
@@ -993,3 +999,113 @@ def test_audit_f3_removing_a_passkey_waits_for_the_person_row_lock(world, db):
     assert blocked, "the removal didn't wait for the row lock"
     assert still_there == 2, "the removal deleted before taking the lock"
     assert result["resp"].status_code == 200
+
+
+def test_new_sign_in_clears_the_previous_passkey_ceremony(world):
+    enrol(world, "alice")
+    client, _ = pending(world, "alice")
+    passkey_options(client)
+    _, response = login(world, "alice", client)
+    assert response.get_json()["requires_2fa"]
+    with client.session_transaction() as session:
+        assert "passkey_login_challenge" not in session
+
+
+def test_restarting_sign_in_retires_the_previous_pending_login(world, db):
+    from app.features.passkeys.models.pending_login import PendingTwoFactorLogin
+
+    enrol(world, "alice")
+    client, _ = pending(world, "alice")
+    with client.session_transaction() as session:
+        old_id = session["pending_2fa_id"]
+    login(world, "alice", client)
+    with client.session_transaction() as session:
+        assert session["pending_2fa_id"] != old_id
+    assert db.get(PendingTwoFactorLogin, old_id) is None
+    client.post("/auth/2fa/cancel")
+    alice = world["users"]["alice"]
+    with unscoped():
+        assert db.query(PendingTwoFactorLogin).filter_by(org_id=alice["org_id"], user_id=alice["id"]).count() == 0
+
+
+@pytest.mark.parametrize("endpoint", ["enroll", "enable", "disable"])
+def test_totp_management_requires_csrf(world, endpoint):
+    client, response = login(world, "alice")
+    assert response.status_code == 200
+    world["app"].config["WTF_CSRF_ENABLED"] = True
+    response = client.post(f"/auth/2fa/{endpoint}", json={})
+    assert response.status_code == 400
+    assert response.get_json()["code"] == "csrf"
+
+
+def test_disabling_totp_requires_recent_authentication(world, db):
+    _, _, client = enrol(world, "alice")
+    user = user_row(db, world, "alice")
+    user.totp_secret = pyotp.random_base32()
+    db.commit()
+    age_session(client)
+    response = client.post("/auth/2fa/disable", json={})
+    assert response.status_code == 401
+    assert response.get_json()["code"] == "reauth_required"
+    assert user_row(db, world, "alice").totp_secret
+    response = client.post("/auth/2fa/disable", json={"password": PASSWORD})
+    assert response.status_code == 200
+    user = user_row(db, world, "alice")
+    assert user.totp_secret is None and user.two_factor_enabled
+
+
+def test_failed_registration_retires_the_challenge(world, db):
+    client, response = login(world, "alice")
+    assert response.status_code == 200
+    options = client.post("/api/core/passkeys/register/options", json={}).get_json()["options"]
+    with client.session_transaction() as session:
+        challenge_id = session["passkey_register_challenge"]
+    wrong_origin = SoftAuthenticator(origin="https://other.passkeys.example", rp_id=RP_ID)
+    response = client.post("/api/core/passkeys/register", json={"credential": wrong_origin.create(options)})
+    assert response.status_code == 400
+    assert db.get(WebAuthnChallenge, challenge_id).consumed_at is not None
+
+
+def test_reloading_totp_setup_keeps_the_original_expiry(world, monkeypatch):
+    _, _, client = enrol(world, "alice")
+    first = client.post("/auth/2fa/enroll")
+    with client.session_transaction() as session:
+        pending_secret = session["pending_totp_secret"]
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now + 2)
+    second = client.post("/auth/2fa/enroll")
+    assert first.get_json()["secret"] == second.get_json()["secret"]
+    with client.session_transaction() as session:
+        assert session["pending_totp_secret"] == pending_secret
+
+
+def test_disabled_passkeys_are_omitted_from_login_methods(world):
+    enrol(world, "alice")
+    world["app"].config["PASSKEYS_ENABLED"] = False
+    _, body = pending(world, "alice")
+    assert body == {"requires_2fa": True}
+
+
+def test_malformed_origin_disables_passkeys(monkeypatch):
+    from flask import Flask
+
+    monkeypatch.setenv("PASSKEY_RP_ID", RP_ID)
+    monkeypatch.setenv("PASSKEY_ORIGINS", "https://[")
+    app = Flask(__name__)
+    passkey_config.setup_passkeys(app, type("Ini", (), {"get": lambda self, section, key, default: default})())
+    assert app.config["PASSKEYS_ENABLED"] is False
+
+
+def test_first_totp_setup_rolls_back_if_backup_codes_fail(world, db, monkeypatch):
+    client, response = login(world, "alice")
+    assert response.status_code == 200
+    totp = pyotp.TOTP(client.post("/auth/2fa/enroll").get_json()["secret"])
+    now = time.time()
+
+    def fail_to_generate(*args, **kwargs):
+        raise RuntimeError("backup codes unavailable")
+
+    monkeypatch.setattr(AuthService, "generate_backup_codes", fail_to_generate)
+    response = client.post("/auth/2fa/enable", json={"token1": totp.at(now - 30), "token2": totp.at(now)})
+    assert response.status_code == 500
+    assert not user_row(db, world, "alice").two_factor_enabled

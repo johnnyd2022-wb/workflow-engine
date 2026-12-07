@@ -599,13 +599,18 @@ passkeys_e2e:
       - app/features/passkeys/**/*
       - app/api/routes/auth_routes.py
       - app/api/app_factory.py
+      - app/config/*.ini
       - app/features/google_sign_in/**/*
       - app/ui/templates/landing.html
+      - app/ui/shared/session-ended.js
       - app/core/frontend/settings/settings.html
       - app/core/frontend/js/settings-controller.js
       - app/core/security/**/*
       - app/core/db/migrations/versions/*passkeys*
       - tests/e2e/test_passkeys.py
+      - tests/e2e/test_auth_flows.py
+      - pyproject.toml
+      - uv.lock
       - tests/passkey_authenticator.py
   allow_failure: false
 

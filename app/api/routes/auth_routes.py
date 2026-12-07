@@ -3,7 +3,7 @@
 import io
 import os
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from uuid import UUID
 
 import pyotp
@@ -45,10 +45,20 @@ from app.core.security.people import (
     validate_new_password,
 )
 from app.core.security.permissions import requires_auth
-from app.core.security.tenant_scope import unscoped
+from app.core.security.tenant_scope import tenant_scope, unscoped
 from app.core.security.two_factor_policy import ENROLLMENT_PAGE, enrollment_required, two_factor_required
 from app.core.utils.log_action import log_action
 from app.features.mcp_oauth.services import pending_authorization
+from app.features.passkeys.repositories.pending_login_repo import PendingLoginRepository
+from app.features.passkeys.routes import reauth
+from app.features.passkeys.routes.payloads import RemoveInput
+from app.features.passkeys.routes.pending_login import (
+    clear_pending_login,
+    pending_login_ids,
+    revoke_pending_login,
+    start_pending_login,
+)
+from app.features.passkeys.services.factors import passkey_count
 from app.observability import get_logger, start_span, traced
 from app.ui.legal import TERMS_VERSION
 from app.utils.request_validation import InvalidInputError, read_json
@@ -126,10 +136,6 @@ def get_rate_limit_key():
 # @limiter.limit (login, signup, accept-invite, verify-2fa, some CM portal routes, telemetry).
 limiter = Limiter(key_func=get_rate_limit_key)
 
-# Pending 2FA session expiry (Using 5 minutes as default)
-PENDING_2FA_EXPIRY_MINUTES = 5
-
-
 # F6 (.agents/reports/auth/security-audit.md): /auth/verify-2fa had no brute-force
 # throttle, so anyone holding a password could guess codes without limit. Two layers:
 # a rate limit keyed on the account being verified (not the IP, which an attacker can
@@ -151,17 +157,12 @@ def _pending_2fa_rate_limit_key():
 SECOND_FACTOR_RATE_LIMIT = "5 per minute;20 per hour"
 
 
-def _reject_2fa_code(user_id, user_org_id, message="Invalid 2FA token or backup code", method="code"):
-    log_action("2fa_failure", "user", user_id, {"method": method} if method != "code" else None, user_org_id, user_id)
-    failures = int(session.get("pending_2fa_failures", 0)) + 1
-    if failures >= MAX_2FA_FAILURES_PER_PENDING_SESSION:
-        session.pop("pending_2fa_user_id", None)
-        session.pop("pending_2fa_created_at", None)
-        session.pop("pending_2fa_failures", None)
-        logger.warning("2fa_pending_session_cleared_after_failures", user_id=str(user_id), failures=failures)
-        return jsonify({"error": "Too many incorrect codes. Please sign in again."}), 401
-    session["pending_2fa_failures"] = failures
-    return jsonify({"error": message}), 401
+TOTP_MANAGEMENT_RATE_LIMIT = "10 per minute"
+
+
+def _totp_reauth_failed(db):
+    db.rollback()
+    return jsonify({"error": "Confirm your password to continue.", "code": "reauth_required"}), 401
 
 
 def _add_return_target(body: dict, must_enroll_2fa: bool = False) -> None:
@@ -322,8 +323,6 @@ def login():
     # CRITICAL: Clear ALL authentication-related session data before starting new login
     # This ensures no stale partial authentication state persists
     # Only keep non-auth session data (if any)
-    session.pop("pending_2fa_user_id", None)
-    session.pop("pending_2fa_created_at", None)
     session.pop("user_id", None)  # Ensure no user_id exists
     session.pop("org_id", None)  # Ensure no org_id exists
     session.pop("user_email", None)
@@ -332,6 +331,7 @@ def login():
 
     db = db_session()
     try:
+        revoke_pending_login(db)
         # CRITICAL: Account Lockout - Check if account is locked before authentication
         # Get IP address and User-Agent for logging and security tracking
         ip_address = get_remote_address()
@@ -588,16 +588,13 @@ def login():
             session.pop("user_email", None)
             session.pop("org_name", None)
             session.pop("_user_cache", None)
-            # Set pending 2FA session with timestamp
-            session["pending_2fa_user_id"] = str(user.id)
-            session["pending_2fa_created_at"] = datetime.now(UTC).isoformat()
-            session.pop("pending_2fa_failures", None)
+            start_pending_login(db, user)
             body = {"requires_2fa": True}
             # Passkeys (wb AUTH-PASSKEYS): offered first when the person has one. Left out otherwise, so the
             # body for everyone else is unchanged.
             from app.features.passkeys.services.factors import second_factor_methods
 
-            methods = second_factor_methods(db, user)
+            methods = second_factor_methods(db, user) if current_app.config["PASSKEYS_ENABLED"] else None
             if methods:
                 body["methods"] = methods
             return jsonify(body), 200
@@ -767,6 +764,7 @@ def logout():
     # False positive (bize-session-clear-without-rotate): logout intentionally ends the
     # session with nothing re-established afterward (AC9) — there's no "session.permanent"
     # to preserve because no new authenticated session data is written back.
+    revoke_pending_login(db_session())
     session.clear()  # nosemgrep: bize-session-clear-without-rotate
     session.modified = True  # Explicitly mark session as modified to ensure cookie is cleared
 
@@ -844,94 +842,74 @@ def get_current_user():
 
 
 def load_pending_two_factor_user(db):
-    """The user a pending second-factor sign-in is for, checked: ``(user, google_subject, None)``, or
-    ``(None, None, response)`` to return as-is.
+    """Lock the account and its live pending sign-in for the current transaction."""
+    ids = pending_login_ids()
+    if ids is None:
+        clear_pending_login()
+        return None, None, None, (jsonify({"error": "No pending 2FA session. Please login again."}), 401)
 
-    Shared by ``/auth/verify-2fa`` (a code) and ``/auth/passkey/verify`` (a passkey), so both refuse the same
-    things: no pending session, one older than ``PENDING_2FA_EXPIRY_MINUTES``, a vanished user, 2FA no longer
-    on, or a Google sign-in whose account or link went away meanwhile.
-    """
-    pending = session.get("pending_2fa_user_id")
-    pending_created_at_str = session.get("pending_2fa_created_at")
+    org_id, user_id, login_id = ids
+    with tenant_scope(org_id):
+        user = UserRepository(db).get_user_by_id(user_id, org_id)
+        if user is not None:
+            db.refresh(user, with_for_update={"key_share": True})
+        pending = PendingLoginRepository(db).for_verification(org_id, user_id, login_id)
+    if (
+        pending is None
+        or pending.expires_at <= datetime.now(UTC)
+        or not user
+        or not user.two_factor_enabled
+        or not user.is_active
+        or access_expired(user)
+    ):
+        db.rollback()
+        clear_pending_login()
+        return None, None, None, (jsonify({"error": "2FA session expired. Please log in again."}), 401)
 
-    if not pending:
-        # Clear any stale session data
-        session.pop("pending_2fa_user_id", None)
-        session.pop("pending_2fa_created_at", None)
-        return None, None, (jsonify({"error": "No pending 2FA session. Please login again."}), 401)
-
-    # Check if pending 2FA session has expired
-    if pending_created_at_str:
-        try:
-            pending_created_at = datetime.fromisoformat(pending_created_at_str)
-            time_since_creation = datetime.now(UTC) - pending_created_at
-
-            if time_since_creation > timedelta(minutes=PENDING_2FA_EXPIRY_MINUTES):
-                # Session expired - clear all auth-related session state
-                session.pop("pending_2fa_user_id", None)
-                session.pop("pending_2fa_created_at", None)
-                session.pop("user_id", None)
-                session.pop("org_id", None)
-                session.pop("user_email", None)
-                session.pop("org_name", None)
-                session.pop("_user_cache", None)
-                logger.info(f"Pending 2FA session expired for user {pending}")
-                return None, None, (jsonify({"error": "2FA session expired. Please log in again."}), 401)
-        except (ValueError, TypeError) as e:
-            # False positive (bize-verbose-error-to-client): {e} only reaches the
-            # server-side log line; the jsonify() response below is a fixed generic string.
-            logger.warning(f"Invalid pending_2fa_created_at format: {e}")  # nosemgrep: bize-verbose-error-to-client
-            # If timestamp is invalid, treat as expired
-            session.pop("pending_2fa_user_id", None)
-            session.pop("pending_2fa_created_at", None)
-            return None, None, (jsonify({"error": "2FA session expired. Please log in again."}), 401)
-
-    user_repo = UserRepository(db)
-    user = user_repo.get_user_by_id(UUID(pending))
-    if not user:
-        # User not found - clear pending session
-        session.pop("pending_2fa_user_id", None)
-        session.pop("pending_2fa_created_at", None)
-        logger.warning(f"User not found for pending 2FA: {pending}")
-        return None, None, (jsonify({"error": "Invalid session. Please login again."}), 401)
-
-    # Verify user still has 2FA enabled (security check)
-    if not user.two_factor_enabled:
-        session.pop("pending_2fa_user_id", None)
-        session.pop("pending_2fa_created_at", None)
-        logger.warning(f"2FA not enabled for user {pending} but pending session exists")
-        return None, None, (jsonify({"error": "Invalid session. Please login again."}), 401)
-
-    # A Google primary factor still needs a live, usable account and the same
-    # linked subject when TOTP completes; neither step may outlive revocation.
-    google_subject = session.get("pending_google_sub") if session.get("pending_auth_method") == "google" else None
-    if google_subject:
+    google_subject = None
+    if session.get("pending_auth_method") == "google":
         from app.features.google_sign_in.routes import validate_pending_google
         from app.features.google_sign_in.service import GoogleSignInError
 
+        google_subject = session.get("pending_google_sub")
         try:
+            if not google_subject:
+                raise GoogleSignInError("Google subject missing")
             validate_pending_google(db, user, google_subject)
         except GoogleSignInError:
+            db.delete(pending)
+            db.commit()
             rotate_session()
-            return None, None, (jsonify({"error": "Account unavailable. Sign in again."}), 401)
+            return None, None, None, (jsonify({"error": "Account unavailable. Sign in again."}), 401)
 
-    return user, google_subject, None
+    return user, google_subject, pending, None
 
 
-def reject_second_factor(user_id, user_org_id, message: str, method: str):
-    """Count a failed second factor (code or passkey) against the pending session; the fifth ends it (F6)."""
-    return _reject_2fa_code(user_id, user_org_id, message, method)
+def reject_second_factor(db, pending, message="Invalid 2FA token or backup code", method="code"):
+    """Count a failure across both verification methods and retire the fifth attempt."""
+    user_id, org_id = pending.user_id, pending.org_id
+    pending.failures += 1
+    exhausted = pending.failures >= MAX_2FA_FAILURES_PER_PENDING_SESSION
+    if exhausted:
+        db.delete(pending)
+        clear_pending_login()
+    db.commit()
+    log_action("2fa_failure", "user", user_id, {"method": method} if method != "code" else None, org_id, user_id)
+    if exhausted:
+        return jsonify({"error": "Too many incorrect codes. Please sign in again."}), 401
+    return jsonify({"error": message}), 401
 
 
 def complete_two_factor_login(
     db,
     user,
     google_subject,
+    pending,
     *,
     remember_device: bool,
     device_fingerprint_data: dict,
     backup_code_used: bool,
-    audit_details: dict | None = None,
+    passkey_used: dict | None = None,
 ):
     """Finish a sign-in whose second factor has just been verified: rotate the session, sign in, remember the
     device if asked (never after a backup code), audit, and answer with the OAuth return target if any."""
@@ -943,23 +921,6 @@ def complete_two_factor_login(
     auth_service = AuthService(db)
     # Extract session_timeout_minutes before any operations that might detach the user object
     user_session_timeout = getattr(user, "session_timeout_minutes", None)
-
-    # Rotate session ID on successful 2FA verification (session fixation protection)
-    # Rotate session (clears everything)
-    rotate_session()
-
-    # Now set the authenticated session data
-    session_data = auth_service.generate_session(user_id=user_id, user_email=user_email, org_id=user_org_id)
-    session.update(session_data)
-
-    # Get user's session timeout preference (use extracted value to avoid detached instance error)
-    if user_session_timeout:
-        session["session_timeout_minutes"] = user_session_timeout
-
-    if google_subject:
-        from app.features.google_sign_in.routes import record_google_session
-
-        record_google_session(user, google_subject)
 
     # If user wants to remember this device, create a trusted device token
     # Following Google/AWS/Azure patterns: store token in HttpOnly cookie + hash in DB
@@ -992,7 +953,30 @@ def complete_two_factor_login(
                 user_org_id, user_id, hashed_token, device_fingerprint, expires_at
             )
 
-        db.commit()
+    db.delete(pending)
+    db.commit()
+
+    # Rotate session ID on successful 2FA verification (session fixation protection)
+    # Rotate session (clears everything)
+    rotate_session()
+
+    # Now set the authenticated session data
+    session_data = auth_service.generate_session(user_id=user_id, user_email=user_email, org_id=user_org_id)
+    session.update(session_data)
+
+    # Get user's session timeout preference (use extracted value to avoid detached instance error)
+    if user_session_timeout:
+        session["session_timeout_minutes"] = user_session_timeout
+
+    if google_subject:
+        from app.features.google_sign_in.routes import record_google_session
+
+        record_google_session(user, google_subject)
+
+    if passkey_used:
+        log_action("passkey_used", "user", user_id, passkey_used, user_org_id, user_id)
+    if backup_code_used:
+        log_action("2fa_backup_code_used", "user", user_id, None, user_org_id, user_id)
 
     # Log successful 2FA verification - use extracted values
     # CRITICAL: Never log the actual token or code
@@ -1000,7 +984,7 @@ def complete_two_factor_login(
         "2fa_success",
         "user",
         user_id,
-        {"remember_device": remember_device, **(audit_details or {})},
+        {"remember_device": remember_device, **({"method": "passkey"} if passkey_used else {})},
         user_org_id,
         user_id,
     )
@@ -1082,21 +1066,14 @@ def verify_two_factor():
     is_totp_code = len(token) == 6
     is_backup_code = len(token) == 8
 
-    if not session.get("pending_2fa_user_id"):
-        # Clear any stale session data
-        session.pop("pending_2fa_user_id", None)
-        session.pop("pending_2fa_created_at", None)
-        return jsonify({"error": "No pending 2FA session. Please login again."}), 401
-
     db = db_session()
     try:
-        user, google_subject, error = load_pending_two_factor_user(db)
+        user, google_subject, pending, error = load_pending_two_factor_user(db)
         if error is not None:
             return error
 
         auth_service = AuthService(db)
         user_id = user.id
-        user_org_id = user.org_id
 
         # Track if backup code was used (for security: don't allow trusted device with backup codes)
         backup_code_used = False
@@ -1105,23 +1082,23 @@ def verify_two_factor():
         if is_totp_code:
             # Try TOTP verification for 6-digit codes
             if not auth_service.verify_totp(user, token):
-                return _reject_2fa_code(user_id, user_org_id)
+                return reject_second_factor(db, pending)
         elif is_backup_code:
             # For 8-character codes, try backup code directly
-            backup_code_valid = auth_service.verify_backup_code(user_id, token)
+            backup_code_valid = auth_service.verify_backup_code(user_id, token, commit=False)
             if backup_code_valid:
                 backup_code_used = True
-                log_action("2fa_backup_code_used", "user", user_id, None, user_org_id, user_id)
             else:
-                return _reject_2fa_code(user_id, user_org_id)
+                return reject_second_factor(db, pending)
         else:
             # Should not reach here due to validation above, but safety check
-            return _reject_2fa_code(user_id, user_org_id)
+            return reject_second_factor(db, pending)
 
         return complete_two_factor_login(
             db,
             user,
             google_subject,
+            pending,
             remember_device=remember_device,
             device_fingerprint_data=device_fingerprint_data,
             backup_code_used=backup_code_used,
@@ -1194,14 +1171,18 @@ def _totp_enrolment_body(user, secret: str) -> dict:
     return {"secret": secret, "provisioning_uri": provisioning_uri, "qr_code": qr_code}
 
 
-def _enable_totp_alongside_passkey(db, auth_service, user, token1: str, token2: str):
+def _enable_totp_alongside_passkey(db, user, token1: str, token2: str):
     """Confirm the session-held secret with two codes and add it. Backup codes are kept, not reissued."""
+    if not reauth.signed_in_recently():
+        return _totp_reauth_failed(db)
     secret = _pending_totp_secret()
     if not secret:
+        db.rollback()
         return jsonify({"error": "Start setting up the authenticator app again."}), 400
     totp = pyotp.TOTP(secret)
     for reason, token in (("invalid_first_token", token1), ("invalid_second_token", token2)):
         if not totp.verify(token, valid_window=1):
+            db.rollback()
             log_action("2fa_enable_failure", "user", user.id, {"reason": reason}, user.org_id, user.id)
             label = "first" if reason == "invalid_first_token" else "second"
             return jsonify({"error": f"Invalid {label} token"}), 400
@@ -1222,15 +1203,14 @@ def _enable_totp_alongside_passkey(db, auth_service, user, token1: str, token2: 
 def _disable_totp_keep_passkeys(user):
     db = db_session()
     try:
-        db.refresh(user)
-        if not user.totp_secret:
-            return jsonify({"disabled": True, "already_disabled": True}), 200
         user.totp_secret = None
         db.commit()
     except Exception:
         db.rollback()
         logger.exception("Failed to disable TOTP alongside passkeys")
         return jsonify({"error": "Internal server error"}), 500
+    _clear_pending_totp_secret()
+    reauth.clear_totp_setup()
     log_action(
         "2fa_totp_removed",
         "user",
@@ -1244,6 +1224,7 @@ def _disable_totp_keep_passkeys(user):
 
 @auth_bp.route("/2fa/enroll", methods=["POST"])
 @requires_auth
+@limiter.limit(TOTP_MANAGEMENT_RATE_LIMIT, key_func=reauth.rate_key)
 def enroll_2fa():
     """Generate a new TOTP secret and QR code image for enrollment"""
     user = g.current_user
@@ -1254,30 +1235,31 @@ def enroll_2fa():
 
         # CRITICAL: Check if 2FA is already enabled
         # Refresh user to get latest state from database
-        db.refresh(user)
+        db.refresh(user, with_for_update={"key_share": True})
         if user.two_factor_enabled and user.totp_secret:
+            db.rollback()
             return jsonify({"error": "2FA is already enabled. Disable it first to re-enroll."}), 400
 
         if user.two_factor_enabled:
             # Adding a second way in to an account a passkey protects needs the same fresh proof as adding a
             # passkey (security audit F4): the Settings card confirms it through /api/core/passkeys/reauth first.
-            from app.features.passkeys.routes.reauth import signed_in_recently
-
-            if not signed_in_recently():
-                return jsonify({"error": "Confirm your password to continue.", "code": "reauth_required"}), 401
+            if not reauth.signed_in_recently():
+                return _totp_reauth_failed(db)
             # 2FA is on through a passkey only (wb AUTH-PASSKEYS). The new secret waits in the session until two
             # codes confirm it: on the user row, two_factor_enabled + totp_secret would already count as a
             # working authenticator app.
             pending = _pending_totp_secret()
             new_secret = pending or pyotp.random_base32()
-            _store_pending_totp_secret(new_secret)
+            db.commit()
             if not pending:
+                _store_pending_totp_secret(new_secret)
                 log_action("2fa_enrolled", "user", user.id, {"alongside": "passkey"}, user.org_id, user.id)
             return jsonify(_totp_enrolment_body(user, new_secret)), 200
 
         # CRITICAL: Check if enrollment is in progress (has secret but not enabled)
         # If so, return existing secret instead of creating new one
         if user.totp_secret:
+            db.commit()
             # Enrollment in progress - return existing secret
             totp = pyotp.TOTP(user.totp_secret)
             provisioning_uri = totp.provisioning_uri(name=user.email, issuer_name="WorkflowEngine")
@@ -1336,6 +1318,7 @@ def enroll_2fa():
 
 @auth_bp.route("/2fa/enable", methods=["POST"])
 @requires_auth
+@limiter.limit(TOTP_MANAGEMENT_RATE_LIMIT, key_func=reauth.rate_key)
 def enable_2fa():
     """Enable two-factor authentication after verifying two consecutive tokens
 
@@ -1361,16 +1344,16 @@ def enable_2fa():
     db = db_session()
     try:
         auth_service = AuthService(db)
-        user_repo = UserRepository(db)
 
         # CRITICAL: Idempotency check - prevent duplicate enrollment
         # Refresh user to get latest state from database
-        db.refresh(user)
+        db.refresh(user, with_for_update={"key_share": True})
         if user.two_factor_enabled and user.totp_secret:
+            db.rollback()
             return jsonify({"error": "2FA is already enabled. Disable it first to re-enroll."}), 400
 
         if user.two_factor_enabled:
-            return _enable_totp_alongside_passkey(db, auth_service, user, token1, token2)
+            return _enable_totp_alongside_passkey(db, user, token1, token2)
 
         # CRITICAL: Check for existing backup codes and clean them up
         # This handles cases where enrollment was started but not completed
@@ -1398,7 +1381,7 @@ def enable_2fa():
         # Both operations must succeed together or both must fail
         try:
             # Both tokens verified - enable 2FA
-            user_repo.enable_two_factor(user.id)
+            user.two_factor_enabled = True
 
             # Generate backup codes (10 codes, 8 characters each)
             # CRITICAL: Never log the backup codes
@@ -1407,6 +1390,7 @@ def enable_2fa():
             # Commit transaction atomically
             db.commit()
 
+            reauth.record_totp_setup()
             # Log enablement (after successful commit)
             # CRITICAL: Never log tokens, secrets, or backup codes
             # CRITICAL: Include IP address and User-Agent for security auditing
@@ -1452,6 +1436,7 @@ def enable_2fa():
 
 @auth_bp.route("/2fa/disable", methods=["POST"])
 @requires_auth
+@limiter.shared_limit(reauth.REAUTH_RATE_LIMIT, scope=reauth.REAUTH_RATE_SCOPE, key_func=reauth.rate_key)
 def disable_2fa():
     """Disable two-factor authentication
 
@@ -1460,33 +1445,31 @@ def disable_2fa():
     All operations (delete codes, disable 2FA) are wrapped in a transaction.
     """
     user = g.current_user
-    from app.core.db.models.user import User
-    from app.features.passkeys.services.factors import passkey_count
-
-    # Lock the person's row before counting factors: a passkey removal racing this can't then leave 2FA on with
-    # neither a passkey nor an authenticator app (security audit F3).
-    db_session().query(User).filter(User.id == user.id).with_for_update().one()
-    if user.two_factor_enabled and passkey_count(db_session(), user):
-        # Passkeys remain (wb AUTH-PASSKEYS): only the authenticator app goes. 2FA stays on, so backup codes and
-        # remembered devices stay too, and an administrator still meets the policy.
-        return _disable_totp_keep_passkeys(user)
-    if two_factor_required(user):
-        db_session().rollback()
-        return jsonify(
-            {"error": "Administrators must keep two-factor authentication on.", "code": "two_factor_required"}
-        ), 403
-
     db = db_session()
     try:
-        user_repo = UserRepository(db)
-        auth_service = AuthService(db)
+        data = read_json(RemoveInput) if request.get_data() else RemoveInput()
+    except InvalidInputError as exc:
+        return exc.response()
 
-        # CRITICAL: Idempotency check - refresh user to get latest state
-        db.refresh(user)
-        if not user.two_factor_enabled:
-            # Already disabled - return success (idempotent)
+    try:
+        db.refresh(user, with_for_update={"key_share": True})
+        has_passkeys = bool(passkey_count(db, user))
+        if not has_passkeys and two_factor_required(user):
+            db.rollback()
+            return jsonify(
+                {"error": "Administrators must keep two-factor authentication on.", "code": "two_factor_required"}
+            ), 403
+
+        if not user.two_factor_enabled or not user.totp_secret:
+            db.rollback()
             return jsonify({"disabled": True, "already_disabled": True}), 200
 
+        if not reauth.reauthenticated(user, data.password) and not reauth.totp_setup_recently():
+            return _totp_reauth_failed(db)
+        if has_passkeys:
+            return _disable_totp_keep_passkeys(user)
+
+        auth_service = AuthService(db)
         # CRITICAL: Wrap disable and code deletion in transaction for atomicity
         # Both operations must succeed together or both must fail
         try:
@@ -1504,10 +1487,13 @@ def disable_2fa():
             trusted_devices_deleted = trusted_device_repo.delete_user_devices(user.id)
 
             # Disable 2FA
-            user_repo.disable_two_factor(user.id)
+            user.totp_secret = None
+            user.two_factor_enabled = False
 
             # Commit transaction atomically
             db.commit()
+            reauth.clear_totp_setup()
+            _clear_pending_totp_secret()
 
             # Log disablement (after successful commit)
             # CRITICAL: Never log sensitive data
@@ -1571,6 +1557,7 @@ def cancel_2fa():
     # False positive (bize-session-clear-without-rotate): cancel_2fa intentionally ends the
     # session with nothing re-established afterward (AC17) — same reasoning as logout().
     had_pending = "pending_2fa_user_id" in session
+    revoke_pending_login(db_session())
     session.clear()  # nosemgrep: bize-session-clear-without-rotate
     session.modified = True  # Explicitly mark session as modified to ensure cookie is cleared
 

@@ -4,7 +4,6 @@ import hashlib
 import hmac
 import secrets
 import time
-from datetime import UTC, datetime
 from uuid import UUID
 
 from flask import Blueprint, current_app, g, jsonify, redirect, render_template, request, session
@@ -23,6 +22,7 @@ from app.core.utils.log_action import log_action
 from app.features.google_sign_in.oidc import callback_state, exchange_verified_identity, google_client
 from app.features.google_sign_in.service import PROVIDER, GoogleSignInError, assert_account_available, resolve_identity
 from app.features.mcp_oauth.services import pending_authorization
+from app.features.passkeys.routes.pending_login import revoke_pending_login, start_pending_login
 from app.observability import get_logger
 from app.utils.request_validation import InvalidInputError, JsonInput, read_form, read_json
 
@@ -182,10 +182,10 @@ def callback():
             return redirect("/core/settings?google=linked")
         if flow["mode"] == "invite":
             log_action("accept_invite_google", "user", user.id, None, user.org_id, user.id)
+        revoke_pending_login(db)
         rotate_session()
         if user.two_factor_enabled:
-            session["pending_2fa_user_id"] = str(user.id)
-            session["pending_2fa_created_at"] = datetime.now(UTC).isoformat()
+            start_pending_login(db, user)
             session["pending_auth_method"] = "google"
             session["pending_google_sub"] = claims["sub"]
             return redirect("/auth/google/challenge")

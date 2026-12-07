@@ -442,6 +442,11 @@
           <div style="margin-bottom: 24px;">
             <p style="color: var(--text-secondary); font-size: 14px; line-height: 1.5;">This will make your account less secure. Are you sure you want to continue?</p>
           </div>
+          <div id="settings-disable-2fa-password-field" class="form-group" hidden>
+            <label for="settings-disable-2fa-password">Password</label>
+            <input type="password" class="form-control" id="settings-disable-2fa-password" autocomplete="current-password">
+          </div>
+          <p id="settings-disable-2fa-error" class="text-danger" role="alert" hidden></p>
           <div style="display: flex; gap: 12px; justify-content: flex-end;">
             <button type="button" id="confirm-cancel" class="btn btn-secondary">Cancel</button>
             <button type="button" id="confirm-disable" class="btn btn-primary">Disable</button>

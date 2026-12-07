@@ -85,7 +85,7 @@ class BackupCodeRepository:
 
         return plaintext_codes
 
-    def verify_and_consume_code(self, user_id: UUID, code: str) -> bool:
+    def verify_and_consume_code(self, user_id: UUID, code: str, *, commit: bool = True) -> bool:
         """Verify a backup code and mark it as consumed if valid
 
         Args:
@@ -132,14 +132,12 @@ class BackupCodeRepository:
                 logger.debug(f"Backup code verification failed: {type(e).__name__}")
                 continue
 
-        # Commit only if we found a match (atomic operation)
-        if matched:
-            self.db.commit()
-            return True
-        else:
-            # No match found - rollback to release locks
-            self.db.rollback()
-            return False
+        if commit:
+            if matched:
+                self.db.commit()
+            else:
+                self.db.rollback()
+        return matched
 
     def delete_all_codes_for_user(self, user_id: UUID, commit: bool = False) -> int:
         """Delete all backup codes for a user (used when disabling 2FA)

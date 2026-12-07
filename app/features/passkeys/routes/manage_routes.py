@@ -12,7 +12,6 @@ from flask import Blueprint, current_app, g, jsonify, request, session
 
 from app.api.routes.auth_routes import limiter
 from app.core.db import db_session
-from app.core.db.models.user import User
 from app.core.security.permissions import requires_auth
 from app.core.security.two_factor_policy import two_factor_required
 from app.core.utils.log_action import log_action
@@ -173,6 +172,7 @@ def register_passkey():
     challenge_id = session.pop(_REGISTER_SESSION_KEY, None)
     db = db_session()
     try:
+        db.refresh(user, with_for_update={"key_share": True})
         passkey = passkey_service.complete_registration(
             db,
             rp,
@@ -185,7 +185,7 @@ def register_passkey():
         backup_codes = factors.first_factor_added(db, user)
         db.commit()
     except PasskeyError as exc:
-        db.rollback()
+        db.commit()  # Persist challenge consumption on a rejected ceremony.
         return jsonify({"error": exc.message, "code": exc.code}), exc.status
     except Exception:
         db.rollback()
@@ -255,7 +255,7 @@ def remove_passkey(passkey_id: str):
     db = db_session()
     # Lock the person's row first, so two removals (or a removal and turning the authenticator app off) can't
     # both see "another factor remains" and leave 2FA on with nothing but backup codes (security audit F3).
-    db.query(User).filter(User.org_id == g.current_org_id, User.id == user.id).with_for_update().one()
+    db.refresh(user, with_for_update={"key_share": True})
     passkey = PasskeyRepository(db).get_for_user(g.current_org_id, user.id, pid) if pid else None
     if passkey is None:
         db.rollback()

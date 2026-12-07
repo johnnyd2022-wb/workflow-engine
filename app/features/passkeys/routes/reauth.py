@@ -66,3 +66,16 @@ def reauthenticated(user, password: str | None) -> bool:
         session[_REAUTH_AT_KEY] = time.time()
         return True
     return signed_in_recently()
+
+
+def record_totp_setup() -> None:
+    """Allow the setup dialog to undo the TOTP factor it just enabled."""
+    session["totp_setup_at"] = time.time()
+
+
+def totp_setup_recently() -> bool:
+    return _within_window(session.get("totp_setup_at", 0))
+
+
+def clear_totp_setup() -> None:
+    session.pop("totp_setup_at", None)

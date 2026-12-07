@@ -53,9 +53,13 @@ def validate(rp_id: str, origins: list[str] | tuple[str, ...], rp_name: str = DE
         origin = (raw or "").strip().rstrip("/")
         if not origin:
             continue
-        parts = urlsplit(origin)
-        host = (parts.hostname or "").lower()
-        if parts.path or parts.query or parts.fragment or not host:
+        try:
+            parts = urlsplit(origin)
+            host = parts.hostname or ""
+            _ = parts.port  # Reject invalid or out-of-range ports.
+        except ValueError:
+            raise PasskeyConfigError(f"{origin!r} is not an origin") from None
+        if parts.path or parts.query or parts.fragment or not host or parts.username is not None:
             raise PasskeyConfigError(f"{origin!r} is not an origin")
         if parts.scheme != "https" and not (parts.scheme == "http" and host == "localhost"):
             raise PasskeyConfigError(f"{origin!r} must use https")

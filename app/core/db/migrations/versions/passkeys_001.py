@@ -2,10 +2,10 @@
 
 ``user_passkeys``: WebAuthn credentials, many per user, ``credential_id`` unique across every
 account. ``webauthn_challenges``: server-side challenges, so each is used once (the session is a
-signed cookie and can be replayed). Both are tenant-scoped, and a composite foreign key to
+signed cookie and can be replayed). Pending second-factor sign-ins are also stored server-side. All are tenant-scoped, and a composite foreign key to
 ``users(org_id, id)`` keeps a row inside its user's org.
 
-Additive and reversible: two new tables, nothing existing changes. Downgrade drops only them.
+Additive and reversible: downgrade drops only the new tables.
 
 Revision ID: passkeys_001
 Revises: nameid_fifo_backfill_001
@@ -25,9 +25,7 @@ def upgrade():
     op.create_table(
         "user_passkeys",
         sa.Column("id", UUID(as_uuid=True), primary_key=True),
-        sa.Column(
-            "org_id", UUID(as_uuid=True), sa.ForeignKey("organisations.id", ondelete="CASCADE"), nullable=False
-        ),
+        sa.Column("org_id", UUID(as_uuid=True), sa.ForeignKey("organisations.id", ondelete="CASCADE"), nullable=False),
         sa.Column("user_id", UUID(as_uuid=True), nullable=False),
         sa.Column("credential_id", sa.LargeBinary(), nullable=False),
         sa.Column("public_key", sa.LargeBinary(), nullable=False),
@@ -57,9 +55,7 @@ def upgrade():
     op.create_table(
         "webauthn_challenges",
         sa.Column("id", UUID(as_uuid=True), primary_key=True),
-        sa.Column(
-            "org_id", UUID(as_uuid=True), sa.ForeignKey("organisations.id", ondelete="CASCADE"), nullable=False
-        ),
+        sa.Column("org_id", UUID(as_uuid=True), sa.ForeignKey("organisations.id", ondelete="CASCADE"), nullable=False),
         sa.Column("user_id", UUID(as_uuid=True), nullable=False),
         sa.Column("purpose", sa.String(16), nullable=False),
         sa.Column("challenge", sa.LargeBinary(), nullable=False),
@@ -77,8 +73,25 @@ def upgrade():
     op.create_index("ix_webauthn_challenges_org_id", "webauthn_challenges", ["org_id"])
     op.create_index("ix_webauthn_challenges_org_user", "webauthn_challenges", ["org_id", "user_id", "purpose"])
 
+    op.create_table(
+        "pending_two_factor_logins",
+        sa.Column("id", UUID(as_uuid=True), primary_key=True),
+        sa.Column("org_id", UUID(as_uuid=True), sa.ForeignKey("organisations.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("user_id", UUID(as_uuid=True), nullable=False),
+        sa.Column("expires_at", sa.TIMESTAMP(timezone=True), nullable=False),
+        sa.Column("failures", sa.Integer(), nullable=False, server_default="0"),
+        sa.ForeignKeyConstraint(
+            ["org_id", "user_id"],
+            ["users.org_id", "users.id"],
+            name="fk_pending_two_factor_logins_org_user",
+            ondelete="CASCADE",
+        ),
+    )
+    op.create_index("ix_pending_two_factor_logins_org_expiry", "pending_two_factor_logins", ["org_id", "expires_at"])
+
 
 def downgrade():
+    op.drop_table("pending_two_factor_logins")
     op.drop_index("ix_webauthn_challenges_org_user", table_name="webauthn_challenges")
     op.drop_index("ix_webauthn_challenges_org_id", table_name="webauthn_challenges")
     op.drop_table("webauthn_challenges")

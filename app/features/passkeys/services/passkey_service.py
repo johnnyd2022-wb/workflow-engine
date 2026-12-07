@@ -253,7 +253,8 @@ def verify_authentication(
     db: Session, rp: RelyingParty, user: User, challenge_id, credential
 ) -> tuple[UserPasskey, bool]:
     """Verify ``navigator.credentials.get()`` for ``user`` and record the use (flushed, not committed).
-    Returns the passkey and whether the authenticator verified the user (for the audit row).
+    The caller holds the account row lock while the credential is checked and updated. Returns the passkey
+    and whether the authenticator verified the user (for the audit row).
 
     The challenge is consumed first, so a failed attempt still burns it. Raises ``PasskeyError`` (401)."""
     challenge = _take_challenge(db, user, challenge_id, AUTHENTICATE)

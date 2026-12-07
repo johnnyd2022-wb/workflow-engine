@@ -243,6 +243,8 @@
             const isLandingPage = path === '/' || path.includes('login');
 
             if (!isAuthEndpoint && !isLandingPage) {
+              const body = await response.clone().json().catch(() => null);
+              if (controller.signal.aborted || body?.code === 'reauth_required') return response;
               // Session expired - show modal IMMEDIATELY
 
               // Show modal right away
@@ -602,15 +604,6 @@
           }
         });
 
-        // Check for 401 before parsing JSON
-        if (response.status === 401) {
-          const path = window.location.pathname;
-          if (path !== '/' && !path.includes('login')) {
-            showSessionTimeoutModal();
-            return;
-          }
-        }
-
         if (response.ok) {
           const data = await response.json();
 
@@ -634,16 +627,12 @@
           document.getElementById('2fa-enrollment-modal').classList.add('active');
           show2FAStep(1);
         } else {
-          // Check for 401 before parsing JSON
-          if (response.status === 401) {
-            const path = window.location.pathname;
-            if (path !== '/' && !path.includes('login')) {
-              showSessionTimeoutModal();
-              return;
-            }
-          }
           const error = await response.json();
-          alert('Error: ' + (error.error || 'Failed to start 2FA enrollment'));
+          if (error.code === 'reauth_required') {
+            alert('Confirm your identity in Settings to start setting up your authenticator app.');
+          } else if (response.status !== 401) {
+            alert('Error: ' + (error.error || 'Failed to start 2FA enrollment'));
+          }
         }
       } catch (error) {
         if (controller.signal.aborted) return;
@@ -766,13 +755,15 @@
           body: JSON.stringify({ token1: code1, token2: code2 })
         });
 
-        // Check for 401 before parsing JSON
         if (response.status === 401) {
-          const path = window.location.pathname;
-          if (path !== '/' && !path.includes('login')) {
-            showSessionTimeoutModal();
-            return;
+          const error = await response.json();
+          if (error.code === 'reauth_required') {
+            errorDiv.textContent = 'Your confirmation expired. Close this dialog and start setting up your authenticator app again.';
+            errorDiv.style.display = 'block';
           }
+          verifyBtn.disabled = false;
+          verifyBtn.textContent = 'Verify & Enable 2FA';
+          return;
         }
 
         if (response.ok) {
@@ -1104,10 +1095,21 @@
         closeConfirm();
       });
 
-      document.getElementById('confirm-disable').addEventListener('click', function() {
-        confirmed = true;
-        closeConfirm();
-        proceedDisable();
+      const confirmDisable = document.getElementById('confirm-disable');
+      const passwordField = document.getElementById('settings-disable-2fa-password-field');
+      const passwordInput = document.getElementById('settings-disable-2fa-password');
+      const disableError = document.getElementById('settings-disable-2fa-error');
+      confirmDisable.addEventListener('click', async function() {
+        confirmDisable.disabled = true;
+        disableError.hidden = true;
+        try {
+          await proceedDisable();
+        } finally {
+          confirmDisable.disabled = false;
+        }
+      });
+      passwordInput.addEventListener('keydown', event => {
+        if (event.key === 'Enter') confirmDisable.click();
       });
 
       async function proceedDisable() {
@@ -1118,18 +1120,29 @@
             headers: {
               'X-CSRFToken': document.querySelector('meta[name="csrf-token"]')?.content || '',
               'Content-Type': 'application/json'
-            }
+            },
+            body: JSON.stringify(passwordInput.value ? {password: passwordInput.value} : {})
           });
 
           if (response.ok) {
             const data = await response.json();
             if (data.disabled) {
-              current2FAStatus = false;
+              confirmed = true;
+              closeConfirm();
+              current2FAStatus = !!data.two_factor_enabled;
               update2FAUI();
               showSuccessNotification('Two-factor authentication has been disabled.');
             }
           } else {
-            // Check for 401 before parsing JSON
+            const error = await response.json();
+            if (error.code === 'reauth_required') {
+              passwordField.hidden = false;
+              disableError.textContent = 'Confirm your password. If you sign in with Google, sign in again to continue.';
+              disableError.hidden = false;
+              passwordInput.focus();
+              return;
+            }
+            // Check whether the session ended.
             if (response.status === 401) {
               const path = window.location.pathname;
               if (path !== '/' && !path.includes('login')) {
@@ -1137,8 +1150,8 @@
                 return;
               }
             }
-            const error = await response.json();
-            showSuccessNotification('Error: ' + (error.error || 'Failed to disable 2FA'));
+            disableError.textContent = error.error || 'Failed to disable 2FA.';
+            disableError.hidden = false;
           }
         } catch (error) {
         if (controller.signal.aborted) return;

@@ -21,9 +21,9 @@ from app.api.routes.auth_routes import (
 )
 from app.core.db import db_session
 from app.core.security.tenant_scope import tenant_scope
-from app.core.utils.log_action import log_action
 from app.features.passkeys.config import relying_party
 from app.features.passkeys.routes.payloads import LoginOptionsInput, LoginVerifyInput, credential_dict
+from app.features.passkeys.routes.pending_login import LOGIN_CHALLENGE_KEY
 from app.features.passkeys.services import passkey_service
 from app.features.passkeys.services.passkey_service import PasskeyError
 from app.observability import get_logger, traced
@@ -39,8 +39,6 @@ passkey_login_bp = Blueprint(
     static_folder="../frontend/static",
     static_url_path="/static",
 )
-
-_LOGIN_SESSION_KEY = "passkey_login_challenge"
 
 
 def _unavailable():
@@ -65,7 +63,7 @@ def login_options():
         return exc.response()
     db = db_session()
     try:
-        user, _google_subject, error = load_pending_two_factor_user(db)
+        user, _google_subject, _pending, error = load_pending_two_factor_user(db)
         if error is not None:
             return error
         with tenant_scope(user.org_id):
@@ -78,7 +76,7 @@ def login_options():
         db.rollback()
         logger.exception("passkey_login_options_failed")
         return jsonify({"error": "Internal server error"}), 500
-    session[_LOGIN_SESSION_KEY] = str(ceremony.challenge_id)
+    session[LOGIN_CHALLENGE_KEY] = str(ceremony.challenge_id)
     return jsonify({"options": ceremony.options})
 
 
@@ -99,40 +97,29 @@ def login_verify():
         data = read_json(LoginVerifyInput)
     except InvalidInputError as exc:
         return exc.response()
-    challenge_id = session.pop(_LOGIN_SESSION_KEY, None)
+    challenge_id = session.pop(LOGIN_CHALLENGE_KEY, None)
     db = db_session()
     try:
-        user, google_subject, error = load_pending_two_factor_user(db)
+        user, google_subject, pending, error = load_pending_two_factor_user(db)
         if error is not None:
             return error
-        user_id, user_org_id = user.id, user.org_id
         try:
-            with tenant_scope(user_org_id):
+            with tenant_scope(user.org_id):
                 passkey, user_verified = passkey_service.verify_authentication(
                     db, rp, user, challenge_id, credential_dict(data.credential)
                 )
         except PasskeyError as exc:
             # Keep the consumed challenge consumed: a rejected attempt can't be replayed either.
-            db.commit()
-            return reject_second_factor(user_id, user_org_id, exc.message, "passkey")
-        passkey_id = str(passkey.id)
-        db.commit()
-        log_action(
-            "passkey_used",
-            "user",
-            user_id,
-            {"passkey_id": passkey_id, "user_verified": user_verified},
-            user_org_id,
-            user_id,
-        )
+            return reject_second_factor(db, pending, exc.message, "passkey")
         return complete_two_factor_login(
             db,
             user,
             google_subject,
+            pending,
             remember_device=data.remember_device,
             device_fingerprint_data=data.device_fingerprint.model_dump(by_alias=True, exclude_unset=True),
             backup_code_used=False,
-            audit_details={"method": "passkey"},
+            passkey_used={"passkey_id": str(passkey.id), "user_verified": user_verified},
         )
     except Exception:
         db.rollback()

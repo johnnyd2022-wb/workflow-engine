@@ -198,3 +198,40 @@ def test_authenticator_only_user_gets_a_dismissible_passkey_nudge(passkey_page: 
     expect(page.locator("[data-passkeys-card]")).to_be_visible()
     expect(nudge).to_be_hidden()
     assert_clean_page(page)
+
+
+def test_older_session_confirms_password_before_disabling_totp(passkey_page: Page, person: dict, monkeypatch):
+    from app.core.db import db_session
+    from app.core.db.models.user import User
+    from app.core.security.tenant_scope import unscoped
+    from app.features.passkeys.routes import reauth
+
+    page = passkey_page
+    secret = pyotp.random_base32()
+    db = db_session()
+    with unscoped():
+        user = db.query(User).filter(User.org_id == person["org_id"], User.id == person["user_id"]).one()
+        user.totp_secret = secret
+        user.two_factor_enabled = True
+    db.commit()
+
+    _sign_in_with_password(page, person)
+    page.locator("#login-2fa-code").fill(pyotp.TOTP(secret).now())
+    page.locator("#login-submit-btn").click()
+    page.wait_for_url(re.compile(r"/(core/)?dashboard"), timeout=15_000)
+
+    monkeypatch.setattr(reauth, "signed_in_recently", lambda: False)
+    page.goto("/core/settings#settings-security")
+    card = page.locator("[data-passkeys-card]")
+    card.locator("[data-pk-totp-off]").click()
+    dialog = page.locator("[data-pk-sheet]")
+    dialog.get_by_role("button", name="Turn off").click()
+    password = dialog.locator("[data-pk-input-password]")
+    expect(password).to_be_visible()
+    password.fill("wrong-password")
+    dialog.get_by_role("button", name="Turn off").click()
+    expect(dialog.locator("[data-pk-sheet-error]")).to_contain_text("Confirm your password")
+    password.fill(person["password"])
+    dialog.get_by_role("button", name="Turn off").click()
+    expect(card.locator(".pk-option--recommended")).to_be_visible()
+    assert_clean_page(page)

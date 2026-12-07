@@ -342,8 +342,16 @@
         ? 'This turns two-factor authentication off and deletes your backup codes.'
         : 'You’ll confirm it’s you with a passkey or a backup code instead.',
       ok: 'Turn off',
-      submit: async function () {
-        await request('POST', '/auth/2fa/disable', {});
+      submit: async function (values) {
+        try {
+          await request('POST', '/auth/2fa/disable', values.password ? { password: values.password } : {});
+        } catch (err) {
+          if (err.code !== 'reauth_required' || values.password) throw err;
+          $('[data-pk-field-password]', sheet).hidden = false;
+          $('[data-pk-sheet-lead]', sheet).textContent = 'Confirm your password. If you sign in with Google, sign in again to continue.';
+          $('[data-pk-input-password]', sheet).focus();
+          return;
+        }
         closeSheet();
         load();
       }
