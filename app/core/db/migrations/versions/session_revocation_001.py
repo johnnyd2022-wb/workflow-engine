@@ -10,7 +10,7 @@ Additive and reversible: downgrade drops only the new table. Losing its rows wou
 signed-out cookies sign in again until they expire, so downgrade only when rolling back.
 
 Revision ID: session_revocation_001
-Revises: nameid_stocktake_places_002
+Revises: passkeys_002
 """
 
 import sqlalchemy as sa
@@ -18,7 +18,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import UUID
 
 revision = "session_revocation_001"
-down_revision = "nameid_stocktake_places_002"
+down_revision = "passkeys_002"
 branch_labels = None
 depends_on = None
 
