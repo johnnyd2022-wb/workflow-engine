@@ -1255,14 +1255,13 @@
         if (ours) return;
         const modal = document.getElementById('loginModal');
         const open = modal && modal.classList.contains('active');
-        if (err && (err.name === 'NotAllowedError' || err.name === 'AbortError') && !err.status) {
-          // Dismissed the autofill suggestion: offer it again.
-          if (open) startConditionalPasskey();
-          return;
-        }
+        // The browser declined the autofill request by itself: say nothing, and don't ask again (asking again
+        // straight away would loop). The button still works.
+        if (err && !err.status) return;
         showPasswordlessError(err);
-        // Offer it again after a refused passkey, but never loop on a server that is refusing requests.
-        if (open && (!err || !err.status || err.status === 401)) startConditionalPasskey();
+        // The server refused the passkey the person picked: offer the autofill again. That waits on the person,
+        // so it can't loop; anything else (a limit, a server error) is left alone.
+        if (open && err.status === 401) startConditionalPasskey();
       } finally {
         clearTimeout(renew);
       }
@@ -1280,7 +1279,7 @@
         finishPasswordless(await window.BizePasskeys.passwordless({ csrf: passwordlessBox().dataset.csrf }));
       } catch (err) {
         showPasswordlessError(err);
-        if (!err || !err.status || err.status === 401) startConditionalPasskey();
+        if (err && err.status === 401) startConditionalPasskey();
       } finally {
         button.disabled = false;
         label.textContent = 'Sign in with a passkey';

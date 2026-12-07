@@ -62,6 +62,12 @@
 
   // --- rendering -------------------------------------------------------------------------------------------
 
+  var PASSWORDLESS = {
+    yes: 'Works for passwordless sign-in',
+    unknown: 'Passwordless sign-in not confirmed yet',
+    no: 'Needs setting up again for passwordless sign-in'
+  };
+
   var KEY_ICON = 'M15 7a4 4 0 1 0-3.9 4.9L4 19v2h3v-2h2v-2h2l1.1-1.1A4 4 0 0 0 15 7Zm1.5-.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z';
 
   function renderItem(p) {
@@ -94,6 +100,11 @@
     meta.textContent = bits.join(' · ');
     text.appendChild(name);
     text.appendChild(meta);
+    // Passwordless sign-in (wb AUTH-PASSKEYS-PASSWORDLESS): "unknown" when the browser didn't say, so neutral.
+    var pw = document.createElement('p');
+    pw.className = 'pk-item__pw pk-item__pw--' + (PASSWORDLESS[p.passwordless] ? p.passwordless : 'unknown');
+    pw.textContent = PASSWORDLESS[p.passwordless] || PASSWORDLESS.unknown;
+    text.appendChild(pw);
 
     var actions = document.createElement('div');
     actions.className = 'pk-item__actions';
@@ -109,6 +120,15 @@
     remove.textContent = 'Remove';
     remove.setAttribute('aria-label', 'Remove ' + p.name);
     remove.addEventListener('click', function () { openRemove(p); });
+    if (p.passwordless === 'no' && supported) {
+      var again = document.createElement('button');
+      again.type = 'button';
+      again.className = 'workspace-button';
+      again.textContent = 'Set up again';
+      again.setAttribute('aria-label', 'Set up ' + p.name + ' again for passwordless sign-in');
+      again.addEventListener('click', function () { openAdd(p); });
+      actions.appendChild(again);
+    }
     actions.appendChild(rename);
     actions.appendChild(remove);
 
@@ -261,17 +281,25 @@
     list.hidden = false;
   }
 
-  function openAdd() {
+  // Add a passkey; with `replacing`, set that one up again so it works without a password. The new one is saved
+  // first, then the old one is removed, so the account is never left without it.
+  function openAdd(replacing) {
+    var again = replacing && replacing.id ? replacing : null;
     openSheet({
-      title: 'Add a passkey',
-      lead: 'Your device will ask for your fingerprint, face or screen lock. You can also use a security key or your phone.',
-      name: true,
+      title: again ? 'Set up “' + again.name + '” again' : 'Add a passkey',
+      lead: again
+        ? 'This makes it work for signing in without your email or password. Use the same device or security key; it replaces the old one.'
+        : 'Your device will ask for your fingerprint, face or screen lock. You can also use a security key or your phone.',
+      name: !again,
       namePlaceholder: 'e.g. Work laptop',
       ok: 'Continue',
       submit: async function (values) {
         try {
           var result = await window.BizePasskeys.register({
-            csrf: csrf(), name: values.name.trim() || null, password: values.password || null
+            csrf: csrf(),
+            name: again ? null : (values.name.trim() || null),
+            password: values.password || null,
+            replace: again ? again.id : null
           });
           if (result.backup_codes && result.backup_codes.length) {
             showBackupCodes(result.backup_codes);
@@ -390,7 +418,7 @@
   card.addEventListener('click', function (event) {
     var target = event.target.closest('button');
     if (!target) return;
-    if (target.hasAttribute('data-pk-add')) openAdd();
+    if (target.hasAttribute('data-pk-add')) openAdd(null);
     else if (target.hasAttribute('data-pk-totp-start')) startAuthenticatorApp(); else if (target.hasAttribute('data-pk-totp-off')) openTotpOff();
     else if (target.hasAttribute('data-pk-dismiss')) {
       try { localStorage.setItem(NUDGE_KEY, '1'); } catch (e) { /* private mode: dismiss for this view only */ }

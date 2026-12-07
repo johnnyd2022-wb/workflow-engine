@@ -1,4 +1,4 @@
-"""Passkeys in a real browser (spec .agents/specs/passkeys.md, AC1, AC2, AC3, AC11, AC12, AC15).
+"""Passkeys in a real browser (spec .agents/specs/passkeys.md, AC1, AC2, AC3, AC11, AC12, AC15; PL11, PL14, PL15).
 
 Chromium's virtual authenticator (CDP ``WebAuthn.addVirtualAuthenticator``) stands in for Touch ID / Windows
 Hello, so no real device is needed. The browser goes to ``https://localhost:<port>``, not the suite's 127.0.0.1
@@ -66,6 +66,12 @@ def person():
 @pytest.fixture
 def passkey_page(browser, passkey_url):
     context = browser.new_context(base_url=passkey_url, ignore_https_errors=True, bypass_csp=True)
+    # Chromium's virtual authenticator answers a conditional (autofill) request by itself, which a person's browser
+    # never does: it would sign in the moment the modal opens. Off unless a test opts in (localStorage flag).
+    context.add_init_script(
+        "if (window.PublicKeyCredential && localStorage.getItem('e2e-conditional') !== '1') {"
+        " PublicKeyCredential.isConditionalMediationAvailable = async () => false; }"
+    )
     page = context.new_page()
     attach_probe(page)
     cdp = context.new_cdp_session(page)
@@ -237,3 +243,135 @@ def test_older_session_confirms_password_before_disabling_totp(passkey_page: Pag
     dialog.get_by_role("button", name="Turn off").click()
     expect(card.locator(".pk-option--recommended")).to_be_visible()
     assert_clean_page(page)
+
+
+# --- Passwordless sign-in (spec "Passwordless sign-in", PL11, PL14, PL15) ---------------------------------
+
+
+def _open_sign_in(page: Page) -> None:
+    page.goto("/")
+    page.locator("button", has_text=re.compile(r"^\s*Sign In\s*$")).first.click()
+    expect(page.locator("#login-email")).to_be_visible()
+
+
+def _enrol_from_settings(page: Page, name: str) -> None:
+    page.goto("/core/settings#settings-security")
+    card = page.locator("[data-passkeys-card]")
+    card.locator(".pk-option--recommended").get_by_role("button", name="Set up a passkey").click()
+    sheet = page.locator("[data-pk-sheet]")
+    sheet.locator("[data-pk-input-name]").fill(name)
+    sheet.get_by_role("button", name="Continue").click()
+    sheet.get_by_role("button", name="I’ve saved them").click()
+    expect(card.locator(".pk-item")).to_have_count(1)
+
+
+def test_passwordless_sign_in_with_a_discoverable_passkey(passkey_page: Page, person: dict):
+    page = passkey_page
+    _sign_in_with_password(page, person)
+    page.wait_for_url(re.compile(r"/(core/)?dashboard"), timeout=15_000)
+    _enrol_from_settings(page, "Laptop")
+    # The virtual authenticator keeps a resident key, and Chromium reports credProps.rk (PL11, PL15).
+    item = page.locator("[data-passkeys-card] .pk-item")
+    expect(item).to_contain_text("Works for passwordless sign-in")
+    expect(item.get_by_role("button", name=re.compile("Set up .* again"))).to_have_count(0)
+
+    _sign_out(page)
+    _open_sign_in(page)
+    expect(page.locator("#login-email")).to_have_attribute("autocomplete", "username webauthn")
+    button = page.get_by_role("button", name="Sign in with a passkey")
+    expect(button).to_be_visible()
+    # No email, no password: the passkey alone (PL14).
+    assert page.locator("#login-email").input_value() == ""
+    button.click()
+    page.wait_for_url(re.compile(r"/(core/)?dashboard"), timeout=15_000)
+    me = page.request.get("/auth/me").json()
+    assert me["user"]["email"] == person["email"]
+    assert_clean_page(page)
+
+
+def test_passwordless_through_the_browsers_autofill(passkey_page: Page, person: dict):
+    """Conditional mediation (PL14): opening the sign-in modal starts the autofill request, and the passkey it
+    returns signs in with no button press, no email and no password."""
+    page = passkey_page
+    _sign_in_with_password(page, person)
+    page.wait_for_url(re.compile(r"/(core/)?dashboard"), timeout=15_000)
+    _enrol_from_settings(page, "Laptop")
+    _sign_out(page)
+    page.goto("/")
+    page.evaluate("localStorage.setItem('e2e-conditional', '1')")
+    page.reload()
+    assert page.evaluate("PublicKeyCredential.isConditionalMediationAvailable()") is True
+    page.locator("button", has_text=re.compile(r"^\s*Sign In\s*$")).first.click()
+    page.wait_for_url(re.compile(r"/(core/)?dashboard"), timeout=15_000)
+    assert page.request.get("/auth/me").json()["user"]["email"] == person["email"]
+
+
+def test_passwordless_with_no_passkey_says_so_and_the_password_still_works(passkey_page: Page, person: dict):
+    page = passkey_page
+    _open_sign_in(page)
+    page.get_by_role("button", name="Sign in with a passkey").click()
+    error = page.locator("#login-error")
+    expect(error).to_be_visible()
+    assert not re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-", error.inner_text())
+    page.locator("#login-email").fill(person["email"])
+    page.locator("#login-password").fill(person["password"])
+    page.locator("#login-submit-btn").click()
+    page.wait_for_url(re.compile(r"/(core/)?dashboard"), timeout=15_000)
+
+
+def test_a_non_discoverable_passkey_is_offered_setting_up_again(passkey_page: Page, person: dict):
+    from app.core.db import db_session
+    from app.core.security.tenant_scope import unscoped
+    from app.features.passkeys.models.user_passkey import UserPasskey
+
+    page = passkey_page
+    _sign_in_with_password(page, person)
+    page.wait_for_url(re.compile(r"/(core/)?dashboard"), timeout=15_000)
+    _enrol_from_settings(page, "Old key")
+    db = db_session()
+    with unscoped():
+        db.query(UserPasskey).filter(UserPasskey.user_id == person["user_id"]).update({"discoverable": False})
+    db.commit()
+
+    page.reload()
+    card = page.locator("[data-passkeys-card]")
+    item = card.locator(".pk-item")
+    expect(item).to_contain_text("Needs setting up again for passwordless sign-in")
+    item.get_by_role("button", name="Set up Old key again for passwordless sign-in").click()
+    sheet = page.locator("[data-pk-sheet]")
+    expect(sheet.get_by_role("heading", name="Set up “Old key” again")).to_be_visible()
+    sheet.get_by_role("button", name="Continue").click()
+    expect(item).to_have_count(1)
+    expect(item).to_contain_text("Old key")
+    expect(item).to_contain_text("Works for passwordless sign-in")
+    assert_clean_page(page)
+
+
+def test_without_webauthn_the_passkey_button_is_hidden(browser, passkey_url, person: dict):
+    context = browser.new_context(base_url=passkey_url, ignore_https_errors=True, bypass_csp=True)
+    context.add_init_script("delete window.PublicKeyCredential;")
+    page = context.new_page()
+    attach_probe(page)
+    try:
+        _open_sign_in(page)
+        expect(page.locator("#login-passwordless-btn")).to_be_hidden()
+        page.locator("#login-email").fill(person["email"])
+        page.locator("#login-password").fill(person["password"])
+        page.locator("#login-submit-btn").click()
+        page.wait_for_url(re.compile(r"/(core/)?dashboard"), timeout=15_000)
+    finally:
+        context.close()
+
+
+def test_the_sign_in_modal_fits_a_375px_phone(browser, passkey_url):
+    context = browser.new_context(
+        base_url=passkey_url, ignore_https_errors=True, bypass_csp=True, viewport={"width": 375, "height": 812}
+    )
+    page = context.new_page()
+    try:
+        _open_sign_in(page)
+        expect(page.get_by_role("button", name="Sign in with a passkey")).to_be_visible()
+        overflow = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+        assert overflow <= 0, f"the page scrolls sideways by {overflow}px"
+    finally:
+        context.close()

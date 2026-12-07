@@ -46,6 +46,11 @@ html[data-spa-theme="dark"] #page-content .pk-item__icon { background: color-mix
 #page-content .pk-item__text { min-width: 0; flex: 1; }
 #page-content .pk-item__name { margin: 0; font-weight: 600; color: var(--ui-text); overflow-wrap: anywhere; }
 #page-content .pk-item__meta { margin: 2px 0 0; font-size: 13px; color: var(--ui-text-muted); }
+#page-content .pk-item__pw { margin: 4px 0 0; font-size: 13px; color: var(--ui-text-muted); display: flex; align-items: center; gap: 6px; }
+#page-content .pk-item__pw::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 999px; background: var(--ui-border); }
+#page-content .pk-item__pw--yes::before { background: var(--ui-accent); }
+#page-content .pk-item__pw--no { color: var(--ui-text); }
+#page-content .pk-item__pw--no::before { background: #f79009; }
 #page-content .pk-item__actions { display: flex; gap: 4px; flex: none; }
 #page-content .pk-item__actions .workspace-button { padding: 6px 10px; font-size: 13px; }
 
