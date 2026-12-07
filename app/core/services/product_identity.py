@@ -12,6 +12,7 @@ It never shows an id.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -40,11 +41,11 @@ def _ordered_steps(db: Session, org_id: UUID):
         )
 
 
-def product_outputs(db: Session, org_id: UUID) -> list[dict]:
+def product_outputs(db: Session, org_id: UUID, *, include: Collection[str] = ()) -> list[dict]:
     """Every finished product of the organisation, one entry per workflow output id.
 
-    A product is a final step's output, or any output that finished-product stock was made from
-    (an output can be marked final before the last step, and stock outlives recipe edits).
+    A product is a final step's output, an output that finished-product stock was made from,
+    or a declared output explicitly requested in `include` by a report with a mapping to it.
     Each entry: ``source_output_id`` (str), ``name``, ``workflow``, ``step`` and ``label``; the
     label is the name, or "Workflow – Name" where another product shares the name.
     """
@@ -79,7 +80,9 @@ def product_outputs(db: Session, org_id: UUID) -> list[dict]:
         if (name or "").strip():
             stock_names.setdefault(str(output_id), (name.strip(), step_name))
     entries: list[dict] = []
-    for output_id in [*finals, *(h for h in stock_names if h not in finals)]:
+    for output_id in dict.fromkeys(
+        [*finals, *stock_names, *(output_id for output_id in declared if output_id in include)]
+    ):
         info = declared.get(output_id)
         if info is None:
             name, step_name = stock_names[output_id]
@@ -109,9 +112,9 @@ def _label(entries: list[dict]) -> None:
                     entry["label"] = f"{entry['label']} ({entry.get('step') or 'output'} {position})"
 
 
-def output_labels(db: Session, org_id: UUID) -> dict[str, str]:
+def output_labels(db: Session, org_id: UUID, *, include: Collection[str] = ()) -> dict[str, str]:
     """``{source_output_id: label}`` for every finished product of the organisation."""
-    return {entry["source_output_id"]: entry["label"] for entry in product_outputs(db, org_id)}
+    return {entry["source_output_id"]: entry["label"] for entry in product_outputs(db, org_id, include=include)}
 
 
 def is_product_output(db: Session, org_id: UUID, output_id: UUID) -> bool:
@@ -146,7 +149,8 @@ def mapped_products(db: Session, org_id: UUID, mappings, outputs: list[dict] | N
     if outputs is not None:
         labels = {entry["source_output_id"]: entry["label"] for entry in outputs}
     else:
-        labels = output_labels(db, org_id) if any(m.biz_e_source_output_id for m in mappings) else {}
+        linked = {str(m.biz_e_source_output_id) for m in mappings if m.biz_e_source_output_id}
+        labels = output_labels(db, org_id, include=linked) if linked else {}
     return mapping_products(mappings, labels)
 
 
@@ -164,6 +168,7 @@ def mapping_products(mappings, labels: dict[str, str] | None = None) -> dict:
             out[mapping.id] = {
                 "key": str(output_id),
                 "source_output_id": str(output_id),
+                "product_mapping_id": None,
                 "needs_output": False,
                 "label": (labels or {}).get(str(output_id)) or name,
                 # Unlabelled on purpose (no labels given) counts as known: label_outputs names it.
@@ -173,8 +178,10 @@ def mapping_products(mappings, labels: dict[str, str] | None = None) -> dict:
             out[mapping.id] = {
                 "key": f"mapping:{mapping.id}",
                 "source_output_id": None,
+                "product_mapping_id": str(mapping.id),
                 "needs_output": True,
                 "label": f"{name} – {NEEDS_OUTPUT_LABEL}",
+                "_known": False,
                 "_name": name,
                 "_pattern": (mapping.xero_description_pattern or "").strip(),
             }
@@ -202,24 +209,51 @@ def _separate_labels(products) -> None:
                     product["label"] = f"{product['_name']} (Xero “{product['_pattern']}”) – {NEEDS_OUTPUT_LABEL}"
                 elif not product["needs_output"] and not product["_known"]:
                     product["label"] = f"{product['label']} (another workflow)"
-    for group in collisions():
-        for position, same_key in enumerate(sorted(group.values(), key=lambda ps: ps[0]["key"]), start=1):
-            for product in same_key:
-                product["label"] = f"{product['label']} ({position})"
+    _unique_labels(products, "label")
+
+
+def _unique_labels(products, field: str) -> None:
+    groups: dict[str, dict[str, list[dict]]] = {}
+    for product in products:
+        # nosemgrep: name-keyed-lookup-dict -- display collisions only
+        groups.setdefault(product[field].casefold(), {}).setdefault(product["key"], []).append(product)
+
+    reserved = set(groups)
+    for group in groups.values():
+        identities = sorted(group.values(), key=lambda rows: (not rows[0]["_known"], rows[0]["key"]))
+        position = 2
+        for rows in identities[1:]:
+            label = rows[0][field]
+            while f"{label} ({position})".casefold() in reserved:
+                position += 1
+            unique = f"{label} ({position})"
+            reserved.add(unique.casefold())
+            for row in rows:
+                row[field] = unique
 
 
 def label_outputs(db: Session, org_id: UUID, products: list[dict], field: str) -> list[dict]:
     """Copies of ``products`` with ``field`` set to each output's current label, read live.
 
-    For rows a be-cache computation keyed by ``source_output_id`` with ``labelled=False``: a
-    rename shows at once without the cache having to depend on workflows and stock.
+    A rename shows at once without cached totals depending on workflows or stock.
     """
-    if not any(product.get("source_output_id") for product in products):
+    linked = {product["source_output_id"] for product in products if product.get("source_output_id")}
+    if not linked:
         return products
-    labels = output_labels(db, org_id)
-    return [
-        {**product, field: labels[product["source_output_id"]]}
-        if product.get("source_output_id") in labels
-        else product
-        for product in products
-    ]
+    labels = output_labels(db, org_id, include=linked)
+    copies = [product.copy() for product in products]
+    mapped = []
+    for index, product in enumerate(copies):
+        output_id = product.get("source_output_id")
+        mapping_id = product.get("product_mapping_id")
+        if not output_id and not mapping_id and not product.get("needs_output"):
+            continue
+        product["key"] = output_id or f"mapping:{mapping_id or index}"
+        product["_known"] = output_id in labels
+        if product["_known"]:
+            product[field] = labels[output_id]
+        mapped.append(product)
+    _unique_labels(mapped, field)
+    for product in mapped:
+        del product["key"], product["_known"]
+    return copies

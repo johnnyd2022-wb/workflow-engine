@@ -67,5 +67,5 @@ def sales_overview_analytics(session, org_id: UUID, *, today: date) -> dict:
         "product_sales_summary": repo.product_sales_summary(org_id),
         "authorised_customer_count": repo.authorised_customer_count(org_id),
         "contact_completeness": service.contact_repo.contact_completeness_for_org(org_id),
-        "top_customers_by_product": repo.top_customers_by_product(org_id, limit_products=50),
+        "top_customers_by_product": service._top_customers_by_product(org_id, limit=50),
     }

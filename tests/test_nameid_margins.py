@@ -332,3 +332,71 @@ def test_a_cached_top_product_shows_the_outputs_current_name(world, db):
     db.commit()
 
     assert label_outputs(db, world["org"].id, cached, "description")[0]["description"] == "Meadow Gin"
+
+
+def test_live_labels_stay_distinct_from_unlinked_mapping_labels(world, db):
+    from app.core.services.product_identity import label_outputs
+
+    step = db.query(Step).filter(Step.org_id == world["org"].id).one()
+    label = "Gin – needs its workflow output"
+    step.outputs = [{**output, "name": label} for output in step.outputs]
+    db.commit()
+    rows = [
+        {"description": GIN, "source_output_id": str(world["gin"])},
+        {"description": label, "source_output_id": None, "needs_output": True},
+        {"description": f"{label} (2)", "source_output_id": None, "needs_output": True},
+    ]
+
+    result = label_outputs(db, world["org"].id, rows, "description")
+
+    assert result[0]["description"] == label
+    assert len({row["description"].casefold() for row in result}) == 3
+    assert rows[0]["description"] == GIN
+
+
+def test_customer_rankings_combine_aliases_before_applying_limit(world, db):
+    other = _same_named_other(world)
+    mappings = [
+        _mapping(world["gin"], "Wildflower Gin 700ml"),
+        _mapping(world["gin"], "Wildflower Gin single"),
+        _mapping(other, "Barrel Wildflower 700ml"),
+    ]
+    sales = _sales_rows()
+    sales[0]["total_revenue"], sales[1]["total_revenue"] = 150, 140
+    service = _service(db, mappings, sales)
+    service.invoice_repo.monthly_sales_totals_for_contact = lambda **_: []
+    service.invoice_repo.top_products_for_contact = lambda **_: sales
+
+    pairs = service.rankings(world["org"].id, entity="customers_by_product", direction="top", limit=1)
+    assert [(row.get("source_output_id"), row["total_revenue"]) for row in pairs] == [(str(world["gin"]), 290)]
+    customer = service.get_customer_analytics(uuid4(), world["org"].id)
+    assert [(row["source_output_id"], row["total_qty"]) for row in customer["top_products"]] == [
+        (str(world["gin"]), 4),
+        (str(other), 5),
+    ]
+
+
+def test_mapped_nonfinal_output_is_relabelled_even_without_stock(world, db):
+    from app.core.services.product_identity import label_outputs
+
+    step = db.query(Step).filter(Step.org_id == world["org"].id).one()
+    step.outputs = [{**output, "name": "Renamed spirit"} for output in step.outputs]
+    db.add(Step(org_id=step.org_id, process_id=step.process_id, name="Pack", step_number=2, position=2000, outputs=[]))
+    db.commit()
+    rows = [{"description": GIN, "source_output_id": str(world["gin"])}]
+
+    assert label_outputs(db, world["org"].id, rows, "description")[0]["description"] == "Renamed spirit"
+
+
+def test_numberless_margin_documents_show_readable_references(world, db):
+    from app.features.crm.models.xero_credit_note import XeroCreditNote
+
+    invoice = world["sell"]([("Wildflower Gin 700ml", 3, "120", "0")])
+    credit = margins_tests._credit(world, db)
+    invoice.invoice_number = None
+    note = db.get(XeroCreditNote, credit.credit_note_id)
+    note.number = None
+    db.commit()
+
+    references = {line["reference"] for row in _report(world)["rows"] for line in row["lines"]}
+    assert references == {"Unnumbered invoice", "Unnumbered credit note"}

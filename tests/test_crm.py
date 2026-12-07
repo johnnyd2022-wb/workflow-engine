@@ -1812,6 +1812,38 @@ class TestCRMAnalyticsAPI:
         assert pairs() == [("Alpha", "Gin", 200.0, 2.0), ("Bravo", "Gin", 150.0, 1.0), ("Alpha", "Tonic", 100.0, 10.0)]
         assert pairs(direction="bottom", limit=1) == [("Alpha", "Tonic", 100.0, 10.0)]
 
+    def test_customer_product_rankings_merge_mapped_aliases_and_count_distinct_invoices(self, app_client, db, org):
+        from app.features.crm.services.crm_service import CRMService
+
+        output_id = output_for(db, org.id, "House Gin")
+        for alias in ("Gin single", "Gin case"):
+            created = app_client.post(
+                "/api/crm/product-mappings",
+                json={
+                    "biz_e_product_name": "House Gin",
+                    "biz_e_source_output_id": str(output_id),
+                    "xero_description_pattern": alias,
+                    "match_type": "exact",
+                },
+            )
+            assert created.status_code in (200, 201)
+        alpha = self._customer(db, org, "Alpha")
+        bravo = self._customer(db, org, "Bravo")
+        on = date(2025, 2, 10)
+        self._invoice(db, org, alpha, on, [("Gin single", 1, 110), ("Gin case", 1, 100)])
+        self._invoice(db, org, bravo, on, [("Gin single", 1, 160)])
+        db.commit()
+
+        rows = self._rankings(app_client, entity="customers_by_product", start_date="2025-01-01").get_json()["rankings"]
+        assert [(row["source_output_id"], row["total_revenue"], row["invoice_count"]) for row in rows] == [
+            (str(output_id), 210.0, 1),
+            (str(output_id), 160.0, 1),
+        ]
+        winners = CRMService(db).get_overview(org.id)["top_customers_by_product"]
+        assert [(row["source_output_id"], row["top_customer_id"], row["top_customer_revenue"]) for row in winners] == [
+            (str(output_id), str(alpha.id), 210.0),
+        ]
+
     def test_rankings_products_group_xero_lines_under_the_mapped_product(self, app_client, db, org):
         created = app_client.post(
             "/api/crm/product-mappings",

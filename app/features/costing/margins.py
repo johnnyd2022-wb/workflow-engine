@@ -189,12 +189,13 @@ def report(db: Session, org_id: UUID, start: date, end: date) -> dict:
     base_currency = org_base_currency(db, org_id)
     lines, unmapped = sale_lines(db, org_id, start, next_month(end))
     credits = _credits(db, org_id, start, next_month(end))
-    outputs = product_outputs(db, org_id)
+    linked = {sale.source_output_id for sale in lines} | {credit["source_output_id"] for credit in credits}
+    outputs = product_outputs(db, org_id, include={str(output_id) for output_id in linked if output_id})
     products = _products(db, org_id, lines, credits, outputs)
     costs = _Costs(
         db,
         org_id,
-        outputs={sale.source_output_id for sale in lines} | {credit["source_output_id"] for credit in credits},
+        outputs=linked,
         sold_lot_ids={item.id for sale in lines for item, _units in sale.batches},
         known_outputs={entry["source_output_id"] for entry in outputs},
     )
@@ -386,10 +387,7 @@ def _products(db: Session, org_id: UUID, lines, credits, outputs) -> dict:
         if mapping_ids
         else []
     )
-    products = mapped_products(db, org_id, mappings, outputs=outputs)
-    for mapping_id, product in products.items():
-        product["product_mapping_id"] = str(mapping_id) if product["needs_output"] else None
-    return products
+    return mapped_products(db, org_id, mappings, outputs=outputs)
 
 
 def _unmapped_total(unmapped, base_currency: str) -> dict:
@@ -493,11 +491,10 @@ def _credits(db: Session, org_id: UUID, start: date, end: date) -> list[dict]:
             amount = _ex_gst(SimpleNamespace(line_amount=amount, tax_amount=line_tax), inclusive)
         out.append(
             {
-                "product": mapping.biz_e_product_name,
                 "source_output_id": mapping.biz_e_source_output_id,
                 "mapping_id": mapping.id,
                 "date": note.date,
-                "reference": note.number or note.xero_credit_note_id,
+                "reference": note.number or "Unnumbered credit note",
                 "units": units,
                 "returned_units": returned_units,
                 "amount": amount,

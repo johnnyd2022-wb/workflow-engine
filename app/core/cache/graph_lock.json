@@ -59,9 +59,9 @@
       }
     },
     "sales_overview_analytics": {
-      "fingerprint": "ae3235b533b1c88e161c2db25ac0adde60d792e27333cd42e64a4026c868d6bf",
+      "fingerprint": "21cea74f956216ce39f4017a98194891922baa64fd05bdd36a4ce5ac15456714",
       "reviewed": {
-        "dispatch: .add(...) on an unknown receiver; app candidates that touch data: OperationalCaseEventRepository.add, OperationalCaseLinkRepository.add @ CRMService._top_mapped_products": {
+        "dispatch: .add(...) on an unknown receiver; app candidates that touch data: OperationalCaseEventRepository.add, OperationalCaseLinkRepository.add @ CRMService._rank_product_rows": {
           "calls": [
             "product['_codes'].add(row['item_code'])"
           ],
@@ -77,6 +77,30 @@
           "targets": [
             "app.features.crm.services.sales_sources:RevenueTotal.add"
           ]
+        },
+        "dispatch: .get(...) on an unknown receiver; app candidates that touch data: Store.get, FeatureSubscriptionRepository.get, XeroPendingConnectionRepository.get, XeroTokenRepository.get, SettingsRepository.get, TastingRepository.get, Config.get, AppClient.get, Knowledge.get, ReplayClient.get @ CRMService._rank_product_rows": {
+          "calls": [
+            "row.get('invoice_count', 0)",
+            "row.get('invoice_ids', ())"
+          ],
+          "reason": "The receiver is an in-memory dictionary returned by the invoice repository's declared query.",
+          "targets": []
+        },
+        "dispatch: .get(...) on an unknown receiver; app candidates that touch data: Store.get, FeatureSubscriptionRepository.get, XeroPendingConnectionRepository.get, XeroTokenRepository.get, SettingsRepository.get, TastingRepository.get, Config.get, AppClient.get, Knowledge.get, ReplayClient.get @ CRMService._top_customers_by_product": {
+          "calls": [
+            "row.get('needs_output', False)",
+            "row.get('product_mapping_id')",
+            "row.get('source_output_id')"
+          ],
+          "reason": "The receiver is an in-memory dictionary produced by _rank_product_rows.",
+          "targets": []
+        },
+        "dispatch: .update(...) on an unknown receiver; app candidates that touch data: CRMNoteRepository.update, CRMTaskRepository.update, ProductMappingRepository.update @ CRMService._rank_product_rows": {
+          "calls": [
+            "product['_invoices'].update(row.get('invoice_ids', ()))"
+          ],
+          "reason": "The receiver is the set literal created for each aggregate row. The update deduplicates invoice IDs in memory.",
+          "targets": []
         },
         "dynamic-call: key(...) (a value, not a known function) @ XeroInvoiceRepository._revenue_by": {
           "calls": [

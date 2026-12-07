@@ -285,12 +285,16 @@ class CRMService:
             start_date=start_date,
             end_date=end_date,
         )
-        top_products = self.invoice_repo.top_products_for_contact(
+        sales_rows = self.invoice_repo.top_products(
             contact_id=contact_id,
             org_id=org_id,
-            limit=8,
+            limit=None,
             start_date=start_date,
             end_date=end_date,
+        )
+        products, unmapped = self._rank_product_rows(org_id, sales_rows)
+        top_products = label_outputs(
+            self.db, org_id, self._rank_product_totals(products + unmapped, True)[:8], "description"
         )
         total_revenue = sum(float(row.get("total") or 0) for row in monthly)
         total_invoices = sum(int(row.get("invoice_count") or 0) for row in monthly)
@@ -947,6 +951,7 @@ class CRMService:
                 {
                     "product_name": identity["label"],
                     "source_output_id": identity["source_output_id"],
+                    "product_mapping_id": identity["product_mapping_id"],
                     "needs_output": identity["needs_output"],
                     "total_units": Decimal("0"),
                     "line_revenue": Decimal("0"),
@@ -962,6 +967,7 @@ class CRMService:
                 {
                     "product_name": identity["label"],
                     "source_output_id": identity["source_output_id"],
+                    "product_mapping_id": identity["product_mapping_id"],
                     "needs_output": identity["needs_output"],
                     "units": Decimal("0"),
                     "line_revenue": Decimal("0"),
@@ -1025,13 +1031,12 @@ class CRMService:
     ) -> list[dict]:
         descending = direction != "bottom"
         if entity == "customers_by_product":
-            return self.invoice_repo.customer_product_breakdown(
-                org_id,
-                limit=limit,
-                start_date=start_date,
-                end_date=end_date,
-                descending=descending,
+            rows = self.invoice_repo.customer_product_breakdown(
+                org_id, limit=None, start_date=start_date, end_date=end_date, include_invoice_ids=True
             )
+            products, unmapped = self._rank_product_rows(org_id, rows, by_contact=True)
+            ranked = self._rank_product_totals(products + unmapped, descending)[:limit]
+            return label_outputs(self.db, org_id, ranked, "description")
         if entity == "products":
             products, _, _ = self._top_mapped_products(
                 org_id,
@@ -1096,18 +1101,18 @@ class CRMService:
 
         Reads no workflows or stock (the Sales overview caches it): each product is labelled by its
         mapping's name, and callers relabel it live with ``product_identity.label_outputs``."""
+        raw_rows = self.invoice_repo.top_products(org_id, limit=None, start_date=start_date, end_date=end_date)
+        products, unmapped = self._rank_product_rows(org_id, raw_rows)
+        ranked = self._rank_product_totals(products, descending)
+        unmapped.sort(key=lambda item: item["total_revenue"], reverse=True)
+        return ranked[:limit], unmapped[:20], len(unmapped)
+
+    def _rank_product_rows(self, org_id: UUID, raw_rows: list[dict], *, by_contact: bool = False):
         config = self.traceability_repo.get_for_org(org_id)
         strict = True if config is None else bool(config.strict_mapping)
         mappings = self.mapping_repo.list_for_org(org_id)
-        raw_rows = self.invoice_repo.top_products(
-            org_id,
-            limit=None,
-            start_date=start_date,
-            end_date=end_date,
-            descending=True,
-        )
         identities = mapping_products(mappings)
-        products: dict[str, dict] = {}
+        products: dict[tuple[str | None, str], dict] = {}
         unmapped: list[dict] = []
         for row in raw_rows:
             match = SalesTraceabilityService._find_mapping(
@@ -1119,23 +1124,31 @@ class CRMService:
                 "total_qty": row["total_qty"],
                 "total_revenue": row["total_revenue"],
             }
+            contact = {}
+            if by_contact:
+                contact = {"contact_id": row["contact_id"], "contact_name": row["contact_name"]}
             if match is None:
+                if by_contact:
+                    entry.update(contact, invoice_count=row.get("invoice_count", 0))
                 unmapped.append(entry)
                 continue
 
             # By identity (wb NAMEID-MARGINS): the mapping's workflow output, never its name.
             identity = identities[match.id]
             product = products.setdefault(
-                identity["key"],
+                (contact.get("contact_id"), identity["key"]),
                 {
+                    **contact,
                     "description": identity["label"],
                     "source_output_id": identity["source_output_id"],
+                    "product_mapping_id": identity["product_mapping_id"],
                     "needs_output": identity["needs_output"],
                     "item_code": None,
                     "total_qty": Decimal("0"),
                     "total_revenue": Decimal("0"),
                     "xero_items": [],
                     "_codes": set(),
+                    "_invoices": set(),
                 },
             )
             # A Xero line can represent a case while the mapped product is counted
@@ -1144,22 +1157,54 @@ class CRMService:
             product["total_qty"] += Decimal(str(row["total_qty"])) * units_per_line
             product["total_revenue"] += Decimal(str(row["total_revenue"]))
             product["xero_items"].append(entry)
+            if by_contact:
+                product["_invoices"].update(row.get("invoice_ids", ()))
             if row["item_code"]:
                 product["_codes"].add(row["item_code"])
 
-        ranked_products = list(products.values())
-        ranked_products.sort(
-            key=lambda item: (item["total_revenue"], item["description"].casefold()), reverse=descending
-        )
-        for product in ranked_products:
+        for product in products.values():
+            invoice_ids = product.pop("_invoices")
+            if by_contact:
+                product["invoice_count"] = len(invoice_ids)
             product["item_code"] = ", ".join(sorted(product.pop("_codes"), key=str.casefold)) or None
             product["total_qty"] = float(product["total_qty"])
             product["total_revenue"] = float(product["total_revenue"])
             product["xero_items"].sort(
                 key=lambda item: ((item["item_code"] or "").casefold(), (item["description"] or "").casefold())
             )
-        unmapped.sort(key=lambda item: item["total_revenue"], reverse=True)
-        return ranked_products[:limit] if limit is not None else ranked_products, unmapped[:20], len(unmapped)
+        return list(products.values()), unmapped
+
+    @staticmethod
+    def _rank_product_totals(products: list[dict], descending: bool) -> list[dict]:
+        return sorted(
+            products,
+            key=lambda item: (item["total_revenue"], (item["description"] or "").casefold()),
+            reverse=descending,
+        )
+
+    def _top_customers_by_product(self, org_id: UUID, *, limit: int) -> list[dict]:
+        rows = self.invoice_repo.customer_product_breakdown(org_id, limit=None)
+        products, unmapped = self._rank_product_rows(org_id, rows, by_contact=True)
+        winners: dict[tuple, dict] = {}
+        for row in self._rank_product_totals(products + unmapped, True):
+            output_id = row.get("source_output_id")
+            mapping_id = row.get("product_mapping_id")
+            key = (output_id, mapping_id) if output_id or mapping_id else (row["item_code"], row["description"])
+            winners.setdefault(
+                key,
+                {
+                    "item_code": row["item_code"],
+                    "description": row["description"],
+                    "source_output_id": output_id,
+                    "product_mapping_id": mapping_id,
+                    "needs_output": row.get("needs_output", False),
+                    "top_customer_id": row["contact_id"],
+                    "top_customer_name": row["contact_name"],
+                    "top_customer_revenue": row["total_revenue"],
+                    "total_qty": row["total_qty"],
+                },
+            )
+        return list(winners.values())[:limit]
 
     def get_dashboard_overview(self, org_id: UUID) -> dict:
         """Home's live sales totals and open tasks, without Sales' analysis tables.
@@ -1221,6 +1266,10 @@ class CRMService:
         if previous_total:
             revenue_vs_last_month_pct = round(((current_total - previous_total) / previous_total) * 100, 1)
 
+        top_products = analytics["top_products"]
+        labelled_products = label_outputs(
+            self.db, org_id, top_products + analytics["top_customers_by_product"], "description"
+        )
         return {
             "current_month_revenue": current_total,
             "current_month_invoice_count": analytics["current_month_invoice_count"],
@@ -1228,14 +1277,14 @@ class CRMService:
             "outstanding_invoice_count": outstanding["invoice_count"],
             "revenue_vs_last_month_pct": revenue_vs_last_month_pct,
             # Cached by output id; labelled live, so a renamed workflow output shows its new name.
-            "top_products": label_outputs(self.db, org_id, analytics["top_products"], "description"),
+            "top_products": labelled_products[: len(top_products)],
             "unmapped_products": analytics["unmapped_products"],
             "unmapped_products_count": analytics["unmapped_products_count"],
             "product_sales_summary": analytics["product_sales_summary"],
             "top_customers": analytics["top_customers"],
             "authorised_customer_count": analytics["authorised_customer_count"],
             "contact_completeness": analytics["contact_completeness"],
-            "top_customers_by_product": analytics["top_customers_by_product"],
+            "top_customers_by_product": labelled_products[len(top_products) :],
             "monthly_trend": analytics["monthly_trend"],
             "open_tasks": [_serialise_task(task, db=self.db) for task in open_tasks],
             "overview_tasks": [_serialise_task(task, db=self.db) for task in overview_tasks],

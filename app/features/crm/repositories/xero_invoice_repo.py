@@ -506,6 +506,8 @@ class XeroInvoiceRepository:
         start_date: date | None = None,
         end_date: date | None = None,
         descending: bool = True,
+        *,
+        contact_id: UUID | None = None,
     ) -> list[dict]:
         total_revenue_expr = func.sum(XeroInvoiceLineItem.line_amount)
         q = (
@@ -523,6 +525,8 @@ class XeroInvoiceRepository:
                 XeroInvoice.status.in_(["AUTHORISED", "PAID"]),
             )
         )
+        if contact_id is not None:
+            q = q.filter(XeroInvoice.contact_id == contact_id)
         if start_date:
             q = q.filter(XeroInvoice.date >= start_date)
         if end_date:
@@ -597,50 +601,6 @@ class XeroInvoiceRepository:
         buckets = self._revenue_by(org_id, lambda day: day.strftime("%Y-%m"), *filters, credits=False)
         return [{"month": month, **buckets[month].as_json()} for month in sorted(buckets)]
 
-    def top_products_for_contact(
-        self,
-        contact_id: UUID,
-        org_id: UUID,
-        limit: int = 8,
-        start_date: date | None = None,
-        end_date: date | None = None,
-    ) -> list[dict]:
-        q = (
-            self.db.query(
-                XeroInvoiceLineItem.item_code,
-                XeroInvoiceLineItem.description,
-                func.sum(XeroInvoiceLineItem.quantity).label("total_qty"),
-                func.sum(XeroInvoiceLineItem.line_amount).label("total_revenue"),
-            )
-            .join(XeroInvoice, XeroInvoiceLineItem.invoice_id == XeroInvoice.id)
-            .filter(
-                XeroInvoice.org_id == org_id,
-                XeroInvoice.contact_id == contact_id,
-                XeroInvoiceLineItem.org_id == org_id,
-                XeroInvoice.invoice_type == "ACCREC",
-                XeroInvoice.status.in_(["AUTHORISED", "PAID"]),
-            )
-        )
-        if start_date:
-            q = q.filter(XeroInvoice.date >= start_date)
-        if end_date:
-            q = q.filter(XeroInvoice.date < end_date)
-        rows = (
-            q.group_by(XeroInvoiceLineItem.item_code, XeroInvoiceLineItem.description)
-            .order_by(func.sum(XeroInvoiceLineItem.line_amount).desc().nulls_last())
-            .limit(limit)
-            .all()
-        )
-        return [
-            {
-                "item_code": row.item_code,
-                "description": row.description,
-                "total_qty": float(row.total_qty or 0),
-                "total_revenue": float(row.total_revenue or 0),
-            }
-            for row in rows
-        ]
-
     def customer_sales_breakdown(
         self,
         org_id: UUID,
@@ -698,71 +658,6 @@ class XeroInvoiceRepository:
         )
         return int(count or 0)
 
-    def top_customers_by_product(
-        self,
-        org_id: UUID,
-        limit_products: int = 8,
-        start_date: date | None = None,
-        end_date: date | None = None,
-    ) -> list[dict]:
-        """Top customer per product (by line-item revenue)."""
-        from app.features.crm.models.xero_contact import XeroContact
-
-        q = (
-            self.db.query(
-                XeroInvoiceLineItem.item_code,
-                XeroInvoiceLineItem.description,
-                XeroInvoice.contact_id,
-                XeroContact.name.label("contact_name"),
-                func.sum(XeroInvoiceLineItem.line_amount).label("total_revenue"),
-                func.sum(XeroInvoiceLineItem.quantity).label("total_qty"),
-            )
-            .join(XeroInvoice, XeroInvoiceLineItem.invoice_id == XeroInvoice.id)
-            .join(XeroContact, XeroInvoice.contact_id == XeroContact.id)
-            .filter(
-                XeroInvoice.org_id == org_id,
-                XeroInvoiceLineItem.org_id == org_id,
-                XeroInvoice.invoice_type == "ACCREC",
-                XeroInvoice.status.in_(["AUTHORISED", "PAID"]),
-            )
-        )
-        if start_date:
-            q = q.filter(XeroInvoice.date >= start_date)
-        if end_date:
-            q = q.filter(XeroInvoice.date < end_date)
-
-        rows = (
-            q.group_by(
-                XeroInvoiceLineItem.item_code,
-                XeroInvoiceLineItem.description,
-                XeroInvoice.contact_id,
-                XeroContact.name,
-            )
-            .order_by(
-                XeroInvoiceLineItem.description.asc().nulls_last(),
-                func.sum(XeroInvoiceLineItem.line_amount).desc().nulls_last(),
-            )
-            .all()
-        )
-
-        best_by_product: dict[tuple[str, str], dict] = {}
-        for row in rows:
-            key = (row.item_code or "", row.description or "")
-            current = best_by_product.get(key)
-            total = float(row.total_revenue or 0)
-            if current is None or total > current["top_customer_revenue"]:
-                best_by_product[key] = {
-                    "item_code": row.item_code,
-                    "description": row.description,
-                    "top_customer_id": str(row.contact_id) if row.contact_id else None,
-                    "top_customer_name": row.contact_name,
-                    "top_customer_revenue": total,
-                    "total_qty": float(row.total_qty or 0),
-                }
-
-        ranked = sorted(best_by_product.values(), key=lambda x: x["top_customer_revenue"], reverse=True)
-        return ranked[:limit_products]
-
     def customer_product_breakdown(
         self,
         org_id: UUID,
@@ -770,6 +665,8 @@ class XeroInvoiceRepository:
         start_date: date | None = None,
         end_date: date | None = None,
         descending: bool = True,
+        *,
+        include_invoice_ids: bool = False,
     ) -> list[dict]:
         from app.features.crm.models.xero_contact import XeroContact
 
@@ -793,6 +690,8 @@ class XeroInvoiceRepository:
                 XeroInvoice.status.in_(["AUTHORISED", "PAID"]),
             )
         )
+        if include_invoice_ids:
+            q = q.add_columns(func.array_agg(func.distinct(XeroInvoice.id)).label("invoice_ids"))
         if start_date:
             q = q.filter(XeroInvoice.date >= start_date)
         if end_date:
@@ -816,6 +715,7 @@ class XeroInvoiceRepository:
                 "total_qty": float(row.total_qty or 0),
                 "total_revenue": float(row.total_revenue or 0),
                 "invoice_count": int(row.invoice_count or 0),
+                **({"invoice_ids": row.invoice_ids} if include_invoice_ids else {}),
             }
             for row in rows
         ]

@@ -90,7 +90,7 @@ def test_home_sales_totals_and_tasks_are_live_isolated_and_constant_query_count(
     monkeypatch.setattr(service, "get_overview", forbidden)
     monkeypatch.setattr(service.task_repo, "list_for_org", forbidden)
     monkeypatch.setattr(service.invoice_repo, "customer_sales_breakdown", forbidden)
-    monkeypatch.setattr(service.invoice_repo, "top_customers_by_product", forbidden)
+    monkeypatch.setattr(service, "_top_customers_by_product", forbidden)
     statements = []
 
     def capture(conn, cursor, statement, parameters, context, executemany):

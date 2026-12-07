@@ -127,9 +127,9 @@
       // One product per workflow output (NAMEID-MARGINS): grouped by its id, never by its name, so two
       // same-named products stay apart. A mapping with no output is its own product. The label shows.
       var byProduct = Object.create(null);
-      rows.forEach(function (r) {
+      rows.forEach(function (r, index) {
         var key = r.source_output_id ? 'output:' + r.source_output_id
-          : r.product_mapping_id ? 'mapping:' + r.product_mapping_id : 'name:' + r.product;
+          : r.product_mapping_id ? 'mapping:' + r.product_mapping_id : 'row:' + index;
         (byProduct[key] = byProduct[key] || []).push(r);
       });
       Object.keys(byProduct)

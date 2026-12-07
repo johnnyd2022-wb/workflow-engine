@@ -166,7 +166,7 @@ class XeroSalesSource:
         out: list[SaleLine] = []
         unmapped: list[UnmappedLine] = []
         for invoice in invoices:
-            reference = invoice.invoice_number or invoice.xero_invoice_id
+            reference = invoice.invoice_number or "Unnumbered invoice"
             inclusive = _tax_inclusive(invoice, by_invoice.get(invoice.id, []))
             for index, line in enumerate(by_invoice.get(invoice.id, [])):
                 quantity = _decimal(line.quantity)
