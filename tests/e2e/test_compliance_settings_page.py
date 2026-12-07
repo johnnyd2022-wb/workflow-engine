@@ -66,6 +66,8 @@ def test_a_section_saves_only_itself_and_keeps_what_others_set(clients, browser)
     _set_up(client)
     page = _open(browser, client)
     try:
+        rules = [{"match_type": "contains", "pattern": "Gin"}]
+        assert client.put("/api/compliant/nz-alcohol/abv-rules", json={"rules": rules}).status_code == 200
         page.locator("#licence input[name='liquor_licence_reference']").fill("LIQ/OFF/2026/114")
         evidence = page.locator("#evidence")
         evidence.locator("input[name='require_core_source_refs']").check()
@@ -76,6 +78,7 @@ def test_a_section_saves_only_itself_and_keeps_what_others_set(clients, browser)
         assert not settings.get("liquor_licence_reference")
         # A check's own review interval, set on its page, survives.
         assert settings["np3_check_review_intervals"] == {"allergen-management": 3}
+        assert settings["abv_product_rules"] == rules
         expect(page.locator("#licence input[name='liquor_licence_reference']")).to_have_value("LIQ/OFF/2026/114")
     finally:
         page.close()

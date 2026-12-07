@@ -94,6 +94,7 @@
       council_name: next.council_name || null,
       trade_waste_consent_reference: next.consent || null,
       settings: next.settings,
+      preserve_abv_rules: true,
     };
   }
   function adopt(profile) {

@@ -265,9 +265,12 @@ def test_both_abv_writes_check_output_ownership_and_keep_existing_stale_rules(or
 
         own.outputs = []
         db.commit()
-        assert client.put(profile_url, json={"settings": {"alcohol_product_types": ["spirits"]}}).status_code == 200
+        settings = {"alcohol_product_types": ["spirits"]}
+        assert client.put(profile_url, json={"settings": settings, "preserve_abv_rules": True}).status_code == 200
         assert _rules(db, o.id) == [valid]
         assert client.put(abv_url, json={"rules": [valid]}).status_code == 200
+        assert client.put(profile_url, json={"settings": settings}).status_code == 200
+        assert "abv_product_rules" not in ComplianceService(db).get_profile(o.id).settings
     finally:
         _cleanup(db, other.id)
 

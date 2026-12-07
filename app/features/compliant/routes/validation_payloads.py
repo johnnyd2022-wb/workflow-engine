@@ -167,6 +167,7 @@ class ComplianceProfileInput(JsonInput):
     council_name: CleanText | None = Field(default=None, max_length=255)
     trade_waste_consent_reference: CleanText | None = Field(default=None, max_length=255)
     settings: ComplianceSettings = Field(default_factory=ComplianceSettings)
+    preserve_abv_rules: bool = False
 
 
 class ComplianceRecordInput(ReportInput):

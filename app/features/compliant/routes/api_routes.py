@@ -62,7 +62,6 @@ api_bp = Blueprint("compliant_api", __name__)
 
 # Settings owned by separate forms survive profile updates that omit them.
 _SUBFEATURE_SETTINGS = (
-    ABV_RULES_SETTING,
     "excise_frequency",
     "excise_tracking_from",
     "stocktake_frequency",
@@ -606,6 +605,7 @@ def update_profile():
         data = read_json(ComplianceProfileInput).model_dump(mode="json", exclude_unset=True)
     except InvalidInputError as exc:
         return exc.response()
+    preserve_abv_rules = data.pop("preserve_abv_rules", False)
     settings = data.get("settings")
     if settings is not None:
         check_intervals = settings.get("np3_check_review_intervals")
@@ -618,8 +618,8 @@ def update_profile():
             return jsonify({"error": workflow_settings_error}), 400
     if settings is not None:
         # Settings owned by their own screens (ABV rules, excise) survive a save of the
-        # main configuration form, which doesn't send them; they're only changed when a
-        # request includes them.
+        # main configuration form. Replay clients can still replace the ABV rules by
+        # omitting them from a full profile snapshot.
         existing = getattr(_service().get_profile(_org_id()), "settings", None) or {}
         if ABV_RULES_SETTING in settings:
             error = validate_abv_output_ids(
@@ -633,6 +633,8 @@ def update_profile():
         for key in _SUBFEATURE_SETTINGS:
             if key not in settings and key in existing:
                 settings[key] = existing[key]
+        if preserve_abv_rules and ABV_RULES_SETTING not in settings and ABV_RULES_SETTING in existing:
+            settings[ABV_RULES_SETTING] = existing[ABV_RULES_SETTING]
         data = {**data, "settings": settings}
     profile = _service().upsert_profile(_org_id(), data)
     log_action("update", "compliance_profile", profile.id, {"enabled": profile.enabled})
