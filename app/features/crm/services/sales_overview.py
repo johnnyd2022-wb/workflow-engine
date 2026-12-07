@@ -41,7 +41,7 @@ def _month_starts(today: date) -> tuple[date, date, date]:
         "xero_invoice_line_items",
         "xero_invoices",
     ),
-    version=1,
+    version=2,  # top products keyed by workflow output (NAMEID-MARGINS)
     requires=("sales.view",),
 )
 def sales_overview_analytics(session, org_id: UUID, *, today: date) -> dict:

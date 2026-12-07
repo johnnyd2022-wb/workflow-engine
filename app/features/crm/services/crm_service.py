@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.backend.event_writer import EventWriter
 from app.core.db.models.inventory_item import InventoryItem, InventoryType
 from app.core.db.models.step import Step
+from app.core.services.product_identity import label_outputs, mapped_products, mapping_products
 from app.core.utils.time import utc_now
 from app.features.crm.repositories.crm_task_repo import CRMNoteRepository, CRMTaskRepository
 from app.features.crm.repositories.product_mapping_repo import ProductMappingRepository
@@ -903,6 +904,7 @@ class CRMService:
         rows = self.invoice_repo.customer_product_breakdown(
             org_id, limit=None, start_date=start_date, end_date=end_date
         )
+        identities = mapped_products(self.db, org_id, mappings)
         customers: dict[str, dict] = {}
         products: dict[str, dict] = {}
         unmapped_revenue = Decimal("0")
@@ -927,7 +929,9 @@ class CRMService:
             quantity = Decimal(str(row["total_qty"])) * int(mapping.units_per_line or 1)
             revenue = Decimal(str(row["total_revenue"]))
             customer_id = row["contact_id"]
-            product_key = mapping.biz_e_product_name.casefold()
+            # By identity (wb NAMEID-MARGINS): the mapping's workflow output, never its name.
+            identity = identities[mapping.id]
+            product_key = identity["key"]
             customer = customers.setdefault(
                 customer_id,
                 {
@@ -941,7 +945,9 @@ class CRMService:
             product = products.setdefault(
                 product_key,
                 {
-                    "product_name": mapping.biz_e_product_name,
+                    "product_name": identity["label"],
+                    "source_output_id": identity["source_output_id"],
+                    "needs_output": identity["needs_output"],
                     "total_units": Decimal("0"),
                     "line_revenue": Decimal("0"),
                     "customers": {},
@@ -953,7 +959,13 @@ class CRMService:
             product["line_revenue"] += revenue
             customer_product = customer["products"].setdefault(
                 product_key,
-                {"product_name": mapping.biz_e_product_name, "units": Decimal("0"), "line_revenue": Decimal("0")},
+                {
+                    "product_name": identity["label"],
+                    "source_output_id": identity["source_output_id"],
+                    "needs_output": identity["needs_output"],
+                    "units": Decimal("0"),
+                    "line_revenue": Decimal("0"),
+                },
             )
             product_customer = product["customers"].setdefault(
                 customer_id,
@@ -1028,7 +1040,7 @@ class CRMService:
                 end_date=end_date,
                 descending=descending,
             )
-            return products
+            return label_outputs(self.db, org_id, products, "description")
         return self.invoice_repo.customer_sales_breakdown(
             org_id,
             top_n=limit,
@@ -1080,6 +1092,10 @@ class CRMService:
         end_date: date | None = None,
         descending: bool = True,
     ) -> tuple[list[dict], list[dict], int]:
+        """Mapped products ranked by revenue, one per workflow output (wb NAMEID-MARGINS).
+
+        Reads no workflows or stock (the Sales overview caches it): each product is labelled by its
+        mapping's name, and callers relabel it live with ``product_identity.label_outputs``."""
         config = self.traceability_repo.get_for_org(org_id)
         strict = True if config is None else bool(config.strict_mapping)
         mappings = self.mapping_repo.list_for_org(org_id)
@@ -1090,6 +1106,7 @@ class CRMService:
             end_date=end_date,
             descending=True,
         )
+        identities = mapping_products(mappings)
         products: dict[str, dict] = {}
         unmapped: list[dict] = []
         for row in raw_rows:
@@ -1106,11 +1123,14 @@ class CRMService:
                 unmapped.append(entry)
                 continue
 
-            key = match.biz_e_product_name.casefold()
+            # By identity (wb NAMEID-MARGINS): the mapping's workflow output, never its name.
+            identity = identities[match.id]
             product = products.setdefault(
-                key,
+                identity["key"],
                 {
-                    "description": match.biz_e_product_name,
+                    "description": identity["label"],
+                    "source_output_id": identity["source_output_id"],
+                    "needs_output": identity["needs_output"],
                     "item_code": None,
                     "total_qty": Decimal("0"),
                     "total_revenue": Decimal("0"),
@@ -1207,7 +1227,8 @@ class CRMService:
             "outstanding_receivables": outstanding["total"],
             "outstanding_invoice_count": outstanding["invoice_count"],
             "revenue_vs_last_month_pct": revenue_vs_last_month_pct,
-            "top_products": analytics["top_products"],
+            # Cached by output id; labelled live, so a renamed workflow output shows its new name.
+            "top_products": label_outputs(self.db, org_id, analytics["top_products"], "description"),
             "unmapped_products": analytics["unmapped_products"],
             "unmapped_products_count": analytics["unmapped_products_count"],
             "product_sales_summary": analytics["product_sales_summary"],

@@ -59,7 +59,7 @@
       }
     },
     "sales_overview_analytics": {
-      "fingerprint": "9aa198ebaf5ae19cfad8371732c63cb47950fcf7118dc4bc168b2c43a10d6b67",
+      "fingerprint": "ae3235b533b1c88e161c2db25ac0adde60d792e27333cd42e64a4026c868d6bf",
       "reviewed": {
         "dispatch: .add(...) on an unknown receiver; app candidates that touch data: OperationalCaseEventRepository.add, OperationalCaseLinkRepository.add @ CRMService._top_mapped_products": {
           "calls": [

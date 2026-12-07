@@ -124,10 +124,19 @@
       els.note.hidden = true;
       if (!rows.length) return;
       summary(total(rows), rows, body);
-      var byProduct = Object.create(null); // product names are data: "constructor" is a valid one
-      rows.forEach(function (r) { (byProduct[r.product] = byProduct[r.product] || []).push(r); });
+      // One product per workflow output (NAMEID-MARGINS): grouped by its id, never by its name, so two
+      // same-named products stay apart. A mapping with no output is its own product. The label shows.
+      var byProduct = Object.create(null);
+      rows.forEach(function (r) {
+        var key = r.source_output_id ? 'output:' + r.source_output_id
+          : r.product_mapping_id ? 'mapping:' + r.product_mapping_id : 'name:' + r.product;
+        (byProduct[key] = byProduct[key] || []).push(r);
+      });
       Object.keys(byProduct)
-        .map(function (name) { return { name: name, rows: byProduct[name], t: total(byProduct[name]) }; })
+        .map(function (key) {
+          var first = byProduct[key][0];
+          return { name: first.product, needsOutput: !!first.needs_output, rows: byProduct[key], t: total(byProduct[key]) };
+        })
         .sort(function (a, b) { return (b.t.revenue || 0) - (a.t.revenue || 0); })
         .forEach(function (p) { els.list.appendChild(product(p)); });
     }
@@ -205,6 +214,10 @@
       }
       head.appendChild(nums);
       if (p.t.status !== 'actual') head.appendChild(el('span', 'mg-flag', STATUS[p.t.status]));
+      if (p.needsOutput) {
+        // Its Xero mapping names no workflow output: no batch average is borrowed by name.
+        head.appendChild(el('span', 'mg-flag', 'Choose its product in Batch matching'));
+      }
       li.appendChild(head);
       var detail = el('div', 'mg-product__detail');
       detail.hidden = true;

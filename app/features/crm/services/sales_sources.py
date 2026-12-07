@@ -35,6 +35,8 @@ class SaleLine:
     # The workflow output the product mapping sells (wb NAMEID-FIFO): the product's identity.
     # None when the mapping names no output yet; product_name is display text only.
     source_output_id: UUID | None = None
+    # The mapping that matched the line: totals key on it when it names no output (NAMEID-MARGINS).
+    product_mapping_id: UUID | None = None
 
 
 @dataclass
@@ -198,6 +200,7 @@ class XeroSalesSource:
                         reference=reference,
                         product_name=match.biz_e_product_name,
                         source_output_id=match.biz_e_source_output_id,
+                        product_mapping_id=match.id,
                         units=quantity * int(match.units_per_line or 1),
                         batches=batches,
                         revenue=_ex_gst(line, inclusive),
