@@ -19,6 +19,7 @@ from app.core.db.models.execution import Execution
 from app.core.db.models.execution_step import ExecutionStep
 from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.step import Step
+from app.features.compliance_checks.checks.lot_output import lots_by_output
 from app.features.compliance_checks.routes.corechecks import CheckResult
 from app.observability import get_logger
 
@@ -100,10 +101,6 @@ def _add_duration(dt: datetime, value: int, unit: str) -> datetime:
     return dt + timedelta(days=value)
 
 
-def _normalize(s: str | None) -> str:
-    return ((s or "").strip()).lower()
-
-
 def _get_custom_expiry_config(output: dict) -> dict | None:
     """Return custom_expiry config dict if enabled and valid, else None.
 
@@ -152,7 +149,7 @@ def run_output_expiry_check(org_id: UUID, session: Session) -> CheckResult:
     """
     Find inventory items produced by steps with custom expiry that are expired or near-expiry.
     Traverses completed execution steps, reads step.outputs[].extra_data.custom_expiry,
-    matches items by source_execution_step_id and output name/unit, evaluates expiry date.
+    matches items by source execution step and output ID, and evaluates expiry dates.
     """
     # Filter in Postgres before loading execution history and its JSON. Like the
     # ready-date check, only steps with an expiry rule can contribute findings.
@@ -186,14 +183,9 @@ def run_output_expiry_check(org_id: UUID, session: Session) -> CheckResult:
         .filter(InventoryItem.source_execution_step_id.in_(step_ids))
         .all()
     )
-    inventory_map: dict[tuple[UUID, str, str], list[InventoryItem]] = {}
+    inventory_by_step: dict[UUID, list[InventoryItem]] = {}
     for item in inventory_items:
-        key = (
-            item.source_execution_step_id,
-            _normalize(item.name or ""),
-            (item.unit or "").strip(),
-        )
-        inventory_map.setdefault(key, []).append(item)
+        inventory_by_step.setdefault(item.source_execution_step_id, []).append(item)
 
     for es in execution_steps:
         if not es.step:
@@ -207,7 +199,8 @@ def run_output_expiry_check(org_id: UUID, session: Session) -> CheckResult:
         if not completed_dt:
             continue
 
-        for out_def in step_outputs:
+        inventory_by_output = lots_by_output(step_outputs, inventory_by_step.get(es.id, []))
+        for output_index, out_def in enumerate(step_outputs):
             if not isinstance(out_def, dict):
                 continue
             config = _get_custom_expiry_config(out_def)
@@ -215,15 +208,13 @@ def run_output_expiry_check(org_id: UUID, session: Session) -> CheckResult:
                 continue
             mode = config.get("mode")
             out_name = (out_def.get("name") or "").strip()
-            out_unit = (out_def.get("unit") or "").strip()
             if not out_name:
                 continue
 
             if len(output_expiry_items) >= MAX_EXPIRY_ITEMS:
                 break
 
-            # Look up inventory from preloaded map (step_id, normalized_name, trimmed unit)
-            items = inventory_map.get((es.id, _normalize(out_name), out_unit.strip()), [])
+            items = inventory_by_output.get(output_index, [])
 
             now = datetime.now(UTC) - timedelta(hours=CLOCK_SKEW_BUFFER_HOURS)
 
