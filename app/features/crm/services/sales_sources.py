@@ -35,6 +35,8 @@ class SaleLine:
     # The workflow output the product mapping sells (wb NAMEID-FIFO): the product's identity.
     # None when the mapping names no output yet; product_name is display text only.
     source_output_id: UUID | None = None
+    # The mapping that matched the line: totals key on it when it names no output (NAMEID-MARGINS).
+    product_mapping_id: UUID | None = None
 
 
 @dataclass
@@ -164,7 +166,7 @@ class XeroSalesSource:
         out: list[SaleLine] = []
         unmapped: list[UnmappedLine] = []
         for invoice in invoices:
-            reference = invoice.invoice_number or invoice.xero_invoice_id
+            reference = invoice.invoice_number or "Unnumbered invoice"
             inclusive = _tax_inclusive(invoice, by_invoice.get(invoice.id, []))
             for index, line in enumerate(by_invoice.get(invoice.id, [])):
                 quantity = _decimal(line.quantity)
@@ -198,6 +200,7 @@ class XeroSalesSource:
                         reference=reference,
                         product_name=match.biz_e_product_name,
                         source_output_id=match.biz_e_source_output_id,
+                        product_mapping_id=match.id,
                         units=quantity * int(match.units_per_line or 1),
                         batches=batches,
                         revenue=_ex_gst(line, inclusive),

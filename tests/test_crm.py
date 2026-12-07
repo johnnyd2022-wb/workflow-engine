@@ -27,6 +27,7 @@ from app.core.db.models.task_board_lane import TaskBoardLane  # noqa: F401 - reg
 from app.core.db.repositories.organisation_repo import OrganisationRepository
 from app.core.db.repositories.user_repo import UserRepository
 from app.core.security.auth_service import AuthService
+from tests.product_outputs import output_for
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -133,12 +134,14 @@ def test_overview_sales_summaries_cover_all_authorised_sales(db, org):
                 ProductMapping(
                     org_id=org.id,
                     biz_e_product_name="Wildflower Gin",
+                    biz_e_source_output_id=output_for(db, org.id, "Wildflower Gin"),
                     xero_description_pattern="Wildflower Gin",
                     match_type="exact",
                 ),
                 ProductMapping(
                     org_id=org.id,
                     biz_e_product_name="Tonic Water",
+                    biz_e_source_output_id=output_for(db, org.id, "Tonic Water"),
                     xero_description_pattern="Tonic Water",
                     match_type="exact",
                 ),
@@ -184,12 +187,23 @@ def test_mapped_product_quantities_use_pack_size():
                 {"item_code": "BOTTLE", "description": "Gin bottle", "total_qty": 1, "total_revenue": 12},
             ]
 
+    gin = uuid4()  # both mappings sell one workflow output (NAMEID-MARGINS)
     mappings = [
         SimpleNamespace(
-            xero_description_pattern="Case of gin", match_type="exact", biz_e_product_name="Gin", units_per_line=6
+            id=uuid4(),
+            xero_description_pattern="Case of gin",
+            match_type="exact",
+            biz_e_product_name="Gin",
+            biz_e_source_output_id=gin,
+            units_per_line=6,
         ),
         SimpleNamespace(
-            xero_description_pattern="Gin bottle", match_type="exact", biz_e_product_name="Gin", units_per_line=1
+            id=uuid4(),
+            xero_description_pattern="Gin bottle",
+            match_type="exact",
+            biz_e_product_name="Gin",
+            biz_e_source_output_id=gin,
+            units_per_line=1,
         ),
     ]
     service = CRMService.__new__(CRMService)
@@ -222,6 +236,13 @@ def org(db):
     o = org_repo.create_org(f"CRM Test Org {uuid4()}")
     db.commit()
     yield o
+    from app.core.db.models.process import Process
+    from app.core.db.models.step import Step
+
+    db.rollback()
+    # Products declared by tests (tests/product_outputs.output_for) are workflows of this org.
+    for model in (Step, Process):
+        db.query(model).filter(model.org_id == o.id).delete(synchronize_session=False)
     db.query(Organisation).filter(Organisation.id == o.id).delete(synchronize_session=False)
     db.commit()
 
@@ -1594,10 +1615,12 @@ class TestCRMAnalyticsAPI:
 
         alpha = self._customer(db, org, "Alpha Store")
         bravo = self._customer(db, org, "Bravo Store")
+        gin = output_for(db, org.id, "Gin")
         db.add(
             ProductMapping(
                 org_id=org.id,
                 biz_e_product_name="Gin",
+                biz_e_source_output_id=gin,
                 xero_description_pattern="Gin bottle",
                 match_type="exact",
                 units_per_line=1,
@@ -1607,6 +1630,7 @@ class TestCRMAnalyticsAPI:
             ProductMapping(
                 org_id=org.id,
                 biz_e_product_name="Gin",
+                biz_e_source_output_id=gin,
                 xero_description_pattern="Gin case",
                 match_type="exact",
                 units_per_line=6,
@@ -1788,11 +1812,44 @@ class TestCRMAnalyticsAPI:
         assert pairs() == [("Alpha", "Gin", 200.0, 2.0), ("Bravo", "Gin", 150.0, 1.0), ("Alpha", "Tonic", 100.0, 10.0)]
         assert pairs(direction="bottom", limit=1) == [("Alpha", "Tonic", 100.0, 10.0)]
 
+    def test_customer_product_rankings_merge_mapped_aliases_and_count_distinct_invoices(self, app_client, db, org):
+        from app.features.crm.services.crm_service import CRMService
+
+        output_id = output_for(db, org.id, "House Gin")
+        for alias in ("Gin single", "Gin case"):
+            created = app_client.post(
+                "/api/crm/product-mappings",
+                json={
+                    "biz_e_product_name": "House Gin",
+                    "biz_e_source_output_id": str(output_id),
+                    "xero_description_pattern": alias,
+                    "match_type": "exact",
+                },
+            )
+            assert created.status_code in (200, 201)
+        alpha = self._customer(db, org, "Alpha")
+        bravo = self._customer(db, org, "Bravo")
+        on = date(2025, 2, 10)
+        self._invoice(db, org, alpha, on, [("Gin single", 1, 110), ("Gin case", 1, 100)])
+        self._invoice(db, org, bravo, on, [("Gin single", 1, 160)])
+        db.commit()
+
+        rows = self._rankings(app_client, entity="customers_by_product", start_date="2025-01-01").get_json()["rankings"]
+        assert [(row["source_output_id"], row["total_revenue"], row["invoice_count"]) for row in rows] == [
+            (str(output_id), 210.0, 1),
+            (str(output_id), 160.0, 1),
+        ]
+        winners = CRMService(db).get_overview(org.id)["top_customers_by_product"]
+        assert [(row["source_output_id"], row["top_customer_id"], row["top_customer_revenue"]) for row in winners] == [
+            (str(output_id), str(alpha.id), 210.0),
+        ]
+
     def test_rankings_products_group_xero_lines_under_the_mapped_product(self, app_client, db, org):
         created = app_client.post(
             "/api/crm/product-mappings",
             json={
                 "biz_e_product_name": "Wildflower Gin",
+                "biz_e_source_output_id": str(output_for(db, org.id, "Wildflower Gin")),
                 "xero_description_pattern": "Wildflower Gin 700ml",
                 "match_type": "exact",
             },
@@ -1914,7 +1971,12 @@ class TestCRMAnalyticsAPI:
         # ranking if it leaked; the two orgs' lines alone would sum to 9100 rather than 100.
         created = app_client.post(
             "/api/crm/product-mappings",
-            json={"biz_e_product_name": "Gin", "xero_description_pattern": "Gin", "match_type": "exact"},
+            json={
+                "biz_e_product_name": "Gin",
+                "biz_e_source_output_id": str(output_for(db, org.id, "Gin")),
+                "xero_description_pattern": "Gin",
+                "match_type": "exact",
+            },
             content_type="application/json",
         )
         assert created.status_code in (200, 201)

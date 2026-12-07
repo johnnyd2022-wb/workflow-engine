@@ -35,6 +35,7 @@ def _report():
         "rows": [
             {
                 "product": "Limoncello",
+                "source_output_id": "7bc393c1-8fa2-5f47-ae5d-8ee87e2542e6",
                 "month": "2026-01",
                 "units": 4,
                 "revenue": 100,
@@ -81,6 +82,7 @@ def _report():
             },
             {
                 "product": "Limoncello",
+                "source_output_id": "7bc393c1-8fa2-5f47-ae5d-8ee87e2542e6",
                 "month": "2026-02",
                 "units": 3,
                 "revenue": 80,
@@ -229,6 +231,7 @@ def test_a_product_named_like_a_built_in_still_reports(margins_user, page, app_u
     """Review r5: product names are data; "constructor" must not break grouping."""
     row = {
         "product": "constructor",
+        "source_output_id": "2eb72e63-84bd-5f75-860a-8b6fdf75e995",
         "month": "2026-01",
         "units": 1,
         "revenue": 10,
@@ -241,7 +244,12 @@ def test_a_product_named_like_a_built_in_still_reports(margins_user, page, app_u
         "cost_status": "actual",
         "lines": [],
     }
-    body = {"from": "2026-01", "to": "2026-01", "currency": "NZD", "rows": [row, dict(row, product="__proto__")]}
+    body = {
+        "from": "2026-01",
+        "to": "2026-01",
+        "currency": "NZD",
+        "rows": [row, dict(row, product="__proto__", source_output_id="247befeb-138a-4218-bfbc-b4e0ed116579")],
+    }
     page.route("**/api/core/costing/margins**", lambda route: route.fulfill(json=body))
     page.goto(app_url + PAGE)
     page.locator("[data-margins-root][aria-busy='false']").wait_for()
@@ -255,6 +263,7 @@ def test_a_products_revenue_says_which_months_it_covers(margins_user, page, app_
     def row(month, revenue):
         return {
             "product": "Gin",
+            "source_output_id": "50c0a9b0-8a44-5957-9b5e-4479c0226c00",
             "month": month,
             "units": 1,
             "revenue": revenue,
@@ -307,3 +316,14 @@ def test_staff_without_compliance_get_words_not_a_customs_link(fresh_user, page,
         db.rollback()
         db.query(User).filter(User.id == UUID(user["user_id"])).update({"custom_role_id": None})
         db.commit()
+
+
+def test_margin_rows_without_identity_are_never_grouped_by_display_name(margins_user, page, app_url):
+    body = _report()
+    for row in body["rows"]:
+        row.pop("source_output_id")
+    page.route("**/api/core/costing/margins**", lambda route: route.fulfill(json=body))
+
+    page.goto(f"{app_url}{PAGE}")
+
+    expect(page.locator(".mg-product")).to_have_count(2)
