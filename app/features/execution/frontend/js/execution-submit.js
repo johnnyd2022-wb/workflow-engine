@@ -194,17 +194,14 @@
         : function () {
             return null;
           };
-    var getOutputId =
-      window.getExecutionOutputId ||
-      function (o) {
-        return o && o.id ? String(o.id) : 'out-' + (o && o.name ? String(o.name).replace(/\s+/g, '-') : 'unknown');
-      };
+    var getOutputKey = window.getExecutionOutputFormKey;
+    var outputLabels = window.getExecutionOutputLabels(allStepOutputs);
 
-    (allStepOutputs || []).forEach(function (outputDef) {
+    allStepOutputs.forEach(function (outputDef, index) {
       var ce = (outputDef.extra_data || {}).custom_expiry;
       if (!ce || !ce.enabled || (ce.mode || '') !== 'set_at_execution') return;
-      var outName = (outputDef.name || '').trim();
-      var outId = getOutputId(outputDef);
+      var outName = outputLabels[index];
+      var outId = getOutputKey(outputDef, index);
       var box = Array.from(modal.querySelectorAll('.execute-output-expiry-input')).find(function (b) {
         return (b.dataset.outputId || '').trim() === outId;
       });
@@ -248,11 +245,11 @@
       }
     });
 
-    (allStepOutputs || []).forEach(function (outputDef) {
+    allStepOutputs.forEach(function (outputDef, index) {
       var rd = (outputDef.extra_data || {}).ready_date;
       if (!rd || !rd.enabled || (rd.mode || '') !== 'set_at_execution') return;
-      var outName = (outputDef.name || '').trim();
-      var outputId = getOutputId(outputDef);
+      var outName = outputLabels[index];
+      var outputId = getOutputKey(outputDef, index);
       var payload =
         typeof window.collectExecutionOutputReadyDatePayload === 'function'
           ? window.collectExecutionOutputReadyDatePayload(modal, outputId)
@@ -272,7 +269,7 @@
         var ce2 = (od.extra_data || {}).custom_expiry;
         if (!rd2 || !rd2.enabled || (rd2.mode || '') !== 'set_at_execution') continue;
         if (!ce2 || !ce2.enabled || (ce2.mode || '') !== 'set_at_execution') continue;
-        var oid = getOutputId(od);
+        var oid = getOutputKey(od, ei);
         var readyPayload =
           typeof window.collectExecutionOutputReadyDatePayload === 'function'
             ? window.collectExecutionOutputReadyDatePayload(modal, oid)
@@ -285,7 +282,7 @@
         var expiryIso =
           expiryPayload && expiryPayload.mode === 'datetime' && expiryPayload.expiry_at ? expiryPayload.expiry_at : null;
         if (readyIso && expiryIso) {
-          var oname = (od.name || '').trim();
+          var oname = outputLabels[ei];
           var erResult = window.ExpiryReadyDateValidation.validateExpiryAfterReadyDates(oname, readyIso, expiryIso);
           if (!erResult.valid) errs.push(erResult.message || 'Output "' + oname + '": expiry must be after ready date.');
         }
@@ -578,33 +575,38 @@
       // First, collect variable outputs (user-entered quantities). Always include each variable output
       // so reconciliation selection (untracked_item_id) is never dropped when quantity is empty.
       const outputInputs = modal.querySelectorAll('.execute-output-quantity-input');
-      const variableOutputNames = new Set();
-      const getOutputIdForPayload = window.getExecutionOutputId || function(o) { return (o && o.id) ? String(o.id) : ('out-' + (o && o.name ? String(o.name).replace(/\s+/g, '-') : 'unknown')); };
+      // Outputs already collected, by definition (never by name: a step can have two outputs
+      // of one name, wb NAMEID-STEP-OUTPUTS).
+      const collectedOutputDefs = new Set();
+      const outputDefsByKey = new Map();
+      allStepOutputs.forEach((output, index) => {
+        if (output.requires_execution_confirmation !== false && output.is_variable !== false) {
+          outputDefsByKey.set(window.getExecutionOutputFormKey(output, index), output);
+        }
+      });
       outputInputs.forEach(input => {
         const outputId = (input.dataset.outputId || '').trim();
-        if (!outputId) return;
-        const outputDef = allStepOutputs.find(o => getOutputIdForPayload(o) === outputId);
+        const outputDef = outputDefsByKey.get(outputId);
         if (!outputDef) return;
+        // This output's own fields: the ones drawn in the same section as its quantity.
+        const outputSection = input.closest('.execute-output-section') || input.parentElement;
         const name = outputDef.name;
         let quantity = parseFloat(input.value);
         if (isNaN(quantity) || quantity < 0) {
           quantity = outputDef && (outputDef.quantity != null) ? parseFloat(outputDef.quantity) : 0;
           if (isNaN(quantity) || quantity < 0) quantity = 0;
         }
-        const reconcileInput = Array.from(modal.querySelectorAll('.execute-reconcile-untracked-value')).find(function(el) {
-          return (el.dataset.outputId || '').trim() === outputId;
-        });
+        const reconcileInput = outputSection ? outputSection.querySelector('.execute-reconcile-untracked-value') : null;
         const untrackedItemId = (reconcileInput && reconcileInput.value && reconcileInput.value.trim()) ? reconcileInput.value.trim() : null;
         const outPayload = {
           name: name,
           quantity: quantity,
-          unit: (outputDef ? (outputDef.unit || 'units') : 'units').trim()
+          unit: (outputDef.unit || 'units').trim(),
+          output_id: outputDef.id ? String(outputDef.id) : null
         };
         if (untrackedItemId) outPayload.untracked_item_id = untrackedItemId;
-        // Part-filled remainder -> Library stock in mL (plan 1.2).
-        const libraryInput = Array.from(modal.querySelectorAll('.execute-output-library-input')).find(function(el) {
-          return (el.dataset.outputId || '').trim() === outputId;
-        });
+        // Part-filled remainder -> Library stock in mL (plan 1.2), from this output's own field.
+        const libraryInput = outputSection ? outputSection.querySelector('.execute-output-library-input') : null;
         if (libraryInput && libraryInput.value.trim() !== '') outPayload.library_remainder_ml = libraryInput.value.trim();
         // If expiry is set during execution, capture operator selection for backend persistence (logic in core-api.js)
         if (typeof window.applyExecutionOutputExpiryToPayload === 'function') {
@@ -614,18 +616,20 @@
           window.applyExecutionOutputReadyDateToPayload(modal, outputId, outputDef, outPayload);
         }
         actualOutputs.push(outPayload);
-        variableOutputNames.add(name);
+        collectedOutputDefs.add(outputDef);
       });
       
       // Then, add static outputs (use step definition quantities)
       allStepOutputs.forEach(outputDef => {
         // Skip if already added as variable output
-        if (!variableOutputNames.has(outputDef.name)) {
-          actualOutputs.push({
+        if (!collectedOutputDefs.has(outputDef)) {
+          const staticPayload = {
             name: outputDef.name,
             quantity: outputDef.quantity || 0,
-            unit: outputDef.unit || 'units'
-          });
+            unit: outputDef.unit || 'units',
+            output_id: outputDef.id ? String(outputDef.id) : null
+          };
+          actualOutputs.push(staticPayload);
         }
       });
       
