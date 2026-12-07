@@ -51,6 +51,52 @@ def _cleanup(db, org):
     db.commit()
 
 
+def test_trace_can_read_new_output_recorded_by_an_older_client(db, flask_app):  # noqa: F811
+    org, client = _admin_client(db, flask_app)
+    output_id = uuid4()
+    try:
+        url = _workflow(db, org.id, [{"id": str(output_id), "name": "Gin", "quantity": 5, "unit": "bottles"}])
+        response = _complete(client, url, [{"name": "Gin", "quantity": 5, "unit": "bottles"}])
+        assert response.status_code == 200, response.data
+        (lot,) = _lots(db, org.id)
+        assert lot.source_output_id == output_id
+
+        trace = client.get(f"/api/core/inventory/trace-backward/{lot.id}")
+        assert trace.status_code == 200, trace.data
+        assert trace.get_json()["traced_item"]["step_data"]["recorded_output"] == {
+            "matched": True,
+            "quantity": 5,
+            "unit": "bottles",
+        }
+    finally:
+        _cleanup(db, org)
+
+
+def test_trace_reads_an_output_id_sent_in_another_uuid_spelling(db, flask_app):  # noqa: F811
+    """A client may send the declared id as 32-character hex; the step accepts it, so the
+    recorded row must carry the canonical id the lot carries (NAMEID-SOURCEMAP-HISTORY)."""
+    org, client = _admin_client(db, flask_app)
+    output_id = uuid4()
+    try:
+        url = _workflow(db, org.id, [{"id": str(output_id), "name": "Gin", "quantity": 5, "unit": "bottles"}])
+        response = _complete(
+            client, url, [{"name": "Gin", "quantity": 5, "unit": "bottles", "output_id": output_id.hex}]
+        )
+        assert response.status_code == 200, response.data
+        (lot,) = _lots(db, org.id)
+        assert lot.source_output_id == output_id
+
+        trace = client.get(f"/api/core/inventory/trace-backward/{lot.id}")
+        assert trace.status_code == 200, trace.data
+        assert trace.get_json()["traced_item"]["step_data"]["recorded_output"] == {
+            "matched": True,
+            "quantity": 5,
+            "unit": "bottles",
+        }
+    finally:
+        _cleanup(db, org)
+
+
 def test_two_same_named_outputs_each_keep_their_own_library_stock(db, flask_app):  # noqa: F811
     org, client = _admin_client(db, flask_app)
     first, second = uuid4(), uuid4()

@@ -10,6 +10,7 @@ current stock, and the legacy item borrowed the "Old Gin" row by name.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import pytest
@@ -17,6 +18,7 @@ from playwright.sync_api import expect
 
 from tests.dag_traversal_helpers import build_same_name_outputs
 from tests.e2e.conftest import assert_clean_page, attach_probe, login_through_ui
+from tests.uuid_text import UUID_RE
 
 pytestmark = pytest.mark.e2e
 
@@ -71,7 +73,50 @@ def test_produced_cards_show_each_outputs_own_recorded_quantity(same_name_chain)
     expect(legacy.locator(".sm-item-card__summary")).to_contain_text("1 bottles in stock")
 
     # No UUID anywhere in the visible timeline.
-    text = entry.inner_text()
-    for item_id in ids.values():
-        assert item_id not in text
+    assert not UUID_RE.search(entry.inner_text())
+    page.get_by_role("tab", name="Recall").click()
+    output_cell = page.locator(".sm-recall-table td").nth(1)
+    expect(output_cell).to_contain_text("Gin (1 of 2)")
+    expect(output_cell).to_contain_text("Gin (2 of 2)")
+    assert_clean_page(page)
+
+
+def test_steps_with_the_same_display_name_stay_separate(traced_chain):
+    from app.core.db import db_session
+    from app.core.db.models.inventory_item import InventoryItem
+
+    page, dag, _user = traced_chain
+    db = db_session()
+    db.get(InventoryItem, dag["f1_id"]).source_step_name = "Step1"
+    db.commit()
+
+    page.goto("/core/sourcemap")
+    page.locator(".sm-browse-card", has_text="R1").click()
+    page.get_by_role("tab", name="Timeline").click()
+    entry = page.locator(".sm-timeline-entry").first
+    entry.locator(".sm-timeline-expand-btn").click()
+
+    expect(entry.locator(".sm-tl-step-header")).to_have_text(["Step1", "Step1"])
+    second_step = entry.locator(".sm-tl-step-section").nth(1)
+    expect(second_step.locator(".sm-item-card__name")).to_have_text(["W1", "F1"])
+
+    page.get_by_role("tab", name="Recall").click()
+    table = page.locator(".sm-recall-table")
+    expect(table.locator("th")).to_have_text(["Batch code", "Step1 (1 of 2)", "Step1 (2 of 2)"])
+    expect(table.locator("td").nth(1)).to_contain_text("W1")
+    expect(table.locator("td").nth(2)).to_contain_text("F1")
+    assert_clean_page(page)
+
+
+def test_temporal_connected_nodes_render_a_label_without_a_uuid(same_name_chain):
+    page, _ids = same_name_chain
+    page.goto("/core/sourcemap")
+    page.locator(".sm-browse-card", has_text="Spirit").click()
+    expect(page.locator(".sm-impact-header__item-name")).to_have_text("Spirit")
+    tomorrow = (datetime.now(UTC) + timedelta(days=1)).date()
+    page.get_by_label("Replay date").fill(tomorrow.isoformat())
+    page.locator("#sm-temporal-apply").click()
+
+    expect(page.locator(".sm-temporal-node__name").get_by_text("Related record", exact=True).first).to_be_visible()
+    assert not UUID_RE.search(page.locator(".sm-temporal-grid").inner_text())
     assert_clean_page(page)

@@ -13,10 +13,12 @@ The Source Map page renders ``recorded_output`` (``sourcemap.js``); before this 
 ``actual_outputs`` for the first row with the item's name.
 """
 
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
+from app.core.db.models.execution_step import ExecutionStep
+from app.core.db.models.inventory_item import InventoryItem
 from app.features.traceability.dagtraversal import recorded_output_row
 from tests.dag_traversal_helpers import build_same_name_outputs
 from tests.test_traceability import app_client, org, user  # noqa: F401 - shared fixtures
@@ -81,6 +83,33 @@ class TestTracePayloadRecordedOutput:
         assert items[produced["renamed"]]["extra_data"]["variable_output"]["quantity"] == 7
         assert "variable_output" not in items[produced["legacy"]]["extra_data"]
 
+    def test_historical_uuid_spelling_and_existing_prompts(self, app_client, db, produced):  # noqa: F811
+        item = db.get(InventoryItem, UUID(produced["gin_b"]))
+        step = db.get(ExecutionStep, item.source_execution_step_id)
+        step.actual_outputs = [
+            {**row, "output_id": UUID(row["output_id"]).hex} if row.get("output_id") else row
+            for row in step.actual_outputs
+        ]
+        item.extra_data = {"execution_prompts": {"Batch number": "B-77"}}
+        db.commit()
+
+        response = app_client.get(f"/api/core/inventory/trace-graph/{produced['raw_id']}")
+        assert response.status_code == 200
+        traced = _by_id(response.get_json()["all_items"])[produced["gin_b"]]
+        assert traced["step_data"]["recorded_output"] == EXPECTED["gin_b"]
+        assert traced["extra_data"]["variable_output"]["quantity"] == 4
+
+    def test_variable_output_fallback_with_no_step_data_prompts(self, app_client, db, produced):  # noqa: F811
+        item = db.get(InventoryItem, UUID(produced["gin_b"]))
+        step = db.get(ExecutionStep, item.source_execution_step_id)
+        step.execution_data = {}
+        db.commit()
+
+        response = app_client.get(f"/api/core/inventory/trace-graph/{produced['raw_id']}")
+        assert response.status_code == 200
+        traced = _by_id(response.get_json()["all_items"])[produced["gin_b"]]
+        assert traced["extra_data"]["variable_output"]["quantity"] == 4
+
 
 class TestRecordedOutputRow:
     rows = [
@@ -89,19 +118,27 @@ class TestRecordedOutputRow:
         {"name": "Gin", "quantity": 3},
     ]
 
+    @staticmethod
+    def match(output_id, rows):
+        from app.features.traceability.dagtraversal import index_recorded_outputs
+
+        return recorded_output_row(output_id, index_recorded_outputs(rows))
+
     def test_matches_by_id_case_insensitively(self):
-        assert recorded_output_row("aaaaaaaa-0000-0000-0000-000000000001", self.rows)["quantity"] == 10
-        assert recorded_output_row("AAAAAAAA-0000-0000-0000-000000000002", self.rows)["quantity"] == 4
+        assert self.match("aaaaaaaa-0000-0000-0000-000000000001", self.rows)["quantity"] == 10
+        assert self.match("AAAAAAAA-0000-0000-0000-000000000002", self.rows)["quantity"] == 4
 
     def test_no_id_never_matches_by_name(self):
-        assert recorded_output_row(None, self.rows) is None
-        assert recorded_output_row("", self.rows) is None
+        assert self.match(None, self.rows) is None
+        assert self.match("", self.rows) is None
 
     def test_unknown_or_duplicated_id_is_unmatched(self):
-        assert recorded_output_row(str(uuid4()), self.rows) is None
-        dup = self.rows[:1] * 2
-        assert recorded_output_row("aaaaaaaa-0000-0000-0000-000000000001", dup) is None
+        assert self.match(str(uuid4()), self.rows) is None
+        first_id = UUID(self.rows[0]["output_id"])
+        dup = [self.rows[0], {**self.rows[0], "output_id": first_id.hex}]
+        assert self.match(first_id, dup) is None
 
     def test_tolerates_malformed_rows(self):
-        assert recorded_output_row("x", None) is None
-        assert recorded_output_row("x", ["junk", None, {"output_id": None}]) is None
+        output_id = uuid4()
+        assert self.match(output_id, None) is None
+        assert self.match(output_id, ["junk", None, {"output_id": None}]) is None

@@ -33,6 +33,9 @@ schemas:
         additionalProperties: true
         description: The step that made the lot, when it was made by one.
         properties:
+          step_id: {type: [string, "null"], format: uuid}
+          step_number: {type: integer}
+          process_id: {type: [string, "null"], format: uuid}
           completed_at: {type: [string, "null"]}
           actual_inputs: {type: [array, "null"], items: {type: object, additionalProperties: true}}
           actual_outputs: {type: [array, "null"], items: {type: object, additionalProperties: true}}

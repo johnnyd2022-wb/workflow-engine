@@ -2256,6 +2256,13 @@
                   "null"
                 ]
               },
+              "process_id": {
+                "format": "uuid",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "recorded_output": {
                 "description": "The quantity this lot's own output recorded when the step was completed, matched by output id, never by name. matched is false for older records with no output id (and for Library stock), so quantity and unit are null rather than borrowed from another output of the same name.",
                 "properties": {
@@ -2282,6 +2289,16 @@
                   "unit"
                 ],
                 "type": "object"
+              },
+              "step_id": {
+                "format": "uuid",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "step_number": {
+                "type": "integer"
               }
             },
             "type": [

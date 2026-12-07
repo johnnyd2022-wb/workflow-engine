@@ -69,25 +69,31 @@ _TRACE_METADATA_INTERNAL_KEYS = {
 }
 
 
-def recorded_output_row(source_output_id: Any, actual_outputs: Any) -> dict[str, Any] | None:
-    """The step's ``actual_outputs`` row that produced an item, matched by output id only.
-
-    An item's ``source_output_id`` names the step-output definition it was made from; each
-    recorded row carries that definition's id as ``output_id``. Exactly one row with the
-    item's id is a match. No id on the item or the rows (records from before output ids),
-    or two rows with one id, is no match: never fall back to the recorded name, which is
-    shared by same-named outputs and goes stale when an output is renamed
-    (wb NAMEID-SOURCEMAP-HISTORY).
-    """
-    if not source_output_id or not isinstance(actual_outputs, list):
+def _output_uuid(value: Any) -> UUID | None:
+    if isinstance(value, UUID):
+        return value
+    if not isinstance(value, str):
         return None
-    wanted = str(source_output_id).strip().lower()
-    rows = [
-        row
-        for row in actual_outputs
-        if isinstance(row, dict) and row.get("output_id") and str(row["output_id"]).strip().lower() == wanted
-    ]
-    return rows[0] if len(rows) == 1 else None
+    try:
+        return UUID(value.strip())
+    except ValueError:
+        return None
+
+
+def index_recorded_outputs(actual_outputs: Any) -> dict[UUID, dict[str, Any] | None]:
+    """Index recorded rows by output UUID. A repeated UUID is ambiguous."""
+    indexed = {}
+    if isinstance(actual_outputs, list):
+        for row in actual_outputs:
+            if isinstance(row, dict) and (output_id := _output_uuid(row.get("output_id"))) is not None:
+                indexed[output_id] = None if output_id in indexed else row
+    return indexed
+
+
+def recorded_output_row(source_output_id: Any, indexed_outputs: dict[UUID, dict | None]) -> dict[str, Any] | None:
+    """Find the recorded row for a lot using only its producing output UUID."""
+    output_id = _output_uuid(source_output_id)
+    return indexed_outputs.get(output_id) if output_id is not None else None
 
 
 def split_trace_prompts(execution_data: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
@@ -745,6 +751,7 @@ class DAGTracer:
             else []
         )
         steps_by_id = {s.id: s for s in steps}
+        outputs_by_step_id = {step.id: index_recorded_outputs(step.actual_outputs) for step in steps}
         executions = (
             self.session.query(Execution).filter(Execution.id.in_(exec_ids), Execution.org_id == self.org_id).all()
             if exec_ids
@@ -766,18 +773,19 @@ class DAGTracer:
                 continue
             extra = dict(item.extra_data) if item.extra_data else {}
             step = steps_by_id.get(item.source_execution_step_id) if item.source_execution_step_id else None
-            if step and not extra.get("execution_prompts") and step.execution_data:
-                prompts = {
-                    k: v
-                    for k, v in step.execution_data.items()
-                    if k not in _EXECUTION_PROMPTS_INTERNAL and v is not None and v != ""
-                }
-                if prompts:
-                    extra["execution_prompts"] = prompts
+            if step:
+                if not extra.get("execution_prompts") and step.execution_data:
+                    prompts = {
+                        k: v
+                        for k, v in step.execution_data.items()
+                        if k not in _EXECUTION_PROMPTS_INTERNAL and v is not None and v != ""
+                    }
+                    if prompts:
+                        extra["execution_prompts"] = prompts
                 if not extra.get("variable_inputs") and step.actual_inputs:
                     extra["variable_inputs"] = step.actual_inputs
-                if not extra.get("variable_output") and step.actual_outputs:
-                    match = recorded_output_row(item.source_output_id, step.actual_outputs)
+                if not extra.get("variable_output"):
+                    match = recorded_output_row(item.source_output_id, outputs_by_step_id[step.id])
                     if match:
                         extra["variable_output"] = match
             if step and step.execution_data and "batch_id" not in extra:
