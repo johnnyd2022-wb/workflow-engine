@@ -15,13 +15,14 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import text
 
+from app.core.db.models.api_idempotency_key import ApiIdempotencyKey
 from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.repositories.organisation_repo import OrganisationRepository
 from app.features.crm.models.sales_return import SalesReturn
 from app.features.crm.models.xero_contact import XeroContact
 from app.features.crm.models.xero_credit_note import XeroCreditNote
 from app.features.crm.models.xero_invoice import XeroInvoice
-from app.features.crm.services import sales_returns
+from app.features.crm.services import credit_note_returns, sales_returns
 from app.features.crm.services import xero_api_client as xero_api_client_module
 from app.features.crm.services.xero_sync_service import XeroSyncService
 from tests import test_crm as crm_fixtures
@@ -40,6 +41,7 @@ TWIN = "Harbour Liquor"
 def cleanup_contacts(db, org):
     yield
     db.rollback()
+    db.query(ApiIdempotencyKey).filter_by(org_id=org.id).delete(synchronize_session=False)
     db.query(SalesReturn).filter(SalesReturn.org_id == org.id).delete(synchronize_session=False)
     db.query(XeroInvoice).filter(XeroInvoice.org_id == org.id).delete(synchronize_session=False)
     db.query(XeroContact).filter(XeroContact.org_id == org.id).delete(synchronize_session=False)
@@ -176,6 +178,79 @@ def test_a_pick_that_contradicts_the_contact_id_is_refused(db, org, credited):  
         _record(db, org.id, credited, contact_id=low.id)
 
 
+def _invoice(db, org_id, contact, invoice_id="inv-1"):
+    db.add(
+        XeroInvoice(
+            org_id=org_id,
+            xero_invoice_id=invoice_id,
+            xero_tenant_id="tenant",
+            contact_id=contact.id,
+            xero_contact_id=contact.xero_contact_id,
+        )
+    )
+
+
+def test_sale_customer_conflicting_with_the_credit_is_refused(db, org, credited):  # noqa: F811
+    sale_customer, credit_customer = _twins(db, org.id)
+    _invoice(db, org.id, sale_customer)
+    credited["note"].xero_contact_id = credit_customer.xero_contact_id
+    db.commit()
+    lot_id = credited["lot"].id
+    before = _qty(db, lot_id)
+
+    with pytest.raises(sales_returns.ReturnConflictError, match="different customers"):
+        _record(db, org.id, credited)
+    db.rollback()
+    assert _qty(db, lot_id) == before
+    assert db.query(SalesReturn).filter_by(org_id=org.id).count() == 0
+
+
+def test_incomplete_allocated_invoices_do_not_supply_a_customer(db, org, credited):  # noqa: F811
+    contact, _ = _twins(db, org.id)
+    _invoice(db, org.id, contact)
+    credited["note"].contact = TWIN
+    credited["note"].allocated_invoice_ids = ["inv-1", "not-synced"]
+    db.commit()
+
+    with pytest.raises(sales_returns.ReturnNeedsCustomerError):
+        _record(db, org.id, credited)
+    db.rollback()
+
+
+def test_credit_return_replays_a_successful_partial_write(db, org, credited, app_client):  # noqa: F811
+    contact, _ = _twins(db, org.id)
+    credited["note"].contact = TWIN
+    db.commit()
+    payload = {
+        "credit_note_line_id": str(credited["line"].id),
+        "contact_id": str(contact.id),
+        "condition": "resaleable",
+        "quantity": "1",
+    }
+    headers = {"Idempotency-Key": str(uuid4())}
+    first = app_client.post("/api/crm/returns", json=payload, headers=headers)
+    replay = app_client.post("/api/crm/returns", json=payload, headers=headers)
+    assert first.status_code == replay.status_code == 201
+    assert replay.get_json() == first.get_json()
+    assert replay.headers["Idempotent-Replay"] == "true"
+    assert db.query(SalesReturn).filter_by(org_id=org.id).count() == 1
+
+
+def test_pending_choices_include_later_customers_and_exclude_suppliers(db, org, credited):  # noqa: F811
+    customer = _contact(db, org.id, name="Zulu Bottle Shop")
+    supplier = _contact(db, org.id, name="Aardvark Supplier")
+    supplier.is_customer = False
+    supplier.is_supplier = True
+    credited["note"].contact = "Old customer name"
+    db.add_all(XeroContact(org_id=org.id, name=f"Earlier customer {n}", source="bize") for n in range(201))
+    db.commit()
+
+    (item,) = credit_note_returns.pending(db, org.id)["items"]
+    assert str(customer.id) in {choice["id"] for choice in item["customer_choices"]}
+    with pytest.raises(LookupError, match="Customer not found"):
+        _record(db, org.id, credited, contact_id=supplier.id)
+
+
 def test_a_known_note_does_not_ask(db, org, credited, app_client):  # noqa: F811
     _low, high = _twins(db, org.id)
     credited["note"].contact, credited["note"].xero_contact_id = TWIN, high.xero_contact_id
@@ -226,7 +301,23 @@ def test_sync_stores_the_credit_notes_contact_id(db, org, user, monkeypatch):
         allocations=[],
         line_items=[],
     )
-    monkeypatch.setattr(xero_api_client_module.XeroAPIClient, "get_all_contacts", lambda self, **kw: [])
+    local = _contact(db, org.id, xero_id=None)
+    synced_contact_id = remote.contact.contact_id
+    xero_contact = SimpleNamespace(
+        contact_id=synced_contact_id,
+        name=TWIN,
+        phones=[],
+        addresses=[],
+        updated_date_utc=None,
+        first_name=None,
+        last_name=None,
+        email_address=None,
+        account_number=None,
+        contact_status="ARCHIVED",
+        is_customer=True,
+        is_supplier=False,
+    )
+    monkeypatch.setattr(xero_api_client_module.XeroAPIClient, "get_all_contacts", lambda self, **kw: [xero_contact])
     monkeypatch.setattr(xero_api_client_module.XeroAPIClient, "get_all_invoices", lambda self, **kw: [])
     monkeypatch.setattr(xero_api_client_module.XeroAPIClient, "fetch_all_credit_notes", lambda self, **kw: [remote])
     try:
@@ -238,6 +329,20 @@ def test_sync_stores_the_credit_notes_contact_id(db, org, user, monkeypatch):
         )
         assert note.xero_contact_id == "5b0c1a2e-0000-4000-8000-00000000c0de"
         assert note.contact == TWIN
+        db.refresh(local)
+        assert local.xero_contact_id is None
+        assert db.query(XeroContact).filter_by(org_id=org.id, xero_contact_id=synced_contact_id).one().id != local.id
+
+        changed = str(uuid4())
+        remote.contact.contact_id = changed
+        XeroSyncService(db).full_sync(org.id, user.id)
+        db.refresh(note)
+        assert note.xero_contact_id == changed
+
+        remote.contact.contact_id = None
+        XeroSyncService(db).full_sync(org.id, user.id)
+        db.refresh(note)
+        assert note.xero_contact_id == changed
     finally:
         db.rollback()
         db.query(XeroCreditNote).filter(XeroCreditNote.org_id == org.id).delete(synchronize_session=False)
@@ -276,6 +381,7 @@ def test_migration_backfills_only_from_a_stored_contact_id_and_reverses(db):
         ("name_only", "{}", "[]"),
         ("no_id_on_invoice", "{}", '["i-a", "i-d"]'),
         ("invoice_not_synced", "{}", '["i-a", "i-missing"]'),
+        ("another_xero_tenant", "{}", '["i-other"]'),
     )
     notes = {key: uuid4() for key, _raw, _inv in cases}
     with db.bind.connect() as conn:
@@ -290,14 +396,20 @@ def test_migration_backfills_only_from_a_stored_contact_id_and_reverses(db):
                     ),
                     {"id": org_id},
                 )
-                for inv, xc in (("i-a", "xc-1"), ("i-b", "xc-1"), ("i-c", "xc-2"), ("i-d", None)):
+                for inv, xc in (("i-a", "xc-1"), ("i-b", "xc-1"), ("i-c", "xc-2"), ("i-d", None), ("i-other", "xc-1")):
                     conn.execute(
                         text(
                             "INSERT INTO xero_invoices (id,org_id,xero_tenant_id,xero_invoice_id,xero_contact_id,"
                             "invoice_type,status,created_at,updated_at) "
-                            "VALUES (:id,:org,'t',:inv,:xc,'ACCREC','AUTHORISED',now(),now())"
+                            "VALUES (:id,:org,:tenant,:inv,:xc,'ACCREC','AUTHORISED',now(),now())"
                         ),
-                        {"id": uuid4(), "org": org_id, "inv": inv, "xc": xc},
+                        {
+                            "id": uuid4(),
+                            "org": org_id,
+                            "inv": inv,
+                            "xc": xc,
+                            "tenant": "other" if inv == "i-other" else "t",
+                        },
                     )
                 for key, raw, invoices in cases:
                     conn.execute(

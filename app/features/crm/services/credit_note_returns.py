@@ -35,13 +35,12 @@ def pending(session: Session, org_id: UUID, *, page: int = 1, page_size: int = 2
     )
     # wb NAMEID-RETURN-CONTACT: a note whose customer isn't known by Xero ContactID asks a person
     # to choose; the choices are fetched once per page, and only when some note needs them.
-    from app.features.crm.services.sales_returns import customer_choices, needs_customer
+    from app.features.crm.services.sales_returns import pending_customer_choices
 
-    waiting = {}
-    for _line, note, _mapping in rows:
-        if note.id not in waiting:
-            waiting[note.id] = needs_customer(session, org_id, note)
-    choices_for = {note.id: customer_choices(session, org_id, note) for _l, note, _m in rows if waiting[note.id]}
+    choices_for = {
+        note.id: pending_customer_choices(session, org_id, note)
+        for note in {note.id: note for _line, note, _mapping in rows}.values()
+    }
     items = []
     for line, note, mapping in rows:
         items.append(
@@ -60,8 +59,8 @@ def pending(session: Session, org_id: UUID, *, page: int = 1, page_size: int = 2
                 "line_amount": str(line.line_amount) if line.line_amount is not None else None,
                 "product_name": mapping.biz_e_product_name,
                 "returned": str(returned.get(line.id) or 0),
-                "needs_customer": waiting[note.id],
-                "customer_choices": choices_for.get(note.id, []),
+                "needs_customer": choices_for[note.id] is not None,
+                "customer_choices": choices_for[note.id] or [],
             }
         )
     return {"items": items, "page": page, "page_size": page_size, "total": total, "has_more": page * page_size < total}

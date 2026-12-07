@@ -43,6 +43,7 @@ CANDIDATES = """
       ) AS allocated(xero_invoice_id)
       LEFT JOIN xero_invoices AS inv
         ON inv.org_id = cn.org_id
+       AND inv.xero_tenant_id = cn.xero_tenant_id
        AND inv.xero_invoice_id = allocated.xero_invoice_id
      WHERE cn.xero_contact_id IS NULL
        AND coalesce(cn.raw_fields->>'contact_id', '') = ''

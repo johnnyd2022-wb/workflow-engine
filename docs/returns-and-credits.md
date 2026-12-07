@@ -30,7 +30,8 @@ How Biz-E handles goods that come back from a customer (go-live item GL-P01). It
 The return goes on the customer the credit note is for in Xero (its ContactID), or the customer on
 the credited invoice. Biz-E never matches a customer by name: when Xero hasn't told it which customer
 (an older credit note, or a customer not synced yet), the line shows a **Customer** list and asks you
-to choose. Two customers with the same name are told apart by email and Xero status.
+to choose. Two customers with the same name are told apart by email and Xero status. If the credit
+note and sale identify different customers, check the records in Xero before recording the return.
 
 From a customer's page you can do the same without a credit note: open the invoice, press **Record a
 return**, pick the product (Biz-E shows how many of each sale line can still come back) and save.

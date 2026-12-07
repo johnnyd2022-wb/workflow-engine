@@ -179,7 +179,10 @@ window.CRMAPI = (function () {
       method: 'POST', body: { note },
     });
   }
-  async function recordCustomerReturn(data) { return request('/returns', { method: 'POST', body: data }); }
+  async function recordCustomerReturn(data, idempotencyKey) {
+    const headers = idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {};
+    return request('/returns', { method: 'POST', body: data, headers });
+  }
   async function getReturnPlaces() { return request('/returns/places'); }
   async function getCustomerReturns(contactId) { return request(`/returns?contact_id=${encodeURIComponent(contactId)}`); }
   async function getReturnableSaleLines(xeroInvoiceId) { return request(`/invoices/${encodeURIComponent(xeroInvoiceId)}/returnable`); }

@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 from playwright.sync_api import expect
 
+from app.core.db.models.api_idempotency_key import ApiIdempotencyKey
 from app.core.db.models.audit_log import AuditLog
 from app.core.db.models.organisation import Organisation
 from app.core.db.models.user import User
@@ -43,6 +44,7 @@ def org(db):
     db.query(XeroCreditNote).filter(XeroCreditNote.org_id == organisation.id).delete(synchronize_session=False)
     db.query(ProductMapping).filter(ProductMapping.org_id == organisation.id).delete(synchronize_session=False)
     db.query(AuditLog).filter(AuditLog.org_id == organisation.id).delete(synchronize_session=False)
+    db.query(ApiIdempotencyKey).filter_by(org_id=organisation.id).delete(synchronize_session=False)
     db.query(User).filter(User.org_id == organisation.id).delete(synchronize_session=False)
     db.query(Organisation).filter(Organisation.id == organisation.id).delete(synchronize_session=False)
     db.commit()

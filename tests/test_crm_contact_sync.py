@@ -280,7 +280,7 @@ def test_a_contact_xero_never_got_is_created_with_all_its_details_on_its_next_ed
     assert sent["addresses"][0]["line1"] == "PO Box 12"
 
 
-def test_the_pull_links_a_contact_also_made_in_xero_instead_of_duplicating_it(db, org, xero, monkeypatch):
+def test_the_pull_keeps_same_name_contacts_separate(db, org, xero, monkeypatch):
     from app.features.crm.services.xero_sync_service import XeroSyncService
 
     _connect(db, org.id)
@@ -305,11 +305,12 @@ def test_the_pull_links_a_contact_also_made_in_xero_instead_of_duplicating_it(db
     monkeypatch.setattr(xero_api_client_module.XeroAPIClient, "get_all_invoices", lambda self, **kw: [])
     assert XeroSyncService(db).full_sync(org.id, triggered_by="test").success
 
-    rows = db.query(XeroContact).filter(XeroContact.org_id == org.id).all()
-    assert len(rows) == 1
     db.refresh(contact)
-    assert contact.xero_contact_id == "xero-made-by-hand"
-    assert contact.email_address == "sales@southerncross.example"
+    assert contact.source == "bize"
+    assert contact.xero_contact_id is None and contact.email_address is None
+    synced = db.query(XeroContact).filter_by(org_id=org.id, xero_contact_id="xero-made-by-hand").one()
+    assert synced.id != contact.id and synced.source == "xero"
+    assert synced.email_address == "sales@southerncross.example"
 
 
 # ─── When Xero cannot take it ───────────────────────────────────────────────

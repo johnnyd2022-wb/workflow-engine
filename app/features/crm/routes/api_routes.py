@@ -9,6 +9,7 @@ from flask import Blueprint, Response, abort, g, jsonify, request, send_file
 from urllib3.exceptions import HTTPError as Urllib3HTTPError
 from xero_python.exceptions import OpenApiException
 
+from app.core.backend.idempotency import idempotent_write
 from app.core.backend.tasks import (
     TaskError,
     assign_task_to_lane,
@@ -412,6 +413,7 @@ def list_returnable_sale_lines(xero_invoice_id: str):
 
 @api_bp.route("/api/crm/returns", methods=["POST"])
 @requires_auth
+@idempotent_write("customer_return")
 def record_customer_return():
     """GL-P01b: record what physically came back. Only this moves stock; a credit note never does."""
     from datetime import date
@@ -445,7 +447,7 @@ def record_customer_return():
     try:
         ret = record_return(
             session,
-            UUID(g.org_id),
+            g.current_org_id,
             UUID(g.user_id),
             condition=str(data.get("condition") or ""),
             quantity=data.get("quantity"),

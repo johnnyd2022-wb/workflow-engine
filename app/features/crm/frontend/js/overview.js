@@ -209,6 +209,7 @@ function crmOverview() {
       this.pendingReturnBusyId = item.line_id;
       this.pendingReturnErrors = { ...this.pendingReturnErrors, [item.line_id]: '' };
       try {
+        form.idempotencyKey ||= crypto.randomUUID();
         await CRMAPI.recordCustomerReturn({
           credit_note_line_id: item.line_id,
           quantity: form.quantity,
@@ -217,7 +218,7 @@ function crmOverview() {
           note: form.note,
           location_id: form.location_id || null,
           contact_id: item.needs_customer ? form.contact_id : null,
-        });
+        }, form.idempotencyKey);
         // Not deleted: the template still reads this form until the reloaded list replaces the line.
         this.returnForms[item.line_id].stale = true;
         await this.loadPendingReturns(true);
