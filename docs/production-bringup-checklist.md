@@ -127,15 +127,16 @@ files. It currently assumes a local target, so before pointing it at production:
       (`require_admin_2fa` is ignored outside local/test), and the replay signs in as an
       admin with no authenticator. This needs a deliberate answer: a one-off bootstrap
       window, or a replay path that can complete 2FA.
-- [ ] The timestamp-correction scripts refuse any organisation other than `Whistlebird Ltd`
-      by name; keep that name.
+- [ ] Pass the target UUID with `--org-id` on replay and timestamp correction. Confirmed reset
+      also requires the independently verified disposable UUID in
+      `WHISTLEBIRD_DISPOSABLE_ORG_ID` and the original disposable tenant name.
 - [ ] `--confirm` resets the tenant. On production, only ever run it for the first load.
       Later additions use `--resume`, which adds new history without resetting.
 
 After the replay:
 
 - [ ] Connect Xero in the app with the production Xero app, then sync.
-- [ ] Run `scripts/whistlebird_replay_correct_timestamps.py --sales-only` so synced sales are
+- [ ] Run `scripts/whistlebird_replay_correct_timestamps.py --sales-only --org-id <id>` so synced sales are
       dated to their invoices rather than the sync.
 - [ ] Each admin enrols in 2FA at first sign-in.
 

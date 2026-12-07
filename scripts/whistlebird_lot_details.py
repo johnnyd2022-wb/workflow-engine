@@ -28,9 +28,9 @@ Like the timestamp pass this is internal tooling for the disposable demo tenant,
 replay (`whistlebird_rebuild_api.py` does), and it is idempotent, so it can also be run on its own
 against an existing tenant without a reset:
 
-    uv run python scripts/whistlebird_lot_details.py plan   --target-url postgresql://...
-    uv run python scripts/whistlebird_lot_details.py apply  --target-url postgresql://...
-    uv run python scripts/whistlebird_lot_details.py verify --target-url postgresql://...
+    uv run python scripts/whistlebird_lot_details.py plan   --target-url postgresql://... --org-id <id>
+    uv run python scripts/whistlebird_lot_details.py apply  --target-url postgresql://... --org-id <id>
+    uv run python scripts/whistlebird_lot_details.py verify --target-url postgresql://... --org-id <id>
 
 It never overwrites a batch code someone already set, and it only writes non-quantity columns, so
 stock levels and the audit trail are untouched.
@@ -52,7 +52,6 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Connection
 
 sys.path.insert(0, str(Path(__file__).parent))
-import whistlebird_migration as wm  # noqa: E402
 
 _PRODUCED_TYPES = ("work_in_progress", "final_product")
 _PROCESS_KEYS = ("producing_process_id", "producing_process_name")
@@ -111,11 +110,15 @@ def production_lot_code(batch_label: str | None, label_batch: Any) -> str | None
     return label or None
 
 
-def _org_id(conn: Connection, org_name: str) -> UUID:
-    org_id = conn.execute(text("SELECT id FROM organisations WHERE name = :name"), {"name": org_name}).scalar()
-    if org_id is None:
-        raise LotDetailsError(f"organisation {org_name!r} does not exist")
-    return org_id
+def _org_id(conn: Connection, org_id: Any) -> Any:
+    """The target organisation's id, after checking it exists. Selected by id, never by name."""
+    try:
+        org_uuid = UUID(str(org_id))
+    except ValueError as exc:
+        raise LotDetailsError(f"not an organisation id: {org_id!r}") from exc
+    if conn.execute(text("SELECT id FROM organisations WHERE id = :id"), {"id": org_uuid}).scalar() is None:
+        raise LotDetailsError(f"no organisation has id {org_uuid}")
+    return org_uuid
 
 
 def _consuming_processes(conn: Connection, org_id: UUID) -> dict[UUID, dict[UUID, str]]:
@@ -235,28 +238,21 @@ def apply_plan(conn: Connection, org_id: UUID, plan: LotDetailsPlan) -> None:
         )
 
 
-def _require_test_tenant(org_name: str) -> None:
-    if org_name != wm.WHISTLEBIRD_ORG_NAME:
-        raise LotDetailsError(f"lot details may only be written for {wm.WHISTLEBIRD_ORG_NAME!r}, not {org_name!r}")
-
-
-def plan_for_target(target_url: str, org_name: str) -> LotDetailsPlan:
-    _require_test_tenant(org_name)
+def plan_for_target(target_url: str, org_id: Any) -> LotDetailsPlan:
     engine = create_engine(target_url)
     try:
         with engine.connect() as conn:
-            return plan_lot_details(conn, _org_id(conn, org_name))
+            return plan_lot_details(conn, _org_id(conn, org_id))
     finally:
         engine.dispose()
 
 
-def apply_lot_details(target_url: str, org_name: str) -> dict[str, Any]:
+def apply_lot_details(target_url: str, org_id: Any) -> dict[str, Any]:
     """Plan and write in one transaction; a rerun finds nothing left to do."""
-    _require_test_tenant(org_name)
     engine = create_engine(target_url)
     try:
         with engine.begin() as conn:
-            org_id = _org_id(conn, org_name)
+            org_id = _org_id(conn, org_id)
             plan = plan_lot_details(conn, org_id)
             apply_plan(conn, org_id, plan)
     finally:
@@ -264,13 +260,12 @@ def apply_lot_details(target_url: str, org_name: str) -> dict[str, Any]:
     return plan.summary()
 
 
-def verify_lot_details(target_url: str, org_name: str) -> dict[str, Any]:
+def verify_lot_details(target_url: str, org_id: Any) -> dict[str, Any]:
     """Read-only. Each figure is a count of lots still missing something the history proves; expect 0."""
-    _require_test_tenant(org_name)
     engine = create_engine(target_url)
     try:
         with engine.connect() as conn:
-            org_id = _org_id(conn, org_name)
+            org_id = _org_id(conn, org_id)
             plan = plan_lot_details(conn, org_id)
             consumers = _consuming_processes(conn, org_id)
             tags = dict(
@@ -302,7 +297,7 @@ def _arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=("plan", "apply", "verify"))
     parser.add_argument("--target-url", default=os.environ.get("BIZE_MIGRATION_DATABASE_URL"))
-    parser.add_argument("--org-name", default=wm.WHISTLEBIRD_ORG_NAME)
+    parser.add_argument("--org-id", required=True, help="Target organisation UUID (the admin console shows it).")
     args = parser.parse_args(argv)
     if not args.target_url:
         parser.error("--target-url is required (or set BIZE_MIGRATION_DATABASE_URL)")
@@ -313,11 +308,11 @@ def main(argv: list[str] | None = None) -> int:
     args = _arguments(argv)
     try:
         if args.command == "plan":
-            report: dict[str, Any] = plan_for_target(args.target_url, args.org_name).summary()
+            report: dict[str, Any] = plan_for_target(args.target_url, args.org_id).summary()
         elif args.command == "apply":
-            report = apply_lot_details(args.target_url, args.org_name)
+            report = apply_lot_details(args.target_url, args.org_id)
         else:
-            report = verify_lot_details(args.target_url, args.org_name)
+            report = verify_lot_details(args.target_url, args.org_id)
     except LotDetailsError as exc:
         print(exc, file=sys.stderr)
         return 1

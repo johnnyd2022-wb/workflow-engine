@@ -440,7 +440,7 @@ legacy DB, not keep depending on it. Moved all 17 (the original 9 plus the 8 abo
 they're never double-purchased across both sources.  `build_import_verification` was
 updated to match (drops `purchases_gns` from its expected-count sources and pools NGS
 from the manifest too when `include_replay_ngs_purchases=True`). The ORM-direct
-`--rebuild-whistlebird-test` path is untouched and still reads `purchases_gns` directly --
+`--rebuild-whistlebird-ltd` path is untouched and still reads `purchases_gns` directly --
 it's the lesser-preferred pathway already documented as missing the dedicated-NGS
 behaviour, not the one this independence was requested for.
 
@@ -460,7 +460,7 @@ real `_enrich_ingredient_codes` bug the first live run caught, and the botanical
 backfill it also needed). Summary: `ProductionBatch.pending_steps` + a manifest step spec
 of `{"pending": true}` lets a batch be imported with only the steps that have really
 happened completed, leaving the rest genuinely PENDING in the target -- same as a real
-user mid-process. Only the API-replay path supports this; `--rebuild-whistlebird-test`
+user mid-process. Only the API-replay path supports this; `--rebuild-whistlebird-ltd`
 skips a pending batch entirely rather than falsely complete it.
 
 Verified against a full reset -> replay (684 events) -> timestamp-correction ->
@@ -479,10 +479,11 @@ source of truth: `docs/whistlebird-np3-evidence-source.json`.
 **Workflow**
 
 1. Enter evidence in the app (text and selections only).
-2. `uv run python scripts/whistlebird_np3.py snapshot --target-url ...` writes it into the
+2. `uv run python scripts/whistlebird_np3.py snapshot --target-url ... --org-id <id>` writes it into the
    manifest (`--dry-run` first to see what changes). Commit the JSON.
-3. `scripts/replay_whistlebird.sh --confirm` derives the local target database
-   connection and rebuilds Whistlebird Ltd through the API. Use
+3. `scripts/replay_whistlebird.sh --org-id <id> --confirm` derives the local target database
+   connection and rebuilds Whistlebird Ltd through the API. Set
+   `WHISTLEBIRD_DISPOSABLE_ORG_ID` from the verified disposable tenant in the admin console. Use
    `--discard-unsnapshotted-np3` only when intentionally replacing NP3 evidence
    that has not been snapshotted into the committed manifest. It rebuilds
    everything: ensure tenant -> admin password -> scoped reset -> workflows -> Compliant
@@ -494,11 +495,13 @@ marker. A committed step continues without resending the inventory mutation. Oth
 the command stops with the event and request path, and a recovery command:
 
 ```bash
-scripts/replay_whistlebird.sh --resume
+scripts/replay_whistlebird.sh --org-id <id> --resume
 ```
 
-Resume skips tenant reset, workflow creation and Compliant setup, then runs the replay,
-timestamp passes and verification. It preserves unsnapshotted evidence. It cannot be
+Resume uses the existing admin password and workflow tags, then runs the replay,
+timestamp passes and verification. It preserves unsnapshotted evidence. If a pre-tagging
+import is missing workflow keys, run `whistlebird_migration.py --setup-workflows --org-id <id>`
+first to adopt its uniquely matched workflows. It cannot be
 combined with `--confirm`. The existing narrow limitation still applies: interruption
 after creating an execution but before its first step records `batch_ref` can leave an
 empty, unmarked execution. Verification detects the extra incomplete steps; a confirmed
@@ -612,7 +615,7 @@ clone the repository, start the app, run `scripts/whistlebird_rebuild_api.py`.
   (or connects to the URL) first, so an unreadable source stops the run instead of leaving a
   wiped tenant.
 - **Not converted.** The older ORM-direct path (`--dry-run-core`, `--dry-run-production`,
-  `--rebuild-whistlebird-test`) runs aggregate SQL and `SHOW TimeZone` against the live
+  `--rebuild-whistlebird-ltd`) runs aggregate SQL and `SHOW TimeZone` against the live
   database and still needs `WB_LEGACY_DATABASE_URL`.
 - **Still outside version control by design.** The admin password (KeePassXC entry
   `workflow-engine/Whistlebird Ltd`) and the app's own Xero/PostHog credentials.
@@ -753,7 +756,7 @@ the first purchase from them (their earliest inventory lot) and verifies that ev
 supplier has a record. It is also runnable alone and idempotent, so it can populate an existing
 tenant without a reset:
 
-    uv run python scripts/whistlebird_suppliers.py apply --base-url https://localhost:8005 --insecure
+    uv run python scripts/whistlebird_suppliers.py apply --org-id <id> --base-url https://localhost:8005 --insecure
 
 Dating is replay tooling for `Whistlebird Ltd` only; in the app a supplier action is stamped when it happens.
 
@@ -820,6 +823,6 @@ left alone). Reversals and the `crm_xero.connected` / `sync_completed` events ke
 time. This supersedes the earlier "sync activity keeps its actual timestamps" note for sales
 only. Because the sync happens after the rebuild, run it again once Xero is reconnected:
 
-    uv run python scripts/whistlebird_replay_correct_timestamps.py --sales-only --target-url postgresql://...
+    uv run python scripts/whistlebird_replay_correct_timestamps.py --sales-only --org-id <id> --target-url postgresql://...
 
 The live API is unchanged and still records request time.

@@ -626,7 +626,7 @@ def test_timestamps_move_the_write_off_and_its_ledger_line_to_the_curated_date(d
     _write_off(db, org, item)
     disposal = _disposal(lot="raw-test-lot-1")
 
-    corrected = disposals.correct_disposal_timestamps(_url(db), org.name, (disposal,), _noon_nz)
+    corrected = disposals.correct_disposal_timestamps(_url(db), org.id, (disposal,), _noon_nz)
 
     assert corrected == 1
     db.expire_all()
@@ -644,10 +644,10 @@ def test_verify_is_clean_after_a_correct_write_off_and_flags_a_missing_one_and_a
     _write_off(db, org, wrong_date, recorded_at=_noon_nz(date(2025, 1, 1)))
     url = _url(db)
 
-    clean = disposals.verify_disposals(url, org.name, (_disposal(lot="raw-test-done"),))
+    clean = disposals.verify_disposals(url, org.id, (_disposal(lot="raw-test-done"),))
     flagged = disposals.verify_disposals(
         url,
-        org.name,
+        org.id,
         (_disposal(lot="raw-test-untouched"), _disposal(lot="raw-test-wrong-date"), _disposal(lot="raw-test-done")),
     )
 
@@ -660,13 +660,13 @@ def test_verify_is_clean_after_a_correct_write_off_and_flags_a_missing_one_and_a
 def test_verify_accepts_an_expired_lot_that_was_fully_consumed(db, org):
     consumed = _lot_in_db(db, org, "raw-test-consumed", "0")
 
-    result = disposals.verify_disposals(_url(db), org.name, (_disposal(lot="raw-test-consumed"),))
+    result = disposals.verify_disposals(_url(db), org.id, (_disposal(lot="raw-test-consumed"),))
 
     assert result["disposals_missing"] == {"expected": 0, "actual": 0}
     assert consumed is not None
 
 
 def test_verify_counts_no_expired_use_when_nothing_has_been_consumed(db, org):
-    result = disposals.verify_disposals(_url(db), org.name, ())
+    result = disposals.verify_disposals(_url(db), org.id, ())
 
     assert result["expired_lot_uses"] == {"expected": 0, "actual": 0}

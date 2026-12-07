@@ -157,12 +157,12 @@ def test_recent_batch_with_no_recorded_steps_does_not_invent_completion():
     assert [e.event_type for e in _recent_batch_events(batches)] == ["create_execution"]
 
 
-def test_timestamp_correction_refuses_other_organisations_before_connecting():
+def test_timestamp_correction_refuses_an_org_name_in_place_of_an_id_before_connecting():
     import pytest
     from whistlebird_replay_correct_timestamps import correct_timestamps
 
-    with pytest.raises(ValueError, match="only permitted"):
-        correct_timestamps("unused", "unused", "Other tenant")
+    with pytest.raises(ValueError, match="must be an organisation UUID"):
+        correct_timestamps("unused", "unused", "Whistlebird Ltd")
 
 
 def test_synced_sale_is_dated_to_its_invoice_not_the_sync():

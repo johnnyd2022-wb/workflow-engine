@@ -98,7 +98,13 @@ def test_wildflower_and_solstice_declare_inputs_on_every_step(migration_module):
 
 
 def test_rosella_and_green_gold_workflows_declare_documented_chains(migration_module):
-    for workflow_name in ("Rosella gin", "Green Gold Gin Liqueur", "GG gin trials", "WB recipe trials", "SGS spirit trials"):
+    for workflow_name in (
+        "Rosella gin",
+        "Green Gold Gin Liqueur",
+        "GG gin trials",
+        "WB recipe trials",
+        "SGS spirit trials",
+    ):
         _shape, steps = migration_module.PRODUCT_WORKFLOWS[workflow_name]
         for index, step in enumerate(steps):
             if index == 0 and step[0] == "Rhubarb maceration":
@@ -115,9 +121,7 @@ def test_rosella_and_green_gold_workflows_declare_documented_chains(migration_mo
     assert rosella[2][5] == rosella[3][5] == (migration_module._BATCH_NUMBER_PROMPT,)
 
     green_gold = migration_module.PRODUCT_WORKFLOWS["Green Gold Gin Liqueur"][1]
-    assert {row["name"] for row in green_gold[0][4]} == {
-        "Aged Wildflower gin", "Kawakawa", "Honey", "Sugar", "Water"
-    }
+    assert {row["name"] for row in green_gold[0][4]} == {"Aged Wildflower gin", "Kawakawa", "Honey", "Sugar", "Water"}
     assert all(row["quantity"] is None for row in green_gold[0][4])
     assert green_gold[0][5] == (migration_module._BATCH_NUMBER_PROMPT,)
     assert green_gold[0][2:4] == ("Green Gold - final product", "units")
@@ -503,37 +507,48 @@ def test_scoped_reset_deletes_dependent_tenant_data_before_its_parents(migration
 @pytest.mark.parametrize(
     "call",
     [
-        lambda m: m.reset_target_org("postgresql://unused", "another_tenant"),
-        lambda m: m.setup_product_workflows("postgresql://unused", "another_tenant"),
-        lambda m: m.apply_raw_material_inventory("postgresql://u", "postgresql://u", "another_tenant"),
-        lambda m: m.apply_production_batches("postgresql://u", "postgresql://u", "another_tenant", None),
-        lambda m: m.apply_trial_batches("postgresql://u", "postgresql://u", "another_tenant"),
-        lambda m: m.apply_customs_lodgements("postgresql://u", "postgresql://u", "another_tenant"),
-        lambda m: m.ensure_compliant_nz_alcohol_setup("postgresql://unused", "another_tenant"),
+        lambda m: m.reset_target_org("postgresql://unused", "Whistlebird Ltd"),
+        lambda m: m.setup_product_workflows("postgresql://unused", "Whistlebird Ltd"),
+        lambda m: m.apply_raw_material_inventory("postgresql://u", "postgresql://u", "Whistlebird Ltd"),
+        lambda m: m.apply_trial_batches("postgresql://u", "postgresql://u", "Whistlebird Ltd"),
+        lambda m: m.apply_production_batches("postgresql://u", "postgresql://u", "Whistlebird Ltd", None),
+        lambda m: m.apply_customs_lodgements("postgresql://u", "postgresql://u", "Whistlebird Ltd"),
+        lambda m: m.ensure_compliant_nz_alcohol_setup("postgresql://unused", "Whistlebird Ltd"),
+        lambda m: m.sync_whistlebird_admin_password("postgresql://unused", "Whistlebird Ltd"),
+        lambda m: m.ensure_target_org_admin("postgresql://unused", "Whistlebird Ltd", "admin@example.test", "x"),
     ],
 )
-def test_write_actions_reject_any_tenant_except_whistlebird_org(migration_module, call):
-    with pytest.raises(ValueError, match="only permitted"):
+def test_write_actions_refuse_an_org_name_in_place_of_an_id(migration_module, call, monkeypatch):
+    """Every action selects its tenant by id; a name is refused, never looked up."""
+    monkeypatch.setattr(migration_module, "open_legacy", _no_legacy)
+    with pytest.raises(migration_module.TargetOrgError, match="must be an organisation UUID"):
         call(migration_module)
 
 
-def test_tenant_setup_rejects_any_tenant_except_whistlebird_org(migration_module):
-    with pytest.raises(ValueError, match="only permitted"):
-        migration_module.ensure_target_org_admin(
-            "postgresql://unused", "another_tenant", "admin@example.test", "not-used"
-        )
+def _no_legacy(*_a, **_k):
+    raise AssertionError("the org id must be checked before the legacy source is read")
 
 
-def test_bootstrap_rejects_any_tenant_except_whistlebird_org(migration_module, tmp_path):
-    with pytest.raises(ValueError, match="only permitted"):
+def test_bootstrap_refuses_an_org_that_is_no_longer_the_disposable_tenant(migration_module, monkeypatch, tmp_path):
+    org_id = uuid4()
+    seen = []
+
+    def interlock(target_url, requested, action, *, without_np3):
+        seen.append((requested, action, without_np3))
+        raise migration_module.TargetOrgError("organisation is named 'Whistlebird Distillery'")
+
+    monkeypatch.setattr(migration_module, "require_disposable_target", interlock)
+    monkeypatch.setattr(migration_module, "build_core_dry_run", _no_legacy)
+    with pytest.raises(migration_module.TargetOrgError, match="Whistlebird Distillery"):
         migration_module.bootstrap_whistlebird(
             "postgresql://unused",
             "postgresql://unused",
-            "another_tenant",
+            str(org_id),
             "admin@example.test",
             "not-used",
             tmp_path / "manifest.json",
         )
+    assert seen == [(org_id, "Bootstrap", True)]
 
 
 def test_target_tenant_scope_is_active_only_for_target_orm_work(migration_module):
@@ -542,21 +557,17 @@ def test_target_tenant_scope_is_active_only_for_target_orm_work(migration_module
     from app.core.security.tenant_scope import get_current_org_id
 
     org = SimpleNamespace(id=uuid4())
-
-    class Query:
-        def filter(self, *_args):
-            return self
-
-        def one_or_none(self):
-            return org
+    looked_up = []
 
     class Session:
-        def query(self, *_args):
-            return Query()
+        def get(self, _model, org_id):
+            looked_up.append(org_id)
+            return org
 
     scope = ExitStack()
     assert get_current_org_id() is None
-    assert migration_module._enter_target_tenant_scope(scope, Session(), "another_bize_org") is org
+    assert migration_module._enter_target_tenant_scope(scope, Session(), str(org.id)) is org
+    assert looked_up == [org.id], "the org is fetched by primary key"
     assert get_current_org_id() == org.id
     scope.close()
     assert get_current_org_id() is None
@@ -586,12 +597,11 @@ def test_bootstrap_runs_preflight_then_scoped_replay_then_verify(migration_modul
     monkeypatch.setattr(migration_module, "build_core_dry_run", record("dry_core", {"dry_run": True}))
     monkeypatch.setattr(migration_module, "build_production_dry_run", record("dry_production", {"dry_run": True}))
     monkeypatch.setattr(migration_module, "build_manifest_dry_run", record("dry_manifest", {"dry_run": True}))
+    monkeypatch.setattr(migration_module, "require_disposable_target", record("interlock", "Whistlebird Ltd"))
     monkeypatch.setattr(
         migration_module, "ensure_target_org_admin", record("ensure", {"org_created": True, "admin_created": True})
     )
-    monkeypatch.setattr(
-        migration_module, "sync_whistlebird_admin_password", record("password_sync", {"synced": True})
-    )
+    monkeypatch.setattr(migration_module, "sync_whistlebird_admin_password", record("password_sync", {"synced": True}))
     monkeypatch.setattr(migration_module, "reset_target_org", record("reset", {"deleted_rows": {}}))
     monkeypatch.setattr(migration_module, "setup_product_workflows", record("workflows", {}))
     monkeypatch.setattr(migration_module, "apply_raw_material_inventory", record("raw_materials", {}))
@@ -607,10 +617,11 @@ def test_bootstrap_runs_preflight_then_scoped_replay_then_verify(migration_modul
     )
 
     migration_module.bootstrap_whistlebird(
-        "legacy-url", "target-url", "Whistlebird Ltd", "admin@example.test", "safe-password", tmp_path / "m.json"
+        "legacy-url", "target-url", str(uuid4()), "admin@example.test", "safe-password", tmp_path / "m.json"
     )
 
     assert calls == [
+        "interlock",
         "dry_core",
         "dry_production",
         "dry_manifest",
@@ -672,11 +683,38 @@ def test_arguments_reject_wrong_tenant_before_any_database_work(migration_module
             "postgresql://unused",
             "--ensure-whistlebird-org",
             "--org-name",
-            "another_tenant",
+            "Whistlebird Ltd",
         ],
     )
     with pytest.raises(SystemExit):
         migration_module._arguments()
+
+
+@pytest.mark.parametrize("org_id", [None, "Whistlebird Ltd"])
+def test_arguments_require_an_org_id_for_target_actions(migration_module, monkeypatch, org_id):
+    argv = ["whistlebird_migration.py", "--target-url", "postgresql://unused", "--setup-workflows"]
+    if org_id is not None:
+        argv += ["--org-id", org_id]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit):
+        migration_module._arguments()
+
+
+def test_arguments_accept_an_org_id_and_parse_it(migration_module, monkeypatch):
+    org_id = uuid4()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "whistlebird_migration.py",
+            "--target-url",
+            "postgresql://unused",
+            "--setup-workflows",
+            "--org-id",
+            str(org_id),
+        ],
+    )
+    assert migration_module._arguments().org_id == org_id
 
 
 # --- ABV on final products ---------------------------------------------------------

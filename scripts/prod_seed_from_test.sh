@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Seed production with ONE organisation from the local test database, and nothing else.
 #
-#   scripts/prod_seed_from_test.sh "Whistlebird Ltd" [--disable-user EMAIL]... [--replace]
+#   scripts/prod_seed_from_test.sh <org-id> [--disable-user EMAIL]... [--replace]
+#
+# <org-id> is the organisation's UUID (the admin console shows it). The organisation is never
+# selected by name: a renamed tenant, or another one holding its old name, must not change
+# which organisation is copied.
 #
 # Rows:  scripts/tenant_copy.py copies every tenant table filtered to that organisation,
 #        verifies the counts and commits only if they match. The Xero connection token is
@@ -13,10 +17,40 @@
 #
 # --replace deletes that organisation's rows in production first. Use it only before
 # go-live, to refresh the copy; after go-live production is the source of truth.
+# The copy requires WHISTLEBIRD_DISPOSABLE_ORG_ID. Replacement also requires the original target name.
 set -euo pipefail
 
-[ $# -ge 1 ] || { sed -n '2,5p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2; }
-ORG_NAME="$1"; shift
+[ $# -ge 1 ] || { sed -n '2,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2; }
+ORG_ID="$1"; shift
+[[ "$ORG_ID" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] \
+    || { echo "error: <org-id> must be the organisation's UUID, not '$ORG_ID'" >&2; exit 2; }
+ORG_ID="${ORG_ID,,}"
+copy_args=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --disable-user)
+            [[ $# -ge 2 && "$2" != --* ]] || { echo "error: --disable-user needs an email" >&2; exit 2; }
+            copy_args+=("--disable-user=$2")
+            shift 2
+            ;;
+        --disable-user=*)
+            [[ -n "${1#*=}" ]] || { echo "error: --disable-user needs an email" >&2; exit 2; }
+            copy_args+=("$1")
+            shift
+            ;;
+        --replace)
+            copy_args+=(--replace "--expect-target-name=Whistlebird Ltd")
+            shift
+            ;;
+        *)
+            echo "error: unsupported option $1" >&2
+            exit 2
+            ;;
+    esac
+done
+disposable_id="${WHISTLEBIRD_DISPOSABLE_ORG_ID:-}"
+[[ "${disposable_id,,}" == "$ORG_ID" ]] \
+    || { echo "error: production seed requires the independently configured disposable organisation ID" >&2; exit 2; }
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
@@ -35,10 +69,8 @@ TARGET_URL="$(scripts/prod_db.sh url)"
 
 echo "== Rows"
 uv run python scripts/tenant_copy.py copy --source-url "$SOURCE_URL" --target-url "$TARGET_URL" \
-    --org-name "$ORG_NAME" --skip-table xero_oauth_tokens --skip-table xero_pending_connections "$@" \
+    --org-id "$ORG_ID" --skip-table xero_oauth_tokens --skip-table xero_pending_connections "${copy_args[@]}" \
     | python3 -c 'import json,sys; d=json.load(sys.stdin); print("copied", d["copied_rows"], "rows across", sum(1 for v in d["tables"].values() if v), "tables; other organisations in production:", d["other_organisations_in_target"], "; accounts locked:", d["users_disabled"])'
-
-ORG_ID="$(docker exec "$PROD_DB" psql -U workflow_rw -d workflow-engine -Atc "select id from organisations where name = \$\$${ORG_NAME}\$\$")"
 
 echo "== Files"
 copy_tree() { # <path in test app container> <production volume>
