@@ -19,12 +19,15 @@ from app.features.crm.repositories.crm_task_repo import CRMTaskRepository
 from app.features.tastings.models import TastingAllocation, TastingStockLot
 from app.features.tastings.services import tasting_service as service
 from tests.factories import InventoryItemFactory, OrganisationFactory, UserFactory
+from tests.product_outputs import output_for
 
 
 @pytest.fixture
 def world(db):
     org = OrganisationFactory()
     rep = UserFactory(org_id=org.id, email=f"tasting-{uuid4()}@example.test", role=UserRole.ADMIN)
+    # The product, by identity (NAMEID-EXCISE): the lot and its Customs profile share this output id.
+    gin = output_for(db, org.id, "Sampling Gin")
     item = InventoryItemFactory(
         org_id=org.id,
         name="Sampling Gin",
@@ -32,10 +35,12 @@ def world(db):
         quantity="10",
         inventory_type="final_product",
         extra_data={"opening_stock": True, "abv_percent": "40", "batch_number": "BATCH-ONE"},
+        source_output_id=gin,
     )
     profile = AlcoholProductProfile(
         org_id=org.id,
         inventory_name=item.name,
+        output_id=gin,
         product_type="spirits",
         pack_volume_ml=700,
         abv_percent=40,
@@ -613,3 +618,23 @@ def test_tasting_options_require_text(db, world):
     data = {**payload(rep, item), "venue_type": []}
     with pytest.raises(service.TastingError, match="venue"):
         service.save_event(db, org.id, rep.id, data)
+
+
+def test_a_tasting_reads_the_pack_size_of_its_lots_own_output(db, world):
+    """NAMEID-EXCISE: the lot's profile is its output's, never one that shares the lot's name."""
+    org, _rep, item, profile, _rate = world
+    profile.inventory_name = "Tasting – Sampling Gin"
+    db.add(
+        AlcoholProductProfile(
+            org_id=org.id, inventory_name=item.name, output_id=uuid4(), product_type="spirits", pack_volume_ml=500
+        )
+    )
+    db.commit()
+
+    dispatched(db, world)
+
+    (removal,) = [
+        r for r in excise.removals_between(db, org.id, date(2026, 10, 1), date(2026, 11, 1)) if r.frozen_basis
+    ]
+    assert removal.frozen_basis["profile_id"] == str(profile.id)
+    assert (removal.frozen_basis["pack_volume_ml"], removal.frozen_basis["litres"]) == ("700", "1.4000")  # 2 x 700 mL

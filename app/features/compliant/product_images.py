@@ -3,15 +3,15 @@
 Identity is always a key, never a name:
 - a workflow's final output is its workflow's id (``process_id``), and its photo is that workflow's;
 - a stock lot is its inventory item id, and Core resolves its photo through the lot's recorded batch;
-- a Customs product profile points at its workflow by ``process_id``. An unlinked profile shows the
-  placeholder; it is never matched to a workflow by name.
+- a Customs product profile is its workflow output (``output_id``, wb NAMEID-EXCISE) and shows that
+  output's workflow's photo (``process_id``). An unlinked profile shows the placeholder until a
+  person picks its "Workflow – Output"; it is never matched to a workflow by name.
 
 Names are only shown. When two shown names collide, the label is disambiguated
 (``"Workflow – Output"``), never resolved by picking one. Compliance never stores or copies a photo:
 pages get Core's authenticated URL, and the PDF embeds a small JPEG read through Core's repository.
 """
 
-from collections import defaultdict
 from collections.abc import Iterable
 from io import BytesIO
 from uuid import UUID
@@ -85,43 +85,27 @@ def disambiguate(entries: list[dict]) -> list[str]:
     return numbered
 
 
-def linked_output(profile, workflow_outputs):
-    """Resolve a saved output key, with a single-output workflow fallback for older keys."""
-    if profile.output_id is None and len(workflow_outputs) != 1:
-        return None
-    matches = [output for output in workflow_outputs if output["output_id"] == profile.output_id]
-    return matches[0] if len(matches) == 1 else None
-
-
 def customs_product_rows(outputs, profiles):
-    """Pair a saved profile with its output by key, then assemble the legacy Customs name groups."""
-    by_workflow = defaultdict(list)
-    by_label = defaultdict(list)
+    """Customs products, by identity (wb NAMEID-EXCISE): ``(profile, output, choices)`` per row.
+
+    One row per workflow final output, with the profile whose ``output_id`` is that output's id.
+    Then one row per profile that describes no current final output: an unlinked one (no
+    ``output_id``) gets ``choices``, the final outputs that have no profile yet, so a person picks
+    its "Workflow – Output"; it is never matched by name. A profile linked to an output that is no
+    longer a final step's (a recipe edit) keeps its row, with no choices.
+    """
+    by_output = {profile.output_id: profile for profile in profiles if profile.output_id is not None}
+    shown = set()
     for output in outputs:
-        by_workflow[output["process_id"]].append(output)
-        by_label[output["name"].casefold()].append(output)
-
-    linked = defaultdict(list)
-    legacy = defaultdict(list)
+        profile = by_output.get(output["output_id"]) if output["output_id"] is not None else None
+        if profile is not None:
+            shown.add(profile.id)
+        yield profile, output, []
+    free = [o for o in outputs if o["output_id"] is not None and o["output_id"] not in by_output]
     for profile in profiles:
-        if profile.process_id is None:
-            legacy[profile.inventory_name.strip().casefold()].append(profile)
+        if profile.id in shown:
             continue
-        known_output = linked_output(profile, by_workflow[profile.process_id])
-        if known_output is None:
-            # Keep the saved profile editable. Its old label cannot identify a different workflow's output.
-            yield profile, None, []
-        else:
-            linked[known_output["name"].casefold()].append((profile, known_output))
-
-    for key, choices in by_label.items():
-        if key in linked:
-            for profile, output in linked[key]:
-                yield profile, output, choices
-        elif len(legacy[key]) == 1:
-            yield legacy[key][0], None, choices
-        else:
-            yield None, choices[0] if len(choices) == 1 else None, choices
+        yield profile, None, free if profile.output_id is None else []
 
 
 def workflow_image_urls(session: Session, org_id: UUID, process_ids: Iterable[UUID | None]) -> dict[UUID, str]:

@@ -52,10 +52,14 @@ def excise_org(fresh_user):
             },
         )
     )
+    from tests.product_outputs import output_for
+
+    gin = output_for(db, org_id, GIN)  # the product, by identity (NAMEID-EXCISE)
     db.add(
         AlcoholProductProfile(
             org_id=org_id,
             inventory_name=GIN,
+            output_id=gin,
             product_type="spirits",
             pack_volume_ml=Decimal("700"),
             excise_category="gin",
@@ -69,6 +73,7 @@ def excise_org(fresh_user):
         inventory_type=InventoryType.FINAL_PRODUCT.value,
         supplier_batch_number="VAT44",
         extra_data={"abv_percent": "44"},
+        source_output_id=gin,
     )
     sold_on = _months_back(2) + timedelta(days=9)
     invoice = XeroInvoice(
@@ -176,8 +181,11 @@ def test_a_period_link_opens_that_period(browser, app_url, excise_org):
 
 def test_settings_shows_lodging_limits_and_saves_the_stocktake_schedule(browser, app_url, excise_org):
     page = _open(browser, app_url, excise_org, path=PAGE + "/settings", ready="[data-lodging-eligibility]:not(:empty)")
-    # The fixture org has no workflow, so there is no final product to set up yet.
-    expect(page.locator("[data-excise-products]")).to_contain_text("No products yet")
+    # The fixture's gin is its workflow output's product (NAMEID-EXCISE), already set up.
+    gin = page.locator("[data-excise-products] .customs-product", has_text=GIN)
+    expect(gin).to_have_count(1)
+    expect(gin).to_contain_text("Ready")
+    expect(gin.locator("select[name=output_id]")).to_have_count(0)
     expect(page.locator("[data-lodging-eligibility]")).to_contain_text("Duty over the last 12 months")
     expect(page.locator("#excise-frequency")).to_have_value("monthly")
     page.locator("#customs-stocktake-frequency").select_option("quarterly")
@@ -189,6 +197,25 @@ def test_settings_shows_lodging_limits_and_saves_the_stocktake_schedule(browser,
     expect(page.locator("#customs-stocktake-frequency")).to_have_value("quarterly")
     assert_clean_page(page)
     page.context.close()
+
+
+def test_settings_with_no_workflow_outputs_says_there_are_no_products_yet(browser, app_url, excise_org):
+    """The empty state, as an org with no workflow sees it: the products list comes back empty."""
+    context = browser.new_context(base_url=app_url, ignore_https_errors=True, viewport={"width": 1440, "height": 900})
+    page = context.new_page()
+    attach_probe(page)
+    login_through_ui(page, excise_org["email"], excise_org["password"])
+
+    def no_products(route):
+        response = route.fetch()
+        route.fulfill(response=response, json={**response.json(), "products": []})
+
+    page.route("**/api/compliant/nz-alcohol/excise/products", no_products)
+    page.goto(PAGE + "/settings")
+    page.locator("[data-lodging-eligibility]:not(:empty)").wait_for()
+    expect(page.locator("[data-excise-products]")).to_contain_text("No products yet")
+    assert_clean_page(page)
+    context.close()
 
 
 def test_stock_moves_out_of_the_licensed_area_as_a_removal(browser, app_url, excise_org):

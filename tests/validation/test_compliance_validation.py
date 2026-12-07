@@ -8,6 +8,7 @@ from tests.test_compliant_routes import _admin_client, flask_app  # noqa: F401
 @pytest.fixture
 def compliant_client(db, flask_app):  # noqa: F811
     org, client = _admin_client(db, flask_app)
+    client.org_id = org.id
     try:
         yield client
     finally:
@@ -134,9 +135,14 @@ def test_wine_problem_requires_an_option(compliant_client):
     assert "kind" in response.json["errors"]
 
 
-def test_excise_product_can_omit_an_optional_measurement(compliant_client):
+def test_excise_product_can_omit_an_optional_measurement(compliant_client, db):
+    from tests.product_outputs import output_for
+
+    # A Customs product is a workflow output (NAMEID-EXCISE), named by its id.
+    output_id = output_for(db, compliant_client.org_id, "Warehouse gin")
+    db.commit()
     response = compliant_client.put(
         "/api/compliant/nz-alcohol/excise/products",
-        json={"name": "Warehouse gin", "pack_volume_ml": "700", "abv_fallback": ""},
+        json={"output_id": str(output_id), "pack_volume_ml": "700", "abv_fallback": ""},
     )
     assert response.status_code == 200

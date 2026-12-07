@@ -58,6 +58,7 @@ from app.features.compliant.models.alcohol_product_profile import AlcoholProduct
 from app.features.compliant.models.excise import ExciseLodgement, ExciseRate
 from app.features.compliant.modules.nz_alcohol import excise_tariff
 from app.features.compliant.modules.nz_alcohol.nz_calendar import is_statutory_working_day
+from app.features.compliant.product_profiles import ProductProfiles, profiles_by_output
 
 FREQUENCIES = ("monthly", "six_monthly", "twelve_monthly")
 ABV_PROMPT_LABEL = "ABV (%)"
@@ -622,11 +623,8 @@ def product_base_name(name: str) -> str:
 
 
 def compute_lines(session: Session, org_id: UUID, removals: list[Removal], rate_date: date) -> dict:
-    profiles = {
-        p.inventory_name.casefold(): p
-        for p in session.query(AlcoholProductProfile).filter(AlcoholProductProfile.org_id == org_id).all()
-        if p.is_active
-    }
+    # A lot's profile is its output's (wb NAMEID-EXCISE), never a same-named one.
+    profiles = ProductProfiles(session, org_id)
     rates = session.query(ExciseRate).filter(ExciseRate.org_id == org_id).all()
     lines: dict = {}
     problems: dict = {}
@@ -635,8 +633,8 @@ def compute_lines(session: Session, org_id: UUID, removals: list[Removal], rate_
     for r in removals:
         if r.frozen_basis is not None:
             continue
-        product = _base_name(r.item.name)
-        profile = profiles.get(product.casefold())
+        profile = profiles.for_item(r.item)
+        product = profiles.label(profile, r.item.source_output_id, _base_name(r.item.name))
         if r.kind == "returned":
             returns.append(
                 {
@@ -675,14 +673,27 @@ def compute_lines(session: Session, org_id: UUID, removals: list[Removal], rate_
                 if profile is None
                 else ("Pack volume missing" if litres is None else "No ABV recorded for this batch or product")
             )
-            key = (product, reason)
-            entry = problems.setdefault(key, {"product": product, "reason": reason, "removals": 0})
+            key = (profiles.key(profile, r.item.source_output_id, product), reason)
+            entry = problems.setdefault(
+                key,
+                {
+                    "product": product,
+                    "reason": reason,
+                    "removals": 0,
+                    # Ids for the Settings link, never shown: which product row to open.
+                    "profile_id": str(profile.id) if profile is not None else None,
+                    "output_id": str(profile.output_id if profile is not None else r.item.source_output_id)
+                    if (profile is not None or r.item.source_output_id is not None)
+                    else None,
+                },
+            )
             entry["removals"] += 1
             continue
         lal = litres * abv / 100
         tariff = tariff_item_for(profile, abv) or "—"
+        # One line per product (its profile), labelled for people; two same-named products stay two lines.
         line = lines.setdefault(
-            (tariff, product),
+            (tariff, product, str(profile.id)),
             {
                 "tariff_item": tariff,
                 "product": product,
@@ -716,7 +727,7 @@ def compute_lines(session: Session, org_id: UUID, removals: list[Removal], rate_
     total_lal = Decimal("0")
     total_duty = Decimal("0")
     missing_rates = set()
-    for (tariff, _product), line in sorted(lines.items()):
+    for (tariff, _product, _profile), line in sorted(lines.items()):
         rate = resolve_rate(rates, None if tariff == "—" else tariff, rate_date)
         lal = line["lal"].quantize(_Q4, ROUND_HALF_UP)
         duty = duty_for(rate, line["litres"].quantize(_Q4, ROUND_HALF_UP), lal)
@@ -784,7 +795,7 @@ def entry_lines(lines: dict, rates: list[ExciseRate], rate_date: date) -> dict:
     """
     by_item = {
         key: {
-            "products": [key[1]],
+            "products": [line["product"]],
             "units": line["units"],
             "unit": line["unit"],
             "litres": line["litres"],
@@ -796,7 +807,7 @@ def entry_lines(lines: dict, rates: list[ExciseRate], rate_date: date) -> dict:
     out = []
     totals = {"duty": Decimal("0"), "levy": Decimal("0"), "gst": Decimal("0")}
     complete = True
-    for number, ((tariff, _product), item) in enumerate(by_item.items(), start=1):
+    for number, ((tariff, *_product), item) in enumerate(by_item.items(), start=1):
         litres = item["litres"].quantize(_Q3, ROUND_HALF_UP)
         lal = item["lal"].quantize(_Q3, ROUND_HALF_UP)
         rate = resolve_rate(rates, None if tariff == "—" else tariff, rate_date)
@@ -844,6 +855,7 @@ def measure(
     pairs: list,
     on: date,
     step_overrides: list[UUID | ExecutionStep | None] | None = None,
+    output_overrides: list[UUID | None] | None = None,
 ) -> list[dict]:
     """Litres, ABV, LAL and duty at ``on`` for (item, quantity) pairs: stocktake lines, stock position.
 
@@ -851,7 +863,11 @@ def measure(
     no ABV, or no rate), so callers show a gap instead of a wrong number.
     """
     return measure_many(
-        session, org_id, {on: pairs}, step_overrides={on: step_overrides} if step_overrides is not None else None
+        session,
+        org_id,
+        {on: pairs},
+        step_overrides={on: step_overrides} if step_overrides is not None else None,
+        output_overrides={on: output_overrides} if output_overrides is not None else None,
     )[on]
 
 
@@ -860,16 +876,18 @@ def measure_many(
     org_id: UUID,
     groups: dict[date, list],
     step_overrides: dict[date, list[UUID | ExecutionStep | None]] | None = None,
+    output_overrides: dict[date, list[UUID | None]] | None = None,
 ) -> dict[date, list[dict]]:
-    """Measure dated groups of stock pairs while loading profiles, rates and steps once."""
+    """Measure dated groups of stock pairs while loading profiles, rates and steps once.
+
+    A pair's profile is its lot's output's (``source_output_id``, NAMEID-EXCISE); ``output_overrides``
+    names the output instead where the caller knows it better (a batch output reconciled into an
+    older lot that carries none).
+    """
     if not groups:
         return {}
 
-    profiles = {
-        p.inventory_name.casefold(): p
-        for p in session.query(AlcoholProductProfile).filter(AlcoholProductProfile.org_id == org_id).all()
-        if p.is_active
-    }
+    profiles = profiles_by_output(session, org_id)
     rates = session.query(ExciseRate).filter(ExciseRate.org_id == org_id).all()
     step_ids = {
         item.source_execution_step_id for pairs in groups.values() for item, _ in pairs if item.source_execution_step_id
@@ -891,9 +909,11 @@ def measure_many(
     result: dict[date, list[dict]] = {}
     for on, pairs in groups.items():
         overrides = step_overrides.get(on) if step_overrides is not None else None
+        outputs = output_overrides.get(on) if output_overrides is not None else None
         out = []
         for index, (item, quantity) in enumerate(pairs):
-            profile = profiles.get(_base_name(item.name).casefold())
+            output_id = (outputs[index] if outputs is not None else None) or item.source_output_id
+            profile = profiles.get(output_id) if output_id is not None else None
             qty = Decimal(str(quantity))
             if not qty.is_finite():
                 out.append({"litres": None, "abv_percent": None, "lal": None, "duty": None})
@@ -1313,8 +1333,11 @@ def position(session: Session, org_id: UUID, profile, today: date | None = None)
 
     profiles = session.query(AlcoholProductProfile).filter(AlcoholProductProfile.org_id == org_id).all()
     active = [p for p in profiles if p.is_active]
+    # A profile with no workflow output describes no stock (wb NAMEID-EXCISE): it needs its pick.
     incomplete = [
-        p.inventory_name for p in active if not p.pack_volume_ml or not (p.excise_category or p.customs_product_code)
+        p.inventory_name
+        for p in active
+        if p.output_id is None or not p.pack_volume_ml or not (p.excise_category or p.customs_product_code)
     ]
     complete = all((d.get("entry") or {}).get("complete") for d in currents)
     return {

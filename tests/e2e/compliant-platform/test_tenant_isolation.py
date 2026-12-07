@@ -26,7 +26,13 @@ CONTROL_ID = "product-mapping"
 
 @pytest.fixture()
 def seeded_org_a(
-    two_tenants, enable_profile, create_alcohol_product, create_record, create_report, create_core_execution
+    two_tenants,
+    enable_profile,
+    declare_output,
+    create_alcohol_product,
+    create_record,
+    create_report,
+    create_core_execution,
 ):
     """Org A fully seeded: enabled profile, an alcohol product, a manual record, a real
     Core execution, and a generated report -- everything test_cross_tenant_* below tries
@@ -36,7 +42,10 @@ def seeded_org_a(
     marker = f"OrgA Secret {run_id}"
 
     enable_profile(page_a, enabled=True, settings={"alcohol_product_types": ["spirits"]}, council_name=marker)
-    product_id = create_alcohol_product(page_a, f"{marker} Gin", product_type="spirits", abv_percent="40")
+    output_id = declare_output(page_a, f"{marker} Gin")
+    product_id = create_alcohol_product(
+        page_a, f"{marker} Gin", product_type="spirits", abv_percent="40", output_id=output_id
+    )
     record = create_record(page_a, framework_slug=FRAMEWORK_SLUG, control_id=CONTROL_ID, title=marker)
     execution_id = create_core_execution(page_a)
     report = create_report(page_a, FRAMEWORK_SLUG)["report"]
@@ -44,6 +53,7 @@ def seeded_org_a(
     return {
         "marker": marker,
         "product_id": product_id,
+        "output_id": output_id,
         "record_id": record["id"],
         "execution_id": execution_id,
         "report_id": report["report_id"],
@@ -73,24 +83,28 @@ def test_cross_tenant_alcohol_products_not_listed(seeded_org_a):
     assert seeded_org_a["marker"] not in response.text()
 
 
-def test_cross_tenant_duplicate_name_check_is_per_org_not_global(seeded_org_a):
-    """AC: the unique constraint is (org_id, inventory_name) -- org B must be able to
-    create a product with the SAME inventory_name org A already used. A cross-tenant
-    isolation bug here would show up as an unexpected 409 instead of the intended 201."""
+def test_cross_tenant_duplicate_name_check_is_per_org_not_global(seeded_org_a, declare_output):
+    """AC: labels and outputs are unique per org -- org B must be able to profile its own product
+    with the SAME name org A used (an unexpected 409 would be a cross-tenant leak), and can never
+    profile org A's workflow output by its id (NAMEID-EXCISE)."""
     page_b = seeded_org_a["pages"]["b"]
+    own_output = declare_output(page_b, f"{seeded_org_a['marker']} Gin")
     response = page_b.request.post(
         "/api/compliant/alcohol-products",
         headers=csrf_headers(page_b),
-        data={
-            "inventory_name": f"{seeded_org_a['marker']} Gin",
-            "product_type": "spirits",
-            "abv_percent": "40",
-        },
+        data={"output_id": own_output, "product_type": "spirits", "abv_percent": "40"},
     )
     assert response.status == 201, (
-        f"org B was blocked by org A's inventory_name -- the unique constraint leaked "
+        f"org B was blocked by org A's product -- the uniqueness leaked "
         f"across tenants: {response.status} {response.text()}"
     )
+    assert response.json()["product"]["inventory_name"] == f"{seeded_org_a['marker']} Gin"
+    stolen = page_b.request.post(
+        "/api/compliant/alcohol-products",
+        headers=csrf_headers(page_b),
+        data={"output_id": seeded_org_a["output_id"], "product_type": "spirits", "abv_percent": "40"},
+    )
+    assert stolen.status == 400, f"org B profiled org A's output: {stolen.status} {stolen.text()}"
 
 
 def test_cross_tenant_records_not_listed(seeded_org_a):

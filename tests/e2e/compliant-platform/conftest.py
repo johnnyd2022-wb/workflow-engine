@@ -163,8 +163,37 @@ def enable_profile():
     return _enable
 
 
+def _declare_output(page, name: str, workflow: str | None = None) -> str:
+    """A one-step workflow making ``name``, through the API as the designer saves it (every output
+    gets an id). Returns the output id: a Customs product's identity (NAMEID-EXCISE)."""
+    output_id = str(uuid.uuid4())
+    created = page.request.post(
+        "/api/core/processes", headers=csrf_headers(page), data={"name": workflow or f"Make {name}"}
+    )
+    assert created.status == 201, f"declare_output failed: {created.status} {created.text()}"
+    step = page.request.post(
+        f"/api/core/processes/{created.json()['id']}/steps",
+        headers=csrf_headers(page),
+        data={
+            "step_number": 1,
+            "name": "Bottle",
+            "outputs": [{"id": output_id, "name": name, "quantity": 1, "unit": "bottles"}],
+        },
+    )
+    assert step.status == 201, f"declare_output step failed: {step.status} {step.text()}"
+    return output_id
+
+
+@pytest.fixture()
+def declare_output():
+    return _declare_output
+
+
 @pytest.fixture()
 def create_alcohol_product():
+    """A Customs profile for the workflow output named ``inventory_name`` (declared here unless
+    ``output_id`` is given). The profile is found by that id, never by the name."""
+
     def _create(
         page,
         inventory_name: str,
@@ -172,8 +201,10 @@ def create_alcohol_product():
         product_type: str = "spirits",
         abv_percent: str = "40",
         customs_product_code: str | None = None,
+        output_id: str | None = None,
     ) -> str:
-        payload = {"inventory_name": inventory_name, "product_type": product_type, "abv_percent": abv_percent}
+        output_id = output_id or _declare_output(page, inventory_name)
+        payload = {"output_id": output_id, "product_type": product_type, "abv_percent": abv_percent}
         if customs_product_code is not None:
             payload["customs_product_code"] = customs_product_code
         response = page.request.post("/api/compliant/alcohol-products", headers=csrf_headers(page), data=payload)

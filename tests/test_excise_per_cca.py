@@ -17,6 +17,7 @@ from app.features.compliant.models.excise import ExciseLodgement
 from app.features.compliant.modules.nz_alcohol import excise, premises
 from app.features.compliant.service import ComplianceService
 from tests.factories import grant_multi_site
+from tests.product_outputs import output_for
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- shared fixture
 from tests.test_customs_premises import coverage_data, licence_data
 from tests.test_excise import GIN, world  # noqa: F401 -- shared fixture
@@ -55,6 +56,7 @@ def two_ccas(world):  # noqa: F811
             extra_data={"abv_percent": "44"},
             site_id=site.id,
             location_id=location.id if location else None,
+            source_output_id=output_for(db, org.id, GIN),  # the world's gin, by identity (NAMEID-EXCISE)
         )
 
     at_main, at_bond, in_shop = lot("MAIN", 100, main), lot("BOND", 50, bond), lot("SHOP", 20, main, shop)

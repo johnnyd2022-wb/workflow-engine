@@ -59,7 +59,8 @@ class ExciseRateInput(JsonInput):
 
 
 class ExciseProductInput(JsonInput):
-    name: CleanName = Field(max_length=255)
+    # Display text only (older clients send it); the product is found by profile_id / output_id.
+    name: CleanName | None = Field(default=None, max_length=255)
     product_type: CleanText = Field(default="spirits", max_length=40)
     pack_volume_ml: Annotated[PackVolume | None, BeforeValidator(_optional_decimal)] = None
     abv_fallback: Annotated[ABV | None, BeforeValidator(_optional_decimal)] = None
@@ -129,7 +130,9 @@ class ReviewIntervalInput(JsonInput):
 
 
 class AlcoholProductInput(JsonInput):
-    inventory_name: CleanName = Field(max_length=255)
+    # The workflow output this profile describes (wb NAMEID-EXCISE); its label is derived from it.
+    output_id: UUID
+    inventory_name: CleanName | None = Field(default=None, max_length=255)
     product_type: Literal["beer", "spirits", "wine", "cider", "mead", "rtd", "other"]
     abv_percent: Decimal = Field(gt=0, le=100, decimal_places=4)
     customs_product_code: CleanText | None = Field(default=None, max_length=100)

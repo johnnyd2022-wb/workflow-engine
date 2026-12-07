@@ -143,10 +143,10 @@
     var target = root.querySelector('[data-product-suggestions]'); if (!target) return; clear(target);
     var names = reconciliation.unprofiled_inventory_names || [];
     if (!names.length) return;
-    var intro = document.createElement('strong'); intro.textContent = 'Detected in Core — map with one click:'; target.appendChild(intro);
+    // Labels only: a product is set up by its workflow output in Customs settings, never by its name.
+    var intro = document.createElement('strong'); intro.textContent = 'Detected in Core — set up in Customs settings:'; target.appendChild(intro);
     names.slice(0, 6).forEach(function (name) {
-      var button = document.createElement('button'); button.type = 'button'; button.className = 'suggestion'; button.textContent = name;
-      button.addEventListener('click', function () { root.querySelector('[data-product-form]').inventory_name.value = name; root.querySelector('[data-product-form]').abv_percent.focus(); }); target.appendChild(button);
+      var link = document.createElement('a'); link.className = 'suggestion'; link.href = '/compliant/nz-alcohol/customs/settings#products'; link.textContent = name; target.appendChild(link);
     });
   }
   function renderSelectedCoreSources() {
@@ -291,7 +291,7 @@
     var target = root.querySelector('[data-alcohol-products]'); if (!target) return; clear(target);
     if (!products.length) { target.textContent = 'No alcohol product profiles yet — unprofiled production will be shown as a reconciliation gap.'; return; }
     var list = document.createElement('ul');
-    products.forEach(function (product) { var item = document.createElement('li'); item.textContent = product.inventory_name + ' · ' + product.product_type + ' · ' + product.abv_percent + '% ABV'; list.appendChild(item); });
+    products.forEach(function (product) { var item = document.createElement('li'); item.textContent = product.inventory_name + ' · ' + product.product_type + ' · ' + product.abv_percent + '% ABV' + (product.needs_output ? ' · choose its workflow output' : ''); list.appendChild(item); });
     target.appendChild(list);
   }
   function render() {
@@ -368,7 +368,7 @@
   if (productForm) productForm.addEventListener('submit', async function (event) {
     event.preventDefault(); var form = event.currentTarget;
     setSubmitting(form, true);
-    try { showError(''); await api('/api/compliant/alcohol-products', { method: 'POST', headers: csrfHeaders(), body: JSON.stringify({ inventory_name: form.inventory_name.value, product_type: form.product_type.value, abv_percent: form.abv_percent.value, customs_product_code: form.customs_product_code.value || null }) }); form.reset(); await load(); }
+    try { showError(''); await api('/api/compliant/alcohol-products', { method: 'POST', headers: csrfHeaders(), body: JSON.stringify({ output_id: form.output_id.value, product_type: form.product_type.value, abv_percent: form.abv_percent.value, customs_product_code: form.customs_product_code.value || null }) }); form.reset(); await load(); }
     catch (err) { showError(err.message); }
     finally { setSubmitting(form, false); }
   });

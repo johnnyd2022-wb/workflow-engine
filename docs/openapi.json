@@ -4421,7 +4421,7 @@
     },
     "/api/compliant/nz-alcohol/excise/products": {
       "get": {
-        "description": "Excise still counts a product by its name (one row per name); which workflow makes it, and so\nits photo, is an id: the profile's ``process_id``. A row that more than one workflow could be,\nand that nobody has linked, lists the workflows to choose from and shows the placeholder.",
+        "description": "A product is its workflow output, by id (wb NAMEID-EXCISE): two workflows that each make a\n\"Gin\" are two rows, labelled \"Workflow – Gin\". A profile nobody has linked to an output is\nlisted with ``needs_output`` and the outputs it can be; it describes no stock until then.",
         "operationId": "compliant_compliant_api_list_excise_products",
         "parameters": [],
         "responses": {
@@ -4440,7 +4440,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Final outputs of every workflow, with their excise setup (pack volume, tariff item).",
+        "summary": "Customs products: one row per workflow final output, with its excise setup.",
         "tags": [
           "compliance"
         ],
@@ -4453,6 +4453,7 @@
         }
       },
       "put": {
+        "description": "``profile_id`` edits a saved one, ``output_id`` (or a single-output workflow's ``process_id``)\nsays which output it is. ``name`` is never used to find or create a profile.",
         "operationId": "compliant_compliant_api_save_excise_product",
         "parameters": [],
         "responses": {
