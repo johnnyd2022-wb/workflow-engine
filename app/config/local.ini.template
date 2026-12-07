@@ -124,3 +124,11 @@ interval_minutes = 60
 jitter_minutes = 10
 # An org with a connected tenant and no successful sync for this long is logged xero_sync.stale.
 stale_after_minutes = 180
+
+[passkeys]
+# Passkeys as a second factor (.agents/plans/passkeys.md). The relying party is fixed here, never taken
+# from the request Host. PASSKEY_RP_ID / PASSKEY_ORIGINS (comma-separated) override these for a deployment
+# with its own hostname. Missing or invalid values switch passkeys off; authenticator codes still work.
+rp_id = localhost
+rp_name = Biz-E
+origins = https://localhost:8005, http://localhost:8005

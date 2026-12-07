@@ -269,6 +269,10 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("google_auth.unlink", frozenset({"POST"}), SIGNED_IN),
     ("google_auth.methods", frozenset({"GET"}), SIGNED_IN),
     ("google_auth.set_password", frozenset({"POST"}), SIGNED_IN),
+    # Passkeys (wb AUTH-PASSKEYS). The sign-in second factor is reached before anyone is signed in; each route
+    # checks the pending second-factor session itself. Managing your own passkeys needs only a sign-in.
+    ("passkey_login.*", None, PUBLIC),
+    ("passkeys.*", None, SIGNED_IN),
     # Portal entry routes remain CSRF protected. Authenticated routes have a portal
     # decorator; this requirement can never be satisfied by a staff role.
     ("contract_portal.login_page", None, PUBLIC),

@@ -1,0 +1,79 @@
+{# Passkeys inside Settings → Two-factor authentication (wb AUTH-PASSKEYS). Rendered only when this site has a
+   relying party configured; passkeys-settings.js fills it from GET /api/core/passkeys. No ids reach the text. #}
+{% if passkeys_enabled %}
+<div class="pk" id="passkeys-card" data-passkeys-card hidden>
+  <div class="pk-nudge" data-pk-nudge role="note" hidden>
+    <div class="pk-nudge__text">
+      <strong>Add a passkey</strong>
+      <span>Sign in with your fingerprint, face or screen lock instead of typing a code.</span>
+    </div>
+    <div class="pk-nudge__actions">
+      <button type="button" class="workspace-button workspace-button--primary" data-pk-add>Add a passkey</button>
+      <button type="button" class="workspace-button pk-quiet" data-pk-dismiss>Not now</button>
+    </div>
+  </div>
+
+  <div class="pk-choose" data-pk-choose hidden>
+    <p class="pk-lead">Choose how you’ll confirm it’s you after your password.</p>
+    <div class="pk-option pk-option--recommended">
+      <div class="pk-option__text">
+        <span class="pk-badge">Recommended</span>
+        <h3 class="pk-option__title">Passkey</h3>
+        <p>Use your fingerprint, face or screen lock. Nothing to type, and it only works on Biz-E, so it can’t be phished.</p>
+      </div>
+      <button type="button" class="workspace-button workspace-button--primary" data-pk-add>Set up a passkey</button>
+    </div>
+    <div class="pk-option">
+      <div class="pk-option__text">
+        <h3 class="pk-option__title">Authenticator app</h3>
+        <p>Type a 6-digit code from an app like Google Authenticator or 1Password.</p>
+      </div>
+      <button type="button" class="workspace-button" data-pk-totp-start>Use an authenticator app</button>
+    </div>
+  </div>
+
+  <div class="pk-methods" data-pk-methods hidden>
+    <section class="pk-method" data-pk-passkeys-section aria-labelledby="pk-passkeys-title">
+      <div class="pk-method__head">
+        <h3 class="pk-method__title" id="pk-passkeys-title">Passkeys</h3>
+        <button type="button" class="workspace-button" data-pk-add>Add a passkey</button>
+      </div>
+      <ul class="pk-list" data-pk-list></ul>
+      <p class="pk-muted" data-pk-empty hidden>No passkeys yet. A passkey is the quickest way to sign in.</p>
+    </section>
+    <section class="pk-method" aria-labelledby="pk-totp-title">
+      <div class="pk-method__head">
+        <h3 class="pk-method__title" id="pk-totp-title">Authenticator app</h3>
+        <button type="button" class="workspace-button" data-pk-totp-start hidden>Set up</button>
+        <button type="button" class="workspace-button pk-quiet" data-pk-totp-off hidden>Turn off</button>
+      </div>
+      <p class="pk-muted" data-pk-totp-state></p>
+    </section>
+  </div>
+
+  <p class="pk-muted pk-unsupported" data-pk-unsupported hidden>This browser can’t use passkeys. Try another browser or device, or use an authenticator app.</p>
+  <p class="pk-error" role="alert" data-pk-error hidden></p>
+</div>
+
+<dialog class="pk-sheet" data-pk-sheet aria-labelledby="pk-sheet-title">
+  <form method="dialog" class="pk-sheet__form" data-pk-sheet-form novalidate>
+    <h2 id="pk-sheet-title" data-pk-sheet-title></h2>
+    <p class="pk-sheet__lead" data-pk-sheet-lead></p>
+    <label class="pk-field" data-pk-field-name hidden>
+      <span>Name</span>
+      <input class="form-input" type="text" name="name" maxlength="64" autocomplete="off" data-pk-input-name>
+      <small>So you can tell your passkeys apart, e.g. “Work laptop”.</small>
+    </label>
+    <label class="pk-field" data-pk-field-password hidden>
+      <span>Your password</span>
+      <input class="form-input" type="password" name="password" maxlength="72" autocomplete="current-password" data-pk-input-password>
+    </label>
+    <ol class="pk-codes" data-pk-codes hidden></ol>
+    <p class="pk-error" role="alert" data-pk-sheet-error hidden></p>
+    <div class="pk-sheet__actions">
+      <button type="button" class="workspace-button" data-pk-sheet-cancel>Cancel</button>
+      <button type="submit" class="workspace-button workspace-button--primary" data-pk-sheet-ok></button>
+    </div>
+  </form>
+</dialog>
+{% endif %}

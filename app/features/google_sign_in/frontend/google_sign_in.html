@@ -18,13 +18,48 @@
   <h1>Sign in</h1>
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
   {% if requires_2fa %}
+  {% if offer_passkey %}
+  <div id="google-passkey">
+    <p>Google confirmed your account. Confirm it's you with your passkey to finish signing in.</p>
+    <button type="button" id="google-passkey-btn">Use your passkey</button>
+    <p id="google-passkey-error" class="error" role="alert" hidden></p>
+    <p><a href="#code" id="google-other-method">Use another method</a></p>
+  </div>
+  {% endif %}
+  <div id="google-code"{% if offer_passkey %} hidden{% endif %}>
   <p>Google confirmed your account. Enter your authenticator code or a backup code to finish signing in.</p>
   <form id="google-totp-form">
     <label for="code">Authenticator or backup code</label>
-    <input id="code" name="code" autocomplete="one-time-code" maxlength="8" pattern="(?:[0-9]{6}|[A-Za-z0-9]{8})" required autofocus>
+    <input id="code" name="code" autocomplete="one-time-code" maxlength="8" pattern="(?:[0-9]{6}|[A-Za-z0-9]{8})" required{% if not offer_passkey %} autofocus{% endif %}>
     <button type="submit">Continue</button>
     <p id="challenge-error" class="error" role="alert" hidden></p>
   </form>
+  </div>
+  {% if offer_passkey %}
+  <script src="{{ url_for('passkey_login.static', filename='passkeys.js') }}" nonce="{{ csp_nonce() }}"></script>
+  <script nonce="{{ csp_nonce() }}">
+    (function () {
+      var passkey = document.getElementById('google-passkey');
+      var code = document.getElementById('google-code');
+      function useCode(event) { if (event) event.preventDefault(); passkey.hidden = true; code.hidden = false; document.getElementById('code').focus(); }
+      document.getElementById('google-other-method').addEventListener('click', useCode);
+      if (!window.BizePasskeys || !window.BizePasskeys.supported()) { useCode(); return; }
+      document.getElementById('google-passkey-btn').addEventListener('click', async function () {
+        var error = document.getElementById('google-passkey-error');
+        var button = this;
+        button.disabled = true;
+        error.hidden = true;
+        try {
+          var data = await window.BizePasskeys.signIn({csrf: {{ csrf_token()|tojson }}});
+          window.location.href = (typeof data.next === 'string' && data.next.indexOf('/oauth/authorize?') === 0) ? data.next : '/dashboard';
+        } catch (err) {
+          error.textContent = window.BizePasskeys.friendlyError(err);
+          error.hidden = false;
+        } finally { button.disabled = false; }
+      });
+    })();
+  </script>
+  {% endif %}
   <script nonce="{{ csp_nonce() }}">
     document.getElementById('google-totp-form').addEventListener('submit', async function (event) {
       event.preventDefault();

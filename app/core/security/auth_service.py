@@ -217,7 +217,7 @@ class AuthService:
         """
         return self.backup_code_repo.generate_and_store_codes(org_id, user_id, count)
 
-    def verify_backup_code(self, user_id: UUID, code: str) -> bool:
+    def verify_backup_code(self, user_id: UUID, code: str, *, commit: bool = True) -> bool:
         """Verify a backup code and mark it as consumed if valid
 
         Args:
@@ -227,7 +227,7 @@ class AuthService:
         Returns:
             True if code is valid and was consumed, False otherwise
         """
-        return self.backup_code_repo.verify_and_consume_code(user_id, code)
+        return self.backup_code_repo.verify_and_consume_code(user_id, code, commit=commit)
 
     def delete_backup_codes(self, user_id: UUID, commit: bool = False) -> int:
         """Delete all backup codes for a user (used when disabling 2FA)
