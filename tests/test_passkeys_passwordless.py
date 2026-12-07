@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from flask import Response
 
 from app.core.db.models.organisation import Organisation, OrganisationStatus
 from app.core.db.models.user import User
@@ -120,9 +121,19 @@ def test_pl1_passwordless_routes_answer_404_when_passkeys_are_off(world):
 # --- PL2 sign in -------------------------------------------------------------------------------------------
 
 
-def test_pl2_a_discoverable_passkey_signs_in_with_no_email_or_password(world, db):
+def test_pl2_a_discoverable_passkey_signs_in_with_no_email_or_password(world, db, monkeypatch):
+    from app.core.utils import emit_event as emit_module
+
+    emitted = []
+    real_emit = emit_module.emit_event
+    monkeypatch.setattr(emit_module, "emit_event", lambda **kw: (emitted.append(kw), real_emit(**kw))[1])
     auth = with_discoverable_passkey(world, "alice")
     set_user(db, world, "alice", failed_login_attempts=3)
+    [before] = passkeys_of(db, world, "alice")
+    with unscoped():
+        before.backed_up = False
+    db.commit()
+    emitted.clear()  # enrolling signed in with a password
     c = world["client"]()
     resp = verify(c, auth.get(options(c)))
     assert resp.status_code == 200, resp.get_json()
@@ -137,7 +148,11 @@ def test_pl2_a_discoverable_passkey_signs_in_with_no_email_or_password(world, db
     [passkey] = passkeys_of(db, world, "alice")
     assert passkey.last_used_at is not None
     assert passkey.discoverable is True
+    assert passkey.backed_up is True  # a synced passkey reports itself backed up
     assert user_row(db, world, "alice").failed_login_attempts == 0
+    [login_event] = [e for e in emitted if e["event_type"] == "user.login"]
+    assert login_event["entity_id"] == world["users"]["alice"]["id"]
+    assert login_event["payload"]["passwordless"] is True
     [used] = audit(db, world, "alice", "passkey_used")
     assert used.meta_data["passwordless"] is True and used.meta_data["user_verified"] is True
     [success] = audit(db, world, "alice", "2fa_success")
@@ -302,7 +317,11 @@ def test_pl5_a_credential_signed_with_another_users_handle_is_rejected(world, db
 # --- PL6 sign count ----------------------------------------------------------------------------------------
 
 
-def test_pl6_a_device_bound_key_whose_count_goes_backwards_is_rejected(world, db):
+def test_pl6_a_device_bound_key_whose_count_goes_backwards_is_rejected(world, db, monkeypatch):
+    from app.features.passkeys.services import passkey_service
+
+    warnings = []
+    monkeypatch.setattr(passkey_service.logger, "warning", lambda event, **kw: warnings.append(event), raising=False)
     auth = with_discoverable_passkey(world, "alice", synced=False)
     c = world["client"]()
     assert verify(c, auth.get(options(c))).status_code == 200
@@ -310,6 +329,9 @@ def test_pl6_a_device_bound_key_whose_count_goes_backwards_is_rejected(world, db
     c2 = world["client"]()
     assert_rejected(verify(c2, auth.get(options(c2), sign_count=1)), c2)
     assert passkeys_of(db, world, "alice")[0].sign_count == 1
+    assert "passkey_sign_count_regression" in warnings
+    # A cloned key is a failed sign-in on that account (PL8).
+    assert user_row(db, world, "alice").failed_login_attempts == 1
 
 
 # --- PL7 account state -------------------------------------------------------------------------------------
@@ -348,6 +370,9 @@ def test_pl7_an_account_that_cannot_sign_in_is_refused(world, db, state):
     resp = verify(c, auth.get(options(c)))
     assert_rejected(resp, c)
     assert resp.get_json()["error"] == GENERIC
+    # Refusing an account that can't sign in isn't a failed attempt on it (PL7).
+    assert user_row(db, world, "alice").failed_login_attempts == 0
+    assert audit(db, world, "alice", "login_failure") == []
 
 
 # --- PL8 lockout -------------------------------------------------------------------------------------------
@@ -466,6 +491,16 @@ def test_pl10_passwordless_routes_are_limited_on_the_client():
         assert len(registered) == 1, registered
         limits = manager.decorated_limits(registered[0])
         assert {limit.key_func for limit in limits} == {login_routes._passwordless_rate_limit_key}
+        if view == ".passwordless_verify":
+            # Only failures count (security audit F2). Pinned here because CI relaxes the limit strings and
+            # skips the runtime tests below; the deduction rule is the same object either way.
+            for limit in limits:
+                assert limit.deduct_when is not None
+                assert limit.deduct_when(Response(status=200)) is False
+                assert limit.deduct_when(Response(status=401)) is True
+                assert limit.deduct_when(Response(status=400)) is True
+        else:
+            assert all(limit.deduct_when is None for limit in limits)
         if not auth_routes.USE_RELAXED_AUTH_RATE_LIMITS:
             assert {str(limit.limit) for limit in limits} == {str(r) for r in _parse(rate)}
     assert login_routes.PASSWORDLESS_OPTIONS_RATE_LIMIT == "30 per minute"
@@ -594,6 +629,8 @@ def test_pl12_setting_a_passkey_up_again_replaces_it_in_one_go(world, db):
     replacement = rows[done.get_json()["passkey"]["id"]]
     assert replacement.discoverable is True and replacement.name == "Blue key"
     assert user_row(db, world, "alice").two_factor_enabled is True
+    added_ids = {a.meta_data["passkey_id"] for a in audit(db, world, "alice", "passkey_added")}
+    assert str(replacement.id) in added_ids
     [removed] = audit(db, world, "alice", "passkey_removed")
     assert removed.meta_data["passkey_id"] == old_id
     assert removed.meta_data["replaced_by"] == str(replacement.id)

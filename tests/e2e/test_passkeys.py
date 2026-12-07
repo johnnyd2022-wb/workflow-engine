@@ -312,6 +312,8 @@ def test_passwordless_with_no_passkey_says_so_and_the_password_still_works(passk
     page.get_by_role("button", name="Sign in with a passkey").click()
     error = page.locator("#login-error")
     expect(error).to_be_visible()
+    # A plain sentence that says what to do next (the browser reports "no passkey here" as cancelled/timed out).
+    expect(error).to_contain_text(re.compile(r"(cancelled or timed out|didn.t work)\. Try again"))
     assert not re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-", error.inner_text())
     page.locator("#login-email").fill(person["email"])
     page.locator("#login-password").fill(person["password"])
