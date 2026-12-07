@@ -178,22 +178,25 @@
       var pos = await api('GET', '/api/core/stock-position');
       var wrap = $('[data-st-position]');
       wrap.replaceChildren();
-      var lots = pos.places.reduce(function (total, place) { return total + place.lots.length; }, 0);
-      setFigure('lines', String(lots), lots ? plural(lots, 'line', 'lines') .replace(/^\d+ /, '') + ' in ' + plural(pos.places.length, 'place', 'places') : 'Nothing finished or in progress');
-      if (!pos.places.length) { wrap.append(el('p', { className: 'st-hint', text: 'No finished goods or work in progress on hand.' })); return; }
+      var places = pos.places.filter(function (place) { return !place.system_place; });
+      var lots = places.reduce(function (total, place) { return total + place.lots.length; }, 0);
+      setFigure('lines', String(lots), lots ? plural(lots, 'line', 'lines') .replace(/^\d+ /, '') + ' in ' + plural(places.length, 'place', 'places') : 'Nothing finished or in progress');
+      if (!places.length) { wrap.append(el('p', { className: 'st-hint', text: 'No finished goods or work in progress on hand.' })); return; }
       // A batch column of dashes says nothing; show it only when some lot has a batch.
-      var hasBatch = pos.places.some(function (place) { return place.lots.some(function (lot) { return lot.batch; }); });
-      pos.places.forEach(function (place) {
+      var hasBatch = places.some(function (place) { return place.lots.some(function (lot) { return lot.batch; }); });
+      places.forEach(function (place) {
         var area = labels.controlled_area || 'controlled area';
         wrap.append(el('h3', { className: 'st-place-title', text: place.name + (place.inside_licensed_area ? '' : ' (outside the ' + area + ')') +
           (labels.measure ? ' · ' + place.total_measure + ' ' + labels.measure : '') }));
         var body = el('tbody');
         place.lots.forEach(function (lot) {
           body.append(el('tr', {}, [
-            el('td', { text: lot.name }), hasBatch ? el('td', { text: lot.batch || '—' }) : null, el('td', { text: lot.stage }),
-            el('td', { className: 'st-num', text: lot.quantity + ' ' + lot.unit }),
-            labels.measure ? el('td', { text: lot.detail || '—' }) : null,
-            labels.measure ? el('td', { className: 'st-num', text: lot.measure || '—' }) : null
+            el('td', { text: lot.name }),
+            hasBatch ? el('td', { className: 'st-stock-meta', text: lot.batch || '—' }) : null,
+            el('td', { className: 'st-stock-meta', text: lot.stage }),
+            el('td', { className: 'st-num st-stock-quantity', text: lot.quantity + ' ' + lot.unit }),
+            labels.measure ? el('td', { className: 'st-stock-meta', text: lot.detail || '—' }) : null,
+            labels.measure ? el('td', { className: 'st-num st-stock-measure', 'data-unit': lot.measure ? labels.measure : '', text: lot.measure || '—' }) : null
           ]));
         });
         wrap.append(el('div', { className: 'st-table-wrap' }, [el('table', { className: 'st-table' }, [
@@ -231,11 +234,11 @@
       $('[data-st-count-summary]').textContent = lineSummary(st.summary) + (st.status === 'done' ? ' · Finished' : '');
       var wrap = $('[data-st-lines]');
       wrap.replaceChildren();
-      var lastPlace = null;
+      var lastPlace;  // by id (null is the main area): two places can share a name
       st.lines.forEach(function (line) {
-        if (line.place !== lastPlace) {
+        if (line.place_id !== lastPlace) {
           wrap.append(el('div', { className: 'st-place', text: line.place + (line.inside_licensed_area ? '' : ' (outside)') }));
-          lastPlace = line.place;
+          lastPlace = line.place_id;
         }
         wrap.append(renderLine(line));
       });
@@ -333,7 +336,7 @@
         var quantity = el('input', { type: 'number', min: '0', step: line.whole_units ? '1' : 'any', value: qty || '', 'aria-label': 'Quantity' });
         var place = el('select', { 'aria-label': 'Place' }, [el('option', { value: '', text: 'Where?' })].concat(current.places
           .filter(function (p) { return p.id !== line.place_id; })
-          .map(function (p) { return el('option', { value: p.id, text: p.name + (p.inside_licensed_area ? '' : ' (outside)') }); })));
+          .map(function (p) { return el('option', { value: p.id, text: p.picker_label }); })));
         var when = el('input', { type: 'date', 'aria-label': 'Date it happened', max: new Date().toISOString().slice(0, 10) });
         var note = el('input', { type: 'text', maxlength: '500', placeholder: 'Note', 'aria-label': 'Note' });
         var remove = el('button', { type: 'button', className: 'st-remove', 'aria-label': 'Remove this reason', text: '×' });

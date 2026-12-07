@@ -9,19 +9,28 @@ import uuid
 from sqlalchemy import (
     TIMESTAMP,
     Boolean,
+    CheckConstraint,
     Column,
     Date,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Numeric,
     String,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import UUID
 
 from app.core.db.models.models import Base
 from app.core.db.models.tenant_mixin import TenantScoped
 from app.core.utils.time import utc_now
+
+# Places the system makes for itself, found by this kind and never by name (NAMEID-STOCKTAKE-PLACES).
+# The stocktake writes off stock it can't find into these; both are outside the licensed area.
+STOCKTAKE_REMOVED = "stocktake_removed"
+STOCKTAKE_LOSS = "stocktake_loss"
+SYSTEM_KINDS = (STOCKTAKE_REMOVED, STOCKTAKE_LOSS)
 
 
 class StockLocation(TenantScoped, Base):
@@ -36,6 +45,19 @@ class StockLocation(TenantScoped, Base):
         ForeignKeyConstraint(
             ["org_id", "site_id"], ["sites.org_id", "sites.id"], name="fk_stock_locations_org_site", ondelete="RESTRICT"
         ),
+        # One place of each system kind per organisation; a system place never counts as licensed.
+        Index(
+            "uq_stock_locations_org_system_kind",
+            "org_id",
+            "system_kind",
+            unique=True,
+            postgresql_where=text("system_kind IS NOT NULL"),
+        ),
+        CheckConstraint(
+            "system_kind IS NULL OR (system_kind IN ('stocktake_removed', 'stocktake_loss') "
+            "AND inside_licensed_area = false)",
+            name="ck_stock_locations_system_kind",
+        ),
     )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -43,6 +65,8 @@ class StockLocation(TenantScoped, Base):
     site_id = Column(UUID(as_uuid=True), nullable=True, index=True)
     inside_licensed_area = Column(Boolean, nullable=False, default=False, server_default="false")
     is_active = Column(Boolean, nullable=False, default=True, server_default="true")
+    # Set only on a place the system made for itself (SYSTEM_KINDS); NULL on every place a person makes.
+    system_kind = Column(String(32), nullable=True)
     created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utc_now)
 
 
@@ -50,6 +74,10 @@ class StockTransfer(TenantScoped, Base):
     """Part of a lot moved to another location, as a new lot with the same lineage."""
 
     __tablename__ = "stock_transfers"
+    __table_args__ = (
+        Index("ix_stock_transfers_org_from_item", "org_id", "from_item_id"),
+        Index("ix_stock_transfers_org_to_item", "org_id", "to_item_id"),
+    )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     from_item_id = Column(UUID(as_uuid=True), ForeignKey("inventory_items.id", ondelete="RESTRICT"), nullable=False)

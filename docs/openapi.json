@@ -2012,7 +2012,12 @@
             "type": "array"
           },
           "name": {
+            "description": "The place's name, told apart from any other place called the same.",
             "type": "string"
+          },
+          "system_place": {
+            "description": "A place the stocktake keeps for written-off stock: stock that has gone, not somewhere it sits.",
+            "type": "boolean"
           },
           "total_measure": {
             "type": "string"
@@ -2022,6 +2027,7 @@
           "location_id",
           "name",
           "inside_licensed_area",
+          "system_place",
           "lots",
           "total_measure"
         ],
@@ -16687,6 +16693,7 @@
                         }
                       ],
                       "name": "Main",
+                      "system_place": false,
                       "total_measure": "0"
                     }
                   ]

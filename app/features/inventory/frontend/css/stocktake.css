@@ -123,11 +123,13 @@ html[data-spa-theme="dark"] .st-link-btn { color: var(--ui-accent); }
   .st-recon-table td.st-recon-product { font-weight: 600; }
   .st-recon-table td.st-recon-product::before { content: none; }
   .st-recon-table td.st-recon-spacer { display: none; }
-  /* Stock position rows stack too: product first, the rest on one muted line. */
+  /* Keep stock quantities and their measured values on separate lines. */
   .st-position .st-table thead { display: none; }
   .st-position .st-table, .st-position .st-table tbody, .st-position .st-table tr { display: block; }
   .st-position .st-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 8px 0; border-bottom: 1px solid var(--ui-border); }
   .st-position .st-table td { padding: 0; border: 0; }
-  .st-position .st-table td:nth-child(2), .st-position .st-table td:nth-child(3) { grid-column: 1; font-size: 13px; color: var(--ui-text-muted); }
-  .st-position .st-table td.st-num { grid-column: 2; grid-row: 1; }
+  .st-position .st-table td.st-stock-meta { grid-column: 1; font-size: 13px; color: var(--ui-text-muted); }
+  .st-position .st-table td.st-stock-quantity { grid-column: 2; grid-row: 1; }
+  .st-position .st-table td.st-stock-measure { grid-column: 2; grid-row: 2; }
+  .st-position .st-table td.st-stock-measure:not([data-unit=""])::after { content: " " attr(data-unit); }
 }

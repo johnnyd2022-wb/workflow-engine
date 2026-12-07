@@ -16,8 +16,8 @@
     unexplained_gain: "Can't explain (gain)",
   };
   var LIBRARY = /- library stock$/i;
-  // The stocktake's own places for stock that has gone: not somewhere stock sits (stocktake.py).
-  var GONE = ['Removed without a sale record', 'Unaccounted loss'];
+  // The stocktake's own places for stock that has gone are flagged system_place by the API
+  // (found by kind, never by name): not somewhere stock sits (stocktake.py).
 
   function init() {
     var page = document.querySelector('[data-customs-stock-root]');
@@ -83,7 +83,7 @@
         items.forEach(function (x) {
           var r = x.res, line = x.line;
           var what = U.amount(r.quantity, line.unit) + ' ' + line.name.replace(/ - final product$/i, '') + (line.batch ? ' (' + line.batch + ')' : '');
-          var li = el('li', {}, [el('strong', { text: what }), el('span', { text: (REASONS[r.reason] || r.reason) + (r.place && GONE.indexOf(r.place) === -1 ? ' · ' + r.place : '') + (r.occurred_on ? ' · ' + U.shortDate(r.occurred_on) : '') + (r.note ? ' · ' + r.note : '') })]);
+          var li = el('li', {}, [el('strong', { text: what }), el('span', { text: (REASONS[r.reason] || r.reason) + (r.place && !r.system_place ? ' · ' + r.place : '') + (r.occurred_on ? ' · ' + U.shortDate(r.occurred_on) : '') + (r.note ? ' · ' + r.note : '') })]);
           if (r.raise_with_customs) li.append(el('em', { text: 'Tell Customs' }));
           ul.append(li);
         });
@@ -139,11 +139,11 @@
         if (i.product_image_url) images[i.id] = { url: i.product_image_url, id: i.product_image_id };
       });
       var wrap = page.querySelector('[data-stock-places]'); wrap.replaceChildren();
-      var places = pos.places || [];
+      var places = (pos.places || []).filter(function (place) { return !place.system_place; });
       var library = [];
       if (!places.length) { wrap.append(el('p', { className: 'customs-empty', text: 'No finished stock or work in progress on hand.' })); }
       var grid = el('div', { className: 'customs-place-grid' });
-      places.filter(function (place) { return GONE.indexOf(place.name) === -1; }).forEach(function (place) {
+      places.forEach(function (place) {
         var byProduct = {};
         place.lots.forEach(function (lot) {
           if (LIBRARY.test(lot.name)) { library.push({ place: place, lot: lot }); return; }
@@ -185,11 +185,14 @@
     async function loadMoveForm() {
       var locs = await api('GET', '/api/core/stock-locations');
       var to = document.getElementById('excise-move-to'); to.replaceChildren();
-      [locs.default].concat(locs.locations || []).forEach(function (l) { to.append(el('option', { value: l.id || '', text: l.name + (l.inside_licensed_area ? '' : ' (outside)') })); });
+      var systemIds = new Set((locs.locations || []).filter(function (l) { return l.system_place; }).map(function (l) { return l.id; }));
+      [locs.default].concat(locs.locations || []).filter(function (l) { return !l.system_place; }).forEach(function (l) {
+        to.append(el('option', { value: l.id || '', text: l.picker_label || l.name }));
+      });
       var inv = await finishedLots();
       var items = inv.inventory_items || inv.items || [];
       var sel = document.getElementById('excise-move-item'); sel.replaceChildren();
-      items.filter(function (i) { return Number(i.quantity) > 0; }).forEach(function (i) {
+      items.filter(function (i) { return Number(i.quantity) > 0 && !systemIds.has(i.location_id); }).forEach(function (i) {
         sel.append(el('option', { value: i.id, text: i.name.replace(/ - final product$/i, '') + (i.supplier_batch_number ? ' · ' + i.supplier_batch_number : '') + ' · ' + Number(i.quantity) + ' ' + i.unit }));
       });
       document.getElementById('excise-move-date').value = U.todayIso();

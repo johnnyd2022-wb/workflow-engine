@@ -8,8 +8,10 @@ from playwright.sync_api import expect
 
 from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.stock_location import StockLocation
+from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.features.compliant.models.excise import ExciseLodgement
 from app.features.compliant.modules.nz_alcohol import excise
+from app.features.inventory.stocktake import LOSS_PLACE
 from tests.e2e.conftest import csrf_headers
 from tests.e2e.source_to_sale.conftest import BATCH, PRODUCT
 
@@ -36,6 +38,37 @@ def test_stocktake_shows_lodged_lal_when_the_historical_output_is_unknown(alcoho
     expect(row).to_contain_text(PRODUCT)
     expect(row.locator("[data-label='Lodged LAL']")).to_have_text("1.7")
     assert page.evaluate("document.documentElement.scrollWidth === window.innerWidth")
+
+
+def test_customs_move_offers_the_physical_place_and_keeps_writeoffs_out(alcohol_scenario):
+    page, db, org_id, final = (alcohol_scenario[key] for key in ("page", "db", "org_id", "final"))
+    real = StockLocation(org_id=org_id, name=LOSS_PLACE, inside_licensed_area=True)
+    sink = StockLocation(org_id=org_id, name="Written off on stocktake")
+    db.add_all([real, sink])
+    db.commit()
+    written_off, _ = InventoryRepository(db).move_lot(org_id, final.id, "5", sink.id, date.today())
+    sink.system_kind = "stocktake_loss"
+    db.commit()
+
+    page.goto("/compliant/nz-alcohol/customs/stock")
+    destinations = page.get_by_role("combobox", name="Move to")
+    expect(destinations.get_by_role("option", name=LOSS_PLACE)).to_have_count(1)
+    expect(destinations.get_by_role("option", name=sink.name)).to_have_count(0)
+    items = page.get_by_role("combobox", name="Stock to move")
+    expect(items.get_by_role("option")).to_have_count(1)
+    assert items.input_value() != str(written_off.id)
+
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto("/core/stocktake")
+    position = page.locator("[data-st-position]")
+    expect(position).to_contain_text(PRODUCT)
+    expect(position).not_to_contain_text(sink.name)
+    figure_cells = position.get_by_role("row", name=PRODUCT, exact=False).locator("td.st-num")
+    expect(figure_cells).to_have_count(2)
+    quantity, measure = figure_cells.all()
+    quantity_box = quantity.bounding_box()
+    measure_box = measure.bounding_box()
+    assert measure_box["y"] >= quantity_box["y"] + quantity_box["height"]
 
 
 def test_customs_visit_count_split_and_reconciliation_on_phone(alcohol_scenario):

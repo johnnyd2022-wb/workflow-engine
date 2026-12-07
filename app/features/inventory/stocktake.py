@@ -10,6 +10,8 @@ Counted less than expected:
   removal on the date it left (carried into the current draft if that period is lodged).
 - removed_unrecorded (tasting, samples, gift, missed sale): moved to the system place
   "Removed without a sale record" (outside the licensed area), so it's a dutiable removal.
+  System places are found by ``StockLocation.system_kind``, never by name: a person's own place
+  with the same name never receives written-off stock, and renaming a system place keeps it.
 - broken (damaged, faulty): recorded as wastage and flagged so the owner can claim
   remission (pre-authorised licensees in the entry, otherwise form NZCS 277).
 - investigating: held open (default 14 days) with no stock change; the line can be
@@ -19,7 +21,9 @@ Counted less than expected:
 
 Counted more than expected:
 - returned: moved back from the place it was (e.g. a rep's car); excise lists it as a
-  return, a possible credit to raise with Customs, never claimed automatically.
+  return, a possible credit to raise with Customs, never claimed automatically. The lot it
+  came back from is one joined to the counted lot by recorded moves (``StockTransfer``),
+  never one that merely shares its name and batch.
 - removal_not_happened: added back, flagged as a correction to raise with Customs.
 - under_recorded: added back (production was under-recorded).
 - unexplained_gain: added back and flagged for review.
@@ -46,6 +50,7 @@ from uuid import UUID
 from flask import Blueprint, Response, g, jsonify, render_template, request
 from pydantic import Field, StringConstraints
 from sqlalchemy import and_, func
+from sqlalchemy.exc import IntegrityError
 
 from app.core.db import db_session
 from app.core.db.models.execution import Execution
@@ -55,9 +60,9 @@ from app.core.db.models.inventory_movement import InventoryMovement, InventoryMo
 from app.core.db.models.inventory_wastage import InventoryWastage
 from app.core.db.models.organisation import Organisation
 from app.core.db.models.process import Process
-from app.core.db.models.stock_location import StockLocation
+from app.core.db.models.stock_location import STOCKTAKE_LOSS, STOCKTAKE_REMOVED, StockLocation
 from app.core.db.models.stocktake import Stocktake, StocktakeLine, StocktakeResolution
-from app.core.db.repositories.inventory_repo import InventoryRepository
+from app.core.db.repositories.inventory_repo import InventoryRepository, linked_stock_lots, physical_stock_predicate
 from app.core.db.repositories.wastage_repo import WastageRepository
 from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
 from app.core.security.permissions import requires_auth
@@ -67,6 +72,7 @@ from app.core.utils.log_action import log_action
 from app.core.utils.unit_conversion import is_count_unit, normalize_unit, whole_count_error
 from app.features.compliant.platform import stock_measures
 from app.features.inventory.inventory_payloads import OptionalId, PositiveQuantity, Quantity
+from app.features.inventory.stock_locations import MAIN_PLACE, place_labels
 from app.utils.request_validation import InvalidInputError, JsonInput, read_json
 
 stocktake_bp = Blueprint("stocktake", __name__, template_folder="frontend/templates")
@@ -75,11 +81,16 @@ SHORTFALL_REASONS = ("found_elsewhere", "removed_unrecorded", "broken", "investi
 SURPLUS_REASONS = ("returned", "removal_not_happened", "under_recorded", "unexplained_gain")
 REMOVED_PLACE = "Removed without a sale record"
 LOSS_PLACE = "Unaccounted loss"
+# reason -> (the system place's kind, the name it is created with). The name is only a label.
+SYSTEM_PLACES = {
+    "removed_unrecorded": (STOCKTAKE_REMOVED, REMOVED_PLACE),
+    "unexplained_loss": (STOCKTAKE_LOSS, LOSS_PLACE),
+}
 INVESTIGATE_DAYS = 14
 DEFAULT_BULK_TOLERANCE_PERCENT = Decimal("0.5")
 FREQUENCY_MONTHS = {"monthly": 1, "quarterly": 3, "six_monthly": 6, "annual": 12}
 _COUNTED_TYPES = (InventoryType.FINAL_PRODUCT.value, InventoryType.WORK_IN_PROGRESS.value)
-_MAIN = "Licensed area (main)"
+_MAIN = MAIN_PLACE
 
 
 class StartStocktakeInput(JsonInput):
@@ -130,11 +141,11 @@ def _locations(session, org_id: UUID) -> dict:
     return {loc.id: loc for loc in session.query(StockLocation).filter(StockLocation.org_id == org_id)}
 
 
-def _place(item: InventoryItem, locations: dict) -> tuple[str, bool]:
+def _place(item: InventoryItem, locations: dict, labels: dict | None = None) -> tuple[str, bool]:
     loc = locations.get(item.location_id)
     if loc is None:
         return _MAIN, True
-    return loc.name, bool(loc.inside_licensed_area)
+    return (labels or {}).get(loc.id, loc.name), bool(loc.inside_licensed_area)
 
 
 # --- stock position ------------------------------------------------------------------------
@@ -143,6 +154,7 @@ def _place(item: InventoryItem, locations: dict) -> tuple[str, bool]:
 def stock_position(session, org_id: UUID, today: date) -> dict:
     """Finished goods and work in progress by place and batch, e.g. for a regulator's visit."""
     locations = _locations(session, org_id)
+    labels = place_labels(session, org_id, locations)
     items = (
         session.query(InventoryItem)
         .filter(
@@ -178,13 +190,16 @@ def stock_position(session, org_id: UUID, today: date) -> dict:
     measures = _measure(session, org_id, [(i, i.quantity) for i in items], today)
     places: dict = {}
     for item, m in zip(items, measures, strict=True):
-        name, inside = _place(item, locations)
+        name, inside = _place(item, locations, labels)
+        loc = locations.get(item.location_id)
         place = places.setdefault(
             str(item.location_id) if item.location_id else "main",
             {
                 "location_id": str(item.location_id) if item.location_id else None,
                 "name": name,
                 "inside_licensed_area": inside,
+                # Stock that has gone (the stocktake's write-off places): not somewhere stock sits.
+                "system_place": bool(loc is not None and loc.system_kind),
                 "lots": [],
                 "total_measure": Decimal("0"),
             },
@@ -238,6 +253,8 @@ def position_csv(position: dict) -> str:
         header += ["Detail", labels["measure"]]
     w.writerow(header)
     for place in position["places"]:
+        if place["system_place"]:
+            continue
         for lot in place["lots"]:
             row = [
                 _cell(place["name"]),
@@ -280,6 +297,7 @@ def start_stocktake(session, org_id: UUID, counted_on: date, kind: str, location
         InventoryItem.org_id == org_id,
         InventoryItem.inventory_type.in_(_COUNTED_TYPES),
         InventoryItem.quantity > 0,
+        physical_stock_predicate(),
     )
     if location_id is not None:
         query = query.filter(InventoryItem.location_id == location_id)
@@ -346,12 +364,38 @@ def record_count(session, line: StocktakeLine, counted, settings: dict | None = 
     session.flush()
 
 
-def _system_place(session, org_id: UUID, name: str) -> StockLocation:
-    loc = session.query(StockLocation).filter(StockLocation.org_id == org_id, StockLocation.name == name).one_or_none()
-    if loc is None:
-        loc = StockLocation(org_id=org_id, name=name, inside_licensed_area=False)
-        session.add(loc)
-        session.flush()
+def _system_place(session, org_id: UUID, kind: str, label: str) -> StockLocation:
+    """The organisation's place of this system kind, made (outside the licensed area) if missing.
+
+    Found by kind, never by name: a person's place called the same is never used, and a renamed
+    system place is still the one. A new one takes a name no other place of the organisation has,
+    so it never collides with a person's place.
+    """
+
+    def find():
+        return (
+            session.query(StockLocation)
+            .filter(StockLocation.org_id == org_id, StockLocation.system_kind == kind)
+            .one_or_none()
+        )
+
+    loc = find()
+    if loc is not None:
+        return loc
+    taken = {n.strip().casefold() for (n,) in session.query(StockLocation.name).filter(StockLocation.org_id == org_id)}
+    name, n = label, 1
+    while name.casefold() in taken:
+        n += 1
+        name = f"{label} (stocktake)" if n == 2 else f"{label} (stocktake {n - 1})"
+    loc = StockLocation(org_id=org_id, name=name, inside_licensed_area=False, system_kind=kind)
+    try:
+        with session.begin_nested():
+            session.add(loc)
+            session.flush()
+    except IntegrityError:  # another request made it first
+        loc = find()
+        if loc is None:
+            raise
     return loc
 
 
@@ -403,14 +447,27 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
     cleaned = _parse_parts(line, parts, variance)
     known = _locations(session, org_id)
     item = session.get(InventoryItem, line.inventory_item_id)
-    siblings = {  # the same batch at other places, for "returned"
-        lot.location_id: lot
-        for lot in session.query(InventoryItem).filter(
-            InventoryItem.org_id == org_id,
-            InventoryItem.name == item.name,
-            InventoryItem.supplier_batch_number == item.supplier_batch_number,
-            InventoryItem.id != item.id,
+    siblings: dict = {}
+    return_places = {loc_id for reason, _, _, loc_id, _ in cleaned if reason == "returned" and loc_id is not None}
+    if return_places:
+        linked = linked_stock_lots(session, org_id, item.id)
+        lots = (
+            session.query(InventoryItem)
+            .filter(
+                InventoryItem.org_id == org_id,
+                InventoryItem.id.in_(linked),
+                InventoryItem.location_id.in_(return_places),
+                InventoryItem.quantity > 0,
+            )
+            .order_by(InventoryItem.created_at.asc(), InventoryItem.id.asc())
+            .all()
         )
+        for lot in lots:
+            siblings.setdefault(lot.location_id, []).append(lot)
+    # Acquire any new system places before stock locks and in the same order in every request.
+    writeoff_reasons = {reason for reason, *_ in cleaned if reason in SYSTEM_PLACES}
+    writeoff_places = {
+        reason: _system_place(session, org_id, *SYSTEM_PLACES[reason]) for reason in sorted(writeoff_reasons)
     }
     repo = InventoryRepository(session)
     records = []
@@ -419,7 +476,7 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
         occurred = occurred or today
         if occurred > today:
             raise ValueError("Dates can't be in the future")
-        if loc_id is not None and loc_id not in known:
+        if loc_id is not None and (loc_id not in known or known[loc_id].system_kind):
             raise ValueError("Unknown place")
         res = StocktakeResolution(
             org_id=org_id,
@@ -441,13 +498,21 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
             res.location_id = loc_id
             res.dutiable = transfer.direction == "out"
         elif reason in ("removed_unrecorded", "unexplained_loss"):
-            label = REMOVED_PLACE if reason == "removed_unrecorded" else LOSS_PLACE
-            place = _system_place(session, org_id, label)
-            repo.move_lot(
-                org_id, item.id, qty, place.id, occurred, note or f"{label} (stocktake)", user_id, commit=False
+            place = writeoff_places[reason]
+            _kind, label = SYSTEM_PLACES[reason]
+            _new, transfer = repo.move_lot(
+                org_id,
+                item.id,
+                qty,
+                place.id,
+                occurred,
+                note or f"{label} (stocktake)",
+                user_id,
+                commit=False,
+                stocktake_writeoff=True,
             )
             res.location_id = place.id
-            res.dutiable = True
+            res.dutiable = transfer.direction == "out"
             res.raise_with_customs = reason == "unexplained_loss"
         elif reason == "broken":
             wastage = WastageRepository(session).create_wastage_record(
@@ -481,19 +546,28 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
         elif reason == "returned":
             if loc_id is None:
                 raise ValueError("Say where the stock came back from")
-            source = siblings.get(loc_id)
-            if source is None or _d(source.quantity) < qty:
+            sources = siblings.get(loc_id, ())
+            if sum(_d(lot.quantity) for lot in sources) < qty:
                 raise ValueError("That place doesn't hold enough of this batch to have returned it")
-            repo.move_lot(
-                org_id,
-                source.id,
-                qty,
-                item.location_id,
-                occurred,
-                note or "Returned (stocktake)",
-                user_id,
-                commit=False,
-            )
+            remaining = qty
+            for source in sources:
+                amount = min(remaining, _d(source.quantity))
+                if amount <= 0:
+                    continue
+                repo.move_lot(
+                    org_id,
+                    source.id,
+                    amount,
+                    item.location_id,
+                    occurred,
+                    note or "Returned (stocktake)",
+                    user_id,
+                    commit=False,
+                    stocktake_return=True,
+                )
+                remaining -= amount
+                if not remaining:
+                    break
             res.location_id = loc_id
             res.raise_with_customs = True  # possible credit if duty was paid when it left
         else:  # removal_not_happened | under_recorded | unexplained_gain
@@ -519,6 +593,9 @@ def serialise(session, stocktake: Stocktake) -> dict:
         .all()
     )
     locations = _locations(session, stocktake.org_id)
+    labels = place_labels(session, stocktake.org_id, locations)
+    pickable = {loc_id: loc for loc_id, loc in locations.items() if not loc.system_kind}
+    picker_labels = place_labels(session, stocktake.org_id, pickable, outside_suffix=" (outside)")
     resolutions: dict = {}
     line_ids = [ln.id for ln, _ in rows]
     if line_ids:
@@ -534,7 +611,8 @@ def serialise(session, stocktake: Stocktake) -> dict:
                     "reason": r.reason,
                     "quantity": _s(r.quantity),
                     "occurred_on": r.occurred_on.isoformat() if r.occurred_on else None,
-                    "place": locations[r.location_id].name if r.location_id in locations else None,
+                    "place": labels.get(r.location_id),
+                    "system_place": bool(r.location_id in locations and locations[r.location_id].system_kind),
                     "dutiable": r.dutiable,
                     "raise_with_customs": r.raise_with_customs,
                     "note": r.note,
@@ -552,7 +630,7 @@ def serialise(session, stocktake: Stocktake) -> dict:
     )
     out_lines = []
     for (line, item), variance, m in zip(rows, variances, measures, strict=True):
-        place, inside = _place(item, locations)
+        place, inside = _place(item, locations, labels)
         counted = line.counted_quantity is not None
         out_lines.append(
             {
@@ -588,9 +666,13 @@ def serialise(session, stocktake: Stocktake) -> dict:
         "labels": stock_measures.labels(session, stocktake.org_id),
         "lines": out_lines,
         "places": [
-            {"id": str(loc.id), "name": loc.name, "inside_licensed_area": bool(loc.inside_licensed_area)}
-            for loc in sorted(locations.values(), key=lambda x: x.name.lower())
-            if loc.name not in (REMOVED_PLACE, LOSS_PLACE)
+            {
+                "id": str(loc.id),
+                "name": labels[loc.id],
+                "picker_label": picker_labels[loc.id],
+                "inside_licensed_area": bool(loc.inside_licensed_area),
+            }
+            for loc in sorted(pickable.values(), key=lambda loc: picker_labels[loc.id].casefold())
         ],
         "summary": {
             "lines": len(out_lines),

@@ -211,7 +211,11 @@ def _add_whereabouts(session, org_id, sites, shown):
     )
     areas = (
         session.query(StockLocation)
-        .filter(StockLocation.org_id == org_id, StockLocation.is_active.is_(True))
+        .filter(
+            StockLocation.org_id == org_id,
+            StockLocation.is_active.is_(True),
+            StockLocation.system_kind.is_(None),
+        )
         .order_by(StockLocation.name)
         .all()
     )
@@ -244,7 +248,11 @@ def choices(session, org_id):
     )
     areas = (
         session.query(StockLocation)
-        .filter(StockLocation.org_id == org_id, StockLocation.is_active.is_(True))
+        .filter(
+            StockLocation.org_id == org_id,
+            StockLocation.is_active.is_(True),
+            StockLocation.system_kind.is_(None),
+        )
         .order_by(StockLocation.name)
         .all()
     )
