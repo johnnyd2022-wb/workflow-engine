@@ -18,6 +18,7 @@ from playwright.sync_api import expect
 
 from app.features.crm.models.xero_sync_job import XeroSyncJob
 from app.features.crm.services import xero_api_client as xero_api_client_module
+from app.features.xero_sync.models.heartbeat import XeroSyncHeartbeat
 from app.features.xero_sync.models.sync_request import XeroSyncRequest
 from app.features.xero_sync.services.settings import XeroSyncSettings
 from app.features.xero_sync.services.worker import XeroSyncWorker
@@ -77,6 +78,17 @@ def _synced(db, org_id, minutes_ago):
     db.commit()
 
 
+def _worker_beat(db, seconds_ago=0):
+    """A Xero sync worker's heartbeat. The status only reports the worker alive within 2 minutes of one."""
+    db.query(XeroSyncHeartbeat).delete()
+    if seconds_ago is not None:
+        at = datetime.now(UTC) - timedelta(seconds=seconds_ago)
+        db.add(
+            XeroSyncHeartbeat(worker_id="e2e-worker", hostname="e2e", pid=1, enabled=True, started_at=at, beat_at=at)
+        )
+    db.commit()
+
+
 def _line(page):
     return page.locator("[data-xero-sync-line]")
 
@@ -84,6 +96,7 @@ def _line(page):
 def test_sync_now_queues_shows_syncing_then_last_synced_without_a_reload(xero, sales_page, db, org):
     page = sales_page
     _connect(db, org.id)
+    _worker_beat(db)
     _synced(db, org.id, minutes_ago=42)
     page.goto(INTEGRATIONS)
     expect(_line(page)).to_have_text("Last synced from Xero: 42 min ago")
@@ -111,6 +124,7 @@ def test_an_idle_page_refreshes_when_a_background_sync_finished_between_status_r
 
     page = sales_page
     _connect(db, org.id)
+    _worker_beat(db)
     _synced(db, org.id, minutes_ago=42)
     page.goto(INTEGRATIONS)
     expect(_line(page)).to_have_text("Last synced from Xero: 42 min ago")
@@ -134,6 +148,7 @@ def test_an_idle_page_refreshes_when_a_background_sync_finished_between_status_r
 def test_a_failed_run_shows_plain_words_not_the_error(xero, sales_page, db, org, monkeypatch):
     page = sales_page
     _connect(db, org.id)
+    _worker_beat(db)
     _synced(db, org.id, minutes_ago=95)
 
     def broken(self, **kwargs):
@@ -166,6 +181,59 @@ def test_switched_off_the_line_says_so_and_the_button_cannot_queue(xero, sales_p
     expect(page.locator("[data-xero-sync-now]")).to_be_disabled()
     db.expire_all()
     assert db.query(XeroSyncRequest).filter(XeroSyncRequest.org_id == org.id).count() == 0
+
+
+def test_with_no_worker_running_the_line_says_the_service_is_down_not_syncing(xero, sales_page, db, org):
+    """Test, 2026-12-08: no xero-sync-test container, so a queued sync showed "Syncing…" for ever."""
+    page = sales_page
+    _connect(db, org.id)
+    _synced(db, org.id, minutes_ago=42)
+    _worker_beat(db, seconds_ago=None)  # no worker has ever beaten
+    page.goto(INTEGRATIONS)
+    expect(_line(page)).to_have_text("Xero sync service is down")
+    button = page.locator("[data-xero-sync-now]")
+    expect(button).to_have_text("Sync now")
+    expect(button).to_be_disabled()
+    down = page.locator("[data-xero-sync-down]")
+    expect(down).to_be_visible()
+    expect(down).to_contain_text("contact support")
+    expect(page.locator("[data-xero-sync-stale]")).to_be_hidden()
+
+
+def test_a_sync_queued_while_the_worker_is_down_says_so_then_runs_once_it_is_back(xero, sales_page, db, org):
+    page = sales_page
+    _connect(db, org.id)
+    _synced(db, org.id, minutes_ago=42)
+    _worker_beat(db)
+    page.goto(INTEGRATIONS)
+    expect(_line(page)).to_have_text("Last synced from Xero: 42 min ago")
+
+    _worker_beat(db, seconds_ago=180)  # the worker stops: its last beat is older than 2 minutes
+    page.locator("[data-xero-sync-now]").click()
+
+    expect(_line(page)).to_have_text("Xero sync service is down")
+    expect(page.locator("[data-xero-sync-now]")).to_have_text("Sync now")
+    expect(page.locator("[data-xero-sync-down]")).to_be_visible()
+    db.expire_all()
+    (queued,) = db.query(XeroSyncRequest).filter(XeroSyncRequest.org_id == org.id).all()
+    assert queued.status == "queued"  # kept for when the worker is back
+
+    _worker_beat(db)
+    page.evaluate("() => Alpine.$data(document.querySelector('[data-xero-sync]')).load()")
+    expect(_line(page)).to_have_text("Syncing with Xero…")
+    expect(page.locator("[data-xero-sync-down]")).to_be_hidden()
+    XeroSyncWorker(settings=XeroSyncSettings(enabled=True)).run_pending(org_ids=[org.id])
+    expect(_line(page)).to_have_text("Last synced from Xero: just now", timeout=POLL_WAIT_MS)
+
+
+def test_switched_off_wins_over_service_down(xero, sales_page, db, org, monkeypatch):
+    page = sales_page
+    _connect(db, org.id)
+    _worker_beat(db, seconds_ago=None)
+    monkeypatch.setenv("BIZE_XERO_SYNC_ENABLED", "0")
+    page.goto(INTEGRATIONS)
+    expect(_line(page)).to_have_text("Xero sync is switched off on this server.")
+    expect(page.locator("[data-xero-sync-down]")).to_be_hidden()
 
 
 def test_the_sync_now_button_is_removable_in_the_template_alone():

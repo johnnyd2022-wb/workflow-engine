@@ -8,10 +8,15 @@
  * comes from GET /api/crm/xero/status: polled every 4 s while a sync is queued or running, and refreshed when
  * Pulse sends `xero.synced` on org:<org>:xero (with Pulse off, Pulse.on's fallback poll does the same).
  * When a sync finishes the component dispatches `xero-synced` on window so the page reloads its own lists.
+ *
+ * When the status says no worker has beaten its heartbeat lately (`worker_alive: false`) the line says the sync
+ * service is down instead of "Syncing…": a queued sync would otherwise spin forever (test, 2026-12-08). It
+ * re-checks every 30 s and carries on as normal once the worker is back.
  */
 function xeroSyncStatus() {
   var ACTIVE_POLL_MS = 4000;
   var TICK_MS = 30000;
+  var DOWN_POLL_MS = 30000;
 
   return {
     loaded: false,
@@ -22,6 +27,7 @@ function xeroSyncStatus() {
     lastFinishedAt: null,
     errorText: '',
     stale: false,
+    workerAlive: true,
     pressing: false,
     pressError: '',
     now: Date.now(),
@@ -76,6 +82,7 @@ function xeroSyncStatus() {
         this.lastFinishedAt = nextFinished;
         this.errorText = sync.error || '';
         this.stale = sync.stale === true;
+        this.workerAlive = sync.worker_alive !== false;
       } catch (e) {
         this.errorText = 'The Xero sync status could not be checked.';
       } finally {
@@ -91,17 +98,18 @@ function xeroSyncStatus() {
       var self = this;
       if (this._poll) clearTimeout(this._poll);
       this._poll = null;
-      if (this.busy) this._poll = setTimeout(function () { self.load(); }, ACTIVE_POLL_MS);
+      if (this.serviceDown) this._poll = setTimeout(function () { self.load(); }, DOWN_POLL_MS);
+      else if (this.busy) this._poll = setTimeout(function () { self.load(); }, ACTIVE_POLL_MS);
     },
 
     async syncNow() {
-      if (this.busy || !this.enabled) return;
+      if (this.buttonDisabled) return;
       this.pressing = true;
       this.pressError = '';
       try {
         await CRMAPI.triggerSync();
         this.state = 'queued';
-        this.schedule();
+        await this.load(); // says at once if no worker is there to run it
       } catch (e) {
         this.pressError = e.status === 409
           ? (this.disabledMessage || 'Xero sync is switched off on this server.')
@@ -112,27 +120,34 @@ function xeroSyncStatus() {
       }
     },
 
+    // Sync is on but no worker is running: nothing queued will run until one is back.
+    get serviceDown() {
+      return this.loaded && this.enabled && !this.workerAlive;
+    },
+
     get busy() {
       return this.pressing || this.state === 'queued' || this.state === 'running';
     },
 
     get buttonLabel() {
+      if (this.serviceDown) return 'Sync now';
       return this.busy ? 'Syncing…' : 'Sync now';
     },
 
     // Why the button can't be pressed, said on the button itself (the line beside it says it too).
     get buttonHint() {
       if (!this.enabled) return this.disabledMessage || 'Xero sync is switched off on this server.';
+      if (this.serviceDown) return 'The Xero sync service is down';
       return this.busy ? 'Syncing with Xero' : 'Sync now with Xero';
     },
 
     get buttonDisabled() {
-      return this.busy || !this.enabled;
+      return this.busy || !this.enabled || this.serviceDown;
     },
 
     get dotClass() {
       if (!this.enabled) return 'xero-sync__dot--off';
-      if (this.pressError || this.errorText) return 'xero-sync__dot--error';
+      if (this.serviceDown || this.pressError || this.errorText) return 'xero-sync__dot--error';
       return this.busy ? 'xero-sync__dot--busy' : '';
     },
 
@@ -145,12 +160,14 @@ function xeroSyncStatus() {
     },
 
     get showStale() {
-      return this.stale && !this.errorText && !this.busy && this.enabled && this.lastSuccessAt !== null;
+      return this.stale && !this.errorText && !this.busy && this.enabled && !this.serviceDown &&
+        this.lastSuccessAt !== null;
     },
 
     get line() {
       if (!this.loaded) return 'Checking Xero…';
       if (!this.enabled) return this.disabledMessage || 'Xero sync is switched off on this server.';
+      if (this.serviceDown) return 'Xero sync service is down';
       if (this.busy) return 'Syncing with Xero…';
       if (!this.lastSuccessAt) return 'Not synced from Xero yet';
       return 'Last synced from Xero: ' + this.ago(this.lastSuccessAt);
