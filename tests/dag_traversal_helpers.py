@@ -171,6 +171,90 @@ def build_linear_dag(db: Session, org_id: UUID):
     }
 
 
+def build_same_name_outputs(db: Session, org_id: UUID) -> dict:
+    """One "Bottle" step that consumed raw "Spirit" and recorded four outputs
+    (NAMEID-SOURCEMAP-HISTORY):
+
+    - two outputs both named "Gin" (distinct definitions; recorded 10 and 4 bottles);
+    - an output recorded as "Tails" whose item is now called "Heads & Tails" (a rename);
+    - a legacy row "Old Gin" with no output id, and an item of that name with none either.
+
+    Current item quantities differ from the recorded ones, as after sales. Returns ids as
+    strings: raw_id, gin_a, gin_b, renamed, legacy.
+    """
+    from uuid import uuid4
+
+    process_repo = ProcessRepository(db)
+    inv_repo = InventoryRepository(db)
+    exec_repo = ExecutionRepository(db)
+
+    gin_a, gin_b, tails = uuid4(), uuid4(), uuid4()
+    process = process_repo.create_process(
+        org_id=org_id,
+        name="Same-name outputs",
+        description="NAMEID-SOURCEMAP-HISTORY",
+        category=ProcessCategory.MANUFACTURING,
+        is_draft=False,
+    )
+    process_repo.add_step(
+        process_id=process.id,
+        org_id=org_id,
+        step_number=1,
+        position=1000,
+        name="Bottle",
+        inputs=[{"name": "Spirit", "quantity": 1, "unit": "L"}],
+        outputs=[
+            {"id": str(gin_a), "name": "Gin", "quantity": 1, "unit": "bottles"},
+            {"id": str(gin_b), "name": "Gin", "quantity": 1, "unit": "bottles"},
+            {"id": str(tails), "name": "Heads & Tails", "quantity": 1, "unit": "L"},
+            {"name": "Old Gin", "quantity": 1, "unit": "bottles"},
+        ],
+    )
+    raw = inv_repo.create_inventory_item(
+        org_id=org_id,
+        name="Spirit",
+        quantity="20",
+        unit="L",
+        inventory_type=InventoryType.RAW_MATERIAL.value,
+    )
+    execution = exec_repo.create_execution(org_id=org_id, process_id=process.id)
+    step = db.query(ExecutionStep).filter(ExecutionStep.execution_id == execution.id).one()
+    exec_repo.complete_step(
+        execution_step_id=step.id,
+        org_id=org_id,
+        actual_inputs=[{"name": "Spirit", "quantity": 8, "unit": "L", "inventory_item_id": str(raw.id)}],
+        actual_outputs=[
+            {"name": "Gin", "quantity": 10, "unit": "bottles", "output_id": str(gin_a)},
+            {"name": "Gin", "quantity": 4, "unit": "bottles", "output_id": str(gin_b)},
+            {"name": "Tails", "quantity": 7, "unit": "L", "output_id": str(tails)},
+            {"name": "Old Gin", "quantity": 3, "unit": "bottles"},
+        ],
+        execution_data={"Batch number": "B-77"},
+    )
+
+    def item(name, output_id, quantity, unit):
+        return inv_repo.create_inventory_item(
+            org_id=org_id,
+            name=name,
+            quantity=quantity,
+            unit=unit,
+            inventory_type=InventoryType.FINAL_PRODUCT.value,
+            source_execution_id=execution.id,
+            source_execution_step_id=step.id,
+            source_step_name="Bottle",
+            source_output_id=output_id,
+        )
+
+    items = {
+        "gin_a": item("Gin", gin_a, "9", "bottles"),
+        "gin_b": item("Gin", gin_b, "1", "bottles"),
+        "renamed": item("Heads & Tails", tails, "2", "L"),
+        "legacy": item("Old Gin", None, "1", "bottles"),
+    }
+    db.commit()
+    return {"raw_id": str(raw.id), **{key: str(value.id) for key, value in items.items()}}
+
+
 def build_branching_dag(db: Session, org_id: UUID):
     """
     Build branching DAG: R1 -> W1 -> F1 and R1 -> W2.
@@ -312,7 +396,7 @@ def build_large_linear_chain(db: Session, org_id: UUID, length: int = 30):
             position=(i + 1) * 1000,
             name=f"Step{i}",
             inputs=[{"name": f"N{i}", "quantity": 1, "unit": "kg"}],
-            outputs=[{"name": f"N{i+1}", "quantity": 1, "unit": "kg"}],
+            outputs=[{"name": f"N{i + 1}", "quantity": 1, "unit": "kg"}],
         )
     r0 = inv_repo.create_inventory_item(
         org_id=org_id,
@@ -337,13 +421,13 @@ def build_large_linear_chain(db: Session, org_id: UUID, length: int = 30):
             execution_step_id=exec_step.id,
             org_id=org_id,
             actual_inputs=[{"name": f"N{i}", "quantity": 1, "unit": "kg", "inventory_item_id": str(prev.id)}],
-            actual_outputs=[{"name": f"N{i+1}", "quantity": 1, "unit": "kg"}],
+            actual_outputs=[{"name": f"N{i + 1}", "quantity": 1, "unit": "kg"}],
         )
         is_final = i == len(exec_steps) - 1
         inv_type = InventoryType.FINAL_PRODUCT.value if is_final else InventoryType.WORK_IN_PROGRESS.value
         next_item = inv_repo.create_inventory_item(
             org_id=org_id,
-            name=f"N{i+1}",
+            name=f"N{i + 1}",
             quantity="1",
             unit="kg",
             inventory_type=inv_type,

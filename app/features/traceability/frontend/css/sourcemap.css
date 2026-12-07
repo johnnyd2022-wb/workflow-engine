@@ -395,6 +395,9 @@ html[data-spa-theme="dark"] .sm-temporal-banner { background: rgba(120,53,15,0.2
 .sm-item-card--raw   { border-left-color: #64748b; background: var(--ui-surface-subtle, #f8fafc); }
 .sm-item-card--wip   { border-left-color: #f59e0b; background: #fffdf5; }
 .sm-item-card--final { border-left-color: #10b981; background: #f5fffe; }
+/* Dark theme: the light tints above left these cards near-white under light text. */
+html[data-spa-theme="dark"] .sm-item-card--wip   { background: rgba(245, 158, 11, 0.08); }
+html[data-spa-theme="dark"] .sm-item-card--final { background: rgba(16, 185, 129, 0.08); }
 
 .sm-item-card--check {
   outline: 1.5px solid #ef4444;
