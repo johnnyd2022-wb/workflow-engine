@@ -257,7 +257,7 @@ UI) where the browser supports it. A user-verified passkey is both factors, so t
   the modal closing. A cancel by the person, a timeout or a rejected assertion shows a plain-English message in
   the modal's error box. The modal causes no sideways scroll at 375 px.
 - PL15 Settings: each passkey row says "Works for passwordless sign-in" (`yes`), "Passwordless sign-in not
-  confirmed yet" (`unknown`) or "Needs setting up again for passwordless sign-in" (`no`), the last with a
+  confirmed yet" (`unknown`) or "No passwordless sign-in yet" (`no`), the last with a
   "Set up again" button. Re-registering happens in the existing bottom sheet. No ids appear in rendered text.
 - PL16 Policy and API docs: `passkey_login.passwordless_options` and `passkey_login.passwordless_verify` are
   PUBLIC in `access_policy.POLICY` (the existing `passkey_login.*` rule) and "blocked" on the staff admin site

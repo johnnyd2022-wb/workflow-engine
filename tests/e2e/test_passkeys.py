@@ -336,7 +336,7 @@ def test_a_non_discoverable_passkey_is_offered_setting_up_again(passkey_page: Pa
     page.reload()
     card = page.locator("[data-passkeys-card]")
     item = card.locator(".pk-item")
-    expect(item).to_contain_text("Needs setting up again for passwordless sign-in")
+    expect(item).to_contain_text("No passwordless sign-in yet")
     item.get_by_role("button", name="Set up Old key again for passwordless sign-in").click()
     sheet = page.locator("[data-pk-sheet]")
     expect(sheet.get_by_role("heading", name="Set up “Old key” again")).to_be_visible()

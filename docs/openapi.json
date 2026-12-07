@@ -1832,6 +1832,15 @@
           "name": {
             "maxLength": 64,
             "type": "string"
+          },
+          "passwordless": {
+            "description": "Whether it can sign in without a password: discoverable, not discoverable (set it up again), or not reported by the browser.",
+            "enum": [
+              "yes",
+              "no",
+              "unknown"
+            ],
+            "type": "string"
           }
         },
         "required": [
@@ -1839,6 +1848,7 @@
           "name",
           "device_type",
           "device_label",
+          "passwordless",
           "created_at",
           "last_used_at"
         ],

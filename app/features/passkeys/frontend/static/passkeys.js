@@ -91,7 +91,8 @@
     try { data = await res.json(); } catch (e) { data = {}; }
     if (!res.ok) {
       var error = new Error(data.error || 'Request failed');
-      error.userMessage = data.error || 'Something went wrong. Please try again.';
+      error.userMessage = data.error ||
+        (res.status === 429 ? 'Too many tries. Wait a minute, then try again.' : 'Something went wrong. Please try again.');
       error.status = res.status;
       error.code = data.code;
       throw error;

@@ -65,7 +65,7 @@
   var PASSWORDLESS = {
     yes: 'Works for passwordless sign-in',
     unknown: 'Passwordless sign-in not confirmed yet',
-    no: 'Needs setting up again for passwordless sign-in'
+    no: 'No passwordless sign-in yet'
   };
 
   var KEY_ICON = 'M15 7a4 4 0 1 0-3.9 4.9L4 19v2h3v-2h2v-2h2l1.1-1.1A4 4 0 0 0 15 7Zm1.5-.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z';
