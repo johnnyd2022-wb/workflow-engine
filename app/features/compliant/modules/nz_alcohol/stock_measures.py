@@ -45,7 +45,7 @@ class NZAlcoholStockMeasures:
             for r in excise.removals_between(session, org_id, start, end)
         ]
 
-    def declared(self, session: Session, org_id: UUID, start: date | None, end: date) -> dict[str, str]:
+    def declared(self, session: Session, org_id: UUID, start: date | None, end: date) -> list[dict]:
         return excise.lodged_between(session, org_id, start, end)
 
     def declared_periods(self, session: Session, org_id: UUID, limit: int) -> list[dict]:
@@ -68,6 +68,3 @@ class NZAlcoholStockMeasures:
             }
             for x in rows
         ]
-
-    def product_key(self, name: str) -> str:
-        return excise._base_name(name)

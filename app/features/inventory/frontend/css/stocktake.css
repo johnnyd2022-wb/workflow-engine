@@ -57,6 +57,9 @@ html[data-spa-theme="dark"] .st-chip--bad { color: #fca5a5; }
 .st-table th { text-align: left; font-size: 12px; font-weight: 600; color: var(--ui-text-muted); padding: 8px 10px; border-bottom: 1px solid var(--ui-border); }
 .st-table td { padding: 9px 10px; border-bottom: 1px solid var(--ui-border); color: var(--ui-text); font-variant-numeric: tabular-nums; vertical-align: top; }
 .st-table .st-num, .st-table th.st-num { text-align: right; }
+.st-recon-table { table-layout: auto; }
+.st-recon-table .st-num { overflow-wrap: normal; word-break: normal; }
+.st-recon-table td.st-num { white-space: nowrap; }
 #page-content .st-shell .st-schedule__more { margin-top: 12px; }
 
 /* Counting. */
@@ -119,6 +122,7 @@ html[data-spa-theme="dark"] .st-link-btn { color: var(--ui-accent); }
   .st-recon-table td::before { content: attr(data-label); color: var(--ui-text-muted); font-size: 13px; }
   .st-recon-table td.st-recon-product { font-weight: 600; }
   .st-recon-table td.st-recon-product::before { content: none; }
+  .st-recon-table td.st-recon-spacer { display: none; }
   /* Stock position rows stack too: product first, the rest on one muted line. */
   .st-position .st-table thead { display: none; }
   .st-position .st-table, .st-position .st-table tbody, .st-position .st-table tr { display: block; }

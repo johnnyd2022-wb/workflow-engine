@@ -44,6 +44,7 @@ from app.features.compliant.modules.nz_alcohol.np3_audit import (
     build_np3_audit_rows,
     prioritise_work_queue,
 )
+from app.features.compliant.product_profiles import ProductProfiles
 from app.features.compliant.record_files import files_by_record
 from app.features.crm.models.product_mapping import ProductMapping
 
@@ -117,22 +118,32 @@ def serialise_record(record: ComplianceRecord) -> dict[str, Any]:
     )
 
 
-def calculate_customs_reconciliation(profiles: dict[str, Any], movements: list[tuple[Any, str]]) -> dict[str, Any]:
-    """Pure LAL calculation used by the live service and contract tests."""
+def calculate_customs_reconciliation(
+    profiles: dict[Any, Any],
+    movements: list[tuple],
+    profiled_product_count: int | None = None,
+) -> dict[str, Any]:
+    """Pure LAL calculation used by the live service and contract tests.
+
+    ``movements`` are ``(movement, key)`` or ``(movement, key, label)``: ``key`` finds the
+    movement's profile in ``profiles`` and ``label`` is what a person reads (default: the key).
+    The live service keys on the lot's workflow output id (wb NAMEID-EXCISE), never its name.
+    """
     production_lal = Decimal("0")
     wastage_lal = Decimal("0")
     unprofiled = 0
     unsupported_unit = 0
     unprofiled_items: set[str] = set()
     unsupported_items: set[str] = set()
-    for movement, item_name in movements:
+    for movement, key, *rest in movements:
+        item_name = rest[0] if rest else key
         if movement.movement_type not in {
             InventoryMovementType.PRODUCTION.value,
             InventoryMovementType.WASTAGE.value,
         }:
             continue
-        product = profiles.get(item_name)
-        if product is None:
+        product = profiles.get(key) if key is not None else None
+        if product is None or product.abv_percent is None:
             unprofiled += 1
             unprofiled_items.add(item_name)
             continue
@@ -154,7 +165,7 @@ def calculate_customs_reconciliation(profiles: dict[str, Any], movements: list[t
     return {
         "production_litres_of_alcohol": str(production_lal.quantize(Decimal("0.0001"))),
         "wastage_litres_of_alcohol": str(wastage_lal.quantize(Decimal("0.0001"))),
-        "profiled_product_count": len(profiles),
+        "profiled_product_count": len(profiles) if profiled_product_count is None else profiled_product_count,
         "unprofiled_movement_count": unprofiled,
         "unsupported_unit_movement_count": unsupported_unit,
         "unprofiled_inventory_names": sorted(unprofiled_items),
@@ -559,14 +570,23 @@ class ComplianceService:
         Unprofiled or incompatible movements are stated explicitly. They are never
         treated as zero, because that would make an apparent reconciliation unreliable.
         """
-        profiles = {profile.inventory_name: profile for profile in self.product_profiles(org_id) if profile.is_active}
-        movements = (
-            self.session.query(InventoryMovement, InventoryItem.name)
-            .join(InventoryItem, InventoryItem.id == InventoryMovement.inventory_item_id)
+        # Each movement's profile is its lot's output's (wb NAMEID-EXCISE), never a same-named one.
+        profiles = ProductProfiles(self.session, org_id)
+        rows = (
+            self.session.query(InventoryMovement, InventoryItem.source_output_id, InventoryItem.name)
+            .join(
+                InventoryItem,
+                (InventoryItem.id == InventoryMovement.inventory_item_id) & (InventoryItem.org_id == org_id),
+            )
             .filter(InventoryMovement.org_id == org_id)
             .all()
         )
-        return calculate_customs_reconciliation(profiles, movements)
+        movements = [
+            (movement, output_id, profiles.label(profiles.for_output(output_id), output_id, name))
+            for movement, output_id, name in rows
+        ]
+        linked = {profile.id for profile in profiles.by_output.values()}
+        return calculate_customs_reconciliation(profiles.by_output, movements, profiled_product_count=len(linked))
 
     def _control_state(
         self,

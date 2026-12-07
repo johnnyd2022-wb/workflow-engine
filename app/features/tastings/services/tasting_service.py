@@ -23,12 +23,12 @@ from app.core.db.repositories.inventory_repo import _item_snapshot
 from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
 from app.core.utils.time import utc_now
 from app.core.utils.unit_conversion import normalize_unit
-from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
 from app.features.compliant.models.customs_premises import CustomsCoverage
 from app.features.compliant.models.excise import ExciseRate
 from app.features.compliant.modules.nz_alcohol import excise, excise_tariff
 from app.features.compliant.modules.nz_alcohol.movement_excise import prepare_dispatch_duty
 from app.features.compliant.modules.nz_alcohol.premises import licence_for_area
+from app.features.compliant.product_profiles import profile_for_output
 from app.features.crm.models.crm_task import CRMTask
 from app.features.crm.models.xero_contact import XeroContact
 from app.features.tastings.models import Tasting, TastingAllocation, TastingStockLot
@@ -325,15 +325,8 @@ def _source_basis(db, org_id, item, quantity, on, prepared):
                 "Stock outside the licensed area needs one attributable prior removal; review its movement history"
             )
         prior = candidates[0]
-    profile = (
-        db.query(AlcoholProductProfile)
-        .filter(
-            AlcoholProductProfile.org_id == org_id,
-            func.lower(AlcoholProductProfile.inventory_name) == item.name.lower(),
-            AlcoholProductProfile.is_active.is_(True),
-        )
-        .one_or_none()
-    )
+    # The lot's own product's pack size, by the output it was made from (wb NAMEID-EXCISE), never its name.
+    profile = profile_for_output(db, org_id, item.source_output_id)
     unit = normalize_unit(item.unit)
     if unit in {"bottles", "cans", "kegs"}:
         if (

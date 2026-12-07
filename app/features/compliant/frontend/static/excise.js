@@ -173,7 +173,7 @@
         items.push({ text: U.plural(p.removals, 'sale') + ' to another CCA: ' + p.reason.charAt(0).toLowerCase() + p.reason.slice(1) + '.', href: TRANSFERS, link: 'Record the movement' });
         return;
       }
-      items.push({ text: p.product + ': ' + p.reason + (p.removals ? ' (' + U.plural(p.removals, 'removal') + ' left out)' : ''), href: SETTINGS + '?product=' + encodeURIComponent(p.product) });
+      items.push({ text: p.product + ': ' + p.reason + (p.removals ? ' (' + U.plural(p.removals, 'removal') + ' left out)' : ''), href: SETTINGS + (p.profile_id ? '?profile=' + encodeURIComponent(p.profile_id) : p.output_id ? '?output=' + encodeURIComponent(p.output_id) : '') });
     });
     if (!items.length) return null;
     var box = el('div', { className: 'customs-attention', role: 'note' });

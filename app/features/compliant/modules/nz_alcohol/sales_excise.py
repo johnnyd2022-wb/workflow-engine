@@ -26,7 +26,6 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from app.core.utils.unit_conversion import is_count_unit, normalize_unit
-from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
 from app.features.compliant.models.excise import ExciseRate
 from app.features.compliant.modules.nz_alcohol import excise_tariff
 from app.features.compliant.modules.nz_alcohol.excise import (
@@ -40,6 +39,7 @@ from app.features.compliant.modules.nz_alcohol.excise import (
     resolve_rate,
     tariff_item_for,
 )
+from app.features.compliant.product_profiles import ProductProfiles
 from app.features.crm.services import sales_sources
 
 MAX_MONTHS = 36
@@ -82,16 +82,17 @@ class _Context:
 
         self.session = session
         self.org_id = org_id
-        self.profiles = {
-            p.inventory_name.casefold(): p
-            for p in session.query(AlcoholProductProfile).filter(AlcoholProductProfile.org_id == org_id).all()
-            if p.is_active
-        }
+        # A sale's profile is the one of the output its mapping sells (wb NAMEID-EXCISE), never by name.
+        self.profiles = ProductProfiles(session, org_id)
         self.rates = session.query(ExciseRate).filter(ExciseRate.org_id == org_id).all()
-        self.units = {o["name"].casefold(): o["unit"] for o in workflow_outputs(session, org_id)["final_outputs"]}
+        self.units = {
+            UUID(o["source_output_id"]): o["unit"]
+            for o in workflow_outputs(session, org_id)["final_outputs"]
+            if o.get("source_output_id")
+        }
 
-    def unit_for(self, product: str, profile) -> str:
-        unit = self.units.get(product.casefold())
+    def unit_for(self, output_id, profile) -> str:
+        unit = self.units.get(output_id) if output_id is not None else None
         if unit:
             return unit
         return "bottles" if profile is not None and profile.pack_volume_ml else "units"
@@ -100,21 +101,34 @@ class _Context:
 def _report(ctx: _Context, start: date, lines, unmapped, today: date) -> dict:
     rows: dict[tuple[str, str | None], dict] = {}
     for line in lines:
-        product = _base_name(line.product_name)
-        profile = ctx.profiles.get(product.casefold())
         parts = []
         covered = Decimal("0")
         for item, qty in line.batches:
-            parts.append((qty, item.unit, _lot_abv(ctx.session, item, profile)))
+            # Allocations describe the physical stock sold, including when a mapping has since changed.
+            profile = ctx.profiles.for_item(item)
+            parts.append(
+                (qty, item.unit, _lot_abv(ctx.session, item, profile), item.source_output_id, item.name, profile)
+            )
             covered += qty
         rest = line.units - covered
         if rest > 0:
+            profile = ctx.profiles.for_output(line.source_output_id)
             fallback = (
                 Decimal(str(profile.abv_percent)) if profile is not None and profile.abv_percent is not None else None
             )
-            parts.append((rest, ctx.unit_for(product, profile), fallback))
-        for qty, unit, abv in parts:
-            key = (product.casefold(), _s(abv) if abv is not None else None)
+            parts.append(
+                (
+                    rest,
+                    ctx.unit_for(line.source_output_id, profile),
+                    fallback,
+                    line.source_output_id,
+                    line.product_name,
+                    profile,
+                )
+            )
+        for qty, unit, abv, output_id, name, profile in parts:
+            product = ctx.profiles.label(profile, output_id, _base_name(name))
+            key = (ctx.profiles.key(profile, output_id, product), _s(abv) if abv is not None else None)
             row = rows.setdefault(
                 key,
                 {
@@ -130,6 +144,8 @@ def _report(ctx: _Context, start: date, lines, unmapped, today: date) -> dict:
             )
             row["units"] += qty
             row["sales"] += 1
+            if normalize_unit(row["unit"]) != normalize_unit(unit):
+                row["unit"] = "l"
             litres = _litres(qty, unit, profile)
             if litres is None:
                 row["litres_known"] = False
@@ -176,7 +192,7 @@ def _report(ctx: _Context, start: date, lines, unmapped, today: date) -> dict:
                 "label": f"{_display_name(product)} - {_abv_label(abv)}",
                 "product": product,
                 "abv_percent": _s(abv) if abv is not None else None,
-                "units": _s(row["units"]),
+                "units": _s(litres) if row["unit"] == "l" and litres is not None else _s(row["units"]),
                 "unit": row["unit"] if is_count_unit(row["unit"]) else normalize_unit(row["unit"]),
                 "supplementary_litres": _s(litres) if litres is not None else None,
                 "lal": _s(lal) if lal is not None else None,

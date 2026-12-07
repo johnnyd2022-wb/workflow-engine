@@ -20,6 +20,7 @@ from app.core.security.tenant_scope import unscoped
 from tests.dag_traversal_helpers import clear_org_synthetic_data
 from tests.e2e.test_crm_contact_sync_ui import client, sales_page  # noqa: F401 -- fixture re-export
 from tests.factories import grant_multi_site
+from tests.product_outputs import output_for
 from tests.test_crm import db, org  # noqa: F401 -- fixture re-export
 from tests.test_crm import user as _member  # noqa: F401 -- fixture re-export
 from tests.test_customs_premises import coverage_data, licence_data
@@ -64,10 +65,12 @@ def two_ccas(org, db, client):  # noqa: F811
                 settings={"alcohol_product_types": ["spirits"], "excise_frequency": "monthly"},
             )
         )
+        gin = output_for(db, org.id, GIN)  # the product, by identity (NAMEID-EXCISE)
         db.add(
             AlcoholProductProfile(
                 org_id=org.id,
                 inventory_name=GIN,
+                output_id=gin,
                 product_type="spirits",
                 pack_volume_ml=Decimal("700"),
                 excise_category="gin",
@@ -93,6 +96,7 @@ def two_ccas(org, db, client):  # noqa: F811
             supplier_batch_number="VAT1",
             extra_data={"abv_percent": "44"},
             site_id=main.id,
+            source_output_id=gin,
         )
         invoice = XeroInvoice(
             org_id=org.id,

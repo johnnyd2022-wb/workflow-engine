@@ -55,12 +55,13 @@ def _produce(world, db, *, profile_volume=700, cost_share=None):
             }
         ],
     )
-    # Actual output creation makes the companion library lot; associate the profile by the base name.
+    # The profile is the output's (NAMEID-EXCISE); its library lot shares it by the derived identity.
     if profile_volume is not None:
         db.add(
             AlcoholProductProfile(
                 org_id=world["org"].id,
                 inventory_name="Gin",
+                output_id=definitions[0]["id"],
                 product_type="spirit",
                 pack_volume_ml=profile_volume,
                 is_active=True,

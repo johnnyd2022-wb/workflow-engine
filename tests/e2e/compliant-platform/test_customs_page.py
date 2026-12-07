@@ -52,10 +52,14 @@ def excise_org(fresh_user):
             },
         )
     )
+    from tests.product_outputs import output_for
+
+    gin = output_for(db, org_id, GIN)  # the product, by identity (NAMEID-EXCISE)
     db.add(
         AlcoholProductProfile(
             org_id=org_id,
             inventory_name=GIN,
+            output_id=gin,
             product_type="spirits",
             pack_volume_ml=Decimal("700"),
             excise_category="gin",
@@ -69,6 +73,7 @@ def excise_org(fresh_user):
         inventory_type=InventoryType.FINAL_PRODUCT.value,
         supplier_batch_number="VAT44",
         extra_data={"abv_percent": "44"},
+        source_output_id=gin,
     )
     sold_on = _months_back(2) + timedelta(days=9)
     invoice = XeroInvoice(
@@ -174,10 +179,45 @@ def test_a_period_link_opens_that_period(browser, app_url, excise_org):
     page.context.close()
 
 
+def test_historical_stock_can_be_classified_in_customs_settings(browser, app_url, excise_org):
+    from app.core.db import db_session
+    from app.core.db.models.step import Step
+    from app.core.db.repositories.inventory_repo import InventoryRepository
+    from tests.product_outputs import declare_output
+
+    db = db_session()
+    org_id = uuid.UUID(excise_org["org_id"])
+    name = "Retired Coastal Reserve Gin"
+    output_id = declare_output(db, org_id, name)
+    InventoryRepository(db).create_inventory_item(
+        org_id, name, "14", "bottles", "final_product", source_output_id=output_id
+    )
+    step = db.query(Step).filter(Step.org_id == org_id, Step.outputs.contains([{"id": str(output_id)}])).one()
+    step.outputs = []
+    db.commit()
+
+    page = _open(
+        browser, app_url, excise_org, path=PAGE + "/settings", query=f"?output={output_id}", ready=".customs-product"
+    )
+    product = page.locator(".customs-product--focus", has_text=name)
+    expect(product).to_be_visible()
+    product.locator("[name=excise_category]").select_option("gin")
+    product.locator("[name=pack_volume_ml]").fill("700")
+    product.locator("[name=abv_fallback]").fill("40")
+    product.get_by_role("button", name="Save").click()
+    expect(page.locator(".customs-product--saved", has_text=name)).to_contain_text("Ready")
+    assert str(output_id) not in product.inner_text()
+    assert_clean_page(page)
+    page.context.close()
+
+
 def test_settings_shows_lodging_limits_and_saves_the_stocktake_schedule(browser, app_url, excise_org):
     page = _open(browser, app_url, excise_org, path=PAGE + "/settings", ready="[data-lodging-eligibility]:not(:empty)")
-    # The fixture org has no workflow, so there is no final product to set up yet.
-    expect(page.locator("[data-excise-products]")).to_contain_text("No products yet")
+    # The fixture's gin is its workflow output's product (NAMEID-EXCISE), already set up.
+    gin = page.locator("[data-excise-products] .customs-product", has_text=GIN)
+    expect(gin).to_have_count(1)
+    expect(gin).to_contain_text("Ready")
+    expect(gin.locator("select[name=output_id]")).to_have_count(0)
     expect(page.locator("[data-lodging-eligibility]")).to_contain_text("Duty over the last 12 months")
     expect(page.locator("#excise-frequency")).to_have_value("monthly")
     page.locator("#customs-stocktake-frequency").select_option("quarterly")
@@ -189,6 +229,25 @@ def test_settings_shows_lodging_limits_and_saves_the_stocktake_schedule(browser,
     expect(page.locator("#customs-stocktake-frequency")).to_have_value("quarterly")
     assert_clean_page(page)
     page.context.close()
+
+
+def test_settings_with_no_workflow_outputs_says_there_are_no_products_yet(browser, app_url, excise_org):
+    """The empty state, as an org with no workflow sees it: the products list comes back empty."""
+    context = browser.new_context(base_url=app_url, ignore_https_errors=True, viewport={"width": 1440, "height": 900})
+    page = context.new_page()
+    attach_probe(page)
+    login_through_ui(page, excise_org["email"], excise_org["password"])
+
+    def no_products(route):
+        response = route.fetch()
+        route.fulfill(response=response, json={**response.json(), "products": []})
+
+    page.route("**/api/compliant/nz-alcohol/excise/products", no_products)
+    page.goto(PAGE + "/settings")
+    page.locator("[data-lodging-eligibility]:not(:empty)").wait_for()
+    expect(page.locator("[data-excise-products]")).to_contain_text("No products yet")
+    assert_clean_page(page)
+    context.close()
 
 
 def test_stock_moves_out_of_the_licensed_area_as_a_removal(browser, app_url, excise_org):

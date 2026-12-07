@@ -3,15 +3,15 @@
 Identity is always a key, never a name:
 - a workflow's final output is its workflow's id (``process_id``), and its photo is that workflow's;
 - a stock lot is its inventory item id, and Core resolves its photo through the lot's recorded batch;
-- a Customs product profile points at its workflow by ``process_id``. An unlinked profile shows the
-  placeholder; it is never matched to a workflow by name.
+- a Customs product profile is its workflow output (``output_id``, wb NAMEID-EXCISE) and shows that
+  output's workflow's photo (``process_id``). An unlinked profile shows the placeholder until a
+  person picks its "Workflow – Output"; it is never matched to a workflow by name.
 
 Names are only shown. When two shown names collide, the label is disambiguated
 (``"Workflow – Output"``), never resolved by picking one. Compliance never stores or copies a photo:
 pages get Core's authenticated URL, and the PDF embeds a small JPEG read through Core's repository.
 """
 
-from collections import defaultdict
 from collections.abc import Iterable
 from io import BytesIO
 from uuid import UUID
@@ -22,7 +22,9 @@ from sqlalchemy.orm import Session
 
 from app.core.backend.go_live import final_outputs_by_workflow
 from app.core.backend.product_image_routes import workflow_image_url
+from app.core.db.models.inventory_item import InventoryItem, InventoryType
 from app.core.db.repositories.product_image_repo import ProductImageRepository
+from app.core.domain.library_stock import library_output_id
 
 # A thumbnail beside a product name in an A4 register: 240 px is sharp at 30 mm.
 PDF_IMAGE_SIDE = 240
@@ -42,6 +44,38 @@ def final_outputs(session: Session, org_id: UUID) -> list[dict]:
     return entries
 
 
+def customs_outputs(session: Session, org_id: UUID) -> list[dict]:
+    """Current final outputs and retired outputs still represented by identified finished lots."""
+    entries = final_outputs(session, org_id)
+    known = {entry["output_id"] for entry in entries if entry["output_id"] is not None}
+    stock = (
+        session.query(InventoryItem.source_output_id, InventoryItem.name, InventoryItem.unit)
+        .filter(
+            InventoryItem.org_id == org_id,
+            InventoryItem.inventory_type == InventoryType.FINAL_PRODUCT.value,
+            InventoryItem.source_output_id.isnot(None),
+            ~InventoryItem.extra_data.contains({"library_stock": True}) | InventoryItem.extra_data.is_(None),
+        )
+        .distinct(InventoryItem.source_output_id)
+        .order_by(InventoryItem.source_output_id, InventoryItem.created_at.desc(), InventoryItem.id)
+    ).all()
+    library_ids = {library_output_id(output_id) for output_id in known | {row[0] for row in stock}}
+    entries.extend(
+        {
+            "output_id": output_id,
+            "name": name,
+            "unit": unit,
+            "workflow": None,
+            "process_id": None,
+        }
+        for output_id, name, unit in stock
+        if output_id not in known and output_id not in library_ids
+    )
+    for entry, label in zip(entries, disambiguate(entries), strict=True):
+        entry["label"] = label
+    return entries
+
+
 def disambiguate(entries: list[dict]) -> list[str]:
     """Display labels for final outputs: the output's name, or more context when names collide.
 
@@ -57,7 +91,7 @@ def disambiguate(entries: list[dict]) -> list[str]:
 
     labels = [e["name"] for e in entries]
     for widen in (
-        lambda e, label: f"{e['workflow']}{DASH}{e['name']}",
+        lambda e, label: f"{e['workflow'] or 'Historical stock'}{DASH}{e['name']}",
         lambda e, label: f"{label} ({e['step']})" if e.get("step") else label,
     ):
         clash = collisions(labels)
@@ -85,43 +119,24 @@ def disambiguate(entries: list[dict]) -> list[str]:
     return numbered
 
 
-def linked_output(profile, workflow_outputs):
-    """Resolve a saved output key, with a single-output workflow fallback for older keys."""
-    if profile.output_id is None and len(workflow_outputs) != 1:
-        return None
-    matches = [output for output in workflow_outputs if output["output_id"] == profile.output_id]
-    return matches[0] if len(matches) == 1 else None
-
-
 def customs_product_rows(outputs, profiles):
-    """Pair a saved profile with its output by key, then assemble the legacy Customs name groups."""
-    by_workflow = defaultdict(list)
-    by_label = defaultdict(list)
+    """Customs products, by identity (wb NAMEID-EXCISE): ``(profile, output, choices)`` per row.
+
+    One row per current or historical stock output, with that output's profile. Other profiles
+    keep their own row. Profiles without an output get the unused outputs as choices.
+    """
+    by_output = {profile.output_id: profile for profile in profiles if profile.output_id is not None}
+    shown = set()
     for output in outputs:
-        by_workflow[output["process_id"]].append(output)
-        by_label[output["name"].casefold()].append(output)
-
-    linked = defaultdict(list)
-    legacy = defaultdict(list)
+        profile = by_output.get(output["output_id"]) if output["output_id"] is not None else None
+        if profile is not None:
+            shown.add(profile.id)
+        yield profile, output, []
+    free = [o for o in outputs if o["output_id"] is not None and o["output_id"] not in by_output]
     for profile in profiles:
-        if profile.process_id is None:
-            legacy[profile.inventory_name.strip().casefold()].append(profile)
+        if profile.id in shown:
             continue
-        known_output = linked_output(profile, by_workflow[profile.process_id])
-        if known_output is None:
-            # Keep the saved profile editable. Its old label cannot identify a different workflow's output.
-            yield profile, None, []
-        else:
-            linked[known_output["name"].casefold()].append((profile, known_output))
-
-    for key, choices in by_label.items():
-        if key in linked:
-            for profile, output in linked[key]:
-                yield profile, output, choices
-        elif len(legacy[key]) == 1:
-            yield legacy[key][0], None, choices
-        else:
-            yield None, choices[0] if len(choices) == 1 else None, choices
+        yield profile, None, free if profile.output_id is None else []
 
 
 def workflow_image_urls(session: Session, org_id: UUID, process_ids: Iterable[UUID | None]) -> dict[UUID, str]:

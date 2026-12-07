@@ -58,10 +58,15 @@ def _workflow(page, name: str, output: str, photo: str | None) -> tuple[str, str
     made = page.request.post("/api/core/processes", headers=headers, data={"name": name})
     assert made.status == 201, made.text()
     pid = made.json()["id"]
+    # The designer gives every output an id: the product's identity (NAMEID-EXCISE).
     step = page.request.post(
         f"/api/core/processes/{pid}/steps",
         headers=headers,
-        data={"name": "Bottle", "step_number": 1, "outputs": [{"name": output, "quantity": 1, "unit": "bottles"}]},
+        data={
+            "name": "Bottle",
+            "step_number": 1,
+            "outputs": [{"id": str(uuid.uuid4()), "name": output, "quantity": 1, "unit": "bottles"}],
+        },
     )
     assert step.status == 201, step.text()
     if photo:
@@ -72,6 +77,15 @@ def _workflow(page, name: str, output: str, photo: str | None) -> tuple[str, str
         )
         assert upload.status == 200, upload.text()
     return pid, step.json()["id"]
+
+
+def _output_id(pid: str):
+    """Workflow ``pid``'s one final output id."""
+    from app.core.db import db_session
+    from app.core.db.models.step import Step
+
+    (outputs,) = db_session().query(Step.outputs).filter(Step.process_id == uuid.UUID(pid)).one()
+    return uuid.UUID(outputs[0]["id"])
 
 
 def _make_batch(page, pid: str, output: str) -> str:
@@ -124,17 +138,6 @@ def world(browser, app_url, fresh_user):
             },
         )
     )
-    for name in (gin, vodka):
-        db.add(
-            AlcoholProductProfile(
-                org_id=org_id,
-                inventory_name=name,
-                product_type="spirits",
-                pack_volume_ml=Decimal("700"),
-                abv_percent=Decimal("44"),
-                excise_category="gin",
-            )
-        )
     db.commit()
 
     context = browser.new_context(base_url=app_url, ignore_https_errors=True, viewport={"width": 1440, "height": 900})
@@ -144,7 +147,22 @@ def world(browser, app_url, fresh_user):
     page.goto("/compliant/nz-alcohol/customs/settings")
     harbour_pid, _ = _workflow(page, harbour, gin, photo="darkgreen")
     island_pid, _ = _workflow(page, island, gin, photo="darkblue")
-    _workflow(page, f"Plain vodka {tag}", vodka, photo=None)
+    vodka_pid, _ = _workflow(page, f"Plain vodka {tag}", vodka, photo=None)
+    # Each product's Customs profile is its workflow output (NAMEID-EXCISE): two gins, two profiles.
+    for label, pid in ((gin, harbour_pid), (f"{island} – {gin}", island_pid), (vodka, vodka_pid)):
+        db.add(
+            AlcoholProductProfile(
+                org_id=org_id,
+                inventory_name=label,
+                output_id=_output_id(pid),
+                process_id=uuid.UUID(pid),
+                product_type="spirits",
+                pack_volume_ml=Decimal("700"),
+                abv_percent=Decimal("44"),
+                excise_category="gin",
+            )
+        )
+    db.commit()
     lots = [uuid.UUID(_make_batch(page, pid, gin)) for pid in (harbour_pid, island_pid)]
     InventoryRepository(db).create_inventory_item(
         org_id=org_id, name=vodka, quantity="24", unit="bottles", inventory_type=InventoryType.FINAL_PRODUCT.value
@@ -194,6 +212,7 @@ def world(browser, app_url, fresh_user):
         "harbour": harbour,
         "island": island,
         "workflows": (harbour_pid, island_pid),
+        "org_id": org_id,
     }
     context.close()
 
@@ -203,27 +222,53 @@ def _placeholder_only(frame):
     expect(frame.locator("img")).to_have_count(0)
 
 
-def test_ac6_ac12_customs_settings_wait_for_a_workflow_choice_then_show_its_photo(world):
+def test_ac6_ac12_same_named_gins_are_two_products_each_with_its_own_photo(world):
     page, gin, vodka = world["page"], world["gin"], world["vodka"]
     page.goto("/compliant/nz-alcohol/customs/settings")
     cards = page.locator("[data-excise-products] .customs-product")
-    gin_card = cards.filter(has=page.locator(".customs-product__name", has_text=gin))
-    # Two workflows make it: the placeholder, and a choice labelled by workflow, never a guess.
-    _placeholder_only(gin_card.locator(".product-image"))
-    made_by = gin_card.get_by_label(f"Workflow that makes {gin}")
-    expect(made_by.locator("option")).to_have_text(
-        ["Choose the workflow…", f"{world['harbour']} – {gin}", f"{world['island']} – {gin}"]
-    )
+    # Two workflows make it: two products (NAMEID-EXCISE), told apart by workflow, each its own photo.
+    for workflow in (world["harbour"], world["island"]):
+        card = cards.filter(has=page.locator(".customs-product__name", has_text=f"{workflow} – {gin}"))
+        expect(card).to_have_count(1)
+        _assert_loaded(card.locator(".product-image img"))
+        expect(card.locator("select[name=output_id]")).to_have_count(0)
     _placeholder_only(cards.filter(has_text=vodka).locator(".product-image"))
     _no_ids_shown(page)
+    assert_clean_page(page)
 
-    made_by.select_option(label=f"{world['island']} – {gin}")
-    gin_card.get_by_role("button", name="Save").click()
-    gin_card = page.locator("[data-excise-products] .customs-product").filter(
-        has=page.locator(".customs-product__name", has_text=gin)
+
+def test_a_legacy_profile_waits_for_its_workflow_output_then_shows_its_photo(world):
+    """A profile saved by name only (before NAMEID-EXCISE) is never matched by name: it asks for its
+    "Workflow – Output", and once picked it is that output's product, with its photo."""
+    from app.core.db import db_session
+    from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
+
+    page, tag = world["page"], uuid.uuid4().hex[:6]
+    old = f"Old Tom {tag}"
+    db = db_session()
+    db.add(AlcoholProductProfile(org_id=world["org_id"], inventory_name=old, product_type="spirits"))
+    db.commit()
+    _workflow(page, f"Old recipe {tag}", old, photo="darkred")
+    page.goto("/compliant/nz-alcohol/customs/settings")
+    cards = page.locator("[data-excise-products] .customs-product")
+    legacy = cards.filter(has=page.locator("select[name=output_id]"))
+    expect(legacy).to_have_count(1)
+    expect(legacy).to_contain_text("Needs its workflow output")
+    _placeholder_only(legacy.locator(".product-image"))
+    pick = legacy.get_by_label(f"Workflow output that {old} is")
+    expect(pick.locator("option").first).to_have_text("Choose one…")
+    _no_ids_shown(page)
+
+    pick.select_option(label=old)
+    legacy.get_by_label("Pack size in mL", exact=False).fill("700")
+    legacy.get_by_role("button", name="Save").click()
+    expect(page.locator("[data-excise-products] select[name=output_id]")).to_have_count(0)
+    linked = page.locator("[data-excise-products] .customs-product").filter(
+        has=page.locator(".customs-product__name", has_text=old)
     )
-    _assert_loaded(gin_card.locator(".product-image img"))
-    expect(gin_card.get_by_label(f"Workflow that makes {gin}")).to_have_value(re.compile(r".+"))
+    expect(linked).to_have_count(1)
+    expect(linked).to_have_class(re.compile(r"customs-product--saved"))
+    _assert_loaded(linked.locator(".product-image img"))
     _no_ids_shown(page)
     assert_clean_page(page)
 
@@ -234,14 +279,15 @@ def test_ac9_excise_entry_shows_each_lots_own_photo_and_the_returns(world):
     page.locator("[data-excise-draft] .customs-entry-head").first.wait_for()
     breakdown = page.locator("details.customs-breakdown")
     breakdown.locator("summary").click()
-    # The two batches come from different workflows: the line has no single photo, each lot has its own.
-    _placeholder_only(breakdown.locator("h4", has_text=gin).locator(".product-image"))
-    lots = breakdown.locator(".customs-breakdown__lots li")
+    # Two workflows' gins are two products (NAMEID-EXCISE): two lines, each with its workflow's photo.
+    heads = [breakdown.locator("h4", has_text=f"{w} – {gin}") for w in (world["harbour"], world["island"])]
+    for head in heads:
+        _assert_loaded(head.locator(".product-image img"))
+    assert len({head.locator("img").get_attribute("src") for head in heads}) == 2
+    # Each line has one photo, so its lots don't repeat it: one removal per line.
+    expect(breakdown.locator(".customs-breakdown__lots")).to_have_count(0)
+    lots = breakdown.locator("h4 + ul > li")
     expect(lots).to_have_count(2)
-    for n in range(2):
-        _assert_loaded(lots.nth(n).locator(".product-image img"))
-    sources = lots.locator("img").evaluate_all("images => images.map(i => i.getAttribute('src'))")
-    assert len(set(sources)) == 2
     expect(lots.filter(has_text="Reference unavailable")).to_have_count(1)
     returned = page.locator("[data-excise-returns] li", has_text=gin)
     expect(returned).to_contain_text("2 bottles")

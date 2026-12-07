@@ -36,9 +36,8 @@ from app.core.db.models.site_transfer import SiteStockReceipt, SiteStockTransfer
 from app.core.utils.packs import breakdown as pack_breakdown
 from app.core.utils.packs import lot_pack
 from app.core.utils.unit_conversion import are_units_compatible, convert_to_inventory_unit_decimal
-from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
 from app.features.compliant.modules.nz_alcohol.excise import litres_of as excise_litres
-from app.features.compliant.modules.nz_alcohol.excise import product_base_name as _base_name
+from app.features.compliant.product_profiles import profiles_by_output
 from app.features.costing import overheads as ovh
 from app.features.costing.models import DIRECT_KINDS, CostFlow, LotCostEntry
 from app.features.costing.service import CostingNotFoundError, get_settings
@@ -181,6 +180,15 @@ def _pack_signature(item: InventoryItem) -> tuple | None:
     return pack["count"], size, unit
 
 
+def _flow_output(flow: CostFlow, lot: InventoryItem | None) -> UUID | None:
+    """The workflow output a production flow made: the flow's record, else its lot's (never a name).
+
+    A batch output reconciled into an older untracked lot is recorded on the flow; the lot keeps
+    whatever identity it had, often none.
+    """
+    return flow.source_output_id or (lot.source_output_id if lot is not None else None)
+
+
 class CostEngine:
     def __init__(
         self,
@@ -202,12 +210,8 @@ class CostEngine:
         if alcohol_profiles is None:
             alcohol_profiles = {}
             if self.split_basis == "litres" or self.include_overheads:
-                alcohol_profiles = {
-                    profile.inventory_name.casefold(): profile
-                    for profile in db.query(AlcoholProductProfile)
-                    .filter(AlcoholProductProfile.org_id == org_id, AlcoholProductProfile.is_active.is_(True))
-                    .all()
-                }
+                # By the output each lot was made from (wb NAMEID-EXCISE), never by its name.
+                alcohol_profiles = profiles_by_output(db, org_id)
         self._alcohol_profiles = alcohol_profiles
         self._lots: dict[UUID, InventoryItem | None] = {}
         self._in_flow_cache: dict[UUID, list[CostFlow]] = {}
@@ -1059,6 +1063,8 @@ class CostEngine:
                     "inventory_item_id": str(f.inventory_item_id),
                     "flow_id": str(f.id),
                     "execution_step_id": str(f.execution_step_id) if f.execution_step_id else None,
+                    # The workflow output this flow made (NAMEID-EXCISE: duty finds its profile by it).
+                    "source_output_id": str(output_id) if (output_id := _flow_output(f, lot)) else None,
                     "kind": f.kind,
                     "name": lot.name if lot is not None else None,
                     "step_number": step.step_number,
@@ -1152,7 +1158,7 @@ class CostEngine:
             lot = self._get_lot(flow.inventory_item_id)
             if lot is None:
                 return None
-            profile = self._alcohol_profiles.get(_base_name(lot.name).casefold())
+            profile = self._alcohol_profiles.get(_flow_output(flow, lot))
             litres = excise_litres(_d(flow.quantity), lot.unit, profile)
             if litres is None:
                 return None
@@ -1271,7 +1277,7 @@ class CostEngine:
                     if lot is None:
                         litres_by_flow[flow.id] = None
                         continue
-                    profile = self._alcohol_profiles.get(_base_name(lot.name).casefold())
+                    profile = self._alcohol_profiles.get(_flow_output(flow, lot))
                     litres_by_flow[flow.id] = excise_litres(_d(flow.quantity), lot.unit, profile)
             if any(value is None for value in litres_by_flow.values()):
                 # The fallback is the pre-8.1f-3d quantity rule, including A9's library exclusion.

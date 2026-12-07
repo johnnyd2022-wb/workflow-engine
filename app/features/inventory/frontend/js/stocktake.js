@@ -407,6 +407,14 @@
       var body = $('[data-st-recon-rows]');
       body.replaceChildren();
       rec.products.forEach(function (p) {
+        if (p.declared_only) {
+          body.append(el('tr', {}, [
+            el('td', { className: 'st-recon-product', text: p.product + (p.unmatched_output ? ' · output unknown' : '') }),
+            el('td', { className: 'st-recon-spacer', colspan: '8' }),
+            el('td', { className: 'st-num', 'data-label': rec.labels.declared, text: p.declared }),
+          ]));
+          return;
+        }
         var diff = p.variance === null ? 'counting' : signed(p.variance);
         // data-label lets a phone show each row as a labelled card instead of ten squeezed columns.
         body.append(el('tr', {}, [el('td', { className: 'st-recon-product', text: p.product }),

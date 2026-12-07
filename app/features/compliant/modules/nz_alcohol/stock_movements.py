@@ -11,11 +11,10 @@ from collections.abc import Mapping
 from datetime import date
 from decimal import Decimal, InvalidOperation
 
-from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
-from app.features.compliant.modules.nz_alcohol.excise import _base_name
 from app.features.compliant.modules.nz_alcohol.movement_registrations import coverage_findings
 from app.features.compliant.modules.nz_alcohol.premises import licence_for_area
 from app.features.compliant.platform.stock_movements import MovementDecision
+from app.features.compliant.product_profiles import profile_for_output
 
 POLICY_VERSION = "nz_alcohol_cca_1"
 
@@ -162,18 +161,11 @@ class NZAlcoholMovementPolicy:
             return _deny("A finite positive quantity and unit are required")
         if not _text(context.product_name):
             return _deny("A valid product name is required")
-        products = (
-            session.query(AlcoholProductProfile)
-            .filter(
-                AlcoholProductProfile.org_id == org_id,
-                AlcoholProductProfile.is_active.is_(True),
-            )
-            .all()
-        )
-        matching = [p for p in products if p.inventory_name.casefold() == _base_name(context.product_name).casefold()]
-        if len(matching) != 1:
+        # The lot's own product, by the workflow output it was made from (wb NAMEID-EXCISE), never its name.
+        stock = context.source_snapshot if isinstance(context.source_snapshot, Mapping) else {}
+        product = profile_for_output(session, org_id, stock.get("source_output_id"))
+        if product is None:
             return _deny("Classify this product's Customs treatment before transferring it")
-        product = matching[0]
         if context.operation == "loss":
             return _deny("Transit loss needs Customs accounting before it can be confirmed")
         destination = licence_for_area(

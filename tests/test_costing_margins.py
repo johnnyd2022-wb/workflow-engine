@@ -22,6 +22,7 @@ from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from tests.costing_helpers import new_org, price, purge, user_client
+from tests.product_outputs import output_for
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- fixture re-export
 
 API = "/api/core/costing/margins"
@@ -37,17 +38,27 @@ def world(db, flask_app):  # noqa: F811
     org = new_org(db)  # costing granted
     FeatureSubscriptionRepository(db).grant(org.id, "crm")
     client = user_client(db, flask_app, org)
+    # The product, by identity (NAMEID-EXCISE): profile, mapping and lots share this output id.
+    gin = output_for(db, org.id, GIN)
     db.add(
         AlcoholProductProfile(
             org_id=org.id,
             inventory_name=GIN,
+            output_id=gin,
             product_type="spirits",
             pack_volume_ml=D("700"),
             abv_percent=D("44"),
             excise_category="gin",
         )
     )
-    db.add(ProductMapping(org_id=org.id, biz_e_product_name=GIN, xero_description_pattern="Wildflower Gin 700ml"))
+    db.add(
+        ProductMapping(
+            org_id=org.id,
+            biz_e_product_name=GIN,
+            biz_e_source_output_id=gin,
+            xero_description_pattern="Wildflower Gin 700ml",
+        )
+    )
     db.commit()
 
     def sell(lines, day=SOLD, *, inclusive=False, status="AUTHORISED", currency="NZD"):
@@ -93,6 +104,7 @@ def world(db, flask_app):  # noqa: F811
             inventory_type=InventoryType.FINAL_PRODUCT.value,
             supplier_batch_number=batch,
             extra_data={"abv_percent": "44"},
+            source_output_id=gin,
         )
         if unit_cost is not None:
             price(db, org.id, item.id, D(str(unit_cost)) * qty, qty)

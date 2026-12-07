@@ -36,11 +36,9 @@ class StockMeasureProvider(Protocol):
 
     def flows(self, session: Session, org_id: UUID, start: date, end: date) -> list[StockFlow]: ...
 
-    def declared(self, session: Session, org_id: UUID, start: date | None, end: date) -> dict[str, str]: ...
+    def declared(self, session: Session, org_id: UUID, start: date | None, end: date) -> list[dict]: ...
 
     def declared_periods(self, session: Session, org_id: UUID, limit: int) -> list[dict]: ...
-
-    def product_key(self, name: str) -> str: ...
 
 
 _BLANK = {"measure": None, "cost": None, "detail": None}
@@ -77,16 +75,11 @@ def flows(session: Session, org_id: UUID, start: date, end: date) -> list[StockF
     return provider.flows(session, org_id, start, end) if provider else None
 
 
-def declared(session: Session, org_id: UUID, start: date | None, end: date) -> dict[str, str]:
+def declared(session: Session, org_id: UUID, start: date | None, end: date) -> list[dict]:
     provider = provider_for(session, org_id)
-    return provider.declared(session, org_id, start, end) if provider else {}
+    return provider.declared(session, org_id, start, end) if provider else []
 
 
 def declared_periods(session: Session, org_id: UUID, limit: int = 24) -> list[dict]:
     provider = provider_for(session, org_id)
     return provider.declared_periods(session, org_id, limit) if provider else []
-
-
-def product_key(session: Session, org_id: UUID, name: str) -> str:
-    provider = provider_for(session, org_id)
-    return provider.product_key(name) if provider else name

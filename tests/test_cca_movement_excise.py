@@ -41,7 +41,7 @@ def measured(db, movement):  # noqa: F811
     ]
     db.add_all(rates)
     db.flush()
-    context.source_snapshot = {"contract_customer_id": None}
+    context.source_snapshot = {"contract_customer_id": None, "source_output_id": str(product.output_id)}
     context.approval = {
         "measured_abv_percent": "45",
         "measurement_method": "hydrometric",
@@ -153,7 +153,10 @@ def test_foreign_and_uncovered_source_or_wrong_product_are_blocked(db, measured)
     context.source_location_id = uuid4()
     assert not capture_spirits_removal_basis(db, org, context, product, source).valid
     context.source_location_id = None
-    context.product_name = "Different product"
+    # The product is the stock's output (NAMEID-EXCISE): a rename changes nothing, another output is refused.
+    context.product_name = "Renamed product"
+    assert capture_spirits_removal_basis(db, org, context, product, source).valid
+    context.source_snapshot["source_output_id"] = str(uuid4())
     assert not capture_spirits_removal_basis(db, org, context, product, source).valid
 
 

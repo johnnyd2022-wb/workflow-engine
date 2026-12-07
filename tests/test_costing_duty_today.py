@@ -3,6 +3,7 @@
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import event
@@ -26,10 +27,13 @@ def world(db, flask_app):  # noqa: F811
     org = new_org(db)
     FeatureSubscriptionRepository(db).grant(org.id, "compliant")
     db.add(ComplianceProfile(org_id=org.id, enabled=True, industry_module="nz_alcohol"))
+    # House Gin, by identity (NAMEID-EXCISE): the workflows below declare this output id.
+    gin = uuid4()
     db.add(
         AlcoholProductProfile(
             org_id=org.id,
             inventory_name="House Gin",
+            output_id=gin,
             product_type="spirits",
             pack_volume_ml=Decimal("700"),
             abv_percent=Decimal("44"),
@@ -46,16 +50,19 @@ def world(db, flask_app):  # noqa: F811
     )
     db.commit()
     client = user_client(db, flask_app, org)
-    yield {"org": org, "client": client}
+    yield {"org": org, "client": client, "gin": gin}
     purge(db, org)
 
 
 def _batch(db, world, output_count=1, *, name="House Gin"):
     spirit = lot(db, world["org"].id, "Neutral spirit", 100, "L")
     price(db, world["org"].id, spirit.id, 50, 100)
-    execution, (step,) = workflow(
-        db, world["org"].id, [[{"name": f"{name} {i}", "unit": "bottles"} for i in range(output_count)]]
+    declared = (
+        [{"id": str(world["gin"]), "name": name, "unit": "bottles"}]
+        if output_count == 1
+        else [{"name": f"{name} {i}", "unit": "bottles"} for i in range(output_count)]
     )
+    execution, (step,) = workflow(db, world["org"].id, [declared])
     outputs = [
         {"name": name if output_count == 1 else f"{name} {i}", "quantity": 100, "unit": "bottles"}
         for i in range(output_count)
@@ -98,7 +105,9 @@ def test_reconciled_output_duty_uses_producing_step_abv(db, world):
     from app.features.compliant.modules.nz_alcohol.workflow_rules import ABV_PROMPT_LABEL
 
     spirit = lot(db, world["org"].id, "Neutral spirit", 10, "L")
-    execution, (step,) = workflow(db, world["org"].id, [[{"name": "House Gin", "unit": "bottles"}]])
+    execution, (step,) = workflow(
+        db, world["org"].id, [[{"id": str(world["gin"]), "name": "House Gin", "unit": "bottles"}]]
+    )
     existing = lot(
         db,
         world["org"].id,
@@ -135,6 +144,7 @@ def test_reconciled_output_duty_uses_producing_step_abv(db, world):
         [(existing, Decimal("100"))],
         date.fromisoformat(body["duty_today"]["on"]),
         step_overrides=[step.id],
+        output_overrides=[world["gin"]],  # the batch's output, as the cost card records it
     )[0]
     assert output["duty_today"]["total"] == str(Decimal(measured["duty"]).quantize(Decimal("0.0001")))
 
@@ -144,7 +154,9 @@ def test_reconciled_output_ignores_the_older_lots_recorded_abv(db, world):
     from app.features.compliant.modules.nz_alcohol.workflow_rules import ABV_PROMPT_LABEL
 
     spirit = lot(db, world["org"].id, "Neutral spirit", 10, "L")
-    execution, (step,) = workflow(db, world["org"].id, [[{"name": "House Gin", "unit": "bottles"}]])
+    execution, (step,) = workflow(
+        db, world["org"].id, [[{"id": str(world["gin"]), "name": "House Gin", "unit": "bottles"}]]
+    )
     existing = lot(
         db,
         world["org"].id,
@@ -181,11 +193,16 @@ def test_reconciled_output_ignores_the_older_lots_recorded_abv(db, world):
         [(existing, Decimal("100"))],
         date.fromisoformat(body["duty_today"]["on"]),
         step_overrides=[step.id],
+        output_overrides=[world["gin"]],  # the batch's output, as the cost card records it
     )[0]
     assert Decimal(measured["abv_percent"]) == Decimal("40")
     assert output["duty_today"]["total"] == str(Decimal(measured["duty"]).quantize(Decimal("0.0001")))
     stale = excise.measure(
-        db, world["org"].id, [(existing, Decimal("100"))], date.fromisoformat(body["duty_today"]["on"])
+        db,
+        world["org"].id,
+        [(existing, Decimal("100"))],
+        date.fromisoformat(body["duty_today"]["on"]),
+        output_overrides=[world["gin"]],
     )[0]
     assert Decimal(stale["abv_percent"]) == Decimal("44") and Decimal(stale["duty"]) > Decimal(measured["duty"])
 
