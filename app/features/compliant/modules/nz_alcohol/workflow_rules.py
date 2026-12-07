@@ -140,6 +140,25 @@ def terminal_steps(session: Session, org_id: UUID) -> list[tuple[Process, Step]]
     )
 
 
+def validate_abv_output_ids(session: Session, org_id: UUID, rules: list[dict], existing: list[dict]) -> str | None:
+    """Check new output rules against the organisation's current final steps.
+
+    Existing IDs can stay in the configuration after a workflow edit or deletion.
+    """
+    selected = {as_uuid(rule["output_id"]) for rule in rules if rule["match_type"] == ABV_OUTPUT_MATCH}
+    selected.difference_update(
+        as_uuid(rule.get("output_id")) for rule in existing if rule.get("match_type") == ABV_OUTPUT_MATCH
+    )
+    if not selected:
+        return None
+    available = {
+        as_uuid(output_id) for _, step in terminal_steps(session, org_id) for name, output_id in _outputs(step) if name
+    }
+    if selected - available:
+        return "Choose final products from your own workflows for ABV rules."
+    return None
+
+
 def _abv_required_for_step(session: Session, org_id: UUID, step_id: UUID, rules: list[dict]) -> bool:
     step = session.query(Step).filter(Step.org_id == org_id, Step.id == step_id).one_or_none()
     if step is None:

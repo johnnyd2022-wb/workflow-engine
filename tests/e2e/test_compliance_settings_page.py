@@ -181,6 +181,53 @@ def test_ticking_a_product_for_abv_ticks_that_output_not_its_namesakes(clients, 
         db.commit()
 
 
+def test_legacy_abv_rule_is_shared_and_an_output_without_id_cannot_be_ticked(clients, browser, db):  # noqa: F811
+    from uuid import uuid4
+
+    from app.core.db.repositories.process_repo import ProcessRepository
+    from tests.dag_traversal_helpers import clear_org_synthetic_data
+    from tests.uuid_text import visible_uuids
+
+    org, client, _, _ = clients
+    _set_up(client)
+    repo = ProcessRepository(db)
+    for workflow, output in (
+        ("Gin still", {"id": str(uuid4()), "name": "Gin"}),
+        ("Gin trial", {"id": str(uuid4()), "name": "Gin"}),
+        ("Gin archive", {"name": "Gin"}),
+    ):
+        process = repo.create_process(org_id=org.id, name=workflow)
+        repo.add_step(
+            process_id=process.id, org_id=org.id, step_number=1, position=1000, name="Bottle", outputs=[output]
+        )
+    legacy = {"match_type": "exact", "pattern": "Gin"}
+    url = "/api/compliant/nz-alcohol/abv-rules"
+    assert client.put(url, json={"rules": [legacy]}).status_code == 200
+
+    page = _open(browser, client)
+    try:
+        abv = page.locator("#abv")
+        still = abv.locator("label.cs-abv").filter(has_text="Gin still").get_by_role("checkbox")
+        trial = abv.locator("label.cs-abv").filter(has_text="Gin trial").get_by_role("checkbox")
+        archive = abv.locator("label.cs-abv").filter(has_text="Gin archive").get_by_role("checkbox")
+        for box in (still, trial, archive):
+            expect(box).to_be_checked()
+            expect(box).to_be_disabled()
+        abv.get_by_role("button", name="Remove rule: Name is exactly “Gin”").click()
+        expect(archive).not_to_be_checked()
+        expect(archive).to_be_disabled()
+        still.check()
+        expect(trial).not_to_be_checked()
+        abv.get_by_role("button", name="Save").click()
+        expect(abv.locator("[data-cs-saved]")).to_have_text("Saved.")
+        assert [rule["match_type"] for rule in _settings(client)["abv_product_rules"]] == ["output"]
+        assert visible_uuids(abv.inner_html()) == []
+    finally:
+        page.close()
+        clear_org_synthetic_data(db, org.id)
+        db.commit()
+
+
 @pytest.mark.parametrize("width", [390, 1440, 1920], ids=["phone", "laptop", "wall"])
 def test_the_page_fits_without_sideways_scroll(clients, browser, width):  # noqa: F811
     _, client, _, _ = clients

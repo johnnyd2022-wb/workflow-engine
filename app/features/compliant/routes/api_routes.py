@@ -15,6 +15,7 @@ from app.core.db import db_session
 from app.core.db.models.execution_evidence import EVIDENCE_STATUS_ACTIVE, ExecutionEvidence
 from app.core.db.models.user import User, UserRole
 from app.core.security.permissions import requires_auth, requires_role
+from app.core.services.product_identity import output_labels
 from app.core.utils.log_action import log_action
 from app.features.compliant import product_images
 from app.features.compliant import record_files as record_files_module
@@ -29,6 +30,7 @@ from app.features.compliant.modules.nz_alcohol.workflow_rules import (
     ABV_RULES_SETTING,
     matching_abv_rule,
     terminal_steps,
+    validate_abv_output_ids,
     validate_abv_rules,
     validate_workflow_settings,
 )
@@ -58,10 +60,9 @@ logger = get_logger(__name__)
 
 api_bp = Blueprint("compliant_api", __name__)
 
-# Excise and stocktake settings live on their own pages, which the main configuration form doesn't
-# send, so a save of that form keeps them. (ABV rules are carried by configuration.js
-# instead, because the Whistlebird replay relies on a PUT replacing them wholesale.)
+# Settings owned by separate forms survive profile updates that omit them.
 _SUBFEATURE_SETTINGS = (
+    ABV_RULES_SETTING,
     "excise_frequency",
     "excise_tracking_from",
     "stocktake_frequency",
@@ -535,6 +536,7 @@ def _abv_rules_payload(org_id: UUID) -> dict:
     """Every workflow's final-step outputs, and which ABV rule (if any) covers each one."""
     profile = _service().get_profile(org_id)
     rules = list(((profile.settings or {}) if profile else {}).get(ABV_RULES_SETTING) or [])
+    labels = output_labels(db_session(), org_id)
     candidates = []
     for process, step in terminal_steps(db_session(), org_id):
         for output in step.outputs or []:
@@ -552,6 +554,7 @@ def _abv_rules_payload(org_id: UUID) -> dict:
                     "step_name": step.name,
                     "output_id": str(output_id) if output_id else None,
                     "output_name": name,
+                    "output_label": labels.get(str(output.get("id")), name),
                     "matched_rule": rule,
                 }
             )
@@ -579,6 +582,11 @@ def update_abv_rules():
     profile = _service().get_profile(_org_id())
     if profile is None:
         return jsonify({"error": "Configure Compliance before adding ABV rules"}), 409
+    error = validate_abv_output_ids(
+        db_session(), _org_id(), rules, (profile.settings or {}).get(ABV_RULES_SETTING) or []
+    )
+    if error:
+        return jsonify({"error": error}), 400
     cleaned = [
         {"match_type": ABV_OUTPUT_MATCH, "output_id": str(as_uuid(rule["output_id"]))}
         if rule["match_type"] == ABV_OUTPUT_MATCH
@@ -613,6 +621,15 @@ def update_profile():
         # main configuration form, which doesn't send them; they're only changed when a
         # request includes them.
         existing = getattr(_service().get_profile(_org_id()), "settings", None) or {}
+        if ABV_RULES_SETTING in settings:
+            error = validate_abv_output_ids(
+                db_session(), _org_id(), settings[ABV_RULES_SETTING], existing.get(ABV_RULES_SETTING) or []
+            )
+            if error:
+                return jsonify({"error": error}), 400
+            for rule in settings[ABV_RULES_SETTING]:
+                if rule["match_type"] == ABV_OUTPUT_MATCH:
+                    rule["output_id"] = str(as_uuid(rule["output_id"]))
         for key in _SUBFEATURE_SETTINGS:
             if key not in settings and key in existing:
                 settings[key] = existing[key]

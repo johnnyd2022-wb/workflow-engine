@@ -53,5 +53,5 @@ def apply_preset(session: Session, org_id: UUID, product_type: str, final_output
         raise ValueError(error)
     settings[ABV_RULES_SETTING] = rules
     if changes:
-        service.upsert_profile(org_id, {"settings": settings})
+        profile.settings = settings
     return changes

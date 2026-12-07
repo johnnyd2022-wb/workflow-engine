@@ -5,6 +5,7 @@ called the pack's name for the pack's own, and required ABV on every output call
 final product name.
 """
 
+import json
 from uuid import uuid4
 
 import pytest
@@ -152,6 +153,48 @@ def test_a_removed_final_product_is_not_guessed_at(org, db):
     assert _rules(db, o.id) == []
 
 
+def test_pack_apply_rolls_back_when_the_preset_cannot_be_saved(org, db):
+    o, client = org
+    rules = [{"match_type": "contains", "pattern": f"Product {n}"} for n in range(100)]
+    endpoint = "/api/compliant/nz-alcohol/abv-rules"
+    assert client.put(endpoint, json={"rules": rules}).status_code == 200
+
+    failed = client.post(APPLY)
+    assert failed.status_code == 400, failed.get_json()
+    assert db.query(Process).filter(Process.org_id == o.id).count() == 0
+    assert db.query(Step).filter(Step.org_id == o.id).count() == 0
+    assert _rules(db, o.id) == rules
+
+    assert client.put(endpoint, json={"rules": []}).status_code == 200
+    assert client.post(APPLY).status_code == 201
+
+
+def test_different_packs_keep_their_own_presets_in_one_org(org, db):
+    o, client = org
+    cider = client.post(APPLY)
+    beer = client.post("/api/core/process-templates/starter-packs/beer/apply")
+    assert cider.status_code == beer.status_code == 201
+    output_ids = [_final_step(db, r.get_json()["process_id"]).outputs[0]["id"] for r in (cider, beer)]
+    assert len(set(output_ids)) == 2
+    assert {r["output_id"] for r in _rules(db, o.id)} == set(output_ids)
+    assert set(ComplianceService(db).get_profile(o.id).settings["alcohol_product_types"]) == {"cider", "beer"}
+
+
+def test_reapply_after_a_later_step_does_not_claim_to_require_abv(org, db):
+    o, client = org
+    first = client.post(APPLY).get_json()
+    process = db.get(Process, first["process_id"])
+    final = _final_step(db, process.id)
+    assert client.put("/api/compliant/nz-alcohol/abv-rules", json={"rules": []}).status_code == 200
+    ProcessRepository(db).add_step(
+        process.id, o.id, final.step_number + 1, "Send for dispatch", position=final.position + 1000
+    )
+
+    response = client.post(APPLY)
+    assert response.status_code == 200 and response.get_json()["compliance_changes"] == []
+    assert _rules(db, o.id) == []
+
+
 def test_another_orgs_pack_workflow_is_not_this_orgs(org, db, flask_app):  # noqa: F811
     o, client = org
     other, other_client = _admin_client(db, flask_app)
@@ -199,6 +242,36 @@ def test_the_abv_rules_api_keeps_output_rules_and_names_each_candidates_output(o
     assert bad.status_code == 400
 
 
+def test_both_abv_writes_check_output_ownership_and_keep_existing_stale_rules(org, db, flask_app):  # noqa: F811
+    o, client = org
+    other, _ = _admin_client(db, flask_app)
+    try:
+        _, foreign = _own_workflow(db, other.id, "Their gin", "Gin")
+        _, own = _own_workflow(db, o.id, "Our gin", "Gin")
+        valid = {"match_type": "output", "output_id": own.outputs[0]["id"]}
+        abv_url = "/api/compliant/nz-alcohol/abv-rules"
+        profile_url = "/api/compliant/profile"
+        assert client.put(abv_url, json={"rules": [valid]}).status_code == 200
+
+        for output_id in (foreign.outputs[0]["id"], str(uuid4())):
+            unrelated = {"match_type": "output", "output_id": output_id}
+            for endpoint, payload in (
+                (abv_url, {"rules": [unrelated]}),
+                (profile_url, {"settings": {"abv_product_rules": [unrelated]}}),
+            ):
+                response = client.put(endpoint, json=payload)
+                assert response.status_code == 400, response.get_json()
+                assert _rules(db, o.id) == [valid]
+
+        own.outputs = []
+        db.commit()
+        assert client.put(profile_url, json={"settings": {"alcohol_product_types": ["spirits"]}}).status_code == 200
+        assert _rules(db, o.id) == [valid]
+        assert client.put(abv_url, json={"rules": [valid]}).status_code == 200
+    finally:
+        _cleanup(db, other.id)
+
+
 # --- legacy data ----------------------------------------------------------------------------------
 
 
@@ -206,7 +279,7 @@ def test_migration_marks_only_unambiguous_pack_workflows_and_reverses(db):
     from app.core.db.migrations.versions import nameid_starter_pack_fill_001 as backfill
 
     suffix = "\n\nCreated from the cider starter pack."
-    orgs = {key: uuid4() for key in ("sole", "twins", "own_named", "edited_tail", "already")}
+    orgs = {key: uuid4() for key in ("sole", "twins", "own_named", "edited_tail", "already", "no_snapshot")}
     processes: dict[str, object] = {}
     outputs: dict[str, str] = {}
 
@@ -222,6 +295,27 @@ def test_migration_marks_only_unambiguous_pack_workflows_and_reverses(db):
         try:
             with Operations.context(MigrationContext.configure(conn)):
                 backfill.downgrade()
+
+                seq = dict.fromkeys(orgs, 0)
+
+                def event(key, org_key, correlation, kind, payload):
+                    seq[org_key] += 1
+                    conn.execute(
+                        text(
+                            "INSERT INTO entity_events (id,org_id,seq,entity_type,entity_id,event_type,actor_type,"
+                            "payload,correlation_id,created_at) VALUES (:id,:org,:seq,'process',:pid,:kind,"
+                            "'user',CAST(:payload AS jsonb),:correlation,now())"
+                        ),
+                        {
+                            "id": uuid4(),
+                            "org": orgs[org_key],
+                            "seq": seq[org_key],
+                            "pid": processes[key],
+                            "kind": kind,
+                            "payload": json.dumps(payload),
+                            "correlation": correlation,
+                        },
+                    )
 
                 def workflow(key, org_key, name, description, last_step="Package", settings="{}"):
                     pid = uuid4()
@@ -261,13 +355,41 @@ def test_migration_marks_only_unambiguous_pack_workflows_and_reverses(db):
                         ),
                         {"id": org_id, "name": f"Starter pack migration {key} {org_id}"},
                     )
-                workflow("sole", "sole", CIDER.name, CIDER.description + suffix)
+                workflow("sole", "sole", "Our orchard cider", "Edited description")
                 workflow("twin_a", "twins", CIDER.name, CIDER.description + suffix)
                 workflow("twin_b", "twins", CIDER.name, CIDER.description + suffix)
-                workflow("own_named", "own_named", CIDER.name, "Our own cider recipe")
+                workflow("own_named", "own_named", CIDER.name, CIDER.description + suffix)
                 workflow("edited_tail", "edited_tail", CIDER.name, CIDER.description + suffix, last_step="Keg")
                 workflow("marked", "already", "Renamed cider", "", settings='{"starter_pack_id": "cider"}')
                 workflow("unmarked", "already", CIDER.name, CIDER.description + suffix)
+                workflow("no_snapshot", "no_snapshot", CIDER.name, CIDER.description + suffix)
+
+                original_output = str(uuid4())
+                for key, org_key, output in (
+                    ("sole", "sole", outputs["sole:2"]),
+                    ("twin_a", "twins", outputs["twin_a:2"]),
+                    ("twin_b", "twins", outputs["twin_b:2"]),
+                    ("edited_tail", "edited_tail", original_output),
+                    ("unmarked", "already", outputs["unmarked:2"]),
+                    ("no_snapshot", "no_snapshot", None),
+                ):
+                    correlation = uuid4()
+                    if output:
+                        event(key, org_key, correlation, "process.step_added", {"step": {"outputs": [{"id": output}]}})
+                    event(
+                        key,
+                        org_key,
+                        correlation,
+                        "process_templates.starter_pack_applied",
+                        {"pack_id": "cider", "created": True},
+                    )
+                event(
+                    "own_named",
+                    "own_named",
+                    uuid4(),
+                    "process_templates.starter_pack_applied",
+                    {"pack_id": "cider", "created": False},
+                )
                 conn.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
 
                 backfill.upgrade()
@@ -277,8 +399,11 @@ def test_migration_marks_only_unambiguous_pack_workflows_and_reverses(db):
                     "starter_pack_id": "cider",
                     "starter_pack_final_output_id": outputs["sole:2"],
                 }
-                # Its last step isn't the pack's any more: the workflow is the pack's, its product unknown.
-                expected[processes["edited_tail"]] = {"starter_pack_id": "cider"}
+                expected[processes["edited_tail"]] = {
+                    "starter_pack_id": "cider",
+                    "starter_pack_final_output_id": original_output,
+                }
+                expected[processes["no_snapshot"]] = {"starter_pack_id": "cider"}
                 assert settings(conn) == expected
 
                 backfill.downgrade()

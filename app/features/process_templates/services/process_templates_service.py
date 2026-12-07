@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.core.backend.event_writer import EventWriter
 from app.core.db.models.process import Process, ProcessCategory
+from app.core.db.models.step import Step
 from app.core.db.repositories.process_repo import ProcessRepository
 from app.features.compliant.service import ComplianceService
 from app.features.process_templates.catalog import registry
@@ -232,8 +233,8 @@ STARTER_PACK_SETTING = "starter_pack_id"
 STARTER_PACK_FINAL_OUTPUT_SETTING = "starter_pack_final_output_id"
 
 
-def _lock_pack(session: Session, org_id: UUID, pack_id: str) -> None:
-    """Serialise applies of one pack in one org, so two clicks can't both create its workflow."""
+def _lock_pack_application(session: Session, org_id: UUID) -> None:
+    """Serialize pack applications that share one organisation's compliance profile."""
     import hashlib
 
     from sqlalchemy import text
@@ -241,7 +242,7 @@ def _lock_pack(session: Session, org_id: UUID, pack_id: str) -> None:
     bind = session.get_bind()
     if not bind or getattr(bind.dialect, "name", None) != "postgresql":
         return
-    digest = hashlib.sha256(f"starter_pack:{org_id}:{pack_id}".encode()).digest()
+    digest = hashlib.sha256(f"starter_pack:{org_id}".encode()).digest()
     k1 = int.from_bytes(digest[0:4], "big") & 0x7FFFFFFF
     k2 = int.from_bytes(digest[4:8], "big") & 0x7FFFFFFF
     session.execute(text("SELECT pg_advisory_xact_lock(:k1, :k2)"), {"k1": k1, "k2": k2})
@@ -273,20 +274,21 @@ def _distinct_name(session: Session, org_id: UUID, name: str) -> str:
 
 
 def _final_output(session: Session, org_id: UUID, process: Process) -> dict | None:
-    """The pack's final product in its workflow, by the output id recorded when it was created.
-
-    ``None`` when that output has since been removed from the workflow.
-    """
-    from app.core.db.models.step import Step
-
     wanted = (process.settings or {}).get(STARTER_PACK_FINAL_OUTPUT_SETTING)
     if not wanted:
         return None
-    for step in session.query(Step).filter(Step.org_id == org_id, Step.process_id == process.id).all():
-        for output in step.outputs or []:
-            if isinstance(output, dict) and str(output.get("id")) == str(wanted):
-                return output
-    return None
+    step = (
+        session.query(Step)
+        .filter(Step.org_id == org_id, Step.process_id == process.id)
+        .order_by(Step.position.desc(), Step.step_number.desc())
+        .first()
+    )
+    if step is None:
+        return None
+    return next(
+        (output for output in (step.outputs or []) if isinstance(output, dict) and output.get("id") == wanted),
+        None,
+    )
 
 
 def apply_starter_pack(session: Session, org_id: UUID, pack_id: str, configure_compliance: bool) -> dict | None:
@@ -302,9 +304,11 @@ def apply_starter_pack(session: Session, org_id: UUID, pack_id: str, configure_c
     from app.features.process_templates.catalog.starter_packs import get_pack
 
     pack = get_pack(pack_id)
-    if pack is None or pack.family not in set(_resolve_permitted_families(session, org_id)):
+    if pack is None:
         return None
-    _lock_pack(session, org_id, pack.id)
+    _lock_pack_application(session, org_id)
+    if pack.family not in set(_resolve_permitted_families(session, org_id)):
+        return None
     existing = _pack_workflow(session, org_id, pack.id)
     created = existing is None
     process = existing
@@ -319,6 +323,7 @@ def apply_starter_pack(session: Session, org_id: UUID, pack_id: str, configure_c
             category=ProcessCategory.MANUFACTURING,
             is_draft=True,
             settings={STARTER_PACK_SETTING: pack.id, STARTER_PACK_FINAL_OUTPUT_SETTING: output_ids[-1]},
+            commit=False,
         )
         previous = None
         for index, step in enumerate(pack.steps, start=1):
@@ -356,6 +361,7 @@ def apply_starter_pack(session: Session, org_id: UUID, pack_id: str, configure_c
                 execution_prompts=[
                     {"label": p.label, "type": p.type, "unit": p.unit, "required": p.required} for p in step.prompts
                 ],
+                commit=False,
             )
             previous = output
         final_output = previous

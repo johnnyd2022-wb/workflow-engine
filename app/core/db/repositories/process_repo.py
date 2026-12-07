@@ -113,8 +113,10 @@ class ProcessRepository:
         category: ProcessCategory | None = None,
         is_draft: bool = False,
         settings: dict | None = None,
+        *,
+        commit: bool = True,
     ) -> Process:
-        """Create a new process"""
+        """Create a process. With commit=False the caller owns the transaction."""
         with start_span(
             "process.create",
             attributes={"org_id": str(org_id), "category": category.value if category else None},
@@ -144,7 +146,8 @@ class ProcessRepository:
                     "version_number": pv.version_number,
                 },
             )
-            self.db.commit()
+            if commit:
+                self.db.commit()
             return process
 
     def get_process_by_id(self, process_id: UUID, org_id: UUID) -> Process | None:
@@ -295,8 +298,10 @@ class ProcessRepository:
         outputs: list | None = None,
         execution_prompts: list | None = None,
         timing: dict | None = None,
+        *,
+        commit: bool = True,
     ) -> Step | None:
-        """Add a step to a process. ``timing`` holds any of :data:`STEP_TIMING_FIELDS`."""
+        """Add a step with optional timing fields. With commit=False the caller owns the transaction."""
         with start_span(
             "process.step_add",
             attributes={"org_id": str(org_id), "process_id": str(process_id), "step_number": step_number},
@@ -336,7 +341,8 @@ class ProcessRepository:
                     "change_summary": f"Added step: {name}",
                 },
             )
-            self.db.commit()
+            if commit:
+                self.db.commit()
             return step
 
     def update_step(
