@@ -142,11 +142,12 @@ schemas:
   Passkey:
     type: object
     additionalProperties: false
-    required: [id, name, device_type, device_label, created_at, last_used_at]
+    required: [id, name, device_type, device_label, passwordless, created_at, last_used_at]
     properties:
       id: {type: string, format: uuid}
       name: {type: string, maxLength: 64}
       device_type: {type: string, enum: [single_device, multi_device]}
       device_label: {type: string, description: "Plain-English device type for display."}
+      passwordless: {type: string, enum: ["yes", "no", "unknown"], description: "Whether it can sign in without a password: discoverable, not discoverable (set it up again), or not reported by the browser."}
       created_at: {type: string, format: date-time}
       last_used_at: {type: [string, "null"], format: date-time}

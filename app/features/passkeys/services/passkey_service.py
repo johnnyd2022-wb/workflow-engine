@@ -5,8 +5,11 @@ Decisions (plan ``.agents/plans/passkeys.md`` §5):
 
 - Challenges are 32 random bytes in ``webauthn_challenges``: used once, for 120 seconds, by the user they were
   issued to. The caller keeps only the row id (in the session).
-- User verification is *preferred*, user presence required: a passkey here is the second factor after a
-  password, so it proves possession; requiring verification would shut out security keys without a PIN.
+- User verification is *preferred*, user presence required, when a passkey is the second factor after a
+  password: it proves possession, and requiring verification would shut out security keys without a PIN.
+- Passwordless sign-in (wb AUTH-PASSKEYS-PASSWORDLESS) requires user verification: the passkey is then both
+  factors. Its challenge is bound to nobody (``webauthn_login_challenges``); the user comes from the user handle
+  the authenticator signed, and the credential must be registered to that same user.
 - py_webauthn checks origin, RP ID hash, flags, signature and sign count. A sign count that does not go up is
   refused unless both sides are 0 (synced passkeys always report 0).
 """
@@ -40,10 +43,14 @@ from webauthn.helpers.structs import (
     UserVerificationRequirement,
 )
 
+from app.core.db.models.organisation import Organisation, OrganisationStatus
 from app.core.db.models.user import User
+from app.core.security.access_policy import access_expired
+from app.core.security.tenant_scope import unscoped
 from app.features.passkeys.config import RelyingParty
 from app.features.passkeys.models.user_passkey import NAME_MAX_LENGTH, UserPasskey
 from app.features.passkeys.repositories.challenge_repo import ChallengeRepository
+from app.features.passkeys.repositories.login_challenge_repo import LoginChallengeRepository
 from app.features.passkeys.repositories.passkey_repo import PasskeyRepository
 from app.observability import get_logger
 
@@ -69,6 +76,18 @@ class PasskeyError(Exception):
         self.status = status
 
 
+class PasswordlessRejectedError(PasskeyError):
+    """A passwordless assertion that failed. ``user`` is set only when the credential is registered to the user
+    its handle names, so the failure counts against that account's lockout (spec PL8); otherwise it is None."""
+
+    def __init__(self, user: User | None = None):
+        super().__init__("verification_failed", PASSWORDLESS_REJECTED, 401)
+        self.user = user
+
+
+PASSWORDLESS_REJECTED = "That passkey didn't work. Try again, or sign in with your email and password."
+
+
 @dataclass(frozen=True)
 class Ceremony:
     options: dict  # what navigator.credentials.create/get needs, JSON-ready
@@ -80,9 +99,15 @@ def _now() -> datetime:
 
 
 def _user_handle(user: User) -> bytes:
-    # Opaque, stable and not personal data; never shown. Discoverable sign-in (out of scope) would want a
-    # random handle column instead.
+    # Opaque, stable and not personal data; never shown. Passwordless sign-in reads it back as the user's id
+    # (a primary-key lookup, no scan): spec PL-ASSUMPTION 1.
     return user.id.bytes
+
+
+def _user_id_from_handle(handle: bytes | None) -> UUID | None:
+    if not handle or len(handle) != 16:
+        return None
+    return UUID(bytes=handle)
 
 
 _TRANSPORTS = {t.value: t for t in AuthenticatorTransport}
@@ -134,8 +159,17 @@ def _parse_json(credential) -> dict:
 # --- enrolment -------------------------------------------------------------------------------------------
 
 
-def registration_options(db: Session, rp: RelyingParty, user: User) -> Ceremony:
-    existing = PasskeyRepository(db).list_for_user(user.org_id, user.id)
+def registration_options(
+    db: Session, rp: RelyingParty, user: User, *, replacing: UserPasskey | None = None
+) -> Ceremony:
+    """Options for ``navigator.credentials.create()``. ``replacing`` (one of the user's own passkeys, being set up
+    again for passwordless sign-in) is left out of ``excludeCredentials`` so the same security key can be used,
+    and the new one is asked to be discoverable."""
+    existing = [
+        p
+        for p in PasskeyRepository(db).list_for_user(user.org_id, user.id)
+        if replacing is None or p.id != replacing.id
+    ]
     challenge, challenge_id = _new_challenge(db, user, REGISTER)
     display = " ".join(part for part in (user.first_name, user.last_name) if part) or user.email
     options = generate_registration_options(
@@ -148,12 +182,15 @@ def registration_options(db: Session, rp: RelyingParty, user: User) -> Ceremony:
         timeout=CEREMONY_TIMEOUT_MS,
         attestation=AttestationConveyancePreference.NONE,
         authenticator_selection=AuthenticatorSelectionCriteria(
-            resident_key=ResidentKeyRequirement.PREFERRED,
+            resident_key=ResidentKeyRequirement.REQUIRED if replacing else ResidentKeyRequirement.PREFERRED,
             user_verification=UserVerificationRequirement.PREFERRED,
         ),
         exclude_credentials=_descriptors(existing),
     )
-    return Ceremony(options=json.loads(options_to_json(options)), challenge_id=challenge_id)
+    data = json.loads(options_to_json(options))
+    # Ask the browser to say whether the passkey is discoverable (credProps.rk): the Settings label (spec PL11).
+    data["extensions"] = {**data.get("extensions", {}), "credProps": True}
+    return Ceremony(options=data, challenge_id=challenge_id)
 
 
 def clean_name(name: str | None) -> str | None:
@@ -184,6 +221,7 @@ def complete_registration(
     *,
     name: str | None = None,
     platform: str | None = None,
+    discoverable: bool | None = None,
 ) -> UserPasskey:
     """Verify the browser's ``navigator.credentials.create()`` result and store the passkey (flushed, not
     committed). Raises ``PasskeyError``."""
@@ -220,6 +258,7 @@ def complete_registration(
         device_type=device_type,
         backup_eligible=device_type == CredentialDeviceType.MULTI_DEVICE.value,
         backed_up=bool(verified.credential_backed_up),
+        discoverable=discoverable,
         created_at=_now(),
     )
     try:
@@ -249,6 +288,37 @@ def authentication_options(db: Session, rp: RelyingParty, user: User) -> Ceremon
     return Ceremony(options=json.loads(options_to_json(options)), challenge_id=challenge_id)
 
 
+def _verify_assertion(
+    rp: RelyingParty, parsed, challenge: bytes, passkey: UserPasskey, *, require_user_verification: bool
+) -> tuple[bool, str | None]:
+    """py_webauthn's checks of one assertion against one stored passkey; on success, records the use on the row
+    (flushed by the caller). Returns ``(user_verified, None)``, or ``(False, reason)`` when it is rejected.
+    Shared by the second-factor and the passwordless sign-in, so both apply the same sign-count rule."""
+    try:
+        verified = verify_authentication_response(
+            credential=parsed,
+            expected_challenge=challenge,
+            expected_rp_id=rp.rp_id,
+            expected_origin=list(rp.origins),
+            credential_public_key=passkey.public_key,
+            credential_current_sign_count=passkey.sign_count,
+            require_user_verification=require_user_verification,
+        )
+    except WebAuthnException as exc:
+        reason = type(exc).__name__
+        if "sign count" in str(exc).lower():
+            reason = "sign_count_regression"
+            logger.warning("passkey_sign_count_regression", user_id=str(passkey.user_id), passkey_id=str(passkey.id))
+        return False, reason
+
+    passkey.sign_count = verified.new_sign_count
+    passkey.last_used_at = _now()
+    passkey.backed_up = bool(verified.credential_backed_up)
+    passkey.device_type = verified.credential_device_type.value
+    passkey.backup_eligible = passkey.device_type == CredentialDeviceType.MULTI_DEVICE.value
+    return bool(verified.user_verified), None
+
+
 def verify_authentication(
     db: Session, rp: RelyingParty, user: User, challenge_id, credential
 ) -> tuple[UserPasskey, bool]:
@@ -269,28 +339,94 @@ def verify_authentication(
     if passkey is None:
         logger.info("passkey_authentication_rejected", reason="unknown_credential", user_id=str(user.id))
         raise rejected
-    try:
-        verified = verify_authentication_response(
-            credential=parsed,
-            expected_challenge=challenge,
-            expected_rp_id=rp.rp_id,
-            expected_origin=list(rp.origins),
-            credential_public_key=passkey.public_key,
-            credential_current_sign_count=passkey.sign_count,
-            require_user_verification=False,
-        )
-    except WebAuthnException as exc:
-        reason = type(exc).__name__
-        if "sign count" in str(exc).lower():
-            reason = "sign_count_regression"
-            logger.warning("passkey_sign_count_regression", user_id=str(user.id), passkey_id=str(passkey.id))
+    user_verified, reason = _verify_assertion(rp, parsed, challenge, passkey, require_user_verification=False)
+    if reason:
         logger.info("passkey_authentication_rejected", reason=reason, user_id=str(user.id))
-        raise rejected from None
-
-    passkey.sign_count = verified.new_sign_count
-    passkey.last_used_at = _now()
-    passkey.backed_up = bool(verified.credential_backed_up)
-    passkey.device_type = verified.credential_device_type.value
-    passkey.backup_eligible = passkey.device_type == CredentialDeviceType.MULTI_DEVICE.value
+        raise rejected
     db.flush()
-    return passkey, bool(verified.user_verified)
+    return passkey, user_verified
+
+
+# --- passwordless sign-in (wb AUTH-PASSKEYS-PASSWORDLESS) -------------------------------------------------
+
+
+def passwordless_options(db: Session, rp: RelyingParty) -> Ceremony:
+    """Options for a username-less ``navigator.credentials.get()``: no ``allowCredentials`` (the authenticator
+    offers its discoverable passkeys for this site), user verification required. The challenge is bound to nobody."""
+    challenge = secrets.token_bytes(CHALLENGE_BYTES)
+    now = _now()
+    row = LoginChallengeRepository(db).issue_challenge(challenge, now, now + CHALLENGE_TTL)
+    options = generate_authentication_options(
+        rp_id=rp.rp_id,
+        challenge=challenge,
+        timeout=CEREMONY_TIMEOUT_MS,
+        allow_credentials=[],
+        user_verification=UserVerificationRequirement.REQUIRED,
+    )
+    return Ceremony(options=json.loads(options_to_json(options)), challenge_id=row.id)
+
+
+def account_can_sign_in(db: Session, user: User) -> bool:
+    """The account checks a passwordless sign-in shares with the password and Google ones (spec PL-ASSUMPTION 5):
+    active (a pending invite isn't), not locked, access not expired, organisation active, and 2FA on (a passkey
+    sets it; checked so a row that somehow disagrees never skips the second factor)."""
+    if not user.is_active or access_expired(user) or not user.two_factor_enabled:
+        return False
+    locked = user.account_locked_until
+    if locked and locked > _now():
+        return False
+    org = db.query(Organisation).filter(Organisation.id == user.org_id).one_or_none()
+    return org is not None and org.status == OrganisationStatus.ACTIVE
+
+
+def verify_passwordless(db: Session, rp: RelyingParty, challenge_id, credential) -> tuple[User, UserPasskey, bool]:
+    """Verify a username-less assertion and record the use (flushed, not committed). Returns the user (row locked
+    for this transaction), the passkey and whether the user was verified (always true here).
+
+    The challenge is consumed first, so any attempt burns it. The credential must be registered to exactly the
+    user its signed user handle names, in that user's org; the assertion must carry user verification; the
+    account must be able to sign in. Raises ``PasskeyError`` for a bad challenge or unreadable payload, and
+    ``PasswordlessRejectedError`` for everything else, with ``user`` set when the failure should count against it."""
+    try:
+        challenge_uuid = challenge_id if isinstance(challenge_id, UUID) else UUID(str(challenge_id))
+    except (TypeError, ValueError):
+        challenge_uuid = None
+    challenge = LoginChallengeRepository(db).consume(challenge_uuid, _now()) if challenge_uuid else None
+    if challenge is None:
+        raise PasskeyError("challenge_invalid", "That passkey request has expired. Please try again.", 401)
+    payload = _parse_json(credential)
+    try:
+        parsed = parse_authentication_credential_json(payload)
+    except WebAuthnException:
+        raise PasswordlessRejectedError() from None
+
+    user_id = _user_id_from_handle(parsed.response.user_handle)
+    passkey = PasskeyRepository(db).find_by_credential(parsed.raw_id) if user_id else None
+    if passkey is None or passkey.user_id != user_id:
+        # No handle, an unknown credential, or a credential that isn't the handle's user's: nobody has shown they
+        # hold anything of an account here, so no account's counter moves (spec PL-ASSUMPTION 6).
+        logger.info("passkey_passwordless_rejected", reason="unknown_credential_or_handle")
+        raise PasswordlessRejectedError()
+
+    with unscoped():
+        user = (
+            db.query(User)
+            .filter(User.id == passkey.user_id, User.org_id == passkey.org_id)
+            .populate_existing()
+            .with_for_update(key_share=True)
+            .one_or_none()
+        )
+    if user is None:
+        raise PasswordlessRejectedError()
+    if not account_can_sign_in(db, user):
+        logger.info("passkey_passwordless_rejected", reason="account_unavailable", user_id=str(user.id))
+        raise PasswordlessRejectedError()
+
+    user_verified, reason = _verify_assertion(rp, parsed, challenge, passkey, require_user_verification=True)
+    if reason:
+        logger.info("passkey_passwordless_rejected", reason=reason, user_id=str(user.id))
+        raise PasswordlessRejectedError(user)
+    # The authenticator just found this passkey with no hint from us, so it is discoverable.
+    passkey.discoverable = True
+    db.flush()
+    return user, passkey, user_verified

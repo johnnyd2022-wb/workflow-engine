@@ -5,7 +5,7 @@
  * them into what navigator.credentials needs, and the result back into JSON. We don't use
  * PublicKeyCredential.parseCreationOptionsFromJSON: older Safari lacks it.
  *
- * window.BizePasskeys = { supported(), signIn(opts), register(opts) }
+ * window.BizePasskeys = { supported(), conditionalAvailable(), signIn(opts), passwordless(opts), register(opts) }
  */
 (function () {
   'use strict';
@@ -115,17 +115,48 @@
     }, csrf);
   }
 
+  // Whether the browser can offer passkeys in a field's autofill (mediation: "conditional").
+  async function conditionalAvailable() {
+    if (!supported() || typeof window.PublicKeyCredential.isConditionalMediationAvailable !== 'function') return false;
+    try { return !!(await window.PublicKeyCredential.isConditionalMediationAvailable()); } catch (e) { return false; }
+  }
+
+  // Sign in with a passkey alone (wb AUTH-PASSKEYS-PASSWORDLESS): no email, no password. opts.conditional runs it
+  // as the autofill request, opts.signal cancels it. Resolves with the server's sign-in answer ({message, user, next?}).
+  async function passwordless(opts) {
+    var csrf = (opts && opts.csrf) || '';
+    var start = await post('/auth/passkey/passwordless/options', {}, csrf);
+    var request = { publicKey: requestOptions(start.options) };
+    if (opts && opts.conditional) request.mediation = 'conditional';
+    if (opts && opts.signal) request.signal = opts.signal;
+    var credential = await navigator.credentials.get(request);
+    return post('/auth/passkey/passwordless/verify', { credential: credentialJSON(credential) }, csrf);
+  }
+
   // Add a passkey to the signed-in account. Resolves with {passkey, backup_codes}.
   async function register(opts) {
     var csrf = (opts && opts.csrf) || '';
     var body = {};
     if (opts && opts.password) body.password = opts.password;
+    if (opts && opts.replace) body.replace_passkey_id = opts.replace;
     var start = await post('/api/core/passkeys/register/options', body, csrf);
     var credential = await navigator.credentials.create({ publicKey: creationOptions(start.options) });
     var payload = { credential: credentialJSON(credential) };
+    // Whether the browser made it discoverable (usable without a password): the Settings label only.
+    var ext = typeof credential.getClientExtensionResults === 'function' ? credential.getClientExtensionResults() : {};
+    if (ext && ext.credProps && typeof ext.credProps.rk === 'boolean') {
+      payload.credential.clientExtensionResults = { credProps: { rk: ext.credProps.rk } };
+    }
     if (opts && opts.name) payload.name = opts.name;
     return post('/api/core/passkeys/register', payload, csrf);
   }
 
-  window.BizePasskeys = { supported: supported, signIn: signIn, register: register, friendlyError: friendlyError };
+  window.BizePasskeys = {
+    supported: supported,
+    conditionalAvailable: conditionalAvailable,
+    signIn: signIn,
+    passwordless: passwordless,
+    register: register,
+    friendlyError: friendlyError
+  };
 })();

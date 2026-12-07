@@ -584,7 +584,7 @@ def test_ac11_list_rename_and_remove_your_own(world, db):
     listing = c.get("/api/core/passkeys").get_json()
     [item] = listing["passkeys"]
     assert item["name"] == "Work laptop"
-    assert set(item) == {"id", "name", "device_type", "device_label", "created_at", "last_used_at"}
+    assert set(item) == {"id", "name", "device_type", "device_label", "passwordless", "created_at", "last_used_at"}
     assert b64url(auth.credentials[0].credential_id) not in repr(listing)
 
     renamed = c.patch(f"/api/core/passkeys/{item['id']}", json={"name": "Phone"})

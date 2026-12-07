@@ -57,6 +57,15 @@ class PasskeyRepository:
         with unscoped():
             return self.db.query(UserPasskey.id).filter(UserPasskey.credential_id == credential_id).first() is not None
 
+    def find_by_credential(self, credential_id: bytes) -> UserPasskey | None:
+        """The passkey holding this credential, in any org: passwordless sign-in, before anyone is known.
+
+        Unscoped by necessity, like a lookup by secret (conventions §8): the caller checks the row against the
+        user handle the authenticator signed, then works inside ``tenant_scope(row.org_id)``.
+        """
+        with unscoped():
+            return self.db.query(UserPasskey).filter(UserPasskey.credential_id == credential_id).one_or_none()
+
     def store_passkey(self, passkey: UserPasskey) -> UserPasskey:
         self.db.add(passkey)
         self.db.flush()

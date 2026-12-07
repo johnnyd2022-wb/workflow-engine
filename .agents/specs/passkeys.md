@@ -123,7 +123,11 @@ authenticator app get a calm, dismissible prompt to add one.
 - AC17 Staff admin site: "Reset 2FA" deletes the user's passkeys as well, and a passkey-only user counts as
   having 2FA.
 
-## Passwordless sign-in (wb `AUTH-PASSKEYS-PASSWORDLESS`, brief `.agents/tmp/briefs/passkeys-passwordless-20261208.md`)
+## Passwordless sign-in (wb `AUTH-PASSKEYS-PASSWORDLESS`)
+
+Brief: `.agents/tmp/briefs/passkeys-passwordless-20261208.md` in the main checkout (`.agents/tmp/` is gitignored, so
+worktrees don't have it). Everything it asks for is restated in this section. Spec-critic:
+`.agents/reports/passkeys/spec-critic-passwordless.md`.
 
 Someone with a discoverable passkey signs in from `/auth/login`'s sign-in modal with no email and no password:
 a "Sign in with a passkey" button, and the browser's own passkey suggestion on the email field (conditional
@@ -160,6 +164,32 @@ UI) where the browser supports it. A user-verified passkey is both factors, so t
   leaves the old passkey out of `excludeCredentials` so the same security key can be used, and deletes the old
   passkey in the same transaction once the new one is stored. `discoverable = null` is labelled neutrally
   ("Passwordless sign-in not confirmed yet") with no prompt.
+- PL-ASSUMPTION 9 (lookup order, spec-critic G2/G6): the verify step runs in this order:
+  1. Consume the challenge atomically, with one `UPDATE … WHERE consumed_at IS NULL AND expires_at > now()
+     RETURNING`, so two racing requests can't both get it.
+  2. Parse the assertion. Require a 16-byte user handle.
+  3. Look the credential up with one `unscoped()` read by `credential_id` (`PasskeyRepository.find_by_credential`,
+     the second unscoped read in the feature, after `credential_in_use`). Its `user_id` must equal the handle.
+  4. Load the user by `(id, org_id)` of that passkey row, locked `FOR KEY SHARE`.
+  5. Run the account checks (PL-ASSUMPTION 5). A failure here is rejected without verifying the signature, and
+     it doesn't count towards lockout. A locked account stays locked, and an inactive, expired or suspended one
+     can't sign in anyway.
+  6. Let py_webauthn verify the assertion with `require_user_verification=True`. A failure here counts
+     (PL-ASSUMPTION 6).
+  7. Sign in. Clear `failed_login_attempts` and `account_locked_until`.
+
+  Every account read and write after step 3 runs inside `tenant_scope(passkey.org_id)`.
+- PL-ASSUMPTION 10 (pending sign-ins, spec-critic G7): a password sign-in waiting for its second factor in the
+  same browser is revoked only after a passwordless sign-in succeeds, never on options or on a failed verify. So
+  a failed passwordless attempt leaves the password+2FA fallback intact. A pending OAuth authorization request
+  survives every path: `rotate_session` carries it over.
+- PL-ASSUMPTION 11 (replacement binding, spec-critic G3/G4): `register/options` with `replace_passkey_id`
+  validates that the id is one of the caller's passkeys. It then stores that id in the session next to the
+  registration challenge id. Both are set together, in the signed session cookie, and `/register` pops both.
+  `/register` re-reads the old passkey by `(org_id, user_id, id)` under the user-row lock. If it has gone (removed
+  meanwhile), the new passkey is stored and nothing is deleted. Authenticators make a new credential id for every
+  `create()`. If one ever returned the old id, the existing uniqueness check answers 409 `already_registered` and
+  the old passkey is kept. Options without `replace_passkey_id` clear any earlier replacement binding.
 - PL-ASSUMPTION 8 (rate limits): `/auth/passkey/passwordless/options` is "10 per minute" and
   `/auth/passkey/passwordless/verify` is `SECOND_FACTOR_RATE_LIMIT` ("5 per minute;20 per hour"), both keyed on
   the client IP. No account is known before verification. Relaxed in CI/test like the other auth limits.
@@ -175,10 +205,10 @@ UI) where the browser supports it. A user-verified passkey is both factors, so t
   passkey's `sign_count`, `last_used_at` and backup flags are updated, and `discoverable` becomes true. The
   account's `failed_login_attempts` resets to 0. It writes `passkey_used` (`passwordless: true`),
   `2fa_success` (`method: passkey`, `passwordless: true`) and `login`, and emits `user.login`. A pending
-  second-factor sign-in in the same browser is revoked first.
-- PL3 Single use: the same challenge can't be verified twice (the second try is 401 and creates no session).
-  An expired challenge, a missing challenge (no options call in this session) or another session's challenge id
-  is 401. A rejected assertion still uses up its challenge.
+  second-factor sign-in in the same browser is revoked once the sign-in has succeeded (PL-ASSUMPTION 10).
+- PL3 Single use: the same challenge can't be verified twice. A second client replaying the first client's
+  session cookie and assertion gets 401 and no session. An expired challenge, or a verify with no options call
+  in this session, is 401 `challenge_invalid`. A rejected assertion still uses up its challenge.
 - PL4 User verification: an assertion without the UV flag is rejected (401), even with a valid signature.
 - PL5 Handle and credential: each of these is rejected with 401 and the same generic message, and creates no
   session:
@@ -190,8 +220,10 @@ UI) where the browser supports it. A user-verified passkey is both factors, so t
 - PL6 Sign count: the existing sign-in path's rule (AC6) holds. A regression is rejected and logged as
   `passkey_sign_count_regression`.
 - PL7 Account state: a correct assertion is refused (401, generic message, no session) when the user is
-  inactive (including a pending invite), when their access has expired, when their account is locked, or when
-  their organisation is suspended.
+  inactive (including a pending invite), when their access has expired, when their account is locked, when
+  their organisation is suspended, or when `two_factor_enabled` is false. None of these changes
+  `failed_login_attempts`. A failed passwordless attempt leaves a pending password sign-in in the same browser
+  in place.
 - PL8 Lockout: a rejected assertion whose credential belongs to the handle's user (bad signature, missing UV,
   sign-count regression) adds 1 to that user's `failed_login_attempts` and writes `login_failure` with
   `method: passkey`. The fifth such failure locks the account for 1 minute (`account_locked`), and a password
@@ -219,14 +251,19 @@ UI) where the browser supports it. A user-verified passkey is both factors, so t
   `PublicKeyCredential.isConditionalMediationAvailable()` resolves true, the page starts a
   `mediation: "conditional"` request when the modal opens. It cancels that request before the button's own
   request, and when the modal closes. Without WebAuthn the button isn't shown and the password form works as
-  before. A cancelled or failed ceremony shows a plain-English message in the modal's error box. The modal
-  causes no sideways scroll at 375 px.
+  before. A passkey picked from the browser's autofill and one picked through the button both go to
+  `/auth/passkey/passwordless/verify`. Success closes the modal and goes to `next` or `/dashboard`, the same as
+  the password path. The page's own aborts are silent: the conditional request cancelled for the button, or for
+  the modal closing. A cancel by the person, a timeout or a rejected assertion shows a plain-English message in
+  the modal's error box. The modal causes no sideways scroll at 375 px.
 - PL15 Settings: each passkey row says "Works for passwordless sign-in" (`yes`), "Passwordless sign-in not
   confirmed yet" (`unknown`) or "Needs setting up again for passwordless sign-in" (`no`), the last with a
   "Set up again" button. Re-registering happens in the existing bottom sheet. No ids appear in rendered text.
-- PL16 OpenAPI and policy: both routes are in `docs/openapi.json` with summaries, and in
-  `access_policy.POLICY`. `passkey_login.passwordless_options` and `passkey_login.passwordless_verify` are
-  PUBLIC. Data export lists `webauthn_login_challenges` as a security internal that isn't exported (AC21).
+- PL16 Policy and API docs: `passkey_login.passwordless_options` and `passkey_login.passwordless_verify` are
+  PUBLIC in `access_policy.POLICY` (the existing `passkey_login.*` rule) and "blocked" on the staff admin site
+  (`staff_site_endpoint_registry`). They live under `/auth/`, which `docs/openapi.json` doesn't cover (it covers
+  `/api/` only). The `Passkey` schema in the OpenAPI overlay gains `passwordless`. Data export lists `webauthn_login_challenges` in `NON_TENANT_TABLES` (it has no `org_id` and holds no
+  business's records), so it is never exported.
 
 ## Data model
 - changes: new tables `user_passkeys`, `webauthn_challenges` (columns in the plan §3). Migration
