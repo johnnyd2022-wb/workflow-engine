@@ -18,7 +18,7 @@ from app.core.db import db_session
 from app.core.db.repositories.organisation_repo import OrganisationRepository
 from app.core.security.auth_service import auth_stamp
 from app.core.security.tenant_scope import activate_request_org_id, clear_request_org_id, unscoped
-from app.features.session_revocation.services.session_ids import load_session_user
+from app.features.session_revocation.services.session_ids import SESSION_ID_KEY, load_session_user
 from app.observability import get_logger
 
 LOGGER = get_logger(__name__)
@@ -211,9 +211,13 @@ def setup_tenant_context(app):
                 abort(401, "Session expired or account is unavailable")
 
             # FLAKE-LOGOUT-E2E: a session that was signed out is over, even when a copy of its cookie
-            # comes back (a request in flight at logout writes one back as it finishes).
+            # comes back (a request in flight at logout writes one back as it finishes). So is one
+            # with no session id, which predates them and could never be signed out.
             if revoked:
-                LOGGER.info("session_ended_revoked", user_id=str(user_uuid))
+                LOGGER.info(
+                    "session_ended_revoked" if session.get(SESSION_ID_KEY) else "session_ended_without_id",
+                    user_id=str(user_uuid),
+                )
                 session.clear()  # nosemgrep: bize-session-clear-without-rotate
                 session.modified = True
                 abort(401, "Session expired or account is unavailable")

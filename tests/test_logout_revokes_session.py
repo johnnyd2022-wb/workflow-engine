@@ -130,21 +130,25 @@ def test_a_new_sign_in_after_logout_works(app_and_org, db):
     assert client.get(SIGNED_IN_ONLY).status_code == 200
 
 
-def test_a_session_from_before_session_ids_is_given_one_and_can_be_signed_out(app_and_org, db):
-    """Cookies issued before this change have no id. They keep working (no sign-out-everyone on
-    deploy), pick one up on their next request, and from then on logout ends them properly."""
+def test_a_session_from_before_session_ids_is_signed_out(app_and_org, db):
+    """Cookies issued before this change have no id, so nothing on the server could ever sign them
+    out: a copy taken before deploy would keep signing in after logout. They end instead, and the
+    cookie is cleared (deploying this signs everyone out once, as GL-A02 did)."""
     flask_app, org_id = app_and_org
     client = _signed_in(flask_app, db, org_id)
     with client.session_transaction() as sess:
         sess.pop(SESSION_ID_KEY)
+    from_before_deploy = _session_cookie(client, flask_app)
 
-    assert client.get(SIGNED_IN_ONLY).status_code == 200
-    with client.session_transaction() as sess:
-        assert sess.get(SESSION_ID_KEY)
+    resp = client.get(SIGNED_IN_ONLY)
 
-    before_logout = _session_cookie(client, flask_app)
+    assert resp.status_code == 401
+    assert any(c.startswith("session=;") for c in resp.headers.getlist("Set-Cookie"))
+    # The copy from before deploy, replayed after the person signs in again and out: still refused.
+    email = db.query(User.email).filter(User.org_id == org_id).scalar()
+    assert client.post("/auth/login", json={"email": email, "password": PASSWORD}).status_code == 200
     client.post("/auth/logout")
-    _put_back(client, flask_app, before_logout)
+    _put_back(client, flask_app, from_before_deploy)
     assert client.get(SIGNED_IN_ONLY).status_code == 401
 
 

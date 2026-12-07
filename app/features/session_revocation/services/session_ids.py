@@ -46,15 +46,15 @@ def revoke_current_session(db) -> None:
 
 
 def load_session_user(db, user_id: UUID):
-    """The signed-in session's user, and whether this session has been signed out.
+    """The signed-in session's user, and whether this session is over.
 
-    A session signed in before session ids existed has none: it is given one here, so it can be
-    signed out properly from now on, rather than signing everyone out on deploy. Call inside
-    ``unscoped()``, as the user lookup it replaces is.
+    A session with no id predates session ids. Nothing on the server could ever sign it out: giving
+    it an id now would protect only the browser's next copy, and every copy taken before (a stolen
+    one, or one a request in flight writes back) would keep signing in, for up to
+    ``PERMANENT_SESSION_LIFETIME``. So it ends, like an unstamped session (GL-A02): deploying this
+    signs everyone out once. Call inside ``unscoped()``, as the user lookup it replaces is.
     """
     session_id = _parse(session.get(SESSION_ID_KEY))
     if session_id is None:
-        session[SESSION_ID_KEY] = new_session_id()
-        session.modified = True
-        return UserRepository(db).get_user_by_id(user_id), False
+        return UserRepository(db).get_user_by_id(user_id), True
     return RevokedSessionRepository(db).user_and_revoked(user_id, session_id)
