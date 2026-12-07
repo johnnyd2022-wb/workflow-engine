@@ -38,6 +38,7 @@ def alcohol_scenario(browser, app_url, fresh_user):
     process = processes.create_process(
         org_id, "Scenario bottling", category=ProcessCategory.MANUFACTURING, is_draft=False
     )
+    output_id = uuid4()  # the finished product's identity: sales draw stock by it (NAMEID-FIFO)
     processes.add_step(
         process_id=process.id,
         org_id=org_id,
@@ -45,7 +46,7 @@ def alcohol_scenario(browser, app_url, fresh_user):
         position=1000,
         name="Bottle",
         inputs=[{"name": "Bulk spirit", "quantity": 35, "unit": "L"}],
-        outputs=[{"name": PRODUCT, "quantity": 50, "unit": "bottles"}],
+        outputs=[{"id": str(output_id), "name": PRODUCT, "quantity": 50, "unit": "bottles"}],
     )
     raw = repo.create_inventory_item(
         org_id, "Bulk spirit", "35", "L", "raw_material", supplier_batch_number="SUPPLIER-001"
@@ -67,6 +68,7 @@ def alcohol_scenario(browser, app_url, fresh_user):
         supplier_batch_number=BATCH,
         source_execution_id=execution.id,
         source_execution_step_id=step.id,
+        source_output_id=output_id,
         source_step_name="Bottle",
         extra_data={"abv_percent": "44", "bottling_date": date.today().isoformat()},
     )
@@ -105,7 +107,7 @@ def alcohol_scenario(browser, app_url, fresh_user):
             )
         )
         allocations = repo.consume_final_product_fifo(
-            org_id, PRODUCT, str(quantity), reference=invoice_number, commit=False
+            org_id, output_id, str(quantity), reference=invoice_number, commit=False, label=PRODUCT
         )
         for allocation in allocations:
             db.add(

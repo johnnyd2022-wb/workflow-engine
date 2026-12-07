@@ -328,6 +328,7 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("lot_holds.*", None, "inventory.adjust"),
     ("go_live.set_go_live_date", None, "settings.manage"),  # changes which sales are matched
     ("go_live.create_opening_stock", None, "inventory.adjust"),
+    ("go_live.set_opening_stock_product", None, "inventory.adjust"),  # which product a line is
     ("go_live.go_live_page", None, "inventory.adjust"),
     ("go_live.get_go_live", None, ("inventory.view", "production.view")),
     # --- getting started (GL-P09): a guide over pages that keep their own rules

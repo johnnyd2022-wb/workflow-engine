@@ -13,6 +13,7 @@ from app.core.domain.inventory_quantity_guard import (
     InventoryQuantityWriteReason,
     allow_inventory_quantity_write,
 )
+from app.core.domain.library_stock import library_output_id
 from app.core.utils.inventory_quantity import coerce_stored_quantity, parse_stored_quantity_to_decimal
 from app.core.utils.unit_conversion import is_count_unit, whole_count_error
 from app.observability import get_logger, start_span
@@ -100,6 +101,14 @@ def _require_whole_count(quantity, unit, name) -> None:
         raise ValueError(message)
 
 
+def _is_uuid(value) -> bool:
+    try:
+        UUID(str(value))
+    except (TypeError, ValueError, AttributeError):
+        return False
+    return True
+
+
 class InventoryRepository:
     """Repository for inventory operations with automatic tenancy enforcement"""
 
@@ -133,10 +142,12 @@ class InventoryRepository:
         not just a cosmetic data-integrity problem.
 
         `source_output_id` is the odd one out: it is `steps.outputs[].id` inside a JSONB
-        array with no foreign key at all, so there is nothing to join against. It is only
-        meaningful relative to a step, and validating it therefore means requiring the step
-        it belongs to and checking membership in that step's declared outputs. An output id
-        with no step is unverifiable by construction, so it is refused rather than trusted.
+        array with no foreign key at all, so there is nothing to join against. With a step,
+        it must be one of that step's declared outputs, or the library stock of one
+        (`app.core.domain.library_stock`). Without one (opening stock, a customer return booked
+        into a lot of its own), it must be one of this organisation's own outputs: declared by
+        one of its workflow steps (or the library stock of one), or already carried by its
+        stock. Any other id is refused rather than trusted.
 
         Same shape as `ExecutionRepository.create_execution`, which already refuses to build
         an execution against a process outside the org.
@@ -190,13 +201,46 @@ class InventoryRepository:
 
         if source_output_id is not None:
             if owned_step_row is None:
-                _deny("source_output_without_step", "source_output_id", source_output_id)
-                raise ValueError("source_output_id requires a source_execution_step_id in this organisation")
+                # Stock not made by a batch here (opening stock, a customer return into a lot of
+                # its own) still says which product it is (wb NAMEID-FIFO). With no step to check
+                # against, the output must be one of this organisation's own: declared by one of
+                # its workflow steps, or already carried by its stock.
+                held = (
+                    self.db.query(InventoryItem.id)
+                    .filter(InventoryItem.org_id == org_id, InventoryItem.source_output_id == source_output_id)
+                    .first()
+                )
+                declared_here = (
+                    held is not None
+                    or self.db.query(Step.id)
+                    .filter(Step.org_id == org_id, Step.outputs.contains([{"id": str(source_output_id)}]))
+                    .first()
+                    is not None
+                    or source_output_id in self._library_ids_of_org_outputs(org_id)
+                )
+                if not declared_here:
+                    _deny("source_output_not_in_org", "source_output_id", source_output_id)
+                    raise ValueError("source_output_id is not a product output in this organisation")
+                return
             step_def = self.db.query(Step).filter(Step.id == owned_step_row.step_id).first()
             declared = (step_def.outputs if step_def else None) or []
-            if not any(str(o.get("id")) == str(source_output_id) for o in declared if isinstance(o, dict)):
+            declared_ids = {str(o.get("id")) for o in declared if isinstance(o, dict) and o.get("id")}
+            library_ids = {str(library_output_id(output_id)) for output_id in declared_ids if _is_uuid(output_id)}
+            if str(source_output_id) not in declared_ids | library_ids:
                 _deny("source_output_not_declared_by_step", "source_output_id", source_output_id)
                 raise ValueError("source_output_id is not an output of that execution step")
+
+    def _library_ids_of_org_outputs(self, org_id: UUID) -> set[UUID]:
+        """The library-stock identity of every output this organisation's steps declare."""
+        from app.core.db.models.step import Step
+
+        ids: set[UUID] = set()
+        declared = self.db.query(Step.outputs).filter(Step.org_id == org_id).all()
+        for (outputs,) in declared:
+            for output in outputs or []:
+                if isinstance(output, dict) and _is_uuid(output.get("id")):
+                    ids.add(library_output_id(output["id"]))
+        return ids
 
     def create_inventory_item(
         self,
@@ -415,16 +459,17 @@ class InventoryRepository:
     def consume_final_product_fifo(
         self,
         org_id: UUID,
-        name: str,
+        source_output_id: UUID,
         quantity: str | Decimal,
         reference: str | None = None,
-        source_output_id: UUID | None = None,
         commit: bool = True,
         sale_context: dict | None = None,
         correlation_id: UUID | None = None,
         site_id: UUID | None = None,
+        label: str | None = None,
     ) -> list[dict]:
-        """Consume `quantity` units of the FINAL_PRODUCT item(s) named `name`, draining
+        """Consume `quantity` units of the FINAL_PRODUCT lots made from workflow output
+        `source_output_id` (`steps.outputs[].id`, wb NAMEID-FIFO), draining
         the oldest label/lot batch first -- `extra_data.batch_number` ascending (a batch
         with no number sorts last), ties broken by `purchase_date`/`created_at` -- and
         splitting across items when a batch boundary falls mid-request.
@@ -434,7 +479,15 @@ class InventoryRepository:
         scripts/whistlebird_replay_timeline.py's batch-splitting at Labelling), and this
         is the only place they get drained. Nothing is partially consumed if on-hand
         stock across all matching items is short -- raises ValueError instead.
+
+        Lots are found by the output they were made from, never by name: two workflows can
+        each make a "Gin 700ml", and either can be renamed. A lot with no output id (stock
+        entered before outputs were linked) is never drawn here. `label` is display text for
+        error messages only.
         """
+        if not isinstance(source_output_id, UUID):
+            raise ValueError("Say which product (workflow output) to take stock from")
+        what = label or "this product"
         needed = _parse_quantity(quantity)
         if needed is None or not needed.is_finite() or needed <= 0:
             raise ValueError("quantity must be a positive finite number")
@@ -447,7 +500,7 @@ class InventoryRepository:
             "inventory.consume_fifo",
             attributes={
                 "org_id": str(org_id),
-                "name": name,
+                "source_output_id": str(source_output_id),
                 "reason": InventoryQuantityWriteReason.SALES_FIFO_CONSUMPTION.value,
             },
         ):
@@ -456,7 +509,7 @@ class InventoryRepository:
                 self.db.query(InventoryItem)
                 .filter(
                     InventoryItem.org_id == org_id,
-                    InventoryItem.name == name,
+                    InventoryItem.source_output_id == source_output_id,
                     InventoryItem.inventory_type == InventoryType.FINAL_PRODUCT.value,
                     producer_stock_predicate(),
                     InventoryItem.quantity > 0,
@@ -470,8 +523,6 @@ class InventoryRepository:
                 )
                 .with_for_update()
             )
-            if source_output_id is not None:
-                items = items.filter(InventoryItem.source_output_id == source_output_id)
             if selected_site is not None:
                 items = items.filter(InventoryItem.site_id == selected_site)
             items = items.all()
@@ -480,7 +531,7 @@ class InventoryRepository:
             # the fraction waits for a stocktake correction.
             counted = bool(items) and all(is_count_unit(i.unit) for i in items)
             if counted:
-                _require_whole_count(needed, items[0].unit, name)
+                _require_whole_count(needed, items[0].unit, label or items[0].name)
 
             def _usable(item) -> Decimal:
                 current = parse_stored_quantity_to_decimal(item.quantity)
@@ -488,7 +539,7 @@ class InventoryRepository:
 
             total_available = sum((_usable(i) for i in items), Decimal("0"))
             if total_available < needed:
-                raise ValueError(f"Insufficient stock for {name!r}: requested {needed}, available {total_available}")
+                raise ValueError(f"Insufficient stock for {what!r}: requested {needed}, available {total_available}")
 
             remaining = needed
             consumed: list[dict] = []

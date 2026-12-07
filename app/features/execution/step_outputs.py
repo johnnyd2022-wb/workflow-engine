@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
 
+from app.core.domain.library_stock import library_output_id
 from app.core.utils.unit_conversion import is_count_unit, whole_count_error
 
 DEFAULT_LIBRARY_STOCK_NAME = "Library stock"
@@ -104,8 +105,10 @@ def apply_whole_unit_rules(
                 "extra_data": extra,
                 # Library stock is new stock, never reconciled against an untracked item.
                 "untracked_item_id": None,
-                # Not a declared output: it takes no share of the batch cost (live-cogs A9).
-                "source_output_id": None,
+                # Its own product, by identity: sold through its own mapping, never drained by a
+                # bottle sale (wb NAMEID-FIFO). Not a declared output, so it still takes no share
+                # of the batch cost (live-cogs A9: the cost engine excludes library stock).
+                "source_output_id": library_output_id(creation.get("source_output_id")),
             }
         )
     output_creations.extend(library_lines)

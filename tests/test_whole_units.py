@@ -12,6 +12,7 @@ from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.core.db.repositories.process_repo import ProcessRepository
 from app.core.utils.unit_conversion import is_count_unit, whole_count_error
 from tests.dag_traversal_helpers import clear_org_synthetic_data
+from tests.product_outputs import link_product
 from tests.test_compliant_routes import _admin_client, flask_app  # noqa: F401 -- fixture re-export
 
 
@@ -91,15 +92,16 @@ def test_fifo_never_splits_a_bottle_even_with_an_old_fractional_lot(db, org):
         db.get(InventoryItem, old.id).quantity = Decimal("2.5")
         db.flush()
     newer = _final_lot(repo, org.id, "Gin", "5")
+    gin = link_product(db, org.id, "Gin")  # sales draw by the product's identity (NAMEID-FIFO)
     db.commit()
 
     with pytest.raises(ValueError, match="whole numbers"):
-        repo.consume_final_product_fifo(org.id, "Gin", "1.5")
+        repo.consume_final_product_fifo(org.id, gin, "1.5")
     # 2.5 + 5 = 7.5 on hand but only 7 whole bottles.
     with pytest.raises(ValueError, match="Insufficient"):
-        repo.consume_final_product_fifo(org.id, "Gin", "8")
+        repo.consume_final_product_fifo(org.id, gin, "8")
 
-    consumed = repo.consume_final_product_fifo(org.id, "Gin", "4")
+    consumed = repo.consume_final_product_fifo(org.id, gin, "4")
     taken = {row["inventory_item_id"]: Decimal(row["quantity_consumed"]) for row in consumed}
     assert taken == {str(old.id): Decimal("2"), str(newer.id): Decimal("2")}
     assert all(q == q.to_integral_value() for q in taken.values())
@@ -208,10 +210,13 @@ def test_pack_size_on_a_mapping_multiplies_the_line_quantity(db, flask_app):  # 
     try:
         repo = InventoryRepository(db)
         _final_lot(repo, org.id, "Gin - final product", "30")
+        gin = link_product(db, org.id, "Gin - final product")
+        db.commit()
         created = client.post(
             "/api/crm/product-mappings",
             json={
                 "biz_e_product_name": "Gin - final product",
+                "biz_e_source_output_id": str(gin),
                 "xero_description_pattern": "Gin 700ml - Case of 6",
                 "match_type": "exact",
                 "units_per_line": 6,

@@ -233,7 +233,14 @@ def test_ac52_undeclared_output_id_is_rejected(world, db):
     assert produced_lots(db, org.id, step.id) == []
 
 
-def test_ac52_library_stock_line_has_no_output_id(world, db):
+def test_ac52_library_stock_line_is_not_the_bottles_declared_output(world, db):
+    """A9: library stock is not a declared output, so it takes no share of the batch cost.
+
+    Since NAMEID-FIFO it is its own product with its own identity (derived from the bottles'
+    output, never equal to it), so it can be sold through its own mapping.
+    """
+    from app.core.domain.library_stock import library_output_id
+
     org, client = world
     execution, (step,) = workflow(db, org.id, [[{"name": "Gin", "unit": "bottles"}]])
     complete(
@@ -241,7 +248,9 @@ def test_ac52_library_stock_line_has_no_output_id(world, db):
     )
     lots = {i.name: i for i in produced_lots(db, org.id, step.id)}
     assert lots["Gin"].source_output_id is not None
-    assert lots["Gin - Library stock"].source_output_id is None
+    declared = {str(o["id"]) for o in step.step.outputs if o.get("id")}
+    assert str(lots["Gin - Library stock"].source_output_id) not in declared
+    assert lots["Gin - Library stock"].source_output_id == library_output_id(lots["Gin"].source_output_id)
 
 
 # --- AC37: backfill ----------------------------------------------------------------------

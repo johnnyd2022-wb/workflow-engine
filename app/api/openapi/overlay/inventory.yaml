@@ -464,6 +464,31 @@ operations:
     summary: Get go live
   go_live_set_go_live_date:
     summary: Set go live date
+  go_live_set_opening_stock_product:
+    summary: Say which product an opening-stock line is
+    errors: [400, 404, 409]
+    response:
+      description: The go-live status, with the line now carrying its product.
+      schema:
+        type: object
+        additionalProperties: true
+        required: [opening_items, products, final_outputs]
+        properties:
+          opening_items: {type: array, items: {type: object, additionalProperties: true}}
+          products:
+            type: array
+            items:
+              type: object
+              additionalProperties: false
+              required: [source_output_id, label]
+              properties:
+                source_output_id: {type: string, format: uuid}
+                label: {type: string}
+          final_outputs: {type: array, items: {type: object, additionalProperties: true}}
+      example:
+        opening_items: []
+        products: [{source_output_id: "7b0f7c1e-4a51-4c1a-9d1e-0b3f6c2a9e11", label: "Navy Strength – Gin 700ml"}]
+        final_outputs: []
   lot_holds_place_lot_hold:
     summary: Place lot hold
   lot_holds_release_lot_hold:

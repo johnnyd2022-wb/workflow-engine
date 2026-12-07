@@ -13005,6 +13005,117 @@
         }
       }
     },
+    "/api/core/opening-stock/{item_id}/product": {
+      "put": {
+        "description": "For a finished line recorded without a product identity (its name matched no product, or\nmore than one). Takes the workflow output's id; the page offers the products by label.",
+        "operationId": "go_live_set_opening_stock_product",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "final_outputs": [],
+                  "opening_items": [],
+                  "products": [
+                    {
+                      "label": "Navy Strength – Gin 700ml",
+                      "source_output_id": "7b0f7c1e-4a51-4c1a-9d1e-0b3f6c2a9e11"
+                    }
+                  ]
+                },
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "final_outputs": {
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "opening_items": {
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "products": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "label": {
+                            "type": "string"
+                          },
+                          "source_output_id": {
+                            "format": "uuid",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "source_output_id",
+                          "label"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "opening_items",
+                    "products",
+                    "final_outputs"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The go-live status, with the line now carrying its product."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Say which product an opening-stock line is",
+        "tags": [
+          "inventory"
+        ],
+        "x-bize": {
+          "domain": "inventory",
+          "mcp": false,
+          "permission": "inventory.adjust",
+          "schema_status": "documented"
+        }
+      }
+    },
     "/api/core/planner/batches": {
       "get": {
         "description": "The batches the planner has scheduled between two dates (default the next seven days), with their workflow, planned date and state. `truncated` is true when more matched than were returned. These are plans, not records of production: a started plan becomes a batch you can read with the batch operations.",

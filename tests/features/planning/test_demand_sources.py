@@ -1,5 +1,6 @@
 """GL-P07 B3: contract demand sync, stock-cover forecast, stock targets and netting."""
 
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
 from uuid import uuid4
@@ -437,7 +438,16 @@ class FakeSource:
         return org_id in self.by_org
 
     def lines(self, session, org_id, start, end):
-        return [row for row in self.by_org.get(org_id, []) if start <= row.sold_on < end], []
+        # Like the Xero source, each line takes the workflow output of the active mapping it
+        # matches (NAMEID-FIFO); here a line's product text stands in for the invoice description.
+        outputs = {
+            m.xero_description_pattern: m.biz_e_source_output_id
+            for m in session.query(ProductMapping).filter(
+                ProductMapping.org_id == org_id, ProductMapping.is_active.is_(True)
+            )
+        }
+        rows = [row for row in self.by_org.get(org_id, []) if start <= row.sold_on < end]
+        return [replace(row, source_output_id=outputs.get(row.product_name)) for row in rows], []
 
     def first_sale(self, session, org_id):
         return self.first.get(org_id)

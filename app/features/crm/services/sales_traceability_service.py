@@ -11,7 +11,8 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from app.core.db.models.inventory_item import InventoryItem
-from app.core.db.repositories.inventory_repo import InventoryRepository
+from app.core.db.repositories.inventory_repo import InventoryRepository, producer_stock_predicate
+from app.core.services.lot_holds import held_lot_ids_subquery
 from app.core.utils.inventory_quantity import parse_stored_quantity_to_decimal
 from app.core.utils.unit_conversion import is_count_unit
 from app.features.crm.models.product_mapping import ProductMapping
@@ -123,6 +124,13 @@ class SalesTraceabilityService:
                 continue
             # Plan 1.2: a "Case of 6" line takes 6 stock units per quantity.
             quantity = quantity * int(getattr(match, "units_per_line", None) or 1)
+            if match.biz_e_source_output_id is None:
+                # NAMEID-FIFO: a mapping that names a product but not its workflow output can't
+                # say whose stock to take. Never guess by name: the line waits in review (reason
+                # "needs_product") until the owner picks the product. Earlier matches stand.
+                if not existing:
+                    summary["needs_product"] += 1
+                continue
             if self._matches_existing(existing, match, quantity):
                 summary["already_allocated"] += 1
                 continue
@@ -139,10 +147,10 @@ class SalesTraceabilityService:
             try:
                 consumed = self.inventory.consume_final_product_fifo(
                     org_id,
-                    match.biz_e_product_name,
+                    match.biz_e_source_output_id,
                     quantity,
                     reference=reference,
-                    source_output_id=match.biz_e_source_output_id,
+                    label=match.biz_e_product_name,
                     sale_context={
                         "product_name": match.biz_e_product_name,
                         "action": "sale",
@@ -262,6 +270,8 @@ class SalesTraceabilityService:
     ) -> list[SalesFifoAllocation]:
         """Put a sale line on the batches the owner chose (replacing any earlier match)."""
         invoice, _line, match, needed = self._line_and_match(org_id, invoice_id, line_key)
+        if match.biz_e_source_output_id is None:
+            raise ValueError("Pick which product this sale is for before choosing its batches")
         parsed = []
         for pick in picks or []:
             try:
@@ -288,8 +298,10 @@ class SalesTraceabilityService:
             row = self.inventory.consume_final_product_lot(
                 org_id, item_id, qty, reference=reference, commit=False, site_id=site_id
             )
+            # The batch must be the mapped product by identity (the output it was made from), never
+            # a same-named batch of another workflow. The caller rolls back on refusal.
             item = _own_row(self.db, InventoryItem, org_id, item_id)
-            if item is None or item.name != match.biz_e_product_name:
+            if item is None or item.source_output_id != match.biz_e_source_output_id:
                 raise ValueError(f"That batch isn't {match.biz_e_product_name}")
             allocation = self._new_allocation(org_id, invoice, line_key, match, row)
             self.db.add(allocation)
@@ -297,18 +309,19 @@ class SalesTraceabilityService:
         self.db.flush()
         return created
 
-    def lot_candidates(self, org_id: UUID, product_name: str, site_id: UUID | None = None) -> list[dict]:
-        """Batches of ``product_name`` in stock, oldest first, for the owner to pick from."""
-        from app.core.db.repositories.inventory_repo import producer_stock_predicate
+    def lot_candidates(self, org_id: UUID, source_output_id: UUID, site_id: UUID | None = None) -> list[dict]:
+        """Batches made from workflow output ``source_output_id`` in stock, oldest first, for the
+        owner to pick from. By identity, never by name (wb NAMEID-FIFO)."""
         from app.core.db.site_operations import resolve_site
 
         selected_site = resolve_site(self.db, org_id, site_id)
         items = self.db.query(InventoryItem).filter(
             InventoryItem.org_id == org_id,
-            InventoryItem.name == product_name,
+            InventoryItem.source_output_id == source_output_id,
             InventoryItem.inventory_type == "final_product",
             producer_stock_predicate(),
             InventoryItem.quantity > 0,
+            InventoryItem.id.not_in(held_lot_ids_subquery(org_id)),
         )
         if selected_site is not None:
             items = items.filter(InventoryItem.site_id == selected_site)
@@ -359,12 +372,16 @@ class SalesTraceabilityService:
                     "invoice_number": getattr(inv, "invoice_number", None),
                     "invoice_date": inv.date.isoformat() if inv is not None and inv.date else None,
                     "product_name": a.product_name,
+                    "product_mapping_id": str(a.product_mapping_id) if a.product_mapping_id else None,
+                    "source_output_id": None,
                     "review_due_at": a.review_due_at.isoformat() if a.review_due_at else None,
                     "presold": False,
                     "batches": [],
                 },
             )
             item = _own_row(self.db, InventoryItem, org_id, a.inventory_item_id)
+            if item is not None and item.source_output_id is not None:
+                entry["source_output_id"] = str(item.source_output_id)
             entry["presold"] = entry["presold"] or bool(a.presold)
             entry["batches"].append(
                 {
@@ -376,11 +393,23 @@ class SalesTraceabilityService:
             )
         to_assign = self._lines_to_assign(org_id, limit) if strategy == "manual" else []
         unmatched = self._unmatched_sales_lines(org_id, limit)
+        # Labels say which product is which when two share a name ("Workflow – Output").
+        from app.core.services.product_identity import NEEDS_PRODUCT_MESSAGE, product_outputs
+
+        products = product_outputs(self.db, org_id)
+        labels = {p["source_output_id"]: p["label"] for p in products}
+        for row in [*to_assign, *unmatched]:
+            row["product_label"] = labels.get(row.get("source_output_id") or "", row.get("product_name"))
+            if row.get("reason") == "needs_product":
+                row["message"] = NEEDS_PRODUCT_MESSAGE
+        for entry in grouped.values():
+            entry["product_label"] = labels.get(entry.get("source_output_id") or "", entry["product_name"])
         return {
             "mode": strategy,
             "pending_review": list(grouped.values()),
             "to_assign": to_assign,
             "unmatched": unmatched,
+            "products": [{"source_output_id": p["source_output_id"], "label": p["label"]} for p in products],
         }
 
     def _unmatched_sales_lines(self, org_id: UUID, limit: int) -> list[dict]:
@@ -412,22 +441,25 @@ class SalesTraceabilityService:
             .all()
         )
         lines_by_invoice = self._invoice_lines_by_id(org_id, invoices)
-        stock_items_by_name: dict[str, list[InventoryItem]] = defaultdict(list)
-        product_names = {mapping.biz_e_product_name for mapping in mappings}
-        if product_names:
+        # Stock per workflow output, the same key FIFO drains by (wb NAMEID-FIFO).
+        stock_items_by_output: dict[UUID, list[InventoryItem]] = defaultdict(list)
+        output_ids = {m.biz_e_source_output_id for m in mappings if m.biz_e_source_output_id is not None}
+        if output_ids:
             stock_items = (
                 self.db.query(InventoryItem)
                 .filter(
                     InventoryItem.org_id == org_id,
-                    InventoryItem.name.in_(product_names),
+                    InventoryItem.source_output_id.in_(output_ids),
                     InventoryItem.inventory_type == "final_product",
                     InventoryItem.quantity > 0,
+                    producer_stock_predicate(),
+                    InventoryItem.id.not_in(held_lot_ids_subquery(org_id)),
                 )
                 .all()
             )
             for item in stock_items:
-                stock_items_by_name[item.name].append(item)
-        stock_cache: dict[tuple[str, UUID | None], Decimal] = {}
+                stock_items_by_output[item.source_output_id].append(item)
+        stock_cache: dict[UUID, Decimal] = {}
         rows = []
         for invoice in invoices:
             if (invoice.invoice_type or "").upper() != _SALE_INVOICE_TYPE or (
@@ -486,18 +518,17 @@ class SalesTraceabilityService:
                 product_name = None
                 needed = quantity
                 available = Decimal("0")
-                if match is not None:
+                if match is not None and match.biz_e_source_output_id is None:
                     product_name = match.biz_e_product_name
                     needed = quantity * int(match.units_per_line or 1)
-                    stock_key = (product_name, match.biz_e_source_output_id)
+                    reason = "needs_product"
+                elif match is not None:
+                    product_name = match.biz_e_product_name
+                    needed = quantity * int(match.units_per_line or 1)
+                    stock_key = match.biz_e_source_output_id
                     if stock_key not in stock_cache:
                         available = Decimal("0")
-                        for item in stock_items_by_name.get(product_name, []):
-                            if (
-                                match.biz_e_source_output_id is not None
-                                and item.source_output_id != match.biz_e_source_output_id
-                            ):
-                                continue
+                        for item in stock_items_by_output.get(stock_key, []):
                             item_quantity = parse_stored_quantity_to_decimal(item.quantity)
                             if is_count_unit(item.unit):
                                 item_quantity = item_quantity.to_integral_value(rounding=ROUND_FLOOR)
@@ -524,6 +555,7 @@ class SalesTraceabilityService:
                         "description": line.description,
                         "item_code": line.item_code,
                         "product_name": product_name,
+                        **_product_ref(match),
                         "quantity": f"{needed.normalize():f}",
                         "available": f"{available.normalize():f}",
                         "reason": reason,
@@ -570,7 +602,9 @@ class SalesTraceabilityService:
                     continue
                 match = self._find_mapping(line, mappings, strict)
                 quantity = _positive_quantity(line.quantity)
-                if match is None or quantity is None:
+                if match is None or quantity is None or match.biz_e_source_output_id is None:
+                    # A mapping with no workflow output is listed under "unmatched" as
+                    # needs_product: no batch can be chosen until its product is.
                     continue
                 out.append(
                     {
@@ -580,6 +614,7 @@ class SalesTraceabilityService:
                         "invoice_date": inv.date.isoformat() if inv.date else None,
                         "description": line.description,
                         "product_name": match.biz_e_product_name,
+                        **_product_ref(match),
                         "quantity": f"{(quantity * int(match.units_per_line or 1)).normalize():f}",
                     }
                 )
@@ -622,16 +657,26 @@ class SalesTraceabilityService:
             .all()
         )
 
-    @staticmethod
-    def _matches_existing(existing: list[SalesFifoAllocation], mapping: ProductMapping, quantity: Decimal) -> bool:
-        return (
-            bool(existing)
-            and all(
-                allocation.product_name == mapping.biz_e_product_name and allocation.product_mapping_id == mapping.id
-                for allocation in existing
+    def _matches_existing(
+        self, existing: list[SalesFifoAllocation], mapping: ProductMapping, quantity: Decimal
+    ) -> bool:
+        """The line's batches still answer this mapping: same mapping, same product by identity
+        (the lots were made from the mapping's workflow output), same quantity. Re-pointing a
+        mapping at another output re-matches the line; renaming a product does not. A lot with
+        no output id (stock from before outputs were linked) can't be told apart, so a match
+        already made on it stands rather than being undone on a guess."""
+        if not existing or any(a.product_mapping_id != mapping.id for a in existing):
+            return False
+        if sum((parse_stored_quantity_to_decimal(row.quantity) for row in existing), Decimal("0")) != quantity:
+            return False
+        lot_ids = {a.inventory_item_id for a in existing}
+        outputs = {
+            output_id
+            for (output_id,) in self.db.query(InventoryItem.source_output_id).filter(
+                InventoryItem.org_id == existing[0].org_id, InventoryItem.id.in_(lot_ids)
             )
-            and sum((parse_stored_quantity_to_decimal(row.quantity) for row in existing), Decimal("0")) == quantity
-        )
+        }
+        return outputs <= {mapping.biz_e_source_output_id, None}
 
     def _reverse_invoice_allocations(
         self,
@@ -726,6 +771,16 @@ class SalesTraceabilityService:
         if exact_matches:
             return exact_matches[0] if len(exact_matches) == 1 else None
         return contains_matches[0] if len(contains_matches) == 1 else None
+
+
+def _product_ref(match: ProductMapping | None) -> dict:
+    """Ids the matching page acts on (the mapping and its workflow output); never shown."""
+    if match is None:
+        return {"product_mapping_id": None, "source_output_id": None}
+    return {
+        "product_mapping_id": str(match.id),
+        "source_output_id": str(match.biz_e_source_output_id) if match.biz_e_source_output_id else None,
+    }
 
 
 def _now() -> datetime:

@@ -226,7 +226,7 @@ def test_graph_operations_are_profiled(db, collected, depth, fanout):
 # --------------------------------------------------------------------------------------
 
 
-def _two_step_process(db, org_id):
+def _two_step_process(db, org_id, gin_output):
     repo = ProcessRepository(db)
     process = repo.create_process(
         org_id=org_id,
@@ -251,7 +251,7 @@ def _two_step_process(db, org_id):
         position=2000,
         name="Bottle",
         inputs=[{"name": "Wash", "quantity": 1, "unit": "kg"}],
-        outputs=[{"name": "Sweep Gin", "quantity": 1, "unit": "bottle"}],
+        outputs=[{"id": str(gin_output), "name": "Sweep Gin", "quantity": 1, "unit": "bottle"}],
     )
     return process, step1, step2
 
@@ -294,7 +294,8 @@ def test_volume_operations_are_profiled(db, collected, executions, lots):
     org_id, user_id, email = _new_org(db)
     run = Runner(db, org_id, f"executions={executions},lots={lots}")
     inv, execs = InventoryRepository(db), ExecutionRepository(db)
-    process, step1, step2 = _two_step_process(db, org_id)
+    gin_output = uuid.uuid4()  # the finished product's identity: sales draw by it (NAMEID-FIFO)
+    process, step1, step2 = _two_step_process(db, org_id, gin_output)
     finals = max(lots // 10, 1)
     with tenant_scope(org_id):
         for i in range(lots):
@@ -314,6 +315,7 @@ def test_volume_operations_are_profiled(db, collected, executions, lots):
                 quantity="1",
                 unit="bottle",
                 inventory_type=InventoryType.FINAL_PRODUCT.value,
+                source_output_id=gin_output,
                 extra_data={"batch_number": i + 1},
                 commit=False,
             )
@@ -367,7 +369,7 @@ def test_volume_operations_are_profiled(db, collected, executions, lots):
     run(
         "dag.fifo_consume",
         "InventoryRepository.consume_final_product_fifo",
-        lambda: inv.consume_final_product_fifo(org_id=org_id, name="Sweep Gin", quantity=str(finals)),
+        lambda: inv.consume_final_product_fifo(org_id=org_id, source_output_id=gin_output, quantity=str(finals)),
         note=f"drains all {finals} final lots in one call",
     )
 

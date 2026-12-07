@@ -22,6 +22,7 @@ from app.core.db.models.user import UserRole
 from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.core.utils.time import utc_now
 from tests.costing_helpers import D, complete, lot, new_org, price, purge, user_client, workflow
+from tests.product_outputs import link_product
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- fixture re-export
 
 API = "/api/core/costing"
@@ -82,7 +83,7 @@ def _snapshots(client):
 
 
 def _sell(db, org, name, quantity):
-    InventoryRepository(db).consume_final_product_fifo(org.id, name, str(quantity))
+    InventoryRepository(db).consume_final_product_fifo(org.id, link_product(db, org.id, name), str(quantity))
 
 
 def _waste(client, item, quantity):

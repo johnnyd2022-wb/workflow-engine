@@ -46,6 +46,7 @@ from tests.factories import (
     OrganisationFactory,
     ProcessFactory,
 )
+from tests.product_outputs import declare_output
 
 
 @pytest.fixture
@@ -994,9 +995,11 @@ def test_list_inventory_query_count_does_not_scale_with_chain_depth(db, app_clie
 
 
 def test_consume_fifo_drains_oldest_batch_first(db, app_client, org):
+    product = declare_output(db, org.id, "Finished product")  # what the lots were made from (NAMEID-FIFO)
     InventoryItemFactory(
         org_id=org.id,
         name="Wildflower - final product",
+        source_output_id=product,
         quantity="500",
         unit="units",
         inventory_type="final_product",
@@ -1005,6 +1008,7 @@ def test_consume_fifo_drains_oldest_batch_first(db, app_client, org):
     InventoryItemFactory(
         org_id=org.id,
         name="Wildflower - final product",
+        source_output_id=product,
         quantity="500",
         unit="units",
         inventory_type="final_product",
@@ -1014,7 +1018,7 @@ def test_consume_fifo_drains_oldest_batch_first(db, app_client, org):
 
     resp = app_client.post(
         "/api/core/inventory/consume-fifo",
-        json={"name": "Wildflower - final product", "quantity": "120"},
+        json={"source_output_id": str(product), "quantity": "120"},
     )
 
     assert resp.status_code == 200, resp.data
@@ -1032,9 +1036,11 @@ def test_consume_fifo_drains_oldest_batch_first(db, app_client, org):
 
 
 def test_consume_fifo_splits_across_a_batch_boundary(db, app_client, org):
+    product = declare_output(db, org.id, "Finished product")  # what the lots were made from (NAMEID-FIFO)
     InventoryItemFactory(
         org_id=org.id,
         name="Solstice - final product",
+        source_output_id=product,
         quantity="500",
         unit="units",
         inventory_type="final_product",
@@ -1043,6 +1049,7 @@ def test_consume_fifo_splits_across_a_batch_boundary(db, app_client, org):
     InventoryItemFactory(
         org_id=org.id,
         name="Solstice - final product",
+        source_output_id=product,
         quantity="500",
         unit="units",
         inventory_type="final_product",
@@ -1052,7 +1059,7 @@ def test_consume_fifo_splits_across_a_batch_boundary(db, app_client, org):
 
     resp = app_client.post(
         "/api/core/inventory/consume-fifo",
-        json={"name": "Solstice - final product", "quantity": "600"},
+        json={"source_output_id": str(product), "quantity": "600"},
     )
 
     assert resp.status_code == 200, resp.data
@@ -1070,9 +1077,11 @@ def test_consume_fifo_splits_across_a_batch_boundary(db, app_client, org):
 def test_consume_fifo_rejects_insufficient_stock_without_partial_consumption(db, app_client, org):
     """[CONTROL] A request that can't be fully satisfied must consume nothing at all --
     a partial FIFO drain would silently under-report what a sale actually took."""
+    product = declare_output(db, org.id, "Finished product")  # what the lots were made from (NAMEID-FIFO)
     InventoryItemFactory(
         org_id=org.id,
         name="Rosella - final product",
+        source_output_id=product,
         quantity="100",
         unit="units",
         inventory_type="final_product",
@@ -1082,7 +1091,7 @@ def test_consume_fifo_rejects_insufficient_stock_without_partial_consumption(db,
 
     resp = app_client.post(
         "/api/core/inventory/consume-fifo",
-        json={"name": "Rosella - final product", "quantity": "150"},
+        json={"source_output_id": str(product), "quantity": "150"},
     )
 
     assert resp.status_code == 400, resp.data
@@ -1136,9 +1145,11 @@ def test_complete_step_output_batch_number_lands_on_the_created_item(db, app_cli
 
 
 def test_consume_fifo_ignores_other_orgs_stock(db, app_client, org, other_org):
+    product = declare_output(db, other_org.id, "Finished product")  # the OTHER org's product
     InventoryItemFactory(
         org_id=other_org.id,
         name="Wildflower - final product",
+        source_output_id=product,
         quantity="500",
         unit="units",
         inventory_type="final_product",
@@ -1148,7 +1159,7 @@ def test_consume_fifo_ignores_other_orgs_stock(db, app_client, org, other_org):
 
     resp = app_client.post(
         "/api/core/inventory/consume-fifo",
-        json={"name": "Wildflower - final product", "quantity": "10"},
+        json={"source_output_id": str(product), "quantity": "10"},
     )
 
     assert resp.status_code == 400, resp.data
