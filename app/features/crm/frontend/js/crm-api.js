@@ -20,9 +20,11 @@ window.CRMAPI = (function () {
 
     if (!res.ok) {
       let errMsg = `HTTP ${res.status}`;
-      try { const e = await res.json(); errMsg = e.error || e.message || errMsg; } catch (_) {}
+      let body = null;
+      try { body = await res.json(); errMsg = body.error || body.message || errMsg; } catch (_) {}
       const err = new Error(errMsg);
       err.status = res.status;
+      err.body = body;
       throw err;
     }
 
@@ -177,7 +179,10 @@ window.CRMAPI = (function () {
       method: 'POST', body: { note },
     });
   }
-  async function recordCustomerReturn(data) { return request('/returns', { method: 'POST', body: data }); }
+  async function recordCustomerReturn(data, idempotencyKey) {
+    const headers = idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {};
+    return request('/returns', { method: 'POST', body: data, headers });
+  }
   async function getReturnPlaces() { return request('/returns/places'); }
   async function getCustomerReturns(contactId) { return request(`/returns?contact_id=${encodeURIComponent(contactId)}`); }
   async function getReturnableSaleLines(xeroInvoiceId) { return request(`/invoices/${encodeURIComponent(xeroInvoiceId)}/returnable`); }

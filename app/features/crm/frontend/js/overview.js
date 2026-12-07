@@ -173,10 +173,11 @@ function crmOverview() {
     // The page runs Alpine's CSP build: templates can't call globals such as Number(), so
     // every figure is worked out here and each form is a plain object the template binds to.
     returnForm(item) {
-      if (!this.returnForms[item.line_id]) {
+      // A form marked stale (its return was just recorded) is rebuilt from the reloaded line.
+      if (!this.returnForms[item.line_id] || this.returnForms[item.line_id].stale) {
         const left = Math.max(Number(item.quantity || 0) - Number(item.returned || 0), 0);
         const today = new Date().toLocaleDateString('en-CA');
-        this.returnForms[item.line_id] = { quantity: left ? String(left) : '', condition: 'resaleable', received_on: today, note: '', location_id: '' };
+        this.returnForms[item.line_id] = { quantity: left ? String(left) : '', condition: 'resaleable', received_on: today, note: '', location_id: '', contact_id: '' };
       }
       return this.returnForms[item.line_id];
     },
@@ -200,9 +201,15 @@ function crmOverview() {
         this.pendingReturnErrors = { ...this.pendingReturnErrors, [item.line_id]: 'Enter how many came back.' };
         return;
       }
+      // wb NAMEID-RETURN-CONTACT: when Xero didn't say which customer, a person chooses one.
+      if (item.needs_customer && !form.contact_id) {
+        this.pendingReturnErrors = { ...this.pendingReturnErrors, [item.line_id]: 'Choose which customer sent this back.' };
+        return;
+      }
       this.pendingReturnBusyId = item.line_id;
       this.pendingReturnErrors = { ...this.pendingReturnErrors, [item.line_id]: '' };
       try {
+        form.idempotencyKey ||= crypto.randomUUID();
         await CRMAPI.recordCustomerReturn({
           credit_note_line_id: item.line_id,
           quantity: form.quantity,
@@ -210,10 +217,16 @@ function crmOverview() {
           received_on: form.received_on,
           note: form.note,
           location_id: form.location_id || null,
-        });
-        delete this.returnForms[item.line_id];
+          contact_id: item.needs_customer ? form.contact_id : null,
+        }, form.idempotencyKey);
+        // Not deleted: the template still reads this form until the reloaded list replaces the line.
+        this.returnForms[item.line_id].stale = true;
         await this.loadPendingReturns(true);
       } catch (e) {
+        if (e.body && e.body.needs_customer) {
+          item.needs_customer = true;
+          item.customer_choices = e.body.customer_choices || [];
+        }
         this.pendingReturnErrors = { ...this.pendingReturnErrors, [item.line_id]: e.message || 'The return could not be saved.' };
       } finally {
         this.pendingReturnBusyId = null;

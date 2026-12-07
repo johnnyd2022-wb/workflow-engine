@@ -46,7 +46,10 @@ def seeded_org(db):
 def test_exception_loop_matches_the_demo_script(db, seeded_org):
     from app.core.db.models.lot_hold import LotHold
     from app.features.crm.models.sales_return import SalesReturn
+    from app.features.crm.models.xero_contact import XeroContact
+    from app.features.crm.models.xero_credit_note import XeroCreditNote
     from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
+    from app.features.crm.models.xero_invoice import XeroInvoice
     from app.features.recalls.models import Recall, RecallContact
 
     org_id = seeded_org.id
@@ -63,6 +66,12 @@ def test_exception_loop_matches_the_demo_script(db, seeded_org):
     assert line.quantity == 2
     (back,) = db.query(SalesReturn).filter(SalesReturn.org_id == org_id).all()
     assert back.condition == "damaged" and back.quantity == 1  # one back damaged, one to decide
+    invoice = db.query(XeroInvoice).filter_by(org_id=org_id, xero_invoice_id=back.xero_invoice_id).one()
+    note = db.get(XeroCreditNote, line.credit_note_id)
+    customer = db.get(XeroContact, invoice.contact_id)
+    assert back.contact_id == customer.id
+    assert note.xero_tenant_id == invoice.xero_tenant_id
+    assert note.xero_contact_id == customer.xero_contact_id
 
     (drill,) = db.query(Recall).filter(Recall.org_id == org_id).all()
     assert drill.is_drill

@@ -164,25 +164,180 @@ def _place(session: Session, org_id: UUID, location_id: UUID | None, fallback: I
     return None, None
 
 
-def _contact_for(session: Session, org_id: UUID, invoice_id: str | None, name: str | None) -> UUID | None:
+class ReturnNeedsCustomerError(ReturnConflictError):
+    """The credit note's customer isn't known by identity: a person chooses one (never by name)."""
+
+    def __init__(self, message: str, choices: list[dict]):
+        super().__init__(message)
+        self.choices = choices
+
+
+def _customer_identity(
+    session: Session, org_id: UUID, invoice_id: str | None, note: XeroCreditNote | None
+) -> tuple[UUID | None, str | None]:
+    """Resolve agreeing customer references from the credit and its original sale."""
     from app.features.crm.models.xero_contact import XeroContact
     from app.features.crm.models.xero_invoice import XeroInvoice
 
+    invoice_ids = {str(value) for value in (note.allocated_invoice_ids or [])} if note else set()
     if invoice_id:
+        invoice_ids.add(invoice_id)
+    query = (
+        session.query(
+            XeroInvoice.xero_contact_id, XeroContact.id, XeroContact.xero_contact_id, XeroInvoice.xero_tenant_id
+        )
+        .select_from(XeroInvoice)
+        .outerjoin(
+            XeroContact,
+            (XeroContact.id == XeroInvoice.contact_id)
+            & (XeroContact.org_id == org_id)
+            & ((XeroContact.xero_tenant_id == XeroInvoice.xero_tenant_id) | XeroContact.xero_tenant_id.is_(None)),
+        )
+        .filter(XeroInvoice.org_id == org_id, XeroInvoice.xero_invoice_id.in_(invoice_ids))
+    )
+    invoices = query.all() if invoice_ids else []
+    if note is not None and any(tenant != note.xero_tenant_id for _, _, _, tenant in invoices):
+        raise ReturnConflictError("The credit note and sale belong to different Xero connections.")
+    remote_ids = {value for remote, _, linked, _ in invoices for value in (remote, linked) if value}
+    if note is not None and note.xero_contact_id:
+        remote_ids.add(note.xero_contact_id)
+    local_ids = {local for _, local, _, _ in invoices if local is not None}
+    remote_id = next(iter(remote_ids)) if len(remote_ids) == 1 else None
+    found = None
+    if remote_id:
+        tenant_id = note.xero_tenant_id if note is not None else invoices[0].xero_tenant_id
         found = (
-            session.query(XeroInvoice.contact_id)
-            .filter(XeroInvoice.org_id == org_id, XeroInvoice.xero_invoice_id == invoice_id)
+            session.query(XeroContact.id)
+            .filter(
+                XeroContact.org_id == org_id,
+                XeroContact.xero_contact_id == remote_id,
+                (XeroContact.xero_tenant_id == tenant_id) | XeroContact.xero_tenant_id.is_(None),
+            )
             .scalar()
         )
-        if found:
-            return found
-    if name:
-        return (
-            session.query(XeroContact.id)
-            .filter(XeroContact.org_id == org_id, XeroContact.name == name)
-            .order_by(XeroContact.id)
-            .limit(1)
-            .scalar()
+        if found is not None:
+            local_ids.add(found)
+    if len(remote_ids) > 1 or len(local_ids) > 1:
+        raise ReturnConflictError("The credit note and sale records identify different customers. Check them in Xero.")
+    if note is not None and note.xero_contact_id:
+        # A stored credit ContactID takes precedence over missing invoice data.
+        return found, remote_id
+    if len(invoices) == len(invoice_ids) and all(remote or local for remote, local, _, _ in invoices):
+        return next(iter(local_ids), None), remote_id
+    return None, remote_id
+
+
+def pending_customer_choices(session: Session, org_id: UUID, note: XeroCreditNote) -> list[dict] | None:
+    """A credit naming a customer that still needs a person's confirmation."""
+    try:
+        known, remote = _customer_identity(session, org_id, None, note)
+    except ReturnConflictError:
+        # The write displays the conflict. Choosing a contact cannot resolve inconsistent records.
+        return None
+    if known is None and (remote or (note.contact or "").strip()):
+        return customer_choices(session, org_id, note, remote)
+    return None
+
+
+def customer_choices(session: Session, org_id: UUID, note: XeroCreditNote, remote_id: str | None = None) -> list[dict]:
+    """Customers a person can choose from, labelled so two with one name can be told apart.
+
+    Those whose name reads like the note's come first; the name only orders the list, the person
+    still chooses. Ids are carried for the API; labels never show them."""
+    from sqlalchemy import case
+
+    from app.features.crm.models.xero_contact import XeroContact
+
+    key = (note.contact or "").strip().lower()
+    query = session.query(XeroContact).filter(XeroContact.org_id == org_id, XeroContact.is_customer.is_(True))
+    query = query.filter((XeroContact.xero_tenant_id == note.xero_tenant_id) | XeroContact.xero_tenant_id.is_(None))
+    if remote_id:
+        query = query.filter(XeroContact.xero_contact_id.is_(None) | (XeroContact.xero_contact_id == remote_id))
+    order = [
+        func.lower(XeroContact.name),
+        XeroContact.email_address.asc().nulls_last(),
+        XeroContact.created_at,
+        XeroContact.id,
+    ]
+    if key:
+        order.insert(0, case((func.lower(func.trim(XeroContact.name)) == key, 0), else_=1))
+    rows = query.order_by(*order).all()
+    return _labelled(rows, key)
+
+
+def _labelled(rows, key: str) -> list[dict]:
+    by_name: dict[str, list] = {}
+    for row in rows:
+        by_name.setdefault((row.name or "").strip().lower(), []).append(row)
+    out = []
+    seen: dict[str, int] = {}
+    for row in rows:
+        name = (row.name or "").strip() or "Unnamed customer"
+        label = name
+        if len(by_name[(row.name or "").strip().lower()]) > 1:
+            details = []
+            if row.email_address:
+                details.append(row.email_address)
+            if (row.contact_status or "").upper() == "ARCHIVED":
+                details.append("archived in Xero")
+            elif not row.xero_contact_id:
+                details.append("not in Xero yet")
+            if row.account_number:
+                details.append(f"account {row.account_number}")
+            if not details:
+                details.append("no email")
+            label = f"{name} · {' · '.join(details)}"
+        seen[label] = seen.get(label, 0) + 1
+        if seen[label] > 1:
+            label = f"{label} ({seen[label]})"
+        out.append(
+            {
+                "id": str(row.id),
+                "label": label,
+                "matches_credit_note": bool(key) and (row.name or "").strip().lower() == key,
+            }
+        )
+    return out
+
+
+def _chosen_contact(session: Session, org_id: UUID, contact_id: UUID | None):
+    from app.features.crm.models.xero_contact import XeroContact
+
+    if contact_id is None:
+        return None
+    found = (
+        session.query(XeroContact)
+        .filter(XeroContact.org_id == org_id, XeroContact.id == contact_id, XeroContact.is_customer.is_(True))
+        .one_or_none()
+    )
+    if found is None:
+        raise LookupError("Customer not found")
+    return found
+
+
+def _customer_for(
+    session: Session,
+    org_id: UUID,
+    invoice_id: str | None,
+    credit_note: XeroCreditNote | None,
+    chosen,
+) -> UUID | None:
+    """Attribute the return before changing stock."""
+    known, remote_id = _customer_identity(session, org_id, invoice_id, credit_note)
+    if known is not None:
+        if chosen is not None and chosen.id != known:
+            raise ReturnError("That isn't the customer this sale or credit note is for")
+        return known
+    if chosen is not None:
+        if credit_note is not None and chosen.xero_tenant_id not in (None, credit_note.xero_tenant_id):
+            raise ReturnError("That customer belongs to a different Xero connection")
+        if remote_id and chosen.xero_contact_id and chosen.xero_contact_id != remote_id:
+            raise ReturnError("That isn't the customer on this sale or credit note in Xero")
+        return chosen.id
+    if credit_note is not None and (remote_id or (credit_note.contact or "").strip()):
+        raise ReturnNeedsCustomerError(
+            "Choose which customer sent this back: Biz-E can't tell from the credit note",
+            customer_choices(session, org_id, credit_note, remote_id),
         )
     return None
 
@@ -235,11 +390,13 @@ def record_return(
     product_name: str | None = None,
     unit: str | None = None,
     location_id: UUID | None = None,
+    contact_id: UUID | None = None,
 ) -> SalesReturn:
     """Record one physical return. Caller commits.
 
     Sources, most specific first: a sale line (``allocation_id``, from an invoice), a credited
-    line (``credit_note_line_id``), or just a product name.
+    line (``credit_note_line_id``), or just a product name. ``contact_id`` is the customer a
+    person chose; it is needed only when the customer isn't known by identity.
     """
     if condition not in CONDITIONS:
         raise ReturnError("Say what condition it came back in")
@@ -252,8 +409,9 @@ def record_return(
         raise ReturnError("The return can't be received in the future")
 
     allocation = None
-    contact_name = None
+    credit_note = None
     source_output_id = None
+    chosen = _chosen_contact(session, org_id, contact_id)
     if allocation_id is not None:
         allocation = (
             session.query(SalesFifoAllocation)
@@ -295,18 +453,20 @@ def record_return(
         )
         if found is None:
             raise LookupError("Credit note line not found")
-        line, credit_note, mapping = found
+        line, note_row, mapping = found
+        credit_note = note_row
+        if allocation is not None and allocation.xero_invoice_id not in (credit_note.allocated_invoice_ids or []):
+            raise ReturnError("This credit note is not allocated to that invoice")
         if line.no_return_at is not None:
             raise ReturnConflictError("This line was recorded as credit only: no more goods are expected")
         credited = abs(_stored(line.quantity)) if line.quantity is not None else None
         already = _returned_on_line(session, org_id, line.id)
         if credited is not None and already + qty > credited:
             raise ReturnError(f"Only {(credited - already).normalize():f} more can be returned against this credit")
-        contact_name = credit_note.contact
         if allocation is None:
             product_name = mapping.biz_e_product_name
             source_output_id = mapping.biz_e_source_output_id
-            allocation = _sale_line_for(session, org_id, credit_note, mapping, qty)
+            allocation = _sale_line_for(session, org_id, note_row, mapping, qty)
     if allocation is None:
         product_name = (product_name or "").strip()
         if not product_name:
@@ -314,6 +474,8 @@ def record_return(
         if len(product_name) > 500:
             raise ReturnError("That product name is too long")
     xero_invoice_id = allocation.xero_invoice_id if allocation else None
+    # Before any stock moves: a return whose customer isn't known waits for a person's choice.
+    customer_id = _customer_for(session, org_id, xero_invoice_id, credit_note, chosen)
     unit = allocation.unit if allocation else unit
     if not unit and source_output_id is not None:
         # The product's unit, read from its own stock by identity, never from a same-named product.
@@ -394,7 +556,7 @@ def record_return(
         credit_note_line_id=credit_note_line_id,
         allocation_id=allocation.id if allocation else None,
         xero_invoice_id=xero_invoice_id,
-        contact_id=_contact_for(session, org_id, xero_invoice_id, contact_name),
+        contact_id=customer_id,
         product_name=product_name,
         quantity=qty,
         unit=unit,
@@ -427,6 +589,8 @@ def record_return(
                 "allocation_id": str(ret.allocation_id) if ret.allocation_id else None,
                 "resulting_lot_id": str(resulting_lot_id),
                 "location_id": str(received_at_location) if received_at_location else None,
+                "contact_id": str(customer_id) if customer_id else None,
+                "customer_chosen": chosen is not None,
             },
         )
     )

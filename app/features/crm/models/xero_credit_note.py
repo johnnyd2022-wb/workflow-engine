@@ -21,7 +21,9 @@ class XeroCreditNote(TenantScoped, Base):
     xero_credit_note_id = Column(String(100), nullable=False)
     xero_tenant_id = Column(String(100), nullable=False)
     number = Column(String(100), nullable=True)
+    # Display only. The customer is ``xero_contact_id`` (Xero's ContactID), never this name.
     contact = Column(String(255), nullable=True)
+    xero_contact_id = Column(String(100), nullable=True)
     date = Column(Date, nullable=True)
     status = Column(String(50), nullable=False)
     total = Column(Numeric(18, 4), nullable=False, default=0)

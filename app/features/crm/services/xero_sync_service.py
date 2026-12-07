@@ -6,11 +6,9 @@ from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.backend.event_writer import EventWriter
-from app.features.crm.models.xero_contact import XeroContact
 from app.features.crm.repositories.xero_contact_repo import XeroContactRepository
 from app.features.crm.repositories.xero_credit_note_repo import XeroCreditNoteRepository
 from app.features.crm.repositories.xero_invoice_repo import XeroInvoiceRepository
@@ -395,10 +393,6 @@ class XeroSyncService:
                 # instead of failing every record after it, and the invoice sync with them.
                 with self.db.begin_nested():
                     existing = self.contact_repo.get_by_xero_id(xero_contact_id, org_id)
-                    linked = False
-                    if existing is None:
-                        existing = self._link_contact_made_in_bize(org_id, name, xero_contact_id, tenant_id)
-                        linked = existing is not None
                     if existing is not None and existing.xero_push_status in ("pending", "failed"):
                         # Biz-E holds edits Xero has not seen yet; keep them until a send succeeds.
                         for key in SYNCED_FIELDS:
@@ -411,7 +405,7 @@ class XeroSyncService:
                         name=name,
                         **fields,
                     )
-                    changed = linked or stored in self.db.new or self.db.is_modified(stored)
+                    changed = stored in self.db.new or self.db.is_modified(stored)
                     self.db.flush()
                 result.contacts_synced += 1
                 result.records_changed += 1 if changed else 0
@@ -427,31 +421,6 @@ class XeroSyncService:
         # Flush after all contacts so FK lookups work for invoices
         self.db.flush()
         return result
-
-    def _link_contact_made_in_bize(self, org_id: UUID, name: str, xero_contact_id: str, tenant_id: str):
-        """A Biz-E contact not yet sent to Xero that someone also made in Xero by hand: link the
-        two by name (Xero names are unique) instead of pulling in a second copy. Only an exact,
-        unambiguous match links; anything else arrives as a new contact."""
-        matches = (
-            self.db.query(XeroContact)
-            .filter(
-                XeroContact.org_id == org_id,
-                XeroContact.source == "bize",
-                XeroContact.xero_contact_id.is_(None),
-                func.lower(XeroContact.name) == name.casefold(),
-            )
-            .limit(2)
-            .all()
-        )
-        if len(matches) != 1:
-            return None
-        contact = matches[0]
-        contact.xero_contact_id = xero_contact_id
-        contact.xero_tenant_id = tenant_id
-        # The upsert that follows looks the contact up by its Xero id; flush so it finds this row.
-        self.db.flush()
-        logger.info("xero_contact_linked_by_name", org_id=str(org_id), contact_id=str(contact.id))
-        return contact
 
     # ------------------------------------------------------------------
     # Internal: invoices
@@ -596,6 +565,8 @@ class XeroSyncService:
                     currency = getattr(currency, "value", currency) or "NZD"
                     status = getattr(remote, "status", "")
                     status = str(getattr(status, "value", status) or "").upper()
+                    contact_id = _contact_id(getattr(remote, "contact", None))
+                    contact_fields = {"xero_contact_id": contact_id} if contact_id is not None else {}
                     note = self.credit_note_repo.upsert(
                         org_id,
                         tenant_id,
@@ -609,6 +580,7 @@ class XeroSyncService:
                         allocated_invoice_ids=_allocated_invoice_ids(remote),
                         raw_fields=_credit_note_raw_fields(remote),
                         xero_updated_at=getattr(remote, "updated_date_utc", None),
+                        **contact_fields,
                     )
                     changed = note in self.db.new or self.db.is_modified(note)
                     self.db.flush()
@@ -1002,6 +974,12 @@ def _allocated_invoice_ids(credit_note) -> list[str]:
         if invoice_id:
             ids.add(str(invoice_id))
     return sorted(ids)
+
+
+def _contact_id(contact) -> str | None:
+    """Xero's ContactID of a synced record's contact, as stored on ``xero_contacts.xero_contact_id``."""
+    value = getattr(contact, "contact_id", None)
+    return str(value)[:100] if value else None
 
 
 def _credit_note_raw_fields(credit_note) -> dict:
