@@ -113,6 +113,11 @@ def test_logout_ends_the_session(logged_in_page: Page):
 # --------------------------------------------------------------------------------------
 
 
+def _totp_post(page: Page, endpoint: str, data: dict | None = None):
+    token = page.locator('meta[name="csrf-token"]').get_attribute("content")
+    return page.request.post(f"/auth/2fa/{endpoint}", data=data, headers={"X-CSRFToken": token, "Referer": page.url})
+
+
 def test_2fa_enroll_enable_then_login_requires_a_code(page: Page, app_url: str, fresh_user):
     """The whole 2FA lifecycle through the UI, which is where it actually matters."""
     user = fresh_user()
@@ -120,12 +125,12 @@ def test_2fa_enroll_enable_then_login_requires_a_code(page: Page, app_url: str, 
 
     login_through_ui(page, user["email"], user["password"])
 
-    enroll = page.request.post("/auth/2fa/enroll")
+    enroll = _totp_post(page, "enroll")
     assert enroll.status == 200, f"enroll failed: {enroll.status} {enroll.text()}"
     secret = enroll.json()["secret"]
 
     token1, token2 = _two_tokens(secret)
-    enable = page.request.post("/auth/2fa/enable", data={"token1": token1, "token2": token2})
+    enable = _totp_post(page, "enable", {"token1": token1, "token2": token2})
     assert enable.status == 200, f"enable failed: {enable.status} {enable.text()}"
 
     page.request.post("/auth/logout")
@@ -161,13 +166,11 @@ def test_2fa_can_be_disabled_and_login_returns_to_one_step(page: Page, app_url: 
     user = fresh_user()
     login_through_ui(page, user["email"], user["password"])
 
-    secret = page.request.post("/auth/2fa/enroll").json()["secret"]
+    secret = _totp_post(page, "enroll").json()["secret"]
     token1, token2 = _two_tokens(secret)
-    page.request.post("/auth/2fa/enable", data={"token1": token1, "token2": token2})
+    _totp_post(page, "enable", {"token1": token1, "token2": token2})
 
-    disable = page.request.post(
-        "/auth/2fa/disable", data={"password": user["password"], "token": pyotp.TOTP(secret).now()}
-    )
+    disable = _totp_post(page, "disable", {"password": user["password"]})
     assert disable.status == 200, f"disable failed: {disable.status} {disable.text()}"
 
     page.request.post("/auth/logout")

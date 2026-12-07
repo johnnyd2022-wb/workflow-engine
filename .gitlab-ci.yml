@@ -583,6 +583,37 @@ tastings_e2e:
       - tests/e2e/test_tastings_page.py
   allow_failure: false
 
+# Passkeys in a real browser (spec .agents/specs/passkeys.md AC1-AC3, AC11, AC12, AC15): Chromium's virtual
+# authenticator enrols, signs in, falls back to a backup code and removes the last passkey. relevant_tests runs
+# e2e files without the in-process opt-in (and a diff touching pyproject or migrations goes to full mode, which
+# drops changed e2e files), so this job is the gate.
+passkeys_e2e:
+  extends: mr_e2e
+  script:
+    - E2E_ALLOW_TEST_INPROCESS=1 ENVIRONMENT=test uv run pytest tests/e2e/test_passkeys.py tests/e2e/test_auth_flows.py -v
+  only:
+    refs:
+      - merge_requests
+    changes:
+      - .gitlab-ci.yml
+      - app/features/passkeys/**/*
+      - app/api/routes/auth_routes.py
+      - app/api/app_factory.py
+      - app/config/*.ini
+      - app/features/google_sign_in/**/*
+      - app/ui/templates/landing.html
+      - app/ui/shared/session-ended.js
+      - app/core/frontend/settings/settings.html
+      - app/core/frontend/js/settings-controller.js
+      - app/core/security/**/*
+      - app/core/db/migrations/versions/*passkeys*
+      - tests/e2e/test_passkeys.py
+      - tests/e2e/test_auth_flows.py
+      - pyproject.toml
+      - uv.lock
+      - tests/passkey_authenticator.py
+  allow_failure: false
+
 # Pulse's browser acceptance tests (spec .agents/specs/pulse.md AC22-AC23 and the kill switch): the
 # in-process app, a real Pulse built by pulse_go, Postgres NOTIFY and Chromium. relevant_tests runs
 # the selected targets without the in-process opt-in, so e2e files skip there; this job is the gate.

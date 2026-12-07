@@ -389,6 +389,17 @@
         
         <!-- 2FA Input (hidden by default) -->
         <div id="login-2fa-section" style="display: none;" data-mode="hidden">
+          {% if passkeys_enabled %}
+          {# Passkeys (wb AUTH-PASSKEYS): offered first to someone who has one; the code box is "another method". #}
+          <div id="login-passkey-panel" data-csrf="{{ csrf_token() }}" hidden>
+            <p style="color: var(--text-secondary); font-size: 0.9375rem; margin: 0 0 1rem;">
+              Confirm it's you with your passkey: your fingerprint, face or screen lock.
+            </p>
+            <button type="button" id="login-passkey-btn" class="btn btn-hero btn-lg" style="width: 100%;">Use your passkey</button>
+            <button type="button" id="login-other-method-btn" style="display: block; margin: 0.75rem auto 0; padding: 0.25rem 0.5rem; background: none; border: 0; color: var(--text-secondary); font: inherit; font-size: 0.875rem; text-decoration: underline; cursor: pointer;">Use another method</button>
+          </div>
+          {% endif %}
+          <div id="login-code-panel">
           <p style="color: var(--text-secondary); font-size: 0.9375rem; margin-bottom: 1rem;">
             Enter the 6-digit code from your authenticator app, or an 8-character backup code if you've lost access to your device.
           </p>
@@ -403,6 +414,7 @@
               pattern="(?:[0-9]{6}|[A-Za-z0-9]{8})"
               style="width: 100%; padding: 0.75rem; border-radius: 0.5rem; background: rgba(255, 255, 255, 0.05); border: 1px solid var(--border); color: var(--text);"
             />
+          </div>
           </div>
           <div style="margin-top: 1rem; display: flex; align-items: center; gap: 0.5rem;">
             <input 
@@ -1062,8 +1074,13 @@
                 show2FAUI();
                 submitButton.textContent = 'Verify Code';
                 submitButton.disabled = false;
-                // Focus on 2FA input
-                setTimeout(() => codeInput.focus(), 100);
+                if (Array.isArray(data.methods) && data.methods[0] === 'passkey' && passkeySignInAvailable()) {
+                  showPasskeyMode();
+                } else {
+                  showCodeMode();
+                  // Focus on 2FA input
+                  setTimeout(() => codeInput.focus(), 100);
+                }
               } else {
                 // UI is in wrong state - already in 2FA mode, reset and show error
                 resetLoginModalUI();
@@ -1100,6 +1117,72 @@
       }
     }
     
+    // --- Passkeys at sign-in (wb AUTH-PASSKEYS) ---
+    function passkeySignInAvailable() {
+      return !!(document.getElementById('login-passkey-panel') && window.BizePasskeys && window.BizePasskeys.supported());
+    }
+
+    function showPasskeyMode() {
+      const panel = document.getElementById('login-passkey-panel');
+      const codePanel = document.getElementById('login-code-panel');
+      const submitButton = document.getElementById('login-submit-btn');
+      const modalTitle = document.querySelector('#loginModal h2');
+      if (!panel) return showCodeMode();
+      panel.hidden = false;
+      if (codePanel) codePanel.style.display = 'none';
+      if (submitButton) submitButton.style.display = 'none';
+      if (modalTitle) modalTitle.textContent = 'Confirm it\u2019s you';
+      setTimeout(() => document.getElementById('login-passkey-btn')?.focus(), 100);
+    }
+
+    function showCodeMode() {
+      const panel = document.getElementById('login-passkey-panel');
+      const codePanel = document.getElementById('login-code-panel');
+      const submitButton = document.getElementById('login-submit-btn');
+      if (panel) panel.hidden = true;
+      if (codePanel) codePanel.style.display = '';
+      if (submitButton) submitButton.style.display = '';
+    }
+
+    async function signInWithPasskey() {
+      const panel = document.getElementById('login-passkey-panel');
+      const button = document.getElementById('login-passkey-btn');
+      const errorDiv = document.getElementById('login-error');
+      const remember = document.getElementById('login-remember-device');
+      errorDiv.style.display = 'none';
+      button.disabled = true;
+      button.textContent = 'Waiting for your passkey…';
+      try {
+        const data = await window.BizePasskeys.signIn({
+          csrf: panel.dataset.csrf,
+          rememberDevice: remember ? remember.checked : false,
+          deviceFingerprint: collectDeviceFingerprint()
+        });
+        closeModal('loginModal');
+        showSuccessMessage('Signed in successfully!');
+        setTimeout(() => { window.location.href = postLoginUrl(data); }, 500);
+      } catch (err) {
+        errorDiv.textContent = window.BizePasskeys.friendlyError(err);
+        errorDiv.style.display = 'block';
+        if (err && err.status === 401 && /sign in again|log ?in again/i.test(err.userMessage || '')) {
+          resetLoginModalUI();
+          errorDiv.textContent = err.userMessage;
+          errorDiv.style.display = 'block';
+        }
+      } finally {
+        button.disabled = false;
+        button.textContent = 'Use your passkey';
+      }
+    }
+
+    document.getElementById('login-passkey-btn')?.addEventListener('click', signInWithPasskey);
+    document.getElementById('login-other-method-btn')?.addEventListener('click', function () {
+      showCodeMode();
+      const modalTitle = document.querySelector('#loginModal h2');
+      if (modalTitle) modalTitle.textContent = 'Enter Verification Code';
+      setTimeout(() => document.getElementById('login-2fa-code')?.focus(), 50);
+    });
+
     function show2FAUI() {
       const emailDiv = document.getElementById('login-email').closest('div');
       const passwordDiv = document.getElementById('login-password').closest('div');
@@ -1300,6 +1383,7 @@
         login2FASection.style.display = 'none';
         login2FASection.setAttribute('data-mode', 'hidden');
       }
+      showCodeMode();
       if (codeInput) {
         codeInput.value = '';
         codeInput.blur();
@@ -1684,6 +1768,7 @@
     }, ACTIVITY_CHECK_INTERVAL);
   </script>
 
+  {% if passkeys_enabled %}<script src="{{ url_for('passkey_login.static', filename='passkeys.js') }}"></script>{% endif %}
   <script src="/ui/shared/password-policy.js"></script>
   <script src="/ui/shared/actions.js"></script>
 </body>

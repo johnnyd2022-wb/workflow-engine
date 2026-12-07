@@ -106,15 +106,21 @@
     // A Request object's body can only be read once; only plain (url, init) calls are retried.
     var canRetry = typeof input === 'string' || input instanceof URL;
     return pending.then(function (response) {
-      if (response.status === 401) { notice(); return response; }
-      if (response.status !== 400 || !canRetry) return response;
+      if (response.status !== 401 && (response.status !== 400 || !canRetry)) return response;
       return response.clone().json().catch(function () { return null; }).then(function (body) {
+        if (response.status === 401) {
+          if (!body || body.code !== 'reauth_required') notice();
+          return response;
+        }
         if (!body || body.code !== 'csrf') return response;
         return refreshToken().then(function (token) {
           if (!token) return response;
           return originalFetch(input, withToken(init, token)).then(function (retried) {
-            if (retried.status === 401) notice();
-            return retried;
+            if (retried.status !== 401) return retried;
+            return retried.clone().json().catch(function () { return null; }).then(function (body) {
+              if (!body || body.code !== 'reauth_required') notice();
+              return retried;
+            });
           });
         });
       });
