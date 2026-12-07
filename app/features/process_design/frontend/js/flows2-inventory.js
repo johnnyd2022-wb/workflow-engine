@@ -468,7 +468,7 @@
       const ex = item.extra_data || {};
       const vOut = ex.variable_output;
       const pairs = [];
-      const skipOutKeys = new Set(['ready_date_input', 'ready_date_actual']);
+      const skipOutKeys = new Set(['output_id', 'ready_date_input', 'ready_date_actual']);
 
       if (vOut && typeof vOut === 'object') {
         flows2SafeKeys(vOut).forEach((k) => {

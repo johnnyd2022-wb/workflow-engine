@@ -49,7 +49,11 @@ from app.features.execution.evidence.evidence_service import (
     list_evidence_for_executions_batch,
 )
 from app.features.execution.execution_data import EXECUTION_DATA_TRACE_KEYS, split_execution_data
-from app.features.execution.step_outputs import apply_whole_unit_rules, parse_output_batch_number
+from app.features.execution.step_outputs import (
+    apply_whole_unit_rules,
+    parse_output_batch_number,
+    resolve_recorded_output,
+)
 from app.features.process_design.process_design_routes import assert_flow_process_access, flow_process_id_from_request
 from app.observability import get_logger
 from app.utils.request_validation import InvalidInputError, JsonInput, read_json
@@ -913,8 +917,21 @@ def register_routes(bp):
             # This provides a live view of stock at any moment
             # TRANSACTION INTEGRITY: Collect all output creations, then commit atomically
             output_creations = []
+            step_outputs_def = step_outputs_for_audit or []
+            # A single-output legacy QA/R&D step is sample-only as a whole. Keep its stock
+            # unsaleable without assigning the unkeyed row a definition or product identity.
+            legacy_sample_step = (
+                len(step_outputs_def) == 1
+                and isinstance(step_outputs_def[0], dict)
+                and not step_outputs_def[0].get("id")
+                and (step_outputs_def[0].get("extra_data") or {}).get("sample_only")
+            )
             if actual_outputs:
                 for output in actual_outputs:
+                    output_def, resolved_output_id, output_id_error = resolve_recorded_output(output, step_outputs_def)
+                    if output_id_error:
+                        execution_errors.append(output_id_error)
+                        continue
                     output_quantity = output.get("quantity", 0)
                     output_name = output.get("name", "Unknown")
 
@@ -946,17 +963,10 @@ def register_routes(bp):
                     # R&D/QA-sample templates, which are structurally single-step and therefore
                     # always terminal). Same extra_data-on-output-definition pattern custom_expiry
                     # uses below, checked here so it can override before extra_data is built.
-                    _sample_only_step_def = getattr(execution_step, "step", None)
-                    _sample_only_outputs_def = (
-                        _sample_only_step_def.outputs
-                        if _sample_only_step_def and getattr(_sample_only_step_def, "outputs", None)
-                        else []
-                    )
-                    for _od in _sample_only_outputs_def or []:
-                        if isinstance(_od, dict) and (_od.get("name") or "").strip() == output_name:
-                            if (_od.get("extra_data") or {}).get("sample_only"):
-                                inventory_type = InventoryType.WORK_IN_PROGRESS.value
-                            break
+                    output_def_extra = (output_def or {}).get("extra_data") or {}
+
+                    if legacy_sample_step or output_def_extra.get("sample_only"):
+                        inventory_type = InventoryType.WORK_IN_PROGRESS.value
 
                     # EXTRA_DATA DISCIPLINE: Store only source execution data (not derived data)
                     # extra_data schema:
@@ -983,25 +993,17 @@ def register_routes(bp):
                     if step_actual_inputs:
                         extra_data["variable_inputs"] = step_actual_inputs
 
-                    # Store variable outputs (for this specific output item)
-                    # Only include the output that matches this inventory item
-                    step_actual_outputs = execution_step.actual_outputs if execution_step.actual_outputs else []
-                    if step_actual_outputs:
-                        # Find the matching output in actual_outputs
-                        matching_output = next((o for o in step_actual_outputs if o.get("name") == output_name), None)
-                        if matching_output:
-                            extra_data["variable_output"] = matching_output
+                    extra_data["variable_output"] = dict(output)
+                    if resolved_output_id is not None:
+                        extra_data["variable_output"]["output_id"] = str(resolved_output_id)
+                    elif output_def is None:
+                        extra_data["variable_output"]["output_id"] = None
 
                     # Custom expiry: if configured to be set at execution, validate and persist operator selection
-                    step_def = getattr(execution_step, "step", None)
-                    step_outputs_def = step_def.outputs if step_def and getattr(step_def, "outputs", None) else []
                     ce_cfg = None
-                    for od in step_outputs_def or []:
-                        if isinstance(od, dict) and (od.get("name") or "").strip() == output_name:
-                            candidate = (od.get("extra_data") or {}).get("custom_expiry")
-                            if candidate and candidate.get("enabled"):
-                                ce_cfg = candidate
-                                break
+                    candidate = output_def_extra.get("custom_expiry")
+                    if candidate and candidate.get("enabled"):
+                        ce_cfg = candidate
                     if ce_cfg and ce_cfg.get("enabled"):
                         cfg_mode = (ce_cfg.get("mode") or "").strip()
                         if cfg_mode not in {"fixed_duration", "set_at_execution"}:
@@ -1094,16 +1096,13 @@ def register_routes(bp):
 
                     # Ready date: if configured as set_at_execution, require and persist operator-set date
                     rd_cfg = None
-                    for od in step_outputs_def or []:
-                        if isinstance(od, dict) and (od.get("name") or "").strip() == output_name:
-                            candidate = (od.get("extra_data") or {}).get("ready_date")
-                            if (
-                                candidate
-                                and candidate.get("enabled")
-                                and (candidate.get("mode") or "").strip() == "set_at_execution"
-                            ):
-                                rd_cfg = candidate
-                                break
+                    candidate = output_def_extra.get("ready_date")
+                    if (
+                        candidate
+                        and candidate.get("enabled")
+                        and (candidate.get("mode") or "").strip() == "set_at_execution"
+                    ):
+                        rd_cfg = candidate
                     if rd_cfg:
                         rd_in = output.get("ready_date_input")
                         if not isinstance(rd_in, dict) or not rd_in.get("date"):
@@ -1143,27 +1142,15 @@ def register_routes(bp):
                                     expiry_iso_val = expiry_dt.isoformat()
                             except (TypeError, ValueError):
                                 pass
-                        else:
-                            # Step-level fixed expiry (no custom_expiry_actual): compute from step output config
-                            for od in step_outputs_def or []:
-                                if isinstance(od, dict) and (od.get("name") or "").strip() == output_name:
-                                    ce_cfg = (od.get("extra_data") or {}).get("custom_expiry")
-                                    if (
-                                        ce_cfg
-                                        and ce_cfg.get("enabled")
-                                        and (ce_cfg.get("mode") or "").strip() == "fixed_duration"
-                                        and execution_step.completed_at
-                                    ):
-                                        try:
-                                            dv = int(ce_cfg.get("duration_value") or 0)
-                                            du = (ce_cfg.get("duration_unit") or "days").strip().lower()
-                                            if du in VALID_EXPIRY_UNITS and dv > 0:
-                                                delta = expiry_duration_to_timedelta(dv, du)
-                                                expiry_dt = execution_step.completed_at + delta
-                                                expiry_iso_val = expiry_dt.isoformat()
-                                        except (TypeError, ValueError):
-                                            pass
-                                    break
+                        elif ce_cfg and (ce_cfg.get("mode") or "").strip() == "fixed_duration":
+                            try:
+                                dv = int(ce_cfg.get("duration_value") or 0)
+                                du = (ce_cfg.get("duration_unit") or "days").strip().lower()
+                                if du in VALID_EXPIRY_UNITS and dv > 0 and execution_step.completed_at:
+                                    delta = expiry_duration_to_timedelta(dv, du)
+                                    expiry_iso_val = (execution_step.completed_at + delta).isoformat()
+                            except (TypeError, ValueError):
+                                pass
                         if ready_iso_val and expiry_iso_val:
                             execution_errors.extend(
                                 assert_expiry_after_ready_dates(output_name, ready_iso_val, expiry_iso_val)
@@ -1182,14 +1169,6 @@ def register_routes(bp):
 
                     parse_output_batch_number(output, output_name, extra_data, execution_warnings)
 
-                    # Live cost engine (8.1a): which output definition this is, by id, so a
-                    # configured cost share follows the definition, not a name.
-                    from app.features.costing.flows import resolve_output_id
-
-                    resolved_output_id, output_id_error = resolve_output_id(output, step_outputs_def or [])
-                    if output_id_error:
-                        execution_errors.append(output_id_error)
-
                     # Store creation parameters for atomic commit
                     source_step_name = step_def.name if step_def else None
                     output_creations.append(
@@ -1206,14 +1185,14 @@ def register_routes(bp):
                             "extra_data": extra_data if extra_data else None,
                             "untracked_item_id": untracked_item_id_uuid,
                             "quantity_decimal": quantity_decimal,
+                            # This row's own part-filled remainder; apply_whole_unit_rules pops it.
+                            "library_remainder_ml": output.get("library_remainder_ml"),
                         }
                     )
 
             # Whole bottles; remainders to Library stock (plan 1.2, app/features/execution/step_outputs.py)
             _step_process = getattr(getattr(execution_step, "step", None), "process", None)
-            execution_errors.extend(
-                apply_whole_unit_rules(output_creations, actual_outputs, getattr(_step_process, "settings", None))
-            )
+            execution_errors.extend(apply_whole_unit_rules(output_creations, getattr(_step_process, "settings", None)))
             # Block inventory creation when output validation failed (e.g. custom_expiry warning > duration)
             if execution_errors:
                 db_session.rollback()

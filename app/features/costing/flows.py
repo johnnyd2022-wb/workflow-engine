@@ -194,25 +194,3 @@ def on_reconciled(
         step_number=step_number,
         source_output_id=source_output_id,
     )
-
-
-def resolve_output_id(output: dict, declared: list) -> tuple[UUID | None, str | None]:
-    """Spec "Output identity": (definition id or None, error message or None)."""
-    defs = [d for d in (declared or []) if isinstance(d, dict) and d.get("id")]
-    sent = output.get("output_id")
-    if sent not in (None, ""):
-        for d in defs:
-            if str(d.get("id")) == str(sent):
-                try:
-                    return UUID(str(sent)), None
-                except (ValueError, TypeError):
-                    return None, f"Output '{output.get('name')}' names an output this step doesn't have"
-        return None, f"Output '{output.get('name')}' names an output this step doesn't have"
-    name = str(output.get("name") or "").strip()
-    matches = [d for d in defs if str(d.get("name") or "").strip() == name]
-    if len(matches) != 1:
-        return None, None
-    try:
-        return UUID(str(matches[0]["id"])), None
-    except (ValueError, TypeError):
-        return None, None
