@@ -45,7 +45,7 @@ Status values: `open`, `resolved`, `accepted limitation`, `blocked`.
 | WB-001 | resolved | v1 stores operational history as `DATE` only. It contains no time of day or source time zone. Biz-E timestamp columns therefore cannot preserve an original timestamp that does not exist. | Import the original date into date fields; for required timestamps use the agreed deterministic time of **12:00 Pacific/Auckland** and retain `legacy_date`, table and ID in provenance metadata. |
 | WB-002 | resolved | v1 has no foreign keys, but its application code establishes a recoverable free-text chain. All 26 flavour-vat rows link to 52 flavour-batch rows; all 27 bottlings link to vats; 3 manual sales have explicit bottle-batch links. | Import these evidence-backed links, retaining source IDs and the original batch text as provenance. |
 | WB-003 | open | The legacy audit table is not a transaction ledger: it has 1,100 rows and includes 551 sale actions, while `sales_product` has 315 rows. | Use operational tables as migration sources. Preserve audit rows only as secondary provenance where they corroborate a source record. |
-| WB-004 | resolved | A similarly named target org, `whistlebird-test`, may exist while the requested `Whistlebird Ltd` tenant is absent (as it was again after the test database was refreshed on 2026-09-04). | `scripts/whistlebird_migration.py --rebuild-whistlebird-test` now creates only the exact `Whistlebird Ltd` tenant and deterministic test admin if absent, then resets and replays the reviewed import. It rejects every other tenant name. |
+| WB-004 | resolved | A similarly named target org, `whistlebird-test`, may exist while the requested `Whistlebird Ltd` tenant is absent (as it was again after the test database was refreshed on 2026-09-04). | `scripts/whistlebird_migration.py --rebuild-whistlebird-ltd` requires the existing disposable tenant UUID. Use `--ensure-whistlebird-org` for first-time creation and save the reported ID. The rebuild requires the independently configured disposable UUID and the original disposable name. |
 | WB-005 | resolved | Legacy CRM contacts are not Xero identities, and v1's `products` table is empty. Xero invoice/contact records must be obtained by Biz-E's authorised Xero connection; product mappings can then be backfilled from historic descriptions. | Authorised to connect `Whistlebird Ltd` to Whistlebird Xero for a read-only historical sync. OAuth tokens will not be copied from v1. |
 | WB-006 | open | Legacy data does not contain dedicated hygiene, staff-training, maintenance, pest, illness, or mock-recall records. | These are held in Google Sheets. Import the supported operational traceability now; capture the sheet evidence as a separate second stage. |
 | WB-007 | accepted limitation | `sales_product` has no populated `product_name`, but 312 sales have 391 nested product entries. Legacy code derives their bottle batch solely from invoice date by selecting the most recently started bottling batch; it is not an explicit physical allocation. | Import it as a clearly labelled legacy batch suggestion, then reconcile/clean it up after Xero sync. Do not present it as direct evidence before reconciliation. |
@@ -187,7 +187,7 @@ which the real endpoint correctly rejects (real consumption is now only ever rep
 where an exact quantity is actually known).
 
 The old `scripts/whistlebird_migration.py` `apply_*` functions remain as-is (used by
-`--rebuild-whistlebird-test`'s bootstrap, and as the read-only source layer
+`--rebuild-whistlebird-ltd`'s bootstrap, and as the read-only source layer
 `build_timeline()` itself reads from) -- this stage adds a parallel, API-driven loading
 path rather than replacing the underlying data model.
 
@@ -329,7 +329,7 @@ a real mechanism, not just more manifest rows:
   leaving the execution created and every real step completed, exactly like a real user
   mid-process -- `execution_steps` for the untouched tail simply don't exist yet in the
   target, not "completed with a fabricated date."
-- **The ORM-direct `--rebuild-whistlebird-test` path has no pending-step awareness**
+- **The ORM-direct `--rebuild-whistlebird-ltd` path has no pending-step awareness**
   (`apply_production_batches` always completed every step, unconditionally) --
   `zip(step_keys, exec_steps, strict=True)` would have marked an unfinished step
   COMPLETED. Rather than teach that already-lesser, already-behind path (it's documented

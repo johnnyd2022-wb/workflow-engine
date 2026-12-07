@@ -5,6 +5,8 @@ so the properties that matter are isolation (no other tenant's row crosses), com
 (every tenant table, verified) and that a failed or repeated copy changes nothing.
 """
 
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from uuid import uuid4
@@ -112,7 +114,7 @@ def test_plan_lists_only_tenant_tables_and_reads_nothing_else(databases):
     source, _target = databases
     ours, _theirs = _seed(source)
 
-    result = tenant_copy.plan(source, "Ours", frozenset({"xero_oauth_tokens"}))
+    result = tenant_copy.plan(source, ours, frozenset({"xero_oauth_tokens"}))
 
     assert result["org_id"] == ours
     assert result["tables"] == {"organisations": 1, "users": 2, "notes": 2}
@@ -127,7 +129,7 @@ def test_copy_moves_one_organisation_and_nothing_from_any_other(databases):
     result = tenant_copy.copy(
         source,
         target,
-        "Ours",
+        ours,
         skip_tables=frozenset({"xero_oauth_tokens"}),
         disable_users=frozenset({"tester@ours.test"}),
     )
@@ -165,46 +167,116 @@ def test_copy_moves_one_organisation_and_nothing_from_any_other(databases):
 def test_copy_refuses_an_existing_organisation_unless_replacing(databases):
     source, target = databases
     ours, _theirs = _seed(source)
-    tenant_copy.copy(source, target, "Ours")
+    tenant_copy.copy(source, target, ours)
     with target.begin() as conn:
         conn.execute(text("INSERT INTO notes (org_id, body) VALUES (:a, 'made in the target')"), {"a": ours})
 
     with pytest.raises(tenant_copy.TenantCopyError, match="already holds"):
-        tenant_copy.copy(source, target, "Ours")
+        tenant_copy.copy(source, target, ours)
     with target.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM notes")).scalar_one() == 3, "a refused copy changes nothing"
 
-    result = tenant_copy.copy(source, target, "Ours", replace=True)
+    result = tenant_copy.copy(source, target, ours, replace=True, expected_target_name="Ours")
     assert result["replaced_rows_deleted"] == 7
     with target.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM notes")).scalar_one() == 2
 
 
+def test_copy_refuses_to_replace_a_renamed_target(databases):
+    source, target = databases
+    ours, _theirs = _seed(source)
+    tenant_copy.copy(source, target, ours)
+    with target.begin() as conn:
+        conn.execute(text("UPDATE organisations SET name = 'Live' WHERE id = :org"), {"org": ours})
+    with pytest.raises(tenant_copy.TenantCopyError, match="does not match --expect-target-name"):
+        tenant_copy.copy(source, target, ours, replace=True, expected_target_name="Ours")
+    with target.connect() as conn:
+        assert (
+            conn.execute(text("SELECT name FROM organisations WHERE id = :org"), {"org": ours}).scalar_one() == "Live"
+        )
+
+
 def test_copy_refuses_a_target_on_a_different_migration(databases):
     source, target = databases
-    _seed(source)
+    ours, _theirs = _seed(source)
     with target.begin() as conn:
         conn.execute(text("UPDATE alembic_version SET version_num = 'rev_0'"))
 
     with pytest.raises(tenant_copy.TenantCopyError, match="migrate the target"):
-        tenant_copy.copy(source, target, "Ours")
+        tenant_copy.copy(source, target, ours)
     with target.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM organisations")).scalar_one() == 0
 
 
 def test_copy_commits_nothing_when_a_named_account_does_not_exist(databases):
     source, target = databases
-    _seed(source)
+    ours, _theirs = _seed(source)
 
     with pytest.raises(tenant_copy.TenantCopyError, match="--disable-user"):
-        tenant_copy.copy(source, target, "Ours", disable_users=frozenset({"nobody@ours.example"}))
+        tenant_copy.copy(source, target, ours, disable_users=frozenset({"nobody@ours.example"}))
     with target.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM organisations")).scalar_one() == 0
         assert conn.execute(text("SELECT count(*) FROM users")).scalar_one() == 0
 
 
-def test_unknown_or_ambiguous_organisation_is_refused(databases):
+def test_unknown_organisation_or_a_name_in_place_of_an_id_is_refused(databases):
     source, target = databases
     _seed(source)
-    with pytest.raises(tenant_copy.TenantCopyError, match="exactly one organisation"):
-        tenant_copy.copy(source, target, "Nobody")
+    with pytest.raises(tenant_copy.TenantCopyError, match="no organisation has id"):
+        tenant_copy.copy(source, target, str(uuid4()))
+    with pytest.raises(tenant_copy.TenantCopyError, match="must be an organisation UUID"):
+        tenant_copy.copy(source, target, "Ours")
+
+
+def test_the_organisation_is_selected_by_id_so_a_rename_changes_nothing(databases):
+    source, target = databases
+    ours, theirs = _seed(source)
+    with source.begin() as conn:
+        # The other tenant takes the old name the moment ours is renamed: a name lookup would copy it.
+        conn.execute(text("UPDATE organisations SET name = 'Ours (renamed)' WHERE id = :a"), {"a": ours})
+        conn.execute(text("UPDATE organisations SET name = 'Ours' WHERE id = :b"), {"b": theirs})
+
+    result = tenant_copy.copy(source, target, ours)
+
+    assert result["org_id"] == ours and result["organisation"] == "Ours (renamed)"
+    with target.connect() as conn:
+        assert conn.execute(text("SELECT id::text FROM organisations")).scalars().all() == [ours]
+
+
+def test_copy_refuses_when_a_different_target_organisation_already_has_the_name(databases):
+    source, target = databases
+    ours, theirs = _seed(source)
+    with target.begin() as conn:
+        conn.execute(text("INSERT INTO organisations VALUES (:b, 'Ours')"), {"b": theirs})
+        conn.execute(text("INSERT INTO notes (org_id, body) VALUES (:b, 'theirs, in the target')"), {"b": theirs})
+
+    with pytest.raises(tenant_copy.TenantCopyError, match="different organisation named"):
+        tenant_copy.copy(source, target, ours, replace=True)
+    with target.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM notes WHERE org_id = :b"), {"b": theirs}).scalar_one() == 1
+
+
+@pytest.mark.parametrize(
+    ("options", "configured"),
+    [(("--org-id", "different-id"), True), (("--target-url=unexpected",), True), (("--replace",), False), ((), False)],
+)
+def test_production_wrapper_refuses_unapproved_target_options(tmp_path, monkeypatch, options, configured):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    shutil.copy(Path(tenant_copy.__file__).with_name("prod_seed_from_test.sh"), scripts)
+    prod_db = scripts / "prod_db.sh"
+    prod_db.write_text("#!/bin/sh\ntouch reached-production-wrapper\nexit 99\n")
+    prod_db.chmod(0o700)
+    stub_bin = tmp_path / "bin"
+    stub_bin.mkdir()
+    uv = stub_bin / "uv"
+    uv.write_text("#!/bin/sh\nprintf '%s\\n' postgresql://stub\n")
+    uv.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{stub_bin}:/usr/bin:/bin")
+    org_id = str(uuid4())
+    monkeypatch.setenv("WHISTLEBIRD_DISPOSABLE_ORG_ID", org_id if configured else str(uuid4()))
+    result = subprocess.run(
+        ["bash", str(scripts / "prod_seed_from_test.sh"), org_id, *options], capture_output=True, check=False
+    )
+    assert not (tmp_path / "reached-production-wrapper").exists()
+    assert result.returncode == 2

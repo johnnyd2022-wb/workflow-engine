@@ -27,7 +27,7 @@ The timestamp-correction pass dates these replayed operations to the manifest’
 September maceration appear as new production in October.
 
     uv run python scripts/whistlebird_recent_batches.py apply \\
-        --base-url https://localhost:8005 --insecure --target-url postgresql://...
+        --base-url https://localhost:8005 --insecure --target-url postgresql://... --org-id <id>
 """
 
 from __future__ import annotations
@@ -281,7 +281,7 @@ def _arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("command", choices=("validate", "apply"))
     parser.add_argument("--manifest", type=Path, default=DEFAULT_RECENT_BATCHES_MANIFEST)
     parser.add_argument("--target-url", default=os.environ.get("BIZE_MIGRATION_DATABASE_URL"))
-    parser.add_argument("--org-name", default=wm.WHISTLEBIRD_ORG_NAME)
+    parser.add_argument("--org-id", help="Target organisation UUID (the admin console shows it).")
     parser.add_argument("--base-url", default="https://localhost:8005")
     parser.add_argument("--insecure", action="store_true", help="Skip TLS verification (self-signed local certs).")
     parser.add_argument("--admin-email", default=wm.DEFAULT_ADMIN_EMAIL)
@@ -289,6 +289,8 @@ def _arguments(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.command == "apply" and not args.target_url:
         parser.error("--target-url is required (or set BIZE_MIGRATION_DATABASE_URL)")
+    if args.command == "apply" and not args.org_id:
+        parser.error("--org-id is required (the admin console shows the organisation's id)")
     return args
 
 
@@ -301,22 +303,21 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "validate":
             print(f"ok: {len(batches)} batch(es)")
             return 0
-        from sqlalchemy import create_engine, text
+        from sqlalchemy import create_engine
 
         engine = create_engine(args.target_url)
         try:
+            org_id = wm.parse_org_id(args.org_id)
             with engine.connect() as conn:
-                row = conn.execute(
-                    text("SELECT id FROM organisations WHERE name = :name"), {"name": args.org_name}
-                ).first()
+                org_name = wm.target_org_name(conn, org_id)
+                wm.workflow_process_ids(conn, org_id)
+        except wm.TargetOrgError as exc:
+            raise RecentBatchesError(str(exc)) from exc
         finally:
             engine.dispose()
-        if not row:
-            raise RecentBatchesError(f"org {args.org_name!r} does not exist")
-        org_id = row[0]
         password = os.environ.get(args.admin_password_env) or wm._keepass_password(wm.WHISTLEBIRD_ADMIN_KEEPASS_ENTRY)
         client = replay.ReplayClient(args.base_url, verify_tls=not args.insecure)
-        client.login(args.admin_email, password)
+        client.login(args.admin_email, password, org_id, expected_org_name=org_name)
         store = replay.MarkerStore(args.target_url, org_id)
         counts = replay_recent_batches(client, store, batches)
         print(json.dumps(counts, indent=2))

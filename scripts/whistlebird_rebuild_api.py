@@ -18,7 +18,7 @@ intent.
 
     uv run python scripts/whistlebird_rebuild_api.py --base-url https://localhost:8005 --insecure \\
         --target-url postgresql://workflow_rw:...@localhost:8401/workflow-engine-test \\
-        --confirm-reset-whistlebird-ltd
+        --org-id <id> --confirm-reset-whistlebird-ltd
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ from typing import Any
 
 import requests
 import urllib3
+from sqlalchemy import create_engine
 from sqlalchemy.exc import SQLAlchemyError
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -104,6 +105,24 @@ def check_replay_plan(args: argparse.Namespace) -> list[str]:
         return []  # an unusable legacy source is reported by its own check below
 
 
+def target_org_problems(args: argparse.Namespace) -> list[str]:
+    """Read-only. The org is selected by `--org-id`; a rebuild that resets it also needs it
+    to still be the disposable test tenant (`wm.require_disposable_org`)."""
+    engine = create_engine(args.target_url)
+    try:
+        with engine.connect() as conn:
+            if args.resume:
+                wm.target_org_name(conn, args.org_id)
+                wm.workflow_process_ids(conn, args.org_id)
+            else:
+                wm.require_disposable_org(conn, args.org_id, "Rebuild")
+    except wm.TargetOrgError as exc:
+        return [str(exc)]
+    finally:
+        engine.dispose()
+    return []
+
+
 def preflight(args: argparse.Namespace) -> list[str]:
     """Read-only. Every reason the rebuild must not start; empty means safe to go."""
     try:
@@ -118,8 +137,10 @@ def preflight(args: argparse.Namespace) -> list[str]:
         # Found here, before the reset: a legacy source that fails later would leave a wiped tenant.
         problems.append(f"legacy source unusable ({args.legacy_source}): {type(exc).__name__}: {exc}")
     problems.extend(check_replay_plan(args))
-    if not args.resume and not args.discard_unsnapshotted_np3:
-        unsnapshotted = np3.np3_unsnapshotted(args.target_url, args.org_name, manifest)
+    org_problems = target_org_problems(args)
+    problems.extend(org_problems)
+    if not org_problems and not args.resume and not args.discard_unsnapshotted_np3:
+        unsnapshotted = np3.np3_unsnapshotted(args.target_url, args.org_id, manifest, admin_email=args.admin_email)
         if unsnapshotted:
             problems.append(
                 "the reset would delete NP3 evidence the manifest does not hold "
@@ -144,12 +165,29 @@ def rebuild(args: argparse.Namespace) -> dict[str, Any]:
         report["resumed"] = True
     else:
         report["tenant"] = wm.ensure_target_org_admin(
-            args.target_url, args.org_name, args.admin_email, args.admin_password
+            args.target_url, args.org_id, args.admin_email, args.admin_password
         )
-        report["password_sync"] = wm.sync_whistlebird_admin_password(args.target_url, args.org_name, args.admin_email)
-        report["reset"] = wm.reset_target_org(args.target_url, args.org_name)
-        report["workflows"] = wm.setup_product_workflows(args.target_url, args.org_name)
-        report["compliant_setup"] = wm.ensure_compliant_nz_alcohol_setup(args.target_url, args.org_name)
+        report["password_sync"] = wm.sync_whistlebird_admin_password(
+            args.target_url, args.org_id, args.admin_email, password=args.admin_password
+        )
+    client = replay.ReplayClient(args.base_url, verify_tls=not args.insecure)
+    engine = create_engine(args.target_url)
+    try:
+        with engine.connect() as connection:
+            org_name = wm.target_org_name(connection, args.org_id)
+    finally:
+        engine.dispose()
+    client.login(args.admin_email, args.admin_password, args.org_id, expected_org_name=org_name)
+    if not args.resume:
+        report["reset"] = wm.reset_target_org(
+            args.target_url,
+            args.org_id,
+            np3_manifest_path=args.np3_manifest,
+            discard_unsnapshotted_np3=args.discard_unsnapshotted_np3,
+            admin_email=args.admin_email,
+        )
+        report["workflows"] = wm.setup_product_workflows(args.target_url, args.org_id)
+        report["compliant_setup"] = wm.ensure_compliant_nz_alcohol_setup(args.target_url, args.org_id)
     report["replay"] = replay.run_replay(
         args.base_url,
         args.legacy_source,
@@ -157,35 +195,36 @@ def rebuild(args: argparse.Namespace) -> dict[str, Any]:
         args.production_manifest,
         args.admin_email,
         args.admin_password,
-        args.org_name,
+        args.org_id,
         verify_tls=not args.insecure,
         np3_manifest_path=args.np3_manifest,
         crm_manifest_path=args.crm_manifest,
         disposals_manifest_path=args.disposals_manifest,
         suppliers_manifest_path=args.suppliers_manifest,
         recent_batches_manifest_path=args.recent_batches_manifest,
+        authenticated_client=client,
     )
     report["timestamps"] = correct.correct_timestamps(
         args.legacy_source,
         args.target_url,
-        args.org_name,
+        args.org_id,
         np3_manifest_path=args.np3_manifest,
         disposals_manifest_path=args.disposals_manifest,
         production_manifest_path=args.production_manifest,
         crm_manifest_path=args.crm_manifest,
         recent_batches_manifest_path=args.recent_batches_manifest,
     )
-    report["lot_details"] = lot_details.apply_lot_details(args.target_url, args.org_name)
-    report["trace_dates"] = trace_dates.apply_trace_dates(args.target_url, args.org_name)
-    report["suppliers_dated"] = suppliers.date_suppliers(args.target_url, args.org_name)
+    report["lot_details"] = lot_details.apply_lot_details(args.target_url, args.org_id)
+    report["trace_dates"] = trace_dates.apply_trace_dates(args.target_url, args.org_id)
+    report["suppliers_dated"] = suppliers.date_suppliers(args.target_url, args.org_id)
     report["suppliers_verification"] = suppliers.verify_suppliers(
-        args.target_url, args.org_name, suppliers.load_suppliers_manifest(args.suppliers_manifest)
+        args.target_url, args.org_id, suppliers.load_suppliers_manifest(args.suppliers_manifest)
     )
     wm._require_matching_import(report["suppliers_verification"], "suppliers")
     report["verification"] = wm.build_import_verification(
         args.legacy_source,
         args.target_url,
-        args.org_name,
+        args.org_id,
         args.production_manifest,
         np3_manifest_path=args.np3_manifest,
         crm_manifest_path=args.crm_manifest,
@@ -217,7 +256,7 @@ def _arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--disposals-manifest", type=Path, default=disposals.DEFAULT_DISPOSALS_MANIFEST)
     parser.add_argument("--admin-email", default=wm.DEFAULT_ADMIN_EMAIL)
     parser.add_argument("--admin-password-env", default="WHISTLEBIRD_ADMIN_PASSWORD")
-    parser.add_argument("--org-name", default=wm.WHISTLEBIRD_ORG_NAME)
+    parser.add_argument("--org-id", required=True, help="Target organisation UUID (the admin console shows it).")
     parser.add_argument(
         "--confirm-reset-whistlebird-ltd",
         dest="confirm_reset_whistlebird",
@@ -237,8 +276,10 @@ def _arguments(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--resume cannot be combined with --confirm-reset-whistlebird-ltd")
     if not args.target_url:
         parser.error("--target-url is required (or set BIZE_MIGRATION_DATABASE_URL)")
-    if args.org_name != wm.WHISTLEBIRD_ORG_NAME:
-        parser.error(f"--org-name must be exactly {wm.WHISTLEBIRD_ORG_NAME!r}")
+    try:
+        args.org_id = wm.parse_org_id(args.org_id)
+    except wm.TargetOrgError as exc:
+        parser.error(str(exc))
     args.admin_password = os.environ.get(args.admin_password_env)
     if not args.admin_password and (args.confirm_reset_whistlebird or args.resume):
         try:
@@ -252,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _arguments(argv)
     try:
         report = rebuild(args)
-    except (RebuildRefusedError, replay.ReplayRejectedError) as exc:
+    except (RebuildRefusedError, replay.ReplayRejectedError, wm.TargetOrgError, np3.Np3ManifestError) as exc:
         print(exc, file=sys.stderr)
         return 1
     print(json.dumps(report, indent=2, sort_keys=True, default=str))

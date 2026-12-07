@@ -20,8 +20,8 @@ and must not become, something the application does: in the live app every actio
 stamped when it happens, and nothing here changes that. The org name is checked, the pass
 is idempotent, and it can be re-run on its own after every Xero sync:
 
-    uv run python scripts/whistlebird_trace_dates.py apply  --target-url postgresql://...
-    uv run python scripts/whistlebird_trace_dates.py verify --target-url postgresql://...
+    uv run python scripts/whistlebird_trace_dates.py apply  --target-url postgresql://... --org-id <id>
+    uv run python scripts/whistlebird_trace_dates.py verify --target-url postgresql://... --org-id <id>
 
 `whistlebird_rebuild_api.py` runs it after the lot-details pass.
 """
@@ -36,6 +36,7 @@ from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Connection
@@ -53,16 +54,15 @@ class TraceDatesError(RuntimeError):
     """The pass was asked to run somewhere it must not."""
 
 
-def _require_test_tenant(org_name: str) -> None:
-    if org_name != wm.WHISTLEBIRD_ORG_NAME:
-        raise TraceDatesError(f"trace dates may only be written for {wm.WHISTLEBIRD_ORG_NAME!r}, not {org_name!r}")
-
-
-def _org_id(conn: Connection, org_name: str) -> Any:
-    org_id = conn.execute(text("SELECT id FROM organisations WHERE name = :name"), {"name": org_name}).scalar()
-    if org_id is None:
-        raise TraceDatesError(f"organisation {org_name!r} does not exist")
-    return org_id
+def _org_id(conn: Connection, org_id: Any) -> Any:
+    """The target organisation's id, after checking it exists. Selected by id, never by name."""
+    try:
+        org_uuid = UUID(str(org_id))
+    except ValueError as exc:
+        raise TraceDatesError(f"not an organisation id: {org_id!r}") from exc
+    if conn.execute(text("SELECT id FROM organisations WHERE id = :id"), {"id": org_uuid}).scalar() is None:
+        raise TraceDatesError(f"no organisation has id {org_uuid}")
+    return org_uuid
 
 
 def _stamp(at: datetime) -> str:
@@ -220,13 +220,12 @@ def _run_passes(conn: Connection, org_id: Any) -> tuple[dict[str, Any], set]:
     return report, executions | lots
 
 
-def apply_trace_dates(target_url: str, org_name: str) -> dict[str, Any]:
+def apply_trace_dates(target_url: str, org_id: Any) -> dict[str, Any]:
     """One transaction; a rerun finds nothing left to change."""
-    _require_test_tenant(org_name)
     engine = create_engine(target_url)
     try:
         with engine.begin() as conn:
-            org_id = _org_id(conn, org_name)
+            org_id = _org_id(conn, org_id)
             report, entities = _run_passes(conn, org_id)
             correct._sync_summary_dates(conn, org_id, entities)
     finally:
@@ -234,17 +233,16 @@ def apply_trace_dates(target_url: str, org_name: str) -> dict[str, Any]:
     return report
 
 
-def verify_trace_dates(target_url: str, org_name: str) -> dict[str, Any]:
+def verify_trace_dates(target_url: str, org_id: Any) -> dict[str, Any]:
     """Read-only: plans the whole pass, counts what it would still change, and rolls back.
     Every figure should be 0 (sales draws clamped to keep a lot's history in order are
     reported by `apply` and are not a mismatch)."""
-    _require_test_tenant(org_name)
     engine = create_engine(target_url)
     try:
         with engine.connect() as conn:
             transaction = conn.begin()
             try:
-                report, _entities = _run_passes(conn, _org_id(conn, org_name))
+                report, _entities = _run_passes(conn, _org_id(conn, org_id))
             finally:
                 transaction.rollback()
     finally:
@@ -260,7 +258,7 @@ def _arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=("apply", "verify"))
     parser.add_argument("--target-url", default=os.environ.get("BIZE_MIGRATION_DATABASE_URL"))
-    parser.add_argument("--org-name", default=wm.WHISTLEBIRD_ORG_NAME)
+    parser.add_argument("--org-id", required=True, help="Target organisation UUID (the admin console shows it).")
     args = parser.parse_args(argv)
     if not args.target_url:
         parser.error("--target-url is required (or set BIZE_MIGRATION_DATABASE_URL)")
@@ -271,7 +269,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _arguments(argv)
     try:
         run = apply_trace_dates if args.command == "apply" else verify_trace_dates
-        report = run(args.target_url, args.org_name)
+        report = run(args.target_url, args.org_id)
     except TraceDatesError as exc:
         print(exc, file=sys.stderr)
         return 1

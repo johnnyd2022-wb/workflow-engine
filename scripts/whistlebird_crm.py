@@ -16,6 +16,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 DEFAULT_CRM_MANIFEST = Path(__file__).parents[1] / "docs" / "whistlebird-crm-config-source.json"
 
@@ -209,7 +210,7 @@ def replay_crm_config(client: Any, manifest: CrmManifest) -> dict[str, int]:
     }
 
 
-def verify_crm(target_url: str, org_name: str, manifest: CrmManifest) -> dict[str, Any]:
+def verify_crm(target_url: str, org_id: Any, manifest: CrmManifest) -> dict[str, Any]:
     """Read-only check that the target holds every manifest mapping and the manifest's config.
 
     Reported as missing/mismatch counts that should be zero, rather than as an exact row
@@ -220,9 +221,13 @@ def verify_crm(target_url: str, org_name: str, manifest: CrmManifest) -> dict[st
     engine = create_engine(target_url)
     try:
         with engine.connect() as conn:
-            org_id = conn.execute(text("SELECT id FROM organisations WHERE name = :name"), {"name": org_name}).scalar()
+            try:
+                org_uuid = UUID(str(org_id))
+            except ValueError as exc:
+                raise CrmReplayError(f"not an organisation id: {org_id!r}") from exc
+            org_id = conn.execute(text("SELECT id FROM organisations WHERE id = :id"), {"id": org_uuid}).scalar()
             if org_id is None:
-                raise CrmReplayError(f"organisation {org_name!r} does not exist")
+                raise CrmReplayError(f"no organisation has id {org_uuid}")
             rows = conn.execute(
                 text(
                     "SELECT biz_e_product_name, xero_description_pattern FROM product_mappings "

@@ -18,8 +18,8 @@ publishes no phone, email or street address the field is left empty rather than 
 has a main contact.
 
     uv run python scripts/whistlebird_suppliers.py validate
-    uv run python scripts/whistlebird_suppliers.py apply  --base-url https://localhost:8005 --insecure
-    uv run python scripts/whistlebird_suppliers.py verify --target-url postgresql://...
+    uv run python scripts/whistlebird_suppliers.py apply --org-id <id> --base-url https://localhost:8005 --insecure
+    uv run python scripts/whistlebird_suppliers.py verify --target-url postgresql://... --org-id <id>
 
 `apply` is idempotent: it adds only the suppliers that are missing, then dates and verifies them.
 """
@@ -33,6 +33,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import create_engine, text
 
@@ -104,16 +105,15 @@ def replay_suppliers(client: Any, manifest: SuppliersManifest) -> dict[str, int]
     return counts
 
 
-def _require_test_tenant(org_name: str) -> None:
-    if org_name != wm.WHISTLEBIRD_ORG_NAME:
-        raise SuppliersReplayError(f"suppliers may only be dated for {wm.WHISTLEBIRD_ORG_NAME!r}, not {org_name!r}")
-
-
-def _org_id(conn: Any, org_name: str) -> Any:
-    org_id = conn.execute(text("SELECT id FROM organisations WHERE name = :name"), {"name": org_name}).scalar()
-    if org_id is None:
-        raise SuppliersReplayError(f"organisation {org_name!r} does not exist")
-    return org_id
+def _org_id(conn: Any, org_id: Any) -> Any:
+    """The target organisation's id, after checking it exists. Selected by id, never by name."""
+    try:
+        org_uuid = UUID(str(org_id))
+    except ValueError as exc:
+        raise SuppliersReplayError(f"not an organisation id: {org_id!r}") from exc
+    if conn.execute(text("SELECT id FROM organisations WHERE id = :id"), {"id": org_uuid}).scalar() is None:
+        raise SuppliersReplayError(f"no organisation has id {org_uuid}")
+    return org_uuid
 
 
 # A supplier's first purchase: the earliest inventory lot naming them (already dated by the timestamp pass).
@@ -123,17 +123,16 @@ _FIRST_PURCHASE = (
 )
 
 
-def date_suppliers(target_url: str, org_name: str) -> dict[str, int]:
+def date_suppliers(target_url: str, org_id: Any) -> dict[str, int]:
     """Date each supplier's creation, and its create audit entries, to their first purchase.
 
     Only creation is moved. A later edit made in the app keeps its real time, so re-running this
     after real use never rewrites history."""
-    _require_test_tenant(org_name)
     engine = create_engine(target_url)
     dated = 0
     try:
         with engine.begin() as conn:
-            org_id = _org_id(conn, org_name)
+            org_id = _org_id(conn, org_id)
             for supplier_id, at in conn.execute(text(_FIRST_PURCHASE), {"org": org_id}).all():
                 params = {"at": at, "id": supplier_id, "org": org_id}
                 edited = conn.execute(
@@ -170,13 +169,12 @@ def date_suppliers(target_url: str, org_name: str) -> dict[str, int]:
     return {"suppliers_dated": dated}
 
 
-def verify_suppliers(target_url: str, org_name: str, manifest: SuppliersManifest) -> dict[str, Any]:
+def verify_suppliers(target_url: str, org_id: Any, manifest: SuppliersManifest) -> dict[str, Any]:
     """`{expected, actual}` pairs in the shape `_require_matching_import` checks."""
-    _require_test_tenant(org_name)
     engine = create_engine(target_url)
     try:
         with engine.connect() as conn:
-            org_id = _org_id(conn, org_name)
+            org_id = _org_id(conn, org_id)
             present = {
                 str(name).casefold()
                 for (name,) in conn.execute(text("SELECT name FROM suppliers WHERE org_id = :org"), {"org": org_id})
@@ -211,7 +209,7 @@ def _arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("command", choices=("validate", "apply", "verify"))
     parser.add_argument("--manifest", type=Path, default=DEFAULT_SUPPLIERS_MANIFEST)
     parser.add_argument("--target-url", default=os.environ.get("BIZE_MIGRATION_DATABASE_URL"))
-    parser.add_argument("--org-name", default=wm.WHISTLEBIRD_ORG_NAME)
+    parser.add_argument("--org-id", help="Target organisation UUID (the admin console shows it).")
     parser.add_argument("--base-url", default="https://localhost:8005")
     parser.add_argument("--insecure", action="store_true", help="Skip TLS verification (self-signed local certs).")
     parser.add_argument("--admin-email", default=wm.DEFAULT_ADMIN_EMAIL)
@@ -219,6 +217,11 @@ def _arguments(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.command != "validate" and not args.target_url:
         parser.error("--target-url is required (or set BIZE_MIGRATION_DATABASE_URL)")
+    if args.command != "validate":
+        try:
+            args.org_id = wm.parse_org_id(args.org_id)
+        except wm.TargetOrgError as exc:
+            parser.error(str(exc))
     return args
 
 
@@ -233,18 +236,27 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "apply":
             import whistlebird_replay as replay  # noqa: PLC0415 (it imports this module)
 
+            engine = create_engine(args.target_url)
+            try:
+                with engine.connect() as connection:
+                    org_name = wm.target_org_name(connection, args.org_id)
+            finally:
+                engine.dispose()
             password = os.environ.get(args.admin_password_env) or wm._keepass_password(
                 wm.WHISTLEBIRD_ADMIN_KEEPASS_ENTRY
             )
             client = replay.ReplayClient(args.base_url, verify_tls=not args.insecure)
-            client.login(args.admin_email, password)
-            report["replay"] = replay_suppliers(client, manifest)
-            report["dated"] = date_suppliers(args.target_url, args.org_name)
-        report["verification"] = verify_suppliers(args.target_url, args.org_name, manifest)
+            try:
+                client.login(args.admin_email, password, args.org_id, expected_org_name=org_name)
+                report["replay"] = replay_suppliers(client, manifest)
+            except replay.ReplayRejectedError as exc:
+                raise SuppliersReplayError(str(exc)) from exc
+            report["dated"] = date_suppliers(args.target_url, args.org_id)
+        report["verification"] = verify_suppliers(args.target_url, args.org_id, manifest)
         print(json.dumps(report, indent=2, default=str))
         pairs = report["verification"].values()
         return 0 if all(pair["expected"] == pair["actual"] for pair in pairs) else 1
-    except (SuppliersManifestError, SuppliersReplayError) as exc:
+    except (SuppliersManifestError, SuppliersReplayError, wm.TargetOrgError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

@@ -175,13 +175,11 @@ def _date_process_definitions(conn, org_id, events, times, counts):
             first_by_name[name] = min(first_by_name.get(name, audit_day), audit_day)
 
     process_dates = {}
+    # The workflows are found by their migration key, never by name, so one the founder
+    # renamed in the app is still dated.
+    process_ids = wm.workflow_process_ids(conn, org_id) if first_by_name else {}
     for name, first_day in sorted(first_by_name.items()):
-        process_id = _one(
-            conn,
-            "SELECT id FROM processes WHERE org_id = :org AND name = :name",
-            {"org": org_id, "name": name},
-            f"process {name}",
-        )[0]
+        process_id = process_ids[name]
         base = _business_at(first_day - timedelta(days=1))
         process_dates[process_id] = base
         versions = conn.execute(
@@ -395,17 +393,14 @@ def _date_synced_sales(conn, org_id, counts: dict[str, int]) -> set:
     return touched
 
 
-def date_synced_sales(target_url: str, org_name: str, dry_run: bool = False) -> dict[str, int]:
+def date_synced_sales(target_url: str, org_id: Any, dry_run: bool = False) -> dict[str, int]:
     """Run only the synced-sales dating: for use after reconnecting Xero on a rebuilt tenant."""
-    if org_name != wm.WHISTLEBIRD_ORG_NAME:
-        raise ValueError(f"timestamp correction is only permitted for {wm.WHISTLEBIRD_ORG_NAME!r}")
+    org_id = wm.parse_org_id(org_id)
     counts = dict.fromkeys(("sale_events", "sale_allocations", "entity_event_summaries"), 0)
     engine = create_engine(target_url)
     try:
         with engine.connect() as conn, conn.begin() as transaction:
-            org_id = _one(
-                conn, "SELECT id FROM organisations WHERE name = :name", {"name": org_name}, f"org {org_name}"
-            )[0]
+            wm.target_org_name(conn, org_id)
             counts["entity_event_summaries"] = _sync_summary_dates(
                 conn, org_id, _date_synced_sales(conn, org_id, counts)
             )
@@ -419,7 +414,7 @@ def date_synced_sales(target_url: str, org_name: str, dry_run: bool = False) -> 
 def correct_timestamps(
     legacy_source: str | Path,
     target_url: str,
-    org_name: str,
+    org_id: Any,
     np3_manifest_path: Path | None = np3.DEFAULT_NP3_MANIFEST,
     disposals_manifest_path: Path | None = disposals.DEFAULT_DISPOSALS_MANIFEST,
     production_manifest_path: Path = wm.DEFAULT_PRODUCTION_MANIFEST,
@@ -427,8 +422,7 @@ def correct_timestamps(
     dry_run: bool = False,
     recent_batches_manifest_path: Path | None = None,
 ) -> dict[str, int]:
-    if org_name != wm.WHISTLEBIRD_ORG_NAME:
-        raise ValueError(f"timestamp correction is only permitted for {wm.WHISTLEBIRD_ORG_NAME!r}")
+    org_id = wm.parse_org_id(org_id)
     events = build_timeline(legacy_source, Path(production_manifest_path))
     if recent_batches_manifest_path:
         events.extend(_recent_batch_events(recent_batches.load_recent_batches_manifest(recent_batches_manifest_path)))
@@ -464,12 +458,7 @@ def correct_timestamps(
     engine = create_engine(target_url)
     try:
         with engine.connect() as conn, conn.begin() as transaction:
-            org_id = _one(
-                conn,
-                "SELECT id FROM organisations WHERE name = :name",
-                {"name": org_name},
-                f"org {org_name}",
-            )[0]
+            wm.target_org_name(conn, org_id)
             process_dates = _date_process_definitions(conn, org_id, events, times, counts)
             profile_at = min(times.values()) - timedelta(days=1)
             counts["compliance_profiles"] += conn.execute(
@@ -847,9 +836,7 @@ def correct_timestamps(
         engine.dispose()
 
     if np3_manifest_path and not dry_run:
-        counts["np3_records"] = np3.correct_np3_timestamps(
-            target_url, org_name, np3.load_np3_manifest(np3_manifest_path)
-        )
+        counts["np3_records"] = np3.correct_np3_timestamps(target_url, org_id, np3.load_np3_manifest(np3_manifest_path))
     return counts
 
 
@@ -857,7 +844,7 @@ def _arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--legacy-url", "--legacy-source", dest="legacy_source", default=legacy.DEFAULT_LEGACY_SNAPSHOT)
     parser.add_argument("--target-url", default=os.environ.get("BIZE_MIGRATION_DATABASE_URL"))
-    parser.add_argument("--org-name", default=wm.WHISTLEBIRD_ORG_NAME)
+    parser.add_argument("--org-id", required=True, help="Target organisation UUID (the admin console shows it).")
     parser.add_argument("--production-manifest", type=Path, default=wm.DEFAULT_PRODUCTION_MANIFEST)
     parser.add_argument("--recent-batches-manifest", type=Path, default=recent_batches.DEFAULT_RECENT_BATCHES_MANIFEST)
     parser.add_argument("--skip-recent-batches", action="store_true")
@@ -876,20 +863,22 @@ def _arguments() -> argparse.Namespace:
     args = parser.parse_args()
     if not args.target_url:
         parser.error("--target-url is required (or set BIZE_MIGRATION_DATABASE_URL)")
-    if args.org_name != wm.WHISTLEBIRD_ORG_NAME:
-        parser.error(f"--org-name must be exactly {wm.WHISTLEBIRD_ORG_NAME!r}")
+    try:
+        args.org_id = wm.parse_org_id(args.org_id)
+    except wm.TargetOrgError as exc:
+        parser.error(str(exc))
     return args
 
 
 def main() -> int:
     args = _arguments()
     if args.sales_only:
-        print(date_synced_sales(args.target_url, args.org_name, dry_run=args.dry_run))
+        print(date_synced_sales(args.target_url, args.org_id, dry_run=args.dry_run))
         return 0
     result = correct_timestamps(
         args.legacy_source,
         args.target_url,
-        args.org_name,
+        args.org_id,
         None if args.skip_np3 else args.np3_manifest,
         disposals_manifest_path=None if args.skip_disposals else args.disposals_manifest,
         production_manifest_path=args.production_manifest,
