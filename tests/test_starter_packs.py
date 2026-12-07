@@ -60,7 +60,7 @@ def test_apply_a_pack_builds_a_chained_workflow_and_requires_abv(org, db):
 
     settings = ComplianceService(db).get_profile(o.id).settings
     assert "cider" in settings["alcohol_product_types"]
-    assert {"pattern": "Packaged cider", "match_type": "exact"} in settings["abv_product_rules"]
+    assert {"match_type": "output", "output_id": steps[-1].outputs[0]["id"]} in settings["abv_product_rules"]
     labels = {c.prompt_label for c in completion_constraints(db, o.id, steps[-1].id)}
     assert "ABV (%)" in labels
     assert "ABV (%)" not in {c.prompt_label for c in completion_constraints(db, o.id, steps[1].id)}

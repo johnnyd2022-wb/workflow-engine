@@ -15,6 +15,7 @@ from app.core.db import db_session
 from app.core.db.models.execution_evidence import EVIDENCE_STATUS_ACTIVE, ExecutionEvidence
 from app.core.db.models.user import User, UserRole
 from app.core.security.permissions import requires_auth, requires_role
+from app.core.services.product_identity import output_labels
 from app.core.utils.log_action import log_action
 from app.features.compliant import product_images
 from app.features.compliant import record_files as record_files_module
@@ -25,14 +26,17 @@ from app.features.compliant.modules.nz_alcohol.live_evidence import source_label
 from app.features.compliant.modules.nz_alcohol.national_programmes import GUIDANCE
 from app.features.compliant.modules.nz_alcohol.np3_audit import evidence_playbook, np3_log_template
 from app.features.compliant.modules.nz_alcohol.workflow_rules import (
+    ABV_OUTPUT_MATCH,
     ABV_RULES_SETTING,
     matching_abv_rule,
     terminal_steps,
+    validate_abv_output_ids,
     validate_abv_rules,
     validate_workflow_settings,
 )
 from app.features.compliant.np3_evidence_pdf import build_np3_evidence_register_pdf
 from app.features.compliant.platform.workflow_rules import workflow_context
+from app.features.compliant.product_profiles import as_uuid
 from app.features.compliant.routes.validation_payloads import (
     ABVRulesInput,
     AlcoholProductInput,
@@ -56,9 +60,7 @@ logger = get_logger(__name__)
 
 api_bp = Blueprint("compliant_api", __name__)
 
-# Excise and stocktake settings live on their own pages, which the main configuration form doesn't
-# send, so a save of that form keeps them. (ABV rules are carried by configuration.js
-# instead, because the Whistlebird replay relies on a PUT replacing them wholesale.)
+# Settings owned by separate forms survive profile updates that omit them.
 _SUBFEATURE_SETTINGS = (
     "excise_frequency",
     "excise_tracking_from",
@@ -533,13 +535,15 @@ def _abv_rules_payload(org_id: UUID) -> dict:
     """Every workflow's final-step outputs, and which ABV rule (if any) covers each one."""
     profile = _service().get_profile(org_id)
     rules = list(((profile.settings or {}) if profile else {}).get(ABV_RULES_SETTING) or [])
+    labels = output_labels(db_session(), org_id)
     candidates = []
     for process, step in terminal_steps(db_session(), org_id):
         for output in step.outputs or []:
             name = str((output or {}).get("name") or "").strip() if isinstance(output, dict) else ""
             if not name:
                 continue
-            rule = matching_abv_rule(name, rules)
+            output_id = as_uuid(output.get("id"))
+            rule = matching_abv_rule(name, rules, output_id)
             candidates.append(
                 {
                     "process_id": str(process.id),
@@ -547,7 +551,9 @@ def _abv_rules_payload(org_id: UUID) -> dict:
                     "is_draft": bool(process.is_draft),
                     "step_id": str(step.id),
                     "step_name": step.name,
+                    "output_id": str(output_id) if output_id else None,
                     "output_name": name,
+                    "output_label": labels.get(str(output.get("id")), name),
                     "matched_rule": rule,
                 }
             )
@@ -575,7 +581,17 @@ def update_abv_rules():
     profile = _service().get_profile(_org_id())
     if profile is None:
         return jsonify({"error": "Configure Compliance before adding ABV rules"}), 409
-    cleaned = [{"pattern": rule["pattern"].strip(), "match_type": rule["match_type"]} for rule in rules]
+    error = validate_abv_output_ids(
+        db_session(), _org_id(), rules, (profile.settings or {}).get(ABV_RULES_SETTING) or []
+    )
+    if error:
+        return jsonify({"error": error}), 400
+    cleaned = [
+        {"match_type": ABV_OUTPUT_MATCH, "output_id": str(as_uuid(rule["output_id"]))}
+        if rule["match_type"] == ABV_OUTPUT_MATCH
+        else {"pattern": rule["pattern"].strip(), "match_type": rule["match_type"]}
+        for rule in rules
+    ]
     _service().upsert_profile(_org_id(), {"settings": {**(profile.settings or {}), ABV_RULES_SETTING: cleaned}})
     log_action("update", "compliance_profile", profile.id, {ABV_RULES_SETTING: len(cleaned)})
     return jsonify(_abv_rules_payload(_org_id())), 200
@@ -589,6 +605,7 @@ def update_profile():
         data = read_json(ComplianceProfileInput).model_dump(mode="json", exclude_unset=True)
     except InvalidInputError as exc:
         return exc.response()
+    preserve_abv_rules = data.pop("preserve_abv_rules", False)
     settings = data.get("settings")
     if settings is not None:
         check_intervals = settings.get("np3_check_review_intervals")
@@ -601,12 +618,23 @@ def update_profile():
             return jsonify({"error": workflow_settings_error}), 400
     if settings is not None:
         # Settings owned by their own screens (ABV rules, excise) survive a save of the
-        # main configuration form, which doesn't send them; they're only changed when a
-        # request includes them.
+        # main configuration form. Replay clients can still replace the ABV rules by
+        # omitting them from a full profile snapshot.
         existing = getattr(_service().get_profile(_org_id()), "settings", None) or {}
+        if ABV_RULES_SETTING in settings:
+            error = validate_abv_output_ids(
+                db_session(), _org_id(), settings[ABV_RULES_SETTING], existing.get(ABV_RULES_SETTING) or []
+            )
+            if error:
+                return jsonify({"error": error}), 400
+            for rule in settings[ABV_RULES_SETTING]:
+                if rule["match_type"] == ABV_OUTPUT_MATCH:
+                    rule["output_id"] = str(as_uuid(rule["output_id"]))
         for key in _SUBFEATURE_SETTINGS:
             if key not in settings and key in existing:
                 settings[key] = existing[key]
+        if preserve_abv_rules and ABV_RULES_SETTING not in settings and ABV_RULES_SETTING in existing:
+            settings[ABV_RULES_SETTING] = existing[ABV_RULES_SETTING]
         data = {**data, "settings": settings}
     profile = _service().upsert_profile(_org_id(), data)
     log_action("update", "compliance_profile", profile.id, {"enabled": profile.enabled})
