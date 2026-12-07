@@ -7694,11 +7694,30 @@
                             "description": "YYYY-MM.",
                             "type": "string"
                           },
+                          "needs_output": {
+                            "description": "The mapping names no workflow output: the row stands alone, its label says so, and units with no batch have no average cost (none is borrowed from a same-named product).",
+                            "type": "boolean"
+                          },
                           "product": {
+                            "description": "The product's label, never an id: its workflow output's name, or \"Workflow – Output\" when two products share a name. A row is one workflow output, never a name.",
                             "type": "string"
+                          },
+                          "product_mapping_id": {
+                            "description": "The Xero product mapping to fix, when needs_output; otherwise null.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           },
                           "revenue": {
                             "description": "Product revenue, ex GST, base currency.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "source_output_id": {
+                            "description": "The workflow output this row is. Null when its Xero mapping names no output yet (needs_output); its library stock is costed with it.",
                             "type": [
                               "string",
                               "null"

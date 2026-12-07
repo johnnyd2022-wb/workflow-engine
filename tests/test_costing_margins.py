@@ -27,8 +27,6 @@ from tests.test_compliant_routes import flask_app  # noqa: F401 -- fixture re-ex
 
 API = "/api/core/costing/margins"
 GIN = "Wildflower"
-from app.features.costing.engine import normalise  # noqa: E402
-
 D = Decimal
 SOLD = date(2026, 10, 7)
 
@@ -124,7 +122,7 @@ def world(db, flask_app):  # noqa: F811
         )
         db.commit()
 
-    yield {"org": org, "client": client, "db": db, "sell": sell, "lot": lot, "allocate": allocate}
+    yield {"org": org, "client": client, "db": db, "sell": sell, "lot": lot, "allocate": allocate, "gin": gin}
 
     db.rollback()
     from app.features.crm.models.sales_return import SalesReturn
@@ -160,7 +158,8 @@ def _enable_alcohol(world):
 
 def _row(world, month="2026-10"):
     body = world["client"].get(f"{API}?from={month}&to={month}").get_json()
-    rows = [r for r in body["rows"] if r["product"] == GIN and r["month"] == month]
+    # The product by identity (NAMEID-MARGINS): a test's own workflow may make another "Wildflower".
+    rows = [r for r in body["rows"] if r["source_output_id"] == str(world["gin"]) and r["month"] == month]
     assert len(rows) == 1, body
     return rows[0]
 
@@ -242,7 +241,8 @@ def test_unallocated_product_average_and_duty_ignore_same_name_raw_material(worl
 
     from app.features.costing.margins import _Costs
 
-    assert _Costs(db, world["org"].id, products={GIN}).any_lot(GIN) is product
+    gin = world["gin"]
+    assert _Costs(db, world["org"].id, outputs={gin}).any_lot(gin) is product
     row = _row(world)
 
     assert D(row["cost"]) == D("40")
@@ -891,24 +891,42 @@ def test_r5_unrelated_products_are_never_primed(world, db):
         for i in range(5)
     ]
     db.commit()
-    costs = _Costs(db, world["org"].id, products={GIN}, sold_lot_ids={sold.id})
+    costs = _Costs(db, world["org"].id, outputs={world["gin"]}, sold_lot_ids={sold.id})
     primed = set(costs.engine._in_flow_cache)
     assert sold.id in primed
     assert not primed & {item.id for item in unrelated}
-    fetched = {item.id for items in costs._lots_by_name.values() for item in items}
+    fetched = {item.id for items in costs._lots.values() for item in items}
     assert not fetched & {item.id for item in unrelated}, "unrelated lots never leave the database"
 
 
-def test_r6_library_stock_and_spacing_still_match_the_product_in_sql(world, db):
+def test_r6_library_stock_counts_as_its_product_by_its_derived_id_not_its_name(world, db):
+    """NAMEID-MARGINS: library stock folds into its bottles by ``library_output_id``, not a name suffix."""
+    from app.core.domain.library_stock import library_output_id
     from app.features.costing.margins import _Costs
     from tests.costing_helpers import lot as make_lot
 
+    gin = world["gin"]
     library = make_lot(
+        db,
+        world["org"].id,
+        "Remainder (mL)",  # any name: identity decides
+        1,
+        "mL",
+        inventory_type="final_product",
+        source_output_id=library_output_id(gin),
+    )
+    named_only = make_lot(
         db, world["org"].id, f"  {GIN.upper()}  - Library stock", 1, "bottles", inventory_type="final_product"
     )
     db.commit()
-    costs = _Costs(db, world["org"].id, products={GIN})
-    assert library.id in {item.id for item in costs._lots_by_name[normalise(GIN)]}
+    costs = _Costs(db, world["org"].id, outputs={gin})
+    lots = {item.id for item in costs._lots[gin]}
+    assert library.id in lots
+    assert named_only.id not in lots, "a lot with no output id is never folded in by its name"
+    # A sale under the library stock's own mapping costs from the same product pool.
+    by_library = _Costs(db, world["org"].id, outputs={library_output_id(gin)}, known_outputs={gin})
+    assert by_library.product_of(library_output_id(gin)) == gin
+    assert library.id in {item.id for item in by_library._lots[gin]}
 
 
 def test_r6_a_lineage_too_big_to_prime_reads_unknown_not_a_500(world, monkeypatch):

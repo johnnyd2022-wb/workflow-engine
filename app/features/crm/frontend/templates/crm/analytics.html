@@ -88,7 +88,7 @@
                 <thead><tr><th>Customer / store</th><th class="sales-analytics__num">Stock units</th><th class="sales-analytics__num">Line revenue</th><th>Products</th></tr></thead>
                 <tbody>
                   <template x-for="row in filteredProductCustomers" :key="row.contact_id">
-                    <tr><td class="sales-analytics__product-name" x-text="row.contact_name"></td><td class="sales-analytics__num" x-text="formatUnits(row.total_units)"></td><td class="sales-analytics__num" x-text="formatCurrency(row.line_revenue)"></td><td><details class="sales-analytics__row-details"><summary x-text="row.products.length + (row.products.length === 1 ? ' product' : ' products')"></summary><ul><template x-for="item in row.products" :key="item.product_name"><li x-text="formatProductBreakdown(item)"></li></template></ul></details></td></tr>
+                    <tr><td class="sales-analytics__product-name" x-text="row.contact_name"></td><td class="sales-analytics__num" x-text="formatUnits(row.total_units)"></td><td class="sales-analytics__num" x-text="formatCurrency(row.line_revenue)"></td><td><details class="sales-analytics__row-details"><summary x-text="row.products.length + (row.products.length === 1 ? ' product' : ' products')"></summary><ul><template x-for="item in row.products" :key="item.source_output_id || item.product_mapping_id"><li x-text="formatProductBreakdown(item)"></li></template></ul></details></td></tr>
                   </template>
                 </tbody>
               </table>
@@ -101,7 +101,7 @@
               <table class="crm-table crm-table--compact sales-analytics__table">
                 <thead><tr><th>Product</th><th class="sales-analytics__num">Stock units</th><th class="sales-analytics__num">Line revenue</th><th>Stores</th></tr></thead>
                 <tbody>
-                  <template x-for="row in productSales.products" :key="row.product_name">
+                  <template x-for="row in productSales.products" :key="row.source_output_id || row.product_mapping_id">
                     <tr><td class="sales-analytics__product-name" x-text="row.product_name"></td><td class="sales-analytics__num" x-text="formatUnits(row.total_units)"></td><td class="sales-analytics__num" x-text="formatCurrency(row.line_revenue)"></td><td><details class="sales-analytics__row-details"><summary x-text="row.customers.length + (row.customers.length === 1 ? ' customer / store' : ' customers / stores')"></summary><ul><template x-for="store in row.customers" :key="store.contact_id"><li><span x-text="store.contact_name"></span>: <span x-text="formatStoreBreakdown(store)"></span></li></template></ul></details></td></tr>
                   </template>
                 </tbody>
