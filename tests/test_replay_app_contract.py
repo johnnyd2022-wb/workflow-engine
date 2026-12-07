@@ -190,7 +190,14 @@ def replay_env(db, flask_app):
     replay_client = replay.ReplayClient(BASE_URL)
     replay_client.session = _WsgiSession(raw_client)
 
-    yield {"email": email, "user_id": user_id, "replay_client": replay_client, "raw_client": raw_client}
+    yield {
+        "email": email,
+        "user_id": user_id,
+        "org_id": org_id,
+        "org_name": org.name,
+        "replay_client": replay_client,
+        "raw_client": raw_client,
+    }
 
     db.rollback()
     db.query(Organisation).filter(Organisation.id == org_id).delete(synchronize_session=False)
@@ -210,7 +217,9 @@ def test_csrf_protects_business_routes_and_the_replay_handshake_satisfies_it(rep
     assert "CSRF" in without_token.get_data(as_text=True)
 
     # login() needs no token (`/auth/*` is CSRF-exempt) and must find the meta tag on /core/dashboard.
-    replay_client.login(replay_env["email"], DEFAULT_TEST_PASSWORD)
+    replay_client.login(
+        replay_env["email"], DEFAULT_TEST_PASSWORD, replay_env["org_id"], expected_org_name=replay_env["org_name"]
+    )
 
     # With the token (and the Referer Flask-WTF demands over HTTPS) the request clears the CSRF
     # layer and is rejected by the route's own validation. Match that JSON error rather than the
@@ -228,7 +237,9 @@ def test_replay_client_refuses_an_account_with_2fa_enabled(db, replay_env):
     # ReplayClient's message always starts "login failed or requires 2FA", so match the
     # response it echoes: a wrong password, a lockout or a 429 must not satisfy this test.
     with pytest.raises(replay.ReplayRejectedError, match=r'requires 2FA: 200 \{"requires_2fa":\s*true'):
-        replay_env["replay_client"].login(replay_env["email"], DEFAULT_TEST_PASSWORD)
+        replay_env["replay_client"].login(
+            replay_env["email"], DEFAULT_TEST_PASSWORD, replay_env["org_id"], expected_org_name=replay_env["org_name"]
+        )
 
 
 # --- 4-6. trials, consumption and customs go through ordinary, existing routes ---------
@@ -236,13 +247,13 @@ def test_replay_client_refuses_an_account_with_2fa_enabled(db, replay_env):
 
 @pytest.fixture
 def replay_tenant(db, replay_env):
-    """`replay_env` plus its org id, and teardown of the Core rows a test seeds there.
+    """`replay_env` with teardown of the Core rows a test seeds there.
 
     Executions, steps and inventory reference each other, so deleting the Organisation
     (which `replay_env` does afterwards) is not enough on its own.
     """
-    org_id = db.get(User, replay_env["user_id"]).org_id
-    yield {**replay_env, "org_id": org_id}
+    org_id = replay_env["org_id"]
+    yield replay_env
     db.rollback()
     process_ids = [pid for (pid,) in db.query(Process.id).filter(Process.org_id == org_id)]
     execution_ids = [eid for (eid,) in db.query(Execution.id).filter(Execution.org_id == org_id)]
@@ -347,7 +358,12 @@ def test_completing_a_step_through_the_replay_client_debits_the_item_its_input_n
     db.commit()
     stock_id, execution_id = stock.id, execution.id
 
-    replay_tenant["replay_client"].login(replay_tenant["email"], DEFAULT_TEST_PASSWORD)
+    replay_tenant["replay_client"].login(
+        replay_tenant["email"],
+        DEFAULT_TEST_PASSWORD,
+        replay_tenant["org_id"],
+        expected_org_name=replay_tenant["org_name"],
+    )
     replay_tenant["replay_client"].post(
         f"/api/core/executions/{execution_id}/steps/{step_id}/complete",
         {
@@ -389,7 +405,12 @@ def test_a_customs_lodgement_the_replay_builds_clears_the_compliant_records_rout
     execution_id = str(execution.id)
 
     client = replay_tenant["replay_client"]
-    client.login(replay_tenant["email"], DEFAULT_TEST_PASSWORD)
+    client.login(
+        replay_tenant["email"],
+        DEFAULT_TEST_PASSWORD,
+        replay_tenant["org_id"],
+        expected_org_name=replay_tenant["org_name"],
+    )
     client.put(
         "/api/compliant/profile",
         {
