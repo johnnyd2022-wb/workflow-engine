@@ -19,6 +19,7 @@ from app.core.db.repositories.organisation_repo import OrganisationRepository
 from app.core.db.repositories.user_repo import UserRepository
 from app.core.security.auth_service import auth_stamp
 from app.core.security.tenant_scope import activate_request_org_id, clear_request_org_id, unscoped
+from app.features.session_revocation.services.session_ids import session_is_revoked
 from app.observability import get_logger
 
 LOGGER = get_logger(__name__)
@@ -204,6 +205,14 @@ def setup_tenant_context(app):
                     "session_ended_by_password_change" if current is not None else "session_ended_unstamped",
                     user_id=str(user_uuid),
                 )
+                session.clear()  # nosemgrep: bize-session-clear-without-rotate
+                session.modified = True
+                abort(401, "Session expired or account is unavailable")
+
+            # FLAKE-LOGOUT-E2E: a session that was signed out is over, even when a copy of its cookie
+            # comes back (a request in flight at logout writes one back as it finishes).
+            if session_is_revoked(db, user.org_id, user.id):
+                LOGGER.info("session_ended_revoked", user_id=str(user_uuid))
                 session.clear()  # nosemgrep: bize-session-clear-without-rotate
                 session.modified = True
                 abort(401, "Session expired or account is unavailable")

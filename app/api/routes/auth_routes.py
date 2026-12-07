@@ -59,6 +59,7 @@ from app.features.passkeys.routes.pending_login import (
     start_pending_login,
 )
 from app.features.passkeys.services.factors import passkey_count
+from app.features.session_revocation.services.session_ids import revoke_current_session
 from app.observability import get_logger, start_span, traced
 from app.ui.legal import TERMS_VERSION
 from app.utils.request_validation import InvalidInputError, read_json
@@ -765,6 +766,9 @@ def logout():
     # session with nothing re-established afterward (AC9) — there's no "session.permanent"
     # to preserve because no new authenticated session data is written back.
     revoke_pending_login(db_session())
+    # Clearing the cookie is not enough on its own: it is signed, so any copy taken before now
+    # (a request still in flight writes one back as it finishes) would still sign the person in.
+    revoke_current_session(db_session())
     session.clear()  # nosemgrep: bize-session-clear-without-rotate
     session.modified = True  # Explicitly mark session as modified to ensure cookie is cleared
 
