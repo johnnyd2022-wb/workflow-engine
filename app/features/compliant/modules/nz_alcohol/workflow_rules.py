@@ -12,6 +12,7 @@ from app.core.db.models.process import Process
 from app.core.db.models.step import Step
 from app.features.compliant.models import ComplianceProfile
 from app.features.compliant.platform.workflow_rules import WorkflowConstraint, WorkflowRule
+from app.features.compliant.product_profiles import as_uuid
 
 _CAPTURE_MODES: Final = {"off", "recommended", "required"}
 _NP3_EVIDENCE_RULE_ID: Final = "nz-alcohol.np3.execution-evidence"
@@ -22,8 +23,13 @@ _NZ_ALCOHOL_EVIDENCE_RULE_ID: Final = "nz-alcohol.execution-evidence"
 # case-insensitive rule shape the CRM uses to map Xero items to products, so a broad
 # "contains" phrase also covers workflows created later. A matched final step gets a
 # required ABV field, enforced by Core at completion.
+#
+# A rule may instead name one workflow output by its id (``{"match_type": "output",
+# "output_id": ...}``): a ticked product and a starter pack's final product are that output,
+# whatever it is called now or later, and never another output that shares its name.
 ABV_RULES_SETTING: Final = "abv_product_rules"
 ABV_MATCH_TYPES: Final = ("exact", "contains")
+ABV_OUTPUT_MATCH: Final = "output"
 ABV_PROMPT_LABEL: Final = "ABV (%)"
 _ABV_RULE_ID: Final = "nz-alcohol.abv-required"
 _ABV_MAX_RULES: Final = 100
@@ -36,6 +42,14 @@ def validate_abv_rules(rules: Any) -> str | None:
         return f"{ABV_RULES_SETTING} can hold at most {_ABV_MAX_RULES} rules"
     seen: set[tuple[str, str]] = set()
     for rule in rules:
+        if isinstance(rule, dict) and rule.get("match_type") == ABV_OUTPUT_MATCH:
+            if set(rule) != {"match_type", "output_id"} or as_uuid(rule.get("output_id")) is None:
+                return f"an output {ABV_RULES_SETTING} entry must be an object with match_type and an output_id"
+            key = (ABV_OUTPUT_MATCH, str(as_uuid(rule["output_id"])))
+            if key in seen:
+                return f"{ABV_RULES_SETTING} has a duplicate output rule"
+            seen.add(key)
+            continue
         if not isinstance(rule, dict) or set(rule) - {"pattern", "match_type"}:
             return f"each {ABV_RULES_SETTING} entry must be an object with pattern and match_type"
         pattern = rule.get("pattern")
@@ -60,8 +74,23 @@ def validate_workflow_settings(settings: dict) -> str | None:
     return None
 
 
-def matching_abv_rule(output_name: str, rules: list[dict]) -> dict | None:
-    """The first rule matching this output name, case-insensitively; exact beats contains."""
+def matching_abv_rule(output_name: str, rules: list[dict], output_id=None) -> dict | None:
+    """The rule covering this output: one naming its id, else exact name, else a contained phrase.
+
+    Name rules compare case-insensitively. An output rule matches only the output with that id.
+    """
+    wanted = as_uuid(output_id)
+    if wanted is not None:
+        by_id = next(
+            (
+                rule
+                for rule in rules
+                if rule.get("match_type") == ABV_OUTPUT_MATCH and as_uuid(rule.get("output_id")) == wanted
+            ),
+            None,
+        )
+        if by_id is not None:
+            return by_id
     name = (output_name or "").strip().casefold()
     if not name:
         return None
@@ -77,8 +106,13 @@ def matching_abv_rule(output_name: str, rules: list[dict]) -> dict | None:
     )
 
 
-def _output_names(step: Step) -> list[str]:
-    return [str(output.get("name") or "").strip() for output in (step.outputs or []) if isinstance(output, dict)]
+def _outputs(step: Step) -> list[tuple[str, object]]:
+    """(name, id) of each of the step's outputs."""
+    return [
+        (str(output.get("name") or "").strip(), output.get("id"))
+        for output in (step.outputs or [])
+        if isinstance(output, dict)
+    ]
 
 
 def terminal_steps(session: Session, org_id: UUID) -> list[tuple[Process, Step]]:
@@ -106,6 +140,25 @@ def terminal_steps(session: Session, org_id: UUID) -> list[tuple[Process, Step]]
     )
 
 
+def validate_abv_output_ids(session: Session, org_id: UUID, rules: list[dict], existing: list[dict]) -> str | None:
+    """Check new output rules against the organisation's current final steps.
+
+    Existing IDs can stay in the configuration after a workflow edit or deletion.
+    """
+    selected = {as_uuid(rule["output_id"]) for rule in rules if rule["match_type"] == ABV_OUTPUT_MATCH}
+    selected.difference_update(
+        as_uuid(rule.get("output_id")) for rule in existing if rule.get("match_type") == ABV_OUTPUT_MATCH
+    )
+    if not selected:
+        return None
+    available = {
+        as_uuid(output_id) for _, step in terminal_steps(session, org_id) for name, output_id in _outputs(step) if name
+    }
+    if selected - available:
+        return "Choose final products from your own workflows for ABV rules."
+    return None
+
+
 def _abv_required_for_step(session: Session, org_id: UUID, step_id: UUID, rules: list[dict]) -> bool:
     step = session.query(Step).filter(Step.org_id == org_id, Step.id == step_id).one_or_none()
     if step is None:
@@ -123,7 +176,7 @@ def _abv_required_for_step(session: Session, org_id: UUID, step_id: UUID, rules:
     )
     if later is not None:
         return False
-    return any(matching_abv_rule(name, rules) for name in _output_names(step))
+    return any(matching_abv_rule(name, rules, output_id) for name, output_id in _outputs(step))
 
 
 def _abv_rule() -> WorkflowRule:

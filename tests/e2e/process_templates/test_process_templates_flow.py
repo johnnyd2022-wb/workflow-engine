@@ -233,3 +233,31 @@ def test_ac7_second_org_cannot_reach_a_template_sourced_process(cross_tenant_pag
     # Org B, a total stranger to org A, gets 404 -- not 403, so existence isn't leaked.
     cross_resp = page_b.request.get(f"/api/core/processes/{process_id}")
     assert cross_resp.status == 404
+
+
+# --------------------------------------------------------------------------------------
+# NAMEID-STARTER-PACK: a pack finds its own workflow by id, whatever it is called now.
+# --------------------------------------------------------------------------------------
+
+
+def test_using_a_pack_again_after_a_rename_names_the_renamed_workflow(compliant_page: Page):
+    page = compliant_page
+    first = page.request.post("/api/core/process-templates/starter-packs/cider/apply", headers=csrf_headers(page))
+    assert first.status == 201, first.text()
+    process_id = first.json()["process_id"]
+    renamed = page.request.put(
+        f"/api/core/processes/{process_id}", data={"name": "Orchard cider"}, headers=csrf_headers(page)
+    )
+    assert renamed.status == 200, renamed.text()
+
+    page.goto("/core/flows/create/template-catalog")
+    card = page.locator(".pt-pack-card").filter(has_text="Cider: fruit to package")
+    card.get_by_role("button", name="Use this pack").click()
+    modal = page.locator("[data-pt-preview-modal]")
+    expect(modal.get_by_role("heading", level=2)).to_have_text("Orchard cider is already in your workflows")
+    expect(modal.get_by_role("link", name="Review the workflow")).to_have_attribute(
+        "href", f"/core/flows/create/summary?id={process_id}"
+    )
+    names = [p["name"] for p in page.request.get("/api/core/processes").json().get("processes", [])]
+    assert names.count("Orchard cider") == 1 and "Cider: fruit to package" not in names
+    assert_clean_page(page)
