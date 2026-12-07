@@ -24,6 +24,7 @@ from app.features.compliant.modules.nz_alcohol.catalogue import capture_requirem
 from app.features.compliant.modules.nz_alcohol.national_programmes import GUIDANCE
 from app.features.compliant.modules.nz_alcohol.np3_audit import evidence_playbook, np3_log_template
 from app.features.compliant.modules.nz_alcohol.workflow_rules import (
+    ABV_OUTPUT_MATCH,
     ABV_RULES_SETTING,
     matching_abv_rule,
     terminal_steps,
@@ -32,6 +33,7 @@ from app.features.compliant.modules.nz_alcohol.workflow_rules import (
 )
 from app.features.compliant.np3_evidence_pdf import build_np3_evidence_register_pdf
 from app.features.compliant.platform.workflow_rules import workflow_context
+from app.features.compliant.product_profiles import as_uuid
 from app.features.compliant.routes.validation_payloads import (
     ABVRulesInput,
     AlcoholProductInput,
@@ -520,7 +522,8 @@ def _abv_rules_payload(org_id: UUID) -> dict:
             name = str((output or {}).get("name") or "").strip() if isinstance(output, dict) else ""
             if not name:
                 continue
-            rule = matching_abv_rule(name, rules)
+            output_id = as_uuid(output.get("id"))
+            rule = matching_abv_rule(name, rules, output_id)
             candidates.append(
                 {
                     "process_id": str(process.id),
@@ -528,6 +531,7 @@ def _abv_rules_payload(org_id: UUID) -> dict:
                     "is_draft": bool(process.is_draft),
                     "step_id": str(step.id),
                     "step_name": step.name,
+                    "output_id": str(output_id) if output_id else None,
                     "output_name": name,
                     "matched_rule": rule,
                 }
@@ -556,7 +560,12 @@ def update_abv_rules():
     profile = _service().get_profile(_org_id())
     if profile is None:
         return jsonify({"error": "Configure Compliance before adding ABV rules"}), 409
-    cleaned = [{"pattern": rule["pattern"].strip(), "match_type": rule["match_type"]} for rule in rules]
+    cleaned = [
+        {"match_type": ABV_OUTPUT_MATCH, "output_id": str(as_uuid(rule["output_id"]))}
+        if rule["match_type"] == ABV_OUTPUT_MATCH
+        else {"pattern": rule["pattern"].strip(), "match_type": rule["match_type"]}
+        for rule in rules
+    ]
     _service().upsert_profile(_org_id(), {"settings": {**(profile.settings or {}), ABV_RULES_SETTING: cleaned}})
     log_action("update", "compliance_profile", profile.id, {ABV_RULES_SETTING: len(cleaned)})
     return jsonify(_abv_rules_payload(_org_id())), 200

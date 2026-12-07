@@ -134,6 +134,53 @@ def test_the_visit_section_follows_the_programme(clients, browser):  # noqa: F81
         page.close()
 
 
+def test_ticking_a_product_for_abv_ticks_that_output_not_its_namesakes(clients, browser, db):  # noqa: F811
+    # A tick saved an exact-name rule, so ticking one workflow's "Gin" also required ABV on
+    # every other workflow's "Gin" (NAMEID-STARTER-PACK). A tick is that output, by its id.
+    from uuid import uuid4
+
+    from app.core.db.repositories.process_repo import ProcessRepository
+    from tests.dag_traversal_helpers import clear_org_synthetic_data
+
+    org, client, _, _ = clients
+    _set_up(client)
+    repo = ProcessRepository(db)
+    output_ids = {}
+    for workflow in ("Gin still", "Gin trial"):
+        process = repo.create_process(org_id=org.id, name=workflow)
+        output_ids[workflow] = str(uuid4())
+        repo.add_step(
+            process_id=process.id,
+            org_id=org.id,
+            step_number=1,
+            position=1000,
+            name="Bottle",
+            outputs=[{"id": output_ids[workflow], "name": "Gin", "quantity": 1, "unit": "units"}],
+        )
+    db.commit()
+    page = _open(browser, client)
+    try:
+        abv = page.locator("#abv")
+        still = abv.locator("label.cs-abv").filter(has_text="Gin still").get_by_role("checkbox")
+        trial = abv.locator("label.cs-abv").filter(has_text="Gin trial").get_by_role("checkbox")
+        still.check()
+        expect(trial).not_to_be_checked()
+        abv.get_by_role("button", name="Save").click()
+        expect(abv.locator("[data-cs-saved]")).to_have_text("Saved.")
+        rules = _settings(client)["abv_product_rules"]
+        assert rules == [{"match_type": "output", "output_id": output_ids["Gin still"]}]
+        expect(still).to_be_checked()
+        expect(trial).not_to_be_checked()
+        still.uncheck()
+        abv.get_by_role("button", name="Save").click()
+        expect(abv.locator("[data-cs-saved]")).to_have_text("Saved.")
+        assert _settings(client)["abv_product_rules"] == []
+    finally:
+        page.close()
+        clear_org_synthetic_data(db, org.id)
+        db.commit()
+
+
 @pytest.mark.parametrize("width", [390, 1440, 1920], ids=["phone", "laptop", "wall"])
 def test_the_page_fits_without_sideways_scroll(clients, browser, width):  # noqa: F811
     _, client, _, _ = clients

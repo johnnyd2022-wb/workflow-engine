@@ -49,7 +49,7 @@
   function fill(name) {
     var f = form(name);
     if (name === 'abv') {
-      abv.draft = abv.saved.map(function (rule) { return { pattern: rule.pattern, match_type: rule.match_type }; });
+      abv.draft = abv.saved.map(copyAbvRule);
       renderAbv();
       return;
     }
@@ -126,8 +126,16 @@
       return ok;
     });
   }
-  // ABV rules apply to workflow outputs; exact exclusions take priority over phrases.
-  function abvKey(rule) { return rule.match_type + ':' + rule.pattern.trim().toLowerCase(); }
+  // ABV rules apply to workflow outputs: a ticked output by its id (never its name, which
+  // another workflow may share), older ticks by exact name, and phrases by "contains".
+  function copyAbvRule(rule) {
+    return rule.match_type === 'output' ? { match_type: 'output', output_id: rule.output_id } : { pattern: rule.pattern, match_type: rule.match_type };
+  }
+  function abvKey(rule) { return rule.match_type === 'output' ? 'output:' + rule.output_id : rule.match_type + ':' + rule.pattern.trim().toLowerCase(); }
+  function isTicked(rule, candidate) {
+    if (rule.match_type === 'output') return Boolean(candidate.output_id) && rule.output_id === candidate.output_id;
+    return rule.match_type === 'exact' && rule.pattern.trim().toLowerCase() === candidate.output_name.trim().toLowerCase();
+  }
   function abvMatch(rules, name) {
     var lowered = String(name || '').trim().toLowerCase();
     if (!lowered) return null;
@@ -150,16 +158,16 @@
       label.className = 'cs-abv';
       var box = document.createElement('input');
       box.type = 'checkbox';
-      var hasExact = abv.draft.some(function (rule) { return rule.match_type === 'exact' && rule.pattern.trim().toLowerCase() === candidate.output_name.trim().toLowerCase(); });
-      var byPhrase = !hasExact && abvMatch(abv.draft, candidate.output_name);
+      var listed = abv.draft.some(function (rule) { return isTicked(rule, candidate); });
+      var byPhrase = !listed && abvMatch(abv.draft, candidate.output_name);
       // Covered by a phrase: ticked but locked. Untick by removing the phrase, or the box
       // would contradict what applies.
-      box.checked = hasExact || Boolean(byPhrase);
+      box.checked = listed || Boolean(byPhrase);
       box.disabled = Boolean(byPhrase);
       box.addEventListener('change', function () {
-        var rule = { pattern: candidate.output_name, match_type: 'exact' };
+        var rule = candidate.output_id ? { match_type: 'output', output_id: candidate.output_id } : { pattern: candidate.output_name, match_type: 'exact' };
         if (box.checked) { if (!abv.draft.some(function (r) { return abvKey(r) === abvKey(rule); })) abv.draft.push(rule); }
-        else abv.draft = abv.draft.filter(function (r) { return abvKey(r) !== abvKey(rule); });
+        else abv.draft = abv.draft.filter(function (r) { return !isTicked(r, candidate); });
         renderAbv();
       });
       var text = document.createElement('span');
@@ -196,7 +204,7 @@
     phrases.hidden = !phrases.children.length;
   }
   function abvLoad(body) {
-    abv.saved = (body.rules || []).map(function (rule) { return { pattern: rule.pattern, match_type: rule.match_type }; });
+    abv.saved = (body.rules || []).map(copyAbvRule);
     abv.candidates = body.candidates || [];
     // Settings are replaced wholesale on a profile save, so the profile carries the rules too.
     saved.settings.abv_product_rules = abv.saved.slice();
