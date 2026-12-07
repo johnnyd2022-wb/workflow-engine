@@ -91,6 +91,14 @@
               <fieldset class="sales-returns-pending__came-back">
                 <legend>Goods came back</legend>
                 <p class="sales-returns-pending__hint" x-show="hasReturned(item)" x-text="returnedHint(item)"></p>
+                <p class="sales-returns-pending__hint" x-show="item.needs_customer" x-cloak>Xero didn't say which customer this credit is for. Choose them so the return lands in the right history and recall list.</p>
+                <p class="sales-returns-pending__hint" x-show="item.needs_customer && item.customer_choices.length === 0" x-cloak>There are no customers in Biz-E yet. Sync Xero or add the customer under Customers, then record this return.</p>
+                <label class="sales-returns-pending__note-label" x-show="item.needs_customer" x-cloak><span>Customer</span>
+                  <select :aria-label="'Customer who sent back ' + item.product_name" x-model="returnForms[item.line_id].contact_id" @change="clearNoReturnError(item.line_id)">
+                    <option value="">Choose who sent it back</option>
+                    <template x-for="choice in item.customer_choices" :key="choice.id"><option :value="choice.id" x-text="choice.label"></option></template>
+                  </select>
+                </label>
                 <div class="sales-returns-pending__fields">
                   <label><span>How many</span><input type="number" min="0" step="any" inputmode="decimal" :aria-label="'How many ' + item.product_name + ' came back'" x-model="returnForms[item.line_id].quantity"></label>
                   <label><span>Condition</span>

@@ -151,6 +151,17 @@ def test_opening_a_recall_scopes_customers_and_holds_the_stock(db, org_a, admin_
     assert recall["holds_placed"] == 1
 
 
+def test_same_name_customers_each_need_a_recall_notice(db, org_a, admin_client, world):
+    db.query(XeroContact).filter_by(org_id=org_a.id, name="Harbour Bar").one().name = "Kererū Bottle Store"
+    db.commit()
+
+    response = _open(admin_client, world)
+    assert response.status_code == 201, response.get_json()
+    recall = response.get_json()["recall"]
+    assert len(recall["contacts"]) == 2
+    assert "Send the drafted notice to 2 customer(s)" in recall["case"]["next_action"]
+
+
 def test_lots_made_from_it_are_held_too_and_sold_out_ones_are_not(db, org_a, admin_client, world, monkeypatch):
     from app.features.traceability import dagtraversal
 
