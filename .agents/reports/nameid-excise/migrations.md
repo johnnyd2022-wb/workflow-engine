@@ -1,6 +1,6 @@
 # NAMEID-EXCISE: migration report
 
-## `nameid_excise_001` (down_revision `nameid_fifo_backfill_001`)
+## `nameid_excise_001` (down_revision `passkeys_001`, re-chained after !800 merged)
 
 - **Tables touched:** creates `nameid_excise_backfill` (profile_id PK, org_id FK → organisations ON
   DELETE CASCADE, old/new process_id, old/new output_id). Fills NULL

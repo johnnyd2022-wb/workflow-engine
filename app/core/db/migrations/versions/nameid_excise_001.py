@@ -1,7 +1,7 @@
 """NAMEID-EXCISE: a Customs product profile is its workflow output, one profile per output.
 
 Revision ID: nameid_excise_001
-Revises: nameid_fifo_backfill_001
+Revises: passkeys_001
 Create Date: 2026-12-07
 
 Excise, LAL reconciliation, costing's litres split, tastings and CCA movements now find a lot's
@@ -37,7 +37,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "nameid_excise_001"
-down_revision = "nameid_fifo_backfill_001"
+down_revision = "passkeys_001"
 branch_labels = None
 depends_on = None
 
