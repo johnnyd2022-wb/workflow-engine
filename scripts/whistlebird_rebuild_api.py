@@ -171,7 +171,13 @@ def rebuild(args: argparse.Namespace) -> dict[str, Any]:
             args.target_url, args.org_id, args.admin_email, password=args.admin_password
         )
     client = replay.ReplayClient(args.base_url, verify_tls=not args.insecure)
-    client.login(args.admin_email, args.admin_password, args.org_id)
+    engine = create_engine(args.target_url)
+    try:
+        with engine.connect() as connection:
+            org_name = wm.target_org_name(connection, args.org_id)
+    finally:
+        engine.dispose()
+    client.login(args.admin_email, args.admin_password, args.org_id, expected_org_name=org_name)
     if not args.resume:
         report["reset"] = wm.reset_target_org(
             args.target_url,

@@ -292,8 +292,15 @@ def test_replay_marks_unbottled_vat_as_not_applicable_for_required_batch_prompt(
     assert replay._batch_number_prompt_value(None) == "Not applicable — no bottled output recorded"
 
 
-@pytest.mark.parametrize("same_org", [True, False])
-def test_replay_login_checks_the_authenticated_organisation(monkeypatch, same_org):
+@pytest.mark.parametrize(
+    ("same_org", "api_name", "error"),
+    [
+        (True, "Renamed tenant", None),
+        (False, "Renamed tenant", "does not match --org-id"),
+        (True, "Old tenant name", "differs from the selected database organisation"),
+    ],
+)
+def test_replay_login_checks_the_authenticated_organisation(monkeypatch, same_org, api_name, error):
     requested = uuid4()
     actual = requested if same_org else uuid4()
     client = replay.ReplayClient("https://localhost:8001")
@@ -302,18 +309,18 @@ def test_replay_login_checks_the_authenticated_organisation(monkeypatch, same_or
         client.session,
         "get",
         lambda url, **_kw: (
-            SimpleNamespace(status_code=200, json=lambda: {"organisation": {"id": str(actual)}})
+            SimpleNamespace(status_code=200, json=lambda: {"organisation": {"id": str(actual), "name": api_name}})
             if url.endswith("/auth/me")
             else SimpleNamespace(text='<meta name="csrf-token" content="fake-token">')
         ),
     )
 
-    if same_org:
-        client.login("admin@example.test", "test-password", requested)
+    if error is None:
+        client.login("admin@example.test", "test-password", requested, expected_org_name="Renamed tenant")
         assert client._headers()["X-CSRFToken"] == "fake-token"
     else:
-        with pytest.raises(replay.ReplayRejectedError, match="does not match --org-id"):
-            client.login("admin@example.test", "test-password", requested)
+        with pytest.raises(replay.ReplayRejectedError, match=error):
+            client.login("admin@example.test", "test-password", requested, expected_org_name="Renamed tenant")
         assert client._csrf_token is None
 
 

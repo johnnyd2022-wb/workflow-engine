@@ -239,7 +239,7 @@ def main(argv: list[str] | None = None) -> int:
             engine = create_engine(args.target_url)
             try:
                 with engine.connect() as connection:
-                    wm.target_org_name(connection, args.org_id)
+                    org_name = wm.target_org_name(connection, args.org_id)
             finally:
                 engine.dispose()
             password = os.environ.get(args.admin_password_env) or wm._keepass_password(
@@ -247,7 +247,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             client = replay.ReplayClient(args.base_url, verify_tls=not args.insecure)
             try:
-                client.login(args.admin_email, password, args.org_id)
+                client.login(args.admin_email, password, args.org_id, expected_org_name=org_name)
                 report["replay"] = replay_suppliers(client, manifest)
             except replay.ReplayRejectedError as exc:
                 raise SuppliersReplayError(str(exc)) from exc

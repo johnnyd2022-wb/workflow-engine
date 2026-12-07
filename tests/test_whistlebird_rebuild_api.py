@@ -47,6 +47,8 @@ def steps(monkeypatch, tmp_path):
     monkeypatch.setattr(rebuild_api, "check_replay_plan", lambda *_a, **_k: [])
     # The org-id interlock reads the target database; it has its own tests below.
     monkeypatch.setattr(rebuild_api, "target_org_problems", lambda *_a, **_k: [])
+    monkeypatch.setattr(rebuild_api, "create_engine", lambda _url: _FakeEngine())
+    monkeypatch.setattr(wm, "target_org_name", lambda *_a: "Whistlebird Ltd")
     monkeypatch.setattr(np3, "np3_unsnapshotted", lambda *_a, **_k: [])
     monkeypatch.setattr(wm, "ensure_target_org_admin", record("tenant"))
     monkeypatch.setattr(wm, "sync_whistlebird_admin_password", record("password"))
@@ -109,8 +111,9 @@ def test_confirmed_rebuild_runs_the_documented_path_in_order(steps):
 
 def test_wrong_api_organisation_stops_before_reset(steps, monkeypatch):
     class WrongOrgClient:
-        def login(self, _email, _password, org_id):
+        def login(self, _email, _password, org_id, *, expected_org_name):
             assert org_id == ORG_ID
+            assert expected_org_name == "Whistlebird Ltd"
             raise rebuild_api.replay.ReplayRejectedError("wrong API organisation")
 
     monkeypatch.setattr(rebuild_api.replay, "ReplayClient", lambda *_a, **_k: WrongOrgClient())

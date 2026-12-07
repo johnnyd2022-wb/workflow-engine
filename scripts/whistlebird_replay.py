@@ -139,7 +139,7 @@ class ReplayClient:
             urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
         self._csrf_token: str | None = None
 
-    def login(self, email: str, password: str, org_id: UUID) -> None:
+    def login(self, email: str, password: str, org_id: UUID, *, expected_org_name: str) -> None:
         self._csrf_token = None
         response = self.session.post(
             f"{self.base_url}/auth/login",
@@ -152,6 +152,11 @@ class ReplayClient:
         if not isinstance(current_org, dict) or current_org.get("id") != str(org_id):
             self.session.cookies.clear()
             raise ReplayRejectedError("The authenticated API organisation does not match --org-id")
+        # A copied database can share the UUID. A name change on either side makes
+        # this mismatch visible before replaying into the other environment.
+        if current_org.get("name") != expected_org_name:
+            self.session.cookies.clear()
+            raise ReplayRejectedError("The API organisation name differs from the selected database organisation")
         # "/" is the public marketing page and carries no CSRF meta tag; the SPA shell
         # (with it) only renders behind auth, at /core/dashboard.
         page = self.session.get(f"{self.base_url}/core/dashboard", timeout=30)
@@ -1024,7 +1029,7 @@ def run_replay(
     engine = create_engine(target_url)
     try:
         with engine.connect() as conn:
-            wm.target_org_name(conn, org_id)
+            org_name = wm.target_org_name(conn, org_id)
             wm.workflow_process_ids(conn, org_id)
     except wm.TargetOrgError as exc:
         raise ReplayRejectedError(str(exc)) from exc
@@ -1035,7 +1040,7 @@ def run_replay(
     client = authenticated_client
     if client is None:
         client = ReplayClient(base_url, verify_tls=verify_tls)
-        client.login(admin_email, admin_password, org_id)
+        client.login(admin_email, admin_password, org_id, expected_org_name=org_name)
 
     counts = {"issued": 0, "skipped": 0, "total": len(events)}
     with _evidence_requirement_lifted(client, store):
