@@ -400,11 +400,14 @@ def _overview(client):
 def test_sales_overview_is_identical_cached_and_uncached_and_tracks_each_new_table(db, org, be_cache, monkeypatch):  # noqa: F811
     from decimal import Decimal
 
+    from app.core.db.models.step import Step
     from app.features.crm.models.product_mapping import ProductMapping
     from app.features.crm.models.xero_contact import XeroContact
     from app.features.crm.models.xero_invoice import XeroInvoice
     from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
+    from tests.product_outputs import declare_output
 
+    output_id = declare_output(db, org.id, "House Gin")
     contact = XeroContact(org_id=org.id, source="bize", name="Cust A")
     db.add(contact)
     db.flush()
@@ -494,12 +497,29 @@ def test_sales_overview_is_identical_cached_and_uncached_and_tracks_each_new_tab
     )
     changed(
         lambda: db.add(
-            ProductMapping(org_id=org.id, xero_description_pattern="Gin 700ml", biz_e_product_name="House Gin")
+            ProductMapping(
+                org_id=org.id,
+                xero_description_pattern="Gin 700ml",
+                biz_e_product_name="House Gin",
+                biz_e_source_output_id=output_id,
+            )
         )
     )
     changed(
         lambda: db.query(XeroContact).filter(XeroContact.id == contact.id).update({"email_address": "a@example.test"})
     )
+    before = _overview(client)
+    snapshot = metrics.snapshot()
+    step = db.query(Step).filter(Step.org_id == org.id).one()
+    step.outputs = [{**output, "name": "Renamed Gin"} for output in step.outputs]
+    db.commit()
+    after = _overview(client)
+    assert before["top_products"][0]["description"] == "House Gin"
+    assert after["top_products"][0]["description"] == "Renamed Gin"
+    assert after["top_customers_by_product"][0]["description"] == "Renamed Gin"
+    assert metrics.snapshot()["sales_overview_analytics.hit"] == snapshot["sales_overview_analytics.hit"] + 1
+    assert metrics.snapshot()["sales_overview_analytics.miss"] == snapshot["sales_overview_analytics.miss"]
+
     # The traceability settings may not change the numbers, but a write to them must still invalidate.
     misses = metrics.snapshot()["sales_overview_analytics.miss"]
     db.execute(

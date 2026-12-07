@@ -13,20 +13,20 @@ from decimal import ROUND_HALF_UP, Decimal
 from types import SimpleNamespace
 from uuid import UUID
 
-from sqlalchemy import func, or_
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.db.models.inventory_item import InventoryItem, InventoryType
+from app.core.domain.library_stock import library_output_id
+from app.core.services.product_identity import mapped_products, product_outputs
 from app.core.utils.time import utc_now
 from app.features.costing.engine import (
-    _LIBRARY_SUFFIX,
     ACTUAL,
     ESTIMATED,
     PARTIAL,
     UNKNOWN,
     CostEngine,
     TooLargeError,
-    normalise,
     worst,
 )
 
@@ -69,42 +69,52 @@ class _Row:
 
 
 class _Costs:
-    """Unit costs for lots and per-product averages, one engine per report."""
+    """Unit costs for lots and per-product averages, one engine per report.
 
-    def __init__(self, db: Session, org_id: UUID, products=(), sold_lot_ids=()):
+    A product is a workflow output id (wb NAMEID-MARGINS), never a name: its average is over the
+    finished lots that carry that output id, plus its library stock's lots (the derived id of
+    ``library_output_id``), which count as the product as they always have. A lot with no output id
+    belongs to no product's average; it is costed only where a sale took it.
+    """
+
+    def __init__(self, db: Session, org_id: UUID, outputs=(), sold_lot_ids=(), known_outputs=()):
         """Only the reported products' lots (and the lots their sales name) are primed, so a
-        tenant's unrelated production history never costs this report anything."""
+        tenant's unrelated production history never costs this report anything. ``known_outputs``
+        are the org's products, so a library stock id sold under its own mapping folds into its bottles."""
         self.engine = CostEngine(db, org_id)
         self.db, self.org_id = db, org_id
         self._unit: dict = {}
         self._overhead: dict = {}  # lot id -> the overhead part of its unit cost (8.1h)
         self._average: dict = {}
         self._oversized: set = set()  # lots the engine ran out of budget on: never "uncosted"
-        wanted = {normalise(p) for p in products}
-        self._lots_by_name: dict[str, list[InventoryItem]] = defaultdict(list)
+        wanted_ids = {_uuid(o) for o in outputs} - {None}
+        self._library_of = {library_output_id(o): o for o in {*wanted_ids, *(_uuid(o) for o in known_outputs)} if o}
+        wanted = {self.product_of(o) for o in wanted_ids}
+        self._lots: dict[UUID, list[InventoryItem]] = defaultdict(list)
         finished = []
         if wanted:
-            # Match in SQL the way normalise() does (trimmed, lower case, single spaces, Library stock
-            # counted as its product), so unrelated finished lots never leave the database.
-            name = func.lower(func.regexp_replace(func.trim(InventoryItem.name), r"\s+", " ", "g"))
             finished = (
                 db.query(InventoryItem)
                 .filter(
                     InventoryItem.org_id == org_id,
                     InventoryItem.inventory_type == InventoryType.FINAL_PRODUCT.value,
-                    or_(name.in_(wanted), name.in_([w + _LIBRARY_SUFFIX for w in wanted])),
+                    InventoryItem.source_output_id.in_(wanted | {library_output_id(o) for o in wanted}),
                 )
                 .all()
             )
         for item in finished:
-            if normalise(item.name) in wanted:
-                self._lots_by_name[normalise(item.name)].append(item)
+            self._lots[self.product_of(item.source_output_id)].append(item)
         try:
-            self.engine.prime({*sold_lot_ids, *(item.id for items in self._lots_by_name.values() for item in items)})
+            self.engine.prime({*sold_lot_ids, *(item.id for items in self._lots.values() for item in items)})
         except TooLargeError:
             # Lineage too big to load up front: cost lot by lot instead, and any lot over budget reads
             # unknown (lot() catches it) rather than the report failing.
             self.engine = self.engine.own_budget(reuse_loaded=False)  # the failed prime left rows half loaded
+
+    def product_of(self, output_id) -> UUID | None:
+        """The product an output id costs as: its own, or the bottles' for library stock."""
+        output_id = _uuid(output_id)
+        return self._library_of.get(output_id, output_id)
 
     def lot(self, item: InventoryItem) -> tuple[Decimal | None, str]:
         if item.id not in self._unit:
@@ -124,13 +134,13 @@ class _Costs:
         self.lot(item)
         return self._overhead.get(item.id, ZERO)
 
-    def average(self, product: str) -> Decimal | None:
-        """The product's average unit cost over its costed lots, weighted by their quantity."""
-        key = normalise(product)
+    def _averages(self, output_id) -> tuple[Decimal | None, Decimal]:
+        key = self.product_of(output_id)
+        if key is None:
+            return None, ZERO  # no output: no lots are its, and none are borrowed by name
         if key not in self._average:
-            lots = self._lots_by_name.get(key, [])
             total, units, total_overhead = ZERO, ZERO, ZERO
-            for item in lots:
+            for item in self._lots.get(key, []):
                 unit, status = self.lot(item)
                 if item.id in self._oversized:
                     # A lot we couldn't cost might be the dear one: no average beats a wrong one.
@@ -146,16 +156,25 @@ class _Costs:
                 total_overhead += self._overhead.get(item.id, ZERO) * weight
                 units += weight
             self._average[key] = ((total / units) if units else None, (total_overhead / units) if units else ZERO)
-        return self._average[key][0]
+        return self._average[key]
 
-    def average_overhead(self, product: str) -> Decimal:
-        """The overhead part of ``average`` (8.1h); only meaningful after ``average`` was costed."""
-        self.average(product)
-        return self._average[normalise(product)][1]
+    def average(self, output_id) -> Decimal | None:
+        """The product's average unit cost over its costed lots, weighted by their quantity."""
+        return self._averages(output_id)[0]
 
-    def any_lot(self, product: str) -> InventoryItem | None:
-        key = normalise(product)
-        return next(iter(self._lots_by_name.get(key, [])), None)
+    def average_overhead(self, output_id) -> Decimal:
+        """The overhead part of ``average`` (8.1h)."""
+        return self._averages(output_id)[1]
+
+    def any_lot(self, output_id) -> InventoryItem | None:
+        key = self.product_of(output_id)
+        return next(iter(self._lots.get(key, [])), None) if key is not None else None
+
+
+def _uuid(value) -> UUID | None:
+    if value is None or value == "":
+        return None
+    return value if isinstance(value, UUID) else UUID(str(value))
 
 
 def report(db: Session, org_id: UUID, start: date, end: date) -> dict:
@@ -170,23 +189,27 @@ def report(db: Session, org_id: UUID, start: date, end: date) -> dict:
     base_currency = org_base_currency(db, org_id)
     lines, unmapped = sale_lines(db, org_id, start, next_month(end))
     credits = _credits(db, org_id, start, next_month(end))
+    linked = {sale.source_output_id for sale in lines} | {credit["source_output_id"] for credit in credits}
+    outputs = product_outputs(db, org_id, include={str(output_id) for output_id in linked if output_id})
+    products = _products(db, org_id, lines, credits, outputs)
     costs = _Costs(
         db,
         org_id,
-        products={sale.product_name for sale in lines} | {credit["product"] for credit in credits},
+        outputs=linked,
         sold_lot_ids={item.id for sale in lines for item, _units in sale.batches},
+        known_outputs={entry["source_output_id"] for entry in outputs},
     )
     rows: dict[tuple[str, date], _Row] = {}
 
-    def row_for(product: str, day: date) -> _Row:
-        key = (product, month_start(day))
+    def row_for(product: dict, day: date) -> _Row:
+        key = (product["key"], month_start(day))
         if key not in rows:
-            rows[key] = _Row(product=product, month=month_start(day), duty_tracked=duty_on)
+            rows[key] = _Row(product=product["key"], month=month_start(day), duty_tracked=duty_on)
         return rows[key]
 
     duty_pairs: dict[date, list[tuple[_Row, InventoryItem, Decimal]]] = defaultdict(list)
     for sale in lines:
-        row = row_for(sale.product_name, sale.sold_on)
+        row = row_for(products[sale.product_mapping_id], sale.sold_on)
         foreign = sale.currency and sale.currency.upper() != base_currency
         revenue = None if foreign else sale.revenue
         row.units += sale.units
@@ -216,16 +239,16 @@ def report(db: Session, org_id: UUID, start: date, end: date) -> dict:
         loose = sale.units - covered
         unbatched_status = None
         if loose > 0:
-            average = costs.average(sale.product_name)
+            average = costs.average(sale.source_output_id)
             unbatched_status = UNKNOWN if average is None else ESTIMATED
             if average is None:
                 row.statuses.append(UNKNOWN)
             else:
                 row.cost += loose * average
-                row.overhead += loose * costs.average_overhead(sale.product_name)
+                row.overhead += loose * costs.average_overhead(sale.source_output_id)
                 row.cost_units += loose
                 row.statuses.append(ESTIMATED)
-            any_lot = costs.any_lot(sale.product_name)
+            any_lot = costs.any_lot(sale.source_output_id)
             if duty_on and any_lot is not None:
                 duty_pairs[sale.sold_on].append((row, any_lot, loose))
             elif duty_on:
@@ -254,20 +277,21 @@ def report(db: Session, org_id: UUID, start: date, end: date) -> dict:
 
     sales_costs: dict[tuple[str, date], tuple[Decimal, Decimal]] = {}
     sales_overheads: dict[tuple[str, date], Decimal] = {}
-    for (product, month), row in rows.items():
-        sales_costs[(normalise(product), month)] = (row.cost, row.cost_units)
-        sales_overheads[(normalise(product), month)] = row.overhead
+    for (product_key, month), row in rows.items():
+        sales_costs[(product_key, month)] = (row.cost, row.cost_units)
+        sales_overheads[(product_key, month)] = row.overhead
 
     for credit in credits:
-        row = row_for(credit["product"], credit["date"])
+        product = products[credit["mapping_id"]]
+        row = row_for(product, credit["date"])
         row.units -= credit["units"]
         foreign = credit["currency"] and credit["currency"].upper() != base_currency
         amount = None if foreign else credit["amount"]
         row.add_revenue(None if amount is None else -amount)
         if credit["returned_units"] > 0:
-            month_key = (normalise(credit["product"]), month_start(credit["date"]))
+            month_key = (product["key"], month_start(credit["date"]))
             month_cost, month_units = sales_costs.get(month_key, (ZERO, ZERO))
-            average = month_cost / month_units if month_units > 0 else costs.average(credit["product"])
+            average = month_cost / month_units if month_units > 0 else costs.average(credit["source_output_id"])
             if average is None:
                 row.statuses.append(UNKNOWN)
             else:
@@ -275,7 +299,7 @@ def report(db: Session, org_id: UUID, start: date, end: date) -> dict:
                 row.overhead -= credit["returned_units"] * (
                     sales_overheads.get(month_key, ZERO) / month_units
                     if month_units > 0
-                    else costs.average_overhead(credit["product"])
+                    else costs.average_overhead(credit["source_output_id"])
                 )
                 row.cost_units -= credit["returned_units"]
                 row.statuses.append(ESTIMATED)
@@ -291,8 +315,12 @@ def report(db: Session, org_id: UUID, start: date, end: date) -> dict:
             }
         )
 
+    by_key = {product["key"]: product for product in products.values()}
     out = []
-    for (product, month), row in sorted(rows.items(), key=lambda kv: (-kv[0][1].toordinal(), kv[0][0].casefold())):
+    for (product_key, month), row in sorted(
+        rows.items(), key=lambda kv: (-kv[0][1].toordinal(), by_key[kv[0][0]]["label"].casefold(), kv[0][0])
+    ):
+        product = by_key[product_key]
         status = worst(*row.statuses) if row.statuses else ACTUAL
         known_cost = status not in (PARTIAL, UNKNOWN)
         cost = row.cost if known_cost else None
@@ -311,7 +339,11 @@ def report(db: Session, org_id: UUID, start: date, end: date) -> dict:
         out.append(
             {
                 **split,
-                "product": product,
+                # A label, collision-safe ("Workflow – Output"), never an id; the ids say which product it is.
+                "product": product["label"],
+                "source_output_id": product["source_output_id"],
+                "product_mapping_id": product["product_mapping_id"],
+                "needs_output": product["needs_output"],
                 "month": month.strftime("%Y-%m"),
                 "units": f"{row.units:f}",
                 "revenue": _m(row.revenue),
@@ -337,6 +369,25 @@ def report(db: Session, org_id: UUID, start: date, end: date) -> dict:
         "rows": out,
         "unmapped": _unmapped_total(unmapped, base_currency),
     }
+
+
+def _products(db: Session, org_id: UUID, lines, credits, outputs) -> dict:
+    """``{mapping id: product}`` for the mappings the report's sales and credits matched.
+
+    A product's ``key`` is its workflow output id; a mapping with no output is its own product,
+    labelled as needing its workflow output, never folded into a same-named one. Its
+    ``product_mapping_id`` says which mapping to fix; an output's is None (it may have several).
+    """
+    from app.features.crm.models.product_mapping import ProductMapping
+
+    mapping_ids = {sale.product_mapping_id for sale in lines} | {credit["mapping_id"] for credit in credits}
+    mapping_ids.discard(None)
+    mappings = (
+        db.query(ProductMapping).filter(ProductMapping.org_id == org_id, ProductMapping.id.in_(mapping_ids)).all()
+        if mapping_ids
+        else []
+    )
+    return mapped_products(db, org_id, mappings, outputs=outputs)
 
 
 def _unmapped_total(unmapped, base_currency: str) -> dict:
@@ -440,9 +491,10 @@ def _credits(db: Session, org_id: UUID, start: date, end: date) -> list[dict]:
             amount = _ex_gst(SimpleNamespace(line_amount=amount, tax_amount=line_tax), inclusive)
         out.append(
             {
-                "product": mapping.biz_e_product_name,
+                "source_output_id": mapping.biz_e_source_output_id,
+                "mapping_id": mapping.id,
                 "date": note.date,
-                "reference": note.number or note.xero_credit_note_id,
+                "reference": note.number or "Unnumbered credit note",
                 "units": units,
                 "returned_units": returned_units,
                 "amount": amount,
