@@ -557,6 +557,8 @@ ENDPOINT_COVERAGE = {
     ("google_auth.callback", "GET"): "blocked",
     ("passkey_login.login_options", "POST"): "blocked",
     ("passkey_login.login_verify", "POST"): "blocked",
+    ("passkey_login.passwordless_options", "POST"): "blocked",
+    ("passkey_login.passwordless_verify", "POST"): "blocked",
     ("passkey_login.static", "GET"): "blocked",
     ("passkeys.confirm_identity", "POST"): "blocked",
     ("passkeys.list_passkeys", "GET"): "blocked",

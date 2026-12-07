@@ -57,3 +57,16 @@ The alternative is to drop `ondelete="CASCADE"` from the migration's `org_id` FK
 ## Verdict
 
 findings-open: the schema change itself is safe, additive and reversible. F1 is model drift and needs the two-line model fix above, followed by an `alembic check` re-run filtered to `user_passkeys|webauthn_challenges`.
+
+## passkeys_002 (wb AUTH-PASSKEYS-PASSWORDLESS, 2026-12-08)
+
+- revision: `passkeys_002`, down_revision `nameid_stocktake_places_002` (origin/main's head when cut; one head after).
+- tables touched: `user_passkeys` gains nullable `discoverable boolean` (no default, no backfill: null means "not
+  reported", which is true of every existing row); new table `webauthn_login_challenges` (id, challenge,
+  created_at, expires_at, consumed_at; index on expires_at). No FK, no org_id: it holds no personal data.
+- destructive: no. Downgrade drops only the new index, the new table and the new column.
+- data edits: none.
+- up/down/up on the private DB `workflow-engine-test_pwl1208`: clean (`passkeys_002` → `nameid_stocktake_places_002`
+  → `passkeys_002`). `alembic heads`: one head. `alembic check` reports no drift for the new table or column (its
+  other output is pre-existing drift unrelated to this branch).
+- lock risk: `ADD COLUMN ... NULL` with no default is a metadata-only change in PostgreSQL.

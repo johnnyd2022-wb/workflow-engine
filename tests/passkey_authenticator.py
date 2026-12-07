@@ -36,6 +36,7 @@ class SoftCredential:
     rp_id: str
     sign_count: int = 0
     synced: bool = True
+    user_handle: bytes | None = None  # the user.id the server put in the registration options
 
     def cose_public_key(self) -> bytes:
         numbers = self.private_key.public_key().public_numbers()
@@ -51,6 +52,8 @@ class SoftAuthenticator:
     rp_id: str
     synced: bool = True
     user_verified: bool = True
+    # What the browser reports as credProps.rk at registration: True/False, or None to leave the extension out.
+    report_rk: bool | None = None
     credentials: list[SoftCredential] = field(default_factory=list)
 
     def _flags(self, extra: int = 0) -> int:
@@ -77,6 +80,7 @@ class SoftAuthenticator:
             private_key=ec.generate_private_key(ec.SECP256R1()),
             rp_id=rp_id,
             synced=self.synced,
+            user_handle=unb64url(options["user"]["id"]) if options.get("user", {}).get("id") else None,
         )
         cose = cred.cose_public_key()
         attested = bytes(16) + struct.pack(">H", len(cred.credential_id)) + cred.credential_id + cose
@@ -84,7 +88,7 @@ class SoftAuthenticator:
         attestation = cbor2.dumps({"fmt": "none", "attStmt": {}, "authData": auth_data})
         client_data = self._client_data("webauthn.create", options["challenge"], origin or self.origin)
         self.credentials.append(cred)
-        return {
+        out = {
             "id": b64url(cred.credential_id),
             "rawId": b64url(cred.credential_id),
             "type": "public-key",
@@ -95,6 +99,9 @@ class SoftAuthenticator:
                 "transports": ["internal", "hybrid"],
             },
         }
+        if self.report_rk is not None:
+            out["clientExtensionResults"] = {"credProps": {"rk": self.report_rk}}
+        return out
 
     def get(
         self,
@@ -105,13 +112,22 @@ class SoftAuthenticator:
         rp_id: str | None = None,
         sign_count: int | None = None,
         challenge: str | None = None,
+        user_handle: bytes | None | str = "stored",
     ) -> dict:
-        """Answer authentication options with the first allowed credential this authenticator holds."""
+        """Answer authentication options with the first allowed credential this authenticator holds. With an empty
+        ``allowCredentials`` (passwordless sign-in) it answers with its first credential, discoverable-style, and
+        sends that credential's user handle. ``user_handle`` overrides it (None leaves it out)."""
+        discoverable = not options.get("allowCredentials")
         if credential is None:
-            allowed = {unb64url(c["id"]) for c in options.get("allowCredentials", [])}
-            credential = next((c for c in self.credentials if c.credential_id in allowed), None)
+            if discoverable:
+                credential = self.credentials[0] if self.credentials else None
+            else:
+                allowed = {unb64url(c["id"]) for c in options.get("allowCredentials", [])}
+                credential = next((c for c in self.credentials if c.credential_id in allowed), None)
             if credential is None:
                 raise LookupError("no allowed credential on this authenticator")
+        if user_handle == "stored":
+            user_handle = credential.user_handle if discoverable else None
         if sign_count is None:
             if not credential.synced:
                 credential.sign_count += 1
@@ -131,6 +147,6 @@ class SoftAuthenticator:
                 "clientDataJSON": b64url(client_data),
                 "authenticatorData": b64url(auth_data),
                 "signature": b64url(signature),
-                "userHandle": None,
+                "userHandle": b64url(user_handle) if user_handle is not None else None,
             },
         }

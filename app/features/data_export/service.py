@@ -60,6 +60,8 @@ ORG_TABLE = "organisations"
 NON_TENANT_TABLES: dict[str, str] = {
     "customers": "legacy table with no organisation; holds no business's records",
     "oauth_clients": "registered AI assistant apps, shared by every organisation; holds no business's records",
+    "webauthn_login_challenges": "one-time passwordless passkey sign-in challenges, issued before anyone is known; "
+    "holds no business's records",
     "xero_sync_heartbeats": "one row per Xero sync worker process (host, pid, last beat); holds no business's records",
 }
 

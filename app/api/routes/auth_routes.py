@@ -301,6 +301,80 @@ def signup():
     # Don't close session here - let middleware teardown handle it
 
 
+def record_failed_login(db, user, ip_address, user_agent, method=None):
+    """Count a failed sign-in against ``user``: five in a row lock the account for a minute. Used by the password
+    login and by a rejected passwordless passkey (wb AUTH-PASSKEYS-PASSWORDLESS), which then also says ``method``
+    in the audit rows. Commits."""
+    user_repo = UserRepository(db)
+    # Extract user ID and org ID before any commits to avoid DetachedInstanceError
+    user_id = user.id
+    user_org_id = user.org_id
+
+    # Increment failed login attempts
+    user_repo.increment_failed_login_attempts(user_id)
+    db.commit()
+
+    # Refresh user to get updated failed_login_attempts count
+    db.refresh(user)
+    failed_attempts = user.failed_login_attempts
+
+    # Lock account after 5 failed attempts for 1 minute
+    if failed_attempts >= 5:
+        with start_span(
+            "auth.account_lock",
+            attributes={
+                "org_id": str(user_org_id),
+                "user_id": str(user_id),
+                "failed_attempts": int(failed_attempts),
+            },
+        ):
+            user_repo.lock_account(user_id, lockout_duration_minutes=1)
+        db.commit()
+
+        # Log account lockout event with IP and User-Agent
+        log_action(
+            "account_locked",
+            "user",
+            user_id,
+            {
+                "ip_address": ip_address,
+                "user_agent": user_agent,
+                "failed_attempts": failed_attempts,
+            },
+            user_org_id,
+            user_id,
+        )
+        logger.warning(
+            f"Account locked for user {user_id} after 5 failed login attempts "
+            f"from IP {ip_address} (User-Agent: {user_agent[:50]})"
+        )
+
+    # Log failed login attempt with IP and User-Agent
+    log_action(
+        "login_failure",
+        "user",
+        user_id,
+        {
+            "ip_address": ip_address,
+            "user_agent": user_agent,
+            "failed_attempts": failed_attempts,
+            **({"method": method} if method else {}),
+        },
+        user_org_id,
+        user_id,
+    )
+    from app.core.utils.emit_event import emit_event
+
+    emit_event(
+        event_type="user.login_failed",
+        entity_type="user",
+        entity_id=user_id,
+        org_id=user_org_id,
+        actor_type="system",
+        payload={"ip": ip_address, "user_agent": user_agent[:200], "failed_attempts": failed_attempts},
+    )
+
+
 @auth_bp.route("/login", methods=["POST"])
 @limiter.limit(
     "1000 per minute" if USE_RELAXED_AUTH_RATE_LIMITS else "5 per 1 minute"
@@ -400,72 +474,7 @@ def login():
 
             # If user exists, track failed attempts for account lockout
             if user_by_email:
-                # Extract user ID and org ID before any commits to avoid DetachedInstanceError
-                user_id = user_by_email.id
-                user_org_id = user_by_email.org_id
-
-                # Increment failed login attempts
-                user_repo.increment_failed_login_attempts(user_id)
-                db.commit()
-
-                # Refresh user to get updated failed_login_attempts count
-                db.refresh(user_by_email)
-                failed_attempts = user_by_email.failed_login_attempts
-
-                # Lock account after 5 failed attempts for 1 minute
-                if failed_attempts >= 5:
-                    with start_span(
-                        "auth.account_lock",
-                        attributes={
-                            "org_id": str(user_org_id),
-                            "user_id": str(user_id),
-                            "failed_attempts": int(failed_attempts),
-                        },
-                    ):
-                        user_repo.lock_account(user_id, lockout_duration_minutes=1)
-                    db.commit()
-
-                    # Log account lockout event with IP and User-Agent
-                    log_action(
-                        "account_locked",
-                        "user",
-                        user_id,
-                        {
-                            "ip_address": ip_address,
-                            "user_agent": user_agent,
-                            "failed_attempts": failed_attempts,
-                        },
-                        user_org_id,
-                        user_id,
-                    )
-                    logger.warning(
-                        f"Account locked for user {user_id} after 5 failed login attempts "
-                        f"from IP {ip_address} (User-Agent: {user_agent[:50]})"
-                    )
-
-                # Log failed login attempt with IP and User-Agent
-                log_action(
-                    "login_failure",
-                    "user",
-                    user_id,
-                    {
-                        "ip_address": ip_address,
-                        "user_agent": user_agent,
-                        "failed_attempts": failed_attempts,
-                    },
-                    user_org_id,
-                    user_id,
-                )
-                from app.core.utils.emit_event import emit_event
-
-                emit_event(
-                    event_type="user.login_failed",
-                    entity_type="user",
-                    entity_id=user_id,
-                    org_id=user_org_id,
-                    actor_type="system",
-                    payload={"ip": ip_address, "user_agent": user_agent[:200], "failed_attempts": failed_attempts},
-                )
+                record_failed_login(db, user_by_email, ip_address, user_agent)
 
             # Always return the same error message to prevent user enumeration
             return jsonify({"error": "Cannot complete request. Check credentials or contact support."}), 401
@@ -953,7 +962,8 @@ def complete_two_factor_login(
                 user_org_id, user_id, hashed_token, device_fingerprint, expires_at
             )
 
-    db.delete(pending)
+    if pending is not None:  # None for a passwordless passkey sign-in, which never had a pending step
+        db.delete(pending)
     db.commit()
 
     # Rotate session ID on successful 2FA verification (session fixation protection)
@@ -984,7 +994,11 @@ def complete_two_factor_login(
         "2fa_success",
         "user",
         user_id,
-        {"remember_device": remember_device, **({"method": "passkey"} if passkey_used else {})},
+        {
+            "remember_device": remember_device,
+            **({"method": "passkey"} if passkey_used else {}),
+            **({"passwordless": True} if passkey_used and passkey_used.get("passwordless") else {}),
+        },
         user_org_id,
         user_id,
     )
@@ -1003,6 +1017,7 @@ def complete_two_factor_login(
             "ip": get_remote_address(),
             "user_agent": request.headers.get("User-Agent", "")[:200],
             "2fa_used": True,
+            **({"passwordless": True} if passkey_used and passkey_used.get("passwordless") else {}),
         },
     )
 
