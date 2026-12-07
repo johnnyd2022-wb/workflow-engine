@@ -69,6 +69,27 @@ _TRACE_METADATA_INTERNAL_KEYS = {
 }
 
 
+def recorded_output_row(source_output_id: Any, actual_outputs: Any) -> dict[str, Any] | None:
+    """The step's ``actual_outputs`` row that produced an item, matched by output id only.
+
+    An item's ``source_output_id`` names the step-output definition it was made from; each
+    recorded row carries that definition's id as ``output_id``. Exactly one row with the
+    item's id is a match. No id on the item or the rows (records from before output ids),
+    or two rows with one id, is no match: never fall back to the recorded name, which is
+    shared by same-named outputs and goes stale when an output is renamed
+    (wb NAMEID-SOURCEMAP-HISTORY).
+    """
+    if not source_output_id or not isinstance(actual_outputs, list):
+        return None
+    wanted = str(source_output_id).strip().lower()
+    rows = [
+        row
+        for row in actual_outputs
+        if isinstance(row, dict) and row.get("output_id") and str(row["output_id"]).strip().lower() == wanted
+    ]
+    return rows[0] if len(rows) == 1 else None
+
+
 def split_trace_prompts(execution_data: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
     """Split a completed step's raw execution_data into (batch_id, custom_prompts).
 
@@ -755,8 +776,8 @@ class DAGTracer:
                     extra["execution_prompts"] = prompts
                 if not extra.get("variable_inputs") and step.actual_inputs:
                     extra["variable_inputs"] = step.actual_inputs
-                if not extra.get("variable_output") and step.actual_outputs and item.name:
-                    match = next((o for o in step.actual_outputs if o.get("name") == item.name), None)
+                if not extra.get("variable_output") and step.actual_outputs:
+                    match = recorded_output_row(item.source_output_id, step.actual_outputs)
                     if match:
                         extra["variable_output"] = match
             if step and step.execution_data and "batch_id" not in extra:
@@ -796,6 +817,8 @@ class DAGTracer:
             "source_execution_id": str(item.source_execution_id) if item.source_execution_id else None,
             "source_execution_step_id": str(item.source_execution_step_id) if item.source_execution_step_id else None,
             "source_step_name": item.source_step_name,
+            # The step-output definition this item was made from (API only, never shown).
+            "source_output_id": str(item.source_output_id) if item.source_output_id else None,
             "process_name": process_name,
             "created_at": item.created_at.isoformat() if item.created_at else None,
             # Production batch id, from the step's "Batch number" compliance/traceability

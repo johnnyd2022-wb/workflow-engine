@@ -554,11 +554,11 @@
           section.appendChild(lbl);
           const grid2 = document.createElement('div');
           grid2.className = 'sm-tl-detail-grid';
+          const labels = smProducedLabels(step.tos);
           step.tos.forEach(item => {
-            const out = item.step_data && item.step_data.actual_outputs
-              ? item.step_data.actual_outputs.find(o => o.name === item.name) : null;
-            const historicalQty = out ? `${smFmtQty(out.quantity)}${out.unit ? ' ' + out.unit : ''}`.trim() : null;
-            grid2.appendChild(smBuildItemCard(item, smTypeClass(item.inventory_type), false, group, { historicalQty }));
+            grid2.appendChild(smBuildItemCard(item, smTypeClass(item.inventory_type), false, group, {
+              ...smRecordedOutputOptions(item), displayName: labels.get(item.id),
+            }));
           });
           section.appendChild(grid2);
           detailDiv.appendChild(section);
@@ -1083,7 +1083,7 @@
           // step_data for the consuming step lives on the produced (tos) items
           const consumingStepData = step.tos.length ? step.tos[0].step_data : null;
 
-          const addSubSection = (items, labelText, tagClass, getHistoricalQty) => {
+          const addSubSection = (items, labelText, tagClass, getCardOptions) => {
             if (!items.length) return;
             const lbl = document.createElement('div');
             lbl.className = `sm-tl-io-label ${tagClass}`;
@@ -1092,8 +1092,8 @@
             const grid = document.createElement('div');
             grid.className = 'sm-tl-detail-grid';
             items.forEach(item => {
-              const historicalQty = getHistoricalQty ? getHistoricalQty(item) : null;
-              grid.appendChild(smBuildItemCard(item, smTypeClass(item.inventory_type), sharedSourceIds.has(item.id), group, { historicalQty }));
+              const cardOptions = getCardOptions ? getCardOptions(item) : {};
+              grid.appendChild(smBuildItemCard(item, smTypeClass(item.inventory_type), sharedSourceIds.has(item.id), group, cardOptions));
             });
             section.appendChild(grid);
           };
@@ -1102,15 +1102,14 @@
           addSubSection(step.froms, 'Consumed', 'sm-tl-io-label--in', item => {
             if (!consumingStepData || !consumingStepData.actual_inputs) return null;
             const inp = consumingStepData.actual_inputs.find(i => i.inventory_item_id === item.id);
-            return inp ? `${smFmtQty(inp.quantity)}${inp.unit ? ' ' + inp.unit : ''}`.trim() : null;
+            return { historicalQty: inp ? `${smFmtQty(inp.quantity)}${inp.unit ? ' ' + inp.unit : ''}`.trim() : null };
           });
 
-          // Produced: look up qty in the item's own step_data actual_outputs by name
-          addSubSection(step.tos, 'Produced', 'sm-tl-io-label--out', item => {
-            if (!item.step_data || !item.step_data.actual_outputs) return null;
-            const out = item.step_data.actual_outputs.find(o => o.name === item.name);
-            return out ? `${smFmtQty(out.quantity)}${out.unit ? ' ' + out.unit : ''}`.trim() : null;
-          });
+          // Produced: the quantity the trace API matched to this item by output id
+          const producedLabels = smProducedLabels(step.tos);
+          addSubSection(step.tos, 'Produced', 'sm-tl-io-label--out', item => ({
+            ...smRecordedOutputOptions(item), displayName: producedLabels.get(item.id),
+          }));
 
           detailDiv.appendChild(section);
         });
@@ -1451,15 +1450,47 @@
     return groups;
   }
 
+  /* ── Recorded output quantity (by output id, never by name) ─ */
+  // The trace API matches each produced item to the step's recorded output row by the
+  // output id (step_data.recorded_output). Looking it up by name here showed another
+  // output's quantity when two outputs shared a name, and nothing after a rename.
+  // A record with no output id (older records, Library stock) is shown as not linked,
+  // never guessed by name (wb NAMEID-SOURCEMAP-HISTORY).
+  function smRecordedOutputOptions(item) {
+    const rec = item && item.step_data ? item.step_data.recorded_output : null;
+    if (!rec) return { historicalQty: null };
+    if (!rec.matched) return { historicalQty: null, recordedUnmatched: true };
+    return { historicalQty: `${smFmtQty(rec.quantity)}${rec.unit ? ' ' + rec.unit : ''}`.trim() };
+  }
+
+  // Display labels for one step's produced items: the name, with "(1 of 2)" when two
+  // items share it, so a person can tell them apart. Keyed by item id; display only.
+  function smProducedLabels(items) {
+    const totals = new Map();
+    items.forEach(item => totals.set(item.name || '', (totals.get(item.name || '') || 0) + 1));
+    const seen = new Map();
+    const labels = new Map();
+    items.forEach(item => {
+      const name = item.name || '';
+      const total = totals.get(name);
+      if (total < 2) return;
+      seen.set(name, (seen.get(name) || 0) + 1);
+      labels.set(item.id, `${name || 'Unnamed'} (${seen.get(name)} of ${total})`);
+    });
+    return labels;
+  }
+
   /* ── Item card (used in timeline detail) ────────────────── */
   function smBuildItemCard(item, type, isShared, execGroup, options) {
-    const { historicalQty = null } = options || {};
+    const { historicalQty = null, recordedUnmatched = false, displayName = null } = options || {};
     const card = document.createElement('div');
     card.className = `sm-item-card sm-item-card--${type}${smIsCheckNeeded(item.id) ? ' sm-item-card--check' : ''}`;
     card.dataset.itemId = item.id;
 
     const currentQty = item.quantity != null ? `${smFmtQty(item.quantity)}${item.unit ? ' ' + item.unit : ''}` : null;
-    const displayQty = historicalQty !== null ? historicalQty : currentQty;
+    // Unmatched: say it's current stock, so it can't be read as a recorded quantity.
+    const displayQty = historicalQty !== null ? historicalQty
+      : (recordedUnmatched && currentQty ? `${currentQty} in stock` : currentQty);
     const qty = displayQty;
     // batch_id (production batch, from the step's "Batch number" compliance/traceability
     // prompt) takes precedence over supplier_batch_number (raw-material supplier lot code)
@@ -1485,6 +1516,9 @@
     if (historicalQty !== null) {
       rows.push(['Recorded qty', historicalQty, false]);
       if (currentQty && currentQty !== historicalQty) rows.push(['Current stock', currentQty, false]);
+    } else if (recordedUnmatched) {
+      rows.push(['Recorded qty', 'Not linked to a step output', false]);
+      if (currentQty) rows.push(['Current stock', currentQty, false]);
     } else if (currentQty) {
       rows.push(['Quantity', currentQty, false]);
     }
@@ -1522,7 +1556,7 @@
     // nosemgrep: innerhtml-template-literal -- audited: all dynamic values here go through smEsc()
     card.innerHTML = `
       <div class="sm-item-card__header">
-        <span class="sm-item-card__name">${smEsc(item.name || item.expired_raw_material_name || 'Unnamed')}</span>
+        <span class="sm-item-card__name">${smEsc(displayName || item.name || item.expired_raw_material_name || 'Unnamed')}</span>
         <span class="sm-type-badge sm-type-badge--${type}">${smTypeLabelShort(item.inventory_type)}</span>
       </div>
       ${summary ? `<div class="sm-item-card__summary">${smEsc(summary)}</div>` : ''}
