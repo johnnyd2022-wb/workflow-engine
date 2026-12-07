@@ -252,6 +252,41 @@ def test_pl3_a_rejected_assertion_still_uses_up_its_challenge(world, db):
     assert_rejected(verify(c, auth.get(opts)), c)
 
 
+def test_pl3_a_second_factor_challenge_is_not_accepted_for_passwordless_sign_in(world):
+    """Review !810: a challenge is bound to its ceremony. A second-step challenge (issued only after the
+    password) put where the passwordless one goes must not sign anyone in."""
+    auth = with_discoverable_passkey(world, "alice")
+    c, _ = pending(world, "alice")
+    opts = passkey_options(c)
+    with c.session_transaction() as sess:
+        sess["passkey_passwordless_challenge"] = sess["passkey_login_challenge"]
+    credential = auth.credentials[0]
+    resp = verify(c, auth.get(opts, credential=credential, user_handle=credential.user_handle))
+    assert resp.status_code == 401, resp.get_json()
+    assert resp.get_json()["code"] == "challenge_invalid"
+    with c.session_transaction() as sess:
+        assert "user_id" not in sess
+
+
+def test_pl3_a_passwordless_challenge_is_not_accepted_as_a_second_factor(world):
+    """Review !810, the other direction: a passwordless challenge must not finish a password sign-in."""
+    auth = with_discoverable_passkey(world, "alice")
+    c, _ = pending(world, "alice")
+    opts = options(c)
+    with c.session_transaction() as sess:
+        sess["passkey_login_challenge"] = sess["passkey_passwordless_challenge"]
+    resp = c.post("/auth/passkey/verify", json={"credential": auth.get(opts, credential=auth.credentials[0])})
+    assert resp.status_code == 401, resp.get_json()
+    with c.session_transaction() as sess:
+        assert "user_id" not in sess
+
+
+def test_pl3_an_assertion_for_another_rp_id_is_rejected(world, db):
+    auth = with_discoverable_passkey(world, "alice")
+    c = world["client"]()
+    assert_rejected(verify(c, auth.get(options(c), rp_id="evil.example")), c)
+
+
 # --- PL4 user verification ---------------------------------------------------------------------------------
 
 
@@ -332,6 +367,34 @@ def test_pl6_a_device_bound_key_whose_count_goes_backwards_is_rejected(world, db
     assert "passkey_sign_count_regression" in warnings
     # A cloned key is a failed sign-in on that account (PL8).
     assert user_row(db, world, "alice").failed_login_attempts == 1
+
+
+def test_pl6_the_sign_count_is_checked_against_the_stored_count_read_under_the_lock(world, db, monkeypatch):
+    """Review !810: the passkey is found before the account row is locked. A sign-in that raced ahead in that
+    gap (stored count now 5) must be seen, so a key presenting count 1 is refused, not accepted against a stale
+    count read before the lock (which would also write the count backwards)."""
+    from app.core.db import SessionLocal
+    from app.features.passkeys.models.user_passkey import UserPasskey
+    from app.features.passkeys.repositories.passkey_repo import PasskeyRepository
+
+    auth = with_discoverable_passkey(world, "alice", synced=False)
+    original = PasskeyRepository.find_by_credential
+
+    def find_then_race(self, credential_id):
+        row = original(self, credential_id)
+        other = SessionLocal()
+        try:
+            with unscoped():
+                other.query(UserPasskey).filter(UserPasskey.id == row.id).update({"sign_count": 5})
+            other.commit()
+        finally:
+            other.close()
+        return row
+
+    monkeypatch.setattr(PasskeyRepository, "find_by_credential", find_then_race)
+    c = world["client"]()
+    assert_rejected(verify(c, auth.get(options(c))), c)  # the key's first use: count 1
+    assert passkeys_of(db, world, "alice")[0].sign_count == 5
 
 
 # --- PL7 account state -------------------------------------------------------------------------------------

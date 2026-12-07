@@ -437,6 +437,10 @@ def verify_passwordless(db: Session, rp: RelyingParty, challenge_id, credential)
         )
     if user is None:
         raise PasswordlessRejectedError()
+    # The passkey was read before the account was locked: read it again under the lock, so two sign-ins racing
+    # with one device-bound key can't both pass the sign-count check against the same stale count.
+    with unscoped():
+        db.refresh(passkey)
     if not account_can_sign_in(db, user):
         logger.info("passkey_passwordless_rejected", reason="account_unavailable", user_id=str(user.id))
         raise PasswordlessRejectedError()
