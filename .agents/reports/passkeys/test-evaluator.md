@@ -93,6 +93,55 @@ by the DB UNIQUE constraint or is an equivalent mutant.
 Every mutation was restored. The diff of the files that were dirty before I started (`.agents/specs/passkeys.md`,
 `docs/openapi.json`) has the same md5 before and after (acdfee83…). During the run,
 `app/features/passkeys/frontend/static/passkeys-settings.js` became modified (a TOTP status-text change). I did
-not make that change: another agent is editing this worktree concurrently.
+not make that change. The coordinator has since confirmed it was theirs (status copy).
 
-verdict: gamed
+verdict (round 1): gamed. Superseded by round 2 below.
+
+---
+
+# ROUND 2 — 2026-12-07 (commit eb426ec5)
+
+batch: the changed and new tests in `tests/test_passkeys.py` (62 collected, 62 passed).
+
+## Assertion-diff review
+
+- Six `status_code == 201` asserts became `== 200`. This matches the deliberate change to `register_passkey` in
+  `manage_routes.py`, which now answers with Flask's default 200. The spec pins no status code for register. Each
+  assert is still an exact value, so nothing was widened.
+- test_ac10: `in (400, 401)` and `code in ("csrf", None)` were replaced by `== 400` and `code == "csrf"` for every
+  signed-in write; `/reauth` was added to that list. The two sign-in routes are now checked with a real pending
+  sign-in, as `== 400` plus `b"CSRF" in data`. Every change is stricter.
+- test_audit_f3 gained `still_there == 2`. The holder connection reads it while the worker is blocked. Under READ
+  COMMITTED it would see a delete that had committed ahead of a later block.
+- New: test_ac4_a_colleagues_challenge_is_rejected and test_ac8_a_colleagues_passkey_cannot_finish_your_sign_in,
+  both alice against the admin in the same org. Neither is a tautology; both assert 401, and AC8 also asserts no
+  `user_id` in the session.
+- Nothing was removed or skipped.
+
+## Mutations (applied in place, test run, restored with `git checkout HEAD -- <file>`)
+
+| Mutation | Test | Result |
+|---|---|---|
+| remove_passkey: drop `.with_for_update()` | test_audit_f3_removing_a_passkey_waits_for_the_person_row_lock | RED |
+| `get_by_credential_for_user`: drop `user_id ==` only | test_ac8_a_colleagues_passkey_cannot_finish_your_sign_in | RED |
+| (same mutation) | test_ac8_another_users_passkey… (cross-org) | GREEN, as expected: tenant scope covers it |
+| `ChallengeRepository.consume`: drop `user_id ==` only | test_ac4_a_colleagues_challenge_is_rejected | RED |
+| CSRF-exempt `passkey_login.*` | test_ac10 | RED |
+| CSRF-exempt register + rename | test_ac10 | RED |
+| CSRF-exempt `/reauth` only | test_ac10 | RED |
+| CSRF-exempt DELETE only | test_ac10 | RED |
+| CSRF-exempt `login_verify` only | test_ac10 | RED |
+
+All four round-1 findings are closed: each mutation that slipped past in round 1 now turns its test red.
+
+Still open from round 1 (minor gaps, not validity faults; they don't block):
+- the AC9/AC18 rate strings are not asserted;
+- binding a challenge to its purpose is untested;
+- AC18 has no test of its own;
+- the AC12 recent-sign-in branch for an account with no password is untested.
+
+e2e was again graded statically only, at the caller's instruction.
+
+Tree hygiene: the worktree was clean (`git status --porcelain` empty) before the probes and is clean after them.
+
+verdict (round 2): valid
