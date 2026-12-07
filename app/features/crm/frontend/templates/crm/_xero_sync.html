@@ -11,5 +11,6 @@
   </p>
   {% if can('sales.manage') %}{% include "crm/_xero_sync_button.html" %}{% endif %}
   <p class="xero-sync__error" role="alert" data-xero-sync-error x-show="hasError" x-cloak x-text="shownError"></p>
+  <p class="xero-sync__error" role="alert" data-xero-sync-down x-show="serviceDown" x-cloak>Nothing can sync from Xero until the service is back. Anything you've asked for is queued and will run then.{% if support_email %} If this doesn't clear up shortly, contact support at <a href="mailto:{{ support_email }}?subject={{ 'Xero sync service is down' | urlencode }}">{{ support_email }}</a>.{% else %} If this doesn't clear up shortly, contact support.{% endif %}</p>
   <p class="xero-sync__stale" data-xero-sync-stale x-show="showStale" x-cloak>No sync from Xero for over 3 hours. Biz-E will keep trying.</p>
 </div>
