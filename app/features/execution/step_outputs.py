@@ -52,22 +52,59 @@ def _library_remainder(output: dict) -> Decimal | None:
     return value
 
 
-def apply_whole_unit_rules(
-    output_creations: list[dict], actual_outputs: list[dict], process_settings: dict | None = None
-) -> list[str]:
+def output_labels(output_creations: list[dict]) -> list[str]:
+    """How each output is named in a message: its name, with "(2 of 2)" when a step has two
+    outputs of that name, so a person can tell them apart. Display only, never a key."""
+    names = [str(creation.get("name") or "Unknown") for creation in output_creations]
+    totals: dict[str, int] = {}
+    for name in names:
+        totals[name] = totals.get(name, 0) + 1
+    seen: dict[str, int] = {}
+    labels = []
+    for name in names:
+        seen[name] = seen.get(name, 0) + 1
+        labels.append(f"{name} ({seen[name]} of {totals[name]})" if totals[name] > 1 else name)
+    return labels
+
+
+def output_definition(output: dict, declared: list, resolved_output_id) -> dict | None:
+    """The step's definition of the output a person recorded, by id (wb NAMEID-STEP-OUTPUTS).
+
+    ``resolved_output_id`` is ``costing.flows.resolve_output_id``'s answer. A definition with no
+    id (legacy) is found by name only when it is the one output of that name on the step, which is
+    unambiguous; two same-named legacy outputs are left unmatched rather than one borrowing the
+    other's settings.
+    """
+    defs = [d for d in (declared or []) if isinstance(d, dict)]
+    if resolved_output_id is not None:
+        return next((d for d in defs if str(d.get("id") or "") == str(resolved_output_id)), None)
+    if output.get("output_id") not in (None, ""):
+        return None
+    name = str(output.get("name") or "").strip()
+    same_name = [d for d in defs if str(d.get("name") or "").strip() == name]
+    if len(same_name) == 1 and not same_name[0].get("id"):
+        return same_name[0]
+    return None
+
+
+def apply_whole_unit_rules(output_creations: list[dict], process_settings: dict | None = None) -> list[str]:
     """Check counted outputs are whole and add Library stock lines for any remainder.
+
+    Each creation carries its own row's ``library_remainder_ml`` (popped here, never stored), so a
+    remainder belongs to the output it was typed against: two outputs of one name each keep their
+    own (wb NAMEID-STEP-OUTPUTS). The Library stock's product identity is derived from that
+    output's id; an output with no id (legacy) gives Library stock with no product id, unmatched,
+    rather than one borrowed from another output.
 
     Mutates ``output_creations`` (appends Library stock creations) and returns the
     validation errors, which block the step like any other output error.
     """
     errors: list[str] = []
-    by_name = {}
-    for output in actual_outputs or []:
-        if isinstance(output, dict):
-            by_name.setdefault(str(output.get("name") or "Unknown"), output)
+    remainders = [creation.pop("library_remainder_ml", None) for creation in output_creations]
+    labels = output_labels(output_creations)
 
     library_lines = []
-    for creation in output_creations:
+    for creation, raw_remainder, label in zip(output_creations, remainders, labels):
         name = creation.get("name", "Unknown")
         unit = creation.get("unit") or "units"
         quantity = creation.get("quantity_decimal")
@@ -76,21 +113,21 @@ def apply_whole_unit_rules(
                 quantity = Decimal(str(creation.get("quantity")))
             except (InvalidOperation, ValueError, TypeError):
                 continue
-        message = whole_count_error(quantity, unit, what=f"Output '{name}'")
+        message = whole_count_error(quantity, unit, what=f"Output '{label}'")
         if message:
             errors.append(message + " Record the full ones and put the rest in Library stock (mL).")
             continue
 
-        remainder = _library_remainder(by_name.get(name, {}))
+        remainder = _library_remainder({"library_remainder_ml": raw_remainder})
         if remainder is None:
             continue
         if not remainder.is_finite() or remainder < 0:
-            errors.append(f"Output '{name}': Library stock must be a number of mL, 0 or more.")
+            errors.append(f"Output '{label}': Library stock must be a number of mL, 0 or more.")
             continue
         if remainder == 0:
             continue
         if not is_count_unit(unit):
-            errors.append(f"Output '{name}': Library stock is only for counted outputs such as bottles.")
+            errors.append(f"Output '{label}': Library stock is only for counted outputs such as bottles.")
             continue
         extra = dict(creation.get("extra_data") or {})
         # Same batch lineage (source execution/step, label run) as the bottles it came from.

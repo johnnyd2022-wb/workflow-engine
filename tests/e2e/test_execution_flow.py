@@ -236,6 +236,55 @@ def test_ac9_zero_quantity_output_skipped_with_warning_shown_in_ui(logged_in_pag
     assert inv_resp.json()["inventory_items"] == [], inv_resp.text()
 
 
+def test_two_same_named_outputs_are_told_apart_and_keep_their_own_part_fill(logged_in_page: Page):
+    """wb NAMEID-STEP-OUTPUTS: a step with two outputs of one name labels them "(1 of 2)" and
+    "(2 of 2)", and each records its own quantity and Library stock, under its own output id.
+    Before, the page sent no id and read the second output's part-fill from the first's field.
+    """
+    import uuid
+
+    page = logged_in_page
+    first, second = str(uuid.uuid4()), str(uuid.uuid4())
+    pid = _create_process(page, "E2E Two Gins")
+    _add_step(
+        page,
+        pid,
+        1,
+        "Bottle",
+        outputs=[
+            {"id": first, "name": "Gin", "quantity": 10, "unit": "bottles"},
+            {"id": second, "name": "Gin", "quantity": 5, "unit": "bottles"},
+        ],
+    )
+    eid = _start_execution(page, pid)
+
+    _open_batch_start(page, pid, eid)
+    sections = page.locator(".execute-output-section")
+    expect(sections).to_have_count(2)
+    expect(sections.nth(0)).to_contain_text("Gin (1 of 2)")
+    expect(sections.nth(1)).to_contain_text("Gin (2 of 2)")
+    # The ids stay in attributes; the text a person reads never shows one.
+    shown = page.locator("body").inner_text()
+    assert first not in shown and second not in shown
+
+    sections.nth(0).locator(".execute-output-quantity-input").fill("9")
+    sections.nth(0).locator(".execute-output-library-input").fill("350")
+    sections.nth(1).locator(".execute-output-quantity-input").fill("4")
+    sections.nth(1).locator(".execute-output-library-input").fill("120")
+
+    _record_step_and_confirm(page)
+    deadline = time.monotonic() + 15
+    step1 = _execution_step(_with_process(page, eid), 1)
+    while step1["status"] not in ("completed", "COMPLETED") and time.monotonic() < deadline:
+        page.wait_for_timeout(250)
+        step1 = _execution_step(_with_process(page, eid), 1)
+    assert step1["status"] in ("completed", "COMPLETED"), step1
+    recorded = {o.get("output_id"): o for o in step1["actual_outputs"]}
+    assert set(recorded) == {first, second}, step1["actual_outputs"]
+    assert recorded[first]["quantity"] == 9 and recorded[first]["library_remainder_ml"] == "350"
+    assert recorded[second]["quantity"] == 4 and recorded[second]["library_remainder_ml"] == "120"
+
+
 def test_ac14_evidence_upload_succeeds_and_becomes_downloadable(logged_in_page: Page):
     """AC14/AC15: uploading a real image through the file input succeeds, and the resulting
     evidence record is genuinely finalized (ACTIVE) — proven by it being downloadable, not

@@ -578,33 +578,42 @@
       // First, collect variable outputs (user-entered quantities). Always include each variable output
       // so reconciliation selection (untracked_item_id) is never dropped when quantity is empty.
       const outputInputs = modal.querySelectorAll('.execute-output-quantity-input');
-      const variableOutputNames = new Set();
+      // Outputs already collected, by definition (never by name: a step can have two outputs
+      // of one name, wb NAMEID-STEP-OUTPUTS).
+      const collectedOutputDefs = new Set();
       const getOutputIdForPayload = window.getExecutionOutputId || function(o) { return (o && o.id) ? String(o.id) : ('out-' + (o && o.name ? String(o.name).replace(/\s+/g, '-') : 'unknown')); };
+      // A legacy output with no id is keyed by its name, so two of one name share a key: the
+      // k-th field with that key is the k-th definition with it, in the order they were drawn.
+      const seenOutputKeys = {};
       outputInputs.forEach(input => {
         const outputId = (input.dataset.outputId || '').trim();
         if (!outputId) return;
-        const outputDef = allStepOutputs.find(o => getOutputIdForPayload(o) === outputId);
+        const keyOccurrence = seenOutputKeys[outputId] || 0;
+        seenOutputKeys[outputId] = keyOccurrence + 1;
+        const outputDef = allStepOutputs.filter(o =>
+          o.requires_execution_confirmation !== false && o.is_variable !== false && getOutputIdForPayload(o) === outputId
+        )[keyOccurrence];
         if (!outputDef) return;
+        // This output's own fields: the ones drawn in the same section as its quantity.
+        const outputSection = input.closest('.execute-output-section') || input.parentElement;
         const name = outputDef.name;
         let quantity = parseFloat(input.value);
         if (isNaN(quantity) || quantity < 0) {
           quantity = outputDef && (outputDef.quantity != null) ? parseFloat(outputDef.quantity) : 0;
           if (isNaN(quantity) || quantity < 0) quantity = 0;
         }
-        const reconcileInput = Array.from(modal.querySelectorAll('.execute-reconcile-untracked-value')).find(function(el) {
-          return (el.dataset.outputId || '').trim() === outputId;
-        });
+        const reconcileInput = outputSection ? outputSection.querySelector('.execute-reconcile-untracked-value') : null;
         const untrackedItemId = (reconcileInput && reconcileInput.value && reconcileInput.value.trim()) ? reconcileInput.value.trim() : null;
         const outPayload = {
           name: name,
           quantity: quantity,
           unit: (outputDef ? (outputDef.unit || 'units') : 'units').trim()
         };
+        // Which output this is, by id, so the server never has to guess from the name.
+        if (outputDef.id) outPayload.output_id = String(outputDef.id);
         if (untrackedItemId) outPayload.untracked_item_id = untrackedItemId;
-        // Part-filled remainder -> Library stock in mL (plan 1.2).
-        const libraryInput = Array.from(modal.querySelectorAll('.execute-output-library-input')).find(function(el) {
-          return (el.dataset.outputId || '').trim() === outputId;
-        });
+        // Part-filled remainder -> Library stock in mL (plan 1.2), from this output's own field.
+        const libraryInput = outputSection ? outputSection.querySelector('.execute-output-library-input') : null;
         if (libraryInput && libraryInput.value.trim() !== '') outPayload.library_remainder_ml = libraryInput.value.trim();
         // If expiry is set during execution, capture operator selection for backend persistence (logic in core-api.js)
         if (typeof window.applyExecutionOutputExpiryToPayload === 'function') {
@@ -614,18 +623,20 @@
           window.applyExecutionOutputReadyDateToPayload(modal, outputId, outputDef, outPayload);
         }
         actualOutputs.push(outPayload);
-        variableOutputNames.add(name);
+        collectedOutputDefs.add(outputDef);
       });
       
       // Then, add static outputs (use step definition quantities)
       allStepOutputs.forEach(outputDef => {
         // Skip if already added as variable output
-        if (!variableOutputNames.has(outputDef.name)) {
-          actualOutputs.push({
+        if (!collectedOutputDefs.has(outputDef)) {
+          const staticPayload = {
             name: outputDef.name,
             quantity: outputDef.quantity || 0,
             unit: outputDef.unit || 'units'
-          });
+          };
+          if (outputDef.id) staticPayload.output_id = String(outputDef.id);
+          actualOutputs.push(staticPayload);
         }
       });
       

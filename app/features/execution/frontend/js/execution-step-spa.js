@@ -6,6 +6,12 @@
   // Mirrors COUNT_UNITS in app/core/utils/unit_conversion.py (plan 1.2).
   var COUNT_UNITS = ['units', 'pcs', 'pieces', 'boxes', 'pallets', 'containers', 'bottles', 'cans', 'kegs', 'cases'];
 
+  // The form key of a step output: its id, else its position. Never its name: a step can have
+  // two outputs of one name, and each must read its own fields (wb NAMEID-STEP-OUTPUTS).
+  function spaOutputKey(o, idx) {
+    return String((o && (o.id || o.output_id)) || ('out_' + idx));
+  }
+
   function ensureStyles() {
     if (document.getElementById('exec-spa-picker-styles')) return;
     var style = document.createElement('style');
@@ -366,11 +372,19 @@
       html += '<div class="exec-spa-section">';
       html += '<div class="exec-spa-section-title">Confirm outputs</div>';
       html += '<div style="display: flex; flex-direction: column; gap: 12px;">';
+      // Two outputs of one name are told apart as "Gin (1 of 2)" (display only, wb NAMEID-STEP-OUTPUTS).
+      var outNameTotals = {};
+      var outNameSeen = {};
+      outputs.forEach(function(o) { var n = o.name || 'Output'; outNameTotals[n] = (outNameTotals[n] || 0) + 1; });
       outputs.forEach(function(o, idx) {
-        var outId = String(o.id || o.output_id || o.name || ('out_' + idx));
+        // Keyed by id; an output with no id by its position, never its name (two may share one).
+        var outId = spaOutputKey(o, idx);
+        var outLabel = o.name || 'Output';
+        outNameSeen[outLabel] = (outNameSeen[outLabel] || 0) + 1;
+        if (outNameTotals[outLabel] > 1) outLabel += ' (' + outNameSeen[outLabel] + ' of ' + outNameTotals[outLabel] + ')';
         // Counted outputs are whole numbers; part-filled goes to Library stock in mL (plan 1.2).
         var counted = COUNT_UNITS.indexOf(String(o.unit || 'units').trim().toLowerCase()) !== -1;
-        html += '<div><label class="spa-field-label">' + escapeHtml(o.name || 'Output') +
+        html += '<div><label class="spa-field-label">' + escapeHtml(outLabel) +
           ' <span style="color: var(--text-secondary); font-weight: 400;">(Expected: ' + escapeHtml(String(o.quantity || '0')) + ' ' + escapeHtml(o.unit || '') + ')</span></label>' +
           '<input type="number" class="spa-inp" step="' + (counted ? '1' : '0.01') + '" min="0"' + (counted ? ' inputmode="numeric"' : '') +
           ' value="' + escapeHtml(String(o.quantity || '')) + '" data-output-id="' + escapeHtml(outId) + '">' +
@@ -554,10 +568,12 @@
         // Collect outputs
         var actualOutputs = [];
         outputs.forEach(function(o, idx) {
-          var outId = String(o.id || o.output_id || o.name || ('out_' + idx));
+          var outId = spaOutputKey(o, idx);
           var el = root.querySelector('[data-output-id="' + CSS.escape(outId) + '"]');
           var q = el ? parseFloat(el.value) : parseFloat(o.quantity || '0');
           var outPayload = { name: o.name, quantity: isNaN(q) ? 0 : q, unit: o.unit || '' };
+          // Which output this is, by id, so the server never has to guess from the name.
+          if (o.id) outPayload.output_id = String(o.id);
           var libEl = root.querySelector('[data-output-library="' + CSS.escape(outId) + '"]');
           if (libEl && libEl.value.trim() !== '') outPayload.library_remainder_ml = libEl.value.trim();
           actualOutputs.push(outPayload);

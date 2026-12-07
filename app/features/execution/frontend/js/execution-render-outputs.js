@@ -223,7 +223,16 @@
           'Could not load the latest untracked inventory matches. Using the list from this page if available.';
         outputsContainer.appendChild(fetchWarn);
       }
+      // Two outputs of one name are told apart as "Gin (1 of 2)", "Gin (2 of 2)" (display only).
+      const outputNameTotals = {};
+      const outputNameSeen = {};
+      variableOutputs.forEach(function(o) { var n = (o && o.name) || ''; outputNameTotals[n] = (outputNameTotals[n] || 0) + 1; });
       variableOutputs.forEach((output, index) => {
+        const outNameKey = output.name || '';
+        outputNameSeen[outNameKey] = (outputNameSeen[outNameKey] || 0) + 1;
+        const outputLabel = outputNameTotals[outNameKey] > 1
+          ? outNameKey + ' (' + outputNameSeen[outNameKey] + ' of ' + outputNameTotals[outNameKey] + ')'
+          : outNameKey;
         const outputSection = document.createElement('div');
         outputSection.className = 'execute-output-section';
         outputSection.style.cssText = 'margin-bottom: 20px; padding: 16px; border: 1px solid var(--border-light); border-radius: var(--radius-md);';
@@ -296,7 +305,7 @@
           ${expiryReadyValidationErrorHtml}
           <div style="margin-bottom: 12px;">
             <label style="display: block; font-size: 14px; font-weight: 500; color: var(--text-primary); margin-bottom: 8px;">
-              ${escapeHtml(output.name)}
+              ${escapeHtml(outputLabel)}
               <span style="color: var(--text-secondary); font-weight: normal;">(Expected: ${escapeHtml(output.quantity || '0')} ${escapeHtml(output.unit || '')})</span>
             </label>
             <input type="number" class="spa-inp execute-output-quantity-input" data-output-id="${escapeHtml(outputId)}" placeholder="${escapeHtml(output.quantity || '0')}" value="${escapeHtml(output.quantity || '')}" step="${countedOutput ? '1' : '0.01'}" min="0"${countedOutput ? ' inputmode="numeric"' : ''}>
