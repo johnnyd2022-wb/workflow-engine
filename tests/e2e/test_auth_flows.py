@@ -98,8 +98,14 @@ def test_login_with_wrong_password_shows_error_and_no_session(page: Page, app_ur
     assert not re.search(r"/(core/)?dashboard", page.url), "a failed login produced a session"
 
 
-def test_logout_ends_the_session(logged_in_page: Page):
-    page = logged_in_page
+def test_logout_ends_the_session(page: Page, fresh_user):
+    # Its own person and sign-in, not `logged_in_page`: logout now ends the session on the
+    # server, and `logged_in_page` replays one stored session that every later test shares.
+    user = fresh_user()
+    attach_probe(page)
+    login_through_ui(page, user["email"], user["password"])
+    # The dashboard's own requests are still in flight when logout lands. Each one used to
+    # write the pre-logout cookie back, and that cookie still signed in (FLAKE-LOGOUT-E2E).
     page.goto("/core/dashboard")
     response = page.request.post("/auth/logout")
     assert response.status in (200, 204), f"logout returned {response.status}"
