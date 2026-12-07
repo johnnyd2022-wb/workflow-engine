@@ -236,3 +236,136 @@ def test_messages_tell_two_same_named_outputs_apart():
     ]
     errors = apply_whole_unit_rules(creations)
     assert len(errors) == 1 and "Output 'Gin (2 of 2)'" in errors[0]
+
+
+def test_legacy_output_cannot_borrow_identified_output_with_same_name(db, flask_app):  # noqa: F811
+    org, client = _admin_client(db, flask_app)
+    identified = uuid4()
+    try:
+        url = _workflow(
+            db,
+            org.id,
+            [
+                {
+                    "id": str(identified),
+                    "name": "Gin",
+                    "unit": "bottles",
+                    "extra_data": {"sample_only": True},
+                },
+                {"name": "Gin", "unit": "bottles"},
+            ],
+        )
+        response = _complete(
+            client,
+            url,
+            [
+                {"output_id": str(identified), "name": "Gin", "quantity": 10, "unit": "bottles"},
+                {"name": "Gin", "quantity": 5, "unit": "bottles", "library_remainder_ml": "12"},
+            ],
+        )
+        assert response.status_code == 200, response.get_json()
+        lots = {int(lot.quantity): lot for lot in _lots(db, org.id)}
+        assert lots[10].source_output_id == identified
+        assert lots[10].inventory_type == InventoryType.WORK_IN_PROGRESS.value
+        assert lots[5].source_output_id is None
+        assert lots[5].inventory_type == InventoryType.FINAL_PRODUCT.value
+        assert lots[12].source_output_id is None
+    finally:
+        _cleanup(db, org)
+
+
+def test_explicitly_unmatched_output_never_borrows_settings(db, flask_app):  # noqa: F811
+    org, client = _admin_client(db, flask_app)
+    try:
+        url = _workflow(
+            db,
+            org.id,
+            [
+                {
+                    "name": "Gin",
+                    "unit": "bottles",
+                    "extra_data": {"ready_date": {"enabled": True, "mode": "set_at_execution"}},
+                },
+            ],
+        )
+        response = _complete(client, url, [{"output_id": None, "name": "Gin", "quantity": 5, "unit": "bottles"}])
+        assert response.status_code == 200, response.get_json()
+        (lot,) = _lots(db, org.id)
+        assert lot.source_output_id is None
+        assert lot.inventory_type == InventoryType.FINAL_PRODUCT.value
+    finally:
+        _cleanup(db, org)
+
+
+def test_skipped_output_still_validates_id_and_allows_retry(db, flask_app):  # noqa: F811
+    org, client = _admin_client(db, flask_app)
+    first, other_step = uuid4(), uuid4()
+    try:
+        url = _workflow(db, org.id, [{"id": str(first), "name": "Gin", "unit": "bottles"}])
+        _workflow(db, org.id, [{"id": str(other_step), "name": "Gin", "unit": "bottles"}])
+        response = _complete(
+            client, url, [{"output_id": str(other_step), "name": "Gin", "quantity": 0, "unit": "bottles"}]
+        )
+        assert response.status_code == 400
+        assert _lots(db, org.id) == []
+        response = _complete(client, url, [{"output_id": str(first), "name": "Gin", "quantity": 1, "unit": "bottles"}])
+        assert response.status_code == 200, response.get_json()
+        (lot,) = _lots(db, org.id)
+        assert lot.source_output_id == first
+    finally:
+        _cleanup(db, org)
+
+
+def test_lot_date_rules_follow_output_identity_after_rename(db, flask_app):  # noqa: F811
+    from datetime import UTC, datetime
+
+    from app.features.compliance_checks.checks.output_expiry_check import run_output_expiry_check
+    from app.features.compliance_checks.checks.output_ready_date_check import (
+        get_operator_ready_instant_for_item,
+        is_inventory_item_ready_for_consumption,
+        run_output_ready_date_check,
+    )
+
+    org, client = _admin_client(db, flask_app)
+    first, second = uuid4(), uuid4()
+    try:
+        url = _workflow(
+            db,
+            org.id,
+            [
+                {"id": str(first), "name": "Gin", "unit": "bottles"},
+                {
+                    "id": str(second),
+                    "name": "Gin",
+                    "unit": "bottles",
+                    "extra_data": {
+                        "ready_date": {"enabled": True, "mode": "fixed_duration", "duration_value": 1},
+                        "custom_expiry": {"enabled": True, "mode": "fixed_duration", "duration_value": 2},
+                    },
+                },
+            ],
+        )
+        response = _complete(
+            client,
+            url,
+            [
+                {"output_id": str(first), "name": "Gin", "quantity": 10, "unit": "bottles"},
+                {"output_id": str(second), "name": "Old Gin Label", "quantity": 5, "unit": "bottles"},
+            ],
+        )
+        assert response.status_code == 200, response.get_json()
+        lots = {lot.source_output_id: lot for lot in _lots(db, org.id)}
+        now = datetime.now(UTC)
+        assert is_inventory_item_ready_for_consumption(db, lots[first], now) == (True, None)
+        assert is_inventory_item_ready_for_consumption(db, lots[second], now)[0] is False
+        assert get_operator_ready_instant_for_item(db, lots[first]) is None
+        assert get_operator_ready_instant_for_item(db, lots[second]) > now
+
+        for check, key in (
+            (run_output_ready_date_check, "output_ready_date_items"),
+            (run_output_expiry_check, "output_expiry_items"),
+        ):
+            rows = check(org.id, db).data[key]
+            assert [row["inventory_item_id"] for row in rows] == [str(lots[second].id)]
+    finally:
+        _cleanup(db, org)

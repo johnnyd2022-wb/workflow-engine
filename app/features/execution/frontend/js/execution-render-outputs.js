@@ -185,9 +185,9 @@
     var signal = ctx.signal;
     var CoreAPI = root.CoreAPI;
     // Render variable outputs (confirmation/override)
-    const variableOutputs = (stepDefinition.outputs || []).filter(output =>
-      output.requires_execution_confirmation !== false && output.is_variable !== false
-    );
+    const variableOutputs = (stepDefinition.outputs || [])
+      .map((output, position) => ({ output, position }))
+      .filter(({ output }) => output.requires_execution_confirmation !== false && output.is_variable !== false);
     const outputNameNorm = function(n) { return (n || '').trim().toLowerCase(); };
     const unitNorm = function(u) { return (u || '').trim(); };
 
@@ -199,7 +199,7 @@
     if (CoreAPI && variableOutputs.length > 0 && currentExecutionId && typeof CoreAPI.getMatchingUntracked === 'function') {
       try {
         const results = await Promise.all(
-          variableOutputs.map(function(o) {
+          variableOutputs.map(function({ output: o }) {
             var name = (o.name && String(o.name).trim()) || '';
             var unit = (o.unit && String(o.unit).trim()) || 'units';
             return CoreAPI.getMatchingUntracked(name, unit, null, currentExecutionId, { signal: signal });
@@ -223,20 +223,13 @@
           'Could not load the latest untracked inventory matches. Using the list from this page if available.';
         outputsContainer.appendChild(fetchWarn);
       }
-      // Two outputs of one name are told apart as "Gin (1 of 2)", "Gin (2 of 2)" (display only).
-      const outputNameTotals = {};
-      const outputNameSeen = {};
-      variableOutputs.forEach(function(o) { var n = (o && o.name) || ''; outputNameTotals[n] = (outputNameTotals[n] || 0) + 1; });
-      variableOutputs.forEach((output, index) => {
-        const outNameKey = output.name || '';
-        outputNameSeen[outNameKey] = (outputNameSeen[outNameKey] || 0) + 1;
-        const outputLabel = outputNameTotals[outNameKey] > 1
-          ? outNameKey + ' (' + outputNameSeen[outNameKey] + ' of ' + outputNameTotals[outNameKey] + ')'
-          : outNameKey;
+      const outputLabels = root.getExecutionOutputLabels(stepDefinition.outputs);
+      variableOutputs.forEach(({ output, position }, index) => {
+        const outputLabel = outputLabels[position];
         const outputSection = document.createElement('div');
         outputSection.className = 'execute-output-section';
         outputSection.style.cssText = 'margin-bottom: 20px; padding: 16px; border: 1px solid var(--border-light); border-radius: var(--radius-md);';
-        const outputId = (output.id != null && String(output.id).trim() !== '') ? String(output.id) : (output.name ? 'out-' + (output.name || '').replace(/\s+/g, '-') : 'out-unknown');
+        const outputId = root.getExecutionOutputFormKey(output, position);
         const outName = output.name || '';
         const outUnit = output.unit || 'units';
         // Match = backend semantics: name case-insensitive (ilike), unit exact after trim. Use API result when available.
@@ -268,7 +261,7 @@
             customExpiryHtml = '<div class="execute-output-expiry-warning" style="margin-bottom: 12px; padding: 10px 14px; background: hsl(38, 92%, 95%); border: 1px solid var(--warning, #f59e0b); border-radius: var(--radius-md); font-size: 13px; color: #92400e;"><strong>⚠️ Custom expiry rule applies:</strong> ' + escapeHtml(msg) + '</div>';
           } else if (mode === 'set_at_execution') {
             expiryInputHtml = (typeof window.renderExecutionExpiryUI === 'function')
-              ? window.renderExecutionExpiryUI(output, escapeHtml)
+              ? window.renderExecutionExpiryUI(outputId, escapeHtml)
               : '';
           }
         }
@@ -281,7 +274,7 @@
             readyDateHtml = '<div class="execute-output-ready-date-warning" style="margin-bottom: 12px; padding: 10px 14px; background: hsl(38, 92%, 95%); border: 1px solid var(--warning, #f59e0b); border-radius: var(--radius-md); font-size: 13px; color: #92400e;"><strong>&#x26A0;&#xFE0F; Ready date:</strong> ' + escapeHtml(msg) + '</div>';
           } else if (rdMode === 'set_at_execution') {
             readyDateHtml = (typeof window.renderExecutionReadyDateUI === 'function')
-              ? window.renderExecutionReadyDateUI(output, escapeHtml)
+              ? window.renderExecutionReadyDateUI(outputId, escapeHtml)
               : '';
           } else if (rd.date) {
             var readyDate = new Date(rd.date);

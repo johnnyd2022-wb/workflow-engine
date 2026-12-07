@@ -516,3 +516,43 @@ def test_cross_tenant_cannot_reach_execution_step_page_or_evidence(two_tenant_pa
     still_there = page_a.request.get(f"/api/core/evidence/{evidence_id}/download")
     assert still_there.status == 200, still_there.text()
     assert still_there.body() == PNG_BYTES
+
+
+def test_legacy_same_named_outputs_submit_their_own_date_fields(logged_in_page: Page):
+    page = logged_in_page
+    pid = _create_process(page, "E2E Legacy Output Dates")
+    options = {
+        "custom_expiry": {"enabled": True, "mode": "set_at_execution"},
+        "ready_date": {"enabled": True, "mode": "set_at_execution"},
+    }
+    _add_step(
+        page,
+        pid,
+        1,
+        "Bottle",
+        outputs=[
+            {"name": "Gin", "quantity": 10, "unit": "bottles", "extra_data": options},
+            {"name": "Static", "quantity": 1, "unit": "L", "is_variable": False},
+            {"name": "Gin", "quantity": 5, "unit": "bottles", "extra_data": options},
+        ],
+    )
+    eid = _start_execution(page, pid)
+    page.goto(f"/core/flows/executions/step?process_id={pid}&execution_id={eid}")
+    sections = page.locator(".execute-output-section")
+    expect(sections).to_have_count(2)
+    expect(sections.nth(0)).to_contain_text("Gin (1 of 2)")
+    expect(sections.nth(1)).to_contain_text("Gin (2 of 2)")
+    for index, (duration, ready) in enumerate([("10", "2036-01-02"), ("20", "2036-01-03")]):
+        sections.nth(index).locator(".execute-output-expiry-duration-value").fill(duration)
+        sections.nth(index).locator(".execute-output-ready-date-date").fill(ready)
+
+    with page.expect_response(lambda resp: resp.request.method == "POST" and resp.url.endswith("/complete")) as done:
+        _record_step_and_confirm(page)
+    assert done.value.ok, done.value.text()
+    outputs = _execution_step(_with_process(page, eid), 1)["actual_outputs"]
+    first, second = [out for out in outputs if out["name"] == "Gin"]
+    assert first["custom_expiry_input"]["duration_value"] == 10
+    assert second["custom_expiry_input"]["duration_value"] == 20
+    assert first["ready_date_input"]["date"].startswith("2036-01-02")
+    assert second["ready_date_input"]["date"].startswith("2036-01-03")
+    assert first["output_id"] is None and second["output_id"] is None

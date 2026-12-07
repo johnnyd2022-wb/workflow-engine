@@ -372,16 +372,10 @@
       html += '<div class="exec-spa-section">';
       html += '<div class="exec-spa-section-title">Confirm outputs</div>';
       html += '<div style="display: flex; flex-direction: column; gap: 12px;">';
-      // Two outputs of one name are told apart as "Gin (1 of 2)" (display only, wb NAMEID-STEP-OUTPUTS).
-      var outNameTotals = {};
-      var outNameSeen = {};
-      outputs.forEach(function(o) { var n = o.name || 'Output'; outNameTotals[n] = (outNameTotals[n] || 0) + 1; });
+      var outputLabels = window.getExecutionOutputLabels(outputs);
       outputs.forEach(function(o, idx) {
-        // Keyed by id; an output with no id by its position, never its name (two may share one).
         var outId = spaOutputKey(o, idx);
-        var outLabel = o.name || 'Output';
-        outNameSeen[outLabel] = (outNameSeen[outLabel] || 0) + 1;
-        if (outNameTotals[outLabel] > 1) outLabel += ' (' + outNameSeen[outLabel] + ' of ' + outNameTotals[outLabel] + ')';
+        var outLabel = outputLabels[idx];
         // Counted outputs are whole numbers; part-filled goes to Library stock in mL (plan 1.2).
         var counted = COUNT_UNITS.indexOf(String(o.unit || 'units').trim().toLowerCase()) !== -1;
         html += '<div><label class="spa-field-label">' + escapeHtml(outLabel) +
@@ -573,7 +567,7 @@
           var q = el ? parseFloat(el.value) : parseFloat(o.quantity || '0');
           var outPayload = { name: o.name, quantity: isNaN(q) ? 0 : q, unit: o.unit || '' };
           // Which output this is, by id, so the server never has to guess from the name.
-          if (o.id) outPayload.output_id = String(o.id);
+          outPayload.output_id = o.id ? String(o.id) : null;
           var libEl = root.querySelector('[data-output-library="' + CSS.escape(outId) + '"]');
           if (libEl && libEl.value.trim() !== '') outPayload.library_remainder_ml = libEl.value.trim();
           actualOutputs.push(outPayload);

@@ -12,6 +12,7 @@ Kept out of backend.py (which must not grow; see scripts/check_backend_size.py).
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
+from uuid import UUID
 
 from app.core.domain.library_stock import library_output_id
 from app.core.utils.unit_conversion import is_count_unit, whole_count_error
@@ -67,24 +68,37 @@ def output_labels(output_creations: list[dict]) -> list[str]:
     return labels
 
 
-def output_definition(output: dict, declared: list, resolved_output_id) -> dict | None:
-    """The step's definition of the output a person recorded, by id (wb NAMEID-STEP-OUTPUTS).
+def resolve_recorded_output(output: dict, declared: list) -> tuple[dict | None, UUID | None, str | None]:
+    """Resolve against this step, with AC52 compatibility for clients omitting the ID."""
+    definitions = [definition for definition in declared if isinstance(definition, dict)]
+    sent = output.get("output_id")
+    if sent not in (None, ""):
+        try:
+            output_id = UUID(str(sent))
+        except (ValueError, TypeError):
+            output_id = None
+        if output_id is not None:
+            for definition in definitions:
+                if str(definition.get("id")).lower() == str(output_id):
+                    return definition, output_id, None
+        return None, None, f"Output '{output.get('name')}' names an output this step doesn't have"
 
-    ``resolved_output_id`` is ``costing.flows.resolve_output_id``'s answer. A definition with no
-    id (legacy) is found by name only when it is the one output of that name on the step, which is
-    unambiguous; two same-named legacy outputs are left unmatched rather than one borrowing the
-    other's settings.
-    """
-    defs = [d for d in (declared or []) if isinstance(d, dict)]
-    if resolved_output_id is not None:
-        return next((d for d in defs if str(d.get("id") or "") == str(resolved_output_id)), None)
-    if output.get("output_id") not in (None, ""):
-        return None
+    # Current clients send null for an unkeyed row.
+    if "output_id" in output and sent is None:
+        return None, None, None
+
+    # Older clients sent only a name. Count all declarations before using any settings.
     name = str(output.get("name") or "").strip()
-    same_name = [d for d in defs if str(d.get("name") or "").strip() == name]
-    if len(same_name) == 1 and not same_name[0].get("id"):
-        return same_name[0]
-    return None
+    matches = [definition for definition in definitions if str(definition.get("name") or "").strip() == name]
+    if not name or len(matches) != 1:
+        return None, None, None
+    definition = matches[0]
+    if not definition.get("id"):
+        return definition, None, None
+    try:
+        return definition, UUID(str(definition["id"])), None
+    except (ValueError, TypeError):
+        return None, None, None
 
 
 def apply_whole_unit_rules(output_creations: list[dict], process_settings: dict | None = None) -> list[str]:
