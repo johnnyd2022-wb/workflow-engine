@@ -19,12 +19,13 @@ from app.core.db.models.user import UserRole
 from app.core.db.repositories.feature_subscription_repo import FeatureSubscriptionRepository
 from app.core.db.repositories.user_repo import UserRepository
 from app.core.security.auth_service import AuthService
-from app.features.compliant.modules.nz_alcohol.live_evidence import derive_np3_core_evidence
+from app.features.compliant.modules.nz_alcohol.live_evidence import derive_np3_core_evidence, source_labels
 from app.features.compliant.modules.nz_alcohol.module import run_check
-from app.features.compliant.routes.api_routes import _add_months, _csv_safe
+from app.features.compliant.routes.api_routes import _add_months, _csv_safe, _production_records_cell
 from app.features.compliant.service import ComplianceService, calculate_customs_reconciliation
 from tests.dag_traversal_helpers import build_linear_dag, clear_org_synthetic_data
 from tests.factories import DEFAULT_TEST_PASSWORD, OrganisationFactory
+from tests.uuid_text import visible_uuids
 
 
 def _movement(movement_type: str, quantity: str, unit: str) -> SimpleNamespace:
@@ -790,6 +791,59 @@ def test_np3_live_evidence_projects_real_core_dag_lineage(db, flask_app):
     finally:
         clear_org_synthetic_data(db, org.id)
         db.query(Organisation).filter(Organisation.id == org.id).delete(synchronize_session=False)
+        db.commit()
+
+
+def test_np3_source_labels_are_org_scoped_unambiguous_and_dated_in_nz(db, flask_app):
+    """Another org's record never resolves; equal labels are told apart; batch days are NZ days."""
+    from datetime import UTC, datetime
+
+    from app.core.db.models.execution import Execution
+
+    org = OrganisationFactory()
+    other = OrganisationFactory()
+    db.commit()
+    try:
+        first = build_linear_dag(db, org.id)
+        second = build_linear_dag(db, org.id)  # a second workflow also called "Linear Test Process"
+        foreign = build_linear_dag(db, other.id)
+        # 21:00 UTC on 1 Sep is 09:00 on 2 Sep in Auckland: the producer's day.
+        for graph, minute in ((first, 0), (second, 5)):
+            db.get(Execution, graph["execution_id"]).completed_at = datetime(2026, 9, 1, 21, minute, tzinfo=UTC)
+        db.commit()
+
+        refs = [
+            str(first["execution_id"]),
+            str(second["execution_id"]),
+            str(first["f1_id"]),
+            str(second["f1_id"]),
+            str(first["r1_id"]),
+            str(second["r1_id"]),
+            str(foreign["f1_id"]),
+            str(foreign["execution_id"]),
+            str(uuid4()),
+        ]
+        labels = source_labels(db, org.id, refs)
+
+        assert str(foreign["f1_id"]) not in labels
+        assert str(foreign["execution_id"]) not in labels
+        assert len(labels) == 6
+        assert len(set(labels.values())) == 6, labels
+        assert labels[str(first["execution_id"])] == "Linear Test Process · 2026-09-02 · recorded 2026-09-02 09:00"
+        assert labels[str(second["execution_id"])] == "Linear Test Process · 2026-09-02 · recorded 2026-09-02 09:05"
+        # A lot with no batch number of its own is named by the batch that made it.
+        assert labels[str(first["f1_id"])].startswith("F1 · Linear Test Process · 2026-09-02")
+        assert {labels[str(first["r1_id"])], labels[str(second["r1_id"])]} <= {
+            label for label in labels.values() if label.startswith("R1 · recorded ")
+        }
+
+        cell = _production_records_cell([*refs, refs[0]], labels)
+        assert "3 production records unavailable" in cell
+        assert not visible_uuids(cell)
+    finally:
+        for org_id in (org.id, other.id):
+            clear_org_synthetic_data(db, org_id)
+            db.query(Organisation).filter(Organisation.id == org_id).delete(synchronize_session=False)
         db.commit()
 
 

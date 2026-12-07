@@ -84,6 +84,15 @@ def _csv_safe(value):
     return text
 
 
+def _production_records_cell(refs: list[str], labels: dict[str, str]) -> str:
+    """The CSV's "Production records" cell: readable labels in order, never a raw id."""
+    named = sorted({labels[ref] for ref in refs if ref in labels}, key=str.casefold)
+    missing = len({ref for ref in refs if ref not in labels})
+    if missing:
+        named.append(f"{missing} production record{'s' if missing != 1 else ''} unavailable")
+    return "; ".join(named)
+
+
 _NP_PROGRAMMES = ("np1", "np2", "np3")
 
 
@@ -234,7 +243,7 @@ def np3_audit():
                 _csv_safe(row["state"]),
                 _csv_safe("; ".join(row["evidence_titles"])),
                 _csv_safe("; ".join(row["evidence_references"])),
-                _csv_safe("; ".join(labels.get(ref, "Production record unavailable") for ref in row_refs)),
+                _csv_safe(_production_records_cell(row_refs, labels)),
                 _csv_safe(row["latest_recorded_at"] or ""),
             ]
         )
