@@ -67,7 +67,7 @@ html[data-spa-theme="dark"] #page-content .cd-fact--bad .cd-fact__value, html[da
 }
 
 /* The Xero sync line above the invoices (crm/_xero_sync.html). */
-#page-content .cd-xero-sync { margin: 0 0 12px; }
+#page-content .cd-xero-sync { margin: 0; padding: 12px 16px 6px; }
 
 /* ── Invoices: the open invoice in the list ─────────────────────────────── */
 #page-content .cd-invoice-due { opacity: .75; }
