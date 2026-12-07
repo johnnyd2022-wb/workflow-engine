@@ -52,7 +52,7 @@ variables:
 # pipeline leaves the queue. main never cancels (a later merge must not stop a deploy).
 workflow:
   auto_cancel:
-    on_new_commit: interruptible
+    on_new_commit: conservative
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     # main is the release gate and deploys: a later merge never cancels it.
