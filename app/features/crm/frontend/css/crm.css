@@ -948,6 +948,9 @@ html:not([data-spa-theme="dark"]) .crm-badge--medium { color: #b45309; }
 
 .crm-task-sheet__title { font-size: 1rem; font-weight: 700; color: var(--text-primary, #111827); }
 .crm-task-sheet__body  { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 16px 20px; display: flex; flex-direction: column; gap: 14px; }
+/* The body is what scrolls. Its children keep their own height: left to shrink, a long form was
+   squashed to fit and clipped (the New invoice sheet's lines and totals), with nothing to scroll to. */
+.crm-task-sheet__body > * { flex-shrink: 0; }
 .crm-task-sheet__footer {
   padding: 12px 16px;
   border-top: 1px solid var(--border-default, #e5e7eb);
