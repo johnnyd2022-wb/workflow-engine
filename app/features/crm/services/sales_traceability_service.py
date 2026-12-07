@@ -11,7 +11,8 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from app.core.db.models.inventory_item import InventoryItem
-from app.core.db.repositories.inventory_repo import InventoryRepository
+from app.core.db.repositories.inventory_repo import InventoryRepository, producer_stock_predicate
+from app.core.services.lot_holds import held_lot_ids_subquery
 from app.core.utils.inventory_quantity import parse_stored_quantity_to_decimal
 from app.core.utils.unit_conversion import is_count_unit
 from app.features.crm.models.product_mapping import ProductMapping
@@ -311,7 +312,6 @@ class SalesTraceabilityService:
     def lot_candidates(self, org_id: UUID, source_output_id: UUID, site_id: UUID | None = None) -> list[dict]:
         """Batches made from workflow output ``source_output_id`` in stock, oldest first, for the
         owner to pick from. By identity, never by name (wb NAMEID-FIFO)."""
-        from app.core.db.repositories.inventory_repo import producer_stock_predicate
         from app.core.db.site_operations import resolve_site
 
         selected_site = resolve_site(self.db, org_id, site_id)
@@ -321,6 +321,7 @@ class SalesTraceabilityService:
             InventoryItem.inventory_type == "final_product",
             producer_stock_predicate(),
             InventoryItem.quantity > 0,
+            InventoryItem.id.not_in(held_lot_ids_subquery(org_id)),
         )
         if selected_site is not None:
             items = items.filter(InventoryItem.site_id == selected_site)
@@ -451,6 +452,8 @@ class SalesTraceabilityService:
                     InventoryItem.source_output_id.in_(output_ids),
                     InventoryItem.inventory_type == "final_product",
                     InventoryItem.quantity > 0,
+                    producer_stock_predicate(),
+                    InventoryItem.id.not_in(held_lot_ids_subquery(org_id)),
                 )
                 .all()
             )

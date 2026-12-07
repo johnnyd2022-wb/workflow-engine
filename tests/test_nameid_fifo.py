@@ -367,6 +367,23 @@ def test_review_stock_counts_only_the_mapped_products_lots(shop):
     assert [(r["reason"], r["available"]) for r in rows] == [("no_stock", "2")]
 
 
+def test_matching_views_exclude_held_stock_that_fifo_cannot_consume(shop):
+    blocked = shop.lot(shop.a, 1, qty="10")
+    available = shop.lot(shop.a, 2, qty="2")
+    assert (
+        shop.client.post(f"/api/core/inventory/{blocked.id}/holds", json={"reason": "Awaiting inspection"}).status_code
+        == 201
+    )
+    shop.mapping(shop.a, "Navy Strength Gin")
+    _manual(shop)
+    shop.invoice("Navy Strength Gin", "5")
+
+    candidates = shop.client.get(f"/api/crm/matching/candidates?source_output_id={shop.a}").get_json()
+    assert [lot["inventory_item_id"] for lot in candidates["batches"]] == [str(available.id)]
+    rows = shop.client.get("/api/crm/matching").get_json()["unmatched"]
+    assert [(row["reason"], row["available"]) for row in rows] == [("no_stock", "2")]
+
+
 # --- manual matching -------------------------------------------------------------------------
 
 
@@ -654,13 +671,16 @@ def test_backfill_fills_only_unambiguous_rows_and_reverses_exactly(db, monkeypat
             step(ids["org"], p1, 2, json.dumps([{"id": str(ids["solo"]), "name": " limoncello 500ML "}]))
             step(ids["org"], p2, 1, json.dumps([{"id": str(ids["gin_a"]), "name": "Gin 700ml"}]))
             step(ids["org"], p3, 1, json.dumps([{"id": str(ids["gin_b"]), "name": "Gin 700ml"}]))
+            unfinished = uuid4()
+            step(ids["org"], unfinished, 1, json.dumps([{"id": str(uuid4()), "name": "Intermediate spirit"}]))
+            step(ids["org"], unfinished, 2, "null")
             # Only another org makes a Vodka: it must not count for ours.
             step(ids["other"], p4, 1, json.dumps([{"id": str(ids["theirs"]), "name": "Vodka"}]))
 
             rows = {
                 k: uuid4()
                 for k in (
-                    *("m_solo", "m_gin", "m_vodka", "m_set", "m_lib"),
+                    *("m_solo", "m_gin", "m_vodka", "m_intermediate", "m_set", "m_lib"),
                     *("l_solo", "l_gin", "l_lib", "l_kept", "l_batch", "l_batch_lib"),
                 )
             }
@@ -671,6 +691,7 @@ def test_backfill_fills_only_unambiguous_rows_and_reverses_exactly(db, monkeypat
                     " (:m_solo, :org, 'Limoncello 500ml', NULL),"
                     " (:m_gin, :org, 'Gin 700ml', NULL),"
                     " (:m_vodka, :org, 'Vodka', NULL),"
+                    " (:m_intermediate, :org, 'Intermediate spirit', NULL),"
                     " (:m_set, :org, 'Gin 700ml', :gin_a),"
                     " (:m_lib, :org, 'Gin 700ml - Library stock', NULL)"
                 ),
@@ -706,6 +727,7 @@ def test_backfill_fills_only_unambiguous_rows_and_reverses_exactly(db, monkeypat
             assert mapping("m_solo") == ids["solo"] and lot("l_solo") == ids["solo"]
             assert mapping("m_gin") is None and lot("l_gin") is None  # two (three) Gin 700ml outputs
             assert mapping("m_vodka") is None  # only another org makes a Vodka
+            assert mapping("m_intermediate") is None  # an earlier step's output, not a product
             assert lot("l_lib") is None  # library stock with no batch: nothing says whose it is
             # A batch's library stock is its own product, derived from the bottles' output, and
             # a mapping to it resolves through it.
