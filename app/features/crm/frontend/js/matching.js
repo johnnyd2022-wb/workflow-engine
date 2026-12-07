@@ -10,6 +10,8 @@ function crmMatching() {
     pending: [],
     toAssign: [],
     unmatched: [],
+    products: [], // [{ source_output_id, label }]: every finished product, labelled "Workflow – Output" when names collide
+    productChoice: {}, // { [mapping id]: chosen source_output_id } for lines whose mapping names no product
     picker: null, // { line, batches: [{...candidate, pick}], error }
 
     async init() {
@@ -25,6 +27,7 @@ function crmMatching() {
         this.pending = data.pending_review || [];
         this.toAssign = data.to_assign || [];
         this.unmatched = data.unmatched || [];
+        this.products = data.products || [];
       } catch (e) {
         this.error = e.message;
       } finally {
@@ -40,6 +43,11 @@ function crmMatching() {
       if (!iso) return '—';
       const d = new Date(iso);
       return isNaN(d) ? iso : d.toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' });
+    },
+
+    // What a person reads for a product: its label says which workflow when two share a name.
+    productLabel(line) {
+      return line.product_label || line.product_name || 'Unnamed product';
     },
 
     fixLink(line) {
@@ -61,6 +69,7 @@ function crmMatching() {
       if (line.reason === 'unmapped') return 'No product mapping';
       if (line.reason === 'invalid_quantity') return 'Invoice line has no valid positive quantity';
       if (line.reason === 'awaiting_assignment') return 'Waiting for a batch choice';
+      if (line.reason === 'needs_product') return line.message || 'Pick which product this mapping sells';
       if (line.reason === 'awaiting_replay') return 'Stock is available; matching needs to be re-run';
       if (line.reason === 'allocation_mismatch') return `Needs ${line.quantity || '—'}; ${line.available} allocated to batches`;
       return `Needs ${line.quantity || '—'}; ${line.available} available`;
@@ -82,7 +91,11 @@ function crmMatching() {
     async openPicker(line) {
       this.error = null;
       try {
-        const data = await CRMAPI.request('/matching/candidates?product=' + encodeURIComponent(line.product_name));
+        if (!line.source_output_id) {
+          this.error = 'Pick which product this sale is for first.';
+          return;
+        }
+        const data = await CRMAPI.request('/matching/candidates?source_output_id=' + encodeURIComponent(line.source_output_id));
         const needed = Number(line.quantity || (line.batches || []).reduce((s, b) => s + Number(b.quantity), 0));
         let left = needed;
         const batches = (data.batches || []).map(b => {
@@ -111,11 +124,29 @@ function crmMatching() {
       } catch (e) { this.picker.error = e.message; }
     },
 
+    // A mapping that names a product but not its workflow output: the owner says which product it
+    // is, by id. Nothing is guessed from the name.
+    async setProduct(line) {
+      const outputId = this.productChoice[line.product_mapping_id];
+      if (!outputId || !line.product_mapping_id) {
+        this.error = 'Choose a product first.';
+        return;
+      }
+      try {
+        await CRMAPI.updateProductMapping(line.product_mapping_id, { biz_e_source_output_id: outputId });
+        const chosen = this.products.find(p => p.source_output_id === outputId);
+        this.notice = `Mapped to ${chosen ? chosen.label : 'that product'}. Re-run matching to take its stock.`;
+        delete this.productChoice[line.product_mapping_id];
+        await this.load();
+      } catch (e) { this.error = e.message; }
+    },
+
     async runNow() {
       try {
         const res = await CRMAPI.request('/matching/run', { method: 'POST' });
         const s = res.summary || {};
-        this.notice = `Matching re-run: ${s.allocated || 0} matched, ${s.awaiting_assignment || 0} waiting for a batch, ${s.auto_confirmed || 0} confirmed after review.`;
+        const needs = s.needs_product ? `, ${s.needs_product} need a product picked` : '';
+        this.notice = `Matching re-run: ${s.allocated || 0} matched, ${s.awaiting_assignment || 0} waiting for a batch${needs}, ${s.auto_confirmed || 0} confirmed after review.`;
         await this.load();
       } catch (e) { this.error = e.message; }
     },

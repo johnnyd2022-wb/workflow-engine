@@ -169,7 +169,15 @@ def test_destroyed_is_recorded_and_written_off_on_the_wastage_register(db, org, 
 def test_a_return_without_a_credit_note_makes_a_new_lot(db, org):
     _lot(db, org.id, name="Navy gin 700ml")
     ret = sales_returns.record_return(
-        db, org.id, None, condition="resaleable", quantity="2", received_on=TODAY, product_name="Navy gin 700ml"
+        # A name is display text (NAMEID-FIFO): the unit is said, never read from a same-named lot.
+        db,
+        org.id,
+        None,
+        condition="resaleable",
+        quantity="2",
+        received_on=TODAY,
+        product_name="Navy gin 700ml",
+        unit="each",
     )
     db.commit()
     assert ret.credit_note_line_id is None and ret.unit == "each"
@@ -339,6 +347,7 @@ def test_excise_classifies_a_return_by_where_it_was_received(db, org, credited):
         quantity="5",
         received_on=TODAY,
         product_name=PRODUCT,
+        unit="each",
         location_id=shop.id,
     )
     db.commit()
@@ -458,7 +467,7 @@ def test_customer_history_lists_only_that_customers_returns(db, org, credited, a
     db.commit()
     _return(db, org.id, credited, "resaleable", "1")
     sales_returns.record_return(
-        db, org.id, None, condition="resaleable", quantity="1", received_on=TODAY, product_name=PRODUCT
+        db, org.id, None, condition="resaleable", quantity="1", received_on=TODAY, product_name=PRODUCT, unit="each"
     )
     db.commit()
     mine = app_client.get(f"/api/crm/returns?contact_id={contact.id}").get_json()["returns"]

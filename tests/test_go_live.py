@@ -14,6 +14,7 @@ from app.core.db.repositories.user_repo import UserRepository
 from app.core.security.auth_service import AuthService
 from tests.dag_traversal_helpers import clear_org_synthetic_data
 from tests.factories import DEFAULT_TEST_PASSWORD
+from tests.product_outputs import link_product
 from tests.test_compliant_routes import _admin_client, flask_app  # noqa: F401 -- fixture re-export
 
 
@@ -179,11 +180,13 @@ def test_sales_before_go_live_are_reported_but_not_matched(db, flask_app):  # no
             inventory_type=InventoryType.FINAL_PRODUCT.value,
             supplier_batch_number="VAT60",
         )
+        gin = link_product(db, org.id, "Gin - final product")  # sales draw by identity (NAMEID-FIFO)
         db.commit()
         client.post(
             "/api/crm/product-mappings",
             json={
                 "biz_e_product_name": "Gin - final product",
+                "biz_e_source_output_id": str(gin),
                 "xero_description_pattern": "Gin 700ml",
                 "match_type": "exact",
             },
@@ -233,3 +236,145 @@ def test_sales_before_go_live_are_reported_but_not_matched(db, flask_app):  # no
         assert Decimal(str(opening.quantity)) == 30
     finally:
         _cleanup(db, org.id)
+
+
+# --- opening stock by product identity (wb NAMEID-FIFO) --------------------------------------
+
+
+def _two_gins(db, org_id):
+    """Two workflows that each make a "Gin 700ml": two products, one name."""
+    from tests.product_outputs import declare_output
+
+    navy = declare_output(db, org_id, "Gin 700ml", workflow="Navy Strength")
+    seasonal = declare_output(db, org_id, "Gin 700ml", workflow="Seasonal Batch")
+    db.commit()
+    return navy, seasonal
+
+
+def test_opening_stock_is_counted_against_each_products_own_output_and_can_be_sold(db, flask_app):  # noqa: F811
+    from app.core.domain.library_stock import library_output_id
+    from app.features.crm.models.product_mapping import ProductMapping
+    from app.features.crm.models.xero_invoice import XeroInvoice
+    from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
+    from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
+    from tests.uuid_text import visible_uuids
+
+    org, client = _admin_client(db, flask_app)
+    try:
+        navy, seasonal = _two_gins(db, org.id)
+        client.put("/api/core/go-live", json={"go_live_date": "2026-10-01"})
+        status = client.get("/api/core/go-live").get_json()
+        finals = {o["source_output_id"]: o for o in status["final_outputs"]}
+        assert set(finals) == {str(navy), str(seasonal)}  # one row each, never merged by name
+        assert {o["label"] for o in finals.values()} == {"Navy Strength – Gin 700ml", "Seasonal Batch – Gin 700ml"}
+        assert visible_uuids(" ".join(o["label"] for o in finals.values())) == []
+
+        row = {"name": "Gin 700ml", "unit": "bottles", "quantity": "12", "batch_id": "S-1"}
+        ok = client.post(
+            "/api/core/opening-stock",
+            json={
+                "items": [
+                    {**row, "source_output_id": str(seasonal)},
+                    {
+                        "name": "Gin 700ml - Library stock",
+                        "unit": "ml",
+                        "quantity": "350",
+                        "source_output_id": str(seasonal),
+                        "library": True,
+                    },
+                ]
+            },
+        )
+        assert ok.status_code == 201, ok.get_json()
+        assert ok.get_json()["needs_product"] == 0
+        lots = {
+            i.unit: i
+            for i in db.query(InventoryItem).filter(InventoryItem.org_id == org.id, InventoryItem.name.like("Gin%"))
+        }
+        assert lots["bottles"].source_output_id == seasonal
+        assert lots["ml"].source_output_id == library_output_id(seasonal)
+
+        # It sells: a mapping to Seasonal Batch draws this opening lot; Navy Strength's has none.
+        for output, pattern in ((seasonal, "Seasonal Gin"), (navy, "Navy Gin")):
+            db.add(
+                ProductMapping(
+                    org_id=org.id,
+                    biz_e_product_name="Gin 700ml",
+                    biz_e_source_output_id=output,
+                    xero_description_pattern=pattern,
+                    match_type="exact",
+                )
+            )
+        for pattern in ("Seasonal Gin", "Navy Gin"):
+            invoice = XeroInvoice(
+                org_id=org.id,
+                xero_invoice_id=f"inv-{uuid4()}",
+                xero_tenant_id="t",
+                invoice_type="ACCREC",
+                status="AUTHORISED",
+                invoice_number=f"INV-{uuid4().hex[:4]}",
+                date=date(2026, 10, 5),
+            )
+            db.add(invoice)
+            db.flush()
+            db.add(
+                XeroInvoiceLineItem(
+                    org_id=org.id,
+                    invoice_id=invoice.id,
+                    xero_line_item_id=f"l-{uuid4()}",
+                    description=pattern,
+                    quantity=Decimal(5),
+                )
+            )
+        db.commit()
+        summary = SalesTraceabilityService(db).reconcile_org(org.id)
+        db.commit()
+        assert summary["allocated"] == 1  # Navy Strength has no stock: its sale takes nothing
+        db.refresh(lots["bottles"])
+        assert Decimal(str(lots["bottles"].quantity)) == 7
+    finally:
+        _cleanup(db, org.id)
+
+
+def test_an_opening_row_with_no_product_waits_for_review_and_is_never_matched_by_name(db, flask_app):  # noqa: F811
+    org, client = _admin_client(db, flask_app)
+    other_org, _other_client = _admin_client(db, flask_app)
+    try:
+        navy, seasonal = _two_gins(db, org.id)
+        (theirs, _) = _two_gins(db, other_org.id)
+        client.put("/api/core/go-live", json={"go_live_date": "2026-10-01"})
+        row = {"name": "Gin 700ml", "unit": "bottles", "quantity": "12"}
+
+        # Another organisation's product is refused, and nothing is written.
+        foreign = client.post("/api/core/opening-stock", json={"items": [{**row, "source_output_id": str(theirs)}]})
+        assert foreign.status_code == 400
+        assert db.query(InventoryItem).filter(InventoryItem.org_id == org.id).count() == 0
+
+        # A row that says no product is recorded, but takes no identity from its name.
+        posted = client.post("/api/core/opening-stock", json={"items": [row]})
+        assert posted.status_code == 201
+        body = posted.get_json()
+        assert body["needs_product"] == 1
+        (line,) = body["opening_items"]
+        assert line["needs_product"] is True and line["product_label"] is None
+        lot = db.query(InventoryItem).filter(InventoryItem.org_id == org.id).one()
+        assert lot.source_output_id is None
+        assert sorted(p["label"] for p in body["products"]) == [
+            "Navy Strength – Gin 700ml",
+            "Seasonal Batch – Gin 700ml",
+        ]
+
+        url = f"/api/core/opening-stock/{line['id']}/product"
+        assert client.put(url, json={"source_output_id": str(theirs)}).status_code == 400
+        assert _other_client.put(url, json={"source_output_id": str(navy)}).status_code == 404
+        picked = client.put(url, json={"source_output_id": str(navy)})
+        assert picked.status_code == 200, picked.get_json()
+        (line,) = picked.get_json()["opening_items"]
+        assert line["needs_product"] is False and line["product_label"] == "Navy Strength – Gin 700ml"
+        db.refresh(lot)
+        assert lot.source_output_id == navy
+        # Once it says, it can't be quietly moved to another product.
+        assert client.put(url, json={"source_output_id": str(seasonal)}).status_code == 409
+    finally:
+        _cleanup(db, org.id)
+        _cleanup(db, other_org.id)

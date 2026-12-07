@@ -8,7 +8,7 @@ import sys
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import pytest
 
@@ -28,6 +28,8 @@ from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from app.features.crm.services.crm_service import CRMService
 from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
+from tests.dag_traversal_helpers import clear_org_synthetic_data
+from tests.product_outputs import link_product
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 from whistlebird_crm import (  # noqa: E402
@@ -57,7 +59,7 @@ class _FakeClient:
     def get(self, path):
         self.calls.append(("GET", path, None))
         if path == "/api/crm/final-products":
-            return {"final_products": [{"name": name} for name in self.products]}
+            return {"final_products": [{"name": name, "source_output_id": _OUTPUT_IDS[name]} for name in self.products]}
         if path == "/api/crm/product-mappings":
             return {"product_mappings": self.existing}
         raise AssertionError(path)
@@ -77,6 +79,8 @@ ALL_PRODUCTS = [
     "Rosella - final product",
     "Green Gold - final product",
 ]
+# Each product's workflow output, as the target's /api/crm/final-products reports it (NAMEID-FIFO).
+_OUTPUT_IDS = {name: str(uuid5(NAMESPACE_URL, name)) for name in ALL_PRODUCTS}
 
 
 # --- manifest ---------------------------------------------------------------------
@@ -157,6 +161,27 @@ def test_replay_saves_the_config_first_then_creates_every_mapping_in_one_bulk_re
         "Green Gold",
     }
     assert counts == {"config": 1, "mappings_created": 5, "mappings_skipped": 0}
+    # Each mapping names its product by identity, the workflow output (NAMEID-FIFO).
+    assert {m["biz_e_product_name"]: m["biz_e_source_output_id"] for m in bulk["mappings"]} == {
+        m["biz_e_product_name"]: _OUTPUT_IDS[m["biz_e_product_name"]] for m in bulk["mappings"]
+    }
+
+
+def test_replay_refuses_a_product_two_workflows_make_and_writes_nothing():
+    client = _FakeClient(ALL_PRODUCTS)
+    two_rosellas = {"name": "Rosella - final product", "source_output_id": str(uuid4())}
+    answer = client.get
+
+    def get(path):
+        body = answer(path)
+        if path == "/api/crm/final-products":
+            body["final_products"].append(two_rosellas)
+        return body
+
+    client.get = get
+    with pytest.raises(CrmReplayError, match="Rosella - final product"):
+        replay_crm_config(client, load_crm_manifest())
+    assert [verb for verb, _path, _body in client.calls] == ["GET"]
 
 
 def test_replay_is_resumable_and_only_creates_the_missing_mappings():
@@ -234,6 +259,8 @@ def crm_org(db):
     db.query(XeroInvoice).filter(XeroInvoice.org_id == org.id).delete(synchronize_session=False)
     db.query(ProductMapping).filter(ProductMapping.org_id == org.id).delete(synchronize_session=False)
     db.query(SalesTraceabilityConfig).filter(SalesTraceabilityConfig.org_id == org.id).delete(synchronize_session=False)
+    db.commit()
+    clear_org_synthetic_data(db, org.id)
     db.query(Organisation).filter(Organisation.id == org.id).delete(synchronize_session=False)
     db.commit()
 
@@ -245,11 +272,6 @@ def test_committed_manifest_is_accepted_by_the_crm_service_and_maps_the_reviewed
     and the SAMPLE minis stay unmapped; a paid line and its free "(11 + 1)" promo line take 12.
     """
     manifest = load_crm_manifest()
-    service = CRMService(db)
-    service.update_traceability_config(crm_org.id, dict(manifest.traceability_config))
-    service.create_mappings(crm_org.id, [m.payload() for m in manifest.mappings], None)
-    db.commit()
-
     repo = InventoryRepository(db)
     for name in ALL_PRODUCTS:
         repo.create_inventory_item(
@@ -260,6 +282,12 @@ def test_committed_manifest_is_accepted_by_the_crm_service_and_maps_the_reviewed
             inventory_type="final_product",
             extra_data={"batch_number": 1},
         )
+    # The replay sends each product's workflow output (NAMEID-FIFO), as the target reports it.
+    outputs = {name: str(link_product(db, crm_org.id, name)) for name in ALL_PRODUCTS}
+    service = CRMService(db)
+    service.update_traceability_config(crm_org.id, dict(manifest.traceability_config))
+    service.create_mappings(crm_org.id, [m.payload(outputs[m.biz_e_product_name]) for m in manifest.mappings], None)
+    db.commit()
     invoice = XeroInvoice(
         org_id=crm_org.id,
         xero_invoice_id="xero-manifest-mix",

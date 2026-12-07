@@ -24,6 +24,8 @@ from app.features.crm.models.xero_contact import XeroContact  # noqa: F401 - reg
 from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
+from tests.dag_traversal_helpers import clear_org_synthetic_data
+from tests.product_outputs import link_product
 
 
 @pytest.fixture
@@ -52,6 +54,8 @@ def sales_org(db):
     db.query(XeroInvoiceLineItem).filter(XeroInvoiceLineItem.org_id == org.id).delete(synchronize_session=False)
     db.query(XeroInvoice).filter(XeroInvoice.org_id == org.id).delete(synchronize_session=False)
     db.query(ProductMapping).filter(ProductMapping.org_id == org.id).delete(synchronize_session=False)
+    db.commit()
+    clear_org_synthetic_data(db, org.id)
     db.query(Organisation).filter(Organisation.id == org.id).delete(synchronize_session=False)
     db.commit()
 
@@ -84,6 +88,7 @@ def _add_mapping(db, org_id, *, product: str, pattern: str, match_type: str = "e
     mapping = ProductMapping(
         org_id=org_id,
         biz_e_product_name=product,
+        biz_e_source_output_id=link_product(db, org_id, product),
         xero_description_pattern=pattern,
         match_type=match_type,
     )

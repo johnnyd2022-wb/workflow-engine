@@ -8,7 +8,7 @@ signed cookie and can be replayed). Both are tenant-scoped, and a composite fore
 Additive and reversible: two new tables, nothing existing changes. Downgrade drops only them.
 
 Revision ID: passkeys_001
-Revises: merge_img_xero_heads_001
+Revises: nameid_fifo_backfill_001
 """
 
 import sqlalchemy as sa
@@ -16,7 +16,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 revision = "passkeys_001"
-down_revision = "merge_img_xero_heads_001"
+down_revision = "nameid_fifo_backfill_001"
 branch_labels = None
 depends_on = None
 

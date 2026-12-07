@@ -1194,25 +1194,26 @@ def register_routes(bp):
     @requires_auth
     def consume_final_product_fifo():
         """Consume finished stock FIFO from the default or explicit shipping site."""
+        # The product is the workflow output its lots were made from (source_output_id), never
+        # a name: two workflows can make products with one name (wb NAMEID-FIFO).
         org_id = UUID(g.org_id)
         try:
             data = read_json(ConsumeFifoInput)
         except InvalidInputError as exc:
             return exc.response()
-        name = data.name
 
         repo = InventoryRepository(db_session)
         try:
             consumed = repo.consume_final_product_fifo(
                 org_id,
-                name,
+                data.source_output_id,
                 str(data.quantity),
                 reference=data.reference,
                 site_id=getattr(g, "validated_site_id", None),
             )
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
-        return jsonify({"name": name, "consumed": consumed}), 200
+        return jsonify({"source_output_id": str(data.source_output_id), "consumed": consumed}), 200
 
     @bp.route("/api/core/inventory/<item_id>", methods=["DELETE"])
     @requires_auth

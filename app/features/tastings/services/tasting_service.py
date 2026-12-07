@@ -733,7 +733,9 @@ def _link_invoice_lines(db, org_id, event, lines, sources, links):
             "PAID",
         ):
             raise TastingError("Only an approved or paid sales invoice can be linked")
-        if match.biz_e_product_name != source.name:
+        # The same product by identity (wb NAMEID-FIFO): the bottles taken out were made from the
+        # workflow output the invoice line's mapping sells. A same-named product is not it.
+        if match.biz_e_source_output_id is None or match.biz_e_source_output_id != source.source_output_id:
             raise TastingError(f"That invoice line is for {match.biz_e_product_name}, not {source.name}")
         existing = sales._line_allocations(org_id, invoice.xero_invoice_id, line_key)
         if any(a.tasting_allocation_id for a in existing):
@@ -769,13 +771,16 @@ def invoice_line_choices(db, org_id, event_id):
 
     event = get_event(db, org_id, event_id)
     lines = [line for line in TastingRepository(db).allocations(org_id, event.id) if line.source_item_id]
-    names = {
-        row.id: row.name
+    outputs = {
+        row.id: row.source_output_id
         for row in db.query(InventoryItem).filter(
             InventoryItem.org_id == org_id, InventoryItem.id.in_([line.source_item_id for line in lines])
         )
     }
-    wanted = {names[line.source_item_id]: str(line.id) for line in lines}
+    # Keyed by the workflow output the bottles were made from, never by product name (NAMEID-FIFO).
+    wanted = {
+        outputs[line.source_item_id]: str(line.id) for line in lines if outputs.get(line.source_item_id) is not None
+    }
     if not wanted:
         return []
     first, last = event.starts_at.astimezone(NZ).date(), event.ends_at.astimezone(NZ).date()
@@ -828,12 +833,12 @@ def invoice_line_choices(db, org_id, event_id):
                 continue
             match = sales._find_mapping(row, mappings, strict)
             quantity = _positive_quantity(row.quantity)
-            if match is None or quantity is None or match.biz_e_product_name not in wanted:
+            if match is None or quantity is None or match.biz_e_source_output_id not in wanted:
                 continue
             quantity *= int(getattr(match, "units_per_line", None) or 1)
             out.append(
                 {
-                    "allocation_id": wanted[match.biz_e_product_name],
+                    "allocation_id": wanted[match.biz_e_source_output_id],
                     "xero_invoice_id": invoice.xero_invoice_id,
                     "line_key": key,
                     "invoice_number": invoice.invoice_number or invoice.xero_invoice_id,
@@ -863,6 +868,8 @@ def _return_bottles(db, org_id, event, line, source, returned, on):
         purchase_date=source.purchase_date,
         supplier_batch_number=source.supplier_batch_number,
         expiry_date=source.expiry_date,
+        # Still the same product by identity, so a later sale can draw it (wb NAMEID-FIFO).
+        source_output_id=source.source_output_id,
         extra_data={
             **{k: v for k, v in (source.extra_data or {}).items() if k in ("abv_percent", "batch_number")},
             "duty_paid_return": {
