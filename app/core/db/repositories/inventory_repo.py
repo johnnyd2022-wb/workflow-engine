@@ -4,11 +4,12 @@ from datetime import date, timedelta
 from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 from uuid import UUID, uuid4
 
-from sqlalchemy import Integer, and_, func, or_
+from sqlalchemy import Integer, and_, exists, func, or_, text
 from sqlalchemy.orm import Session
 
 from app.core.backend.event_writer import EventWriter
 from app.core.db.models.inventory_item import InventoryItem, InventoryType
+from app.core.db.models.stock_location import StockLocation
 from app.core.domain.inventory_quantity_guard import (
     InventoryQuantityWriteReason,
     allow_inventory_quantity_write,
@@ -29,6 +30,36 @@ def producer_stock_predicate():
         InventoryItem.contract_customer_id.is_(None),
         or_(InventoryItem.extra_data.is_(None), ~InventoryItem.extra_data.has_key("contract_customer_id")),
     )
+
+
+def physical_stock_predicate():
+    """Exclude stock retained at a stocktake write-off place for movement history."""
+    return ~exists().where(
+        StockLocation.org_id == InventoryItem.org_id,
+        StockLocation.id == InventoryItem.location_id,
+        StockLocation.system_kind.is_not(None),
+    )
+
+
+def linked_stock_lots(session, org_id: UUID, item_id: UUID) -> set[UUID]:
+    """Lots connected through recorded moves within this organisation."""
+    rows = session.execute(
+        text("""
+            WITH RECURSIVE linked(id) AS (
+                SELECT id FROM inventory_items WHERE id = :item_id AND org_id = :org_id
+                UNION
+                SELECT sibling.id
+                FROM linked l
+                JOIN stock_transfers t ON l.id IN (t.from_item_id, t.to_item_id) AND t.org_id = :org_id
+                JOIN inventory_items sibling
+                  ON sibling.id = CASE WHEN t.from_item_id = l.id THEN t.to_item_id ELSE t.from_item_id END
+                 AND sibling.org_id = :org_id
+            )
+            SELECT id FROM linked WHERE id <> :item_id
+        """),
+        {"org_id": org_id, "item_id": item_id},
+    )
+    return set(rows.scalars())
 
 
 def _parse_quantity(value: object | None) -> Decimal | None:
@@ -512,6 +543,7 @@ class InventoryRepository:
                     InventoryItem.source_output_id == source_output_id,
                     InventoryItem.inventory_type == InventoryType.FINAL_PRODUCT.value,
                     producer_stock_predicate(),
+                    physical_stock_predicate(),
                     InventoryItem.quantity > 0,
                     # GL-P02: a lot on quality hold is never matched to a sale; the next lot is.
                     InventoryItem.id.not_in(held_lot_ids_subquery(org_id)),
@@ -664,6 +696,9 @@ class InventoryRepository:
         note: str | None = None,
         user_id: UUID | None = None,
         commit: bool = True,
+        *,
+        stocktake_return: bool = False,
+        stocktake_writeoff: bool = False,
     ):
         """Move part (or all) of a lot to another location (plan 2.1).
 
@@ -673,7 +708,7 @@ class InventoryRepository:
         Returns ``(new_item, transfer)``.
         """
         from app.core.db.models.organisation import Organisation
-        from app.core.db.models.stock_location import StockLocation, StockTransfer
+        from app.core.db.models.stock_location import StockTransfer
         from app.core.db.site_entitlement import sites_on
         from app.core.db.site_operations import resolve_site
 
@@ -700,7 +735,7 @@ class InventoryRepository:
         if to_location_id == item.location_id:
             raise ValueError("The stock is already there")
 
-        def licensed(location_id) -> bool:
+        def licensed(location_id, *, destination=False) -> bool:
             if location_id is not None:
                 loc = (
                     self.db.query(StockLocation)
@@ -711,6 +746,10 @@ class InventoryRepository:
                     raise ValueError("Location not found")
                 if loc.site_id != item.site_id:
                     raise ValueError("Moving between sites requires a recorded dispatch and receipt")
+                if loc.system_kind:
+                    if destination and stocktake_writeoff:
+                        return False
+                    raise ValueError("Choose a physical stock location")
             # The compliance module's register decides when it has one (GL-P07 A5); otherwise
             # unplaced stock is inside the licensed area and an area says so with its flag.
             from app.features.compliant.platform.licensed_areas import licensed_place
@@ -720,7 +759,7 @@ class InventoryRepository:
                 return decided
             return True if location_id is None else bool(loc.inside_licensed_area)
 
-        was_in, now_in = licensed(item.location_id), licensed(to_location_id)
+        was_in, now_in = licensed(item.location_id), licensed(to_location_id, destination=True)
         direction = "out" if was_in and not now_in else ("in" if now_in and not was_in else "internal")
         # Moving between places at one site is a single step. With sites on, crossing the
         # licensed-area boundary is a movement the compliance module rules on: it goes through
@@ -732,6 +771,19 @@ class InventoryRepository:
         # Same batch already at the destination (e.g. moving stock back): add to it.
         existing = None
         if item.supplier_batch_number:
+            linked_destination = (
+                InventoryItem.id.in_(linked_stock_lots(self.db, org_id, item.id))
+                if stocktake_return
+                else self.db.query(StockTransfer.id)
+                .filter(
+                    StockTransfer.org_id == org_id,
+                    or_(
+                        and_(StockTransfer.from_item_id == item.id, StockTransfer.to_item_id == InventoryItem.id),
+                        and_(StockTransfer.to_item_id == item.id, StockTransfer.from_item_id == InventoryItem.id),
+                    ),
+                )
+                .exists()
+            )
             existing = (
                 # nosemgrep: name-as-identifier-filter -- name is one of 15 equal lot-identity columns and a recorded StockTransfer must link the two rows
                 self.db.query(InventoryItem)
@@ -751,15 +803,7 @@ class InventoryRepository:
                     InventoryItem.source_step_name == item.source_step_name,
                     InventoryItem.transfer_receipt_id.is_(None),
                     producer_stock_predicate(),
-                    self.db.query(StockTransfer.id)
-                    .filter(
-                        StockTransfer.org_id == org_id,
-                        or_(
-                            and_(StockTransfer.from_item_id == item.id, StockTransfer.to_item_id == InventoryItem.id),
-                            and_(StockTransfer.to_item_id == item.id, StockTransfer.from_item_id == InventoryItem.id),
-                        ),
-                    )
-                    .exists(),
+                    linked_destination,
                     InventoryItem.location_id.is_(None)
                     if to_location_id is None
                     else InventoryItem.location_id == to_location_id,

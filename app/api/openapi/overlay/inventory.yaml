@@ -89,11 +89,12 @@ schemas:
   StockPositionPlace:
     type: object
     additionalProperties: false
-    required: [location_id, name, inside_licensed_area, lots, total_measure]
+    required: [location_id, name, inside_licensed_area, system_place, lots, total_measure]
     properties:
       location_id: {type: [string, "null"]}
-      name: {type: string}
+      name: {type: string, description: "The place's name, told apart from any other place called the same."}
       inside_licensed_area: {type: boolean}
+      system_place: {type: boolean, description: "A place the stocktake keeps for written-off stock: stock that has gone, not somewhere it sits."}
       total_measure: {type: string}
       lots:
         type: array
@@ -259,6 +260,7 @@ operations:
           - location_id: null
             name: Main
             inside_licensed_area: true
+            system_place: false
             total_measure: "0"
             lots:
               - {id: 0b7a3a1e-6a38-47d6-8c8e-3a6c3a1f2b44, name: Dry Gin, batch: DG-014, stage: Finished, quantity: "240", unit: bottle, measure: null, detail: null}

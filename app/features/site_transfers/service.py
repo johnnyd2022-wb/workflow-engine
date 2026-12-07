@@ -121,6 +121,7 @@ def _location(session, org_id, site_id, location_id):
             StockLocation.id == location_id,
             StockLocation.site_id == site_id,
             StockLocation.is_active.is_(True),
+            StockLocation.system_kind.is_(None),
         )
         .with_for_update(read=True)
         .one_or_none()
