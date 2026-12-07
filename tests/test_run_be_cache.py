@@ -164,7 +164,7 @@ def test_the_ci_test_deploy_starts_be_cache_optionally_and_passes_the_password_b
     script = (ROOT / "scripts/deploy_test_simple.sh").read_text()
     block = script[script.index("resolve_be_cache_password test") : script.index("# Build and run Docker container")]
     assert 'run_be_cache.sh" test' in block and "exit" not in block  # optional: never stops the deploy
-    assert 'if [ -n "$BE_CACHE_READY" ]; then\n    DOCKER_RUN_ARGS+=(-e BE_CACHE_PASSWORD)' in script
+    assert 'if [ -n "$BE_CACHE_READY" ]; then\n    APP_ARGS+=(-e BE_CACHE_PASSWORD)' in script
     assert "BE_CACHE_PASSWORD=" not in script.replace("BE_CACHE_PASSWORD_TEST", "")  # never by value
 
 
