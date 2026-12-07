@@ -111,3 +111,24 @@ def test_pytest_workers_stay_capped_per_job():
     text = (ROOT / "ci" / "pipeline.yml").read_text()
     workers = [int(n) for n in re.findall(r"-n (\d+)", text)]
     assert workers and max(workers) <= 8
+
+
+def test_a_newer_main_merge_never_cancels_an_older_main_child():
+    """GitLab's auto-cancel judges each older pipeline on the ref by its OWN on_new_commit,
+    child pipelines included; the parent's `none` does not protect the child. Without this the
+    child defaults to `conservative` and is cancelled mid-test by the next merge to main."""
+    child = _load("ci/pipeline.yml")
+    workflow = child["workflow"]
+    assert workflow["auto_cancel"]["on_new_commit"] == "interruptible"
+    main_rule = workflow["rules"][0]
+    assert main_rule["if"] == "$CI_COMMIT_REF_NAME == $CI_DEFAULT_BRANCH && $CI_MERGE_REQUEST_IID == null"
+    assert main_rule["auto_cancel"]["on_new_commit"] == "none"
+    # Workflow rules gate pipeline creation: the last rule must let every other child run.
+    assert workflow["rules"][-1] == {"when": "always"}
+
+
+def test_tia_records_main_runs_under_the_ref_a_child_always_has():
+    """tia.py select reads runs WHERE ref = 'main'; CI_COMMIT_REF_NAME is set in every child,
+    CI_COMMIT_BRANCH is not guaranteed there."""
+    script = "\n".join(_load("ci/pipeline.yml")["unit_tests"]["script"])
+    assert '--ref "$CI_COMMIT_REF_NAME"' in script

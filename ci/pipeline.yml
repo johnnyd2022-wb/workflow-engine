@@ -33,8 +33,23 @@ stages:
   uv --version 2>/dev/null | grep -q " ${UV_VERSION} " || pip install "uv==${UV_VERSION}"
 
 # A new push to a merge request cancels the superseded pipeline (the parent's trigger job is
-# interruptible, and an interruptible trigger cancels this child with it). main never cancels:
-# .gitlab-ci.yml's workflow sets auto_cancel none there, and the deploy jobs below opt out too.
+# interruptible, and an interruptible trigger cancels this child with it). main never cancels.
+#
+# The parent's workflow does not cover this pipeline: GitLab's auto-cancel judges every older
+# pipeline on the ref, child pipelines included, by that pipeline's OWN on_new_commit setting
+# (Ci::PipelineCreation::CancelRedundantPipelinesService). Without the workflow below this child
+# would default to `conservative`, and a newer merge to main would cancel an older main child
+# mid-test (before docker_build_publish, the first non-interruptible job, starts), turning that
+# merge's main pipeline "canceled". So main sets `none` here too, as the parent does.
+workflow:
+  auto_cancel:
+    on_new_commit: interruptible
+  rules:
+    - if: $CI_COMMIT_REF_NAME == $CI_DEFAULT_BRANCH && $CI_MERGE_REQUEST_IID == null
+      auto_cancel:
+        on_new_commit: none
+    - when: always
+
 #
 # Every job also reports its end state to Event Factory (job ID and status only, no GitLab
 # credential), as a fallback to GitLab's own job webhook; Factory reacts to a failing job on
@@ -701,7 +716,7 @@ unit_tests:
       || PYTEST_STATUS=$?
     - >
       uv run python scripts/tia.py record --coverage .coverage --probe tia-probe.json
-      --sha "$CI_COMMIT_SHA" --ref "$CI_COMMIT_BRANCH" --pipeline-id "$CI_PIPELINE_ID"
+      --sha "$CI_COMMIT_SHA" --ref "$CI_COMMIT_REF_NAME" --pipeline-id "$CI_PIPELINE_ID"
       || echo "tia: recording failed; selection keeps using the previous run"
     # Accuracy check: did any MR merged since the last run skip a test that fails here?
     - >

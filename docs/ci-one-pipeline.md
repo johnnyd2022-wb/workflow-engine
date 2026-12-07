@@ -27,7 +27,10 @@ oldest first.
 - **Superseded MR pipelines leave the queue.** `workflow:auto_cancel:on_new_commit:
   interruptible` plus `interruptible: true` on `ci_mr` cancel an older pipeline for the same
   MR, whether it is running or still waiting. main is never auto-cancelled (`ci_main` is
-  `interruptible: false` and main's workflow rule sets `on_new_commit: none`). The deploy chain
+  `interruptible: false` and main's workflow rule sets `on_new_commit: none`). The child needs
+  its own `workflow:` doing the same: GitLab judges each older pipeline on the ref, child
+  pipelines included, by that pipeline's own `on_new_commit`, so without it a main child
+  defaults to `conservative` and the next merge would cancel it mid-test. The deploy chain
   (`docker_build_publish`, `deploy_test`, `cd_e2e`, `promote_test_stable`,
   `rollback_test_on_failure`) and `terraform_cloudflare_apply` are `interruptible: false`.
 - `pytest -n` is capped at 8 per job (it is 6 today). `tests/test_ci_one_pipeline.py` pins this
