@@ -1800,6 +1800,50 @@
         ],
         "type": "object"
       },
+      "Passkey": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "device_label": {
+            "description": "Plain-English device type for display.",
+            "type": "string"
+          },
+          "device_type": {
+            "enum": [
+              "single_device",
+              "multi_device"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "last_used_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "device_type",
+          "device_label",
+          "created_at",
+          "last_used_at"
+        ],
+        "type": "object"
+      },
       "ProcessSummary": {
         "additionalProperties": true,
         "description": "A workflow (process) the organisation has defined, with how many batches are running and done.",
@@ -13011,7 +13055,46 @@
         "parameters": [],
         "responses": {
           "200": {
-            "description": "The request succeeded. The response body is not described yet."
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "passkeys": {
+                      "items": {
+                        "$ref": "#/components/schemas/Passkey"
+                      },
+                      "type": "array"
+                    },
+                    "passkeys_enabled": {
+                      "description": "False when this deployment has no relying party set.",
+                      "type": "boolean"
+                    },
+                    "totp_enabled": {
+                      "description": "An authenticator app is on.",
+                      "type": "boolean"
+                    },
+                    "two_factor_enabled": {
+                      "description": "At least one second factor is on.",
+                      "type": "boolean"
+                    },
+                    "two_factor_required": {
+                      "description": "The organisation requires 2FA of this person.",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "passkeys_enabled",
+                    "passkeys",
+                    "totp_enabled",
+                    "two_factor_enabled",
+                    "two_factor_required"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Your passkeys, and which second factors are on."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -13033,7 +13116,58 @@
           "domain": "platform",
           "mcp": false,
           "permission": "signed_in",
-          "schema_status": "skeleton"
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/core/passkeys/reauth": {
+      "post": {
+        "operationId": "passkeys_confirm_identity",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "confirmed": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "confirmed"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Confirmed; for the next 10 minutes sign-in changes need no password."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Confirm it's you before changing how you sign in: your password, or a sign-in in the last 10 minutes.",
+        "tags": [
+          "platform"
+        ],
+        "x-bize": {
+          "domain": "platform",
+          "mcp": false,
+          "permission": "signed_in",
+          "schema_status": "documented"
         }
       }
     },
@@ -13043,13 +13177,48 @@
         "parameters": [],
         "responses": {
           "200": {
-            "description": "The request succeeded. The response body is not described yet."
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "backup_codes": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": [
+                        "array",
+                        "null"
+                      ]
+                    },
+                    "passkey": {
+                      "$ref": "#/components/schemas/Passkey"
+                    }
+                  },
+                  "required": [
+                    "passkey",
+                    "backup_codes"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The new passkey. Backup codes come back once, only when it is the first second factor."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         },
         "security": [
@@ -13065,7 +13234,7 @@
           "domain": "platform",
           "mcp": false,
           "permission": "signed_in",
-          "schema_status": "skeleton"
+          "schema_status": "documented"
         }
       }
     },
@@ -13075,13 +13244,36 @@
         "parameters": [],
         "responses": {
           "200": {
-            "description": "The request succeeded. The response body is not described yet."
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "options": {
+                      "description": "PublicKeyCredentialCreationOptions as JSON (base64url fields).",
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "options"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "WebAuthn creation options, to pass to navigator.credentials.create."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         },
         "security": [
@@ -13097,7 +13289,7 @@
           "domain": "platform",
           "mcp": false,
           "permission": "signed_in",
-          "schema_status": "skeleton"
+          "schema_status": "documented"
         }
       }
     },
@@ -13116,13 +13308,39 @@
         ],
         "responses": {
           "200": {
-            "description": "The request succeeded. The response body is not described yet."
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "removed": {
+                      "type": "boolean"
+                    },
+                    "two_factor_enabled": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "removed",
+                    "two_factor_enabled"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Removed. Removing the last second factor turns 2FA off (refused, 403, for an administrator the policy covers)."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         },
         "security": [
@@ -13138,7 +13356,7 @@
           "domain": "platform",
           "mcp": false,
           "permission": "signed_in",
-          "schema_status": "skeleton"
+          "schema_status": "documented"
         }
       },
       "patch": {
@@ -13155,13 +13373,35 @@
         ],
         "responses": {
           "200": {
-            "description": "The request succeeded. The response body is not described yet."
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "passkey": {
+                      "$ref": "#/components/schemas/Passkey"
+                    }
+                  },
+                  "required": [
+                    "passkey"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The renamed passkey."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         },
         "security": [
@@ -13177,7 +13417,7 @@
           "domain": "platform",
           "mcp": false,
           "permission": "signed_in",
-          "schema_status": "skeleton"
+          "schema_status": "documented"
         }
       }
     },

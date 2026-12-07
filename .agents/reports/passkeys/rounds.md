@@ -16,3 +16,11 @@
 - F4 (Low): adding TOTP to a passkey account needs reauth; new POST /api/core/passkeys/reauth; Settings JS confirms first. Tests added.
 - F5 (Low): comment corrected (per-route counters; F6 five-failure cap is the shared limit). Spec AC9 wording still to correct.
 - F6 (Low): one shared 5/min;20/hour bucket for reauth, register/options, remove; rename limited 30/min. Test added.
+
+## Verification round 1: test-evaluator (2026-12-07) — verdict gamed, patched
+- F3 lock test passed without the lock (blocked later on the audit insert): now also asserts both passkeys still exist while blocked. Mutation (drop `.with_for_update()`) → red.
+- AC8 used a cross-org user (tenant filter hid the bug): added same-org `test_ac8_a_colleagues_passkey_cannot_finish_your_sign_in`. Mutation (drop user filter in `get_by_credential_for_user`) → red.
+- AC4 same flaw: added same-org `test_ac4_a_colleagues_challenge_is_rejected`. Mutation (drop user filter in `ChallengeRepository.consume`) → red.
+- AC10 accepted any 400/401: now each signed-in write must be 400 `code == "csrf"`, and the two sign-in routes (with a real pending sign-in) must get Flask-WTF's 400. Mutation (CSRF-exempt `passkey_login.*`) → red on the CSRF assertion.
+- Smaller gaps (rate strings for AC9, purpose binding, no-password AC12 path) noted, not blocking.
+- OpenAPI ratchet: the six /api/core/passkeys operations are documented in overlay/platform.yaml; register now returns 200 (the documented contract has no 201).

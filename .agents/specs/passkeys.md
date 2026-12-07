@@ -81,7 +81,7 @@ authenticator app get a calm, dismissible prompt to add one.
   enrolled again (409), and the DB has a UNIQUE constraint on `credential_id`.
 - AC8 Another user's credential: an assertion made with user B's passkey can't complete user A's pending sign-in
   (401), including across orgs.
-- AC9 Rate limit: `/auth/passkey/verify` uses the `/auth/verify-2fa` limiter and key. Five failed second-factor
+- AC9 Rate limit: `/auth/passkey/verify` uses the same limiter, rate and key as `/auth/verify-2fa` (each route keeps its own counter). Five failed second-factor
   attempts in one pending session, counting passkey and code failures together, end the pending session (the
   next attempt is 401 "sign in again").
 - AC10 CSRF: every passkey POST, PATCH and DELETE without a valid `X-CSRFToken` is refused (400) when CSRF is on.

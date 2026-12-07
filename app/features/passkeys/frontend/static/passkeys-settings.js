@@ -145,9 +145,11 @@
     state.passkeys.forEach(function (p) { list.appendChild(renderItem(p)); });
     $('[data-pk-empty]').hidden = state.passkeys.length > 0;
 
-    $('[data-pk-totp-state]').textContent = state.totp
-      ? 'On. You can type a 6-digit code instead of using a passkey.'
-      : 'Off. Set one up as a backup to your passkeys.';
+    $('[data-pk-totp-state]').textContent = !state.totp
+      ? 'Off. Set one up as a backup to your passkeys.'
+      : (state.passkeys.length
+        ? 'On. You can type a 6-digit code instead of using a passkey.'
+        : 'On. You type a 6-digit code from the app when you sign in.');
     $('[data-pk-totp-start]', $('[data-pk-methods]')).hidden = state.totp;
     var canTurnOff = state.totp && (state.passkeys.length > 0 || !state.required);
     $('[data-pk-totp-off]').hidden = !canTurnOff;

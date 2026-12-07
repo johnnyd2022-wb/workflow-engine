@@ -3,6 +3,72 @@
 # Format and rules: app/api/openapi/overlay.py. Documented operations come first; below the marker are
 # generated one-line summaries that keep tests/openapi/test_coverage.py green until a route is documented.
 operations:
+  # ---- passkeys (wb AUTH-PASSKEYS): the signed-in person's own passkeys. Ids are for the API only. ----
+  passkeys_list_passkeys:
+    response:
+      description: Your passkeys, and which second factors are on.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [passkeys_enabled, passkeys, totp_enabled, two_factor_enabled, two_factor_required]
+        properties:
+          passkeys_enabled: {type: boolean, description: "False when this deployment has no relying party set."}
+          passkeys: {type: array, items: {$ref: '#/components/schemas/Passkey'}}
+          totp_enabled: {type: boolean, description: "An authenticator app is on."}
+          two_factor_enabled: {type: boolean, description: "At least one second factor is on."}
+          two_factor_required: {type: boolean, description: "The organisation requires 2FA of this person."}
+  passkeys_confirm_identity:
+    errors: [400]
+    response:
+      description: Confirmed; for the next 10 minutes sign-in changes need no password.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [confirmed]
+        properties:
+          confirmed: {type: boolean}
+  passkeys_registration_options:
+    errors: [400, 404]
+    response:
+      description: WebAuthn creation options, to pass to navigator.credentials.create.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [options]
+        properties:
+          options: {type: object, description: "PublicKeyCredentialCreationOptions as JSON (base64url fields)."}
+  passkeys_register_passkey:
+    errors: [400, 404, 409]
+    response:
+      description: The new passkey. Backup codes come back once, only when it is the first second factor.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [passkey, backup_codes]
+        properties:
+          passkey: {$ref: '#/components/schemas/Passkey'}
+          backup_codes: {type: [array, "null"], items: {type: string}}
+  passkeys_rename_passkey:
+    errors: [400, 404]
+    response:
+      description: The renamed passkey.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [passkey]
+        properties:
+          passkey: {$ref: '#/components/schemas/Passkey'}
+  passkeys_remove_passkey:
+    errors: [400, 404]
+    response:
+      description: Removed. Removing the last second factor turns 2FA off (refused, 403, for an administrator the policy covers).
+      schema:
+        type: object
+        additionalProperties: false
+        required: [removed, two_factor_enabled]
+        properties:
+          removed: {type: boolean}
+          two_factor_enabled: {type: boolean}
   core_list_system_findings:
     summary: List the findings that need attention
     description: >-
@@ -72,3 +138,15 @@ operations:
     summary: Get dashboard summary
   getting_started_get_getting_started:
     summary: Get getting started
+schemas:
+  Passkey:
+    type: object
+    additionalProperties: false
+    required: [id, name, device_type, device_label, created_at, last_used_at]
+    properties:
+      id: {type: string, format: uuid}
+      name: {type: string, maxLength: 64}
+      device_type: {type: string, enum: [single_device, multi_device]}
+      device_label: {type: string, description: "Plain-English device type for display."}
+      created_at: {type: string, format: date-time}
+      last_used_at: {type: [string, "null"], format: date-time}

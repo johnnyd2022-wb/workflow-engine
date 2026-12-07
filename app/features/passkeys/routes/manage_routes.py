@@ -210,7 +210,7 @@ def register_passkey():
         actor_label=user.email,
         payload={"device_type": passkey.device_type},
     )
-    return jsonify({"passkey": serialize(passkey), "backup_codes": backup_codes}), 201
+    return jsonify({"passkey": serialize(passkey), "backup_codes": backup_codes})
 
 
 @passkeys_bp.route("/<passkey_id>", methods=["PATCH"])

@@ -147,7 +147,7 @@ def age_session(c, minutes=30):
 
 def test_ac1_first_passkey_turns_2fa_on_and_returns_backup_codes_once(world, db):
     _, reg, _ = enrol(world, "alice")
-    assert reg.status_code == 201, reg.get_json()
+    assert reg.status_code == 200, reg.get_json()
     body = reg.get_json()
     assert len(body["backup_codes"]) == 10
     assert body["passkey"]["device_label"] == "Synced passkey"
@@ -168,7 +168,7 @@ def test_ac1_options_carry_configured_rp_preferred_uv_and_exclude_existing(world
     assert opts["attestation"] == "none"
     assert [d["id"] for d in opts["excludeCredentials"]] == [b64url(auth.credentials[0].credential_id)]
     second = c.post("/api/core/passkeys/register", json={"credential": auth.create(opts)})
-    assert second.status_code == 201
+    assert second.status_code == 200
     assert second.get_json()["backup_codes"] is None
 
 
@@ -190,7 +190,7 @@ def test_ac1_an_unconfirmed_authenticator_secret_is_dropped_when_a_passkey_comes
     assert user_row(db, world, "alice").totp_secret is not None
     opts = c.post("/api/core/passkeys/register/options", json={}).get_json()["options"]
     auth = SoftAuthenticator(origin=ORIGIN, rp_id=RP_ID)
-    assert c.post("/api/core/passkeys/register", json={"credential": auth.create(opts)}).status_code == 201
+    assert c.post("/api/core/passkeys/register", json={"credential": auth.create(opts)}).status_code == 200
     user = user_row(db, world, "alice")
     assert user.two_factor_enabled and user.totp_secret is None
 
@@ -344,6 +344,25 @@ def test_ac4_a_challenge_issued_to_someone_else_is_rejected(world):
     assert resp.status_code == 401
 
 
+def test_ac4_a_colleagues_challenge_is_rejected(world):
+    """Same organisation: the challenge must be bound to the person, not just the tenant."""
+    alice_auth, _, _ = enrol(world, "alice")
+    enrol(world, "admin")
+    alice_client, _ = pending(world, "alice")
+    admin_client, _ = pending(world, "admin")
+    passkey_options(alice_client)
+    admin_opts = passkey_options(admin_client)
+    with admin_client.session_transaction() as sess:
+        admin_challenge = sess["passkey_login_challenge"]
+    with alice_client.session_transaction() as sess:
+        sess["passkey_login_challenge"] = admin_challenge
+    resp = alice_client.post(
+        "/auth/passkey/verify",
+        json={"credential": alice_auth.get(admin_opts, credential=alice_auth.credentials[0])},
+    )
+    assert resp.status_code == 401
+
+
 def test_ac4_verify_without_a_pending_sign_in_is_refused(world):
     auth, _, _ = enrol(world, "alice")
     c = world["client"]()
@@ -466,6 +485,20 @@ def test_ac8_another_users_passkey_cannot_finish_your_sign_in(world):
         assert "user_id" not in sess
 
 
+def test_ac8_a_colleagues_passkey_cannot_finish_your_sign_in(world):
+    """Same organisation, so the tenant filter alone wouldn't stop it: the credential must be the person's own."""
+    enrol(world, "alice")
+    admin_auth, _, _ = enrol(world, "admin")  # alice's colleague, same org
+    c, _ = pending(world, "alice")
+    opts = passkey_options(c)
+    resp = c.post(
+        "/auth/passkey/verify", json={"credential": admin_auth.get(opts, credential=admin_auth.credentials[0])}
+    )
+    assert resp.status_code == 401
+    with c.session_transaction() as sess:
+        assert "user_id" not in sess
+
+
 # --- AC9 limits --------------------------------------------------------------------------------------------
 
 
@@ -497,21 +530,21 @@ def test_ac9_passkey_routes_are_limited_on_the_pending_account():
 
 
 def test_ac10_passkey_writes_need_a_csrf_token(world):
+    enrol(world, "bob")  # a passkey to be asked for at sign-in; set up before CSRF goes on
     world["app"].config["WTF_CSRF_ENABLED"] = True
     try:
         c, _ = login(world, "alice")
+        # Signed in: each write is refused by CSRF itself (code "csrf"), not by anything after it.
         for method, path in (
+            ("post", "/api/core/passkeys/reauth"),
             ("post", "/api/core/passkeys/register/options"),
             ("post", "/api/core/passkeys/register"),
             ("patch", f"/api/core/passkeys/{uuid4()}"),
             ("delete", f"/api/core/passkeys/{uuid4()}"),
-            ("post", "/auth/passkey/options"),
-            ("post", "/auth/passkey/verify"),
         ):
             resp = getattr(c, method)(path, json={})
-            assert resp.status_code in (400, 401), (path, resp.status_code)
-            assert resp.status_code != 200
-            assert b"CSRF" in resp.data or resp.get_json().get("code") in ("csrf", None), path
+            assert resp.status_code == 400, (path, resp.status_code)
+            assert resp.get_json().get("code") == "csrf", (path, resp.get_json())
         token = c.get("/auth/csrf-token").get_json()["csrf_token"]
         ok = c.post(
             "/api/core/passkeys/register/options",
@@ -519,6 +552,19 @@ def test_ac10_passkey_writes_need_a_csrf_token(world):
             headers={"X-CSRFToken": token, "Referer": "https://localhost/core/settings"},
         )
         assert ok.status_code == 200
+
+        # Waiting on the second factor (public routes): Flask-WTF's own 400, before the pending sign-in is read.
+        pending_client = world["client"]()
+        signed_in = pending_client.post(
+            "/auth/login",
+            json={"email": world["users"]["bob"]["email"], "password": PASSWORD},
+            headers={"Referer": "https://localhost/"},
+        )
+        assert signed_in.get_json().get("requires_2fa") is True, signed_in.get_json()
+        for path in ("/auth/passkey/options", "/auth/passkey/verify"):
+            resp = pending_client.post(path, json={})
+            assert resp.status_code == 400, (path, resp.status_code)
+            assert b"CSRF" in resp.data, (path, resp.data[:200])
     finally:
         world["app"].config["WTF_CSRF_ENABLED"] = False
 
@@ -541,7 +587,7 @@ def test_ac11_list_rename_and_remove_your_own(world, db):
 
     # a second one, so removing the first isn't the last factor
     opts = c.post("/api/core/passkeys/register/options", json={}).get_json()["options"]
-    assert c.post("/api/core/passkeys/register", json={"credential": auth.create(opts)}).status_code == 201
+    assert c.post("/api/core/passkeys/register", json={"credential": auth.create(opts)}).status_code == 200
     assert c.delete(f"/api/core/passkeys/{item['id']}").status_code == 200
     assert len(passkeys_of(db, world, "alice")) == 1
     assert user_row(db, world, "alice").two_factor_enabled is True
@@ -627,7 +673,7 @@ def test_ac13_a_passkey_satisfies_the_admin_2fa_policy(world):
     assert c.get("/api/core/passkeys").status_code == 200  # the Settings card can load
     opts = c.post("/api/core/passkeys/register/options", json={}).get_json()["options"]
     auth = SoftAuthenticator(origin=ORIGIN, rp_id=RP_ID)
-    assert c.post("/api/core/passkeys/register", json={"credential": auth.create(opts)}).status_code == 201
+    assert c.post("/api/core/passkeys/register", json={"credential": auth.create(opts)}).status_code == 200
     assert c.get("/auth/me").get_json()["user"]["two_factor_enrollment_required"] is False
     assert c.get("/api/core/processes").status_code == 200
 
@@ -926,7 +972,7 @@ def test_audit_f3_removing_a_passkey_waits_for_the_person_row_lock(world, db):
     _, _, c = enrol(world, "alice")
     auth2 = SoftAuthenticator(origin=ORIGIN, rp_id=RP_ID)
     opts = c.post("/api/core/passkeys/register/options", json={}).get_json()["options"]
-    assert c.post("/api/core/passkeys/register", json={"credential": auth2.create(opts)}).status_code == 201
+    assert c.post("/api/core/passkeys/register", json={"credential": auth2.create(opts)}).status_code == 200
     first = passkeys_of(db, world, "alice")[0]
 
     holder = engine.connect()
@@ -937,8 +983,13 @@ def test_audit_f3_removing_a_passkey_waits_for_the_person_row_lock(world, db):
     worker.start()
     worker.join(timeout=1.5)
     blocked = worker.is_alive()
+    # Blocked before deleting anything: the lock is taken ahead of the factor count, not just by a later write.
+    still_there = holder.exec_driver_sql(
+        "SELECT count(*) FROM user_passkeys WHERE user_id = %s", (str(world["users"]["alice"]["id"]),)
+    ).scalar()
     tx.rollback()
     holder.close()
     worker.join(timeout=15)
     assert blocked, "the removal didn't wait for the row lock"
+    assert still_there == 2, "the removal deleted before taking the lock"
     assert result["resp"].status_code == 200
