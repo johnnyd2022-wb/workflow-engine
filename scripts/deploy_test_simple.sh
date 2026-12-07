@@ -135,12 +135,8 @@ if [ -z "$POSTHOG_PROJECT_API_KEY" ] && [ -z "$IMAGE_REF" ]; then
     POSTHOG_PROJECT_API_KEY="$(uv run python -c 'from app.utils.config_loader import config; print(config.rum_posthog_api_key)' 2>/dev/null || true)"
 fi
 
-# Run Docker container
-DOCKER_RUN_ARGS=(
-    -d
-    --name workflow-engine-test
-    -p 8001:8001
-    --network workflow-observability
+# The app's environment, shared by the app container and the Xero sync worker below.
+APP_ARGS=(
     -e ENVIRONMENT=test
     -e FLASK_SECRET_KEY
     -e GOOGLE_CLIENT_ID
@@ -151,17 +147,26 @@ DOCKER_RUN_ARGS=(
     -e xero_client_secret_test="${xero_client_secret_test:-}"
 )
 if [ -n "$POSTHOG_PROJECT_API_KEY" ]; then
-    DOCKER_RUN_ARGS+=(-e POSTHOG_PROJECT_API_KEY="$POSTHOG_PROJECT_API_KEY")
+    APP_ARGS+=(-e POSTHOG_PROJECT_API_KEY="$POSTHOG_PROJECT_API_KEY")
 fi
 if [ -n "$DB_PASSWORD" ]; then
-    DOCKER_RUN_ARGS+=(-e POSTGRES_PASSWORD="$DB_PASSWORD")
+    APP_ARGS+=(-e POSTGRES_PASSWORD="$DB_PASSWORD")
 fi
 if [ -n "$VALKEY_PASSWORD" ]; then
-    DOCKER_RUN_ARGS+=(-e VALKEY_PASSWORD) # by name: the value never reaches the command line
+    APP_ARGS+=(-e VALKEY_PASSWORD) # by name: the value never reaches the command line
 fi
 if [ -n "$BE_CACHE_READY" ]; then
-    DOCKER_RUN_ARGS+=(-e BE_CACHE_PASSWORD) # by name, like VALKEY_PASSWORD
+    APP_ARGS+=(-e BE_CACHE_PASSWORD) # by name, like VALKEY_PASSWORD
 fi
+
+# Run Docker container
+DOCKER_RUN_ARGS=(
+    -d
+    --name workflow-engine-test
+    -p 8001:8001
+    --network workflow-observability
+    "${APP_ARGS[@]}"
+)
 
 # From here the old app is gone: any failure exits 3 so the CI job rolls back to :test-stable
 # (a "name already in use" or port conflict used to exit 125 and leave test with no app).
@@ -207,6 +212,14 @@ fi
 echo "✅ Test environment started on port 8001 and passed its health check"
 echo "View logs with: docker logs -f workflow-engine-test"
 echo "Browse to: https://test-workflow-engine.whistlebird.co.nz"
+
+# The standalone Xero sync worker (spec .agents/specs/xero_sync.md): web requests only queue a sync, and this
+# container runs it. CD deploys test through this script, not run_test.sh, so without this "Sync now" queues
+# forever (2026-12-08). Same image and environment as the app. Optional, as in run_test.sh/run_prod.sh: a failed
+# start never fails the deploy or rolls the app back.
+echo "== Xero sync worker"
+IMAGE="$RUN_IMAGE" NETWORK=workflow-observability DEPLOY_ENV=test start_xero_sync_worker ||
+    echo "Note: xero-sync-test did not start; queued Xero syncs wait until it does." >&2
 
 # The public MCP server (bize_mcp, roadmap 8.2d) goes in only now that the app is healthy: it is
 # no use without the app, and a problem with it must never cost the app its place. From here a
