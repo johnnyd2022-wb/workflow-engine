@@ -14,8 +14,11 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 
-def apply_product_preset(session: Session, org_id: UUID, product_type: str, final_outputs: list[str]) -> list[str]:
-    """Preconfigure the installed module for a product type; returns what changed, in words."""
+def apply_product_preset(session: Session, org_id: UUID, product_type: str, final_outputs: list[dict]) -> list[str]:
+    """Preconfigure the installed module for a product type; returns what changed, in words.
+
+    ``final_outputs`` are the workflow outputs (``{"id", "name"}``) the preset applies to, by id.
+    """
     from app.features.compliant.modules.nz_alcohol.presets import apply_preset
 
     return apply_preset(session, org_id, product_type, final_outputs)

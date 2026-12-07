@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.core.backend.event_writer import EventWriter
 from app.core.db.models.process import Process, ProcessCategory
+from app.core.db.models.step import Step
 from app.core.db.repositories.process_repo import ProcessRepository
 from app.features.compliant.service import ComplianceService
 from app.features.process_templates.catalog import registry
@@ -225,27 +226,104 @@ def list_starter_packs(session: Session, org_id: UUID) -> list[dict]:
     return [_pack_summary(p) for p in STARTER_PACKS if p.family in families]
 
 
+# A workflow a starter pack created carries the pack's id (a catalogue slug, never shown) and
+# its final product's output id in ``Process.settings``. Clients can't write either key: the
+# process-design routes accept only their own settings keys, and an update merges settings.
+STARTER_PACK_SETTING = "starter_pack_id"
+STARTER_PACK_FINAL_OUTPUT_SETTING = "starter_pack_final_output_id"
+
+
+def _lock_pack_application(session: Session, org_id: UUID) -> None:
+    """Serialize pack applications that share one organisation's compliance profile."""
+    import hashlib
+
+    from sqlalchemy import text
+
+    bind = session.get_bind()
+    if not bind or getattr(bind.dialect, "name", None) != "postgresql":
+        return
+    digest = hashlib.sha256(f"starter_pack:{org_id}".encode()).digest()
+    k1 = int.from_bytes(digest[0:4], "big") & 0x7FFFFFFF
+    k2 = int.from_bytes(digest[4:8], "big") & 0x7FFFFFFF
+    session.execute(text("SELECT pg_advisory_xact_lock(:k1, :k2)"), {"k1": k1, "k2": k2})
+
+
+def _pack_workflow(session: Session, org_id: UUID, pack_id: str) -> Process | None:
+    """The workflow this pack created in this org, found by the pack id it carries, never by name."""
+    return (
+        session.query(Process)
+        .filter(Process.org_id == org_id, Process.settings[STARTER_PACK_SETTING].astext == pack_id)
+        .order_by(Process.created_at, Process.id)
+        .first()
+    )
+
+
+def _distinct_name(session: Session, org_id: UUID, name: str) -> str:
+    """The pack's name, or a variant no workflow in the org already uses, so the two can be told apart."""
+    # nosemgrep: name-as-identifier-filter -- picks a display name; nothing is resolved by it
+    rows = session.query(Process.name).filter(Process.org_id == org_id, Process.name.ilike(f"{name}%")).all()
+    taken = {n.casefold() for (n,) in rows}
+    if name.casefold() not in taken:
+        return name
+    candidate = f"{name} (starter pack)"
+    number = 2
+    while candidate.casefold() in taken:
+        candidate = f"{name} (starter pack {number})"
+        number += 1
+    return candidate
+
+
+def _final_output(session: Session, org_id: UUID, process: Process) -> dict | None:
+    wanted = (process.settings or {}).get(STARTER_PACK_FINAL_OUTPUT_SETTING)
+    if not wanted:
+        return None
+    step = (
+        session.query(Step)
+        .filter(Step.org_id == org_id, Step.process_id == process.id)
+        .order_by(Step.position.desc(), Step.step_number.desc())
+        .first()
+    )
+    if step is None:
+        return None
+    return next(
+        (output for output in (step.outputs or []) if isinstance(output, dict) and output.get("id") == wanted),
+        None,
+    )
+
+
 def apply_starter_pack(session: Session, org_id: UUID, pack_id: str, configure_compliance: bool) -> dict | None:
-    """Create the pack's workflow (once) and, if allowed, preconfigure its compliance fields."""
+    """Create the pack's workflow (once) and, if allowed, preconfigure its compliance fields.
+
+    Applying again finds the pack's workflow by the pack id it carries, however it has been
+    renamed since. A workflow of the business's own is never taken for the pack's, even one
+    with the same name: the pack then gets a name that tells the two apart.
+    """
     from uuid import uuid4
 
     from app.features.compliant.platform.presets import apply_product_preset
     from app.features.process_templates.catalog.starter_packs import get_pack
 
     pack = get_pack(pack_id)
-    if pack is None or pack.family not in set(_resolve_permitted_families(session, org_id)):
+    if pack is None:
         return None
-    existing = session.query(Process).filter(Process.org_id == org_id, Process.name == pack.name).first()
+    _lock_pack_application(session, org_id)
+    if pack.family not in set(_resolve_permitted_families(session, org_id)):
+        return None
+    existing = _pack_workflow(session, org_id, pack.id)
     created = existing is None
     process = existing
+    final_output = _final_output(session, org_id, existing) if existing is not None else None
     if created:
+        output_ids = [str(uuid4()) for _ in pack.steps]
         repo = ProcessRepository(session)
         process = repo.create_process(
             org_id=org_id,
-            name=pack.name,
+            name=_distinct_name(session, org_id, pack.name),
             description=f"{pack.description}\n\nCreated from the {pack.product_type} starter pack.",
             category=ProcessCategory.MANUFACTURING,
             is_draft=True,
+            settings={STARTER_PACK_SETTING: pack.id, STARTER_PACK_FINAL_OUTPUT_SETTING: output_ids[-1]},
+            commit=False,
         )
         previous = None
         for index, step in enumerate(pack.steps, start=1):
@@ -270,7 +348,7 @@ def apply_starter_pack(session: Session, org_id: UUID, pack_id: str, configure_c
                 }
                 for i in step.inputs
             ]
-            output = {"id": str(uuid4()), "name": step.output.name, "quantity": 1, "unit": step.output.unit}
+            output = {"id": output_ids[index - 1], "name": step.output.name, "quantity": 1, "unit": step.output.unit}
             repo.add_step(
                 process_id=process.id,
                 org_id=org_id,
@@ -283,11 +361,17 @@ def apply_starter_pack(session: Session, org_id: UUID, pack_id: str, configure_c
                 execution_prompts=[
                     {"label": p.label, "type": p.type, "unit": p.unit, "required": p.required} for p in step.prompts
                 ],
+                commit=False,
             )
             previous = output
-    changes = (
-        apply_product_preset(session, org_id, pack.product_type, [pack.final_output]) if configure_compliance else []
-    )
+        final_output = previous
+    changes = []
+    if configure_compliance:
+        # The workflow's own final product, by id. If someone removed it, the product type
+        # is still added but no other output is guessed at.
+        changes = apply_product_preset(
+            session, org_id, pack.product_type, [final_output] if final_output is not None else []
+        )
     EventWriter(session, org_id).emit(
         event_type="process_templates.starter_pack_applied",
         entity_type="process",
@@ -297,6 +381,7 @@ def apply_starter_pack(session: Session, org_id: UUID, pack_id: str, configure_c
     session.commit()
     return {
         "process_id": str(process.id),
+        "process_name": process.name,
         "created": created,
         "compliance_changes": changes,
         "compliance_skipped": not configure_compliance,

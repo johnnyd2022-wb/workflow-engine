@@ -201,7 +201,7 @@
 
   function showPackResult(data) {
     modalBodyEl.replaceChildren();
-    modalBodyEl.appendChild(node("h2", null, data.name + (data.created ? " is ready" : " is already in your workflows")));
+    modalBodyEl.appendChild(node("h2", null, (data.process_name || data.name) + (data.created ? " is ready" : " is already in your workflows")));
     if (data.compliance_skipped) {
       modalBodyEl.appendChild(node("p", "pt-advisory", "Ask someone who manages compliance to switch on this pack's fields (ABV on the final product)."));
     } else if (data.compliance_changes.length) {
