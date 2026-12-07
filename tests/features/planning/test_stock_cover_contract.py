@@ -137,3 +137,23 @@ def test_ac_p7_a_contract_order_is_not_in_the_producers_ordered(db, demand_world
     (row,) = sources._cover(db, org_id)["products"]
 
     assert (row["ordered"], row["available"]) == ("40", "60")
+
+
+def test_ac_p7_a_manual_order_comes_off_every_sites_cover(db, demand_world, sales):
+    """A demand carries no site, so one open manual order of 40 is in each site's `ordered`:
+    500 at the main site leaves 460, 30 at the cellar door leaves -10 (spec known gap "Orders
+    have no site"). A fix that scopes orders to a site has to change this test on purpose."""
+    org_id, output_id, _ = sources._setup(db, demand_world)
+    main, cellar = sources._two_sites(db, org_id)
+    sources._mapping(db, org_id, output_id)
+    sales({org_id: [sources._sale(7 * k + 1, 10) for k in range(12)]}, {org_id: TODAY - timedelta(days=90)})
+    sources._stock(db, org_id, output_id, 500, site_id=main.id)
+    sources._stock(db, org_id, output_id, 30, site_id=cellar.id)
+    sources._demand(db, org_id, output_id, 40, 10)
+
+    def row(site):
+        (product,) = forecast_service.cover(db, org_id, site, today=TODAY, weeks=12)["products"]
+        return product["ordered"], product["available"]
+
+    assert row(main) == ("40", "460")
+    assert row(cellar) == ("40", "-10")
