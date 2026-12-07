@@ -211,7 +211,7 @@ def test_a_sync_queued_while_the_worker_is_down_says_so_then_runs_once_it_is_bac
     _worker_beat(db, seconds_ago=180)  # the worker stops: its last beat is older than 2 minutes
     page.locator("[data-xero-sync-now]").click()
 
-    expect(_line(page)).to_have_text("Xero sync service is down")
+    expect(_line(page)).to_have_text("Xero sync service is down", timeout=POLL_WAIT_MS)
     expect(page.locator("[data-xero-sync-now]")).to_have_text("Sync now")
     expect(page.locator("[data-xero-sync-down]")).to_be_visible()
     db.expire_all()

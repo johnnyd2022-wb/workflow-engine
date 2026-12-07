@@ -109,7 +109,7 @@ function xeroSyncStatus() {
       try {
         await CRMAPI.triggerSync();
         this.state = 'queued';
-        await this.load(); // says at once if no worker is there to run it
+        this.schedule();
       } catch (e) {
         this.pressError = e.status === 409
           ? (this.disabledMessage || 'Xero sync is switched off on this server.')

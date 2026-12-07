@@ -80,6 +80,22 @@ test('Sync now queues, says Syncing… at once, and polls until the worker is do
   assert.deepEqual(events, ['xero-synced'], 'tells the page to reload its lists');
 });
 
+test('no worker running: the line says the service is down, not Syncing…, and re-checks every 30 s', async () => {
+  const down = idle({ state: 'queued', worker_alive: false });
+  const { line, timers } = makeLine({ statuses: [down, idle({ state: 'queued' })] });
+  await line.load();
+  assert.equal(line.serviceDown, true);
+  assert.equal(line.line, 'Xero sync service is down');
+  assert.equal(line.buttonLabel, 'Sync now');
+  assert.equal(line.buttonDisabled, true);
+  assert.equal(line.buttonHint, 'The Xero sync service is down');
+  assert.equal(line.dotClass, 'xero-sync__dot--error');
+  assert.ok(timers.some((t) => t.ms === 30000), 're-checks while the service is down');
+  await line.load(); // the worker is back
+  assert.equal(line.serviceDown, false);
+  assert.equal(line.line, 'Syncing with Xero…');
+});
+
 test('switched off, the line says so and Sync now cannot be pressed', async () => {
   const off = idle({ enabled: false, disabled_message: 'Xero sync is switched off on this server.' });
   let pressed = 0;
