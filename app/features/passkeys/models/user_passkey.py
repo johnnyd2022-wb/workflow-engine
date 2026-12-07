@@ -57,6 +57,9 @@ class UserPasskey(TenantScoped, Base):
     device_type = Column(String(16), nullable=False)
     backup_eligible = Column(Boolean, nullable=False, default=False, server_default="false")
     backed_up = Column(Boolean, nullable=False, default=False, server_default="false")
+    # Discoverable ("resident"): usable for passwordless sign-in. From the browser's unsigned credProps.rk, so a
+    # label only, never an access decision; null = not reported. A passwordless sign-in proves it true.
+    discoverable = Column(Boolean, nullable=True)
     created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utc_now)
     last_used_at = Column(TIMESTAMP(timezone=True), nullable=True)
 

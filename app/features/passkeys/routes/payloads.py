@@ -48,8 +48,25 @@ class _Credential(_Lenient):
     )
 
 
+class CredProps(_Lenient):
+    rk: bool | None = None
+
+
+class RegistrationExtensions(_Lenient):
+    cred_props: CredProps | None = Field(default=None, alias="credProps")
+
+
 class RegistrationCredential(_Credential):
     response: AttestationResponse
+    # Unsigned and browser-reported: only the Settings label reads it (spec PL11), never an access decision.
+    client_extension_results: RegistrationExtensions = Field(
+        default_factory=RegistrationExtensions, alias="clientExtensionResults"
+    )
+
+    @property
+    def discoverable(self) -> bool | None:
+        props = self.client_extension_results.cred_props
+        return props.rk if props else None
 
 
 class AuthenticationCredential(_Credential):
@@ -62,6 +79,8 @@ class ReauthInput(JsonInput):
 
 class RegistrationOptionsInput(JsonInput):
     password: Password | None = None
+    # Set up one of your passkeys again so it works for passwordless sign-in (spec PL12).
+    replace_passkey_id: Annotated[str, StringConstraints(max_length=64)] | None = None
 
 
 class RegisterInput(JsonInput):
@@ -87,8 +106,12 @@ class LoginVerifyInput(JsonInput):
     device_fingerprint: DeviceFingerprint = Field(default_factory=DeviceFingerprint)
 
 
+class PasswordlessVerifyInput(JsonInput):
+    credential: AuthenticationCredential
+
+
 def credential_dict(credential: RegistrationCredential | AuthenticationCredential) -> dict:
     """The WebAuthn JSON py_webauthn parses, rebuilt from the validated fields only."""
     data = credential.model_dump(by_alias=True, exclude_none=True)
-    data["clientExtensionResults"] = {}
+    data["clientExtensionResults"] = {}  # read from the validated model where needed, never passed through
     return data

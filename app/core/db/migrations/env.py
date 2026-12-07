@@ -39,7 +39,7 @@ from app.features.crm.models.sales_return import SalesReturn
 from app.features.recalls.models import Recall, RecallContact
 from app.features.crm.models.xero_sync_job import XeroSyncJob
 from app.features.xero_sync.models import XeroSyncHeartbeat, XeroSyncRequest  # noqa: F401
-from app.features.passkeys.models import UserPasskey, WebAuthnChallenge  # noqa: F401
+from app.features.passkeys.models import UserPasskey, WebAuthnChallenge, WebAuthnLoginChallenge  # noqa: F401
 from app.features.passkeys.models.pending_login import PendingTwoFactorLogin  # noqa: F401
 from app.features.session_revocation.models import RevokedSession  # noqa: F401
 from app.features.crm.models.product_mapping import ProductMapping

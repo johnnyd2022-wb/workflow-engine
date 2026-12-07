@@ -1,0 +1,23 @@
+# Spec-critic report: Passwordless sign-in
+
+Graded snapshot `636ea5c…` of [passkeys.md](/home/johnny/workflow-engine/.claude/worktrees/passkeys-pwless/.agents/specs/passkeys.md), limited to PL-ASSUMPTION 1–8, PL1–PL16, and the passwordless data-model entry. Existing passkey and authentication code was inspected. No files were edited.
+
+The criteria are generally concrete and falsifiable, particularly around UV, ownership mismatches, account state, lockout, audit records, rate limits, and second-factor compatibility. The additive migration and non-tenant challenge-table decision are also explicit. Seven unresolved gaps remain.
+
+GAP (high): The referenced brief `.agents/tmp/briefs/passkeys-passwordless-20261208.md` is absent, including from the ignored `.agents/tmp/` location, so founder intent cannot be compared with the spec as requested -> restore the brief at the referenced path, or incorporate its complete requirements into the spec and remove the dangling reference before re-grading.
+
+GAP (high): PL-ASSUMPTION 1 and PL5 require resolving a user and credential before an organisation is known, but they do not authorize or define the necessary cross-tenant lookup; existing `PasskeyRepository` reads require `org_id`, apart from a Boolean-only global uniqueness check -> specify one deliberate bootstrap sequence, such as an explicit minimal `unscoped()` credential lookup, equality checks against the 16-byte handle and stored owner, then `tenant_scope(passkey.org_id)` for the locked user lookup and every subsequent account read or write.
+
+GAP (high): PL12 does not say how the validated `replace_passkey_id` is bound across the separate options and completion requests; the existing session stores only the registration challenge ID, so the builder must guess how to prevent replacement-target substitution or deletion of a concurrently changed passkey -> bind the validated replacement ID server-side to the issued challenge, re-check ownership under lock at completion, define the response if it disappeared, and clear the binding whenever the challenge is consumed or abandoned.
+
+GAP (high): PL12 promises reuse of the same security key while `user_passkeys.credential_id` is globally unique, but does not define what happens if re-registration returns the old credential ID; “store new, then delete old” can violate that constraint -> define an atomic same-ID path, such as updating/replacing the existing row safely, and pin its audit behavior, retained name, and rollback semantics.
+
+GAP (medium): PL3’s “another session’s challenge id” case is not an observable API case as written: the verify body carries no challenge ID, the session contains the only ID, and the proposed table has no session-binding field -> define the precise two-client test intended; if possession of a copied row ID must still fail, add a session nonce/hash binding, otherwise state that client B fails because it has no challenge or verifies against its own different challenge. Also require race-safe atomic consumption so concurrent verification cannot both succeed.
+
+GAP (medium): PL-ASSUMPTION 5 requires `two_factor_enabled`, but PL7 omits the disabled-2FA case; PL7 and PL8 also do not decide whether a bad assertion against an inactive, expired, suspended, or already locked account increments failures, because account checks and cryptographic verification can occur in either order -> add an explicit validation/failure-accounting matrix, an AC for `two_factor_enabled = false`, and state whether successful post-expiry login clears both `failed_login_attempts` and `account_locked_until`.
+
+GAP (medium): PL2 says an existing pending second-factor sign-in is “revoked first” without defining whether revocation happens when options are issued, before assertion verification, or only after successful verification; this determines whether a failed passwordless attempt destroys the password-plus-2FA fallback -> state the exact transition and pin whether the pending login and pending OAuth authorization survive each failure path.
+
+GAP (medium): PL14 requires starting conditional mediation but never states that a credential returned by conditional UI is submitted to `/passwordless/verify` or that success completes the modal/OAuth navigation; it also says every cancellation shows an error while requiring programmatic cancellation before button use and modal close, creating an error-race ambiguity -> require both conditional and button results to use the complete verification/success path, make deliberate `AbortController` cancellation silent, and reserve the plain-English error for user cancellation or genuine ceremony failure.
+
+VERDICT: gaps-found

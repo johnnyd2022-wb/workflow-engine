@@ -136,7 +136,8 @@ without 2FA can enrol a passkey instead of TOTP.
 
 ## 7. Out of scope (wb follow-ups, status `todo`)
 
-- `AUTH-PASSKEYS-PASSWORDLESS`: passwordless and username-less (discoverable) passkey sign-in.
+- `AUTH-PASSKEYS-PASSWORDLESS`: passwordless and username-less (discoverable) passkey sign-in. Built later; see the
+  "Passwordless sign-in" section of the spec.
 - `AUTH-PASSKEYS-PORTAL`: passkeys on the contract-manufacturing customer portal.
 - `AUTH-PASSKEYS-ADMIN-SITE`: passkeys for the staff admin site's own sign-in.
 - `AUTH-PASSKEYS-MCP`: passkey step-up inside the MCP OAuth consent flow.

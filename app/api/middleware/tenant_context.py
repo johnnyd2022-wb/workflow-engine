@@ -31,6 +31,8 @@ PUBLIC_ENDPOINTS = {
     "auth.cancel_2fa",  # Cancel pending 2FA session (no auth required)
     "passkey_login.login_options",  # passkey second factor during login (pending session only)
     "passkey_login.login_verify",
+    "passkey_login.passwordless_options",  # passwordless passkey sign-in: nobody is known until it verifies
+    "passkey_login.passwordless_verify",
     "healthcheck",
     # GL-C01/C02: pricing, terms and privacy are readable with no session, or an expired one.
     "legal.pricing",
