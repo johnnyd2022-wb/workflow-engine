@@ -58,9 +58,17 @@ def test_customs_move_offers_the_physical_place_and_keeps_writeoffs_out(alcohol_
     expect(items.get_by_role("option")).to_have_count(1)
     assert items.input_value() != str(written_off.id)
 
+    page.set_viewport_size({"width": 390, "height": 844})
     page.goto("/core/stocktake")
-    expect(page.locator("[data-st-position]")).to_contain_text(PRODUCT)
-    expect(page.locator("[data-st-position]")).not_to_contain_text(sink.name)
+    position = page.locator("[data-st-position]")
+    expect(position).to_contain_text(PRODUCT)
+    expect(position).not_to_contain_text(sink.name)
+    figure_cells = position.get_by_role("row", name=PRODUCT, exact=False).locator("td.st-num")
+    expect(figure_cells).to_have_count(2)
+    quantity, measure = figure_cells.all()
+    quantity_box = quantity.bounding_box()
+    measure_box = measure.bounding_box()
+    assert measure_box["y"] >= quantity_box["y"] + quantity_box["height"]
 
 
 def test_customs_visit_count_split_and_reconciliation_on_phone(alcohol_scenario):

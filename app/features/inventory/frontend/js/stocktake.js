@@ -191,10 +191,12 @@
         var body = el('tbody');
         place.lots.forEach(function (lot) {
           body.append(el('tr', {}, [
-            el('td', { text: lot.name }), hasBatch ? el('td', { text: lot.batch || '—' }) : null, el('td', { text: lot.stage }),
-            el('td', { className: 'st-num', text: lot.quantity + ' ' + lot.unit }),
-            labels.measure ? el('td', { text: lot.detail || '—' }) : null,
-            labels.measure ? el('td', { className: 'st-num', text: lot.measure || '—' }) : null
+            el('td', { text: lot.name }),
+            hasBatch ? el('td', { className: 'st-stock-meta', text: lot.batch || '—' }) : null,
+            el('td', { className: 'st-stock-meta', text: lot.stage }),
+            el('td', { className: 'st-num st-stock-quantity', text: lot.quantity + ' ' + lot.unit }),
+            labels.measure ? el('td', { className: 'st-stock-meta', text: lot.detail || '—' }) : null,
+            labels.measure ? el('td', { className: 'st-num st-stock-measure', 'data-unit': lot.measure ? labels.measure : '', text: lot.measure || '—' }) : null
           ]));
         });
         wrap.append(el('div', { className: 'st-table-wrap' }, [el('table', { className: 'st-table' }, [
