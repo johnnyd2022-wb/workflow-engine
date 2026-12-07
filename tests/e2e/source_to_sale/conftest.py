@@ -76,6 +76,7 @@ def alcohol_scenario(browser, app_url, fresh_user):
         AlcoholProductProfile(
             org_id=org_id,
             inventory_name=PRODUCT,
+            output_id=output_id,  # the product, by identity (NAMEID-EXCISE)
             product_type="spirits",
             pack_volume_ml=700,
             customs_product_code="2208.50.00",

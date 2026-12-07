@@ -12,6 +12,7 @@ from sqlalchemy import (
     Numeric,
     String,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import UUID
 
@@ -22,7 +23,16 @@ from app.core.utils.time import utc_now
 class AlcoholProductProfile(Base):
     __tablename__ = "compliance_alcohol_product_profiles"
     __table_args__ = (
+        # inventory_name is a display label (kept unique so two rows never read alike); the identity
+        # is output_id (wb NAMEID-EXCISE), one profile per workflow output.
         UniqueConstraint("org_id", "inventory_name", name="uq_compliance_alcohol_product_org_name"),
+        Index(
+            "uq_compliance_alcohol_product_org_output",
+            "org_id",
+            "output_id",
+            unique=True,
+            postgresql_where=text("output_id IS NOT NULL"),
+        ),
         Index("ix_compliance_alcohol_product_org_type", "org_id", "product_type"),
         Index("ix_compliance_alcohol_product_process", "org_id", "process_id"),
         # Deleting the workflow clears only the link (Postgres 15+ column list), never org_id.
@@ -45,9 +55,11 @@ class AlcoholProductProfile(Base):
     customs_product_code = Column(String(100), nullable=True)
     # Product type in the built-in Customs guide (excise_tariff.CATEGORIES), e.g. "gin".
     excise_category = Column(String(40), nullable=True)
-    # The workflow whose final output this product is (IMG-COMPLIANT): identity by id, never by name.
-    # NULL until linked; the product then shows Core's photo placeholder.
+    # The workflow whose final output this product is (IMG-COMPLIANT): its photo, by id.
     process_id = Column(UUID(as_uuid=True), nullable=True)
+    # The product's identity (wb NAMEID-EXCISE): the workflow output (steps.outputs[].id) whose
+    # lots (InventoryItem.source_output_id) and sales this profile describes; its library stock
+    # shares it. NULL until linked: the profile then describes no stock and asks for a pick.
     output_id = Column(UUID(as_uuid=True), nullable=True)
     is_active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)

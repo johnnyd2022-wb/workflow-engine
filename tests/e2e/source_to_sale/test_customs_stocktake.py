@@ -1,6 +1,6 @@
 """A phone count explains a shortfall and changes the excise draft once."""
 
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
@@ -8,11 +8,34 @@ from playwright.sync_api import expect
 
 from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.stock_location import StockLocation
+from app.features.compliant.models.excise import ExciseLodgement
 from app.features.compliant.modules.nz_alcohol import excise
 from tests.e2e.conftest import csrf_headers
 from tests.e2e.source_to_sale.conftest import BATCH, PRODUCT
 
 pytestmark = pytest.mark.e2e
+
+
+def test_stocktake_shows_lodged_lal_when_the_historical_output_is_unknown(alcohol_scenario):
+    page, db, org_id = (alcohol_scenario[key] for key in ("page", "db", "org_id"))
+    previous_month_end = date.today().replace(day=1) - timedelta(days=1)
+    db.add(
+        ExciseLodgement(
+            org_id=org_id,
+            period_start=previous_month_end.replace(day=1),
+            period_end=previous_month_end,
+            lodged_on=date.today(),
+            snapshot={"lines": [{"product": PRODUCT, "lal": "1.7"}]},
+        )
+    )
+    db.commit()
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto("/core/stocktake")
+    page.get_by_role("button", name="Start stocktake").click()
+    row = page.locator("[data-st-recon-rows] tr", has_text="output unknown")
+    expect(row).to_contain_text(PRODUCT)
+    expect(row.locator("[data-label='Lodged LAL']")).to_have_text("1.7")
+    assert page.evaluate("document.documentElement.scrollWidth === window.innerWidth")
 
 
 def test_customs_visit_count_split_and_reconciliation_on_phone(alcohol_scenario):

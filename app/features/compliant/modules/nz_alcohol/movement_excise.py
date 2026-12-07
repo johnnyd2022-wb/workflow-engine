@@ -11,10 +11,11 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
 
+from app.core.domain.library_stock import library_output_id
 from app.core.utils.unit_conversion import normalize_unit
 from app.features.compliant.models.excise import ExciseRate
-from app.features.compliant.modules.nz_alcohol.excise import _base_name
 from app.features.compliant.modules.nz_alcohol.premises import licence_for_area
+from app.features.compliant.product_profiles import as_uuid
 
 
 @dataclass(frozen=True)
@@ -138,9 +139,15 @@ def capture_spirits_removal_basis(session, org_id, context, product, source_lice
         )
         if coverage is None or coverage.id != source_licence.id or source_licence.kind not in {"lma", "oss"}:
             raise ValueError("The physical source needs this exact dated LMA/OSS coverage")
-        if product.inventory_name.casefold() != _base_name(context.product_name).casefold():
-            raise ValueError("Product classification must match the physical stock")
         source = context.source_snapshot
+        # The classification is the stock's own product, by output id (wb NAMEID-EXCISE), never by name.
+        stock_output = as_uuid((source or {}).get("source_output_id")) if isinstance(source, Mapping) else None
+        if (
+            product.output_id is None
+            or stock_output is None
+            or stock_output not in {product.output_id, library_output_id(product.output_id)}
+        ):
+            raise ValueError("Product classification must match the physical stock")
         if (
             not isinstance(source, Mapping)
             or "contract_customer_id" not in source

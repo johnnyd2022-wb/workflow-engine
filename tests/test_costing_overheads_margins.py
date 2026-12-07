@@ -17,11 +17,14 @@ API = "/api/core/costing"
 def _bottled_batch(world, db):
     """10 x 700 mL bottles of the mapped product from $90 of spirit (7 L of finished product)."""
     from tests.costing_helpers import lot
+    from tests.product_outputs import output_for
 
     org, client = world["org"], world["client"]
     spirit = lot(db, org.id, "Neutral spirit", 10, "L")
     price(db, org.id, spirit.id, 90, 10)
-    execution, (step,) = workflow(db, org.id, [[{"name": GIN, "unit": "bottles"}]])
+    # It bottles the mapped product: the world's gin output, by identity (NAMEID-EXCISE).
+    gin = str(output_for(db, org.id, GIN))
+    execution, (step,) = workflow(db, org.id, [[{"id": gin, "name": GIN, "unit": "bottles"}]])
     complete(
         client,
         execution,

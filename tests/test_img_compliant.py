@@ -62,7 +62,12 @@ def _workflow(client, name, output, photo=None):
     pid = response.get_json()["id"]
     step = client.post(
         f"/api/core/processes/{pid}/steps",
-        json={"step_number": 1, "name": "Bottle", "outputs": [{"name": output, "quantity": 1, "unit": "bottles"}]},
+        # The designer gives every output an id (process-modal-spa-payloads.js): the product's identity.
+        json={
+            "step_number": 1,
+            "name": "Bottle",
+            "outputs": [{"id": str(uuid4()), "name": output, "quantity": 1, "unit": "bottles"}],
+        },
     )
     assert step.status_code == 201, step.get_json()
     if photo is not None:
@@ -88,22 +93,35 @@ def _batch(client, db, pid, output, quantity=50):
     return db.query(InventoryItem).filter(InventoryItem.source_execution_id == UUID(eid)).one()
 
 
-def _excise_setup(db, org, name=GIN):
+def _output_id(db, org, pid):
+    """The one final output of workflow ``pid``: a Customs product's identity (NAMEID-EXCISE)."""
+    from app.core.db.models.step import Step
+
+    (outputs,) = db.query(Step.outputs).filter(Step.org_id == org.id, Step.process_id == UUID(str(pid))).one()
+    (output,) = outputs
+    return UUID(output["id"])
+
+
+def _excise_setup(db, org, pid, name=GIN, *, rate=True):
+    """The Customs profile of workflow ``pid``'s product, linked by its output id, and the rate."""
     db.add(
         AlcoholProductProfile(
             org_id=org.id,
             inventory_name=name,
+            output_id=_output_id(db, org, pid),
+            process_id=UUID(str(pid)),
             product_type="spirits",
             pack_volume_ml=Decimal("700"),
             abv_percent=Decimal("42"),
             customs_product_code="2208.50.00",
         )
     )
-    db.add(
-        ExciseRate(
-            org_id=org.id, tariff_item="2208.50.00", rate_per_lal=Decimal("64.10"), effective_from=date(2026, 7, 1)
+    if rate:
+        db.add(
+            ExciseRate(
+                org_id=org.id, tariff_item="2208.50.00", rate_per_lal=Decimal("64.10"), effective_from=date(2026, 7, 1)
+            )
         )
-    )
     db.commit()
 
 
@@ -205,25 +223,27 @@ def test_ac1_products_api_gives_the_linked_workflows_photo_or_null(orgs):
     assert photo.status_code == 200 and photo.mimetype == "image/webp"
 
 
-def test_ac12_identically_named_outputs_wait_for_a_choice_then_show_the_chosen_workflows_photo(orgs):
-    client = orgs["client_a"]
+def test_ac12_identically_named_outputs_are_two_products_each_with_its_own_workflows_photo(orgs):
+    db, org, client = orgs["db"], orgs["a"], orgs["client_a"]
     harbour, _ = _workflow(client, "Harbour Gin", GIN, _photo("red"))
     island, _ = _workflow(client, "Island Gin", GIN, _photo("blue"))
 
-    (row,) = _rows(client)
-    # Two workflows make "Harbour Gin 700 mL": no guess, the placeholder, and a labelled choice.
-    assert row["process_id"] is None and row["product_image_url"] is None
-    assert {w["label"]: w["process_id"] for w in row["workflows"]} == {
-        f"Harbour Gin – {GIN}": harbour,
-        f"Island Gin – {GIN}": island,
-    }
+    # Two workflows make "Harbour Gin 700 mL": two products (NAMEID-EXCISE), labelled, never merged.
+    rows = {row["name"]: row for row in _rows(client)}
+    assert set(rows) == {f"Harbour Gin – {GIN}", f"Island Gin – {GIN}"}
+    assert rows[f"Island Gin – {GIN}"]["process_id"] == island and rows[f"Harbour Gin – {GIN}"]["process_id"] == harbour
+    assert all(not row["configured"] and row["workflows"] == [] for row in rows.values())
 
-    saved = client.put(PRODUCTS_API, json={"name": GIN, "process_id": island, "pack_volume_ml": "700"})
+    island_output = rows[f"Island Gin – {GIN}"]["output_id"]
+    assert island_output == str(_output_id(db, org, island))
+    saved = client.put(PRODUCTS_API, json={"output_id": island_output, "pack_volume_ml": "700"})
     assert saved.status_code == 200, saved.get_json()
-    (row,) = saved.get_json()["products"]
-    assert row["process_id"] == island
+    row = next(r for r in saved.get_json()["products"] if r["output_id"] == island_output)
+    assert row["configured"] and row["pack_volume_ml"] == "700" and row["process_id"] == island
     assert WORKFLOW_URL.match(row["product_image_url"]).group(1) == island
     assert _same_photo(client, row["product_image_url"], island)
+    other = next(r for r in saved.get_json()["products"] if r["output_id"] != island_output)
+    assert not other["configured"]
 
 
 def test_ac12_a_product_cannot_be_linked_to_another_orgs_workflow(orgs):
@@ -231,6 +251,9 @@ def test_ac12_a_product_cannot_be_linked_to_another_orgs_workflow(orgs):
     _workflow(orgs["client_a"], "Harbour Gin", GIN)
 
     refused = orgs["client_a"].put(PRODUCTS_API, json={"name": GIN, "process_id": b_pid})
+    assert refused.status_code == 400
+    b_output = str(_output_id(orgs["db"], orgs["b"], b_pid))
+    refused = orgs["client_a"].put(PRODUCTS_API, json={"name": GIN, "output_id": b_output})
 
     assert refused.status_code == 400
     (row,) = _rows(orgs["client_a"])
@@ -240,7 +263,7 @@ def test_ac12_a_product_cannot_be_linked_to_another_orgs_workflow(orgs):
 def test_ac13_renaming_the_workflow_or_its_output_keeps_the_same_photo(orgs):
     db, org, client = orgs["db"], orgs["a"], orgs["client_a"]
     pid, step_id = _workflow(client, "Harbour Gin", GIN, _photo())
-    _excise_setup(db, org)
+    _excise_setup(db, org, pid)
     lot = _batch(client, db, pid, GIN)
     _sell(db, org, lot)
     linked = client.put(
@@ -251,7 +274,17 @@ def test_ac13_renaming_the_workflow_or_its_output_keeps_the_same_photo(orgs):
     assert client.put(f"/api/core/processes/{pid}", json={"name": "Harbour Gin (2027 recipe)"}).status_code == 200
     renamed = client.put(
         f"/api/core/processes/{pid}/steps/{step_id}",
-        json={"outputs": [{"name": "Harbour Gin Reserve 700 mL", "quantity": 1, "unit": "bottles"}]},
+        # A rename in the designer keeps the output's id.
+        json={
+            "outputs": [
+                {
+                    "id": str(_output_id(db, org, pid)),
+                    "name": "Harbour Gin Reserve 700 mL",
+                    "quantity": 1,
+                    "unit": "bottles",
+                }
+            ]
+        },
     )
     assert renamed.status_code == 200, renamed.get_json()
 
@@ -282,8 +315,9 @@ def test_workflow_choice_accepts_only_a_producer_and_is_audited(orgs):
     db, org, client = orgs["db"], orgs["a"], orgs["client_a"]
     gin, _ = _workflow(client, "Gin workflow", GIN, _photo())
     vodka, _ = _workflow(client, "Vodka workflow", VODKA, _photo("blue"))
-    response = client.put(PRODUCTS_API, json={"name": GIN, "process_id": vodka})
-    assert response.status_code == 400
+    # Not one of this org's workflow outputs: refused. A name alone never creates a profile.
+    assert client.put(PRODUCTS_API, json={"name": GIN, "output_id": str(uuid4())}).status_code == 400
+    assert client.put(PRODUCTS_API, json={"name": GIN, "pack_volume_ml": "700"}).status_code == 400
     saved = client.put(PRODUCTS_API, json={"name": GIN, "process_id": gin})
     assert saved.status_code == 200
     profile_id = UUID(saved.get_json()["saved_profile_id"])
@@ -306,8 +340,9 @@ def test_backfill_casefolds_like_the_choices_api(orgs):
     db.commit()
     db.refresh(profile)
     assert profile.process_id is None
-    (row,) = _rows(client)
-    assert row["product_image_url"] is None and len(row["workflows"]) == 2
+    (row,) = [r for r in _rows(client) if r["profile_id"] == str(profile.id)]
+    # Unlinked (NAMEID-EXCISE): it asks for its "Workflow – Output" and shows no photo.
+    assert row["needs_output"] and row["product_image_url"] is None and len(row["workflows"]) == 2
 
 
 def test_ac14_backfill_links_only_unambiguous_legacy_profiles(orgs):
@@ -329,8 +364,10 @@ def test_ac14_backfill_links_only_unambiguous_legacy_profiles(orgs):
     assert linked == {GIN.upper(): None, VODKA.upper(): UUID(vodka_pid), "HARBOUR RUM 700 ML": None}
     rows = {row["name"]: row for row in _rows(client)}
     assert rows[GIN.upper()]["product_image_url"] is None  # ambiguous: the placeholder, not a guess
-    assert len(rows[GIN.upper()]["workflows"]) == 2
-    assert _same_photo(client, rows[VODKA.upper()]["product_image_url"], vodka_pid)
+    assert rows[GIN.upper()]["needs_output"] and len(rows[GIN.upper()]["workflows"]) == 2
+    # The linked one is its output's row (labelled by the output), with its workflow's photo.
+    assert rows[VODKA]["inventory_name"] == VODKA.upper()
+    assert _same_photo(client, rows[VODKA]["product_image_url"], vodka_pid)
 
 
 # --- AC2 / AC11: excise follows each lot's batch; lodged snapshots hold no URL -------------------
@@ -340,14 +377,19 @@ def test_ac2_ac11_excise_photos_follow_each_lot_and_a_lodged_snapshot_never_stor
     db, org, client = orgs["db"], orgs["a"], orgs["client_a"]
     harbour, _ = _workflow(client, "Harbour Gin", GIN, _photo("red"))
     island, _ = _workflow(client, "Island Gin", GIN, _photo("blue"))
-    _excise_setup(db, org)
+    _excise_setup(db, org, harbour)
+    _excise_setup(db, org, island, name=f"Island Gin – {GIN}", rate=False)
     harbour_lot, island_lot = _batch(client, db, harbour, GIN), _batch(client, db, island, GIN)
     _sell(db, org, harbour_lot, number="INV-H")
     _sell(db, org, island_lot, number="INV-I")
 
-    (line,) = client.get(SEPTEMBER).get_json()["draft"]["lines"]
-    assert line["product_image_url"] is None  # two workflows' lots: no single photo for the line
-    by_lot = {r["item_id"]: r["product_image_url"] for r in line["removals"]}
+    # Two products with one name are two lines (NAMEID-EXCISE), each with its own workflow's photo.
+    lines = client.get(SEPTEMBER).get_json()["draft"]["lines"]
+    assert {line["product"] for line in lines} == {f"Harbour Gin – {GIN}", f"Island Gin – {GIN}"}
+    by_product = {line["product"]: line for line in lines}
+    assert _same_photo(client, by_product[f"Harbour Gin – {GIN}"]["product_image_url"], harbour)
+    assert _same_photo(client, by_product[f"Island Gin – {GIN}"]["product_image_url"], island)
+    by_lot = {r["item_id"]: r["product_image_url"] for line in lines for r in line["removals"]}
     assert LOT_URL.match(by_lot[str(harbour_lot.id)]) and _same_photo(client, by_lot[str(harbour_lot.id)], harbour)
     assert LOT_URL.match(by_lot[str(island_lot.id)]) and _same_photo(client, by_lot[str(island_lot.id)], island)
 
@@ -358,11 +400,14 @@ def test_ac2_ac11_excise_photos_follow_each_lot_and_a_lodged_snapshot_never_stor
     db.expire_all()
     record = db.query(ExciseLodgement).filter(ExciseLodgement.org_id == org.id).one()
     assert "product_image_url" not in json.dumps(record.snapshot)
-    assert {r["item_id"] for r in record.snapshot["lines"][0]["removals"]} == {str(harbour_lot.id), str(island_lot.id)}
+    assert {r["item_id"] for line in record.snapshot["lines"] for r in line["removals"]} == {
+        str(harbour_lot.id),
+        str(island_lot.id),
+    }
 
     again = client.get(SEPTEMBER).get_json()["draft"]
     assert again["status"] == "lodged"
-    assert {r["item_id"]: r["product_image_url"] for r in again["lines"][0]["removals"]} == by_lot
+    assert {r["item_id"]: r["product_image_url"] for line in again["lines"] for r in line["removals"]} == by_lot
     db.expire_all()
     record = db.query(ExciseLodgement).filter(ExciseLodgement.org_id == org.id).one()
     assert "product_image_url" not in json.dumps(record.snapshot)
@@ -371,7 +416,7 @@ def test_ac2_ac11_excise_photos_follow_each_lot_and_a_lodged_snapshot_never_stor
 def test_ac2_one_workflows_lots_share_the_lines_photo(orgs):
     db, org, client = orgs["db"], orgs["a"], orgs["client_a"]
     pid, _ = _workflow(client, "Harbour Gin", GIN, _photo())
-    _excise_setup(db, org)
+    _excise_setup(db, org, pid)
     for number in ("INV-1", "INV-2"):
         _sell(db, org, _batch(client, db, pid, GIN), number=number)
 
@@ -499,7 +544,7 @@ def test_ac5_another_orgs_photo_with_the_same_product_name_never_appears(orgs):
     b_pid, _ = _workflow(client_b, "Harbour Gin", GIN, _photo("blue"))
     b_lot = _batch(client_b, db, b_pid, GIN)
     a_pid, _ = _workflow(client_a, "Harbour Gin", GIN)
-    _excise_setup(db, a)
+    _excise_setup(db, a, a_pid)
     _sell(db, a, _batch(client_a, db, a_pid, GIN))
     (b_row,) = _rows(client_b)
     b_url = b_row["product_image_url"]

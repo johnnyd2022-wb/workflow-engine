@@ -15,6 +15,7 @@ from app.features.compliant.modules.nz_alcohol import premises
 from app.features.compliant.modules.nz_alcohol.movement_excise import cca_movement_register
 from app.features.compliant.platform.stock_movements import evaluate_stock_movement
 from app.features.site_transfers import routes
+from tests.product_outputs import link_product
 from tests.test_customs_premises import coverage_data, licence_data
 from tests.test_site_operations import released  # noqa: F401 -- fixture re-export
 from tests.test_site_transfers import payload, post, transfers  # noqa: F401 -- fixture re-export
@@ -28,6 +29,8 @@ def _configure(db, fixture):
         AlcoholProductProfile(
             org_id=org.id,
             inventory_name="House Gin",
+            # The stock's product, by identity (NAMEID-EXCISE): its lots and the profile share the output id.
+            output_id=link_product(db, org.id, "House Gin"),
             product_type="spirits",
             pack_volume_ml=Decimal("700"),
             customs_product_code="TEST-SPIRITS-LAL",

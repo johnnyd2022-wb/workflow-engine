@@ -23,6 +23,7 @@ from app.features.compliant.platform.stock_movements import evaluate_stock_movem
 from app.features.site_transfers import routes
 from tests.e2e.page_load_audit import audit_current_page
 from tests.factories import DEFAULT_TEST_PASSWORD
+from tests.product_outputs import link_product
 from tests.test_customs_premises import coverage_data, licence_data
 from tests.test_site_operations import released  # noqa: F401
 from tests.test_site_transfers import transfers  # noqa: F401
@@ -41,7 +42,8 @@ def transfer_server(transfers, db, flask_app, monkeypatch):  # noqa: F811
     monkeypatch.setattr(routes, "_requirements", lambda: movement_requirements(db_session, org.id))
     with unscoped():
         db.add(ComplianceProfile(org_id=org.id, enabled=True, industry_module="nz_alcohol"))
-        db.add(AlcoholProductProfile(org_id=org.id, inventory_name="House Gin", product_type="spirits"))
+        gin = link_product(db, org.id, "House Gin")  # the stock's product, by identity (NAMEID-EXCISE)
+        db.add(AlcoholProductProfile(org_id=org.id, inventory_name="House Gin", output_id=gin, product_type="spirits"))
         for index, site in enumerate((default, additional)):
             licence = premises.add_licence(db, org.id, licence_data(number=f"BROWSER-{index}"))
             premises.add_coverage(db, org.id, coverage_data(licence, db.get(Site, UUID(site["id"]))))

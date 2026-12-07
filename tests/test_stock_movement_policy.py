@@ -19,7 +19,9 @@ from tests.test_customs_premises import coverage_data, licence_data, world  # no
 def movement(db, world):  # noqa: F811
     orgs, sites, extra, _ = world
     db.add(ComplianceProfile(org_id=orgs[0].id, enabled=True, industry_module="nz_alcohol"))
-    db.add(AlcoholProductProfile(org_id=orgs[0].id, inventory_name="Gin", product_type="spirits"))
+    # The lot's product, by identity (NAMEID-EXCISE): its snapshot carries the output id.
+    gin = uuid4()
+    db.add(AlcoholProductProfile(org_id=orgs[0].id, inventory_name="Gin", output_id=gin, product_type="spirits"))
     first = premises.add_licence(db, orgs[0].id, licence_data())
     second = premises.add_licence(db, orgs[0].id, licence_data(number="CCA-456"))
     premises.add_coverage(db, orgs[0].id, coverage_data(first, sites[0]))
@@ -43,7 +45,7 @@ def movement(db, world):  # noqa: F811
         transfer_id=uuid4(),
         receipt_id=None,
         actor_id=uuid4(),
-        source_snapshot={},
+        source_snapshot={"source_output_id": str(gin)},
         dispatch_evidence=None,
     )
     return orgs[0].id, context, first, second
@@ -85,7 +87,8 @@ def test_destination_oss_requires_prior_approval_even_same_entity(db, movement):
         {"quantity": -1},
         {"carrier": ""},
         {"consignment_reference": None},
-        {"product_name": "Unclassified raw stock"},
+        {"source_snapshot": {}},  # unclassified stock: a lot with no product output (NAMEID-EXCISE)
+        {"source_snapshot": {"source_output_id": str(uuid4())}},  # an output with no Customs profile
         {"occurred_on": "2026-09-29"},
         {"operation": "loss"},
         {"destination_location_id": uuid4()},
@@ -150,12 +153,19 @@ def test_no_module_is_unrestricted_but_unknown_configured_module_is_closed(db, w
     assert not evaluate_stock_movement(db, orgs[0].id, None).allowed
 
 
-def test_product_matching_uses_excise_casefold_and_rejects_ambiguous_profiles(db, movement):
+def test_product_matching_is_by_the_lots_output_never_its_name(db, movement):
     org, context, _, _ = movement
-    context.product_name = "GIN"
+    context.product_name = "Renamed gin"  # a rename changes nothing: the lot's output is the same
     assert evaluate_stock_movement(db, org, context).allowed
-    db.add(AlcoholProductProfile(org_id=org, inventory_name="gin", product_type="spirits"))
+    # Another product sharing the name is another output: it doesn't make this one ambiguous.
+    db.add(AlcoholProductProfile(org_id=org, inventory_name="gin", output_id=uuid4(), product_type="spirits"))
     db.flush()
+    context.product_name = "gin"
+    assert evaluate_stock_movement(db, org, context).allowed
+    # A lot whose output has no profile, or a lot with no output, is never matched by its name.
+    context.source_snapshot = {"source_output_id": str(uuid4())}
+    assert not evaluate_stock_movement(db, org, context).allowed
+    context.source_snapshot = {}
     assert not evaluate_stock_movement(db, org, context).allowed
 
 

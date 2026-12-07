@@ -64,6 +64,15 @@ def flask_app():
         yield app
 
 
+def _house_gin(db, org):
+    """House Gin as a workflow output: a Customs profile is its output (NAMEID-EXCISE)."""
+    from tests.product_outputs import output_for
+
+    output_id = output_for(db, org.id, "House Gin")
+    db.commit()
+    return str(output_id)
+
+
 def test_compliant_profile_records_and_audit_pack_are_org_scoped(db, flask_app):
     org_a, client_a = _admin_client(db, flask_app)
     org_b, client_b = _admin_client(db, flask_app)
@@ -83,7 +92,7 @@ def test_compliant_profile_records_and_audit_pack_are_org_scoped(db, flask_app):
         assert (
             client_a.post(
                 "/api/compliant/alcohol-products",
-                json={"inventory_name": "House Gin", "product_type": "spirits", "abv_percent": "40"},
+                json={"output_id": _house_gin(db, org_a), "product_type": "spirits", "abv_percent": "40"},
             ).status_code
             == 201
         )
@@ -109,6 +118,8 @@ def test_compliant_profile_records_and_audit_pack_are_org_scoped(db, flask_app):
         assert b"Source and scope" in audit_html.data
         assert client_b.get(f"/api/compliant/reports/{report_id}").status_code == 404
     finally:
+        db.rollback()
+        clear_org_synthetic_data(db, org_a.id)
         db.query(Organisation).filter(Organisation.id.in_([org_a.id, org_b.id])).delete(synchronize_session=False)
         db.commit()
 
@@ -455,7 +466,7 @@ def test_reconciliation_control_flags_attention_when_live_data_has_unprofiled_mo
         assert (
             client.post(
                 "/api/compliant/alcohol-products",
-                json={"inventory_name": "House Gin", "product_type": "spirits", "abv_percent": "40"},
+                json={"output_id": _house_gin(db, org), "product_type": "spirits", "abv_percent": "40"},
             ).status_code
             == 201
         )
@@ -487,6 +498,7 @@ def test_reconciliation_control_flags_attention_when_live_data_has_unprofiled_mo
     finally:
         db.query(InventoryMovement).filter(InventoryMovement.org_id == org.id).delete(synchronize_session=False)
         db.query(InventoryItem).filter(InventoryItem.org_id == org.id).delete(synchronize_session=False)
+        clear_org_synthetic_data(db, org.id)
         db.query(Organisation).filter(Organisation.id == org.id).delete(synchronize_session=False)
         db.commit()
 
@@ -504,7 +516,7 @@ def test_reconciliation_control_flags_attention_when_declared_lal_exceeds_tolera
         assert (
             client.post(
                 "/api/compliant/alcohol-products",
-                json={"inventory_name": "House Gin", "product_type": "spirits", "abv_percent": "40"},
+                json={"output_id": _house_gin(db, org), "product_type": "spirits", "abv_percent": "40"},
             ).status_code
             == 201
         )
@@ -531,6 +543,7 @@ def test_reconciliation_control_flags_attention_when_declared_lal_exceeds_tolera
         assert reconciliation_control["state"] == "attention"
         assert "differs from calculated" in reconciliation_control["reason"]
     finally:
+        clear_org_synthetic_data(db, org.id)
         db.query(Organisation).filter(Organisation.id == org.id).delete(synchronize_session=False)
         db.commit()
 

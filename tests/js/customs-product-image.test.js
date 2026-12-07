@@ -65,6 +65,8 @@ test('stock identity survives a display rename and does not depend on photos', (
 
 test('an excise reference displays a human fallback for a UUID and keeps invoice numbers', () => {
   assert.equal(U.displayReference('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'), 'Reference unavailable');
+  assert.equal(U.displayReference('tasting-stock:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'), 'Tasting stock');
+  assert.equal(U.displayReference('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa dispatch'), 'Reference unavailable');
   assert.equal(U.displayReference('INV-0042'), 'INV-0042');
 });
 

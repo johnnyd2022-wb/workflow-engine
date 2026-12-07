@@ -16,6 +16,7 @@ from app.features.compliant.modules.nz_alcohol import excise
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from app.features.crm.models.xero_invoice import XeroInvoice
 from tests.dag_traversal_helpers import clear_org_synthetic_data
+from tests.product_outputs import output_for
 from tests.test_compliant_routes import _admin_client, flask_app  # noqa: F401 -- fixture re-export
 
 GIN = "Gin - final product"
@@ -88,6 +89,8 @@ def world(db, flask_app):  # noqa: F811
             inventory_type=InventoryType.FINAL_PRODUCT.value,
             supplier_batch_number=batch,
             extra_data={"abv_percent": abv} if abv else {},
+            # Its product, by identity (NAMEID-EXCISE): excise finds the profile by this id.
+            source_output_id=output_for(db, org.id, name),
         )
 
     def sell(item, qty, day, number=None):
@@ -120,6 +123,7 @@ def world(db, flask_app):  # noqa: F811
         AlcoholProductProfile(
             org_id=org.id,
             inventory_name=GIN,
+            output_id=output_for(db, org.id, GIN),
             product_type="spirits",
             pack_volume_ml=Decimal("700"),
             customs_product_code="2208.50.00",
@@ -297,7 +301,12 @@ def test_move_endpoint_and_product_setup(world):
 
     saved = client.put(
         "/api/compliant/nz-alcohol/excise/products",
-        json={"name": GIN, "pack_volume_ml": "750", "tariff_item": "2208.50.00", "abv_fallback": "40"},
+        json={
+            "output_id": str(output_for(world["db"], world["org"].id, GIN)),
+            "pack_volume_ml": "750",
+            "tariff_item": "2208.50.00",
+            "abv_fallback": "40",
+        },
     )
     assert saved.status_code == 200
     assert (
@@ -339,6 +348,7 @@ def test_entry_lines_follow_trade_single_window_and_match_a_lodged_entry(world):
             AlcoholProductProfile(
                 org_id=org.id,
                 inventory_name=name,
+                output_id=output_for(db, org.id, name),
                 product_type="spirits",
                 pack_volume_ml=Decimal(ml),
                 excise_category=category,

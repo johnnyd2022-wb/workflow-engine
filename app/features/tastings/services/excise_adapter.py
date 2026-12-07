@@ -18,6 +18,7 @@ def legacy_removals(db, org_id, start, end):
             supplier_batch_number=fact.get("batch"),
             extra_data={},
             source_execution_step_id=None,
+            id=fact.get("source_item_id"),
         )
         result.append(
             Removal(
@@ -55,6 +56,7 @@ def add_frozen_lines(result, removals):
         line = {
             "tariff_item": fact["tariff_item"],
             "product": fact["product"],
+            "output_id": fact.get("source_output_id"),
             "units": fact["quantity"] if fact["unit"].lower() not in {"l", "ml"} else fact["litres"],
             "unit": fact["unit"] if fact["unit"].lower() not in {"l", "ml"} else "L",
             "litres": fact["litres"],
@@ -157,7 +159,7 @@ def add_frozen_adjustments(current, adjustments):
             frozen_basis=fact, occurred_on=date.fromisoformat(adjustment["date"]), reference=adjustment["reference"]
         )
         temporary = {
-            "entry": entry_lines({}, [], date.fromisoformat(fact["rate_date"])),
+            "entry": entry_lines([], [], date.fromisoformat(fact["rate_date"])),
             "lines": [],
             "problems": [],
             "total_lal": "0",

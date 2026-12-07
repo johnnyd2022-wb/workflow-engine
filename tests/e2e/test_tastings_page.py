@@ -31,8 +31,13 @@ def tasting_world(e2e_user):
     user_id = UUID(str(e2e_user["user_id"]))
     FeatureSubscriptionRepository(db).grant(org_id, "compliant")
     ComplianceService(db).upsert_profile(org_id, {"enabled": True, "industry_module": "nz_alcohol"})
+    from tests.product_outputs import output_for
+
+    # The product, by identity (NAMEID-EXCISE): the lot and its Customs profile share the output id.
+    tasting_gin = output_for(db, org_id, "Wildflower tasting gin")
     item = InventoryItemFactory(
         org_id=org_id,
+        source_output_id=tasting_gin,
         name="Wildflower tasting gin",
         quantity="30",
         unit="bottles",
@@ -53,6 +58,7 @@ def tasting_world(e2e_user):
         AlcoholProductProfile(
             org_id=org_id,
             inventory_name=item.name,
+            output_id=tasting_gin,
             product_type="spirits",
             pack_volume_ml=700,
             abv_percent=40,

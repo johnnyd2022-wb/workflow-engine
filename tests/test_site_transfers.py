@@ -413,7 +413,9 @@ def test_configured_module_dispatch_and_inventory_staff_receipt(transfers, db, m
     monkeypatch.setattr(routes, "_requirements", lambda: movement_requirements(db, org.id))
     with unscoped():
         db.add(ComplianceProfile(org_id=org.id, enabled=True, industry_module="nz_alcohol"))
-        db.add(AlcoholProductProfile(org_id=org.id, inventory_name="House Gin", product_type="spirits"))
+        # The stock's product, by identity (NAMEID-EXCISE): its lots and the profile share the output id.
+        gin = link_product(db, org.id, "House Gin")
+        db.add(AlcoholProductProfile(org_id=org.id, inventory_name="House Gin", output_id=gin, product_type="spirits"))
         for index, site in enumerate((default, additional)):
             licence = premises.add_licence(db, org.id, licence_data(number=f"CCA-{index}"))
             premises.add_coverage(db, org.id, coverage_data(licence, db.get(Site, UUID(site["id"]))))

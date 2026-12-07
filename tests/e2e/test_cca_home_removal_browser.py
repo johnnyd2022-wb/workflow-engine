@@ -21,6 +21,7 @@ from app.features.compliant.modules.nz_alcohol import premises
 from app.features.compliant.platform.stock_movements import evaluate_stock_movement, movement_requirements
 from app.features.site_transfers import routes
 from tests.factories import DEFAULT_TEST_PASSWORD
+from tests.product_outputs import link_product
 from tests.test_customs_premises import coverage_data, licence_data
 from tests.test_site_operations import released  # noqa: F401 -- fixture re-export
 from tests.test_site_transfers import transfers  # noqa: F401 -- fixture re-export
@@ -42,6 +43,7 @@ def removal_server(transfers, db, flask_app, monkeypatch):  # noqa: F811 -- impo
             AlcoholProductProfile(
                 org_id=org.id,
                 inventory_name="House Gin",
+                output_id=link_product(db, org.id, "House Gin"),  # by identity (NAMEID-EXCISE)
                 product_type="spirits",
                 pack_volume_ml=Decimal("700"),
                 customs_product_code="BROWSER-SPIRITS",

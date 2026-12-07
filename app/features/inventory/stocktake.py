@@ -61,6 +61,7 @@ from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.core.db.repositories.wastage_repo import WastageRepository
 from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
 from app.core.security.permissions import requires_auth
+from app.core.services.product_identity import output_labels
 from app.core.utils.inventory_quantity import coerce_stored_quantity
 from app.core.utils.log_action import log_action
 from app.core.utils.unit_conversion import is_count_unit, normalize_unit, whole_count_error
@@ -625,12 +626,13 @@ def reconcile(session, org_id: UUID, stocktake: Stocktake) -> dict:
     start = previous.counted_on + timedelta(days=1) if previous else None
     end = stocktake.counted_on + timedelta(days=1)
     table: dict = {}
+    labels_by_output = output_labels(session, org_id)
 
     def row(item: InventoryItem, unit: str) -> dict:
-        name = stock_measures.product_key(session, org_id, item.name)
         return table.setdefault(
-            name,
+            (item.source_output_id, None if item.source_output_id else item.id),
             {
+                "product": labels_by_output.get(str(item.source_output_id), item.name),
                 "unit": unit,
                 "opening": None,
                 "removed": Decimal("0"),
@@ -712,16 +714,16 @@ def reconcile(session, org_id: UUID, stocktake: Stocktake) -> dict:
         else:
             r["counted"] += _d(line.counted_quantity)
 
-    declared = stock_measures.declared(session, org_id, start, end)
+    declared_rows = stock_measures.declared(session, org_id, start, end)
+    declared = {row["output_id"]: row["measure"] for row in declared_rows if row["output_id"] is not None}
     out = []
-    for name in sorted(table, key=str.lower):
-        r = table[name]
+    for (output_id, _), r in table.items():
         produced = None
         if r["opening"] is not None and flows is not None:
             produced = r["expected"] - r["opening"] + r["removed"] - r["returned"] + r["losses"]
         out.append(
             {
-                "product": name,
+                "product": r["product"],
                 "unit": r["unit"],
                 "opening": _s(r["opening"]) if r["opening"] is not None else None,
                 "produced_and_in": _s(produced) if produced is not None else None,
@@ -731,15 +733,25 @@ def reconcile(session, org_id: UUID, stocktake: Stocktake) -> dict:
                 "counted": _s(r["counted"]) if not r["uncounted"] else None,
                 "variance": _s(r["counted"] - r["expected"]) if not r["uncounted"] else None,
                 "explained": _s(r["explained"]),
-                "declared": declared.get(name),
+                "declared": declared.get(output_id),
             }
         )
+    out.extend(
+        {
+            "product": row["product"],
+            "declared": row["measure"],
+            "declared_only": True,
+            "unmatched_output": row["output_id"] is None,
+        }
+        for row in declared_rows
+        if (row["output_id"], None) not in table
+    )
     return {
         "since": previous.counted_on.isoformat() if previous else None,
         "to": stocktake.counted_on.isoformat(),
         "tracks_flows": flows is not None,
         "labels": stock_measures.labels(session, org_id),
-        "products": out,
+        "products": sorted(out, key=lambda row: row["product"].casefold()),
     }
 
 

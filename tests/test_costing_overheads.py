@@ -90,10 +90,16 @@ def _lot_json(client, item):
     return response.get_json()
 
 
-def _profile(db, org, name="Gin", pack_ml=700):
+def _profile(db, org, output_id, name="Gin", pack_ml=700):
+    """The product's Customs profile, by its workflow output (NAMEID-EXCISE)."""
     db.add(
         AlcoholProductProfile(
-            org_id=org.id, inventory_name=name, product_type="spirit", pack_volume_ml=pack_ml, is_active=True
+            org_id=org.id,
+            inventory_name=name,
+            output_id=output_id,
+            product_type="spirit",
+            pack_volume_ml=pack_ml,
+            is_active=True,
         )
     )
     db.commit()
@@ -386,7 +392,7 @@ def test_ac_ov08_bottle_litres_library_and_unknown_pack_size(world, db):
     assert gin["status"] == "partial"
 
     # With the 700 mL pack size: 10 bottles = 7 L (Library stock is a remainder, outside the base).
-    _profile(db, org)
+    _profile(db, org, output_defs(step)[0]["id"])
     known = execution_cost(db, org.id, execution.id)
     assert known["status"] == "actual" and "overhead_litres_unknown" not in known["warnings"]
     lines = {row["name"]: row for row in known["overheads"]["lines"]}

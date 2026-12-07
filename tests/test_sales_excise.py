@@ -18,6 +18,7 @@ from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from tests.dag_traversal_helpers import clear_org_synthetic_data
+from tests.product_outputs import output_for
 from tests.test_compliant_routes import _admin_client, flask_app  # noqa: F401 -- fixture re-export
 
 GIN = "Wildflower"
@@ -29,20 +30,34 @@ TODAY = date(2026, 10, 20)
 def world(db, flask_app):  # noqa: F811
     org, client = _admin_client(db, flask_app)
     client.put("/api/compliant/profile", json={"enabled": True, "settings": {"alcohol_product_types": ["spirits"]}})
+    # The product, by identity (NAMEID-EXCISE): its profile, mappings and lots share this output id.
+    gin = output_for(db, org.id, GIN)
     db.add(
         AlcoholProductProfile(
             org_id=org.id,
             inventory_name=GIN,
+            output_id=gin,
             product_type="spirits",
             pack_volume_ml=Decimal("700"),
             abv_percent=Decimal("44"),
             excise_category="gin",
         )
     )
-    db.add(ProductMapping(org_id=org.id, biz_e_product_name=GIN, xero_description_pattern="Wildflower Gin 700ml"))
     db.add(
         ProductMapping(
-            org_id=org.id, biz_e_product_name=GIN, xero_description_pattern="Wildflower Gin case of 6", units_per_line=6
+            org_id=org.id,
+            biz_e_product_name=GIN,
+            biz_e_source_output_id=gin,
+            xero_description_pattern="Wildflower Gin 700ml",
+        )
+    )
+    db.add(
+        ProductMapping(
+            org_id=org.id,
+            biz_e_product_name=GIN,
+            biz_e_source_output_id=gin,
+            xero_description_pattern="Wildflower Gin case of 6",
+            units_per_line=6,
         )
     )
     db.commit()
@@ -81,6 +96,7 @@ def world(db, flask_app):  # noqa: F811
             inventory_type=InventoryType.FINAL_PRODUCT.value,
             supplier_batch_number=batch,
             extra_data={"abv_percent": abv},
+            source_output_id=gin,
         )
 
     def allocate(inv, line_key, item, qty):
@@ -175,7 +191,14 @@ def test_only_authorised_and_paid_sales_in_the_month_count(world):
 def test_unmapped_lines_and_setup_gaps_are_listed_not_guessed(world):
     db, org = world["db"], world["org"]
     world["sell"]([("Wildflower Gin 700ml", 1), ("Tasting fee", 1)], date(2026, 9, 9))
-    db.add(ProductMapping(org_id=org.id, biz_e_product_name="Navy Strength", xero_description_pattern="Navy 500ml"))
+    db.add(
+        ProductMapping(
+            org_id=org.id,
+            biz_e_product_name="Navy Strength",
+            biz_e_source_output_id=output_for(db, org.id, "Navy Strength"),
+            xero_description_pattern="Navy 500ml",
+        )
+    )
     db.commit()
     world["sell"]([("Navy 500ml", 4)], date(2026, 9, 9))
     r = _report(world)
@@ -259,13 +282,21 @@ def test_matches_whistlebirds_lodged_september_2026_entry(world):
             AlcoholProductProfile(
                 org_id=org.id,
                 inventory_name=name,
+                output_id=output_for(db, org.id, name),
                 product_type="spirits",
                 pack_volume_ml=Decimal(ml),
                 abv_percent=Decimal(abv),
                 excise_category="gin" if name == "Solstice" else "liqueur",
             )
         )
-        db.add(ProductMapping(org_id=org.id, biz_e_product_name=name, xero_description_pattern=pattern))
+        db.add(
+            ProductMapping(
+                org_id=org.id,
+                biz_e_product_name=name,
+                biz_e_source_output_id=output_for(db, org.id, name),
+                xero_description_pattern=pattern,
+            )
+        )
     db.commit()
     world["sell"]([("Wildflower Gin 700ml", 64), ("Solstice 700ml", 21), ("Green Gold 500ml", 48)], date(2026, 9, 1))
     totals = _report(world)["totals"]

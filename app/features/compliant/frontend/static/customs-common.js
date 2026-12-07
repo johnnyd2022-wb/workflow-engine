@@ -55,7 +55,8 @@
   }
   function plural(n, word, many) { return n + ' ' + (n === 1 ? word : (many || word + 's')); }
   function displayReference(reference) {
-    return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(reference || '') ? 'Reference unavailable' : reference;
+    if (!/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i.test(reference || '')) return reference;
+    return reference.startsWith('tasting-stock:') ? 'Tasting stock' : 'Reference unavailable';
   }
 
   function stockProductKey(lot) {

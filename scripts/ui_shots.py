@@ -1061,6 +1061,9 @@ def _seed_excise(db, org_id, inv) -> None:
             AlcoholProductProfile(
                 org_id=org_id,
                 inventory_name=name,
+                # A profile is its workflow output (NAMEID-EXCISE): the lineage gin's; the limoncello
+                # has no workflow here, so it shows as waiting for its "Workflow – Output".
+                output_id=lot.source_output_id if name == gin and lot is not None else None,
                 product_type="spirits",
                 pack_volume_ml=Decimal(ml),
                 abv_percent=Decimal(abv),
@@ -2259,10 +2262,20 @@ def _seed_moves(db, org_id, inv) -> None:
         ("Barrel-aged Gin 500ml", "45"),
         ("Gin base spirit", "80"),
     ):
+        # Seed: finds the demo stock this script just made, to read its output id.
+        output_id = (
+            db.query(InventoryItem.source_output_id)  # nosemgrep: name-as-identifier-filter
+            .filter(
+                InventoryItem.org_id == org_id, InventoryItem.name == gin, InventoryItem.source_output_id.isnot(None)
+            )
+            .limit(1)
+            .scalar()
+        )
         db.add(
             AlcoholProductProfile(
                 org_id=org_id,
                 inventory_name=gin,
+                output_id=output_id,  # by identity (NAMEID-EXCISE); NULL for stock with no output
                 product_type="spirits",
                 abv_percent=abv,
                 pack_volume_ml=Decimal("500" if "500ml" in gin else "700"),
@@ -2652,13 +2665,17 @@ def _seed_tastings(db, org_id, inv) -> None:
         )
         profile = (
             db.query(AlcoholProductProfile)
-            .filter(AlcoholProductProfile.org_id == org_id, AlcoholProductProfile.inventory_name == name)
+            .filter(
+                AlcoholProductProfile.org_id == org_id,
+                AlcoholProductProfile.output_id == range_output_ids[index],
+            )
             .first()
         )
         if profile is None:
             profile = AlcoholProductProfile(
                 org_id=org_id,
                 inventory_name=name,
+                output_id=range_output_ids[index],
                 product_type="spirits",
                 pack_volume_ml=700,
                 abv_percent=Decimal(abv),

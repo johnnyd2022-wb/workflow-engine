@@ -16,7 +16,7 @@
 
     function categorySelect(id, name, value) {
       var sel = el('select', { name: 'excise_category', id: id + '-type', 'aria-label': 'Product type for ' + name });
-      sel.append(el('option', { value: '', text: 'Choose a product type…' }));
+      sel.append(el('option', { value: '', text: 'Choose type…' }));
       var groups = {};
       (categories || []).forEach(function (c) {
         if (!groups[c.group]) { groups[c.group] = el('optgroup', { label: c.group }); sel.append(groups[c.group]); }
@@ -27,6 +27,7 @@
     }
     function missing(p) {
       var out = [];
+      if (p.needs_output) out.push('its workflow output');
       if (!p.excise_category && !p.tariff_item) out.push('product type');
       if (!p.pack_volume_ml) out.push('pack size');
       return out;
@@ -54,30 +55,30 @@
       products.sort(function (a, b) { return (missing(b).length > 0) - (missing(a).length > 0) || a.name.localeCompare(b.name); });
       var todo = products.filter(function (p) { return missing(p).length; }).length;
       if (summary) summary.textContent = todo ? U.plural(todo, 'product') + ' still need setting up before their removals can go on an entry.' : (products.length === 1 ? 'Your product is set up for Customs.' : 'All ' + products.length + ' products are set up for Customs.');
-      var targetName = new URLSearchParams(window.location.search).get('product');
+      // Links from the entry name a product by id (never shown), so the right row opens.
+      var params = new URLSearchParams(window.location.search);
+      var targetProfile = params.get('profile'), targetOutput = params.get('output');
       var target = null;
       products.forEach(function (p, index) {
         var id = 'customs-product-' + index;
         var gaps = missing(p);
         var f = el('form', { className: 'customs-product' + (gaps.length ? ' customs-product--todo' : ''), id: id });
         if (savedProfileId && p.profile_id === savedProfileId) f.classList.add('customs-product--saved');
-        if (!target && targetName && (p.name === targetName || p.inventory_name === targetName)) target = f;
+        if (!target && ((targetProfile && p.profile_id === targetProfile) || (targetOutput && p.output_id === targetOutput))) target = f;
         var head = el('div', { className: 'customs-product__head' }, [
           el('strong', { className: 'customs-product__name', text: p.name }),
           el('span', { className: 'customs-chip customs-chip--' + (gaps.length ? 'open' : 'complete'), text: gaps.length ? 'Needs ' + gaps.join(' and ') : 'Ready' }),
         ]);
-        // Which workflow makes it is an id. When more than one could, the person picks; until then
-        // the photo is the placeholder (IMG-COMPLIANT: never a guess by name).
+        // A product is its workflow output, by id (NAMEID-EXCISE). A setup saved before that, with no
+        // output, describes no stock until the person picks its "Workflow – Output": never a guess by name.
         var madeBy = null;
-        if ((p.workflows || []).length) {
-          madeBy = el('select', { name: 'process_id', className: 'customs-product__made-by', id: id + '-made-by', 'aria-label': 'Workflow that makes ' + p.name });
-          if (!p.process_id) madeBy.append(el('option', { value: '', text: 'Choose the workflow…' }));
-          p.workflows.forEach(function (w, index) {
-            var option = el('option', { value: String(index), text: w.label });
-            if (w.process_id === p.process_id && w.output_id === p.output_id) option.selected = true;
-            madeBy.append(option);
-          });
-          head.append(el('label', { className: 'customs-product__made-by-field' }, [el('span', { text: 'Made by' }), madeBy]));
+        if (p.needs_output && (p.workflows || []).length) {
+          madeBy = el('select', { name: 'output_id', className: 'customs-product__made-by', id: id + '-made-by', 'aria-label': 'Workflow output that ' + p.name + ' is' });
+          madeBy.append(el('option', { value: '', text: 'Choose one…' }));
+          p.workflows.forEach(function (w, index) { madeBy.append(el('option', { value: String(index), text: w.label })); });
+          head.append(el('label', { className: 'customs-product__made-by-field' }, [el('span', { text: 'Workflow – Output' }), madeBy]));
+        } else if (p.needs_output) {
+          head.append(el('span', { className: 'customs-product__from', text: 'Not linked: every workflow output already has its setup' }));
         } else if (p.workflow) {
           head.append(el('span', { className: 'customs-product__from', text: 'From ' + p.workflow }));
         }
@@ -97,7 +98,7 @@
           try {
             var selection = madeBy ? p.workflows[madeBy.value] : p;
             var saved = await api('PUT', '/api/compliant/nz-alcohol/excise/products', {
-              name: p.name, profile_id: p.profile_id, process_id: selection ? selection.process_id : null,
+              profile_id: p.profile_id, process_id: selection ? selection.process_id : null,
               output_id: selection ? selection.output_id : null, excise_category: type.value,
               pack_volume_ml: vol.value, tariff_item: tar.value, abv_fallback: abv.value,
             });

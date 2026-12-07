@@ -23,6 +23,7 @@ from app.features.contract_manufacturing.models import (
     ContractOrderLine,
 )
 from tests.factories import ExecutionFactory, ProcessFactory
+from tests.product_outputs import output_for
 from tests.test_compliant_routes import _admin_client, flask_app  # noqa: F401 -- fixture re-export
 from tests.test_excise import GIN, world  # noqa: F401 -- fixture re-export
 
@@ -71,6 +72,7 @@ def contract(world):  # noqa: F811
             supplier_batch_number=f"K{len(made) + 1}",
             extra_data={"abv_percent": "44"},
             source_execution_id=batch.id,
+            source_output_id=output_for(db, org.id, GIN),  # the world's gin, by identity (NAMEID-EXCISE)
         )
         db.commit()
         made.append(row)
