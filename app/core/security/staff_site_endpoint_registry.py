@@ -555,6 +555,15 @@ ENDPOINT_COVERAGE = {
     # Google sign-in (!424): identity and account routes, no site data. Blocked for selected-site staff
     # by default; review before selected-site roles are activated.
     ("google_auth.callback", "GET"): "blocked",
+    ("passkey_login.login_options", "POST"): "blocked",
+    ("passkey_login.login_verify", "POST"): "blocked",
+    ("passkey_login.static", "GET"): "blocked",
+    ("passkeys.confirm_identity", "POST"): "blocked",
+    ("passkeys.list_passkeys", "GET"): "blocked",
+    ("passkeys.register_passkey", "POST"): "blocked",
+    ("passkeys.registration_options", "POST"): "blocked",
+    ("passkeys.remove_passkey", "DELETE"): "blocked",
+    ("passkeys.rename_passkey", "PATCH"): "blocked",
     ("google_auth.challenge", "GET"): "blocked",
     ("google_auth.invite", "POST"): "blocked",
     ("google_auth.link", "POST"): "blocked",

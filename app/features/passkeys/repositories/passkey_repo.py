@@ -57,7 +57,7 @@ class PasskeyRepository:
         with unscoped():
             return self.db.query(UserPasskey.id).filter(UserPasskey.credential_id == credential_id).first() is not None
 
-    def add(self, passkey: UserPasskey) -> UserPasskey:
+    def store_passkey(self, passkey: UserPasskey) -> UserPasskey:
         self.db.add(passkey)
         self.db.flush()
         return passkey

@@ -15,7 +15,7 @@ class ChallengeRepository:
     def __init__(self, db: Session):
         self.db = db
 
-    def replace(
+    def issue_challenge(
         self, org_id: UUID, user_id: UUID, purpose: str, challenge: bytes, now: datetime, expires_at: datetime
     ) -> WebAuthnChallenge:
         """Store a new challenge for (user, purpose), dropping that user's older ones for the purpose

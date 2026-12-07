@@ -99,7 +99,7 @@ def _descriptors(passkeys: list[UserPasskey]) -> list[PublicKeyCredentialDescrip
 def _new_challenge(db: Session, user: User, purpose: str) -> tuple[bytes, UUID]:
     challenge = secrets.token_bytes(CHALLENGE_BYTES)
     now = _now()
-    row = ChallengeRepository(db).replace(user.org_id, user.id, purpose, challenge, now, now + CHALLENGE_TTL)
+    row = ChallengeRepository(db).issue_challenge(user.org_id, user.id, purpose, challenge, now, now + CHALLENGE_TTL)
     return challenge, row.id
 
 
@@ -224,7 +224,7 @@ def complete_registration(
     )
     try:
         with db.begin_nested():
-            repo.add(passkey)
+            repo.store_passkey(passkey)
     except IntegrityError:
         # Lost a race with another enrolment of the same credential: the UNIQUE constraint is the backstop.
         raise PasskeyError("already_registered", "That passkey is already in use on an account.", 409) from None
