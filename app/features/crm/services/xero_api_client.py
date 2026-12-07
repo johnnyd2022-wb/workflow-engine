@@ -500,18 +500,17 @@ class XeroAPIClient:
         invoice_date: date,
         due_date: date | None,
         line_items: list[dict],
-        status: str = "DRAFT",
     ):
-        """Create an ACCREC invoice in Xero and return the created invoice model."""
+        """Create a DRAFT ACCREC invoice in Xero and return the created invoice model.
+
+        Always DRAFT: Biz-E never creates an approved invoice. Approving one is the separate
+        ``authorise_invoice`` call.
+        """
         from xero_python.accounting import AccountingApi
         from xero_python.accounting.models import Contact, Invoice, Invoices, LineItem
 
         api = AccountingApi(self._get_api_client())
         tenant_id = self._xero_tenant_id
-
-        invoice_status = (status or "DRAFT").strip().upper()
-        if invoice_status not in {"DRAFT", "AUTHORISED"}:
-            raise ValueError("status must be DRAFT or AUTHORISED")
 
         li_models = []
         for item in line_items:
@@ -528,7 +527,7 @@ class XeroAPIClient:
 
         invoice_model = Invoice(
             type="ACCREC",
-            status=invoice_status,
+            status="DRAFT",
             contact=Contact(contact_id=contact_xero_id),
             date=invoice_date,
             due_date=due_date,

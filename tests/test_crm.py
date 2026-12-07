@@ -817,6 +817,61 @@ class TestCRMInvoiceCreation:
         db.query(Organisation).filter(Organisation.id == org_b.id).delete(synchronize_session=False)
         db.commit()
 
+    def test_create_invoice_never_asks_xero_for_anything_but_a_draft(self, db, org, monkeypatch):
+        """Founder, 2026-12-08: invoices created in Biz-E are always DRAFT. The service must not
+        hand Xero a status at all; XeroAPIClient.create_invoice drafts unconditionally."""
+        from types import SimpleNamespace
+
+        from app.features.crm.services import xero_api_client as xero_api_client_module
+        from app.features.crm.services.crm_service import CRMService
+
+        contact = self._make_contact(db, org.id)
+        seen = []
+        created = SimpleNamespace(
+            invoice_id=f"xero-inv-{uuid4()}", invoice_number="INV-1", status="DRAFT", date=None, due_date=None, total=1
+        )
+
+        def record(self, **kwargs):
+            seen.append(kwargs)
+            return created
+
+        monkeypatch.setattr(xero_api_client_module.XeroAPIClient, "create_invoice", record)
+
+        CRMService(db).create_customer_invoice(
+            contact.id,
+            org.id,
+            {
+                "invoice_date": "2026-08-01",
+                "invoice_status": "draft",
+                "line_items": [{"description": "x", "quantity": 1, "unit_amount": 1}],
+            },
+        )
+
+        assert len(seen) == 1
+        assert "status" not in seen[0]
+
+    @pytest.mark.parametrize("status", ["AUTHORISED", "authorised", "SUBMITTED", "PAID"])
+    def test_create_invoice_refuses_any_status_but_draft_before_calling_xero(self, db, org, monkeypatch, status):
+        from app.features.crm.services import xero_api_client as xero_api_client_module
+        from app.features.crm.services.crm_service import CRMService
+
+        contact = self._make_contact(db, org.id)
+        calls = []
+        monkeypatch.setattr(xero_api_client_module.XeroAPIClient, "create_invoice", lambda self, **kw: calls.append(kw))
+
+        with pytest.raises(ValueError, match="drafts only"):
+            CRMService(db).create_customer_invoice(
+                contact.id,
+                org.id,
+                {
+                    "invoice_date": "2026-08-01",
+                    "invoice_status": status,
+                    "line_items": [{"description": "x", "quantity": 1, "unit_amount": 1}],
+                },
+            )
+        assert calls == []
+        assert _latest_event(db, org.id, "crm_invoice.created") is None
+
 
 # ─────────────────────────────────────────────
 # CRM Service — Mapping + Traceability Events
@@ -2348,6 +2403,22 @@ class TestXeroFailuresOnInvoiceRoutes:
         body = json.loads(resp.data)
         assert body["action"] == "reconnect_xero"
         assert "Reconnect Xero" in body["error"]
+
+    def test_the_api_refuses_to_create_an_authorised_invoice_with_a_400(self, app_client, db, org, monkeypatch):
+        from app.features.crm.services import xero_api_client as xero_api_client_module
+
+        contact = _xero_customer(db, org.id)
+        calls = []
+        monkeypatch.setattr(xero_api_client_module.XeroAPIClient, "create_invoice", lambda self, **kw: calls.append(kw))
+
+        resp = app_client.post(
+            f"/api/crm/customers/{contact.id}/invoices",
+            json={"invoice_date": "2026-10-01", "invoice_status": "AUTHORISED", "line_items": [self.LINE]},
+        )
+
+        assert resp.status_code == 400
+        assert "drafts only" in json.loads(resp.data)["error"]
+        assert calls == []
 
     def test_xero_being_unreachable_for_a_view_link_is_a_named_502(self, app_client, db, org, monkeypatch):
         from app.features.crm.services import xero_api_client as xero_api_client_module

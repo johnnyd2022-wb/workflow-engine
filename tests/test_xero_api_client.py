@@ -459,20 +459,14 @@ class TestCreateInvoice:
         assert (line.description, line.item_code, line.quantity) == ("Gin 700ml", "GIN-700", 6)
         assert (line.unit_amount, line.tax_type, line.account_code) == (42.5, "OUTPUT2", "200")
 
-    def test_status_is_normalised_and_authorised_is_allowed(self, xero, fake_api):
-        install, calls = fake_api
-        install(create_invoices=_created(invoice_id="inv-1"))
-
-        self._create(xero, status=" authorised ")
-
-        assert calls[0][2]["invoices"].invoices[0].status == "AUTHORISED"
-
-    @pytest.mark.parametrize("status", ["PAID", "VOIDED", "SUBMITTED", "nonsense"])
-    def test_a_status_other_than_draft_or_authorised_is_refused_before_calling_xero(self, xero, fake_api, status):
+    @pytest.mark.parametrize("status", ["AUTHORISED", "DRAFT", "PAID"])
+    def test_the_caller_cannot_choose_a_status_every_created_invoice_is_a_draft(self, xero, fake_api, status):
+        # Founder, 2026-12-08: invoices created from Biz-E are always DRAFT. There is no status
+        # argument to pass, so nothing can ask Xero for an approved invoice through create.
         install, calls = fake_api
         install(create_invoices=_created(invoice_id="never"))
 
-        with pytest.raises(ValueError, match="DRAFT or AUTHORISED"):
+        with pytest.raises(TypeError, match="status"):
             self._create(xero, status=status)
         assert calls == []
 

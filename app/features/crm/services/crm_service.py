@@ -486,9 +486,12 @@ class CRMService:
             if due_date is None:
                 due_date = _suggest_due_date_from_terms(invoice_date, contact.payment_terms)
 
-            invoice_status = (data.get("invoice_status") or "DRAFT").strip().upper()
-            if invoice_status not in {"DRAFT", "AUTHORISED"}:
-                raise ValueError("invoice_status must be DRAFT or AUTHORISED")
+            # Biz-E only ever creates DRAFT invoices (founder, 2026-12-08): a person reviews and
+            # approves them in Xero, or with the separate authorise action. A payload that asks for
+            # any other status is refused rather than quietly drafted.
+            requested_status = str(data.get("invoice_status") or "DRAFT").strip().upper()
+            if requested_status != "DRAFT":
+                raise ValueError("Invoices are created as drafts only. Approve them in Xero once checked.")
 
             if not rows:
                 raise ValueError("At least one line item is required")
@@ -524,7 +527,6 @@ class CRMService:
                 invoice_date=invoice_date,
                 due_date=due_date,
                 line_items=line_items,
-                status=invoice_status,
             )
 
             xero_invoice_id = str(getattr(created, "invoice_id", "") or "")
