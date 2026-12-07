@@ -156,6 +156,7 @@ measurement or a decision before it counts as a defect.
       roll-forward in its posting period. Reconcile that timing difference before changing either
       report's treatment of closed months.
 - **A3. Sales analytics has no spec.** Gap. Write the contract with worked numbers before calling monthly sales, customer breakdown or contact analytics authoritative.
+    - Status: fixed in !MRNUM (`.agents/specs/sales-analytics.md`: the revenue rule with worked numbers, date basis and timezone, AC→test map). Monthly, daily, Home and a customer's months follow it. Customer breakdown, customer and product rankings do not yet (still GST-inclusive, unconverted): known gaps wb DR-A3-CUSTOMER-REVENUE and DR-A3-TODAY-TZ.
 
 ## Production planning findings
 
@@ -187,6 +188,7 @@ All in `app/features/planning/forecast_service.py` unless stated.
     - Problem: `docs/planned-batches.md` says the start check always blocks and nothing is netted; the
       code now has material, capacity and compliance blockers, forecasts and targets. No spec in `.agents/specs/`.
     - Fix: write one, with worked examples for P1–P3.
+    - Status: fixed in !MRNUM (`.agents/specs/production-planning.md` traces every planner number, the stock-on-hand rule and the start-check blockers, with P1–P3 worked examples and an AC→test map; `docs/planned-batches.md` rewritten to match). P4 and lot ready dates stay open as known gaps (DR-RISKS, PLANNING-LOT-READINESS).
 
 ## Live cost findings
 
