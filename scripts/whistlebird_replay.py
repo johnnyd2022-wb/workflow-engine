@@ -296,14 +296,15 @@ class MarkerStore:
             return row is not None
 
     def process_id_for_workflow(self, workflow_name: str) -> UUID:
+        """The process `--setup-workflows` created for this workflow, by its migration key.
+
+        Never by name: the founder may have renamed the workflow in the app.
+        """
         with self._engine.connect() as conn:
-            row = conn.execute(
-                text("SELECT id FROM processes WHERE org_id = :org_id AND name = :name LIMIT 1"),
-                {"org_id": str(self.org_id), "name": workflow_name},
-            ).first()
-            if not row:
-                raise ReplayRejectedError(f"no process named {workflow_name!r} exists for org {self.org_id}")
-            return row[0]
+            try:
+                return wm.workflow_process_ids(conn, self.org_id)[workflow_name]
+            except (wm.TargetOrgError, KeyError) as exc:
+                raise ReplayRejectedError(f"no {workflow_name!r} workflow for org {self.org_id}: {exc}") from exc
 
     def compliant_profile_enabled(self) -> bool:
         with self._engine.connect() as conn:
@@ -988,7 +989,7 @@ def run_replay(
     production_manifest_path: Path,
     admin_email: str,
     admin_password: str,
-    org_name: str,
+    org_id: Any,
     verify_tls: bool = True,
     limit: int | None = None,
     np3_manifest_path: Path | None = np3.DEFAULT_NP3_MANIFEST,
@@ -1015,15 +1016,16 @@ def run_replay(
     # Keep the account's actual password in sync with KeePass before every run, rather
     # than trusting whatever it was last set to -- self-healing, so it never silently
     # drifts out from under whoever needs to log in and check on this tenant by hand.
-    wm.sync_whistlebird_admin_password(target_url, org_name, admin_email)
-
+    org_id = wm.parse_org_id(org_id)
     engine = create_engine(target_url)
-    with engine.connect() as conn:
-        row = conn.execute(text("SELECT id FROM organisations WHERE name = :name"), {"name": org_name}).first()
-        if not row:
-            raise ReplayRejectedError(f"org {org_name!r} does not exist -- run --ensure-whistlebird-org first")
-        org_id = row[0]
-    engine.dispose()
+    try:
+        with engine.connect() as conn:
+            wm.target_org_name(conn, org_id)
+    except wm.TargetOrgError as exc:
+        raise ReplayRejectedError(f"{exc} -- run --ensure-whistlebird-org first") from exc
+    finally:
+        engine.dispose()
+    wm.sync_whistlebird_admin_password(target_url, org_id, admin_email)
 
     store = MarkerStore(target_url, org_id)
     client = ReplayClient(base_url, verify_tls=verify_tls)
@@ -1096,7 +1098,7 @@ def _arguments() -> argparse.Namespace:
     parser.add_argument("--production-manifest", type=Path, default=wm.DEFAULT_PRODUCTION_MANIFEST)
     parser.add_argument("--admin-email", default=wm.DEFAULT_ADMIN_EMAIL)
     parser.add_argument("--admin-password-env", default="WHISTLEBIRD_ADMIN_PASSWORD")
-    parser.add_argument("--org-name", default=wm.WHISTLEBIRD_ORG_NAME)
+    parser.add_argument("--org-id", required=True, help="Target organisation UUID (the admin console shows it).")
     parser.add_argument(
         "--limit",
         type=int,
@@ -1133,7 +1135,7 @@ def main() -> int:
         args.production_manifest,
         args.admin_email,
         args.admin_password,
-        args.org_name,
+        args.org_id,
         verify_tls=not args.insecure,
         limit=args.limit,
         np3_manifest_path=None if args.skip_np3 else args.np3_manifest,

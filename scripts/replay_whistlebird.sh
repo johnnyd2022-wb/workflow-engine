@@ -15,11 +15,14 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: scripts/replay_whistlebird.sh (--confirm | --resume) [--discard-unsnapshotted-np3]
+Usage: scripts/replay_whistlebird.sh --org-id <uuid> (--confirm | --resume) [--discard-unsnapshotted-np3]
 
 Rebuild Whistlebird Ltd through the local API using the committed replay manifests.
 
 Required:
+  --org-id <uuid>                 The Whistlebird Ltd organisation's id (the admin
+                                  console shows it; or set WHISTLEBIRD_ORG_ID). Never
+                                  selected by name.
   --confirm                       Reset and rebuild the Whistlebird Ltd tenant.
   --resume                        Continue an interrupted rebuild without resetting.
 
@@ -33,19 +36,29 @@ Environment overrides:
   WHISTLEBIRD_REPLAY_INSECURE     Set to 0 to verify the app TLS certificate.
   BIZE_MIGRATION_DATABASE_URL     Target database URL. By default it is derived
                                   from the local app configuration.
+  WHISTLEBIRD_ORG_ID              Default for --org-id.
   WHISTLEBIRD_ADMIN_PASSWORD      Admin password. If unset, the established
                                   KeePassXC entry is used by the rebuild script.
 
 Example:
-  scripts/replay_whistlebird.sh --confirm
+  scripts/replay_whistlebird.sh --org-id 00000000-0000-0000-0000-000000000000 --confirm
 EOF
 }
 
 confirm=0
 resume=0
 discard_unsnapshotted_np3=0
-for argument in "$@"; do
+org_id="${WHISTLEBIRD_ORG_ID:-}"
+while [[ $# -gt 0 ]]; do
+    argument="$1"
+    shift
     case "$argument" in
+        --org-id)
+            [[ $# -gt 0 ]] || { printf -- '--org-id needs a value\n\n' >&2; usage >&2; exit 2; }
+            org_id="$1"
+            shift
+            ;;
+        --org-id=*) org_id="${argument#--org-id=}" ;;
         --confirm) confirm=1 ;;
         --resume) resume=1 ;;
         --discard-unsnapshotted-np3) discard_unsnapshotted_np3=1 ;;
@@ -57,6 +70,12 @@ for argument in "$@"; do
             ;;
     esac
 done
+
+if [[ -z "$org_id" ]]; then
+    printf -- '--org-id is required (the admin console shows the organisation id).\n\n' >&2
+    usage >&2
+    exit 2
+fi
 
 if [[ "$confirm" -eq "$resume" ]]; then
     printf 'Choose exactly one of --confirm (reset) or --resume (preserve existing data).\n\n' >&2
@@ -94,6 +113,7 @@ fi
 
 arguments=(
     --base-url "$WHISTLEBIRD_REPLAY_BASE_URL"
+    --org-id "$org_id"
 )
 if [[ "$resume" -eq 1 ]]; then
     arguments+=(--resume)

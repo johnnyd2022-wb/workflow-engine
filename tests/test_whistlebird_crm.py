@@ -336,7 +336,7 @@ def test_verify_reports_zero_after_a_full_load_then_flags_a_missing_mapping_and_
     db.commit()
     url = db.get_bind().url.render_as_string(hide_password=False)
 
-    clean = verify_crm(url, crm_org.name, manifest)
+    clean = verify_crm(url, crm_org.id, manifest)
     assert clean == {
         "crm_product_mappings_missing": {"expected": 0, "actual": 0},
         "crm_traceability_config_mismatch": {"expected": 0, "actual": 0},
@@ -350,7 +350,7 @@ def test_verify_reports_zero_after_a_full_load_then_flags_a_missing_mapping_and_
     )
     db.commit()
 
-    drifted = verify_crm(url, crm_org.name, manifest)
+    drifted = verify_crm(url, crm_org.id, manifest)
     assert drifted["crm_product_mappings_missing"]["actual"] == 1
     assert drifted["crm_traceability_config_mismatch"]["actual"] == 1
 
@@ -374,6 +374,6 @@ def test_verify_ignores_a_mapping_added_later_in_the_crm(db, crm_org):
     )
     db.commit()
 
-    result = verify_crm(db.get_bind().url.render_as_string(hide_password=False), crm_org.name, manifest)
+    result = verify_crm(db.get_bind().url.render_as_string(hide_password=False), crm_org.id, manifest)
 
     assert result["crm_product_mappings_missing"]["actual"] == 0

@@ -677,21 +677,21 @@ def replay_np3(client: Any, store: Np3Store, manifest: Np3Manifest) -> dict[str,
 # --------------------------------------------------------------------------------------
 
 
-def _org_id(conn: Any, org_name: str) -> Any:
-    row = conn.execute(text("SELECT id FROM organisations WHERE name = :name"), {"name": org_name}).first()
-    if not row:
-        raise ValueError(f"org {org_name!r} does not exist")
-    return row[0]
+def _org_id(conn: Any, org_id: Any) -> Any:
+    """The target org's id, after checking it exists. Selected by id, never by name."""
+    org_uuid = wm.parse_org_id(org_id)
+    wm.target_org_name(conn, org_uuid)
+    return org_uuid
 
 
-def correct_np3_timestamps(target_url: str, org_name: str, manifest: Np3Manifest) -> int:
+def correct_np3_timestamps(target_url: str, org_id: Any, manifest: Np3Manifest) -> int:
     """Set each replayed record's business dates from the manifest. Fails loudly if a
     manifest record was never replayed, rather than skipping past it."""
     engine = create_engine(target_url)
     updated = 0
     try:
         with engine.begin() as conn:
-            org_id = _org_id(conn, org_name)
+            org_id = _org_id(conn, org_id)
             store = Np3Store(target_url, org_id)
             try:
                 by_fingerprint = {r.fingerprint: r for r in store.records() if r.fingerprint}
@@ -808,7 +808,7 @@ def _expected_profile(manifest: Np3Manifest) -> dict[str, Any]:
     }
 
 
-def verify_np3(target_url: str, org_name: str, manifest: Np3Manifest) -> dict[str, Any]:
+def verify_np3(target_url: str, org_id: Any, manifest: Np3Manifest) -> dict[str, Any]:
     """`{expected, actual}` pairs in the shape `_require_matching_import` already checks.
 
     Two-way on purpose: a count mismatch catches evidence in the database the manifest
@@ -818,7 +818,7 @@ def verify_np3(target_url: str, org_name: str, manifest: Np3Manifest) -> dict[st
     engine = create_engine(target_url)
     try:
         with engine.connect() as conn:
-            org_id = _org_id(conn, org_name)
+            org_id = _org_id(conn, org_id)
     finally:
         engine.dispose()
     store = Np3Store(target_url, org_id)
@@ -867,19 +867,20 @@ def verify_np3(target_url: str, org_name: str, manifest: Np3Manifest) -> dict[st
 
 
 def np3_unsnapshotted(
-    target_url: str, org_name: str, manifest: Np3Manifest, admin_email: str = wm.DEFAULT_ADMIN_EMAIL
+    target_url: str, org_id: Any, manifest: Np3Manifest, admin_email: str = wm.DEFAULT_ADMIN_EMAIL
 ) -> list[str]:
     """Human-readable reasons a reset would lose NP3 evidence the manifest does not hold.
     Empty when the org is absent (nothing to lose) or the manifest already covers it."""
     engine = create_engine(target_url)
     try:
         with engine.connect() as conn:
-            row = conn.execute(text("SELECT id FROM organisations WHERE name = :name"), {"name": org_name}).first()
+            org_uuid = wm.parse_org_id(org_id)
+            row = conn.execute(text("SELECT id FROM organisations WHERE id = :id"), {"id": org_uuid}).first()
     finally:
         engine.dispose()
     if row is None:
         return []
-    store = Np3Store(target_url, row[0])
+    store = Np3Store(target_url, org_uuid)
     try:
         records = store.records()
         profile = store.profile()
@@ -909,24 +910,22 @@ def np3_unsnapshotted(
 # --------------------------------------------------------------------------------------
 
 
-def snapshot_np3(target_url: str, org_name: str, existing: Np3Manifest | None = None) -> dict[str, Any]:
+def snapshot_np3(target_url: str, org_id: Any, existing: Np3Manifest | None = None) -> dict[str, Any]:
     """Read the org's NP3 evidence into manifest form.
 
     Dates you already set in the manifest win: a record whose content is unchanged keeps
     its `signed_on`/`due_date`. New attestations take the date they were signed in the
     database (today) -- edit `signed_on` in the JSON to the date you want.
     """
-    if org_name != wm.WHISTLEBIRD_ORG_NAME:
-        raise ValueError(f"Snapshot is only permitted for {wm.WHISTLEBIRD_ORG_NAME!r}")
-    return _snapshot_org(target_url, org_name, existing, wm.DEFAULT_ADMIN_EMAIL)
+    return _snapshot_org(target_url, org_id, existing, wm.DEFAULT_ADMIN_EMAIL)
 
 
-def _snapshot_org(target_url: str, org_name: str, existing: Np3Manifest | None, admin_email: str) -> dict[str, Any]:
-    """`snapshot_np3` minus the tenant-name guard, so tests can run it on a throwaway org."""
+def _snapshot_org(target_url: str, org_id: Any, existing: Np3Manifest | None, admin_email: str) -> dict[str, Any]:
+    """`snapshot_np3` with the admin email as a parameter, so tests can run it on a throwaway org."""
     engine = create_engine(target_url)
     try:
         with engine.connect() as conn:
-            org_id = _org_id(conn, org_name)
+            org_id = _org_id(conn, org_id)
     finally:
         engine.dispose()
     store = Np3Store(target_url, org_id)
@@ -1031,15 +1030,22 @@ def _arguments() -> argparse.Namespace:
     snap = sub.add_parser("snapshot", help="Write the org's NP3 evidence from the database into the manifest.")
     snap.add_argument("--manifest", type=Path, default=DEFAULT_NP3_MANIFEST)
     snap.add_argument("--target-url", default=os.environ.get("BIZE_MIGRATION_DATABASE_URL"))
-    snap.add_argument("--org-name", default=wm.WHISTLEBIRD_ORG_NAME)
+    snap.add_argument("--org-id", help="Target organisation UUID (the admin console shows it).")
     snap.add_argument("--dry-run", action="store_true", help="Print what would change; write nothing.")
     check = sub.add_parser("verify", help="Compare the database against the manifest, read-only.")
     check.add_argument("--manifest", type=Path, default=DEFAULT_NP3_MANIFEST)
     check.add_argument("--target-url", default=os.environ.get("BIZE_MIGRATION_DATABASE_URL"))
-    check.add_argument("--org-name", default=wm.WHISTLEBIRD_ORG_NAME)
+    check.add_argument("--org-id", help="Target organisation UUID (the admin console shows it).")
     args = parser.parse_args()
     if args.command != "validate" and not args.target_url:
         parser.error("--target-url is required (or set BIZE_MIGRATION_DATABASE_URL)")
+    if args.command != "validate":
+        if not args.org_id:
+            parser.error("--org-id is required (the admin console shows the organisation's id)")
+        try:
+            args.org_id = wm.parse_org_id(args.org_id)
+        except wm.TargetOrgError as exc:
+            parser.error(str(exc))
     return args
 
 
@@ -1054,12 +1060,12 @@ def main() -> int:
             return 0
         current = load_np3_manifest(args.manifest) if args.manifest.exists() else None
         if args.command == "verify":
-            report = verify_np3(args.target_url, args.org_name, current or Np3Manifest())
+            report = verify_np3(args.target_url, args.org_id, current or Np3Manifest())
             print(json.dumps(report, indent=2))
             pairs = [value for value in report.values() if isinstance(value, dict)]
             mismatched = any(pair["expected"] != pair["actual"] for pair in pairs)
             return 1 if mismatched or report["np3_date_mismatches"] else 0
-        snapshot = snapshot_np3(args.target_url, args.org_name, current)
+        snapshot = snapshot_np3(args.target_url, args.org_id, current)
     except (Np3ManifestError, Np3SnapshotError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

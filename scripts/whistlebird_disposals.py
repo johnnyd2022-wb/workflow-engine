@@ -21,6 +21,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 DEFAULT_DISPOSALS_MANIFEST = Path(__file__).parents[1] / "docs" / "whistlebird-disposals-source.json"
@@ -176,18 +177,20 @@ def replay_disposals(client: Any, store: Any, disposals: tuple[Disposal, ...]) -
 # --- timestamps and verification (target database) -----------------------------------------
 
 
-def _org_id(conn: Any, org_name: str) -> Any:
+def _org_id(conn: Any, org_id: Any) -> Any:
+    """The target organisation's id, after checking it exists. Selected by id, never by name."""
     from sqlalchemy import text
 
-    org_id = conn.execute(text("SELECT id FROM organisations WHERE name = :name"), {"name": org_name}).scalar()
-    if org_id is None:
-        raise DisposalReplayError(f"organisation {org_name!r} does not exist")
-    return org_id
+    try:
+        org_uuid = UUID(str(org_id))
+    except ValueError as exc:
+        raise DisposalReplayError(f"not an organisation id: {org_id!r}") from exc
+    if conn.execute(text("SELECT id FROM organisations WHERE id = :id"), {"id": org_uuid}).scalar() is None:
+        raise DisposalReplayError(f"no organisation has id {org_uuid}")
+    return org_uuid
 
 
-def correct_disposal_timestamps(
-    target_url: str, org_name: str, disposals: tuple[Disposal, ...], business_at: Any
-) -> int:
+def correct_disposal_timestamps(target_url: str, org_id: Any, disposals: tuple[Disposal, ...], business_at: Any) -> int:
     """Set each disposal's recorded date (and its ledger line's) to the manifest date.
 
     `business_at(date) -> datetime` is the noon-local convention the rest of the timestamp pass uses.
@@ -199,7 +202,7 @@ def correct_disposal_timestamps(
     corrected = 0
     try:
         with engine.begin() as conn:
-            org_id = _org_id(conn, org_name)
+            org_id = _org_id(conn, org_id)
             for disposal in disposals:
                 at = business_at(disposal.on)
                 params = {"org_id": org_id, "marker": disposal.lot, "at": at}
@@ -226,7 +229,7 @@ def correct_disposal_timestamps(
     return corrected
 
 
-def verify_disposals(target_url: str, org_name: str, disposals: tuple[Disposal, ...]) -> dict[str, Any]:
+def verify_disposals(target_url: str, org_id: Any, disposals: tuple[Disposal, ...]) -> dict[str, Any]:
     """Read-only checks, each reported as a count that should be zero:
 
     * `expired_lot_uses`: consumptions dated after the consumed lot's expiry -- the point of all this;
@@ -238,7 +241,7 @@ def verify_disposals(target_url: str, org_name: str, disposals: tuple[Disposal, 
     engine = create_engine(target_url)
     try:
         with engine.connect() as conn:
-            org_id = _org_id(conn, org_name)
+            org_id = _org_id(conn, org_id)
             late = conn.execute(
                 text(
                     "SELECT count(*) FROM execution_steps es "

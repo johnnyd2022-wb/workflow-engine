@@ -9,10 +9,10 @@ filtered to that organisation. A table with no ``org_id`` is never copied, so an
 is not provably the tenant's stays behind. Nothing is ever written to the source.
 
     # what would be copied, table by table (reads only)
-    python3 scripts/tenant_copy.py plan --source-url postgresql://... --org-name "Whistlebird Ltd"
+    python3 scripts/tenant_copy.py plan --source-url postgresql://... --org-id <uuid>
 
     # copy, then verify row counts table by table
-    python3 scripts/tenant_copy.py copy --source-url ... --target-url ... --org-name "Whistlebird Ltd" \\
+    python3 scripts/tenant_copy.py copy --source-url ... --target-url ... --org-id <uuid> \\
         --skip-table xero_oauth_tokens --disable-user someone@example.test
 
 Safety rules:
@@ -29,6 +29,7 @@ import io
 import json
 import secrets
 import sys
+import uuid
 from dataclasses import dataclass
 from typing import Any
 
@@ -101,11 +102,16 @@ def dependency_order(names: list[str], edges: list[tuple[str, str]]) -> list[str
     return ordered
 
 
-def _org_id(conn: Connection, org_name: str) -> str:
-    rows = conn.execute(text("SELECT id FROM organisations WHERE name = :name"), {"name": org_name}).fetchall()
-    if len(rows) != 1:
-        raise TenantCopyError(f"expected exactly one organisation named {org_name!r}, found {len(rows)}")
-    return str(rows[0][0])
+def _org(conn: Connection, org_id: str) -> tuple[str, str]:
+    """(id, name) of the organisation to copy, selected by id (never by name)."""
+    try:
+        org_uuid = uuid.UUID(str(org_id))
+    except ValueError as exc:
+        raise TenantCopyError(f"--org-id must be an organisation UUID, not {org_id!r}") from exc
+    row = conn.execute(text("SELECT id, name FROM organisations WHERE id = :id"), {"id": org_uuid}).first()
+    if row is None:
+        raise TenantCopyError(f"no organisation has id {org_uuid}")
+    return str(row[0]), row[1]
 
 
 def _revision(conn: Connection) -> str | None:
@@ -121,9 +127,9 @@ def _count(conn: Connection, table: Table, org_id: str) -> int:
     ).scalar_one()
 
 
-def plan(source: Engine, org_name: str, skip_tables: frozenset[str] = frozenset()) -> dict[str, Any]:
+def plan(source: Engine, org_id: str, skip_tables: frozenset[str] = frozenset()) -> dict[str, Any]:
     with source.connect() as conn:
-        org_id = _org_id(conn, org_name)
+        org_id, org_name = _org(conn, org_id)
         tables = tenant_tables(conn)
         all_tables = {
             row[0]
@@ -198,7 +204,7 @@ def _reset_sequences(conn: Connection, tables: list[Table]) -> int:
 def copy(
     source: Engine,
     target: Engine,
-    org_name: str,
+    org_id: str,
     *,
     skip_tables: frozenset[str] = frozenset(),
     disable_users: frozenset[str] = frozenset(),
@@ -206,8 +212,9 @@ def copy(
 ) -> dict[str, Any]:
     """Copy the organisation and verify it. Raises ``TenantCopyError`` and commits nothing on
     any mismatch."""
-    expected = plan(source, org_name, skip_tables)
+    expected = plan(source, org_id, skip_tables)
     org_id = expected["org_id"]
+    org_name = expected["organisation"]
     with source.connect() as source_conn, target.connect() as target_conn:
         if _revision(target_conn) != expected["revision"]:
             raise TenantCopyError(
@@ -224,9 +231,18 @@ def copy(
         # the commit below is that one transaction on the target.
         try:
             exists = target_conn.execute(
-                text("SELECT count(*) FROM organisations WHERE id = :org OR name = :name"),
+                text("SELECT count(*) FROM organisations WHERE id = :org"), {"org": org_id}
+            ).scalar_one()
+            # Names are unique: a different organisation already using this one's name would
+            # make the copy fail half-way, and --replace must never delete that other org.
+            name_taken = target_conn.execute(
+                text("SELECT count(*) FROM organisations WHERE name = :name AND id <> :org"),
                 {"org": org_id, "name": org_name},
             ).scalar_one()
+            if name_taken:
+                raise TenantCopyError(
+                    f"the target already has a different organisation named {org_name!r}; rename one of them first"
+                )
             # Constraint checks are deferred for the copy: a few tables reference each other
             # or themselves, and --disable-user keeps every referenced user row in place.
             target_conn.execute(text("SET LOCAL session_replication_role = replica"))
@@ -295,7 +311,7 @@ def _arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("command", choices=("plan", "copy"))
     parser.add_argument("--source-url", required=True)
     parser.add_argument("--target-url")
-    parser.add_argument("--org-name", required=True)
+    parser.add_argument("--org-id", required=True, help="The organisation's UUID (the admin console shows it).")
     parser.add_argument("--skip-table", action="append", default=[], help="A tenant table to leave behind.")
     parser.add_argument("--disable-user", action="append", default=[], help="Copy this account but lock it.")
     parser.add_argument("--replace", action="store_true", help="Delete the organisation in the target first.")
@@ -311,12 +327,12 @@ def main(argv: list[str] | None = None) -> int:
     target = create_engine(args.target_url) if args.target_url else None
     try:
         if args.command == "plan":
-            result = plan(source, args.org_name, frozenset(args.skip_table))
+            result = plan(source, args.org_id, frozenset(args.skip_table))
         else:
             result = copy(
                 source,
                 target,
-                args.org_name,
+                args.org_id,
                 skip_tables=frozenset(args.skip_table),
                 disable_users=frozenset(args.disable_user),
                 replace=args.replace,

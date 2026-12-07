@@ -3,8 +3,12 @@
 
 The default/profile and dry-run actions are read-only and produce aggregate-only reports:
 no contacts, email addresses, free-text notes, product names, or credentials are emitted.
-Every write action is restricted to the exact disposable ``Whistlebird Ltd`` tenant. The
-rebuild action preflights, replays, and verifies the complete reviewed load in one command.
+Every target action selects its tenant by ``--org-id`` (the admin console shows it), never
+by name, and finds the workflows it created by a key in ``Process.settings``, so renaming
+the organisation or a workflow in the app never makes a re-run create a second one. The
+destructive actions (reset, rebuild, password sync) also refuse any organisation that is
+no longer the disposable ``Whistlebird Ltd`` test tenant. The rebuild action preflights,
+replays, and verifies the complete reviewed load in one command.
 
 The load models production the way it actually happens: one workflow per product
 (Wildflower gin, Solstice gin, Rosella gin) plus recipe-trial workflows, and one
@@ -30,7 +34,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import Connection, create_engine, text
@@ -488,6 +492,25 @@ PRODUCT_WORKFLOWS: dict[str, tuple[str, tuple[tuple[str, str, str, str, tuple, t
     WB_TRIAL_WORKFLOW: ("trial", _TRIAL_STEPS),
     SGS_TRIAL_WORKFLOW: ("trial", _TRIAL_STEPS),
 }
+# A workflow this load creates is found again by a stable key stored in
+# ``Process.settings``, never by its name: the founder may rename a workflow in the app,
+# and a re-run must then update that workflow rather than create a second one.
+WORKFLOW_KEY_SETTING = "whistlebird_migration_key"
+WORKFLOW_KEYS: dict[str, str] = {
+    WILDFLOWER_WORKFLOW: "wildflower-gin",
+    SOLSTICE_WORKFLOW: "solstice-gin",
+    ROSELLA_WORKFLOW: "rosella-gin",
+    GREEN_GOLD_WORKFLOW: "green-gold-gin-liqueur",
+    GG_TRIAL_WORKFLOW: "gg-gin-trials",
+    WB_TRIAL_WORKFLOW: "wb-recipe-trials",
+    SGS_TRIAL_WORKFLOW: "sgs-spirit-trials",
+}
+WORKFLOW_BY_KEY = {key: name for name, key in WORKFLOW_KEYS.items()}
+# Names earlier runs gave a workflow before it carried a key. They are read only once,
+# to adopt (tag) an untagged workflow an earlier run created; never to find one after.
+LEGACY_WORKFLOW_NAMES: dict[str, tuple[str, ...]] = {
+    name: (name, "Green Gold gin") if name == GREEN_GOLD_WORKFLOW else (name,) for name in PRODUCT_WORKFLOWS
+}
 PRODUCT_LINE_WORKFLOW = {
     "wildflower": WILDFLOWER_WORKFLOW,
     "solstice": SOLSTICE_WORKFLOW,
@@ -621,24 +644,171 @@ def _identifier(value: str) -> str:
     return f'"{value}"'
 
 
-def _enter_target_tenant_scope(stack: ExitStack, session: Any, requested_org_name: str) -> Any:
+class TargetOrgError(ValueError):
+    """The requested target organisation is missing or may not take this action."""
+
+
+def parse_org_id(value: Any) -> UUID:
+    """The target organisation's id, as staff copy it from the admin console.
+
+    Every Whistlebird script selects its tenant by this id and never by name: a renamed
+    organisation must still be the one a re-run writes to.
+    """
+    if isinstance(value, UUID):
+        return value
+    try:
+        return UUID(str(value).strip())
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise TargetOrgError(f"--org-id must be an organisation UUID, not {value!r}") from exc
+
+
+def target_org_name(connection: Any, org_id: Any) -> str:
+    """Return the name of the organisation with this id, or refuse if there is none.
+
+    Takes a SQLAlchemy ``Connection`` or ``Session``. The name is returned only for the
+    report and for the destructive-action interlock; it never selects anything.
+    """
+    org_uuid = parse_org_id(org_id)
+    name = connection.execute(
+        text("SELECT name FROM organisations WHERE id = :org_id"), {"org_id": org_uuid}
+    ).scalar_one_or_none()
+    if name is None:
+        raise TargetOrgError(f"No organisation has id {org_uuid}")
+    return name
+
+
+def require_disposable_org(connection: Any, org_id: Any, action: str) -> str:
+    """Interlock for actions that wipe data or reset a credential.
+
+    The org is selected by id. Before a destructive action, it must also still be the
+    disposable test tenant, recognised by the name this script gives it. Once the
+    founder renames the tenant to promote it to a live org, these actions refuse it.
+    The name is a safety check here; it never selects the organisation.
+    """
+    name = target_org_name(connection, org_id)
+    if name != WHISTLEBIRD_ORG_NAME:
+        raise TargetOrgError(
+            f"{action} is only permitted on the disposable {WHISTLEBIRD_ORG_NAME!r} test tenant; "
+            f"organisation {parse_org_id(org_id)} is named {name!r}"
+        )
+    return name
+
+
+def require_disposable_target(target_url: str, org_id: Any, action: str) -> str:
+    """``require_disposable_org`` on its own short-lived connection."""
+    engine = create_engine(target_url)
+    try:
+        with engine.connect() as connection:
+            return require_disposable_org(connection, org_id, action)
+    finally:
+        engine.dispose()
+
+
+def _enter_target_tenant_scope(stack: ExitStack, session: Any, org_id: Any) -> Any:
     """Activate the exact target tenant for standalone ORM work.
 
     The load has no Flask request, so it must establish the same ContextVar-backed scope
     that request middleware normally provides. The organisation lookup intentionally runs
     under the explicit ``unscoped`` escape hatch: it is the one pre-scope lookup needed to
-    discover the scope, and the requested name has already been approved by the caller's
-    safety policy. Every subsequent ORM statement runs under that exact org id.
+    discover the scope, and it is by primary key. Every subsequent ORM statement runs
+    under that exact org id.
     """
     from app.core.db.models.organisation import Organisation
     from app.core.security.tenant_scope import tenant_scope, unscoped
 
+    org_uuid = parse_org_id(org_id)
     with unscoped():
-        org = session.query(Organisation).filter(Organisation.name == requested_org_name).one_or_none()
+        org = session.get(Organisation, org_uuid)
     if org is None:
-        raise ValueError(f"Target organisation {requested_org_name!r} does not exist")
+        raise TargetOrgError(f"No organisation has id {org_uuid}")
     stack.enter_context(tenant_scope(org.id))
     return org
+
+
+def _workflow_candidates(session: Any, org_id: Any, workflow: str) -> tuple[list[Any], list[Any]]:
+    """(tagged, untagged legacy-named) processes in this org for one load workflow."""
+    from app.core.db.models.process import Process
+
+    key = WORKFLOW_KEYS[workflow]
+    tagged = (
+        session.query(Process)
+        .filter(Process.org_id == org_id, Process.settings[WORKFLOW_KEY_SETTING].astext == key)
+        .order_by(Process.created_at)
+        .all()
+    )
+    legacy = (
+        session.query(Process)
+        .filter(
+            Process.org_id == org_id,
+            Process.name.in_(LEGACY_WORKFLOW_NAMES[workflow]),
+            Process.settings[WORKFLOW_KEY_SETTING].astext.is_(None),
+        )
+        .order_by(Process.created_at)
+        .all()
+    )
+    return tagged, legacy
+
+
+def _describe_candidates(processes: list[Any]) -> str:
+    return "; ".join(f"{p.name!r} created {p.created_at:%Y-%m-%d %H:%M} (id {p.id})" for p in processes)
+
+
+def find_or_adopt_workflow(session: Any, org_id: Any, workflow: str, adopt: bool) -> Any | None:
+    """The process this load uses for ``workflow``, found by its migration key.
+
+    A workflow an earlier run created before keys existed carries no tag. With ``adopt``,
+    exactly one untagged process with one of its legacy names is tagged and used. If more
+    than one matches, nothing is guessed: the run stops and lists the candidates.
+    Returns None when nothing matches (the caller creates it).
+    """
+    tagged, legacy = _workflow_candidates(session, org_id, workflow)
+    if len(tagged) > 1:
+        raise TargetOrgError(
+            f"More than one workflow carries migration key {WORKFLOW_KEYS[workflow]!r}: {_describe_candidates(tagged)}"
+        )
+    if tagged:
+        return tagged[0]
+    if not legacy:
+        return None
+    if len(legacy) > 1:
+        raise TargetOrgError(
+            f"Cannot tell which untagged workflow is the {workflow!r} workflow an earlier run created; "
+            f"candidates: {_describe_candidates(legacy)}. Set settings.{WORKFLOW_KEY_SETTING} = "
+            f"{WORKFLOW_KEYS[workflow]!r} on the right one, or rename the others, and re-run."
+        )
+    if not adopt:
+        return None
+    process = legacy[0]
+    process.settings = {**(process.settings or {}), WORKFLOW_KEY_SETTING: WORKFLOW_KEYS[workflow]}
+    session.flush()
+    return process
+
+
+def workflow_process_ids(connection: Any, org_id: Any) -> dict[str, UUID]:
+    """The load's workflows in this org, by workflow constant, found by migration key.
+
+    Read-only, for the replay/correction scripts. Run ``--setup-workflows`` first: it
+    tags (or creates) them. Refuses on a missing or duplicated key.
+    """
+    rows = connection.execute(
+        text(
+            "SELECT settings ->> :setting AS key, id FROM processes "
+            "WHERE org_id = :org_id AND settings ->> :setting = ANY(:keys)"
+        ),
+        {"setting": WORKFLOW_KEY_SETTING, "org_id": parse_org_id(org_id), "keys": list(WORKFLOW_KEYS.values())},
+    ).all()
+    found: dict[str, list[UUID]] = defaultdict(list)
+    for row in rows:
+        found[WORKFLOW_BY_KEY[row.key]].append(row.id)
+    duplicated = sorted(name for name, ids in found.items() if len(ids) > 1)
+    if duplicated:
+        raise TargetOrgError(f"More than one workflow carries the migration key of: {', '.join(duplicated)}")
+    missing = sorted(set(WORKFLOW_KEYS) - set(found))
+    if missing:
+        raise TargetOrgError(
+            f"Missing product workflows (run --setup-workflows to create or tag them): {', '.join(missing)}"
+        )
+    return {name: ids[0] for name, ids in found.items()}
 
 
 def _json_value(value: Any) -> Any:
@@ -1235,26 +1405,24 @@ def _legacy_profile(connection: Connection) -> dict[str, Any]:
     return {"source_timezone": source_timezone, "table_counts": table_counts, "date_ranges": date_ranges}
 
 
-def _target_profile(connection: Connection, requested_org_name: str) -> dict[str, Any]:
-    exact_match_count = connection.execute(
-        text("SELECT count(*) FROM organisations WHERE name = :name"), {"name": requested_org_name}
-    ).scalar_one()
-    similar_org_count = connection.execute(
-        text("SELECT count(*) FROM organisations WHERE lower(name) LIKE :pattern"),
-        {"pattern": "%whistlebird%"},
-    ).scalar_one()
-    return {
-        "requested_org_name": requested_org_name,
-        "requested_org_exists": bool(exact_match_count),
-        "similarly_named_org_count": similar_org_count,
-    }
+def _target_profile(connection: Connection, org_id: Any | None) -> dict[str, Any]:
+    profile: dict[str, Any] = {"org_id": None, "requested_org_exists": False}
+    if org_id is not None:
+        org_uuid = parse_org_id(org_id)
+        profile["org_id"] = str(org_uuid)
+        profile["requested_org_exists"] = bool(
+            connection.execute(
+                text("SELECT count(*) FROM organisations WHERE id = :org_id"), {"org_id": org_uuid}
+            ).scalar_one()
+        )
+    return profile
 
 
-def build_profile(legacy_url: str, target_url: str, requested_org_name: str) -> dict[str, Any]:
+def build_profile(legacy_url: str, target_url: str, org_id: Any | None) -> dict[str, Any]:
     with create_engine(legacy_url).connect() as legacy_connection:
         legacy = _legacy_profile(legacy_connection)
     with create_engine(target_url).connect() as target_connection:
-        target = _target_profile(target_connection, requested_org_name)
+        target = _target_profile(target_connection, org_id)
     return {"legacy": legacy, "target": target}
 
 
@@ -1421,7 +1589,7 @@ def _merge_required_execution_prompts(existing: list[Any] | None, required: tupl
     return merged
 
 
-def setup_product_workflows(target_url: str, requested_org_name: str) -> dict[str, list[str]]:
+def setup_product_workflows(target_url: str, org_id: Any) -> dict[str, list[str]]:
     """Create one workflow per product plus the recipe-trial workflows, each with its steps.
 
     Idempotent on three axes: missing steps are added (``repaired``/``created``); an
@@ -1431,10 +1599,9 @@ def setup_product_workflows(target_url: str, requested_org_name: str) -> dict[st
     an older setup becomes required. This is how a definition change reaches steps a
     prior run already created.
     """
-    if requested_org_name != WHISTLEBIRD_ORG_NAME:
-        raise ValueError(f"Workflow setup is only permitted for {WHISTLEBIRD_ORG_NAME!r}")
+    org_id = parse_org_id(org_id)  # before any source is read: a name is refused, never looked up
 
-    from app.core.db.models.process import Process, ProcessCategory
+    from app.core.db.models.process import ProcessCategory
     from app.core.db.models.step import Step
     from app.core.db.repositories.process_repo import ProcessRepository
 
@@ -1446,20 +1613,17 @@ def setup_product_workflows(target_url: str, requested_org_name: str) -> dict[st
     repaired: list[str] = []
     inputs_repaired: list[str] = []
     try:
-        org = _enter_target_tenant_scope(scope, session, requested_org_name)
+        org = _enter_target_tenant_scope(scope, session, org_id)
         repository = ProcessRepository(session)
-        # Keep an existing replay tenant on the renamed workflow rather than creating
-        # a second Green Gold process next to historical executions.
-        legacy_green_gold = (
-            session.query(Process).filter(Process.org_id == org.id, Process.name == "Green Gold gin").one_or_none()
-        )
-        if legacy_green_gold is not None and (
-            session.query(Process).filter(Process.org_id == org.id, Process.name == GREEN_GOLD_WORKFLOW).one_or_none()
-            is None
-        ):
-            repository.update_process(legacy_green_gold.id, org.id, name=GREEN_GOLD_WORKFLOW)
+        # Resolve every workflow before writing anything, so an ambiguous legacy match
+        # stops the run with nothing half-done.
+        resolved = {name: find_or_adopt_workflow(session, org.id, name, adopt=False) for name in PRODUCT_WORKFLOWS}
         for name, (_shape, steps) in PRODUCT_WORKFLOWS.items():
-            process = session.query(Process).filter(Process.org_id == org.id, Process.name == name).one_or_none()
+            process = resolved[name] or find_or_adopt_workflow(session, org.id, name, adopt=True)
+            if process is not None and process.name == "Green Gold gin":
+                # An early replay named this workflow before the product was renamed; keep
+                # its historical executions on the one process rather than a second one.
+                repository.update_process(process.id, org.id, name=GREEN_GOLD_WORKFLOW)
             step_count = 0
             existing_steps: list[Step] = []
             if process is not None:
@@ -1478,6 +1642,7 @@ def setup_product_workflows(target_url: str, requested_org_name: str) -> dict[st
                     description=f"{name}: maceration through packaging, one execution per batch.",
                     category=ProcessCategory.MANUFACTURING,
                     is_draft=False,
+                    settings={WORKFLOW_KEY_SETTING: WORKFLOW_KEYS[name]},
                 )
                 created.append(name)
             previous_output: dict[str, str] | None = None
@@ -1550,10 +1715,9 @@ def setup_product_workflows(target_url: str, requested_org_name: str) -> dict[st
         engine.dispose()
 
 
-def apply_raw_material_inventory(legacy_url: str, target_url: str, requested_org_name: str) -> dict[str, int]:
+def apply_raw_material_inventory(legacy_url: str, target_url: str, org_id: Any) -> dict[str, int]:
     """Load purchase rows as dated raw-material inventory items and additions -- no workflow."""
-    if requested_org_name != WHISTLEBIRD_ORG_NAME:
-        raise ValueError(f"Raw-material load is only permitted for {WHISTLEBIRD_ORG_NAME!r}")
+    org_id = parse_org_id(org_id)  # before any source is read: a name is refused, never looked up
 
     from app.core.db.models.inventory_item import InventoryItem
     from app.core.db.models.inventory_movement import InventoryMovement, InventoryMovementType
@@ -1569,7 +1733,7 @@ def apply_raw_material_inventory(legacy_url: str, target_url: str, requested_org
     imported = 0
     skipped = 0
     try:
-        org = _enter_target_tenant_scope(scope, session, requested_org_name)
+        org = _enter_target_tenant_scope(scope, session, org_id)
         session.execute(text("SELECT set_config('app.inventory_qty_guard', '1', true)"))
         inventory_repository = InventoryRepository(session)
         for record in records:
@@ -1625,10 +1789,9 @@ def apply_raw_material_inventory(legacy_url: str, target_url: str, requested_org
         engine.dispose()
 
 
-def apply_customs_lodgements(legacy_url: str, target_url: str, requested_org_name: str) -> dict[str, int]:
+def apply_customs_lodgements(legacy_url: str, target_url: str, org_id: Any) -> dict[str, int]:
     """Load Customs lodgement rows as NZ-alcohol compliance records with their real periods."""
-    if requested_org_name != WHISTLEBIRD_ORG_NAME:
-        raise ValueError(f"Customs load is only permitted for {WHISTLEBIRD_ORG_NAME!r}")
+    org_id = parse_org_id(org_id)  # before any source is read: a name is refused, never looked up
 
     from app.features.compliant.models.compliance_record import ComplianceRecord
 
@@ -1641,7 +1804,7 @@ def apply_customs_lodgements(legacy_url: str, target_url: str, requested_org_nam
     imported = 0
     skipped = 0
     try:
-        org = _enter_target_tenant_scope(scope, session, requested_org_name)
+        org = _enter_target_tenant_scope(scope, session, org_id)
         for row in lodgements:
             source_id = row["id"]
             source_date = _required_date(row["date"], "customs_lodgements", source_id)
@@ -1705,25 +1868,22 @@ def _load_process_steps(session: Any, org_id: Any) -> dict[str, list[Any]]:
     from app.core.db.models.step import Step
 
     result: dict[str, list[Any]] = {}
+    process_ids = workflow_process_ids(session, org_id)
     processes = {
-        p.name: p
-        for p in session.query(Process).filter(Process.org_id == org_id, Process.name.in_(PRODUCT_WORKFLOWS)).all()
+        p.id: p for p in session.query(Process).filter(Process.org_id == org_id, Process.id.in_(process_ids.values()))
     }
-    missing = sorted(set(PRODUCT_WORKFLOWS) - set(processes))
-    if missing:
-        raise RuntimeError(f"Missing product workflows: {', '.join(missing)}")
-    for name, process in processes.items():
+    for name, process_id in process_ids.items():
+        process = processes[process_id]
         steps = session.query(Step).filter(Step.process_id == process.id).order_by(Step.position).all()
         result[name] = [process, steps]
     return result
 
 
 def apply_production_batches(
-    legacy_url: str, target_url: str, requested_org_name: str, manifest_path: Path | None
+    legacy_url: str, target_url: str, org_id: Any, manifest_path: Path | None
 ) -> dict[str, int]:
     """Build one multi-step execution per VAT batch, every step stamped with its real date."""
-    if requested_org_name != WHISTLEBIRD_ORG_NAME:
-        raise ValueError(f"Batch load is only permitted for {WHISTLEBIRD_ORG_NAME!r}")
+    org_id = parse_org_id(org_id)  # before any source is read: a name is refused, never looked up
 
     from app.core.db.models.execution_step import ExecutionStep
     from app.core.db.models.inventory_item import InventoryItem
@@ -1746,7 +1906,7 @@ def apply_production_batches(
     skipped = 0
     steps_completed = 0
     try:
-        org = _enter_target_tenant_scope(scope, session, requested_org_name)
+        org = _enter_target_tenant_scope(scope, session, org_id)
         session.execute(text("SELECT set_config('app.inventory_qty_guard', '1', true)"))
         workflows = _load_process_steps(session, org.id)
         execution_repository = ExecutionRepository(session)
@@ -1999,10 +2159,9 @@ def apply_production_batches(
         engine.dispose()
 
 
-def apply_trial_batches(legacy_url: str, target_url: str, requested_org_name: str) -> dict[str, int]:
+def apply_trial_batches(legacy_url: str, target_url: str, org_id: Any) -> dict[str, int]:
     """Load recipe/distillation trials as a distilling step feeding library stock."""
-    if requested_org_name != WHISTLEBIRD_ORG_NAME:
-        raise ValueError(f"Trial load is only permitted for {WHISTLEBIRD_ORG_NAME!r}")
+    org_id = parse_org_id(org_id)  # before any source is read: a name is refused, never looked up
 
     from app.core.db.models.execution_step import ExecutionStep
     from app.core.db.models.inventory_movement import InventoryMovement, InventoryMovementType
@@ -2020,7 +2179,7 @@ def apply_trial_batches(legacy_url: str, target_url: str, requested_org_name: st
     skipped = 0
     consumed_movements = 0
     try:
-        org = _enter_target_tenant_scope(scope, session, requested_org_name)
+        org = _enter_target_tenant_scope(scope, session, org_id)
         session.execute(text("SELECT set_config('app.inventory_qty_guard', '1', true)"))
         workflows = _load_process_steps(session, org.id)
         execution_repository = ExecutionRepository(session)
@@ -2145,22 +2304,15 @@ def apply_trial_batches(legacy_url: str, target_url: str, requested_org_name: st
         engine.dispose()
 
 
-def reset_target_org(target_url: str, requested_org_name: str) -> dict[str, Any]:
+def reset_target_org(target_url: str, org_id: Any) -> dict[str, Any]:
     """Delete loaded tenant data while preserving the target organisation and its users.
 
     This is intentionally constrained to the single agreed test tenant. Do not generalise
     the confirmation flag or call this function for an arbitrary organisation.
     """
-    if requested_org_name != WHISTLEBIRD_ORG_NAME:
-        raise ValueError(f"Reset is only permitted for {WHISTLEBIRD_ORG_NAME!r}")
-
+    org_id = parse_org_id(org_id)
     with create_engine(target_url).begin() as connection:
-        org_rows = connection.execute(
-            text("SELECT id FROM organisations WHERE name = :name"), {"name": requested_org_name}
-        ).all()
-        if len(org_rows) != 1:
-            raise ValueError(f"Expected exactly one target organisation named {requested_org_name!r}")
-        org_id = org_rows[0].id
+        org_name = require_disposable_org(connection, org_id, "Reset")
         deleted_rows = {
             table: connection.execute(
                 text(f"DELETE FROM {_identifier(table)} WHERE org_id = :org_id"), {"org_id": org_id}
@@ -2176,29 +2328,36 @@ def reset_target_org(target_url: str, requested_org_name: str) -> dict[str, Any]
         if any(remaining_rows.values()):
             raise RuntimeError("Scoped reset verification failed; transaction will be rolled back")
     return {
-        "org_name": requested_org_name,
+        "org_id": str(org_id),
+        "org_name": org_name,
         "deleted_rows": deleted_rows,
         "preserved": ["organisations", "users", "trusted_devices", "two_factor_backup_codes"],
     }
 
 
 def ensure_target_org_admin(
-    target_url: str, requested_org_name: str, admin_email: str, admin_password: str
-) -> dict[str, bool]:
-    """Create the one permitted test tenant and its deterministic admin if absent.
+    target_url: str, org_id: Any | None, admin_email: str, admin_password: str
+) -> dict[str, Any]:
+    """Create the test tenant (when no ``org_id`` is given) and its deterministic admin if absent.
+
+    With ``org_id`` the organisation must already exist; it is never looked up by name.
+    Without one, a new ``Whistlebird Ltd`` organisation is created and its id is reported:
+    pass that id as ``--org-id`` to every later action. If an organisation already holds
+    that name, the database's unique name refuses the insert and this asks for its id
+    instead of reusing it by name.
 
     This deliberately does not reset an existing password or alter an existing user. The
     supplied password is used only for a newly-created account and is never included in
     the report.
     """
-    if requested_org_name != WHISTLEBIRD_ORG_NAME:
-        raise ValueError(f"Tenant setup is only permitted for {WHISTLEBIRD_ORG_NAME!r}")
 
     normalized_email = admin_email.lower().strip()
     if not normalized_email or "@" not in normalized_email:
         raise ValueError("A valid admin email address is required")
     if not admin_password:
         raise ValueError("A non-empty admin password is required")
+
+    from sqlalchemy.exc import IntegrityError
 
     from app.core.db.models.organisation import Organisation, OrganisationStatus
     from app.core.db.models.user import User, UserRole
@@ -2211,16 +2370,26 @@ def ensure_target_org_admin(
     org_created = False
     admin_created = False
     try:
-        with unscoped():
-            org = session.query(Organisation).filter(Organisation.name == requested_org_name).one_or_none()
-        if org is None:
+        if org_id is not None:
+            org_uuid = parse_org_id(org_id)
+            with unscoped():
+                org = session.get(Organisation, org_uuid)
+            if org is None:
+                raise TargetOrgError(f"No organisation has id {org_uuid}")
+        else:
             with unscoped():
                 existing_email_owner = session.query(User).filter(User.email == normalized_email).one_or_none()
             if existing_email_owner is not None:
                 raise ValueError("The requested admin email is already assigned to another user")
-            org = Organisation(name=requested_org_name, status=OrganisationStatus.ACTIVE)
+            org = Organisation(name=WHISTLEBIRD_ORG_NAME, status=OrganisationStatus.ACTIVE)
             session.add(org)
-            session.flush()
+            try:
+                session.flush()
+            except IntegrityError as exc:
+                raise TargetOrgError(
+                    f"An organisation named {WHISTLEBIRD_ORG_NAME!r} already exists; pass its id as --org-id "
+                    "(the admin console shows it) instead of creating another"
+                ) from exc
             org_created = True
 
         scope.enter_context(tenant_scope(org.id))
@@ -2248,7 +2417,7 @@ def ensure_target_org_admin(
                 setattr(admin, field, value)
 
         session.commit()
-        return {"org_created": org_created, "admin_created": admin_created}
+        return {"org_id": str(org.id), "org_created": org_created, "admin_created": admin_created}
     except Exception:
         session.rollback()
         raise
@@ -2284,7 +2453,7 @@ def _keepass_password(entry_name: str) -> str:
 
 
 def sync_whistlebird_admin_password(
-    target_url: str, requested_org_name: str, admin_email: str = DEFAULT_ADMIN_EMAIL
+    target_url: str, org_id: Any, admin_email: str = DEFAULT_ADMIN_EMAIL
 ) -> dict[str, bool]:
     """Reset the deterministic administrator's password to match the KeePassXC entry
     `workflow-engine/whistlebird_test` -- the single source of truth for this one
@@ -2296,9 +2465,8 @@ def sync_whistlebird_admin_password(
     account, so its password never again silently drifts out of sync with what the
     founder has actually set in KeePass.
     """
-    if requested_org_name != WHISTLEBIRD_ORG_NAME:
-        raise ValueError(f"Password sync is only permitted for {WHISTLEBIRD_ORG_NAME!r}")
-
+    org_id = parse_org_id(org_id)
+    require_disposable_target(target_url, org_id, "Password sync")
     password = _keepass_password(WHISTLEBIRD_ADMIN_KEEPASS_ENTRY)
 
     from app.core.db.models.user import User
@@ -2313,6 +2481,8 @@ def sync_whistlebird_admin_password(
             user = session.query(User).filter(User.email == normalized_email).one_or_none()
         if user is None:
             raise ValueError(f"administrator {admin_email!r} does not exist yet -- run --ensure-whistlebird-org first")
+        if user.org_id != org_id:
+            raise TargetOrgError(f"administrator {admin_email!r} belongs to another organisation, not {org_id}")
         user.password_hash = AuthService.hash_password(password)
         session.commit()
         return {"synced": True}
@@ -2324,10 +2494,9 @@ def sync_whistlebird_admin_password(
         engine.dispose()
 
 
-def ensure_compliant_nz_alcohol_setup(target_url: str, requested_org_name: str) -> dict[str, bool | str]:
+def ensure_compliant_nz_alcohol_setup(target_url: str, org_id: Any) -> dict[str, bool | str]:
     """Set up the documented Compliant NZ-alcohol tier for the Whistlebird test tenant."""
-    if requested_org_name != WHISTLEBIRD_ORG_NAME:
-        raise ValueError(f"Compliant NZ-alcohol setup is only permitted for {WHISTLEBIRD_ORG_NAME!r}")
+    org_id = parse_org_id(org_id)  # before any source is read: a name is refused, never looked up
 
     # Importing InventoryMovement through the compliance/repository path configures its
     # relationship to InventoryWastage. The app factory imports both at startup, but
@@ -2340,7 +2509,7 @@ def ensure_compliant_nz_alcohol_setup(target_url: str, requested_org_name: str) 
     session = sessionmaker(bind=engine, expire_on_commit=False)()
     scope = ExitStack()
     try:
-        org = _enter_target_tenant_scope(scope, session, requested_org_name)
+        org = _enter_target_tenant_scope(scope, session, org_id)
         profile = ComplianceService(session).upsert_profile(
             org.id,
             {
@@ -2419,10 +2588,31 @@ def _expected_workflow_executions(
     return expected
 
 
+def loaded_executions_by_workflow(connection: Any, org_id: Any) -> dict[str, int]:
+    """Executions per load workflow, counted by the workflow's migration key, so a workflow
+    the founder renamed in the app still counts as the workflow it was created as."""
+    rows = connection.execute(
+        text(
+            """
+            SELECT p.settings ->> :setting AS key, count(*) AS n
+            FROM executions e JOIN processes p ON p.id = e.process_id AND p.org_id = e.org_id
+            WHERE e.org_id = :org_id AND p.settings ->> :setting = ANY(:workflow_keys)
+            GROUP BY p.settings ->> :setting
+            """
+        ),
+        {
+            "setting": WORKFLOW_KEY_SETTING,
+            "org_id": parse_org_id(org_id),
+            "workflow_keys": list(WORKFLOW_KEYS.values()),
+        },
+    ).all()
+    return {WORKFLOW_BY_KEY[row.key]: row.n for row in rows}
+
+
 def build_import_verification(
     legacy_url: str,
     target_url: str,
-    requested_org_name: str,
+    org_id: Any,
     manifest_path: Path | None,
     include_replay_ngs_purchases: bool = True,
     np3_manifest_path: Path | None = None,
@@ -2439,8 +2629,7 @@ def build_import_verification(
     creates those purchases -- passes False so its own internal verification isn't broken
     by counting stock it doesn't produce.
     """
-    if requested_org_name != WHISTLEBIRD_ORG_NAME:
-        raise ValueError(f"Verification is only permitted for {WHISTLEBIRD_ORG_NAME!r}")
+    org_id = parse_org_id(org_id)  # before any source is read: a name is refused, never looked up
 
     generic_juniper_receipts = 0
     with open_legacy(legacy_url) as source:
@@ -2531,14 +2720,12 @@ def build_import_verification(
         raw_material_sources["ngs_dedicated_purchases"] = count_dedicated_ngs_purchases(batches, ngs_receipts)
 
     with create_engine(target_url).connect() as target:
-        org_id = target.execute(
-            text("SELECT id FROM organisations WHERE name = :name"), {"name": requested_org_name}
-        ).scalar_one_or_none()
-        if org_id is None:
-            raise ValueError(f"Target organisation {requested_org_name!r} does not exist")
+        org_id = parse_org_id(org_id)
+        target_org_name(target, org_id)
         params = {
             "org_id": org_id,
-            "names": list(PRODUCT_WORKFLOWS),
+            "setting": WORKFLOW_KEY_SETTING,
+            "workflow_keys": list(WORKFLOW_KEYS.values()),
             "key": IMPORT_MARKER_KEY,
             "recent_batch_markers": recent_batch_markers,
         }
@@ -2552,26 +2739,15 @@ def build_import_verification(
             ),
             params,
         ).scalar_one()
-        actual_by_workflow = dict(
-            target.execute(
-                text(
-                    """
-                    SELECT p.name, count(*)
-                    FROM executions e JOIN processes p ON p.id = e.process_id
-                    WHERE e.org_id = :org_id AND p.name = ANY(:names)
-                    GROUP BY p.name
-                    """
-                ),
-                params,
-            ).all()
-        )
+        actual_by_workflow = loaded_executions_by_workflow(target, org_id)
         incomplete_steps = target.execute(
             text(
                 """
                 SELECT count(*) FROM execution_steps es
                 JOIN executions e ON e.id = es.execution_id
                 JOIN processes p ON p.id = e.process_id
-                WHERE e.org_id = :org_id AND p.name = ANY(:names) AND es.status <> 'COMPLETED'
+                WHERE e.org_id = :org_id AND p.settings ->> :setting = ANY(:workflow_keys)
+                  AND es.status <> 'COMPLETED'
                 """
             ),
             params,
@@ -2644,9 +2820,7 @@ def build_import_verification(
         # the ORM-direct rebuild has no NP3 phase, so it must not be checked against it.
         from whistlebird_np3 import DEFAULT_NP3_MANIFEST, load_np3_manifest, verify_np3
 
-        np3_report = verify_np3(
-            target_url, requested_org_name, load_np3_manifest(np3_manifest_path or DEFAULT_NP3_MANIFEST)
-        )
+        np3_report = verify_np3(target_url, org_id, load_np3_manifest(np3_manifest_path or DEFAULT_NP3_MANIFEST))
         report["date_mismatches"]["np3_record_dates"] = np3_report.pop("np3_date_mismatches")
         report.update(np3_report)
 
@@ -2654,9 +2828,7 @@ def build_import_verification(
         # (scripts/whistlebird_crm.py); the ORM-direct rebuild never creates them.
         from whistlebird_crm import DEFAULT_CRM_MANIFEST, load_crm_manifest, verify_crm
 
-        report.update(
-            verify_crm(target_url, requested_org_name, load_crm_manifest(crm_manifest_path or DEFAULT_CRM_MANIFEST))
-        )
+        report.update(verify_crm(target_url, org_id, load_crm_manifest(crm_manifest_path or DEFAULT_CRM_MANIFEST)))
 
         # Expired-stock disposals are also API-replay only; and no consumption may post-date its
         # lot's expiry (the reason those disposals and the modelled restock purchases exist).
@@ -2665,24 +2837,20 @@ def build_import_verification(
         report.update(
             verify_disposals(
                 target_url,
-                requested_org_name,
+                org_id,
                 load_disposals_manifest(disposals_manifest_path or DEFAULT_DISPOSALS_MANIFEST),
             )
         )
     return report
 
 
-def build_manifest_verification(manifest_path: Path, target_url: str, requested_org_name: str) -> dict[str, Any]:
-    if requested_org_name != WHISTLEBIRD_ORG_NAME:
-        raise ValueError(f"Verification is only permitted for {WHISTLEBIRD_ORG_NAME!r}")
+def build_manifest_verification(manifest_path: Path, target_url: str, org_id: Any) -> dict[str, Any]:
+    org_id = parse_org_id(org_id)  # before any source is read: a name is refused, never looked up
     batches, excluded = _load_manifest(manifest_path)
     expected = Counter(b.product_line for b in batches)
     with create_engine(target_url).connect() as target:
-        org_id = target.execute(
-            text("SELECT id FROM organisations WHERE name = :name"), {"name": requested_org_name}
-        ).scalar_one_or_none()
-        if org_id is None:
-            raise ValueError(f"Target organisation {requested_org_name!r} does not exist")
+        org_id = parse_org_id(org_id)
+        target_org_name(target, org_id)
         loaded_labels = target.execute(
             text(
                 """
@@ -2708,42 +2876,44 @@ def build_manifest_verification(manifest_path: Path, target_url: str, requested_
 def bootstrap_whistlebird(
     legacy_url: str,
     target_url: str,
-    requested_org_name: str,
+    org_id: Any,
     admin_email: str,
     admin_password: str,
     manifest_path: Path,
 ) -> dict[str, Any]:
     """Rebuild the disposable Whistlebird tenant from reviewed, deterministic sources.
 
-    Every read-only validation happens before the first target write. The only destructive
-    operation is the existing exact-name reset, which preserves tenant users and rejects
-    every other organisation name.
+    The tenant is the organisation with ``org_id``; it must already exist (create it with
+    ``--ensure-whistlebird-org``). Every read-only validation happens before the first
+    target write. The only destructive operation is the scoped reset, which preserves
+    tenant users and refuses any organisation that is no longer the disposable test
+    tenant (see ``require_disposable_org``).
     """
-    if requested_org_name != WHISTLEBIRD_ORG_NAME:
-        raise ValueError(f"Bootstrap is only permitted for {WHISTLEBIRD_ORG_NAME!r}")
+    org_id = parse_org_id(org_id)
+    require_disposable_target(target_url, org_id, "Bootstrap")
 
     preflight = {
         "core": build_core_dry_run(legacy_url),
         "production": build_production_dry_run(legacy_url, manifest_path),
         "manifest": build_manifest_dry_run(manifest_path),
     }
-    setup = ensure_target_org_admin(target_url, requested_org_name, admin_email, admin_password)
-    password_sync = sync_whistlebird_admin_password(target_url, requested_org_name, admin_email)
-    reset = reset_target_org(target_url, requested_org_name)
-    workflows = setup_product_workflows(target_url, requested_org_name)
-    raw_materials = apply_raw_material_inventory(legacy_url, target_url, requested_org_name)
-    batches = apply_production_batches(legacy_url, target_url, requested_org_name, manifest_path)
-    trials = apply_trial_batches(legacy_url, target_url, requested_org_name)
-    lodgements = apply_customs_lodgements(legacy_url, target_url, requested_org_name)
+    setup = ensure_target_org_admin(target_url, org_id, admin_email, admin_password)
+    password_sync = sync_whistlebird_admin_password(target_url, org_id, admin_email)
+    reset = reset_target_org(target_url, org_id)
+    workflows = setup_product_workflows(target_url, org_id)
+    raw_materials = apply_raw_material_inventory(legacy_url, target_url, org_id)
+    batches = apply_production_batches(legacy_url, target_url, org_id, manifest_path)
+    trials = apply_trial_batches(legacy_url, target_url, org_id)
+    lodgements = apply_customs_lodgements(legacy_url, target_url, org_id)
     # This ORM-direct path never buys the API-replay path's dedicated per-batch NGS
     # purchases (see build_import_verification's docstring), so its own verification
     # must not expect them.
     verification = build_import_verification(
-        legacy_url, target_url, requested_org_name, manifest_path, include_replay_ngs_purchases=False
+        legacy_url, target_url, org_id, manifest_path, include_replay_ngs_purchases=False
     )
-    manifest_verification = build_manifest_verification(manifest_path, target_url, requested_org_name)
+    manifest_verification = build_manifest_verification(manifest_path, target_url, org_id)
     _require_matching_import(verification, "Production history load")
-    compliant_nz_alcohol_setup = ensure_compliant_nz_alcohol_setup(target_url, requested_org_name)
+    compliant_nz_alcohol_setup = ensure_compliant_nz_alcohol_setup(target_url, org_id)
     return {
         "preflight": preflight,
         "tenant_setup": setup,
@@ -2771,7 +2941,11 @@ def _arguments() -> argparse.Namespace:
         default=os.environ.get("BIZE_MIGRATION_DATABASE_URL"),
         help="Target SQLAlchemy URL (or set BIZE_MIGRATION_DATABASE_URL).",
     )
-    parser.add_argument("--org-name", default=WHISTLEBIRD_ORG_NAME, help="Requested target tenant name.")
+    parser.add_argument(
+        "--org-id",
+        help="Target organisation UUID (the admin console shows it). Required by every target action; "
+        "--ensure-whistlebird-org without it creates the tenant and reports its id.",
+    )
     parser.add_argument("--output", type=Path, help="Optional JSON report path; stdout is always written.")
     parser.add_argument(
         "--admin-email",
@@ -2911,8 +3085,13 @@ def _arguments() -> argparse.Namespace:
         arguments.verify_import,
         arguments.verify_manifest,
     )
-    if any(target_scoped) and arguments.org_name != WHISTLEBIRD_ORG_NAME:
-        parser.error(f"--org-name must be exactly {WHISTLEBIRD_ORG_NAME!r} for this action")
+    if arguments.org_id is not None:
+        try:
+            arguments.org_id = parse_org_id(arguments.org_id)
+        except TargetOrgError as exc:
+            parser.error(str(exc))
+    if any(target_scoped) and not arguments.ensure_whistlebird_org and arguments.org_id is None:
+        parser.error("--org-id is required for this action (the admin console shows the organisation's id)")
     arguments.admin_password = os.environ.get(arguments.admin_password_env)
     if (arguments.ensure_whistlebird_org or arguments.rebuild_whistlebird) and not arguments.admin_password:
         # Falls back to the same KeePassXC entry the deterministic administrator's password
@@ -2950,35 +3129,35 @@ def main() -> int:
         report = bootstrap_whistlebird(
             arguments.legacy_url,
             arguments.target_url,
-            arguments.org_name,
+            arguments.org_id,
             arguments.admin_email,
             arguments.admin_password,
             arguments.sheet_manifest,
         )
     elif arguments.ensure_whistlebird_org:
         report = ensure_target_org_admin(
-            arguments.target_url, arguments.org_name, arguments.admin_email, arguments.admin_password
+            arguments.target_url, arguments.org_id, arguments.admin_email, arguments.admin_password
         )
     elif arguments.confirm_reset_whistlebird:
-        report = reset_target_org(arguments.target_url, arguments.org_name)
+        report = reset_target_org(arguments.target_url, arguments.org_id)
     elif arguments.sync_admin_password:
-        report = sync_whistlebird_admin_password(arguments.target_url, arguments.org_name, arguments.admin_email)
+        report = sync_whistlebird_admin_password(arguments.target_url, arguments.org_id, arguments.admin_email)
     elif arguments.setup_workflows:
-        report = setup_product_workflows(arguments.target_url, arguments.org_name)
+        report = setup_product_workflows(arguments.target_url, arguments.org_id)
     elif arguments.setup_compliant_nz_alcohol:
-        report = ensure_compliant_nz_alcohol_setup(arguments.target_url, arguments.org_name)
+        report = ensure_compliant_nz_alcohol_setup(arguments.target_url, arguments.org_id)
     elif arguments.apply_raw_materials:
-        report = apply_raw_material_inventory(arguments.legacy_url, arguments.target_url, arguments.org_name)
+        report = apply_raw_material_inventory(arguments.legacy_url, arguments.target_url, arguments.org_id)
     elif arguments.apply_batches:
-        report = apply_production_batches(arguments.legacy_url, arguments.target_url, arguments.org_name, manifest)
+        report = apply_production_batches(arguments.legacy_url, arguments.target_url, arguments.org_id, manifest)
     elif arguments.apply_trials:
-        report = apply_trial_batches(arguments.legacy_url, arguments.target_url, arguments.org_name)
+        report = apply_trial_batches(arguments.legacy_url, arguments.target_url, arguments.org_id)
     elif arguments.apply_customs_lodgements:
-        report = apply_customs_lodgements(arguments.legacy_url, arguments.target_url, arguments.org_name)
+        report = apply_customs_lodgements(arguments.legacy_url, arguments.target_url, arguments.org_id)
     elif arguments.verify_import:
-        report = build_import_verification(arguments.legacy_url, arguments.target_url, arguments.org_name, manifest)
+        report = build_import_verification(arguments.legacy_url, arguments.target_url, arguments.org_id, manifest)
     elif arguments.verify_manifest:
-        report = build_manifest_verification(manifest, arguments.target_url, arguments.org_name)
+        report = build_manifest_verification(manifest, arguments.target_url, arguments.org_id)
     elif arguments.dry_run_manifest:
         report = build_manifest_dry_run(manifest)
     elif arguments.dry_run_core:
@@ -2988,7 +3167,7 @@ def main() -> int:
     elif arguments.dry_run_production:
         report = build_production_dry_run(arguments.legacy_url, manifest)
     else:
-        report = build_profile(arguments.legacy_url, arguments.target_url, arguments.org_name)
+        report = build_profile(arguments.legacy_url, arguments.target_url, arguments.org_id)
     rendered = json.dumps(report, indent=2, sort_keys=True, default=str)
     if arguments.output:
         arguments.output.parent.mkdir(parents=True, exist_ok=True)

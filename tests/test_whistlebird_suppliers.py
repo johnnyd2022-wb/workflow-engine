@@ -72,6 +72,10 @@ def test_replay_only_creates_missing_suppliers_and_sends_no_blank_fields():
     assert client.posted == [("/api/core/suppliers", {"name": "Alembics"})]
 
 
-def test_dating_only_runs_for_the_whistlebird_tenant():
-    with pytest.raises(suppliers.SuppliersReplayError, match="may only be dated"):
-        suppliers.date_suppliers("postgresql://unused", "Some Other Org")
+def test_the_org_is_selected_by_id_and_a_name_is_refused():
+    class _NoQueries:
+        def execute(self, *_a, **_k):
+            raise AssertionError("a name must be refused before any query")
+
+    with pytest.raises(suppliers.SuppliersReplayError, match="not an organisation id"):
+        suppliers._org_id(_NoQueries(), "Whistlebird Ltd")

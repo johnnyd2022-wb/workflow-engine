@@ -382,7 +382,7 @@ def np3_org(db, flask_app):
     _setup_baseline(client_wrapper)
     url = db.get_bind().url.render_as_string(hide_password=False)
     try:
-        yield {"org": org, "name": org.name, "admin_email": admin_email, "client": client_wrapper, "url": url}
+        yield {"org": org, "id": org.id, "admin_email": admin_email, "client": client_wrapper, "url": url}
     finally:
         db.rollback()
         db.query(Organisation).filter(Organisation.id == org.id).delete(synchronize_session=False)
@@ -410,8 +410,8 @@ def test_manifest_is_accepted_by_the_real_routes_and_dated_explicitly(db, np3_or
     manifest = np3.parse_np3_manifest(_manifest())
 
     counts = _replay(np3_org, manifest)
-    updated = np3.correct_np3_timestamps(np3_org["url"], np3_org["name"], manifest)
-    report = np3.verify_np3(np3_org["url"], np3_org["name"], manifest)
+    updated = np3.correct_np3_timestamps(np3_org["url"], np3_org["id"], manifest)
+    report = np3.verify_np3(np3_org["url"], np3_org["id"], manifest)
 
     assert counts == {"staff": 1, "profile": 1, "attestations": 1, "logs": 2, "skipped": 0, "files": 0}
     assert updated == 3
@@ -491,8 +491,8 @@ def test_committed_manifest_replays_all_review_placeholders(db, np3_org):
     manifest = np3.parse_np3_manifest(data)
 
     counts = _replay(np3_org, manifest)
-    updated = np3.correct_np3_timestamps(np3_org["url"], np3_org["name"], manifest)
-    report = np3.verify_np3(np3_org["url"], np3_org["name"], manifest)
+    updated = np3.correct_np3_timestamps(np3_org["url"], np3_org["id"], manifest)
+    report = np3.verify_np3(np3_org["url"], np3_org["id"], manifest)
 
     assert counts == {"staff": 2, "profile": 1, "attestations": 39, "logs": 64, "skipped": 0, "files": 2}
     assert updated == 103
@@ -525,15 +525,15 @@ def test_replay_is_idempotent(db, np3_org):
 
     assert (second["staff"], second["attestations"], second["logs"]) == (0, 0, 0)
     assert second["skipped"] == 4
-    assert np3.verify_np3(np3_org["url"], np3_org["name"], manifest)["np3_record_count"] == {"expected": 3, "actual": 3}
+    assert np3.verify_np3(np3_org["url"], np3_org["id"], manifest)["np3_record_count"] == {"expected": 3, "actual": 3}
 
 
 def test_snapshot_round_trips_and_a_reset_replay_reproduces_the_evidence(db, np3_org):
     manifest = np3.parse_np3_manifest(_manifest())
     _replay(np3_org, manifest)
-    np3.correct_np3_timestamps(np3_org["url"], np3_org["name"], manifest)
+    np3.correct_np3_timestamps(np3_org["url"], np3_org["id"], manifest)
 
-    snapshot = np3._snapshot_org(np3_org["url"], np3_org["name"], manifest, np3_org["admin_email"])
+    snapshot = np3._snapshot_org(np3_org["url"], np3_org["id"], manifest, np3_org["admin_email"])
     snapshotted = np3.parse_np3_manifest(snapshot)
 
     assert snapshot["staff"] == [{"email": STAFF_EMAIL, "role": "member"}]
@@ -545,14 +545,14 @@ def test_snapshot_round_trips_and_a_reset_replay_reproduces_the_evidence(db, np3
         date(2026, 3, 10),
         date(2026, 9, 10),
     )
-    assert np3.np3_unsnapshotted(np3_org["url"], np3_org["name"], snapshotted, np3_org["admin_email"]) == []
+    assert np3.np3_unsnapshotted(np3_org["url"], np3_org["id"], snapshotted, np3_org["admin_email"]) == []
 
     # Delete and start again from the committed snapshot alone.
     _reset(db, np3_org)
-    assert np3.verify_np3(np3_org["url"], np3_org["name"], snapshotted)["np3_record_count"]["actual"] == 0
+    assert np3.verify_np3(np3_org["url"], np3_org["id"], snapshotted)["np3_record_count"]["actual"] == 0
     _replay(np3_org, snapshotted)
-    np3.correct_np3_timestamps(np3_org["url"], np3_org["name"], snapshotted)
-    report = np3.verify_np3(np3_org["url"], np3_org["name"], snapshotted)
+    np3.correct_np3_timestamps(np3_org["url"], np3_org["id"], snapshotted)
+    report = np3.verify_np3(np3_org["url"], np3_org["id"], snapshotted)
 
     assert all(pair["expected"] == pair["actual"] for pair in report.values() if isinstance(pair, dict))
     assert report["np3_date_mismatches"] == 0
@@ -562,8 +562,8 @@ def test_snapshot_keeps_dates_already_set_in_the_manifest(db, np3_org):
     manifest = np3.parse_np3_manifest(_manifest())
     _replay(np3_org, manifest)  # deliberately NOT dated: the database says "today"
 
-    fresh = np3._snapshot_org(np3_org["url"], np3_org["name"], None, np3_org["admin_email"])
-    kept = np3._snapshot_org(np3_org["url"], np3_org["name"], manifest, np3_org["admin_email"])
+    fresh = np3._snapshot_org(np3_org["url"], np3_org["id"], None, np3_org["admin_email"])
+    kept = np3._snapshot_org(np3_org["url"], np3_org["id"], manifest, np3_org["admin_email"])
 
     # The snapshot dates rows in the org's local (NZ) day, not the runner's: CI is UTC, so
     # date.today() is a day behind between 12:00 and 24:00 UTC.
@@ -574,16 +574,16 @@ def test_snapshot_keeps_dates_already_set_in_the_manifest(db, np3_org):
 def test_reset_guard_reports_evidence_the_manifest_lacks(db, np3_org):
     manifest = np3.parse_np3_manifest(_manifest())
     _replay(np3_org, manifest)
-    assert np3.np3_unsnapshotted(np3_org["url"], np3_org["name"], manifest, np3_org["admin_email"]) == []
+    assert np3.np3_unsnapshotted(np3_org["url"], np3_org["id"], manifest, np3_org["admin_email"]) == []
 
     np3_org["client"].post(
         "/api/compliant/np3-audit/attestations",
         {"control_id": "staff-competency", "how_we_meet": "Typed after the snapshot.", "confirmed": True},
     )
 
-    reasons = np3.np3_unsnapshotted(np3_org["url"], np3_org["name"], manifest, np3_org["admin_email"])
+    reasons = np3.np3_unsnapshotted(np3_org["url"], np3_org["id"], manifest, np3_org["admin_email"])
     assert len(reasons) == 1 and "not in the manifest" in reasons[0]
-    assert np3.np3_unsnapshotted(np3_org["url"], "no-such-org-" + uuid4().hex, manifest) == []
+    assert np3.np3_unsnapshotted(np3_org["url"], uuid4(), manifest) == []
 
 
 def test_snapshot_refuses_evidence_it_cannot_replay(db, np3_org):
@@ -603,12 +603,12 @@ def test_snapshot_refuses_evidence_it_cannot_replay(db, np3_org):
     db.commit()
 
     with pytest.raises(np3.Np3SnapshotError, match="source_refs"):
-        np3._snapshot_org(np3_org["url"], np3_org["name"], None, np3_org["admin_email"])
+        np3._snapshot_org(np3_org["url"], np3_org["id"], None, np3_org["admin_email"])
 
 
-def test_snapshot_is_only_permitted_for_the_test_tenant():
-    with pytest.raises(ValueError, match="only permitted"):
-        np3.snapshot_np3("postgresql://unused", "Some Other Org")
+def test_snapshot_refuses_an_org_name_in_place_of_an_id(np3_org):
+    with pytest.raises(ValueError, match="must be an organisation UUID"):
+        np3.snapshot_np3(np3_org["url"], "Whistlebird Ltd")
 
 
 # --------------------------------------------------------------------------------------
@@ -708,7 +708,7 @@ def test_replay_uploads_files_after_the_record_and_skips_ones_already_attached(e
 def test_files_replay_through_the_real_routes_verify_and_guard_the_reset(db, np3_org, evidence_dir):
     (evidence_dir / "a.pdf").write_bytes(PDF_BYTES)
     manifest = np3.parse_np3_manifest(_with_files("docs/evidence/a.pdf"))
-    url, name, admin = np3_org["url"], np3_org["name"], np3_org["admin_email"]
+    url, name, admin = np3_org["url"], np3_org["id"], np3_org["admin_email"]
 
     assert _replay(np3_org, manifest)["files"] == 1
     assert _replay(np3_org, manifest)["files"] == 0  # idempotent

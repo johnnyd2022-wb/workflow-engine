@@ -149,21 +149,31 @@ whose marker already exists, so every action is re-runnable.
 export WB_LEGACY_DATABASE_URL='postgresql://wb_admin:whistlebird@localhost:5401/whistlebird_inventory'
 export BIZE_MIGRATION_DATABASE_URL='postgresql://workflow_rw:<db password>@localhost:8401/workflow-engine-test'
 export WHISTLEBIRD_TEST_ADMIN_PASSWORD='<store in your password manager>'
+# The tenant is selected by its id, never by its name (the admin console shows the id).
+export WHISTLEBIRD_ORG_ID='<Whistlebird Ltd organisation id>'
 
 # read-only
 uv run python scripts/whistlebird_migration.py --dry-run-core
 uv run python scripts/whistlebird_migration.py --dry-run-production
 uv run python scripts/whistlebird_migration.py --dry-run-manifest
-uv run python scripts/whistlebird_migration.py --verify-import
+uv run python scripts/whistlebird_migration.py --verify-import --org-id "$WHISTLEBIRD_ORG_ID"
 
-# full rebuild: preflight → create tenant if absent → scoped reset → replay → verify
-uv run python scripts/whistlebird_migration.py --rebuild-whistlebird-test
+# first time only, on a database without the tenant: creates it and prints its org_id
+uv run python scripts/whistlebird_migration.py --ensure-whistlebird-org
+
+# full rebuild: preflight → scoped reset → replay → verify
+uv run python scripts/whistlebird_migration.py --rebuild-whistlebird-ltd --org-id "$WHISTLEBIRD_ORG_ID"
 ```
 
 Individual apply actions (`--setup-workflows`, `--apply-raw-materials`, `--apply-batches`,
-`--apply-trials`, `--apply-customs-lodgements`) exist for iterating. Every write action
-refuses any `--org-name` except `Whistlebird Ltd`; `--confirm-reset-whistlebird-test`
-deletes only that tenant's loaded data and preserves its org, users and 2FA.
+`--apply-trials`, `--apply-customs-lodgements`) exist for iterating. Every target action
+takes `--org-id`; there is no `--org-name`. The workflows the load creates carry a
+`whistlebird_migration_key` in `Process.settings`, and every re-run finds them by that key, so
+renaming the organisation or a workflow in the app never makes a re-run create a second one.
+A workflow an earlier run created before keys existed is adopted (tagged) only when exactly one
+untagged workflow has its name; otherwise the run stops and lists the candidates.
+`--confirm-reset-whistlebird-ltd` deletes only that tenant's loaded data and preserves its org,
+users and 2FA.
 
 ## Non-negotiable rules
 
@@ -172,7 +182,9 @@ deletes only that tenant's loaded data and preserves its org, users and 2FA.
 - A target timestamp derived from a source `DATE` is set to **12:00 Pacific/Auckland**.
 - No step date, quantity, or bottle count is fabricated: unknowns are `derived`/`None`
   and flagged, or the batch is excluded (see `docs/whistlebird-import-decisions.md`).
-- Reset is guarded by the exact `Whistlebird Ltd` name and its explicit flag.
+- Reset, rebuild and the admin-password sync select the org by `--org-id` and also refuse
+  it unless it is still named `Whistlebird Ltd`: once the founder renames the tenant to take
+  it live, these destructive actions stop working on it. The additive loads keep working.
 
 ## Outstanding review
 

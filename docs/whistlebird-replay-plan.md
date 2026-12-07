@@ -479,9 +479,9 @@ source of truth: `docs/whistlebird-np3-evidence-source.json`.
 **Workflow**
 
 1. Enter evidence in the app (text and selections only).
-2. `uv run python scripts/whistlebird_np3.py snapshot --target-url ...` writes it into the
+2. `uv run python scripts/whistlebird_np3.py snapshot --target-url ... --org-id <id>` writes it into the
    manifest (`--dry-run` first to see what changes). Commit the JSON.
-3. `scripts/replay_whistlebird.sh --confirm` derives the local target database
+3. `scripts/replay_whistlebird.sh --org-id <id> --confirm` derives the local target database
    connection and rebuilds Whistlebird Ltd through the API. Use
    `--discard-unsnapshotted-np3` only when intentionally replacing NP3 evidence
    that has not been snapshotted into the committed manifest. It rebuilds
@@ -494,7 +494,7 @@ marker. A committed step continues without resending the inventory mutation. Oth
 the command stops with the event and request path, and a recovery command:
 
 ```bash
-scripts/replay_whistlebird.sh --resume
+scripts/replay_whistlebird.sh --org-id <id> --resume
 ```
 
 Resume skips tenant reset, workflow creation and Compliant setup, then runs the replay,

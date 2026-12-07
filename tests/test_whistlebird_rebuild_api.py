@@ -1,7 +1,9 @@
 """The one-command rebuild must never run a destructive step it was not cleared to run."""
 
+import contextlib
 import json
 import sys
+import uuid
 from pathlib import Path
 
 import pytest
@@ -14,6 +16,15 @@ import whistlebird_np3 as np3  # noqa: E402
 import whistlebird_rebuild_api as rebuild_api  # noqa: E402
 
 _REAL_CHECK_REPLAY_PLAN = rebuild_api.check_replay_plan
+ORG_ID = uuid.UUID("5c0f3e8e-2a51-4b8e-9d1f-1e2f3a4b5c6d")
+
+
+class _FakeEngine:
+    def connect(self):
+        return contextlib.nullcontext(object())
+
+    def dispose(self):
+        pass
 
 
 @pytest.fixture
@@ -34,6 +45,8 @@ def steps(monkeypatch, tmp_path):
     monkeypatch.setattr(rebuild_api, "server_reachable", lambda *_a, **_k: None)
     # The real plan check runs the whole replay allocation in memory; it has its own tests below.
     monkeypatch.setattr(rebuild_api, "check_replay_plan", lambda *_a, **_k: [])
+    # The org-id interlock reads the target database; it has its own tests below.
+    monkeypatch.setattr(rebuild_api, "target_org_problems", lambda *_a, **_k: [])
     monkeypatch.setattr(np3, "np3_unsnapshotted", lambda *_a, **_k: [])
     monkeypatch.setattr(wm, "ensure_target_org_admin", record("tenant"))
     monkeypatch.setattr(wm, "sync_whistlebird_admin_password", record("password"))
@@ -56,6 +69,7 @@ def _args(steps, *extra):
         [
             "--target-url=postgresql://target",
             f"--np3-manifest={steps['manifest']}",
+            f"--org-id={ORG_ID}",
             *extra,
         ]
     )
@@ -124,9 +138,31 @@ def test_unreachable_app_blocks_the_reset(steps, monkeypatch):
     assert steps["called"] == []
 
 
-def test_only_the_test_tenant_is_accepted(steps):
+def test_the_org_is_selected_by_id_never_by_name(steps):
     with pytest.raises(SystemExit):
-        _args(steps, "--org-name=Some Other Org")
+        _args(steps, "--org-name=Whistlebird Ltd")
+    with pytest.raises(SystemExit):
+        rebuild_api._arguments(["--target-url=postgresql://target", "--org-id=Whistlebird Ltd"])
+
+
+def test_a_rebuild_refuses_an_org_that_is_no_longer_the_disposable_tenant(steps, monkeypatch):
+    """The reset is destructive: an org renamed to go live must stop the rebuild in preflight."""
+    monkeypatch.undo()
+    monkeypatch.setenv("WHISTLEBIRD_ADMIN_PASSWORD", "not-a-real-password")
+    monkeypatch.setattr(rebuild_api, "server_reachable", lambda *_a, **_k: None)
+    monkeypatch.setattr(rebuild_api, "check_replay_plan", lambda *_a, **_k: [])
+    monkeypatch.setattr(np3, "np3_unsnapshotted", lambda *_a, **_k: [])
+    seen = []
+
+    def interlock(_conn, org_id, action):
+        seen.append((org_id, action))
+        raise wm.TargetOrgError("organisation is named 'Whistlebird Distillery'")
+
+    monkeypatch.setattr(wm, "require_disposable_org", interlock)
+    monkeypatch.setattr(rebuild_api, "create_engine", lambda _url: _FakeEngine())
+    with pytest.raises(rebuild_api.RebuildRefusedError, match="Whistlebird Distillery"):
+        rebuild_api.rebuild(_args(steps, "--confirm-reset-whistlebird-ltd"))
+    assert seen == [(ORG_ID, "Rebuild")]
 
 
 def test_default_legacy_source_is_the_committed_snapshot_so_no_database_is_needed(steps):
@@ -210,7 +246,15 @@ def test_transport_failure_prints_recovery_message_without_traceback(steps, monk
 
     monkeypatch.setattr(rebuild_api.replay, "run_replay", fail)
     assert (
-        rebuild_api.main(["--target-url=postgresql://target", f"--np3-manifest={steps['manifest']}", "--resume"]) == 1
+        rebuild_api.main(
+            [
+                "--target-url=postgresql://target",
+                f"--np3-manifest={steps['manifest']}",
+                f"--org-id={ORG_ID}",
+                "--resume",
+            ]
+        )
+        == 1
     )
     assert "use --resume" in capsys.readouterr().err
 
