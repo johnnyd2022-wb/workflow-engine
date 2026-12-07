@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 from playwright.sync_api import expect
 
+from app.core.db.models.api_idempotency_key import ApiIdempotencyKey
 from app.core.db.models.audit_log import AuditLog
 from app.core.db.models.organisation import Organisation
 from app.core.db.models.user import User
@@ -34,13 +35,16 @@ def org(db):
     from app.core.db.models.inventory_wastage import InventoryWastage
     from app.core.db.models.lot_hold import LotHold
     from app.features.crm.models.sales_return import SalesReturn
+    from app.features.crm.models.xero_contact import XeroContact
 
     for model in (SalesReturn, LotHold, InventoryMovement, InventoryWastage, InventoryItem):
         db.query(model).filter(model.org_id == organisation.id).delete(synchronize_session=False)
+    db.query(XeroContact).filter(XeroContact.org_id == organisation.id).delete(synchronize_session=False)
     db.query(XeroCreditNoteLine).filter(XeroCreditNoteLine.org_id == organisation.id).delete(synchronize_session=False)
     db.query(XeroCreditNote).filter(XeroCreditNote.org_id == organisation.id).delete(synchronize_session=False)
     db.query(ProductMapping).filter(ProductMapping.org_id == organisation.id).delete(synchronize_session=False)
     db.query(AuditLog).filter(AuditLog.org_id == organisation.id).delete(synchronize_session=False)
+    db.query(ApiIdempotencyKey).filter_by(org_id=organisation.id).delete(synchronize_session=False)
     db.query(User).filter(User.org_id == organisation.id).delete(synchronize_session=False)
     db.query(Organisation).filter(Organisation.id == organisation.id).delete(synchronize_session=False)
     db.commit()
@@ -130,7 +134,10 @@ def test_sales_overview_records_credit_only_return_decision(sales_page, db, org)
     section.get_by_role("button", name="Credit only · no goods").click()
     expect(section).to_be_hidden()
     db.refresh(line)
-    assert line.no_return_note == "Customer went into liquidation; goods were not returned — Buyer entered liquidation before collection"
+    assert (
+        line.no_return_note
+        == "Customer went into liquidation; goods were not returned — Buyer entered liquidation before collection"
+    )
 
 
 def test_sales_overview_records_goods_that_came_back(sales_page, db, org):  # noqa: F811
@@ -138,9 +145,17 @@ def test_sales_overview_records_goods_that_came_back(sales_page, db, org):  # no
     from app.core.db.models.inventory_item import InventoryItem
     from app.core.services import lot_holds
     from app.features.crm.models.sales_return import SalesReturn
+    from app.features.crm.models.xero_contact import XeroContact
 
+    # The credit note's customer is known by Xero ContactID, so nobody is asked to choose.
+    customer = XeroContact(org_id=org.id, xero_contact_id=f"c-{uuid4()}", name="Kererū Botanicals")
+    # The product by identity (wb NAMEID-FIFO): its unit is read from stock made from this output.
     mapping = ProductMapping(
-        org_id=org.id, biz_e_product_name="Dry gin 700ml", xero_description_pattern="Dry gin", match_type="exact"
+        org_id=org.id,
+        biz_e_product_name="Dry gin 700ml",
+        biz_e_source_output_id=uuid4(),
+        xero_description_pattern="Dry gin",
+        match_type="exact",
     )
     note = XeroCreditNote(
         org_id=org.id,
@@ -148,12 +163,13 @@ def test_sales_overview_records_goods_that_came_back(sales_page, db, org):  # no
         xero_tenant_id="tenant",
         number="CN-UI-2",
         contact="Kererū Botanicals",
+        xero_contact_id=customer.xero_contact_id,
         date=date(2026, 10, 12),
         status="AUTHORISED",
         total=Decimal("75"),
         currency="NZD",
     )
-    db.add_all([mapping, note])
+    db.add_all([customer, mapping, note])
     db.flush()
     db.add(
         XeroCreditNoteLine(
@@ -189,7 +205,12 @@ def test_sales_overview_records_goods_that_came_back(sales_page, db, org):  # no
     with allow_inventory_quantity_write(InventoryQuantityWriteReason.REPOSITORY_CREATE):
         db.add(
             InventoryItem(
-                org_id=org.id, name="Dry gin 700ml", quantity=Decimal("10"), unit="each", inventory_type="final_product"
+                org_id=org.id,
+                name="Dry gin 700ml",
+                quantity=Decimal("10"),
+                unit="each",
+                inventory_type="final_product",
+                source_output_id=mapping.biz_e_source_output_id,
             )
         )
         db.commit()
@@ -200,6 +221,8 @@ def test_sales_overview_records_goods_that_came_back(sales_page, db, org):  # no
     db.expire_all()
     ret = db.query(SalesReturn).filter(SalesReturn.org_id == org.id).one()
     assert (ret.condition, ret.quantity, ret.note) == ("damaged", Decimal("2.0000"), "Broken seals")
+    assert ret.contact_id == customer.id
+    expect(section.get_by_label("Customer who sent back Dry gin 700ml")).to_be_hidden()
     assert (
         lot_holds.open_holds(db, org.id, [ret.resulting_lot_id])[ret.resulting_lot_id].reason
         == "Returned damaged: Broken seals"
@@ -222,6 +245,93 @@ def test_sales_overview_records_goods_that_came_back(sales_page, db, org):  # no
     section.get_by_label("Condition of returned Dry gin 700ml").select_option("destroyed")
     section.get_by_role("button", name="Record return").click()
     expect(section).to_be_hidden()
+
+
+def test_a_credit_note_without_a_contact_id_asks_which_customer(sales_page, db, org):  # noqa: F811
+    """wb NAMEID-RETURN-CONTACT: two customers share a name and Xero gave no ContactID: the person
+    chooses (told apart by email and Xero status), and the return lands on the one chosen."""
+    from app.core.db.models.inventory_item import InventoryItem
+    from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
+    from app.features.crm.models.sales_return import SalesReturn
+    from app.features.crm.models.xero_contact import XeroContact
+
+    shop = XeroContact(
+        org_id=org.id, xero_contact_id=f"c-{uuid4()}", name="Harbour Liquor", email_address="shop@harbour.example"
+    )
+    bar = XeroContact(
+        org_id=org.id,
+        xero_contact_id=f"c-{uuid4()}",
+        name="Harbour Liquor",
+        email_address="bar@harbour.example",
+        contact_status="ARCHIVED",
+    )
+    mapping = ProductMapping(
+        org_id=org.id,
+        biz_e_product_name="Dry gin 700ml",
+        biz_e_source_output_id=uuid4(),
+        xero_description_pattern="Dry gin",
+        match_type="exact",
+    )
+    note = XeroCreditNote(
+        org_id=org.id,
+        xero_credit_note_id="ui-credit-note-3",
+        xero_tenant_id="tenant",
+        number="CN-UI-3",
+        contact="Harbour Liquor",
+        date=date(2026, 10, 12),
+        status="AUTHORISED",
+        total=Decimal("25"),
+        currency="NZD",
+    )
+    db.add_all([shop, bar, mapping, note])
+    db.flush()
+    db.add(
+        XeroCreditNoteLine(
+            org_id=org.id,
+            credit_note_id=note.id,
+            line_key="ui-line-3",
+            description="Dry gin 700ml",
+            quantity=Decimal("1"),
+            line_amount=Decimal("25"),
+            product_mapping_id=mapping.id,
+        )
+    )
+    with allow_inventory_quantity_write(InventoryQuantityWriteReason.REPOSITORY_CREATE):
+        db.add(
+            InventoryItem(
+                org_id=org.id,
+                name="Dry gin 700ml",
+                quantity=Decimal("10"),
+                unit="each",
+                inventory_type="final_product",
+                source_output_id=mapping.biz_e_source_output_id,
+            )
+        )
+        db.commit()
+
+    page = sales_page
+    logs = []
+    page.on("console", lambda m: logs.append(m.text) if m.type in ("error", "warning") else None)
+    page.goto("https://crm.test/crm")
+    section = page.get_by_role("region", name="Did stock come back?")
+    chooser = section.get_by_label("Customer who sent back Dry gin 700ml")
+    expect(chooser).to_be_visible()
+    options = chooser.locator("option").all_inner_texts()
+    assert options[1:3] == [
+        "Harbour Liquor · bar@harbour.example · archived in Xero",
+        "Harbour Liquor · shop@harbour.example",
+    ], options
+    assert not any(str(shop.id) in o or str(bar.id) in o for o in options)
+    section.get_by_role("button", name="Record return").click()
+    expect(section.get_by_role("alert")).to_contain_text("Choose which customer sent this back")
+    assert db.query(SalesReturn).filter(SalesReturn.org_id == org.id).count() == 0
+    chooser.select_option(label="Harbour Liquor · bar@harbour.example · archived in Xero")
+    section.get_by_role("button", name="Record return").click()
+    expect(section).to_be_hidden()
+    assert not [m for m in logs if "Alpine Expression Error" in m], logs
+    db.expire_all()
+    ret = db.query(SalesReturn).filter(SalesReturn.org_id == org.id).one()
+    assert ret.contact_id == bar.id
 
 
 def test_customer_page_records_a_return_from_an_invoice_and_lists_it(sales_page, db, org):  # noqa: F811

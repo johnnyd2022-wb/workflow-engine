@@ -110,7 +110,16 @@ def scope_for(session: Session, org_id: UUID, lot_id: UUID) -> tuple[list[dict],
     grouped: dict = defaultdict(lambda: {"quantity": Decimal(0), "invoices": set()})
     for allocation, invoice, contact in rows:
         name = (contact.name if contact else None) or "Unknown customer"
-        key = (contact.id if contact else None, name, allocation.product_name, allocation.unit)
+        if contact is not None:
+            customer_key = ("contact", contact.id)
+        elif invoice.xero_contact_id:
+            customer_key = ("xero", invoice.xero_tenant_id, invoice.xero_contact_id)
+        else:
+            customer_key = ("invoice", invoice.id)
+        key = (customer_key, allocation.product_name, allocation.unit)
+        entry = grouped[key]
+        entry["name"] = name
+        entry["contact_id"] = contact.id if contact else None
         qty = Decimal(str(allocation.quantity))
         if not qty.is_finite():
             # A recall must never silently leave a customer out: refuse, naming what to fix.
@@ -119,18 +128,19 @@ def scope_for(session: Session, org_id: UUID, lot_id: UUID) -> tuple[list[dict],
                 f"({name}) isn't a number. Correct that sale line, then open the recall.",
                 409,
             )
-        grouped[key]["quantity"] += qty
-        grouped[key]["invoices"].add(invoice.invoice_number or invoice.xero_invoice_id)
+        entry["quantity"] += qty
+        entry["invoices"].add(invoice.invoice_number or invoice.xero_invoice_id)
     customers = [
         {
-            "contact_id": contact_id,
-            "customer_name": name,
+            "contact_id": data["contact_id"],
+            "customer_key": customer_key,
+            "customer_name": data["name"],
             "product_name": product,
             "unit": unit,
             "quantity": data["quantity"],
             "invoices": sorted(data["invoices"]),
         }
-        for (contact_id, name, product, unit), data in grouped.items()
+        for (customer_key, product, unit), data in grouped.items()
         if data["quantity"] > 0
     ]
     customers.sort(key=lambda c: (c["customer_name"].casefold(), c["product_name"]))
@@ -176,7 +186,7 @@ def open_recall(
         "risk": risk,
         "drill": bool(is_drill),
         "lots_in_scope": len(lots),
-        "customers": len({c["customer_name"] for c in customers}),
+        "customers": len({c["customer_key"] for c in customers}),
     }
     case = OperationalCase(
         org_id=org_id,
