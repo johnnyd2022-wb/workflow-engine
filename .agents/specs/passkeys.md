@@ -1,5 +1,5 @@
 # SPEC: passkeys
-status: approved-unattended
+status: built
 name: Passkeys as a second factor (recommended)
 slug: passkeys
 blueprint: app/features/passkeys/
@@ -39,7 +39,7 @@ Plan with every design decision and its reasoning: `.agents/plans/passkeys.md`. 
 - ASSUMPTION (spec-critic M5): re-auth means the current password; an account with no password (Google-only
   invite) uses a sign-in within the last 10 minutes instead. Enrolment also accepts a sign-in within 10 minutes
   for anyone.
-- ASSUMPTION: the migration chains onto `merge_img_xero_heads_001` from MR !798 (fixes-main). The branch merges
+- ASSUMPTION: the migration chains onto `nameid_fifo_backfill_001` (MR !796, on top of !798's merge revision). The branch merges
   `origin/main` once !798 lands and never commits a copy of that revision.
 - ASSUMPTION: passkeys are off (UI hidden, endpoints 404) in any process whose RP ID or origins are missing or
   invalid. Production and test get their values from `prod.ini` / `test.ini`, and other deployments from

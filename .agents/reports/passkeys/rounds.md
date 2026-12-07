@@ -24,3 +24,7 @@
 - AC10 accepted any 400/401: now each signed-in write must be 400 `code == "csrf"`, and the two sign-in routes (with a real pending sign-in) must get Flask-WTF's 400. Mutation (CSRF-exempt `passkey_login.*`) → red on the CSRF assertion.
 - Smaller gaps (rate strings for AC9, purpose binding, no-password AC12 path) noted, not blocking.
 - OpenAPI ratchet: the six /api/core/passkeys operations are documented in overlay/platform.yaml; register now returns 200 (the documented contract has no 201).
+
+## Verification round 1: ci-gate (2026-12-07)
+- F1: no merge-blocking job ran tests/e2e/test_passkeys.py (full-mode selection drops changed e2e files). Added `passkeys_e2e` to .gitlab-ci.yml (extends mr_e2e, in-process opt-in, allow_failure: false).
+- N1: three scoped nosemgrep comments listed with reasons in the MR description.
