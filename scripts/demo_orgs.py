@@ -65,6 +65,7 @@ def _seed_exceptions(db, org_id, user) -> None:
     from app.features.crm.models.xero_credit_note import XeroCreditNote
     from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
     from app.features.crm.models.xero_invoice import XeroInvoice
+    from app.features.crm.repositories.xero_contact_repo import XeroContactRepository
     from app.features.crm.services import sales_returns
     from app.features.recalls import service as recalls
     from app.features.recalls.models import RecallContact
@@ -113,6 +114,8 @@ def _seed_exceptions(db, org_id, user) -> None:
         raise RuntimeError("demo seed: no sale of 2+ bottles to credit; the exception loop needs one")
     if returnable:
         allocation, invoice = returnable[0]
+        customer = XeroContactRepository(db).get_by_id(invoice.contact_id, org_id) if invoice.contact_id else None
+        xero_contact_id = invoice.xero_contact_id or (customer.xero_contact_id if customer else None)
         # The sale's own mapping, by id; else one for the sold lot's product by identity (NAMEID-FIFO).
         mapping = (
             db.query(ProductMapping)
@@ -136,9 +139,10 @@ def _seed_exceptions(db, org_id, user) -> None:
         note = XeroCreditNote(
             org_id=org_id,
             xero_credit_note_id=f"demo-cn-{uuid.uuid4().hex[:8]}",
-            xero_tenant_id="demo",
+            xero_tenant_id=invoice.xero_tenant_id,
+            xero_contact_id=xero_contact_id,
             number="CN-0007",
-            contact="Demo customer",
+            contact=customer.name if customer else None,
             date=(now - timedelta(days=3)).date(),
             status="AUTHORISED",
             total=Decimal("96.00"),
