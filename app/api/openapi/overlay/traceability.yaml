@@ -24,7 +24,32 @@ schemas:
       source_execution_id: {type: [string, "null"]}
       source_execution_step_id: {type: [string, "null"]}
       source_step_name: {type: [string, "null"]}
-      step_data: {type: [object, "null"], additionalProperties: true}
+      source_output_id:
+        type: [string, "null"]
+        format: uuid
+        description: The step output (in the workflow's design) this lot was made from. Null for raw materials and older records.
+      step_data:
+        type: [object, "null"]
+        additionalProperties: true
+        description: The step that made the lot, when it was made by one.
+        properties:
+          step_id: {type: [string, "null"], format: uuid}
+          step_number: {type: integer}
+          process_id: {type: [string, "null"], format: uuid}
+          completed_at: {type: [string, "null"]}
+          actual_inputs: {type: [array, "null"], items: {type: object, additionalProperties: true}}
+          actual_outputs: {type: [array, "null"], items: {type: object, additionalProperties: true}}
+          recorded_output:
+            type: object
+            description: >-
+              The quantity this lot's own output recorded when the step was completed, matched by output id,
+              never by name. matched is false for older records with no output id (and for Library stock), so
+              quantity and unit are null rather than borrowed from another output of the same name.
+            required: [matched, quantity, unit]
+            properties:
+              matched: {type: boolean}
+              quantity: {type: [number, string, "null"]}
+              unit: {type: [string, "null"]}
       custom_prompts: {type: [object, "null"], additionalProperties: true}
       extra_data: {type: [object, "null"], additionalProperties: true}
   TraceConnection:

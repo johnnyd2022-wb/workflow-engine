@@ -84,10 +84,17 @@ def _hydrate_step_data(items: list[dict], db_session, org_id: UUID) -> None:
 
     Bulk-fetches ExecutionStep records for all items that have a source_execution_step_id,
     joining through Execution to enforce org_id (defense-in-depth against upstream scoping drift).
-    Sets item["step_data"] = {completed_at, actual_inputs, actual_outputs} or None.
+    Sets item["step_data"] to the producing step and its recorded output, or None.
+
+    ``recorded_output`` is the quantity this item's own output row recorded when the step
+    completed, matched by output id (``source_output_id`` against each row's ``output_id``),
+    never by name: ``{"matched": True, "quantity", "unit"}``, or ``{"matched": False,
+    "quantity": None, "unit": None}`` when the record carries no usable id (older records,
+    Library stock) so the page says so rather than guessing (wb NAMEID-SOURCEMAP-HISTORY).
     """
     from app.core.db.models.execution import Execution as ExecutionModel
     from app.core.db.models.execution_step import ExecutionStep as ExecutionStepModel
+    from app.features.traceability.dagtraversal import index_recorded_outputs, recorded_output_row
 
     # Parse UUIDs once; raw value → UUID map eliminates second-pass parsing in the hydration loop.
     raw_to_uuid: dict[str, UUID] = {
@@ -96,31 +103,46 @@ def _hydrate_step_data(items: list[dict], db_session, org_id: UUID) -> None:
     step_ids: set[UUID] = set(raw_to_uuid.values())
 
     # UUID-keyed map: avoids str/UUID mismatch at lookup time.
-    step_map: dict[UUID, ExecutionStepModel] = {}
+    step_map: dict[UUID, tuple[ExecutionStepModel, UUID]] = {}
     if step_ids:
-        for _s in (
-            db_session.query(ExecutionStepModel)
+        for step, process_id in (
+            db_session.query(ExecutionStepModel, ExecutionModel.process_id)
             .join(ExecutionModel, ExecutionStepModel.execution_id == ExecutionModel.id)
             .filter(ExecutionStepModel.id.in_(step_ids), ExecutionModel.org_id == org_id)
             .all()
         ):
-            step_map[_s.id] = _s
+            step_map[step.id] = (step, process_id)
+    outputs_by_step_id = {
+        step_id: index_recorded_outputs(step.actual_outputs) for step_id, (step, _process_id) in step_map.items()
+    }
 
     for _item in items:
         uid = raw_to_uuid.get(_item.get("source_execution_step_id"))
-        _s = step_map.get(uid) if uid else None
-        if uid and _s is None:
-            logger.debug("_hydrate_step_data: ExecutionStep %s not found (org_id=%s)", uid, org_id)
-        _item["step_data"] = (
-            {
-                "completed_at": _to_iso_timestamp(_s.completed_at),
-                **entry_timing(_s.completed_at, _s.execution_data),
-                "actual_inputs": _s.actual_inputs,
-                "actual_outputs": _s.actual_outputs,
-            }
-            if _s
-            else None
-        )
+        source = step_map.get(uid) if uid else None
+        if source is None:
+            if uid:
+                logger.debug("_hydrate_step_data: ExecutionStep %s not found (org_id=%s)", uid, org_id)
+            _item["step_data"] = None
+            continue
+        step, process_id = source
+        _item["step_data"] = {
+            "step_id": str(step.step_id) if step.step_id else None,
+            "step_number": step.step_number,
+            "process_id": str(process_id),
+            "completed_at": _to_iso_timestamp(step.completed_at),
+            **entry_timing(step.completed_at, step.execution_data),
+            "actual_inputs": step.actual_inputs,
+            "actual_outputs": step.actual_outputs,
+            "recorded_output": _recorded_output(
+                recorded_output_row(_item.get("source_output_id"), outputs_by_step_id[step.id])
+            ),
+        }
+
+
+def _recorded_output(row: dict | None) -> dict:
+    if row is None:
+        return {"matched": False, "quantity": None, "unit": None}
+    return {"matched": True, "quantity": row.get("quantity"), "unit": row.get("unit")}
 
 
 def _trace_step_summaries(items: list[dict], db_session, org_id: UUID) -> list[dict]:
@@ -246,6 +268,7 @@ def register_routes(bp):
             if raw_material.source_execution_step_id
             else None,
             "source_step_name": raw_material.source_step_name,
+            "source_output_id": str(raw_material.source_output_id) if raw_material.source_output_id else None,
             "process_name": None,
             "created_at": raw_material.created_at.isoformat() if raw_material.created_at else None,
             "extra_data": raw_material.extra_data if raw_material.extra_data else {},
@@ -329,6 +352,7 @@ def register_routes(bp):
                 if traced_item.source_execution_step_id
                 else None,
                 "source_step_name": traced_item.source_step_name,
+                "source_output_id": str(traced_item.source_output_id) if traced_item.source_output_id else None,
                 "process_name": None,
                 "created_at": traced_item.created_at.isoformat() if traced_item.created_at else None,
                 "extra_data": traced_extra,

@@ -7,6 +7,7 @@ from playwright.sync_api import expect
 
 from app.features.crm.models.xero_contact import XeroContact
 from tests.e2e.source_to_sale.conftest import PRODUCT
+from tests.uuid_text import UUID_RE
 
 pytestmark = pytest.mark.e2e
 
@@ -60,3 +61,23 @@ def test_customers_are_the_last_column_and_the_header_matches_the_recall_tab(alc
     expect(summary).to_contain_text("6 bottles sold")
     expect(summary).to_contain_text("2 customers")
     expect(summary).to_contain_text("44 bottles on hand")
+
+
+def test_recall_labels_an_invoice_without_a_number(alcohol_scenario):
+    world = alcohol_scenario
+    page, db = world["page"], world["db"]
+    contact = _contact(world["org_id"], "Harbour bottles")
+    db.add(contact)
+    db.commit()
+    invoice = world["sell"](3, "MAP-UNNUMBERED", contact)
+    invoice.invoice_number = None
+    db.commit()
+
+    page.goto("/core/sourcemap")
+    page.locator(".sm-browse-card", has_text="Bulk spirit").first.click()
+    page.get_by_role("tab", name="Recall").click()
+    trace_button = page.get_by_role("button", name="Trace backward from invoice Invoice number not recorded")
+    expect(trace_button).to_be_visible()
+    trace_button.click()
+    expect(page.locator(".sm-recall-header__batch")).to_contain_text("Started from invoice with no number")
+    assert not UUID_RE.search(page.locator("#sm-trace-area").inner_text())

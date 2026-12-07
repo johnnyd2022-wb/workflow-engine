@@ -2212,6 +2212,14 @@
               "null"
             ]
           },
+          "source_output_id": {
+            "description": "The step output (in the workflow's design) this lot was made from. Null for raw materials and older records.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "source_step_name": {
             "type": [
               "string",
@@ -2220,6 +2228,79 @@
           },
           "step_data": {
             "additionalProperties": true,
+            "description": "The step that made the lot, when it was made by one.",
+            "properties": {
+              "actual_inputs": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "actual_outputs": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "completed_at": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "process_id": {
+                "format": "uuid",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "recorded_output": {
+                "description": "The quantity this lot's own output recorded when the step was completed, matched by output id, never by name. matched is false for older records with no output id (and for Library stock), so quantity and unit are null rather than borrowed from another output of the same name.",
+                "properties": {
+                  "matched": {
+                    "type": "boolean"
+                  },
+                  "quantity": {
+                    "type": [
+                      "number",
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "unit": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "matched",
+                  "quantity",
+                  "unit"
+                ],
+                "type": "object"
+              },
+              "step_id": {
+                "format": "uuid",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "step_number": {
+                "type": "integer"
+              }
+            },
             "type": [
               "object",
               "null"

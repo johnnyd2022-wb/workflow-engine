@@ -927,7 +927,8 @@ def register_routes(bp):
                 and (step_outputs_def[0].get("extra_data") or {}).get("sample_only")
             )
             if actual_outputs:
-                for output in actual_outputs:
+                recorded_outputs = list(actual_outputs)
+                for index, output in enumerate(actual_outputs):
                     output_def, resolved_output_id, output_id_error = resolve_recorded_output(output, step_outputs_def)
                     if output_id_error:
                         execution_errors.append(output_id_error)
@@ -995,7 +996,8 @@ def register_routes(bp):
 
                     extra_data["variable_output"] = dict(output)
                     if resolved_output_id is not None:
-                        extra_data["variable_output"]["output_id"] = str(resolved_output_id)
+                        recorded_outputs[index] = {**output, "output_id": str(resolved_output_id)}
+                        extra_data["variable_output"] = dict(recorded_outputs[index])
                     elif output_def is None:
                         extra_data["variable_output"]["output_id"] = None
 
@@ -1189,6 +1191,8 @@ def register_routes(bp):
                             "library_remainder_ml": output.get("library_remainder_ml"),
                         }
                     )
+                # Keep the persisted rows aligned with the typed IDs on the produced lots.
+                execution_step.actual_outputs = recorded_outputs
 
             # Whole bottles; remainders to Library stock (plan 1.2, app/features/execution/step_outputs.py)
             _step_process = getattr(getattr(execution_step, "step", None), "process", None)

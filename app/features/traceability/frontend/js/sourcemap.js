@@ -483,149 +483,6 @@
     return card;
   }
 
-  /* Shared timeline builder used by both inline Activity tab and smRenderActivityLog */
-  function smBuildInlineActivityTimeline(execs) {
-    const groups = smBuildActivityGroups(execs);
-
-    const tl = document.createElement('div');
-    tl.className = 'sm-timeline sm-activity-log';
-    tl.style.marginTop = '16px';
-
-    if (!groups.length) {
-      tl.innerHTML = '<div class="sm-timeline-empty">No production steps recorded for these executions.</div>';
-      return tl;
-    }
-
-    groups.forEach((group, idx) => {
-      const isLast = idx === groups.length - 1;
-      const entry = document.createElement('div');
-      entry.className = 'sm-timeline-entry' + (isLast ? ' sm-timeline-entry--last' : '');
-      const detailId = `sm-act-tl-${idx}`;
-
-      const stepsHtml = group.steps.map(step => {
-        const stepData = step.tos.length && step.tos[0].step_data ? step.tos[0].step_data : null;
-        const stepDate = stepData ? stepData.completed_at : null;
-        return `
-          <div class="sm-timeline-step-row">
-            <span class="sm-timeline-label">Step</span>
-            ${step.stepName ? `<span class="sm-timeline-step-name">${smEsc(step.stepName)}</span>` : '<span class="sm-timeline-step-name">—</span>'}
-            ${stepDate ? `<span class="sm-timeline-step-date">${smFmtDate(stepDate)}</span>` : ''}
-            ${stepData && stepData.entered_later ? `<span class="sm-entered-later" title="Entered ${smEsc(smFmtDate(stepData.entered_at))}">Entered later</span>` : ''}
-          </div>`;
-      }).join('');
-
-      // nosemgrep: innerhtml-template-literal -- audited: all dynamic values here go through smEsc()
-      entry.innerHTML = `
-        <div class="sm-timeline-dot-col" aria-hidden="true">
-          <div class="sm-timeline-dot"></div>
-          ${!isLast ? '<div class="sm-timeline-line"></div>' : ''}
-        </div>
-        <div class="sm-timeline-content">
-          <div class="sm-timeline-meta">
-            <span class="sm-timeline-label">Process</span>
-            <span class="sm-timeline-process">${smEsc(group.processName)}</span>
-            ${group.executionDate ? `<span class="sm-timeline-date">${smFmtDate(group.executionDate)}</span>` : ''}
-          </div>
-          ${stepsHtml ? `<div class="sm-timeline-steps-list">${stepsHtml}</div>` : ''}
-          ${group.operator ? `<div class="sm-timeline-operator">
-            <span class="sm-timeline-label">Completed by</span>
-            <span>${smEsc(group.operator)}</span>
-          </div>` : ''}
-          <button class="sm-timeline-expand-btn" aria-expanded="false" aria-controls="${detailId}">Details ›</button>
-          <div class="sm-timeline-detail" id="${detailId}" hidden></div>
-        </div>
-      `;
-
-      const detailDiv = entry.querySelector(`#${detailId}`);
-      if (group.steps.some(s => s.tos.length)) {
-        group.steps.forEach(step => {
-          if (!step.tos.length) return;
-          const section = document.createElement('div');
-          section.className = 'sm-tl-step-section';
-          if (step.stepName) {
-            const hdr = document.createElement('div');
-            hdr.className = 'sm-tl-step-header';
-            hdr.textContent = step.stepName;
-            section.appendChild(hdr);
-          }
-          const lbl = document.createElement('div');
-          lbl.className = 'sm-tl-io-label sm-tl-io-label--out';
-          lbl.textContent = 'Produced';
-          section.appendChild(lbl);
-          const grid2 = document.createElement('div');
-          grid2.className = 'sm-tl-detail-grid';
-          step.tos.forEach(item => {
-            const out = item.step_data && item.step_data.actual_outputs
-              ? item.step_data.actual_outputs.find(o => o.name === item.name) : null;
-            const historicalQty = out ? `${smFmtQty(out.quantity)}${out.unit ? ' ' + out.unit : ''}`.trim() : null;
-            grid2.appendChild(smBuildItemCard(item, smTypeClass(item.inventory_type), false, group, { historicalQty }));
-          });
-          section.appendChild(grid2);
-          detailDiv.appendChild(section);
-        });
-      } else {
-        detailDiv.innerHTML = '<div class="sm-findings-empty" style="padding:8px 0">No items recorded.</div>';
-      }
-
-      entry.querySelector('.sm-timeline-expand-btn').addEventListener('click', function () {
-        const detail = document.getElementById(detailId);
-        const isOpen = !detail.hidden;
-        detail.hidden = isOpen;
-        this.setAttribute('aria-expanded', String(!isOpen));
-        this.textContent = isOpen ? 'Details ›' : 'Hide ‹';
-      });
-
-      tl.appendChild(entry);
-    });
-
-    return tl;
-  }
-
-  function smBuildActivityExecutionCard(exec) {
-    const proc = allProcesses.find(p => p.id === exec.process_id);
-    const procName = proc ? proc.name : (exec.process_name || 'Unknown Process');
-    const operator = exec.completed_by || null;
-    const date = exec.started_at || exec.created_at;
-    const stepCount = (exec.execution_steps || []).length;
-    const statusLabel = { completed: 'Done', in_progress: 'In progress', pending: 'Pending', failed: 'Failed' }[exec.status] || exec.status || '';
-
-    const card = document.createElement('div');
-    card.className = 'sm-browse-card sm-browse-card--activity';
-    // nosemgrep: innerhtml-template-literal -- audited: all dynamic values here go through smEsc()
-    card.innerHTML = `
-      <div class="sm-browse-card__header">
-        <span class="sm-browse-card__type-label">${smEsc(statusLabel)}</span>
-      </div>
-      <div class="sm-browse-card__name">${smEsc(procName)}</div>
-      ${date ? `<div class="sm-browse-card__meta">${smFmtDate(date)}</div>` : ''}
-      ${operator ? `<div class="sm-browse-card__meta sm-browse-card__meta--muted">${smEsc(operator)}</div>` : ''}
-      ${stepCount ? `<div class="sm-browse-card__meta sm-browse-card__meta--muted">${stepCount} step${stepCount !== 1 ? 's' : ''}</div>` : ''}
-    `;
-
-    card.addEventListener('click', (e) => {
-      if (e.target.closest('.sm-story-btn')) return;
-      smRenderActivityLog([exec], { type: 'activity', label: procName });
-      const input = document.getElementById('sm-search-input');
-      if (input) { input.value = procName; filterQuery = procName; }
-      smShowSearchClear();
-      smSetControlsVisible(true);
-    });
-
-    if (exec.id) {
-      const storyBtn = document.createElement('button');
-      storyBtn.type = 'button';
-      storyBtn.className = 'sm-story-btn';
-      storyBtn.textContent = 'Audit history';
-      storyBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        smOpenStoryPanel(exec.id, procName, 'execution');
-      });
-      card.appendChild(storyBtn);
-    }
-
-    return card;
-  }
-
   function smBrowseEmpty(msg) {
     return `<div class="sm-browse-empty">${smEsc(msg)}</div>`;
   }
@@ -719,6 +576,8 @@
     tracedItemId = itemId;
     tracedItemName = itemName;
     tracedItemBatch = itemBatch || '';
+    // A view switch while this loads must not render the previous item's trace.
+    lastTraceResult = null;
     showWastage = false;
     smSetWastageChip(false);
     smShowAreaLoading();
@@ -735,6 +594,7 @@
       const res = await fetch(endpoint, { headers: smCsrfHeader() });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
+      if (tracedItemId !== itemId) return; // the person has since traced another item
       smRenderTrace(data);
     } catch (err) {
       console.error('[sourcemap] trace failed', err);
@@ -797,7 +657,7 @@
       // nosemgrep: innerhtml-template-literal -- audited: all dynamic values here go through smEsc()
       card.innerHTML = `
         <div class="sm-temporal-node__type">${smEsc(typeLabel)}</div>
-        <div class="sm-temporal-node__name">${smEsc(s.name || node.id)}</div>
+        <div class="sm-temporal-node__name">${smEsc(s.name || (node.is_root ? 'Selected record' : 'Related record'))}</div>
         ${qty ? `<div class="sm-temporal-node__qty">${smEsc(qty)}</div>` : ''}
         ${node.is_root ? '<div class="sm-temporal-node__root-tag">Root</div>' : ''}
       `;
@@ -873,6 +733,7 @@
   /* ── Render: dispatch by view ────────────────────────────── */
   function smRenderTrace(traceResult) {
     lastTraceResult = traceResult;
+    smSetControlsVisible(true);
     const area = document.getElementById('sm-trace-area');
     if (!area) return;
     area.innerHTML = '';
@@ -1083,7 +944,7 @@
           // step_data for the consuming step lives on the produced (tos) items
           const consumingStepData = step.tos.length ? step.tos[0].step_data : null;
 
-          const addSubSection = (items, labelText, tagClass, getHistoricalQty) => {
+          const addSubSection = (items, labelText, tagClass, getCardOptions) => {
             if (!items.length) return;
             const lbl = document.createElement('div');
             lbl.className = `sm-tl-io-label ${tagClass}`;
@@ -1092,8 +953,8 @@
             const grid = document.createElement('div');
             grid.className = 'sm-tl-detail-grid';
             items.forEach(item => {
-              const historicalQty = getHistoricalQty ? getHistoricalQty(item) : null;
-              grid.appendChild(smBuildItemCard(item, smTypeClass(item.inventory_type), sharedSourceIds.has(item.id), group, { historicalQty }));
+              const cardOptions = getCardOptions ? getCardOptions(item) : {};
+              grid.appendChild(smBuildItemCard(item, smTypeClass(item.inventory_type), sharedSourceIds.has(item.id), group, cardOptions));
             });
             section.appendChild(grid);
           };
@@ -1102,15 +963,14 @@
           addSubSection(step.froms, 'Consumed', 'sm-tl-io-label--in', item => {
             if (!consumingStepData || !consumingStepData.actual_inputs) return null;
             const inp = consumingStepData.actual_inputs.find(i => i.inventory_item_id === item.id);
-            return inp ? `${smFmtQty(inp.quantity)}${inp.unit ? ' ' + inp.unit : ''}`.trim() : null;
+            return { historicalQty: inp ? `${smFmtQty(inp.quantity)}${inp.unit ? ' ' + inp.unit : ''}`.trim() : null };
           });
 
-          // Produced: look up qty in the item's own step_data actual_outputs by name
-          addSubSection(step.tos, 'Produced', 'sm-tl-io-label--out', item => {
-            if (!item.step_data || !item.step_data.actual_outputs) return null;
-            const out = item.step_data.actual_outputs.find(o => o.name === item.name);
-            return out ? `${smFmtQty(out.quantity)}${out.unit ? ' ' + out.unit : ''}`.trim() : null;
-          });
+          // Produced: the quantity the trace API matched to this item by output id
+          const producedLabels = smProducedLabels(step.tos);
+          addSubSection(step.tos, 'Produced', 'sm-tl-io-label--out', item => ({
+            ...smRecordedOutputOptions(item), displayName: producedLabels.get(item.id),
+          }));
 
           detailDiv.appendChild(section);
         });
@@ -1178,15 +1038,11 @@
     // One node per customer, however many invoices they hold.
     const salesById = new Map(sales.map(sale => [sale.id, sale]));
     const customers = new Map();
-    function customerKey(sale) {
-      const name = (sale.customer_name || sale.store_name || '').trim();
-      return 'customer:' + (sale.customer_id || (name ? name.toLowerCase() : 'unknown'));
-    }
     connections.forEach(conn => {
       if (conn.edge_type !== 'sale' || !itemById.has(conn.from_id)) return;
       const sale = salesById.get(conn.to_id);
       if (!sale) return;
-      const key = customerKey(sale);
+      const key = 'customer:' + (sale.customer_id || 'unknown');
       if (!customers.has(key)) {
         customers.set(key, {
           id: key,
@@ -1198,7 +1054,7 @@
       }
       const customer = customers.get(key);
       customer.lines.push({ unit: sale.unit, quantity: conn.quantity != null ? conn.quantity : sale.quantity });
-      customer.invoices.add(sale.invoice_number || sale.xero_invoice_id || sale.id);
+      customer.invoices.add(sale.xero_invoice_id || sale.id);
       customer.hasContact = customer.hasContact || !!(sale.customer_phone || sale.customer_email);
       addEdge(conn.from_id, key);
     });
@@ -1395,33 +1251,27 @@
       const process = exec ? allProcesses.find(p => p.id === exec.process_id) : null;
       const items = [...g.itemIds].map(id => itemMap.get(id)).filter(Boolean);
 
-      // Steps are derived from items: each non-raw item carries source_execution_id + source_step_name
-      // Group produced items by the step that created them within this execution
-      const stepMap = new Map();
-      items.forEach(item => {
-        if (item.source_execution_id !== eid) return;
-        const key = item.source_step_name || '';
-        if (!stepMap.has(key)) stepMap.set(key, { stepName: item.source_step_name || '', toIds: new Set(), fromIds: new Set() });
-        stepMap.get(key).toIds.add(item.id);
-      });
-
-      // Sort steps by earliest produced item position in all_items (creation order)
-      const steps = [...stepMap.values()]
-        .map(s => ({
-          stepName: s.stepName,
-          tos:   [...s.toIds].map(id => itemMap.get(id)).filter(Boolean),
-          froms: [], // derived below from step order — avoids synthetic connection noise
-        }))
+      // Recorded completion times establish step order in either trace direction.
+      const steps = smGroupProducedItems(items.filter(item => item.source_execution_id === eid))
         .sort((a, b) => {
+          const aCompleted = Date.parse(a.tos[0].step_data?.completed_at) || Infinity;
+          const bCompleted = Date.parse(b.tos[0].step_data?.completed_at) || Infinity;
           const aMin = Math.min(...a.tos.map(i => itemOrder.get(i.id) ?? Infinity));
           const bMin = Math.min(...b.tos.map(i => itemOrder.get(i.id) ?? Infinity));
-          return aMin - bMin;
+          return (aCompleted - bCompleted) || (aMin - bMin);
         });
+      const productionItems = steps.flatMap(step => step.tos);
 
       // Derive froms from step order: step[0] consumes external inputs; step[N] consumes step[N-1]'s outputs.
       // This removes synthetic raw→item edges that would otherwise appear as spurious inputs to every step.
-      const producedInExec = new Set(steps.flatMap(s => s.tos.map(i => i.id)));
+      const producedInExec = new Set(productionItems.map(item => item.id));
       steps.forEach((step, i) => {
+        const inputs = step.tos[0].step_data?.actual_inputs;
+        if (Array.isArray(inputs)) {
+          const inputIds = new Set(inputs.map(input => input?.inventory_item_id));
+          step.froms = items.filter(item => inputIds.has(item.id));
+          return;
+        }
         step.froms = i === 0
           ? items.filter(it => !producedInExec.has(it.id))   // items not produced by any step here
           : [...steps[i - 1].tos];                            // previous step's outputs
@@ -1429,9 +1279,8 @@
 
       groups.push({
         executionId: eid,
-        exec,
-        processId: exec ? exec.process_id : null,
-        processName: process ? process.name : (exec ? (exec.process_name || 'Unknown Process') : 'Unknown Process'),
+        processId: exec?.process_id || productionItems.find(item => item.step_data?.process_id)?.step_data.process_id,
+        processName: process?.name || exec?.process_name || productionItems.find(item => item.process_name)?.process_name || 'Unknown Process',
         executionDate: exec ? (exec.created_at || exec.started_at || null) : null,
         operator: exec ? (exec.completed_by || exec.created_by || null) : null,
         raws:   items.filter(it => it.inventory_type === 'raw_material'),
@@ -1451,15 +1300,61 @@
     return groups;
   }
 
+  function smGroupProducedItems(items) {
+    const steps = new Map();
+    items.forEach(item => {
+      const key = item.source_execution_step_id || item.id;
+      if (!steps.has(key)) steps.set(key, {
+        definitionId: item.step_data?.step_id || key,
+        stepNumber: item.step_data?.step_number,
+        stepName: item.source_step_name || '',
+        tos: [],
+      });
+      steps.get(key).tos.push(item);
+    });
+    return [...steps.values()];
+  }
+
+  /* ── Recorded output quantity (by output id, never by name) ─ */
+  // The trace API matches each produced item to the step's recorded output row by the
+  // output id (step_data.recorded_output). Looking it up by name here showed another
+  // output's quantity when two outputs shared a name, and nothing after a rename.
+  // A record with no output id (older records, Library stock) is shown as not linked,
+  // never guessed by name (wb NAMEID-SOURCEMAP-HISTORY).
+  function smRecordedOutputOptions(item) {
+    const rec = item && item.step_data ? item.step_data.recorded_output : null;
+    if (!rec?.matched) return { historicalQty: null, recordedUnmatched: true };
+    return { historicalQty: `${smFmtQty(rec.quantity)}${rec.unit ? ' ' + rec.unit : ''}`.trim() };
+  }
+
+  // Display labels for one step's produced items: the name, with "(1 of 2)" when two
+  // items share it, so a person can tell them apart. Keyed by item id; display only.
+  function smProducedLabels(items) {
+    const totals = new Map();
+    items.forEach(item => totals.set(item.name || '', (totals.get(item.name || '') || 0) + 1));
+    const seen = new Map();
+    const labels = new Map();
+    items.forEach(item => {
+      const name = item.name || '';
+      const total = totals.get(name);
+      if (total < 2) return;
+      seen.set(name, (seen.get(name) || 0) + 1);
+      labels.set(item.id, `${name || 'Unnamed'} (${seen.get(name)} of ${total})`);
+    });
+    return labels;
+  }
+
   /* ── Item card (used in timeline detail) ────────────────── */
   function smBuildItemCard(item, type, isShared, execGroup, options) {
-    const { historicalQty = null } = options || {};
+    const { historicalQty = null, recordedUnmatched = false, displayName = null } = options || {};
     const card = document.createElement('div');
     card.className = `sm-item-card sm-item-card--${type}${smIsCheckNeeded(item.id) ? ' sm-item-card--check' : ''}`;
     card.dataset.itemId = item.id;
 
     const currentQty = item.quantity != null ? `${smFmtQty(item.quantity)}${item.unit ? ' ' + item.unit : ''}` : null;
-    const displayQty = historicalQty !== null ? historicalQty : currentQty;
+    // Unmatched: say it's current stock, so it can't be read as a recorded quantity.
+    const displayQty = historicalQty !== null ? historicalQty
+      : (recordedUnmatched && currentQty ? `${currentQty} in stock` : currentQty);
     const qty = displayQty;
     // batch_id (production batch, from the step's "Batch number" compliance/traceability
     // prompt) takes precedence over supplier_batch_number (raw-material supplier lot code)
@@ -1485,6 +1380,9 @@
     if (historicalQty !== null) {
       rows.push(['Recorded qty', historicalQty, false]);
       if (currentQty && currentQty !== historicalQty) rows.push(['Current stock', currentQty, false]);
+    } else if (recordedUnmatched) {
+      rows.push(['Recorded qty', 'Not linked to a step output', false]);
+      if (currentQty) rows.push(['Current stock', currentQty, false]);
     } else if (currentQty) {
       rows.push(['Quantity', currentQty, false]);
     }
@@ -1522,7 +1420,7 @@
     // nosemgrep: innerhtml-template-literal -- audited: all dynamic values here go through smEsc()
     card.innerHTML = `
       <div class="sm-item-card__header">
-        <span class="sm-item-card__name">${smEsc(item.name || item.expired_raw_material_name || 'Unnamed')}</span>
+        <span class="sm-item-card__name">${smEsc(displayName || item.name || item.expired_raw_material_name || 'Unnamed')}</span>
         <span class="sm-type-badge sm-type-badge--${type}">${smTypeLabelShort(item.inventory_type)}</span>
       </div>
       ${summary ? `<div class="sm-item-card__summary">${smEsc(summary)}</div>` : ''}
@@ -1916,7 +1814,7 @@
       const title = document.createElement('strong');
       title.textContent = sale.name || 'Sale';
       const meta = document.createElement('span');
-      const invoice = sale.invoice_number || sale.xero_invoice_id || 'Xero invoice';
+      const invoice = sale.invoice_number || 'Invoice number not recorded';
       const customer = sale.customer_name ? ' · ' + sale.customer_name : '';
       const saleDate = sale.sale_date ? ' · ' + smFmtDate(sale.sale_date) : '';
       // Plan 1.1: a pre-sale (filled from a batch made after the invoice) is normal; say so.
@@ -1982,22 +1880,19 @@
   }
 
   function smRecallUniqueCustomerCount(sales) {
-    return new Set(sales.map(sale => {
-      const name = (sale.customer_name || sale.store_name || '').trim().toLowerCase();
-      return sale.customer_id || (name ? 'name:' + name : null);
-    }).filter(Boolean)).size;
+    return new Set(sales.map(sale => sale.customer_id).filter(Boolean)).size;
   }
 
   function smRecallCustomerCountText(sales) {
     const count = smRecallUniqueCustomerCount(sales);
-    const unknownLines = sales.filter(sale => !sale.customer_id && !(sale.customer_name || sale.store_name || '').trim()).length;
+    const unknownLines = sales.filter(sale => !sale.customer_id).length;
     const parts = [`${count} ${count === 1 ? 'customer' : 'customers'}`];
     if (unknownLines) parts.push(`${unknownLines} sale${unknownLines === 1 ? '' : 's'} without customer details`);
     return parts.join(' · ');
   }
 
   function smRecallExportBaseName(root) {
-    const batch = root.batch_id || root.supplier_batch_number || root.id || 'batch';
+    const batch = root.batch_id || root.supplier_batch_number || 'batch';
     return `recall-${String(batch).replace(/[^a-z0-9_-]+/gi, '-')}`;
   }
 
@@ -2134,35 +2029,38 @@
 
     const byWorkflow = new Map();
     groups.forEach(group => {
-      const name = group.processName || 'Unknown workflow';
-      if (!byWorkflow.has(name)) byWorkflow.set(name, []);
-      byWorkflow.get(name).push(group);
+      const id = group.processId || group.executionId;
+      if (!byWorkflow.has(id)) byWorkflow.set(id, []);
+      byWorkflow.get(id).push(group);
     });
-    byWorkflow.forEach((workflowGroups, workflow) => {
-      // Columns follow the workflow's own step order, so the terminal step is on the far
-      // right. Step numbers come from the execution; a step with none keeps its arrival order.
-      const stepNumberOf = (group, name) => {
-        const recorded = ((group.exec && group.exec.execution_steps) || []).find(step => step.step_name === name);
-        return recorded && recorded.step_number != null ? Number(recorded.step_number) : null;
-      };
-      const firstNumber = new Map();
+    byWorkflow.forEach(workflowGroups => {
+      const definitions = new Map();
       workflowGroups.forEach(group => group.steps.forEach(step => {
-        const number = stepNumberOf(group, step.stepName);
-        if (number != null) firstNumber.set(step.stepName, Math.min(firstNumber.get(step.stepName) ?? Infinity, number));
+        if (!definitions.has(step.definitionId)) definitions.set(step.definitionId, step);
       }));
-      const stepNames = [...new Set(workflowGroups.flatMap(group => group.steps.map(step => step.stepName).filter(Boolean)))]
-        .sort((a, b) => (firstNumber.get(a) ?? Infinity) - (firstNumber.get(b) ?? Infinity));
-      const terminalStep = stepNames[stepNames.length - 1];
+      const columns = [...definitions.values()]
+        .sort((a, b) => (a.stepNumber ?? Infinity) - (b.stepNumber ?? Infinity));
+      const terminalId = columns[columns.length - 1]?.definitionId;
+      const labels = columns.map(step => step.stepName || 'Production step');
+      const labelCounts = new Map();
+      labels.forEach(label => labelCounts.set(label, (labelCounts.get(label) || 0) + 1));
       const batchCodeOf = item => item.batch_id || item.supplier_batch_number;
       const section = document.createElement('section');
       section.className = 'sm-recall-workflow';
       const heading = document.createElement('h2');
-      heading.textContent = workflow;
+      heading.textContent = workflowGroups[0].processName;
       section.appendChild(heading);
       const table = document.createElement('table');
       table.className = 'sm-table sm-recall-table';
       const head = table.createTHead().insertRow();
-      ['Batch code', ...stepNames].forEach(label => {
+      const labelSeen = new Map();
+      const stepLabels = labels.map(label => {
+        const total = labelCounts.get(label);
+        if (total < 2) return label;
+        labelSeen.set(label, (labelSeen.get(label) || 0) + 1);
+        return `${label} (${labelSeen.get(label)} of ${total})`;
+      });
+      ['Batch code', ...stepLabels].forEach(label => {
         const cell = document.createElement('th');
         cell.textContent = label;
         head.appendChild(cell);
@@ -2170,20 +2068,22 @@
       const body = table.createTBody();
       workflowGroups.forEach(group => {
         const row = body.insertRow();
+        const stepsByDefinition = new Map(group.steps.map(step => [step.definitionId, step]));
         // The batch code identifies the finished lot, so read it from the terminal step first.
-        const terminal = group.steps.find(candidate => candidate.stepName === terminalStep);
+        const terminal = stepsByDefinition.get(terminalId);
         const codes = [...new Set((terminal ? terminal.tos : group.steps.flatMap(step => step.tos)).map(batchCodeOf).filter(Boolean))];
         row.insertCell().textContent = codes.join(', ') || '—';
-        stepNames.forEach(name => {
-          const step = group.steps.find(candidate => candidate.stepName === name);
+        columns.forEach(column => {
+          const step = stepsByDefinition.get(column.definitionId);
           const cell = row.insertCell();
           if (!step) {
             cell.textContent = '—';
             return;
           }
-          const outputs = [...new Set(step.tos.map(item => item.name).filter(Boolean))].join(', ');
+          const outputs = [...new Map(step.tos.map(item => [item.source_output_id || item.id, item])).values()];
+          const outputLabels = smProducedLabels(outputs);
           const output = document.createElement('span');
-          output.textContent = outputs || 'Recorded';
+          output.textContent = outputs.map(item => outputLabels.get(item.id) || item.name || 'Unnamed').join(', ');
           cell.appendChild(output);
           const when = step.tos[0]?.step_data?.completed_at;
           if (when) {
@@ -2256,7 +2156,7 @@
     sales.forEach(sale => {
       const row = body.insertRow();
       const invoiceCell = row.insertCell();
-      const invoice = sale.invoice_number || sale.xero_invoice_id || '—';
+      const invoice = sale.invoice_number || 'Invoice number not recorded';
       invoiceCell.textContent = invoice;
       if (sale.trace_item_ids && sale.trace_item_ids.length) {
         const traceButton = document.createElement('button');
@@ -2293,7 +2193,8 @@
       const response = await fetch(`/api/crm/invoices/${encodeURIComponent(invoiceId)}/trace-items`, { headers: smCsrfHeader() });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const invoice = await response.json();
-      await smTraceRecallItems(invoice.inventory_item_ids || [], invoice.invoice_number || invoiceId);
+      const number = invoice.invoice_number;
+      await smTraceRecallItems(invoice.inventory_item_ids || [], number && number !== invoiceId ? number : 'with no number');
     } catch (error) {
       console.error('[sourcemap] invoice lookup failed', error);
       const area = document.getElementById('sm-trace-area');
@@ -2354,7 +2255,7 @@
     const byKey = new Map();
     sales.forEach(sale => {
       const name = (sale.customer_name || sale.store_name || '').trim();
-      const key = sale.customer_id || (name ? 'name:' + name.toLowerCase() : 'unknown');
+      const key = sale.customer_id || 'unknown';
       if (!byKey.has(key)) {
         byKey.set(key, { name: name || 'Customer not recorded', primary: '', phone: '', email: '', address: '', quantities: new Map(), invoices: new Set(), dates: new Set(), preSold: false });
       }
@@ -2365,7 +2266,7 @@
       customer.phone = customer.phone || sale.customer_phone || '';
       customer.email = customer.email || sale.customer_email || '';
       customer.address = customer.address || sale.customer_address || '';
-      customer.invoices.add(sale.invoice_number || sale.xero_invoice_id || 'Invoice not recorded');
+      customer.invoices.add(sale.invoice_number || 'Invoice number not recorded');
       if (sale.sale_date) customer.dates.add(smFmtDate(sale.sale_date));
       customer.preSold = customer.preSold || sale.pre_sold;
     });
@@ -2477,7 +2378,7 @@
       trace.style.setProperty('--sm-trace-depth', String(depth));
       trace.textContent = '↳ Sale · ' + (sale.name || 'Xero sale');
       row.appendChild(trace);
-      appendCell(row, sale.invoice_number || sale.xero_invoice_id || 'Xero invoice');
+      appendCell(row, sale.invoice_number || 'Invoice number not recorded');
       appendCell(row, sale.sale_date ? smFmtDate(sale.sale_date) : '—');
       const quantity = allocation.quantity != null ? allocation.quantity : sale.quantity;
       appendCell(row, quantity != null ? (smFmtQty(quantity) + ' ' + (sale.unit || '')).trim() : '—');
@@ -2655,71 +2556,6 @@
     if (closeBtn) closeBtn.addEventListener('click', smCloseBatchModal);
   }
 
-  function smBuildActivityGroups(execs) {
-    return execs
-      .map(exec => {
-        const process = allProcesses.find(p => p.id === exec.process_id);
-        const execItems = allInventoryForSearch.filter(it => it.source_execution_id === exec.id);
-
-        const stepMap = new Map();
-        execItems.forEach(item => {
-          const key = item.source_step_name || '';
-          if (!stepMap.has(key)) stepMap.set(key, { stepName: key, tos: [], froms: [] });
-          stepMap.get(key).tos.push(item);
-        });
-
-        return {
-          executionId: exec.id,
-          exec,
-          processName: process ? process.name : (exec.process_name || 'Unknown Process'),
-          executionDate: exec.created_at || exec.started_at || null,
-          operator: exec.completed_by || exec.created_by || null,
-          steps: [...stepMap.values()],
-        };
-      })
-      .filter(g => g.steps.length > 0)
-      .sort((a, b) => {
-        if (!a.executionDate) return 1;
-        if (!b.executionDate) return -1;
-        return new Date(a.executionDate) - new Date(b.executionDate);
-      });
-  }
-
-  function smRenderActivityLog(execs, context) {
-    const area = document.getElementById('sm-trace-area');
-    if (!area) return;
-    area.innerHTML = '';
-
-    const groups = smBuildActivityGroups(execs);
-    const stepTotal = groups.reduce((t, g) => t + g.steps.length, 0);
-
-    const header = document.createElement('div');
-    header.className = 'sm-impact-header';
-    // nosemgrep: innerhtml-template-literal -- audited: all dynamic values here go through smEsc()
-    header.innerHTML = `
-      <div class="sm-impact-header__left">
-        <div class="sm-impact-header__name">
-          <span class="sm-type-badge sm-type-badge--wip">${smEsc(context.type === 'operator' ? 'Operator' : 'Activity')}</span>
-          <span class="sm-impact-header__item-name">${smEsc(context.label)}</span>
-        </div>
-        <div class="sm-impact-header__stats">
-          <span class="sm-impact-stat">${execs.length} execution${execs.length !== 1 ? 's' : ''}</span>
-          ${stepTotal ? `<span class="sm-impact-stat">${stepTotal} step${stepTotal !== 1 ? 's' : ''}</span>` : ''}
-        </div>
-      </div>
-      <button class="sm-trace-clear" data-action="smClearTrace">← Back to browse</button>
-    `;
-    area.appendChild(header);
-
-    if (!groups.length) {
-      // nosemgrep: insertadjacenthtml -- audited: smEmptyState() only ever receives a static string literal here
-      area.insertAdjacentHTML('beforeend', smEmptyState('No production activity found.'));
-      return;
-    }
-
-    area.appendChild(smBuildInlineActivityTimeline(execs));
-  }
-
   /* ── Controls binding ───────────────────────────────────── */
   function smBindControls() {
     // View toggle: timeline | map | table | recall
@@ -2751,7 +2587,11 @@
           if (tableWrap) tableWrap.style.display = 'none';
           if (recallWrap) recallWrap.style.display = 'none';
 
+          // No result yet but an item is being traced (still loading, or a temporal
+          // replay): trace it again in this view rather than dropping to the browse grid,
+          // which hid these controls for good once the trace landed.
           if (lastTraceResult) smRenderTrace(lastTraceResult);
+          else if (tracedItemId) smTraceItem(tracedItemId, tracedItemName, tracedItemBatch);
           else smRenderBrowseGrid();
         }
       });
