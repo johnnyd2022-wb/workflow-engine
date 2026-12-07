@@ -416,7 +416,13 @@ def record_customer_return():
     """GL-P01b: record what physically came back. Only this moves stock; a credit note never does."""
     from datetime import date
 
-    from app.features.crm.services.sales_returns import ReturnConflictError, ReturnError, record_return, serialise
+    from app.features.crm.services.sales_returns import (
+        ReturnConflictError,
+        ReturnError,
+        ReturnNeedsCustomerError,
+        record_return,
+        serialise,
+    )
 
     data = read_json(ServicePayload).model_dump()
     ids = {}
@@ -424,6 +430,7 @@ def record_customer_return():
         ("credit_note_line_id", "Credit note line not found"),
         ("allocation_id", "Sale line not found"),
         ("location_id", "Stock area not found"),
+        ("contact_id", "Customer not found"),
     ):
         ids[key] = None
         if data.get(key) not in (None, ""):
@@ -449,11 +456,15 @@ def record_customer_return():
             location_id=ids["location_id"],
             product_name=data.get("product_name") if isinstance(data.get("product_name"), str) else None,
             unit=data.get("unit") if isinstance(data.get("unit"), str) else None,
+            contact_id=ids["contact_id"],
         )
         session.commit()
     except LookupError as e:
         session.rollback()
         return jsonify({"error": str(e)}), 404
+    except ReturnNeedsCustomerError as e:
+        session.rollback()
+        return jsonify({"error": str(e), "needs_customer": True, "customer_choices": e.choices}), 409
     except ReturnConflictError as e:
         session.rollback()
         return jsonify({"error": str(e)}), 409

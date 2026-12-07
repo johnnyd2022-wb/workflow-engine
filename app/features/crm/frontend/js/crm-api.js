@@ -20,9 +20,11 @@ window.CRMAPI = (function () {
 
     if (!res.ok) {
       let errMsg = `HTTP ${res.status}`;
-      try { const e = await res.json(); errMsg = e.error || e.message || errMsg; } catch (_) {}
+      let body = null;
+      try { body = await res.json(); errMsg = body.error || body.message || errMsg; } catch (_) {}
       const err = new Error(errMsg);
       err.status = res.status;
+      err.body = body;
       throw err;
     }
 

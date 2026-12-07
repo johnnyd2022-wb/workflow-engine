@@ -602,6 +602,8 @@ class XeroSyncService:
                         xero_id,
                         number=getattr(remote, "credit_note_number", None),
                         contact=getattr(getattr(remote, "contact", None), "name", None),
+                        # The customer by identity (wb NAMEID-RETURN-CONTACT); the name is display only.
+                        xero_contact_id=_contact_id(getattr(remote, "contact", None)),
                         date=getattr(remote, "date", None),
                         status=status,
                         total=getattr(remote, "total", None) or 0,
@@ -1002,6 +1004,12 @@ def _allocated_invoice_ids(credit_note) -> list[str]:
         if invoice_id:
             ids.add(str(invoice_id))
     return sorted(ids)
+
+
+def _contact_id(contact) -> str | None:
+    """Xero's ContactID of a synced record's contact, as stored on ``xero_contacts.xero_contact_id``."""
+    value = getattr(contact, "contact_id", None)
+    return str(value)[:100] if value else None
 
 
 def _credit_note_raw_fields(credit_note) -> dict:
