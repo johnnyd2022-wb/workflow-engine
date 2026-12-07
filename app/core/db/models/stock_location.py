@@ -74,6 +74,10 @@ class StockTransfer(TenantScoped, Base):
     """Part of a lot moved to another location, as a new lot with the same lineage."""
 
     __tablename__ = "stock_transfers"
+    __table_args__ = (
+        Index("ix_stock_transfers_org_from_item", "org_id", "from_item_id"),
+        Index("ix_stock_transfers_org_to_item", "org_id", "to_item_id"),
+    )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     from_item_id = Column(UUID(as_uuid=True), ForeignKey("inventory_items.id", ondelete="RESTRICT"), nullable=False)

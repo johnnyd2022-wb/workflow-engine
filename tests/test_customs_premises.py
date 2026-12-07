@@ -84,6 +84,15 @@ def test_multiple_licences_at_one_site_have_explicit_nonoverlapping_areas(db, wo
     assert premises.licence_for_area(db, orgs[0].id, sites[0].id, shop.id, date(2026, 9, 29)).id == second.id
 
 
+def test_a_stocktake_writeoff_place_cannot_receive_customs_coverage(db, world):
+    orgs, sites, _, shop = world
+    shop.system_kind = "stocktake_loss"
+    db.flush()
+    licence = premises.add_licence(db, orgs[0].id, licence_data())
+    with pytest.raises(ValueError, match="Choose a location at the selected site"):
+        premises.add_coverage(db, orgs[0].id, coverage_data(licence, sites[0], location_id=str(shop.id)))
+
+
 def test_dates_are_inclusive_and_coverage_can_change_without_overlap(db, world):
     orgs, sites, _, _ = world
     first = premises.add_licence(db, orgs[0].id, licence_data(valid_until="2026-06-30"))

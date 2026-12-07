@@ -33,6 +33,13 @@ def test_backfill_marks_only_unambiguous_system_places_and_round_trips(db, monke
                     " location_id uuid, reason text NOT NULL)"
                 )
             )
+            connection.execute(
+                text("CREATE TABLE stock_transfers(org_id uuid NOT NULL, from_item_id uuid, to_item_id uuid)")
+            )
+            connection.execute(
+                text("CREATE TABLE audit_logs(org_id uuid NOT NULL, entity_id uuid, entity text, action text)")
+            )
+            connection.execute(text("CREATE TABLE customs_coverage(org_id uuid NOT NULL, location_id uuid)"))
             places = {}
 
             def place(key, org, name, inside=False, reasons=()):
@@ -57,6 +64,17 @@ def test_backfill_marks_only_unambiguous_system_places_and_round_trips(db, monke
             place("d_two", d, LOSS, reasons=["unexplained_loss"])
             place("e_unused", e, LOSS)  # never written to by a stocktake
             place("e_wrong", e, REMOVED, reasons=["unexplained_loss"])  # the other kind's reason
+            manual, covered = uuid4(), uuid4()
+            place("manual", manual, LOSS, reasons=["unexplained_loss"])
+            place("covered", covered, REMOVED, reasons=["removed_unrecorded"])
+            connection.execute(
+                text("INSERT INTO audit_logs VALUES (:org, :loc, 'stock_location', 'create')"),
+                [{"org": manual, "loc": places["manual"]}, {"org": manual, "loc": places["a_loss"]}],
+            )
+            connection.execute(
+                text("INSERT INTO customs_coverage VALUES (:org, :loc)"),
+                [{"org": covered, "loc": places["covered"]}, {"org": covered, "loc": places["a_removed"]}],
+            )
 
             ops = Operations(MigrationContext.configure(connection))
             monkeypatch.setattr(schema_rev, "op", ops)
@@ -80,6 +98,8 @@ def test_backfill_marks_only_unambiguous_system_places_and_round_trips(db, monke
                 "d_two": None,
                 "e_unused": None,
                 "e_wrong": None,
+                "manual": None,
+                "covered": None,
             }
             # One place of each kind per organisation, and never inside the licensed area.
             with pytest.raises(IntegrityError), connection.begin_nested():

@@ -178,12 +178,13 @@
       var pos = await api('GET', '/api/core/stock-position');
       var wrap = $('[data-st-position]');
       wrap.replaceChildren();
-      var lots = pos.places.reduce(function (total, place) { return total + place.lots.length; }, 0);
-      setFigure('lines', String(lots), lots ? plural(lots, 'line', 'lines') .replace(/^\d+ /, '') + ' in ' + plural(pos.places.length, 'place', 'places') : 'Nothing finished or in progress');
-      if (!pos.places.length) { wrap.append(el('p', { className: 'st-hint', text: 'No finished goods or work in progress on hand.' })); return; }
+      var places = pos.places.filter(function (place) { return !place.system_place; });
+      var lots = places.reduce(function (total, place) { return total + place.lots.length; }, 0);
+      setFigure('lines', String(lots), lots ? plural(lots, 'line', 'lines') .replace(/^\d+ /, '') + ' in ' + plural(places.length, 'place', 'places') : 'Nothing finished or in progress');
+      if (!places.length) { wrap.append(el('p', { className: 'st-hint', text: 'No finished goods or work in progress on hand.' })); return; }
       // A batch column of dashes says nothing; show it only when some lot has a batch.
-      var hasBatch = pos.places.some(function (place) { return place.lots.some(function (lot) { return lot.batch; }); });
-      pos.places.forEach(function (place) {
+      var hasBatch = places.some(function (place) { return place.lots.some(function (lot) { return lot.batch; }); });
+      places.forEach(function (place) {
         var area = labels.controlled_area || 'controlled area';
         wrap.append(el('h3', { className: 'st-place-title', text: place.name + (place.inside_licensed_area ? '' : ' (outside the ' + area + ')') +
           (labels.measure ? ' · ' + place.total_measure + ' ' + labels.measure : '') }));
@@ -333,7 +334,7 @@
         var quantity = el('input', { type: 'number', min: '0', step: line.whole_units ? '1' : 'any', value: qty || '', 'aria-label': 'Quantity' });
         var place = el('select', { 'aria-label': 'Place' }, [el('option', { value: '', text: 'Where?' })].concat(current.places
           .filter(function (p) { return p.id !== line.place_id; })
-          .map(function (p) { return el('option', { value: p.id, text: p.name + (p.inside_licensed_area ? '' : ' (outside)') }); })));
+          .map(function (p) { return el('option', { value: p.id, text: p.picker_label }); })));
         var when = el('input', { type: 'date', 'aria-label': 'Date it happened', max: new Date().toISOString().slice(0, 10) });
         var note = el('input', { type: 'text', maxlength: '500', placeholder: 'Note', 'aria-label': 'Note' });
         var remove = el('button', { type: 'button', className: 'st-remove', 'aria-label': 'Remove this reason', text: '×' });

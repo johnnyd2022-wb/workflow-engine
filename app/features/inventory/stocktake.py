@@ -49,7 +49,7 @@ from uuid import UUID
 
 from flask import Blueprint, Response, g, jsonify, render_template, request
 from pydantic import Field, StringConstraints
-from sqlalchemy import and_, func, text
+from sqlalchemy import and_, func
 from sqlalchemy.exc import IntegrityError
 
 from app.core.db import db_session
@@ -62,7 +62,7 @@ from app.core.db.models.organisation import Organisation
 from app.core.db.models.process import Process
 from app.core.db.models.stock_location import STOCKTAKE_LOSS, STOCKTAKE_REMOVED, StockLocation
 from app.core.db.models.stocktake import Stocktake, StocktakeLine, StocktakeResolution
-from app.core.db.repositories.inventory_repo import InventoryRepository
+from app.core.db.repositories.inventory_repo import InventoryRepository, linked_stock_lots, physical_stock_predicate
 from app.core.db.repositories.wastage_repo import WastageRepository
 from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
 from app.core.security.permissions import requires_auth
@@ -253,6 +253,8 @@ def position_csv(position: dict) -> str:
         header += ["Detail", labels["measure"]]
     w.writerow(header)
     for place in position["places"]:
+        if place["system_place"]:
+            continue
         for lot in place["lots"]:
             row = [
                 _cell(place["name"]),
@@ -295,6 +297,7 @@ def start_stocktake(session, org_id: UUID, counted_on: date, kind: str, location
         InventoryItem.org_id == org_id,
         InventoryItem.inventory_type.in_(_COUNTED_TYPES),
         InventoryItem.quantity > 0,
+        physical_stock_predicate(),
     )
     if location_id is not None:
         query = query.filter(InventoryItem.location_id == location_id)
@@ -396,25 +399,6 @@ def _system_place(session, org_id: UUID, kind: str, label: str) -> StockLocation
     return loc
 
 
-def _linked_lots(session, org_id: UUID, item_id: UUID) -> set:
-    """Every lot joined to this one by recorded moves (StockTransfer), either way and transitively."""
-    rows = session.execute(
-        text("""
-            WITH RECURSIVE linked(id) AS (
-                SELECT CAST(:item_id AS uuid)
-                UNION
-                SELECT CASE WHEN t.from_item_id = l.id THEN t.to_item_id ELSE t.from_item_id END
-                FROM stock_transfers t
-                JOIN linked l ON l.id IN (t.from_item_id, t.to_item_id)
-                WHERE t.org_id = :org_id
-            )
-            SELECT id FROM linked WHERE id <> CAST(:item_id AS uuid)
-        """),
-        {"org_id": org_id, "item_id": item_id},
-    )
-    return {row[0] for row in rows}
-
-
 def _parse_parts(line: StocktakeLine, parts: list[dict], variance: Decimal) -> list:
     allowed = SHORTFALL_REASONS if variance < 0 else SURPLUS_REASONS
     cleaned = []
@@ -463,19 +447,28 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
     cleaned = _parse_parts(line, parts, variance)
     known = _locations(session, org_id)
     item = session.get(InventoryItem, line.inventory_item_id)
-    # The same stock at other places, for "returned": lots joined to this one by recorded moves.
-    linked = _linked_lots(session, org_id, item.id)
     siblings: dict = {}
-    lots = (
-        session.query(InventoryItem)
-        .filter(InventoryItem.org_id == org_id, InventoryItem.id.in_(linked))
-        .order_by(InventoryItem.created_at.asc(), InventoryItem.id.asc())
-        .all()
-        if linked
-        else []
-    )
-    for lot in lots:
-        siblings.setdefault(lot.location_id, []).append(lot)
+    return_places = {loc_id for reason, _, _, loc_id, _ in cleaned if reason == "returned" and loc_id is not None}
+    if return_places:
+        linked = linked_stock_lots(session, org_id, item.id)
+        lots = (
+            session.query(InventoryItem)
+            .filter(
+                InventoryItem.org_id == org_id,
+                InventoryItem.id.in_(linked),
+                InventoryItem.location_id.in_(return_places),
+                InventoryItem.quantity > 0,
+            )
+            .order_by(InventoryItem.created_at.asc(), InventoryItem.id.asc())
+            .all()
+        )
+        for lot in lots:
+            siblings.setdefault(lot.location_id, []).append(lot)
+    # Acquire any new system places before stock locks and in the same order in every request.
+    writeoff_reasons = {reason for reason, *_ in cleaned if reason in SYSTEM_PLACES}
+    writeoff_places = {
+        reason: _system_place(session, org_id, *SYSTEM_PLACES[reason]) for reason in sorted(writeoff_reasons)
+    }
     repo = InventoryRepository(session)
     records = []
     investigating = False
@@ -483,7 +476,7 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
         occurred = occurred or today
         if occurred > today:
             raise ValueError("Dates can't be in the future")
-        if loc_id is not None and loc_id not in known:
+        if loc_id is not None and (loc_id not in known or known[loc_id].system_kind):
             raise ValueError("Unknown place")
         res = StocktakeResolution(
             org_id=org_id,
@@ -505,13 +498,21 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
             res.location_id = loc_id
             res.dutiable = transfer.direction == "out"
         elif reason in ("removed_unrecorded", "unexplained_loss"):
-            kind, label = SYSTEM_PLACES[reason]
-            place = _system_place(session, org_id, kind, label)
-            repo.move_lot(
-                org_id, item.id, qty, place.id, occurred, note or f"{label} (stocktake)", user_id, commit=False
+            place = writeoff_places[reason]
+            _kind, label = SYSTEM_PLACES[reason]
+            _new, transfer = repo.move_lot(
+                org_id,
+                item.id,
+                qty,
+                place.id,
+                occurred,
+                note or f"{label} (stocktake)",
+                user_id,
+                commit=False,
+                stocktake_writeoff=True,
             )
             res.location_id = place.id
-            res.dutiable = True
+            res.dutiable = transfer.direction == "out"
             res.raise_with_customs = reason == "unexplained_loss"
         elif reason == "broken":
             wastage = WastageRepository(session).create_wastage_record(
@@ -545,19 +546,28 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
         elif reason == "returned":
             if loc_id is None:
                 raise ValueError("Say where the stock came back from")
-            source = next((lot for lot in siblings.get(loc_id, ()) if _d(lot.quantity) >= qty), None)
-            if source is None:
+            sources = siblings.get(loc_id, ())
+            if sum(_d(lot.quantity) for lot in sources) < qty:
                 raise ValueError("That place doesn't hold enough of this batch to have returned it")
-            repo.move_lot(
-                org_id,
-                source.id,
-                qty,
-                item.location_id,
-                occurred,
-                note or "Returned (stocktake)",
-                user_id,
-                commit=False,
-            )
+            remaining = qty
+            for source in sources:
+                amount = min(remaining, _d(source.quantity))
+                if amount <= 0:
+                    continue
+                repo.move_lot(
+                    org_id,
+                    source.id,
+                    amount,
+                    item.location_id,
+                    occurred,
+                    note or "Returned (stocktake)",
+                    user_id,
+                    commit=False,
+                    stocktake_return=True,
+                )
+                remaining -= amount
+                if not remaining:
+                    break
             res.location_id = loc_id
             res.raise_with_customs = True  # possible credit if duty was paid when it left
         else:  # removal_not_happened | under_recorded | unexplained_gain
@@ -584,6 +594,8 @@ def serialise(session, stocktake: Stocktake) -> dict:
     )
     locations = _locations(session, stocktake.org_id)
     labels = place_labels(session, stocktake.org_id, locations)
+    pickable = {loc_id: loc for loc_id, loc in locations.items() if not loc.system_kind}
+    picker_labels = place_labels(session, stocktake.org_id, pickable, outside_suffix=" (outside)")
     resolutions: dict = {}
     line_ids = [ln.id for ln, _ in rows]
     if line_ids:
@@ -654,9 +666,13 @@ def serialise(session, stocktake: Stocktake) -> dict:
         "labels": stock_measures.labels(session, stocktake.org_id),
         "lines": out_lines,
         "places": [
-            {"id": str(loc.id), "name": labels[loc.id], "inside_licensed_area": bool(loc.inside_licensed_area)}
-            for loc in sorted(locations.values(), key=lambda x: labels[x.id].lower())
-            if not loc.system_kind  # the stocktake's own write-off places aren't somewhere to pick
+            {
+                "id": str(loc.id),
+                "name": labels[loc.id],
+                "picker_label": picker_labels[loc.id],
+                "inside_licensed_area": bool(loc.inside_licensed_area),
+            }
+            for loc in sorted(pickable.values(), key=lambda loc: picker_labels[loc.id].casefold())
         ],
         "summary": {
             "lines": len(out_lines),

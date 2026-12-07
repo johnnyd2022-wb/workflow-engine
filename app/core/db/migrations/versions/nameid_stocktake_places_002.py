@@ -7,10 +7,10 @@ Create Date: 2026-12-07
 Data only (the schema is ``nameid_stocktake_places_001``). A legacy place gets its
 ``system_kind`` **only where it is unambiguously the one the stocktake made**: its name is exactly
 the stocktake's name for that kind, it is outside the licensed area, at least one stocktake
-resolution of that kind's reason points at it and no resolution of any other reason does, and it
-is the only place in its organisation meeting all of that. Anything else stays NULL; the next
-write-off of that kind creates a proper system place, and existing stock is not moved. Nothing is
-guessed.
+resolution of that kind's reason points at it and no resolution of any other reason does, it has
+neither a manual-creation audit event nor Customs coverage, and it is the only place in its
+organisation meeting all of that. Anything else stays NULL; existing stock is never moved.
+Older records rely on the audit log having recorded manual creation.
 
 Idempotent (only rows still NULL are considered) and reversible: every row it marks is recorded in
 ``nameid_stocktake_places_backfill``; the downgrade clears ``system_kind`` on exactly those rows
@@ -62,6 +62,15 @@ def upgrade() -> None:
                 JOIN k ON loc.name = k.name
                 WHERE loc.inside_licensed_area = false
                   AND loc.system_kind IS NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM audit_logs a
+                      WHERE a.org_id = loc.org_id AND a.entity_id = loc.id
+                        AND a.entity = 'stock_location' AND a.action = 'create'
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM customs_coverage cov
+                      WHERE cov.org_id = loc.org_id AND cov.location_id = loc.id
+                  )
                   AND EXISTS (
                       SELECT 1 FROM stocktake_resolutions r
                       WHERE r.org_id = loc.org_id AND r.location_id = loc.id AND r.reason = k.reason

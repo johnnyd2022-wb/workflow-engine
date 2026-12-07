@@ -2,10 +2,14 @@
 
 import csv
 import io
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from decimal import Decimal
+from threading import Barrier, current_thread
+from uuid import UUID
 
 import pytest
+from sqlalchemy.orm import Session
 
 from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.inventory_movement import InventoryMovement
@@ -13,6 +17,7 @@ from app.core.db.models.inventory_wastage import InventoryWastage
 from app.core.db.models.stock_location import StockLocation
 from app.core.db.models.stocktake import Stocktake, StocktakeLine, StocktakeResolution
 from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
+from app.core.security.tenant_scope import unscoped
 from app.features.compliant.models.excise import ExciseLodgement
 from app.features.compliant.modules.nz_alcohol import excise
 from app.features.compliant.modules.nz_alcohol.module import stocktake_alerts
@@ -519,6 +524,111 @@ def test_returned_stock_never_comes_from_an_unlinked_lot_with_the_same_name_and_
     assert db.get(InventoryItem, stranger.id).quantity == Decimal("6")
 
 
+@pytest.mark.parametrize("split", [False, True])
+def test_stocktake_returns_stock_after_multiple_moves(st, split):
+    db, org, client, repo = (st[key] for key in ("db", "org", "client", "repo"))
+    depot = StockLocation(org_id=org.id, name="Depot", inside_licensed_area=False)
+    db.add(depot)
+    db.commit()
+    original = st["lot"]("VAT44", 50)
+    car_lot, _ = repo.move_lot(org.id, original.id, "6", st["car"].id, TODAY)
+    first, _ = repo.move_lot(org.id, car_lot.id, "3" if split else "6", depot.id, TODAY)
+    second = None
+    if split:
+        first.name = "First fragment"
+        db.commit()
+        second, _ = repo.move_lot(org.id, car_lot.id, "3", depot.id, TODAY)
+
+    body = _count(client, _start(client), {(MAIN, "VAT44"): "49"})
+    resp = client.post(
+        f"/api/core/stocktakes/{body['id']}/lines/{_line(body, 'VAT44')['id']}/resolve",
+        json={"reasons": [{"reason": "returned", "quantity": "5", "location_id": str(depot.id)}]},
+    )
+    assert resp.status_code == 200, resp.get_json()
+    db.expire_all()
+    assert original.quantity == Decimal("46" if split else "49")
+    assert first.quantity == Decimal(0 if split else 1)
+    if second is not None:
+        assert second.quantity == Decimal(1)
+    assert sum(
+        item.quantity
+        for item in db.query(InventoryItem).filter(InventoryItem.org_id == org.id, InventoryItem.location_id.is_(None))
+    ) == Decimal(49)
+
+
+def test_written_off_stock_stays_out_of_the_next_count_and_position_csv(st):
+    db, org, client = (st[key] for key in ("db", "org", "client"))
+    original = st["lot"]("VAT44", 50)
+    body = _count(client, _start(client), {(MAIN, "VAT44"): "45"})
+    line_url = f"/api/core/stocktakes/{body['id']}/lines/{_line(body, 'VAT44')['id']}/resolve"
+    assert client.post(line_url, json={"reasons": [{"reason": "unexplained_loss", "quantity": "5"}]}).status_code == 200
+    assert client.post(f"/api/core/stocktakes/{body['id']}/complete").status_code == 200
+    (place,) = _system(db, org, "stocktake_loss")
+    (line,) = _start(client)["lines"]
+    assert line["item_id"] == str(original.id)
+    assert place.name not in client.get("/api/core/stock-position?format=csv").get_data(as_text=True)
+    with pytest.raises(ValueError, match="requested 46, available 45"):
+        st["repo"].consume_final_product_fifo(org.id, original.source_output_id, "46")
+    db.rollback()
+
+    moved = db.query(InventoryItem).filter(InventoryItem.org_id == org.id, InventoryItem.location_id == place.id).one()
+    for item, location_id in ((original, str(place.id)), (moved, None)):
+        response = client.post(
+            f"/api/core/inventory/{item.id}/move", json={"quantity": "1", "to_location_id": location_id}
+        )
+        assert response.status_code == 400
+        assert "physical stock location" in response.get_json()["error"]
+
+
+def test_first_writeoffs_in_opposite_orders_reuse_one_place_of_each_kind(st, monkeypatch):
+    db, org, client = (st[key] for key in ("db", "org", "client"))
+    st["lot"]("VAT44", 50)
+    st["lot"]("VAT45", 50)
+    body = _count(client, _start(client), {(MAIN, "VAT44"): "48", (MAIN, "VAT45"): "48"})
+    before_first_insert = Barrier(2, timeout=10)
+    after_first_insert = Barrier(2, timeout=10)
+    first_kinds = {}
+    system_place = stocktake._system_place
+
+    def track_first_place(session, org_id, kind, label):
+        thread = current_thread()
+        if thread in first_kinds:
+            return system_place(session, org_id, kind, label)
+        first_kinds[thread] = kind
+        before_first_insert.wait()
+        place = system_place(session, org_id, kind, label)
+        # If the requests chose different first places, keep both first inserts uncommitted.
+        if len(set(first_kinds.values())) == 2:
+            after_first_insert.wait()
+        return place
+
+    monkeypatch.setattr(stocktake, "_system_place", track_first_place)
+    engine, org_id = db.get_bind(), org.id
+
+    def resolve(batch, reasons):
+        with unscoped(), Session(engine) as session, session.begin():
+            line = session.get(StocktakeLine, UUID(_line(body, batch)["id"]))
+            stocktake.resolve_line(
+                session, org_id, line, [{"reason": reason, "quantity": "1"} for reason in reasons], None, TODAY
+            )
+
+    reasons = ("removed_unrecorded", "unexplained_loss")
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        first = threads.submit(resolve, "VAT44", reasons)
+        second = threads.submit(resolve, "VAT45", reasons[::-1])
+        first.result(timeout=20)
+        second.result(timeout=20)
+
+    for kind in ("stocktake_removed", "stocktake_loss"):
+        (place,) = _system(db, org, kind)
+        assert (
+            db.query(InventoryItem)
+            .filter(InventoryItem.org_id == org_id, InventoryItem.location_id == place.id)
+            .count()
+            == 2
+        )
+
+
 def test_place_labels_tell_colliding_names_apart_without_ids(db):
     from uuid import uuid4
 
@@ -537,17 +647,25 @@ def test_place_labels_tell_colliding_names_apart_without_ids(db):
             created_at=datetime(2026, 1, 1, 0, minute, tzinfo=UTC),
         )
 
-    mine, system, other, main_twin, solo = (
+    mine, system, other, main_twin, solo, suffix, inside = (
         loc("Unaccounted loss", 1),
         loc("Unaccounted loss", 2, "stocktake_loss"),
         loc("unaccounted loss ", 3),
         loc(MAIN_PLACE, 4),
         loc("Sam's car", 5),
+        loc("Unaccounted loss (stocktake)", 6),
+        loc("Sam's car (outside)", 7),
     )
-    labels = place_labels(db, org_id, {x.id: x for x in (mine, system, other, main_twin, solo)})
+    inside.inside_licensed_area = True
+    locations = {x.id: x for x in (mine, system, other, main_twin, solo, suffix, inside)}
+    labels = place_labels(db, org_id, locations)
     assert labels[mine.id] == "Unaccounted loss"
-    assert labels[system.id] == "Unaccounted loss (stocktake)"
+    assert labels[system.id].startswith("Unaccounted loss (stocktake")
+    assert labels[suffix.id] == "Unaccounted loss (stocktake)"
     assert labels[other.id] == "unaccounted loss (3)"
     assert labels[main_twin.id] == f"{MAIN_PLACE} (2)"
     assert labels[solo.id] == "Sam's car"
     assert not any(str(x) in "".join(labels.values()) for x in labels)
+    picker_labels = place_labels(db, org_id, locations, outside_suffix=" (outside)")
+    for choices in (labels, picker_labels):
+        assert len(choices) == len({label.casefold() for label in choices.values()})

@@ -18,6 +18,7 @@ This revision:
   ``(org_id, system_kind) WHERE system_kind IS NOT NULL``: one place of each kind per organisation;
 - adds ``ck_stock_locations_system_kind``: a system place is one of the two kinds and is never
   inside the licensed area;
+- indexes both ends of stock transfers for following a lot's recorded moves.
 Legacy places are marked by the separate backfill revision ``nameid_stocktake_places_002``.
 
 Additive and reversible: the downgrade drops the constraint, the index and the column, which
@@ -35,6 +36,7 @@ depends_on = None
 TABLE = "stock_locations"
 INDEX = "uq_stock_locations_org_system_kind"
 CHECK = "ck_stock_locations_system_kind"
+TRANSFER_INDEXES = {"ix_stock_transfers_org_from_item": "from_item_id", "ix_stock_transfers_org_to_item": "to_item_id"}
 
 
 def upgrade() -> None:
@@ -52,9 +54,13 @@ def upgrade() -> None:
         unique=True,
         postgresql_where=sa.text("system_kind IS NOT NULL"),
     )
+    for index, column in TRANSFER_INDEXES.items():
+        op.create_index(index, "stock_transfers", ["org_id", column])
 
 
 def downgrade() -> None:
+    for index in TRANSFER_INDEXES:
+        op.drop_index(index, table_name="stock_transfers")
     op.drop_index(INDEX, table_name=TABLE)
     op.drop_constraint(CHECK, TABLE, type_="check")
     op.drop_column(TABLE, "system_kind")

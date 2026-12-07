@@ -42,7 +42,7 @@ class MoveStockInput(JsonInput):
     note: Annotated[str, StringConstraints(max_length=500, pattern=r"^[^\x00]*$")] | None = None
 
 
-def place_labels(session, org_id: UUID, locations: dict) -> dict:
+def place_labels(session, org_id: UUID, locations: dict, *, outside_suffix: str = "") -> dict:
     """{location_id: what to call it}: its name, told apart when two places share one.
 
     Names are only labels: two places (at different sites, or a system place and a person's own)
@@ -50,11 +50,13 @@ def place_labels(session, org_id: UUID, locations: dict) -> dict:
     identical entries. Never an id.
     """
     by_name: dict = {}
-    for loc in sorted(locations.values(), key=lambda x: (x.created_at is None, x.created_at, str(x.id))):
-        by_name.setdefault(loc.name.strip().casefold(), []).append(loc)
-    by_name.setdefault(MAIN_PLACE.casefold(), [])
-    labels = {loc.id: loc.name for loc in locations.values()}
-    main = MAIN_PLACE.casefold()  # stock with no place reads as this, so it clashes too
+    labels = {}
+    for loc in sorted(locations.values(), key=lambda loc: (loc.created_at is None, loc.created_at, loc.id)):
+        suffix = "" if loc.inside_licensed_area else outside_suffix
+        labels[loc.id] = loc.name.strip() + suffix
+        by_name.setdefault(labels[loc.id].casefold(), []).append(loc)
+    main = MAIN_PLACE.casefold()
+    by_name.setdefault(main, [])
     clashing = [(key, group) for key, group in by_name.items() if len(group) + (key == main) > 1]
     site_ids = {loc.site_id for _, group in clashing for loc in group if loc.site_id}
     sites = (
@@ -62,16 +64,28 @@ def place_labels(session, org_id: UUID, locations: dict) -> dict:
         if site_ids
         else {}
     )
+    taken = set(by_name)
     for key, group in clashing:
         site_names = [sites.get(loc.site_id) for loc in group]
         by_site = key != main and len(set(site_names)) == len(group) and all(site_names)
+        base_owner = next((loc for loc in group if not loc.system_kind), None) if key != main else None
         for n, loc in enumerate(group, start=2 if key == main else 1):
+            suffix = "" if loc.inside_licensed_area else outside_suffix
+            name = loc.name.strip()
             if by_site:
-                labels[loc.id] = f"{loc.name.strip()} ({sites[loc.site_id]})"
+                detail = sites[loc.site_id]
             elif loc.system_kind:
-                labels[loc.id] = f"{loc.name.strip()} (stocktake)"
-            elif n > 1:
-                labels[loc.id] = f"{loc.name.strip()} ({n})"
+                detail = "stocktake"
+            elif loc is not base_owner:
+                detail = str(max(n, 2))
+            else:
+                continue
+            label = f"{name} ({detail}){suffix}"
+            while label.casefold() in taken:
+                n += 1
+                label = f"{name} ({detail} {n}){suffix}"
+            labels[loc.id] = label
+            taken.add(label.casefold())
     return labels
 
 
@@ -79,12 +93,13 @@ def _org_id() -> UUID:
     return UUID(g.org_id)
 
 
-def _serialise(loc: StockLocation, label: str | None = None) -> dict:
+def _serialise(loc: StockLocation, label: str | None = None, picker_label: str | None = None) -> dict:
     return {
         "id": str(loc.id),
         "name": loc.name,
         # The name, told apart from any other place called the same (place_labels).
         "label": label or loc.name,
+        "picker_label": picker_label or loc.name + ("" if loc.inside_licensed_area else " (outside)"),
         # A place the system made for itself (the stocktake's write-off places).
         "system_place": bool(loc.system_kind),
         "inside_licensed_area": bool(loc.inside_licensed_area),
@@ -102,10 +117,12 @@ def list_locations():
         .order_by(StockLocation.name.asc())
         .all()
     )
-    labels = place_labels(db_session, _org_id(), {r.id: r for r in rows})
+    locations = {r.id: r for r in rows}
+    labels = place_labels(db_session, _org_id(), locations)
+    picker_labels = place_labels(db_session, _org_id(), locations, outside_suffix=" (outside)")
     return jsonify(
         {
-            "locations": [_serialise(r, labels[r.id]) for r in rows],
+            "locations": [_serialise(r, labels[r.id], picker_labels[r.id]) for r in rows],
             "default": {"id": None, "name": MAIN_PLACE, "inside_licensed_area": True},
         }
     ), 200
