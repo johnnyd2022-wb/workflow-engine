@@ -24,3 +24,4 @@ fails_on_odd_job_id:
   image: alpine:3.20
   script:
     - echo "job $CI_JOB_ID"; test $((CI_JOB_ID % 2)) -eq 0
+# touch
