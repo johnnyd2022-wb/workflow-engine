@@ -321,9 +321,21 @@ def changed_paths(base: str, head: str) -> list[str]:
     return sorted({line.strip() for line in result.stdout.splitlines() if line.strip()})
 
 
+def _merge_request_pipeline() -> bool:
+    """A merge-request pipeline, or the child pipeline one starts (ci/pipeline.yml).
+
+    In a child pipeline CI_PIPELINE_SOURCE is always "parent_pipeline"; the parent's own source
+    arrives as BIZE_PIPELINE_SOURCE (.gitlab-ci.yml's trigger jobs).
+    """
+    source = os.environ.get("CI_PIPELINE_SOURCE")
+    if source == "parent_pipeline":
+        source = os.environ.get("BIZE_PIPELINE_SOURCE")
+    return source == "merge_request_event"
+
+
 def fast_requested() -> bool:
     """Only the exact opt-in label on an MR may request the fast path."""
-    return os.environ.get("CI_PIPELINE_SOURCE") == "merge_request_event" and "ci::fast" in {
+    return _merge_request_pipeline() and "ci::fast" in {
         label.strip() for label in os.environ.get("CI_MERGE_REQUEST_LABELS", "").split(",")
     }
 

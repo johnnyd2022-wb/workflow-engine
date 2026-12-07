@@ -274,6 +274,21 @@ def test_fast_requires_exact_label_and_mr_pipeline(monkeypatch):
         assert selector.fast_plan(["docs/setup.md"], "base", "head") is None
 
 
+def test_fast_follows_the_parent_source_in_a_child_pipeline(monkeypatch):
+    """ci/pipeline.yml runs as a child: its own source is parent_pipeline, the parent's is forwarded."""
+    monkeypatch.setenv("CI_MERGE_REQUEST_LABELS", "ci::fast")
+    monkeypatch.setenv("CI_PIPELINE_SOURCE", "parent_pipeline")
+    monkeypatch.setenv("BIZE_PIPELINE_SOURCE", "merge_request_event")
+    assert selector.fast_requested()
+    for parent in ("push", "schedule", ""):
+        monkeypatch.setenv("BIZE_PIPELINE_SOURCE", parent)
+        assert not selector.fast_requested()
+    # The forwarded value only counts inside a child pipeline.
+    monkeypatch.setenv("CI_PIPELINE_SOURCE", "push")
+    monkeypatch.setenv("BIZE_PIPELINE_SOURCE", "merge_request_event")
+    assert not selector.fast_requested()
+
+
 def test_fast_inspection_failure_falls_back(monkeypatch):
     _request_fast(monkeypatch)
 

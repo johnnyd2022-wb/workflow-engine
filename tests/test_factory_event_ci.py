@@ -59,11 +59,13 @@ def test_does_nothing_without_a_token_and_never_fails_the_job():
 
 
 def test_every_job_reports_its_end_state():
-    for config in (ROOT / ".gitlab-ci.yml", ROOT / "terraform" / "ci.yml"):
+    for config in (ROOT / ".gitlab-ci.yml", ROOT / "ci" / "pipeline.yml", ROOT / "terraform" / "ci.yml"):
         text = config.read_text()
         # A job-level after_script replaces the default one, so each must carry the call itself.
         for block in re.split(r"\n(?=\S)", text):
             if re.search(r"^\s+after_script:", block, re.M):
                 assert CALL in block, f"{config.name}: {block.splitlines()[0]} drops the Factory event"
-    default = re.search(r"^default:\n((?:  .*\n)+)", (ROOT / ".gitlab-ci.yml").read_text(), re.M)
-    assert default and CALL in default.group(1)
+    # The parent (Terraform jobs) and the child pipeline (every other job) each set the default.
+    for config in (ROOT / ".gitlab-ci.yml", ROOT / "ci" / "pipeline.yml"):
+        default = re.search(r"^default:\n((?:  .*\n)+)", config.read_text(), re.M)
+        assert default and CALL in default.group(1), config.name

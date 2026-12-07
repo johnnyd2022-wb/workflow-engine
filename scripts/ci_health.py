@@ -276,6 +276,22 @@ def classify_job(name: str, failed: str, tail: str, failure_reason: str | None =
     return classify(name, f"{failed}\n{tail}" if failed else tail, failure_reason)
 
 
+def failed_jobs_with_children(pipeline_id: int, depth: int = 0) -> list[dict]:
+    """A pipeline's failed jobs, including those of the child pipelines it triggered.
+
+    Since CI-ONE-PIPELINE every CI job runs in a child pipeline (ci/pipeline.yml) started by a
+    trigger job in .gitlab-ci.yml. The parent's /jobs lists none of them, only its own (Terraform);
+    the trigger jobs are bridges, each naming its downstream pipeline.
+    """
+    jobs = gl(f"projects/{PROJECT}/pipelines/{pipeline_id}/jobs?scope[]=failed&include_retried=true&per_page=100")
+    if depth < 2:
+        for bridge in gl(f"projects/{PROJECT}/pipelines/{pipeline_id}/bridges?per_page=100"):
+            child = bridge.get("downstream_pipeline") or {}
+            if child.get("id") and child.get("project_id", int(PROJECT)) == int(PROJECT):
+                jobs.extend(failed_jobs_with_children(child["id"], depth + 1))
+    return jobs
+
+
 def fetch(n_mrs: int, n_main: int) -> tuple[list[dict], list[dict]]:
     main = gl_pages(f"projects/{PROJECT}/pipelines?ref=main&order_by=id&sort=desc", n_main)
     pipelines = [dict(p, kind="main", mr_iid=None) for p in main]
@@ -306,9 +322,7 @@ def fetch(n_mrs: int, n_main: int) -> tuple[list[dict], list[dict]]:
         jobs = []
         if p["status"] == "failed":
             try:
-                jobs = gl(
-                    f"projects/{PROJECT}/pipelines/{p['id']}/jobs?scope[]=failed&include_retried=true&per_page=100"
-                )
+                jobs = failed_jobs_with_children(p["id"])
             except RuntimeError as e:
                 print(f"skip pipeline {p['id']} jobs: {e}", file=sys.stderr)
         return p, jobs
