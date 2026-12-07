@@ -117,6 +117,15 @@ schemas:
         description: What was declared for the same stretch (for excise, the lodged figure), when the product has one.
         type: [object, string, number, "null"]
         additionalProperties: true
+  StocktakeDeclarationRow:
+    type: object
+    additionalProperties: false
+    required: [product, declared, declared_only, unmatched_output]
+    properties:
+      product: {type: string}
+      declared: {type: string, description: "The measure as recorded in the lodged declaration."}
+      declared_only: {const: true}
+      unmatched_output: {type: boolean, description: "True when the declaration's output cannot be identified."}
 operations:
   core_get_inventory_product_image:
     summary: Read the product photo inherited by a finished stock lot
@@ -266,7 +275,8 @@ operations:
       removals and losses, equals what is expected; then what was counted, the variance, and how much of it is
       already explained. Biz-E computes this, so quote its figures instead of redoing the sums. A count that is
       not finished leaves `counted` and `variance` null for the product. Where a compliance module tracks
-      regulated flows, only the controlled area is counted.
+      regulated flows, only the controlled area is counted. Lodged declarations without a matching stock
+      row appear with `declared_only` set, without stock quantities.
     parameters:
       - name: stocktake_id
         in: path
@@ -274,7 +284,7 @@ operations:
         schema: {type: string, format: uuid}
     errors: [404]
     response:
-      description: One row per product.
+      description: Stocktake figures by product and declarations without a matching stock row.
       schema:
         type: object
         additionalProperties: false
@@ -286,7 +296,10 @@ operations:
           labels: {type: object, additionalProperties: true}
           products:
             type: array
-            items: {$ref: "#/components/schemas/StocktakeReconciliationRow"}
+            items:
+              oneOf:
+                - {$ref: "#/components/schemas/StocktakeReconciliationRow"}
+                - {$ref: "#/components/schemas/StocktakeDeclarationRow"}
       example:
         since: "2026-05-14"
         to: "2026-11-14"

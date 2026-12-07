@@ -637,9 +637,11 @@ def create_alcohol_product():
     try:
         product = _service().add_product_profile(org_id, data)
     except IntegrityError as exc:
-        db_session().rollback()
+        db_session.rollback()
         if "uq_compliance_alcohol_product_org_output" in str(exc):
             return jsonify({"error": "That workflow output already has a profile"}), 409
+        if "uq_compliance_alcohol_product_org_name" in str(exc):
+            return jsonify({"error": "The product label was just taken. Reload and try again."}), 409
         raise
     log_action("create", "compliance_alcohol_product_profile", product.id, {"product_type": data["product_type"]})
     return jsonify(
@@ -1102,7 +1104,7 @@ def list_excise_categories():
 @api_bp.route("/api/compliant/nz-alcohol/excise/products", methods=["GET"])
 @requires_auth
 def list_excise_products(saved_profile_id=None):
-    """Customs products: one row per workflow final output, with its excise setup.
+    """Customs products: one row per final or historical stock output, with its excise setup.
 
     A product is its workflow output, by id (wb NAMEID-EXCISE): two workflows that each make a
     "Gin" are two rows, labelled "Workflow – Gin". A profile nobody has linked to an output is
@@ -1110,11 +1112,12 @@ def list_excise_products(saved_profile_id=None):
     """
     org_id = g.current_org_id
     profiles = _service().product_profiles(org_id)
-    outputs = product_images.final_outputs(db_session, org_id)
+    outputs = product_images.customs_outputs(db_session, org_id)
     image_urls = product_images.workflow_image_urls(db_session, org_id, (o["process_id"] for o in outputs))
     rows = []
     for p, output, choices in product_images.customs_product_rows(outputs, profiles):
         linked = output["process_id"] if output else None
+        output_id = output["output_id"] if output else p.output_id
         rows.append(
             {
                 # What people read: the output's label, else the profile's own. Never an id.
@@ -1124,10 +1127,14 @@ def list_excise_products(saved_profile_id=None):
                 "unit": output["unit"] if output else None,
                 "workflow": output["workflow"] if output else None,
                 "process_id": str(linked) if linked else None,
-                "output_id": str(output["output_id"]) if output and output["output_id"] else None,
+                "output_id": str(output_id) if output_id else None,
                 "needs_output": p is not None and p.output_id is None,
                 "workflows": [
-                    {"process_id": str(o["process_id"]), "output_id": str(o["output_id"]), "label": o["label"]}
+                    {
+                        "process_id": str(o["process_id"]) if o["process_id"] else None,
+                        "output_id": str(o["output_id"]),
+                        "label": o["label"],
+                    }
                     for o in choices
                 ],
                 "product_image_url": image_urls.get(linked),
@@ -1156,14 +1163,18 @@ def _profile_label(org_id, output: dict, exclude=None) -> str:
     if exclude is not None:
         query = query.filter(AlcoholProductProfile.id != exclude)
     taken = {name.casefold() for (name,) in query.all()}
-    label = output["name"]
+    label = output["name"][:255]
     if label.casefold() in taken:
-        label = output["label"] if output["label"].casefold() != label.casefold() else f"{output['workflow']} – {label}"
+        label = output["label"]
+        if label.casefold() == output["name"].casefold() and output["workflow"]:
+            label = f"{output['workflow']} – {label}"
+        label = label[:255]
     base, number = label, 2
     while label.casefold() in taken:
-        label = f"{base} · {number}"
+        suffix = f" · {number}"
+        label = base[: 255 - len(suffix)] + suffix
         number += 1
-    return label[:255]
+    return label
 
 
 @api_bp.route("/api/compliant/nz-alcohol/excise/products", methods=["PUT"])
@@ -1185,7 +1196,12 @@ def save_excise_product():
     query = db_session.query(AlcoholProductProfile).filter(AlcoholProductProfile.org_id == org_id)
     profile = None
     if data.profile_id:
-        profile = query.filter(AlcoholProductProfile.id == data.profile_id).one_or_none()
+        profile = (
+            query.filter(AlcoholProductProfile.id == data.profile_id)
+            .populate_existing()
+            .with_for_update()
+            .one_or_none()
+        )
         if profile is None:
             return InvalidInputError({"profile_id": "Choose one of your Customs product profiles."}).response()
 
@@ -1193,14 +1209,18 @@ def save_excise_product():
     if data.output_id is not None or data.process_id is not None:
         candidates = [
             o
-            for o in product_images.final_outputs(db_session, org_id)
+            for o in product_images.customs_outputs(db_session, org_id)
             if o["output_id"] is not None
             and (data.output_id is None or o["output_id"] == data.output_id)
             and (data.process_id is None or o["process_id"] == data.process_id)
         ]
-        if len(candidates) != 1:
+        if len(candidates) == 1:
+            selection = candidates[0]
+        elif not candidates and profile is not None and data.output_id == profile.output_id and data.process_id is None:
+            # Setup can still be edited after its workflow and all of its lots are gone.
+            pass
+        else:
             return InvalidInputError({"output_id": "Choose a workflow output that makes this product."}).response()
-        selection = candidates[0]
     if profile is None:
         if selection is None:
             return InvalidInputError({"output_id": "Choose the workflow output this product is."}).response()
@@ -1227,13 +1247,16 @@ def save_excise_product():
     profile.customs_product_code = data.tariff_item or None
     profile.excise_category = category
     if selection:
-        profile.process_id = selection["process_id"]
+        if selection["process_id"] is not None or profile.output_id is None:
+            profile.process_id = selection["process_id"]
         profile.output_id = selection["output_id"]
     profile.is_active = True
     try:
         db_session.commit()
-    except IntegrityError:
+    except IntegrityError as exc:
         db_session.rollback()
+        if "uq_compliance_alcohol_product_org_name" in str(exc):
+            return jsonify({"error": "The product label was just taken. Reload and try again."}), 409
         return jsonify({"error": "That workflow output already has its Customs setup. Reload and try again."}), 409
     if previous_link != (profile.process_id, profile.output_id):
         log_action(

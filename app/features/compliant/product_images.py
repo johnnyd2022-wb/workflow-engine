@@ -22,7 +22,9 @@ from sqlalchemy.orm import Session
 
 from app.core.backend.go_live import final_outputs_by_workflow
 from app.core.backend.product_image_routes import workflow_image_url
+from app.core.db.models.inventory_item import InventoryItem, InventoryType
 from app.core.db.repositories.product_image_repo import ProductImageRepository
+from app.core.domain.library_stock import library_output_id
 
 # A thumbnail beside a product name in an A4 register: 240 px is sharp at 30 mm.
 PDF_IMAGE_SIDE = 240
@@ -42,6 +44,38 @@ def final_outputs(session: Session, org_id: UUID) -> list[dict]:
     return entries
 
 
+def customs_outputs(session: Session, org_id: UUID) -> list[dict]:
+    """Current final outputs and retired outputs still represented by identified finished lots."""
+    entries = final_outputs(session, org_id)
+    known = {entry["output_id"] for entry in entries if entry["output_id"] is not None}
+    stock = (
+        session.query(InventoryItem.source_output_id, InventoryItem.name, InventoryItem.unit)
+        .filter(
+            InventoryItem.org_id == org_id,
+            InventoryItem.inventory_type == InventoryType.FINAL_PRODUCT.value,
+            InventoryItem.source_output_id.isnot(None),
+            ~InventoryItem.extra_data.contains({"library_stock": True}) | InventoryItem.extra_data.is_(None),
+        )
+        .distinct(InventoryItem.source_output_id)
+        .order_by(InventoryItem.source_output_id, InventoryItem.created_at.desc(), InventoryItem.id)
+    ).all()
+    library_ids = {library_output_id(output_id) for output_id in known | {row[0] for row in stock}}
+    entries.extend(
+        {
+            "output_id": output_id,
+            "name": name,
+            "unit": unit,
+            "workflow": None,
+            "process_id": None,
+        }
+        for output_id, name, unit in stock
+        if output_id not in known and output_id not in library_ids
+    )
+    for entry, label in zip(entries, disambiguate(entries), strict=True):
+        entry["label"] = label
+    return entries
+
+
 def disambiguate(entries: list[dict]) -> list[str]:
     """Display labels for final outputs: the output's name, or more context when names collide.
 
@@ -57,7 +91,7 @@ def disambiguate(entries: list[dict]) -> list[str]:
 
     labels = [e["name"] for e in entries]
     for widen in (
-        lambda e, label: f"{e['workflow']}{DASH}{e['name']}",
+        lambda e, label: f"{e['workflow'] or 'Historical stock'}{DASH}{e['name']}",
         lambda e, label: f"{label} ({e['step']})" if e.get("step") else label,
     ):
         clash = collisions(labels)
@@ -88,11 +122,8 @@ def disambiguate(entries: list[dict]) -> list[str]:
 def customs_product_rows(outputs, profiles):
     """Customs products, by identity (wb NAMEID-EXCISE): ``(profile, output, choices)`` per row.
 
-    One row per workflow final output, with the profile whose ``output_id`` is that output's id.
-    Then one row per profile that describes no current final output: an unlinked one (no
-    ``output_id``) gets ``choices``, the final outputs that have no profile yet, so a person picks
-    its "Workflow – Output"; it is never matched by name. A profile linked to an output that is no
-    longer a final step's (a recipe edit) keeps its row, with no choices.
+    One row per current or historical stock output, with that output's profile. Other profiles
+    keep their own row. Profiles without an output get the unused outputs as choices.
     """
     by_output = {profile.output_id: profile for profile in profiles if profile.output_id is not None}
     shown = set()

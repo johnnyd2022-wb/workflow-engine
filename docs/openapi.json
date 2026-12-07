@@ -1983,6 +1983,32 @@
         ],
         "type": "object"
       },
+      "StocktakeDeclarationRow": {
+        "additionalProperties": false,
+        "properties": {
+          "declared": {
+            "description": "The measure as recorded in the lodged declaration.",
+            "type": "string"
+          },
+          "declared_only": {
+            "const": true
+          },
+          "product": {
+            "type": "string"
+          },
+          "unmatched_output": {
+            "description": "True when the declaration's output cannot be identified.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "product",
+          "declared",
+          "declared_only",
+          "unmatched_output"
+        ],
+        "type": "object"
+      },
       "StocktakeReconciliationRow": {
         "additionalProperties": false,
         "properties": {
@@ -4440,7 +4466,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Customs products: one row per workflow final output, with its excise setup.",
+        "summary": "Customs products: one row per final or historical stock output, with its excise setup.",
         "tags": [
           "compliance"
         ],
@@ -16583,7 +16609,7 @@
     },
     "/api/core/stocktakes/{stocktake_id}/reconciliation": {
       "get": {
-        "description": "For one stocktake, per product since the previous completed stocktake: opening plus what came in, less removals and losses, equals what is expected; then what was counted, the variance, and how much of it is already explained. Biz-E computes this, so quote its figures instead of redoing the sums. A count that is not finished leaves `counted` and `variance` null for the product. Where a compliance module tracks regulated flows, only the controlled area is counted.",
+        "description": "For one stocktake, per product since the previous completed stocktake: opening plus what came in, less removals and losses, equals what is expected; then what was counted, the variance, and how much of it is already explained. Biz-E computes this, so quote its figures instead of redoing the sums. A count that is not finished leaves `counted` and `variance` null for the product. Where a compliance module tracks regulated flows, only the controlled area is counted. Lodged declarations without a matching stock row appear with `declared_only` set, without stock quantities.",
         "operationId": "stocktake_get_stocktake_reconciliation",
         "parameters": [
           {
@@ -16631,7 +16657,14 @@
                     },
                     "products": {
                       "items": {
-                        "$ref": "#/components/schemas/StocktakeReconciliationRow"
+                        "oneOf": [
+                          {
+                            "$ref": "#/components/schemas/StocktakeReconciliationRow"
+                          },
+                          {
+                            "$ref": "#/components/schemas/StocktakeDeclarationRow"
+                          }
+                        ]
                       },
                       "type": "array"
                     },
@@ -16662,7 +16695,7 @@
                 }
               }
             },
-            "description": "One row per product."
+            "description": "Stocktake figures by product and declarations without a matching stock row."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"

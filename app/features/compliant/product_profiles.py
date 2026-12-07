@@ -73,6 +73,7 @@ class ProductProfiles:
         self.org_id = org_id
         self.by_output = profiles_by_output(session, org_id)
         self._labels: dict[UUID, str] | None = None
+        self._library_parents: dict[UUID, UUID] = {}
 
     def for_output(self, output_id) -> AlcoholProductProfile | None:
         output_id = as_uuid(output_id)
@@ -93,14 +94,26 @@ class ProductProfiles:
                     labels.setdefault(parsed, label)
             # Library stock is excised as its bottles' product, so it reads as theirs.
             for parsed, label in list(labels.items()):
-                labels[library_output_id(parsed)] = label
+                derived_id = library_output_id(parsed)
+                labels[derived_id] = label
+                self._library_parents[derived_id] = parsed
             self._labels = labels
         return self._labels
+
+    def setup_output_id(self, output_id: UUID | None) -> UUID | None:
+        """The output to configure for this lot, including unprofiled library stock."""
+        profile = self.for_output(output_id)
+        if profile is not None:
+            return profile.output_id
+        if output_id is not None:
+            self._output_labels()
+            return self._library_parents.get(output_id, output_id)
+        return None
 
     def label(self, profile: AlcoholProductProfile | None, output_id=None, fallback: str = "") -> str:
         """What a person reads for a product: its output's label ("Workflow – Output" where names
         collide), else the profile's own label, else ``fallback``. Never an id."""
-        output_id = as_uuid(output_id) or (profile.output_id if profile is not None else None)
+        output_id = profile.output_id if profile is not None else as_uuid(output_id)
         if output_id is not None:
             label = self._output_labels().get(output_id)
             if label:

@@ -58,7 +58,7 @@ from app.features.compliant.models.alcohol_product_profile import AlcoholProduct
 from app.features.compliant.models.excise import ExciseLodgement, ExciseRate
 from app.features.compliant.modules.nz_alcohol import excise_tariff
 from app.features.compliant.modules.nz_alcohol.nz_calendar import is_statutory_working_day
-from app.features.compliant.product_profiles import ProductProfiles, profiles_by_output
+from app.features.compliant.product_profiles import ProductProfiles, as_uuid, profiles_by_output
 
 FREQUENCIES = ("monthly", "six_monthly", "twelve_monthly")
 ABV_PROMPT_LABEL = "ABV (%)"
@@ -673,7 +673,8 @@ def compute_lines(session: Session, org_id: UUID, removals: list[Removal], rate_
                 if profile is None
                 else ("Pack volume missing" if litres is None else "No ABV recorded for this batch or product")
             )
-            key = (profiles.key(profile, r.item.source_output_id, product), reason)
+            output_id = profiles.setup_output_id(r.item.source_output_id)
+            key = (profiles.key(profile, output_id, product), reason)
             entry = problems.setdefault(
                 key,
                 {
@@ -682,31 +683,36 @@ def compute_lines(session: Session, org_id: UUID, removals: list[Removal], rate_
                     "removals": 0,
                     # Ids for the Settings link, never shown: which product row to open.
                     "profile_id": str(profile.id) if profile is not None else None,
-                    "output_id": str(profile.output_id if profile is not None else r.item.source_output_id)
-                    if (profile is not None or r.item.source_output_id is not None)
-                    else None,
+                    "output_id": str(output_id) if output_id is not None else None,
                 },
             )
             entry["removals"] += 1
             continue
         lal = litres * abv / 100
         tariff = tariff_item_for(profile, abv) or "—"
-        # One line per product (its profile), labelled for people; two same-named products stay two lines.
+        unit = "L" if normalize_unit(r.item.unit) in ("l", "ml") else r.item.unit
+        # Each profile has one line per tariff, including where its labels have changed.
         line = lines.setdefault(
-            (tariff, product, str(profile.id)),
+            (tariff, profile.id),
             {
                 "tariff_item": tariff,
                 "product": product,
                 "units": Decimal("0"),
-                "unit": "L" if normalize_unit(r.item.unit) in ("l", "ml") else r.item.unit,
+                "unit": unit,
+                "output_id": str(profile.output_id),
                 "litres": Decimal("0"),
                 "lal": Decimal("0"),
                 "levy_cents": Decimal("0"),
                 "removals": [],
             },
         )
-        line["units"] += r.quantity if is_count_unit(r.item.unit) else litres
         line["litres"] += litres
+        if normalize_unit(line["unit"]) != normalize_unit(unit):
+            line["unit"] = "L"
+        if line["unit"] == "L":
+            line["units"] = line["litres"]
+        else:
+            line["units"] += r.quantity
         line["lal"] += lal
         levy = excise_tariff.levy_rate(abv, rate_date)
         line["levy_cents"] += litres * levy[1] if levy else 0
@@ -727,7 +733,9 @@ def compute_lines(session: Session, org_id: UUID, removals: list[Removal], rate_
     total_lal = Decimal("0")
     total_duty = Decimal("0")
     missing_rates = set()
-    for (tariff, _product, _profile), line in sorted(lines.items()):
+    ordered_lines = sorted(lines.values(), key=lambda line: (line["tariff_item"], line["product"], line["output_id"]))
+    for line in ordered_lines:
+        tariff = line["tariff_item"]
         rate = resolve_rate(rates, None if tariff == "—" else tariff, rate_date)
         lal = line["lal"].quantize(_Q4, ROUND_HALF_UP)
         duty = duty_for(rate, line["litres"].quantize(_Q4, ROUND_HALF_UP), lal)
@@ -751,7 +759,7 @@ def compute_lines(session: Session, org_id: UUID, removals: list[Removal], rate_
         line.pop("levy_cents", None)
     result = {
         "lines": out_lines,
-        "entry": entry_lines(lines, rates, rate_date),
+        "entry": entry_lines(ordered_lines, rates, rate_date),
         "total_lal": _s(total_lal),
         "total_duty": _s(total_duty.quantize(_Q2)),
         "problems": list(problems.values())
@@ -783,7 +791,7 @@ def _transfer_problems(transfers: list[dict]) -> list[dict]:
     ]
 
 
-def entry_lines(lines: dict, rates: list[ExciseRate], rate_date: date) -> dict:
+def entry_lines(lines: list[dict], rates: list[ExciseRate], rate_date: date) -> dict:
     """The period as Customs' Trade Single Window entry asks for it.
 
     One line per product under its excise item, in TSW column order: litres (supplementary
@@ -793,21 +801,11 @@ def entry_lines(lines: dict, rates: list[ExciseRate], rate_date: date) -> dict:
     18.21 + GST 2.73 = 2265.04, and merging the two gins into one line gives a levy of 18.20.
     GST is charged on the levy only.
     """
-    by_item = {
-        key: {
-            "products": [line["product"]],
-            "units": line["units"],
-            "unit": line["unit"],
-            "litres": line["litres"],
-            "lal": line["lal"],
-            "levy_cents": line.get("levy_cents") or 0,
-        }
-        for key, line in sorted(lines.items())
-    }
     out = []
     totals = {"duty": Decimal("0"), "levy": Decimal("0"), "gst": Decimal("0")}
     complete = True
-    for number, ((tariff, *_product), item) in enumerate(by_item.items(), start=1):
+    for number, item in enumerate(lines, start=1):
+        tariff = item["tariff_item"]
         litres = item["litres"].quantize(_Q3, ROUND_HALF_UP)
         lal = item["lal"].quantize(_Q3, ROUND_HALF_UP)
         rate = resolve_rate(rates, None if tariff == "—" else tariff, rate_date)
@@ -822,7 +820,7 @@ def entry_lines(lines: dict, rates: list[ExciseRate], rate_date: date) -> dict:
             {
                 "line": number,
                 "excise_item": tariff,
-                "description": ", ".join(item["products"]),
+                "description": item["product"],
                 "units": _s(item["units"]),
                 "unit": item["unit"],
                 "supplementary_litres": f"{litres:f}",
@@ -939,19 +937,45 @@ def measure_many(
     return result
 
 
-def lodged_between(session: Session, org_id: UUID, start: date | None, end: date) -> dict:
-    """LAL per product in lodged entries whose period starts in [start, end), incl. carried adjustments."""
+def lodged_between(session: Session, org_id: UUID, start: date | None, end: date) -> list[dict]:
+    """LAL by output in lodged entries starting in [start, end), including carried adjustments."""
     query = session.query(ExciseLodgement).filter(ExciseLodgement.org_id == org_id, ExciseLodgement.period_start < end)
     if start is not None:
         query = query.filter(ExciseLodgement.period_start >= start)
-    out: dict = {}
+    facts = []
     for lodgement in query.all():
         snap = lodgement.snapshot or {}
-        for line in snap.get("lines", []):
-            out[line["product"]] = out.get(line["product"], Decimal("0")) + Decimal(str(line["lal"]))
-        for adj in snap.get("adjustments", []):
-            out[adj["product"]] = out.get(adj["product"], Decimal("0")) + Decimal(str(adj["lal"]))
-    return {k: _s(v) for k, v in out.items()}
+        for fact in [*snap.get("lines", []), *snap.get("adjustments", [])]:
+            if fact["lal"] is None:
+                continue
+            item_ids = {as_uuid(removal.get("item_id")) for removal in fact.get("removals", [fact])}
+            facts.append((fact, as_uuid(fact.get("output_id")), item_ids))
+
+    # A pre-identity snapshot can be tied back through its recorded lots when they all agree.
+    old_item_ids = {item_id for _, output_id, ids in facts if output_id is None for item_id in ids if item_id}
+    outputs = (
+        dict(
+            session.query(InventoryItem.id, InventoryItem.source_output_id)
+            .filter(InventoryItem.org_id == org_id, InventoryItem.id.in_(old_item_ids))
+            .all()
+        )
+        if old_item_ids
+        else {}
+    )
+    profiles = ProductProfiles(session, org_id)
+    totals = {}
+    for fact, output_id, item_ids in facts:
+        if output_id is None:
+            candidates = set()
+            for item_id in item_ids:
+                candidates.add(profiles.setup_output_id(outputs.get(item_id)))
+            if len(candidates) == 1:
+                output_id = candidates.pop()
+        product = profiles.label(None, output_id, fact["product"])
+        key = (output_id, product if output_id is None else None)
+        row = totals.setdefault(key, {"output_id": output_id, "product": product, "measure": Decimal("0")})
+        row["measure"] += Decimal(str(fact["lal"]))
+    return [{**row, "measure": _s(row["measure"])} for row in totals.values()]
 
 
 # --- drafts, lodging, reminders ---------------------------------------------------------------
@@ -1142,6 +1166,8 @@ def _late_adjustments(session: Session, org_id: UUID, before: date, licence_id: 
                             lodgement.period_start, lodgement.period_end + timedelta(days=1)
                         ),
                         "product": line["product"],
+                        "output_id": line.get("output_id"),
+                        "item_id": removal.get("item_id"),
                         "tariff_item": line["tariff_item"],
                         **{k: removal[k] for k in ("reference", "date", "quantity", "lal", "kind")},
                         **(

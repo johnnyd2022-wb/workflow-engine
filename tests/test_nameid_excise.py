@@ -13,6 +13,8 @@ from decimal import Decimal
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import event, text
+from sqlalchemy.exc import OperationalError
 
 from app.core.db.models.inventory_item import InventoryItem, InventoryType
 from app.core.db.models.inventory_movement import InventoryMovement, InventoryMovementType
@@ -227,6 +229,29 @@ def test_library_stock_shares_its_bottles_profile(world):
     # 1.5 L at Island's 47% under Island's tariff ($10/LAL); the stranger's output has no profile.
     assert (shared["litres"], shared["abv_percent"], shared["lal"], shared["duty"]) == ("1.5", "47", "0.705", "7.05")
     assert unknown["duty"] is None and unknown["abv_percent"] is None
+    result = excise.compute_lines(
+        db, org.id, [excise.Removal("moved_out", SEPT, None, stranger, Decimal(1500), "Transfer")], SEPT
+    )
+    assert result["problems"][0]["output_id"] == str(other)
+
+
+@pytest.mark.parametrize("library_first", [True, False])
+def test_return_reports_mixed_bottles_and_library_stock_in_litres(world, library_first):
+    bottles = world["lot"](world["harbour"])
+    library = world["lot"](library_output_id(world["harbour"]), 1500, unit="ml", name=f"{GIN} - Library stock")
+    removals = [
+        excise.Removal("sale", SEPT, None, bottles, Decimal("10"), "INV-B"),
+        excise.Removal("moved_out", SEPT, None, library, Decimal("1500"), "Transfer"),
+    ]
+    result = excise.compute_lines(world["db"], world["org"].id, removals[::-1] if library_first else removals, SEPT)
+    (line,) = result["entry"]["lines"]
+    assert (line["units"], line["unit"], line["supplementary_litres"], line["statistical_lal"], line["duty"]) == (
+        "8.5",
+        "L",
+        "8.500",
+        "3.400",
+        "34.00",
+    )
 
 
 # --- sales excise and the LAL reconciliation -----------------------------------------------------
@@ -275,12 +300,86 @@ def test_sales_excise_uses_each_mappings_own_profile_when_names_collide(world):
     assert (island["supplementary_litres"], island["abv_percent"], island["tariff_item"]) == ("5", "47", "TEST-ISLAND")
 
 
+def test_sales_excise_uses_the_physical_allocation_after_a_mapping_changes(world):
+    db, org = world["db"], world["org"]
+    harbour = world["lot"](world["harbour"])
+    world["sell"](harbour, 10)
+    invoice = db.query(XeroInvoice).filter_by(org_id=org.id).one()
+    db.add_all(
+        [
+            XeroInvoiceLineItem(
+                org_id=org.id, invoice_id=invoice.id, xero_line_item_id="l1", description="Gin", quantity=12
+            ),
+            ProductMapping(
+                org_id=org.id,
+                biz_e_product_name=GIN,
+                biz_e_source_output_id=world["island"],
+                xero_description_pattern="Gin",
+            ),
+        ]
+    )
+    db.commit()
+
+    report = sales_excise.month_report(db, org.id, SEPT, today=date(2026, 10, 5))
+    rows = {row["product"]: row for row in report["rows"]}
+    assert rows[f"Harbour – {GIN}"]["lal"] == "2.8"
+    assert rows[f"Harbour – {GIN}"]["tariff_item"] == "TEST-HARBOUR"
+    assert rows[f"Island – {GIN}"]["lal"] == "0.47"
+    assert rows[f"Island – {GIN}"]["tariff_item"] == "TEST-ISLAND"
+
+
+def test_stocktake_ties_lodged_lal_to_renamed_outputs_and_keeps_unidentified_history(world):
+    from app.core.db.models.stocktake import Stocktake
+    from app.features.inventory import stocktake
+
+    db, org = world["db"], world["org"]
+    harbour = world["lot"](world["harbour"])
+    island = world["lot"](world["island"])
+    computed = excise.compute_lines(
+        db,
+        org.id,
+        [excise.Removal("sale", SEPT, None, lot, Decimal("10"), "INV-1") for lot in (harbour, island)],
+        SEPT,
+    )
+    # Pre-identity snapshots may have either a lot id or only a label.
+    computed["lines"].append({"product": "Former Gin", "lal": "1.5", "removals": [{"item_id": str(harbour.id)}]})
+    computed["lines"].append({"product": GIN, "lal": "0.25"})
+    db.add(
+        ExciseLodgement(
+            org_id=org.id,
+            period_start=SEPT,
+            period_end=date(2026, 9, 30),
+            lodged_on=date(2026, 10, 3),
+            snapshot=computed,
+        )
+    )
+    step = db.query(Step).filter(Step.org_id == org.id, Step.outputs.contains([{"id": str(world["harbour"])}])).one()
+    step.outputs = [{**step.outputs[0], "name": "Coastal Gin"}]
+    count = stocktake.start_stocktake(db, org.id, date(2026, 10, 5), "scheduled", None, None)
+    db.commit()
+    try:
+        rows = {row["product"]: row for row in stocktake.reconcile(db, org.id, count)["products"]}
+        assert set(rows) == {"Coastal Gin", GIN}
+        assert rows["Coastal Gin"]["declared"] == "4.3"
+        # The legacy labels collide with the Island product but their measures stay separate.
+        records = stocktake.reconcile(db, org.id, count)["products"]
+        assert [(row["declared"], row.get("declared_only", False)) for row in records if row["product"] == GIN] == [
+            ("2.35", False),
+            ("0.25", True),
+        ]
+    finally:
+        db.rollback()
+        db.query(Stocktake).filter_by(id=count.id).delete()
+        db.commit()
+
+
 def test_lal_reconciliation_uses_each_lots_own_profile(world):
     db, org = world["db"], world["org"]
     harbour, island = world["lot"](world["harbour"], 10, unit="L"), world["lot"](world["island"], 10, unit="L")
     nameless = world["lot"](None, 10, unit="L")  # same name, no output: never matched by its name
+    library = world["lot"](library_output_id(world["island"]), 10, unit="L", name=f"{GIN} - Library stock")
     with allow_inventory_quantity_write(InventoryQuantityWriteReason.REPOSITORY_CREATE):
-        for item in (harbour, island, nameless):
+        for item in (harbour, island, nameless, library):
             db.add(
                 InventoryMovement(
                     id=uuid4(),
@@ -295,7 +394,7 @@ def test_lal_reconciliation_uses_each_lots_own_profile(world):
 
     result = ComplianceService(db).customs_reconciliation(org.id)
 
-    assert result["production_litres_of_alcohol"] == "8.7000"  # 10 L x 40% + 10 L x 47%
+    assert result["production_litres_of_alcohol"] == "13.4000"  # 10 L x 40% + 20 L x 47%
     assert result["profiled_product_count"] == 2
     assert result["unprofiled_movement_count"] == 1 and result["unprofiled_inventory_names"] == [GIN]
 
@@ -414,6 +513,80 @@ def test_settings_refuses_a_second_profile_or_a_re_point(world):
     assert client.put(PRODUCTS_API, json={"name": GIN, "pack_volume_ml": "700"}).status_code == 400
 
 
+def test_settings_can_classify_identified_stock_after_its_output_is_removed(world):
+    db, org, client = world["db"], world["org"], world["client"]
+    output = declare_output(db, org.id, "Retired Rum")
+    lot = world["lot"](output, name="Retired Rum")
+    world["sell"](lot, 2)
+    step = db.query(Step).filter(Step.org_id == org.id, Step.outputs.contains([{"id": str(output)}])).one()
+    step.outputs = []
+    db.commit()
+
+    (problem,) = _draft(world)["problems"]
+    assert problem["output_id"] == str(output)
+    rows = client.get(PRODUCTS_API).get_json()["products"]
+    retired = next(row for row in rows if row["output_id"] == str(output))
+    assert retired["name"] == "Retired Rum" and not retired["configured"]
+    saved = client.put(
+        PRODUCTS_API,
+        json={"output_id": str(output), "pack_volume_ml": "700", "abv_fallback": "40", "tariff_item": "TEST-HARBOUR"},
+    )
+    assert saved.status_code == 200
+    (line,) = _draft(world)["lines"]
+    assert (line["product"], line["lal"]) == ("Retired Rum", "0.56")
+
+
+def test_settings_preserves_uniqueness_after_truncating_long_labels(world):
+    db, org, client = world["db"], world["org"], world["client"]
+    name = "Very long gin " + "x" * 120
+    outputs = [declare_output(db, org.id, name, workflow="Distillery " + "y" * 220) for _ in range(3)]
+    db.commit()
+
+    for output in outputs:
+        assert client.put(PRODUCTS_API, json={"output_id": str(output), "pack_volume_ml": "700"}).status_code == 200
+    rows = client.get(PRODUCTS_API).get_json()["products"]
+    labels = {row["inventory_name"] for row in rows if row["output_id"] in {str(output) for output in outputs}}
+    assert len(labels) == 3 and all(len(label) <= 255 for label in labels)
+
+
+def test_settings_locks_the_legacy_profile_before_deciding_its_output(world):
+    db, org, client = world["db"], world["org"], world["client"]
+    output = declare_output(db, org.id, "Rum")
+    profile = AlcoholProductProfile(org_id=org.id, inventory_name="Legacy Rum", product_type="spirits")
+    db.add(profile)
+    db.commit()
+    profile_id = profile.id
+    engine = db.get_bind()
+    lock_states = []
+
+    def observe_read(_conn, _cursor, statement, parameters, _context, _executemany):
+        if (
+            not statement.startswith("SELECT")
+            or not isinstance(parameters, dict)
+            or profile_id not in parameters.values()
+        ):
+            return
+        with engine.connect() as contender:
+            try:
+                contender.execute(
+                    text("SELECT id FROM compliance_alcohol_product_profiles WHERE id = :id FOR UPDATE NOWAIT"),
+                    {"id": str(profile_id)},
+                )
+            except OperationalError as exc:
+                assert exc.orig.pgcode == "55P03"
+                lock_states.append(True)
+            else:
+                lock_states.append(False)
+
+    event.listen(engine, "after_cursor_execute", observe_read)
+    try:
+        result = client.put(PRODUCTS_API, json={"profile_id": str(profile_id), "output_id": str(output)})
+    finally:
+        event.remove(engine, "after_cursor_execute", observe_read)
+    assert result.status_code == 200
+    assert lock_states and lock_states[0]
+
+
 # --- legacy data ---------------------------------------------------------------------------------
 
 
@@ -470,6 +643,51 @@ def test_backfill_links_only_unambiguous_profiles_and_reverses_exactly(db, flask
         db.query(AlcoholProductProfile).filter(AlcoholProductProfile.org_id == org.id).delete()
         db.commit()
         _purge(db, org.id)
+
+
+def test_backfill_does_not_assign_a_disputed_or_replacement_output(world):
+    from app.core.db.migrations.versions.nameid_excise_001 import backfill
+
+    db, org = world["db"], world["org"]
+    disputed = declare_output(db, org.id, "Vodka")
+    replacement = declare_output(db, org.id, "Replacement Rum", workflow="Rum")
+    historical = declare_output(db, org.id, "Retired Rum", workflow="Former rum")
+    world["lot"](historical, name="Retired Rum")
+    retired_step = db.query(Step).filter(Step.org_id == org.id, Step.outputs.contains([{"id": str(historical)}])).one()
+    retired_step.outputs = []
+    process_id = (
+        db.query(Step.process_id)
+        .filter(Step.org_id == org.id, Step.outputs.contains([{"id": str(replacement)}]))
+        .scalar()
+    )
+    missing_id = declare_output(db, org.id, "Brandy")
+    declare_output(db, org.id, "Brandy", workflow="Second brandy")
+    step = db.query(Step).filter(Step.org_id == org.id, Step.outputs.contains([{"id": str(missing_id)}])).one()
+    step.outputs = [{"name": "Brandy", "quantity": 1, "unit": "bottles"}]
+    db.commit()
+
+    with db.begin_nested() as savepoint:
+        db.execute(text("DROP INDEX uq_compliance_alcohol_product_org_output"))
+        profiles = [
+            AlcoholProductProfile(
+                org_id=org.id, inventory_name=name, product_type="spirits", output_id=output, process_id=process
+            )
+            for name, output, process in (
+                ("Old vodka setup", disputed, None),
+                ("Other vodka setup", disputed, None),
+                ("Vodka", None, None),
+                ("Retired Rum", None, process_id),
+                ("Brandy", None, None),
+            )
+        ]
+        db.add_all(profiles)
+        db.flush()
+        changes = backfill(db.connection(), org.id)
+        for profile in profiles:
+            db.refresh(profile)
+        assert [profile.output_id for profile in profiles] == [None] * 5
+        assert set(changes) == {profile.id for profile in profiles[:2]}
+        savepoint.rollback()
 
 
 # --- tenant isolation ----------------------------------------------------------------------------

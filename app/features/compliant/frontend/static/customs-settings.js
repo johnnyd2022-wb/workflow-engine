@@ -16,7 +16,7 @@
 
     function categorySelect(id, name, value) {
       var sel = el('select', { name: 'excise_category', id: id + '-type', 'aria-label': 'Product type for ' + name });
-      sel.append(el('option', { value: '', text: 'Choose a product type…' }));
+      sel.append(el('option', { value: '', text: 'Choose type…' }));
       var groups = {};
       (categories || []).forEach(function (c) {
         if (!groups[c.group]) { groups[c.group] = el('optgroup', { label: c.group }); sel.append(groups[c.group]); }

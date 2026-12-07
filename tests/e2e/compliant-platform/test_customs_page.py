@@ -179,6 +179,38 @@ def test_a_period_link_opens_that_period(browser, app_url, excise_org):
     page.context.close()
 
 
+def test_historical_stock_can_be_classified_in_customs_settings(browser, app_url, excise_org):
+    from app.core.db import db_session
+    from app.core.db.models.step import Step
+    from app.core.db.repositories.inventory_repo import InventoryRepository
+    from tests.product_outputs import declare_output
+
+    db = db_session()
+    org_id = uuid.UUID(excise_org["org_id"])
+    name = "Retired Coastal Reserve Gin"
+    output_id = declare_output(db, org_id, name)
+    InventoryRepository(db).create_inventory_item(
+        org_id, name, "14", "bottles", "final_product", source_output_id=output_id
+    )
+    step = db.query(Step).filter(Step.org_id == org_id, Step.outputs.contains([{"id": str(output_id)}])).one()
+    step.outputs = []
+    db.commit()
+
+    page = _open(
+        browser, app_url, excise_org, path=PAGE + "/settings", query=f"?output={output_id}", ready=".customs-product"
+    )
+    product = page.locator(".customs-product--focus", has_text=name)
+    expect(product).to_be_visible()
+    product.locator("[name=excise_category]").select_option("gin")
+    product.locator("[name=pack_volume_ml]").fill("700")
+    product.locator("[name=abv_fallback]").fill("40")
+    product.get_by_role("button", name="Save").click()
+    expect(page.locator(".customs-product--saved", has_text=name)).to_contain_text("Ready")
+    assert str(output_id) not in product.inner_text()
+    assert_clean_page(page)
+    page.context.close()
+
+
 def test_settings_shows_lodging_limits_and_saves_the_stocktake_schedule(browser, app_url, excise_org):
     page = _open(browser, app_url, excise_org, path=PAGE + "/settings", ready="[data-lodging-eligibility]:not(:empty)")
     # The fixture's gin is its workflow output's product (NAMEID-EXCISE), already set up.

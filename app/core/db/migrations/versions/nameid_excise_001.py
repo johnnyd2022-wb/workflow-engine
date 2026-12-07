@@ -15,7 +15,8 @@ This revision:
   ``(org_id, output_id) WHERE output_id IS NOT NULL``: one profile per output;
 - fills ``output_id`` on a profile that has none **only where exactly one workflow output
   matches**. A profile already linked to a workflow (``process_id``) takes that workflow's final
-  output of its name, or the workflow's only final output; an unlinked one takes the one output
+  output of its name, or the workflow's only final output if stock has no competing identity;
+  an unlinked one takes the one output
   of its organisation with its name (a final step's output, or one finished stock already
   carries; trimmed, case-insensitive). Two or more candidates, none, or an output another profile
   already has or also matches: left NULL. Such a profile describes no stock and Customs settings
@@ -57,7 +58,7 @@ def _key(name):
 
 
 def _final_outputs(connection, org_id):
-    """[(org, process, output_id, name key)] for each workflow's last step's outputs with an id."""
+    """[(org, process, output_id, name key)] for each workflow's last step's named outputs."""
     rows = connection.execute(
         sa.text("""
             SELECT DISTINCT ON (s.process_id) s.process_id, s.org_id, s.outputs
@@ -74,7 +75,7 @@ def _final_outputs(connection, org_id):
             if not isinstance(output, dict):
                 continue
             output_id, key = _uuid(output.get("id")), _key(output.get("name"))
-            if output_id is not None and key is not None:
+            if key is not None:
                 out.append((org, process, output_id, key))
     return out
 
@@ -115,10 +116,8 @@ def backfill(connection, org_id=None):
     for profile_id, org, _name, process_id, output_id in profiles:
         if output_id is not None:
             holders[(org, output_id)].append((profile_id, process_id))
-    taken = set()
     for (org, output_id), rows in holders.items():
         if len(rows) == 1:
-            taken.add((org, output_id))
             continue
         for profile_id, process_id in rows:
             changes[profile_id] = (process_id, output_id, process_id, None)
@@ -131,9 +130,12 @@ def backfill(connection, org_id=None):
     for org, process, output_id, key in finals:
         by_process[(org, process)].append((output_id, key))
         by_name[(org, key)].add(output_id)
-        declared_by[(org, output_id)].add(process)
+        if output_id is not None:
+            declared_by[(org, output_id)].add(process)
+    stock_by_name = defaultdict(set)
     for org, output_id, key in _stock_outputs(connection, org_id):
         by_name[(org, key)].add(output_id)
+        stock_by_name[(org, key)].add(output_id)
 
     claims = defaultdict(list)
     for profile_id, org, name, process_id, output_id in profiles:
@@ -142,17 +144,23 @@ def backfill(connection, org_id=None):
         key = _key(name)
         if process_id is not None:
             outputs = by_process.get((org, process_id), [])
-            candidates = {o for o, k in outputs if k == key} or ({outputs[0][0]} if len(outputs) == 1 else set())
+            candidates = {o for o, k in outputs if k == key}
+            if not candidates and len(outputs) == 1:
+                candidates = {outputs[0][0]}
+                if stock_by_name[(org, key)] - candidates:
+                    continue
         else:
             candidates = by_name.get((org, key), set()) if key is not None else set()
-        if len(candidates) == 1:
+        if len(candidates) == 1 and None not in candidates:
             claims[(org, next(iter(candidates)))].append((profile_id, process_id))
 
     for (org, output_id), rows in claims.items():
-        if len(rows) != 1 or (org, output_id) in taken:
+        if len(rows) != 1 or (org, output_id) in holders:
             continue
         profile_id, process_id = rows[0]
         makers = declared_by.get((org, output_id), set())
+        if len(makers) > 1:
+            continue
         new_process = process_id if process_id is not None else (next(iter(makers)) if len(makers) == 1 else None)
         changes[profile_id] = (process_id, None, new_process, output_id)
 
@@ -213,6 +221,7 @@ def downgrade() -> None:
         SET process_id = r.old_process_id, output_id = r.old_output_id
         FROM nameid_excise_backfill r
         WHERE p.id = r.profile_id
+          AND p.org_id = r.org_id
           AND p.output_id IS NOT DISTINCT FROM r.new_output_id
           AND p.process_id IS NOT DISTINCT FROM r.new_process_id
         """
