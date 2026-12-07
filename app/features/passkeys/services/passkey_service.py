@@ -31,7 +31,11 @@ from webauthn import (
     verify_authentication_response,
     verify_registration_response,
 )
-from webauthn.helpers import parse_authentication_credential_json, parse_registration_credential_json
+from webauthn.helpers import (
+    base64url_to_bytes,
+    parse_authentication_credential_json,
+    parse_registration_credential_json,
+)
 from webauthn.helpers.exceptions import WebAuthnException
 from webauthn.helpers.structs import (
     AttestationConveyancePreference,
@@ -379,6 +383,15 @@ def account_can_sign_in(db: Session, user: User) -> bool:
     return org is not None and org.status == OrganisationStatus.ACTIVE
 
 
+def _answers_challenge(parsed, challenge: bytes) -> bool:
+    """Whether the signed client data names ``challenge`` (py_webauthn checks it again, with the signature)."""
+    try:
+        named = json.loads(parsed.response.client_data_json).get("challenge", "")
+        return secrets.compare_digest(base64url_to_bytes(named), challenge)
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
 def verify_passwordless(db: Session, rp: RelyingParty, challenge_id, credential) -> tuple[User, UserPasskey, bool]:
     """Verify a username-less assertion and record the use (flushed, not committed). Returns the user (row locked
     for this transaction), the passkey and whether the user was verified (always true here).
@@ -399,6 +412,12 @@ def verify_passwordless(db: Session, rp: RelyingParty, challenge_id, credential)
         parsed = parse_authentication_credential_json(payload)
     except WebAuthnException:
         raise PasswordlessRejectedError() from None
+
+    # An answer to some other challenge (a second tab, a renewed autofill request) isn't a failed attempt on the
+    # account: refuse it without counting (security audit, passwordless F1).
+    if not _answers_challenge(parsed, challenge):
+        logger.info("passkey_passwordless_rejected", reason="other_challenge")
+        raise PasswordlessRejectedError()
 
     user_id = _user_id_from_handle(parsed.response.user_handle)
     passkey = PasskeyRepository(db).find_by_credential(parsed.raw_id) if user_id else None

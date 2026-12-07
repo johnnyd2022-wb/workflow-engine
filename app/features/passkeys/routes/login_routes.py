@@ -143,7 +143,8 @@ def login_verify():
 # --- passwordless (wb AUTH-PASSKEYS-PASSWORDLESS) ---------------------------------------------------------------
 
 PASSWORDLESS_CHALLENGE_KEY = "passkey_passwordless_challenge"
-PASSWORDLESS_OPTIONS_RATE_LIMIT = "10 per minute"
+# Every opening of the sign-in modal asks for one (the autofill request), so this allows for a shared office address.
+PASSWORDLESS_OPTIONS_RATE_LIMIT = "30 per minute"
 
 
 def _passwordless_rate_limit_key():
@@ -186,6 +187,8 @@ def passwordless_options():
 @limiter.limit(
     "1000 per minute" if USE_RELAXED_AUTH_RATE_LIMITS else SECOND_FACTOR_RATE_LIMIT,
     key_func=_passwordless_rate_limit_key,
+    # Only failures count: people signing in successfully from one office address never use the limit up.
+    deduct_when=lambda response: response.status_code != 200,
 )
 @traced("auth.passkey_passwordless_verify")
 def passwordless_verify():

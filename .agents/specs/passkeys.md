@@ -190,9 +190,11 @@ UI) where the browser supports it. A user-verified passkey is both factors, so t
   meanwhile), the new passkey is stored and nothing is deleted. Authenticators make a new credential id for every
   `create()`. If one ever returned the old id, the existing uniqueness check answers 409 `already_registered` and
   the old passkey is kept. Options without `replace_passkey_id` clear any earlier replacement binding.
-- PL-ASSUMPTION 8 (rate limits): `/auth/passkey/passwordless/options` is "10 per minute" and
-  `/auth/passkey/passwordless/verify` is `SECOND_FACTOR_RATE_LIMIT` ("5 per minute;20 per hour"), both keyed on
-  the client IP. No account is known before verification. Relaxed in CI/test like the other auth limits.
+- PL-ASSUMPTION 8 (rate limits): `/auth/passkey/passwordless/options` is "30 per minute" (every opening of the
+  sign-in modal asks for one, and an office shares one address) and `/auth/passkey/passwordless/verify` is
+  `SECOND_FACTOR_RATE_LIMIT` ("5 per minute;20 per hour") counting failed requests only, both keyed on the client
+  IP. An assertion that answers a different challenge from the one consumed (a second tab) is refused without
+  counting towards any account's lockout (security audit passwordless F1). No account is known before verification. Relaxed in CI/test like the other auth limits.
 
 ### Acceptance criteria
 - PL1 Options: `POST /auth/passkey/passwordless/options` (no session needed, CSRF on) returns options with an
@@ -231,8 +233,8 @@ UI) where the browser supports it. A user-verified passkey is both factors, so t
   other than the handle's user, changes no account's counter.
 - PL9 Policy: an administrator under the 2FA policy who signs in passwordless gets a full session
   (`/auth/me` reports `two_factor_enrollment_required` false) and isn't sent to enrolment.
-- PL10 Rate limit and CSRF: the options route is limited to "10 per minute" and the verify route to
-  `SECOND_FACTOR_RATE_LIMIT`, both keyed on the client IP. Both refuse a POST without `X-CSRFToken` (400) when
+- PL10 Rate limit and CSRF: the options route is limited to "30 per minute" and the verify route to
+  `SECOND_FACTOR_RATE_LIMIT` (failed requests only), both keyed on the client IP. Both refuse a POST without `X-CSRFToken` (400) when
   CSRF is on. Both are `PUBLIC` in `access_policy.POLICY` and in `tenant_context.PUBLIC_ENDPOINTS`.
 - PL11 Registration: new passkeys are requested with `credProps: true`. A registration whose
   `clientExtensionResults.credProps.rk` is true or false stores that in `discoverable`, and one without it

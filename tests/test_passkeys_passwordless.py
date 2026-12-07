@@ -386,6 +386,19 @@ def test_pl8_a_missing_uv_flag_counts_as_a_failed_login(world, db):
     assert user_row(db, world, "alice").failed_login_attempts == 1
 
 
+def test_pl8_an_answer_to_an_older_challenge_counts_against_nobody(world, db):
+    """Security audit passwordless F1: a second tab (or a renewed autofill request) replaced the session's
+    challenge; the person's own passkey answering the old one is refused but isn't a failed sign-in."""
+    auth = with_discoverable_passkey(world, "alice")
+    c = world["client"]()
+    first = options(c)
+    options(c)  # the other tab: the session now holds a newer challenge
+    resp = verify(c, auth.get(first))
+    assert_rejected(resp, c)
+    assert user_row(db, world, "alice").failed_login_attempts == 0
+    assert audit(db, world, "alice", "login_failure") == []
+
+
 def test_pl8_an_unknown_credential_counts_against_nobody(world, db, no_rate_limit):
     with_discoverable_passkey(world, "alice")
     stranger = SoftAuthenticator(origin=ORIGIN, rp_id=RP_ID)
@@ -455,7 +468,7 @@ def test_pl10_passwordless_routes_are_limited_on_the_client():
         assert {limit.key_func for limit in limits} == {login_routes._passwordless_rate_limit_key}
         if not auth_routes.USE_RELAXED_AUTH_RATE_LIMITS:
             assert {str(limit.limit) for limit in limits} == {str(r) for r in _parse(rate)}
-    assert login_routes.PASSWORDLESS_OPTIONS_RATE_LIMIT == "10 per minute"
+    assert login_routes.PASSWORDLESS_OPTIONS_RATE_LIMIT == "30 per minute"
     assert auth_routes.SECOND_FACTOR_RATE_LIMIT == "5 per minute;20 per hour"
 
 
@@ -471,6 +484,22 @@ def test_pl10_the_sixth_verify_in_a_minute_from_one_client_is_refused(world):
     statuses = [c.post("/auth/passkey/passwordless/verify", json={}).status_code for _ in range(6)]
     assert statuses[:5] == [400] * 5  # an empty body, refused by validation, but counted
     assert statuses[5] == 429
+    limiter.reset()
+
+
+@pytest.mark.skipif(
+    __import__("app.api.routes.auth_routes", fromlist=["x"]).USE_RELAXED_AUTH_RATE_LIMITS,
+    reason="auth rate limits are relaxed in CI/test environments",
+)
+def test_pl10_successful_sign_ins_do_not_use_up_the_limit(world):
+    """Security audit passwordless F2: one office address, many people signing in, no lock-out."""
+    from app.api.routes.auth_routes import limiter
+
+    auth = with_discoverable_passkey(world, "alice")
+    limiter.reset()
+    for _ in range(7):
+        c = world["client"]()
+        assert verify(c, auth.get(options(c))).status_code == 200
     limiter.reset()
 
 

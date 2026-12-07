@@ -1257,11 +1257,12 @@
         const open = modal && modal.classList.contains('active');
         // The browser declined the autofill request by itself: say nothing, and don't ask again (asking again
         // straight away would loop). The button still works.
-        if (err && !err.status) return;
+        // Only a passkey the person picked and the server refused is worth a message; a limit or server error on
+        // this background request stays quiet (they may only have opened the modal), and the button still works.
+        if (!err || err.status !== 401) return;
         showPasswordlessError(err);
-        // The server refused the passkey the person picked: offer the autofill again. That waits on the person,
-        // so it can't loop; anything else (a limit, a server error) is left alone.
-        if (open && err.status === 401) startConditionalPasskey();
+        // Offer the autofill again. That waits on the person, so it can't loop.
+        if (open) startConditionalPasskey();
       } finally {
         clearTimeout(renew);
       }
