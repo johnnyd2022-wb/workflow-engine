@@ -147,12 +147,20 @@ def create_app():
 
     setup_google_oidc(app, config)
     app.register_blueprint(google_auth_bp)
+    from app.features.passkeys.config import setup_passkeys
+    from app.features.passkeys.routes.login_routes import passkey_login_bp
+    from app.features.passkeys.routes.manage_routes import passkeys_bp
+
+    setup_passkeys(app, config)
+    app.register_blueprint(passkeys_bp)
+    app.register_blueprint(passkey_login_bp)
 
     @app.context_processor
     def _inject_google_sign_in():
         return {
             "csp_nonce": csp.csp_nonce,
             "google_sign_in_enabled": app.config.get("GOOGLE_SIGN_IN_ENABLED", False),
+            "passkeys_enabled": app.config.get("PASSKEYS_ENABLED", False),
             "support_email": config.support_email,
         }
 
@@ -646,7 +654,10 @@ def create_app():
         # a CSRF header. The SPA may still send X-CSRFToken; exemption only skips validation.
         # SameSite=Strict on the session cookie limits cross-site cookie use in browsers.
         for endpoint, view in app.view_functions.items():
-            if endpoint.startswith("auth.") or endpoint in {
+            if (
+                endpoint.startswith("auth.")
+                and endpoint not in {"auth.enroll_2fa", "auth.enable_2fa", "auth.disable_2fa"}
+            ) or endpoint in {
                 "ingest_faro_telemetry",
                 "ingest_posthog_telemetry",
                 "csp_report",

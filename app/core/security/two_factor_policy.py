@@ -31,6 +31,10 @@ _ALLOWED_ENDPOINTS = frozenset(
         "auth.enroll_2fa",
         "auth.enable_2fa",
         "auth.cancel_2fa",
+        # A passkey satisfies the policy too (wb AUTH-PASSKEYS): the Settings card lists, then adds one.
+        "passkeys.list_passkeys",
+        "passkeys.registration_options",
+        "passkeys.register_passkey",
         "auth.get_current_user",
         "auth.logout",
         "auth.manage_user_settings",

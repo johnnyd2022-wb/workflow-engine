@@ -38,6 +38,9 @@ dependencies = [
     # Public MCP 8.2f: the OpenAPI overlay files (app/api/openapi/overlay/*.yaml) are YAML. yaml.safe_load only.
     "pyyaml==6.0.3",
     "redis==8.1.0",
+    # Passkeys as a second factor (.agents/plans/passkeys.md). py_webauthn (Duo Labs), BSD-3-Clause.
+    # Exact pin: 3.0.1 (2026-09-25), more than two weeks old.
+    "webauthn==3.0.1",
 ]
 
 [project.optional-dependencies]
