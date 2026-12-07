@@ -1,7 +1,7 @@
 """NAMEID-STOCKTAKE-PLACES: the stocktake's own places are found by kind, never by name.
 
 Revision ID: nameid_stocktake_places_001
-Revises: nameid_excise_001
+Revises: nameid_return_contact_fill_001
 Create Date: 2026-12-07
 
 A stocktake writes off stock it can't find into two places of its own, "Removed without a sale
@@ -28,7 +28,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "nameid_stocktake_places_001"
-down_revision = "nameid_excise_001"
+down_revision = "nameid_return_contact_fill_001"
 branch_labels = None
 depends_on = None
 

@@ -1,6 +1,6 @@
 # NAMEID-STOCKTAKE-PLACES: migration report
 
-## `nameid_stocktake_places_001` (down_revision `nameid_excise_001`): schema
+## `nameid_stocktake_places_001` (down_revision `nameid_return_contact_fill_001`, re-chained after !802 merged): schema
 
 - **Tables touched:** `stock_locations`: adds nullable `system_kind varchar(32)`, the partial unique
   index `uq_stock_locations_org_system_kind` on `(org_id, system_kind) WHERE system_kind IS NOT NULL`,
