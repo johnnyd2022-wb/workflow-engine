@@ -482,7 +482,8 @@ source of truth: `docs/whistlebird-np3-evidence-source.json`.
 2. `uv run python scripts/whistlebird_np3.py snapshot --target-url ... --org-id <id>` writes it into the
    manifest (`--dry-run` first to see what changes). Commit the JSON.
 3. `scripts/replay_whistlebird.sh --org-id <id> --confirm` derives the local target database
-   connection and rebuilds Whistlebird Ltd through the API. Use
+   connection and rebuilds Whistlebird Ltd through the API. Set
+   `WHISTLEBIRD_DISPOSABLE_ORG_ID` from the verified disposable tenant in the admin console. Use
    `--discard-unsnapshotted-np3` only when intentionally replacing NP3 evidence
    that has not been snapshotted into the committed manifest. It rebuilds
    everything: ensure tenant -> admin password -> scoped reset -> workflows -> Compliant
@@ -497,8 +498,10 @@ the command stops with the event and request path, and a recovery command:
 scripts/replay_whistlebird.sh --org-id <id> --resume
 ```
 
-Resume skips tenant reset, workflow creation and Compliant setup, then runs the replay,
-timestamp passes and verification. It preserves unsnapshotted evidence. It cannot be
+Resume uses the existing admin password and workflow tags, then runs the replay,
+timestamp passes and verification. It preserves unsnapshotted evidence. If a pre-tagging
+import is missing workflow keys, run `whistlebird_migration.py --setup-workflows --org-id <id>`
+first to adopt its uniquely matched workflows. It cannot be
 combined with `--confirm`. The existing narrow limitation still applies: interruption
 after creating an execution but before its first step records `batch_ref` can leave an
 empty, unmarked execution. Verification detects the extra incomplete steps; a confirmed
@@ -753,7 +756,7 @@ the first purchase from them (their earliest inventory lot) and verifies that ev
 supplier has a record. It is also runnable alone and idempotent, so it can populate an existing
 tenant without a reset:
 
-    uv run python scripts/whistlebird_suppliers.py apply --base-url https://localhost:8005 --insecure
+    uv run python scripts/whistlebird_suppliers.py apply --org-id <id> --base-url https://localhost:8005 --insecure
 
 Dating is replay tooling for `Whistlebird Ltd` only; in the app a supplier action is stamped when it happens.
 
@@ -820,6 +823,6 @@ left alone). Reversals and the `crm_xero.connected` / `sync_completed` events ke
 time. This supersedes the earlier "sync activity keeps its actual timestamps" note for sales
 only. Because the sync happens after the rebuild, run it again once Xero is reconnected:
 
-    uv run python scripts/whistlebird_replay_correct_timestamps.py --sales-only --target-url postgresql://...
+    uv run python scripts/whistlebird_replay_correct_timestamps.py --sales-only --org-id <id> --target-url postgresql://...
 
 The live API is unchanged and still records request time.

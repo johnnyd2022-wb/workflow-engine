@@ -5,6 +5,8 @@ from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
@@ -288,6 +290,67 @@ def test_replay_converts_the_documented_vat53_draw_into_green_gold(monkeypatch):
 
 def test_replay_marks_unbottled_vat_as_not_applicable_for_required_batch_prompt():
     assert replay._batch_number_prompt_value(None) == "Not applicable — no bottled output recorded"
+
+
+@pytest.mark.parametrize("same_org", [True, False])
+def test_replay_login_checks_the_authenticated_organisation(monkeypatch, same_org):
+    requested = uuid4()
+    actual = requested if same_org else uuid4()
+    client = replay.ReplayClient("https://localhost:8001")
+    monkeypatch.setattr(client.session, "post", lambda *_a, **_kw: SimpleNamespace(status_code=200, json=dict))
+    monkeypatch.setattr(
+        client.session,
+        "get",
+        lambda url, **_kw: (
+            SimpleNamespace(status_code=200, json=lambda: {"organisation": {"id": str(actual)}})
+            if url.endswith("/auth/me")
+            else SimpleNamespace(text='<meta name="csrf-token" content="fake-token">')
+        ),
+    )
+
+    if same_org:
+        client.login("admin@example.test", "test-password", requested)
+        assert client._headers()["X-CSRFToken"] == "fake-token"
+    else:
+        with pytest.raises(replay.ReplayRejectedError, match="does not match --org-id"):
+            client.login("admin@example.test", "test-password", requested)
+        assert client._csrf_token is None
+
+
+def test_run_replay_rejects_bad_workflow_keys_before_authentication(monkeypatch):
+    from contextlib import nullcontext
+
+    org_id = uuid4()
+    monkeypatch.setattr(replay, "build_timeline", lambda *_a: [])
+    monkeypatch.setattr(replay, "create_engine", lambda _: SimpleNamespace(connect=nullcontext, dispose=lambda: None))
+    monkeypatch.setattr(wm, "target_org_name", lambda _conn, _org_id: "Renamed tenant")
+
+    def duplicate_key(_conn, requested_id):
+        assert requested_id == org_id
+        raise wm.TargetOrgError("More than one workflow carries the migration key")
+
+    def unexpected_side_effect(*_args, **_kwargs):
+        pytest.fail("workflow preflight must run before credential or API operations")
+
+    monkeypatch.setattr(wm, "workflow_process_ids", duplicate_key)
+    monkeypatch.setattr(wm, "sync_whistlebird_admin_password", unexpected_side_effect)
+    monkeypatch.setattr(replay, "ReplayClient", unexpected_side_effect)
+
+    with pytest.raises(replay.ReplayRejectedError, match="More than one workflow"):
+        replay.run_replay(
+            "https://localhost:8001",
+            "legacy",
+            "target",
+            Path("production.json"),
+            "admin@example.test",
+            "test-password",
+            org_id,
+            np3_manifest_path=None,
+            crm_manifest_path=None,
+            disposals_manifest_path=None,
+            suppliers_manifest_path=None,
+            recent_batches_manifest_path=None,
+        )
 
 
 def test_post_transport_failure_reports_safe_resume_without_retry(monkeypatch):

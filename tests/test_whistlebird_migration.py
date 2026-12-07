@@ -533,8 +533,8 @@ def test_bootstrap_refuses_an_org_that_is_no_longer_the_disposable_tenant(migrat
     org_id = uuid4()
     seen = []
 
-    def interlock(target_url, requested, action):
-        seen.append((requested, action))
+    def interlock(target_url, requested, action, *, without_np3):
+        seen.append((requested, action, without_np3))
         raise migration_module.TargetOrgError("organisation is named 'Whistlebird Distillery'")
 
     monkeypatch.setattr(migration_module, "require_disposable_target", interlock)
@@ -548,7 +548,7 @@ def test_bootstrap_refuses_an_org_that_is_no_longer_the_disposable_tenant(migrat
             "not-used",
             tmp_path / "manifest.json",
         )
-    assert seen == [(org_id, "Bootstrap")]
+    assert seen == [(org_id, "Bootstrap", True)]
 
 
 def test_target_tenant_scope_is_active_only_for_target_orm_work(migration_module):

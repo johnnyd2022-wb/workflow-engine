@@ -19,6 +19,7 @@ import pytest
 from sqlalchemy import text
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
+import whistlebird_migration as wm  # noqa: E402
 import whistlebird_np3 as np3  # noqa: E402
 
 from app.core.db.models.organisation import Organisation  # noqa: E402
@@ -584,6 +585,19 @@ def test_reset_guard_reports_evidence_the_manifest_lacks(db, np3_org):
     reasons = np3.np3_unsnapshotted(np3_org["url"], np3_org["id"], manifest, np3_org["admin_email"])
     assert len(reasons) == 1 and "not in the manifest" in reasons[0]
     assert np3.np3_unsnapshotted(np3_org["url"], uuid4(), manifest) == []
+
+
+def test_direct_reset_refuses_to_delete_np3_evidence(db, np3_org, monkeypatch):
+    manifest = np3.parse_np3_manifest(_manifest())
+    _replay(np3_org, manifest)
+    monkeypatch.setenv("WHISTLEBIRD_DISPOSABLE_ORG_ID", str(np3_org["id"]))
+    monkeypatch.setattr(wm, "WHISTLEBIRD_ORG_NAME", np3_org["org"].name)
+
+    with pytest.raises(wm.TargetOrgError, match="would delete NP3 evidence"):
+        wm.reset_target_org(np3_org["url"], np3_org["id"])
+
+    verification = np3.verify_np3(np3_org["url"], np3_org["id"], manifest)
+    assert verification["np3_record_count"]["actual"] == manifest.record_count
 
 
 def test_snapshot_refuses_evidence_it_cannot_replay(db, np3_org):

@@ -37,6 +37,8 @@ Environment overrides:
   BIZE_MIGRATION_DATABASE_URL     Target database URL. By default it is derived
                                   from the local app configuration.
   WHISTLEBIRD_ORG_ID              Default for --org-id.
+  WHISTLEBIRD_DISPOSABLE_ORG_ID   Independently verified disposable tenant UUID.
+                                  Required for --confirm.
   WHISTLEBIRD_ADMIN_PASSWORD      Admin password. If unset, the established
                                   KeePassXC entry is used by the rebuild script.
 

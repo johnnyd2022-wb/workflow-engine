@@ -209,6 +209,7 @@ def copy(
     skip_tables: frozenset[str] = frozenset(),
     disable_users: frozenset[str] = frozenset(),
     replace: bool = False,
+    expected_target_name: str | None = None,
 ) -> dict[str, Any]:
     """Copy the organisation and verify it. Raises ``TenantCopyError`` and commits nothing on
     any mismatch."""
@@ -230,9 +231,9 @@ def copy(
         # SQLAlchemy opened the transaction with the first read above; everything from here to
         # the commit below is that one transaction on the target.
         try:
-            exists = target_conn.execute(
-                text("SELECT count(*) FROM organisations WHERE id = :org"), {"org": org_id}
-            ).scalar_one()
+            target_name = target_conn.execute(
+                text("SELECT name FROM organisations WHERE id = :org FOR UPDATE"), {"org": org_id}
+            ).scalar_one_or_none()
             # Names are unique: a different organisation already using this one's name would
             # make the copy fail half-way, and --replace must never delete that other org.
             name_taken = target_conn.execute(
@@ -243,16 +244,18 @@ def copy(
                 raise TenantCopyError(
                     f"the target already has a different organisation named {org_name!r}; rename one of them first"
                 )
+            if target_name is not None:
+                if not replace:
+                    raise TenantCopyError(
+                        "target already holds this organisation; pass --replace and --expect-target-name to replace it"
+                    )
+                if expected_target_name != target_name:
+                    raise TenantCopyError("The selected target organisation does not match --expect-target-name")
             # Constraint checks are deferred for the copy: a few tables reference each other
             # or themselves, and --disable-user keeps every referenced user row in place.
             target_conn.execute(text("SET LOCAL session_replication_role = replica"))
-            if exists and not replace:
-                raise TenantCopyError(
-                    f"target already holds {org_name!r}; pass --replace to delete that organisation's rows "
-                    "in the target and copy again"
-                )
             deleted = 0
-            if exists:
+            if target_name is not None:
                 for table in reversed([*tenant_tables(target_conn)]):
                     deleted += target_conn.execute(
                         text(f"DELETE FROM {_ident(table.name)} WHERE {_ident(table.filter_column)} = :org"),
@@ -315,6 +318,7 @@ def _arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--skip-table", action="append", default=[], help="A tenant table to leave behind.")
     parser.add_argument("--disable-user", action="append", default=[], help="Copy this account but lock it.")
     parser.add_argument("--replace", action="store_true", help="Delete the organisation in the target first.")
+    parser.add_argument("--expect-target-name", help="Current display name of the target organisation for --replace.")
     args = parser.parse_args(argv)
     if args.command == "copy" and not args.target_url:
         parser.error("copy needs --target-url")
@@ -336,6 +340,7 @@ def main(argv: list[str] | None = None) -> int:
                 skip_tables=frozenset(args.skip_table),
                 disable_users=frozenset(args.disable_user),
                 replace=args.replace,
+                expected_target_name=args.expect_target_name,
             )
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0

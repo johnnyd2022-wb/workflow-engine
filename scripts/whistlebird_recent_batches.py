@@ -310,13 +310,14 @@ def main(argv: list[str] | None = None) -> int:
             org_id = wm.parse_org_id(args.org_id)
             with engine.connect() as conn:
                 wm.target_org_name(conn, org_id)
+                wm.workflow_process_ids(conn, org_id)
         except wm.TargetOrgError as exc:
             raise RecentBatchesError(str(exc)) from exc
         finally:
             engine.dispose()
         password = os.environ.get(args.admin_password_env) or wm._keepass_password(wm.WHISTLEBIRD_ADMIN_KEEPASS_ENTRY)
         client = replay.ReplayClient(args.base_url, verify_tls=not args.insecure)
-        client.login(args.admin_email, password)
+        client.login(args.admin_email, password, org_id)
         store = replay.MarkerStore(args.target_url, org_id)
         counts = replay_recent_batches(client, store, batches)
         print(json.dumps(counts, indent=2))

@@ -53,6 +53,9 @@ def steps(monkeypatch, tmp_path):
     monkeypatch.setattr(wm, "reset_target_org", record("reset"))
     monkeypatch.setattr(wm, "setup_product_workflows", record("workflows"))
     monkeypatch.setattr(wm, "ensure_compliant_nz_alcohol_setup", record("compliant"))
+    monkeypatch.setattr(
+        rebuild_api.replay, "ReplayClient", lambda *_a, **_k: type("ReplayClient", (), {"login": record("login")})()
+    )
     monkeypatch.setattr(rebuild_api.replay, "run_replay", record("replay"))
     monkeypatch.setattr(rebuild_api.correct, "correct_timestamps", record("timestamps"))
     monkeypatch.setattr(rebuild_api.lot_details, "apply_lot_details", record("lot_details"))
@@ -88,6 +91,7 @@ def test_confirmed_rebuild_runs_the_documented_path_in_order(steps):
     assert steps["called"] == [
         "tenant",
         "password",
+        "login",
         "reset",
         "workflows",
         "compliant",
@@ -101,6 +105,18 @@ def test_confirmed_rebuild_runs_the_documented_path_in_order(steps):
         "verify",
         "require",
     ]
+
+
+def test_wrong_api_organisation_stops_before_reset(steps, monkeypatch):
+    class WrongOrgClient:
+        def login(self, _email, _password, org_id):
+            assert org_id == ORG_ID
+            raise rebuild_api.replay.ReplayRejectedError("wrong API organisation")
+
+    monkeypatch.setattr(rebuild_api.replay, "ReplayClient", lambda *_a, **_k: WrongOrgClient())
+    with pytest.raises(rebuild_api.replay.ReplayRejectedError, match="wrong API organisation"):
+        rebuild_api.rebuild(_args(steps, "--confirm-reset-whistlebird-ltd"))
+    assert steps["called"] == ["tenant", "password"]
 
 
 def test_unsnapshotted_np3_evidence_blocks_the_reset(steps, monkeypatch):
@@ -151,7 +167,11 @@ def test_a_rebuild_refuses_an_org_that_is_no_longer_the_disposable_tenant(steps,
     monkeypatch.setenv("WHISTLEBIRD_ADMIN_PASSWORD", "not-a-real-password")
     monkeypatch.setattr(rebuild_api, "server_reachable", lambda *_a, **_k: None)
     monkeypatch.setattr(rebuild_api, "check_replay_plan", lambda *_a, **_k: [])
-    monkeypatch.setattr(np3, "np3_unsnapshotted", lambda *_a, **_k: [])
+
+    def np3_lookup(*_a, **_k):
+        pytest.fail("a refused target must not reach NP3 preflight")
+
+    monkeypatch.setattr(np3, "np3_unsnapshotted", np3_lookup)
     seen = []
 
     def interlock(_conn, org_id, action):
@@ -227,8 +247,8 @@ def test_resume_preserves_tenant_workflows_and_unsnapshotted_evidence(steps, mon
     monkeypatch.setattr(np3, "np3_unsnapshotted", lambda *_a, **_k: ["existing evidence"])
     report = rebuild_api.rebuild(_args(steps, "--resume"))
     assert report["resumed"] is True
-    assert steps["called"][0] == "replay"
-    for destructive in ("tenant", "reset", "workflows", "compliant"):
+    assert steps["called"][:2] == ["login", "replay"]
+    for destructive in ("tenant", "password", "reset", "workflows", "compliant"):
         assert destructive not in steps["called"]
     assert "timestamps" in steps["called"]
     assert "verify" in steps["called"]

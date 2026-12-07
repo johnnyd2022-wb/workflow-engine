@@ -53,7 +53,7 @@ event. These setup dates have no independent historical date in the manifests.
 
 To validate the Core correction against a populated test tenant without keeping
 changes, run `uv run python scripts/whistlebird_replay_correct_timestamps.py
---target-url "$BIZE_MIGRATION_DATABASE_URL" --dry-run`. The full rebuild uses the
+--target-url "$BIZE_MIGRATION_DATABASE_URL" --org-id "$WHISTLEBIRD_ORG_ID" --dry-run`. The full rebuild uses the
 same correction with the production, CRM, NP3 and disposal manifests it replayed.
 
 `scripts/whistlebird_migration.py` loads Whistlebird's real production history into a
@@ -80,7 +80,7 @@ exact.
 is replayed by the API path too, from `docs/whistlebird-np3-evidence-source.json` -- see
 "NP3 food-control evidence" in `docs/whistlebird-replay-plan.md`. One command rebuilds
 everything: `scripts/whistlebird_rebuild_api.py`. Snapshot NP3 evidence out of the database
-(`scripts/whistlebird_np3.py snapshot`) and commit it **before** any reset.
+(`scripts/whistlebird_np3.py snapshot --org-id <id>`) and commit it **before** any reset.
 
 **Expired stock**: the replay never draws a lot after its expiry date; the demand only expired lots
 could have met is covered by modelled `resolved_by_context` purchases in the raw-material manifest, and
@@ -161,7 +161,8 @@ uv run python scripts/whistlebird_migration.py --verify-import --org-id "$WHISTL
 # first time only, on a database without the tenant: creates it and prints its org_id
 uv run python scripts/whistlebird_migration.py --ensure-whistlebird-org
 
-# full rebuild: preflight → scoped reset → replay → verify
+# Set WHISTLEBIRD_DISPOSABLE_ORG_ID from the verified disposable tenant in the admin console.
+# Full rebuild runs preflight, scoped reset, replay and verification.
 uv run python scripts/whistlebird_migration.py --rebuild-whistlebird-ltd --org-id "$WHISTLEBIRD_ORG_ID"
 ```
 
@@ -173,7 +174,10 @@ renaming the organisation or a workflow in the app never makes a re-run create a
 A workflow an earlier run created before keys existed is adopted (tagged) only when exactly one
 untagged workflow has its name; otherwise the run stops and lists the candidates.
 `--confirm-reset-whistlebird-ltd` deletes only that tenant's loaded data and preserves its org,
-users and 2FA.
+users and 2FA. Reset, either rebuild that resets data, and explicit password sync also require
+`WHISTLEBIRD_DISPOSABLE_ORG_ID` to match the selected tenant. They refuse after the tenant is renamed.
+The direct reset and ORM rebuild refuse to erase NP3 records. Snapshot them and use the API
+rebuild to restore the evidence.
 
 ## Non-negotiable rules
 

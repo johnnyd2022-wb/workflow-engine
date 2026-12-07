@@ -18,7 +18,7 @@ publishes no phone, email or street address the field is left empty rather than 
 has a main contact.
 
     uv run python scripts/whistlebird_suppliers.py validate
-    uv run python scripts/whistlebird_suppliers.py apply  --base-url https://localhost:8005 --insecure
+    uv run python scripts/whistlebird_suppliers.py apply --org-id <id> --base-url https://localhost:8005 --insecure
     uv run python scripts/whistlebird_suppliers.py verify --target-url postgresql://...
 
 `apply` is idempotent: it adds only the suppliers that are missing, then dates and verifies them.
@@ -209,7 +209,7 @@ def _arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("command", choices=("validate", "apply", "verify"))
     parser.add_argument("--manifest", type=Path, default=DEFAULT_SUPPLIERS_MANIFEST)
     parser.add_argument("--target-url", default=os.environ.get("BIZE_MIGRATION_DATABASE_URL"))
-    parser.add_argument("--org-id", required=True, help="Target organisation UUID (the admin console shows it).")
+    parser.add_argument("--org-id", help="Target organisation UUID (the admin console shows it).")
     parser.add_argument("--base-url", default="https://localhost:8005")
     parser.add_argument("--insecure", action="store_true", help="Skip TLS verification (self-signed local certs).")
     parser.add_argument("--admin-email", default=wm.DEFAULT_ADMIN_EMAIL)
@@ -217,6 +217,11 @@ def _arguments(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.command != "validate" and not args.target_url:
         parser.error("--target-url is required (or set BIZE_MIGRATION_DATABASE_URL)")
+    if args.command != "validate":
+        try:
+            args.org_id = wm.parse_org_id(args.org_id)
+        except wm.TargetOrgError as exc:
+            parser.error(str(exc))
     return args
 
 
@@ -231,18 +236,27 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "apply":
             import whistlebird_replay as replay  # noqa: PLC0415 (it imports this module)
 
+            engine = create_engine(args.target_url)
+            try:
+                with engine.connect() as connection:
+                    wm.target_org_name(connection, args.org_id)
+            finally:
+                engine.dispose()
             password = os.environ.get(args.admin_password_env) or wm._keepass_password(
                 wm.WHISTLEBIRD_ADMIN_KEEPASS_ENTRY
             )
             client = replay.ReplayClient(args.base_url, verify_tls=not args.insecure)
-            client.login(args.admin_email, password)
-            report["replay"] = replay_suppliers(client, manifest)
+            try:
+                client.login(args.admin_email, password, args.org_id)
+                report["replay"] = replay_suppliers(client, manifest)
+            except replay.ReplayRejectedError as exc:
+                raise SuppliersReplayError(str(exc)) from exc
             report["dated"] = date_suppliers(args.target_url, args.org_id)
         report["verification"] = verify_suppliers(args.target_url, args.org_id, manifest)
         print(json.dumps(report, indent=2, default=str))
         pairs = report["verification"].values()
         return 0 if all(pair["expected"] == pair["actual"] for pair in pairs) else 1
-    except (SuppliersManifestError, SuppliersReplayError) as exc:
+    except (SuppliersManifestError, SuppliersReplayError, wm.TargetOrgError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

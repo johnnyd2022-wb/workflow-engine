@@ -662,22 +662,23 @@ def parse_org_id(value: Any) -> UUID:
         raise TargetOrgError(f"--org-id must be an organisation UUID, not {value!r}") from exc
 
 
-def target_org_name(connection: Any, org_id: Any) -> str:
+def target_org_name(connection: Any, org_id: Any, *, lock: bool = False) -> str:
     """Return the name of the organisation with this id, or refuse if there is none.
 
     Takes a SQLAlchemy ``Connection`` or ``Session``. The name is returned only for the
     report and for the destructive-action interlock; it never selects anything.
     """
     org_uuid = parse_org_id(org_id)
-    name = connection.execute(
-        text("SELECT name FROM organisations WHERE id = :org_id"), {"org_id": org_uuid}
-    ).scalar_one_or_none()
+    query = "SELECT name FROM organisations WHERE id = :org_id"
+    if lock:
+        query += " FOR UPDATE"
+    name = connection.execute(text(query), {"org_id": org_uuid}).scalar_one_or_none()
     if name is None:
         raise TargetOrgError(f"No organisation has id {org_uuid}")
     return name
 
 
-def require_disposable_org(connection: Any, org_id: Any, action: str) -> str:
+def require_disposable_org(connection: Any, org_id: Any, action: str, *, lock: bool = False) -> str:
     """Interlock for actions that wipe data or reset a credential.
 
     The org is selected by id. Before a destructive action, it must also still be the
@@ -685,7 +686,13 @@ def require_disposable_org(connection: Any, org_id: Any, action: str) -> str:
     founder renames the tenant to promote it to a live org, these actions refuse it.
     The name is a safety check here; it never selects the organisation.
     """
-    name = target_org_name(connection, org_id)
+    org_id = parse_org_id(org_id)
+    configured_id = os.environ.get("WHISTLEBIRD_DISPOSABLE_ORG_ID")
+    if not configured_id:
+        raise TargetOrgError("Set WHISTLEBIRD_DISPOSABLE_ORG_ID to the independently verified disposable tenant UUID")
+    if org_id != parse_org_id(configured_id):
+        raise TargetOrgError(f"{action} requires the configured disposable organisation ID")
+    name = target_org_name(connection, org_id, lock=lock)
     if name != WHISTLEBIRD_ORG_NAME:
         raise TargetOrgError(
             f"{action} is only permitted on the disposable {WHISTLEBIRD_ORG_NAME!r} test tenant; "
@@ -694,12 +701,15 @@ def require_disposable_org(connection: Any, org_id: Any, action: str) -> str:
     return name
 
 
-def require_disposable_target(target_url: str, org_id: Any, action: str) -> str:
+def require_disposable_target(target_url: str, org_id: UUID, action: str, *, without_np3: bool = False) -> str:
     """``require_disposable_org`` on its own short-lived connection."""
     engine = create_engine(target_url)
     try:
         with engine.connect() as connection:
-            return require_disposable_org(connection, org_id, action)
+            name = require_disposable_org(connection, org_id, action)
+            if without_np3:
+                require_no_np3_data(connection, org_id)
+            return name
     finally:
         engine.dispose()
 
@@ -784,7 +794,7 @@ def find_or_adopt_workflow(session: Any, org_id: Any, workflow: str, adopt: bool
     return process
 
 
-def workflow_process_ids(connection: Any, org_id: Any) -> dict[str, UUID]:
+def workflow_process_ids(connection: Any, org_id: Any, *, require_all: bool = True) -> dict[str, UUID]:
     """The load's workflows in this org, by workflow constant, found by migration key.
 
     Read-only, for the replay/correction scripts. Run ``--setup-workflows`` first: it
@@ -804,7 +814,7 @@ def workflow_process_ids(connection: Any, org_id: Any) -> dict[str, UUID]:
     if duplicated:
         raise TargetOrgError(f"More than one workflow carries the migration key of: {', '.join(duplicated)}")
     missing = sorted(set(WORKFLOW_KEYS) - set(found))
-    if missing:
+    if require_all and missing:
         raise TargetOrgError(
             f"Missing product workflows (run --setup-workflows to create or tag them): {', '.join(missing)}"
         )
@@ -1606,13 +1616,18 @@ def setup_product_workflows(target_url: str, org_id: Any) -> dict[str, list[str]
     from app.core.db.repositories.process_repo import ProcessRepository
 
     engine = create_engine(target_url)
-    session = sessionmaker(bind=engine, expire_on_commit=False)()
+    connection = engine.connect()
+    transaction = connection.begin()
+    # Repository commits flush their changes into this transaction. The entire setup
+    # becomes visible together, including tags on workflows that need no repairs.
+    session = sessionmaker(bind=connection, expire_on_commit=False, join_transaction_mode="rollback_only")()
     scope = ExitStack()
     created: list[str] = []
     existing: list[str] = []
     repaired: list[str] = []
     inputs_repaired: list[str] = []
     try:
+        target_org_name(connection, org_id, lock=True)
         org = _enter_target_tenant_scope(scope, session, org_id)
         repository = ProcessRepository(session)
         # Resolve every workflow before writing anything, so an ambiguous legacy match
@@ -1620,7 +1635,7 @@ def setup_product_workflows(target_url: str, org_id: Any) -> dict[str, list[str]
         resolved = {name: find_or_adopt_workflow(session, org.id, name, adopt=False) for name in PRODUCT_WORKFLOWS}
         for name, (_shape, steps) in PRODUCT_WORKFLOWS.items():
             process = resolved[name] or find_or_adopt_workflow(session, org.id, name, adopt=True)
-            if process is not None and process.name == "Green Gold gin":
+            if resolved[name] is None and process is not None and process.name == "Green Gold gin":
                 # An early replay named this workflow before the product was renamed; keep
                 # its historical executions on the one process rather than a second one.
                 repository.update_process(process.id, org.id, name=GREEN_GOLD_WORKFLOW)
@@ -1703,6 +1718,8 @@ def setup_product_workflows(target_url: str, org_id: Any) -> dict[str, list[str]
                     if outputs
                     else None
                 )
+        session.flush()
+        transaction.commit()
         return {
             "created": created,
             "existing": existing,
@@ -1712,6 +1729,7 @@ def setup_product_workflows(target_url: str, org_id: Any) -> dict[str, list[str]
     finally:
         scope.close()
         session.close()
+        connection.close()
         engine.dispose()
 
 
@@ -2304,29 +2322,61 @@ def apply_trial_batches(legacy_url: str, target_url: str, org_id: Any) -> dict[s
         engine.dispose()
 
 
-def reset_target_org(target_url: str, org_id: Any) -> dict[str, Any]:
+def require_no_np3_data(connection: Any, org_id: UUID) -> None:
+    from whistlebird_np3 import NP3_FRAMEWORK
+
+    has_records = connection.execute(
+        text("SELECT EXISTS (SELECT 1 FROM compliance_records WHERE org_id = :org AND framework_slug = :framework)"),
+        {"org": org_id, "framework": NP3_FRAMEWORK},
+    ).scalar_one()
+    if has_records:
+        raise TargetOrgError(
+            "This reset would delete NP3 evidence. Snapshot it, then use the API rebuild to replay it."
+        )
+
+
+def reset_target_org(
+    target_url: str,
+    org_id: Any,
+    *,
+    np3_manifest_path: Path | None = None,
+    discard_unsnapshotted_np3: bool = False,
+    admin_email: str = DEFAULT_ADMIN_EMAIL,
+) -> dict[str, Any]:
     """Delete loaded tenant data while preserving the target organisation and its users.
 
     This is intentionally constrained to the single agreed test tenant. Do not generalise
     the confirmation flag or call this function for an arbitrary organisation.
     """
     org_id = parse_org_id(org_id)
-    with create_engine(target_url).begin() as connection:
-        org_name = require_disposable_org(connection, org_id, "Reset")
-        deleted_rows = {
-            table: connection.execute(
-                text(f"DELETE FROM {_identifier(table)} WHERE org_id = :org_id"), {"org_id": org_id}
-            ).rowcount
-            for table in RESET_TABLES
-        }
-        remaining_rows = {
-            table: connection.execute(
-                text(f"SELECT count(*) FROM {_identifier(table)} WHERE org_id = :org_id"), {"org_id": org_id}
-            ).scalar_one()
-            for table in RESET_TABLES
-        }
-        if any(remaining_rows.values()):
-            raise RuntimeError("Scoped reset verification failed; transaction will be rolled back")
+    engine = create_engine(target_url)
+    try:
+        with engine.begin() as connection:
+            org_name = require_disposable_org(connection, org_id, "Reset", lock=True)
+            if np3_manifest_path is None:
+                require_no_np3_data(connection, org_id)
+            elif not discard_unsnapshotted_np3:
+                from whistlebird_np3 import load_np3_manifest, np3_unsnapshotted
+
+                reasons = np3_unsnapshotted(target_url, org_id, load_np3_manifest(np3_manifest_path), admin_email)
+                if reasons:
+                    raise TargetOrgError("The reset would delete unsnapshotted NP3 evidence: " + "; ".join(reasons))
+            deleted_rows = {
+                table: connection.execute(
+                    text(f"DELETE FROM {_identifier(table)} WHERE org_id = :org_id"), {"org_id": org_id}
+                ).rowcount
+                for table in RESET_TABLES
+            }
+            remaining_rows = {
+                table: connection.execute(
+                    text(f"SELECT count(*) FROM {_identifier(table)} WHERE org_id = :org_id"), {"org_id": org_id}
+                ).scalar_one()
+                for table in RESET_TABLES
+            }
+            if any(remaining_rows.values()):
+                raise RuntimeError("Scoped reset verification failed; transaction will be rolled back")
+    finally:
+        engine.dispose()
     return {
         "org_id": str(org_id),
         "org_name": org_name,
@@ -2453,21 +2503,15 @@ def _keepass_password(entry_name: str) -> str:
 
 
 def sync_whistlebird_admin_password(
-    target_url: str, org_id: Any, admin_email: str = DEFAULT_ADMIN_EMAIL
+    target_url: str, org_id: Any, admin_email: str = DEFAULT_ADMIN_EMAIL, *, password: str | None = None
 ) -> dict[str, bool]:
-    """Reset the deterministic administrator's password to match the KeePassXC entry
-    `workflow-engine/whistlebird_test` -- the single source of truth for this one
-    disposable account's credential from now on.
-
-    Unlike `ensure_target_org_admin` (which deliberately never touches an existing
-    password -- appropriate for a general-purpose "create if absent" helper), this
-    function is meant to run every time a bootstrap/replay script touches this
-    account, so its password never again silently drifts out of sync with what the
-    founder has actually set in KeePass.
+    """Reset the disposable administrator's password with the credential chosen for
+    this rebuild, or use the test account's KeePassXC entry for a standalone sync.
     """
     org_id = parse_org_id(org_id)
     require_disposable_target(target_url, org_id, "Password sync")
-    password = _keepass_password(WHISTLEBIRD_ADMIN_KEEPASS_ENTRY)
+    if password is None:
+        password = _keepass_password(WHISTLEBIRD_ADMIN_KEEPASS_ENTRY)
 
     from app.core.db.models.user import User
     from app.core.security.auth_service import AuthService
@@ -2477,12 +2521,11 @@ def sync_whistlebird_admin_password(
     engine = create_engine(target_url)
     session = sessionmaker(bind=engine, expire_on_commit=False)()
     try:
+        require_disposable_org(session, org_id, "Password sync", lock=True)
         with unscoped():
-            user = session.query(User).filter(User.email == normalized_email).one_or_none()
+            user = session.query(User).filter(User.org_id == org_id, User.email == normalized_email).one_or_none()
         if user is None:
             raise ValueError(f"administrator {admin_email!r} does not exist yet -- run --ensure-whistlebird-org first")
-        if user.org_id != org_id:
-            raise TargetOrgError(f"administrator {admin_email!r} belongs to another organisation, not {org_id}")
         user.password_hash = AuthService.hash_password(password)
         session.commit()
         return {"synced": True}
@@ -2591,22 +2634,20 @@ def _expected_workflow_executions(
 def loaded_executions_by_workflow(connection: Any, org_id: Any) -> dict[str, int]:
     """Executions per load workflow, counted by the workflow's migration key, so a workflow
     the founder renamed in the app still counts as the workflow it was created as."""
+    org_id = parse_org_id(org_id)
+    names_by_id = {
+        process_id: name for name, process_id in workflow_process_ids(connection, org_id, require_all=False).items()
+    }
+    if not names_by_id:
+        return {}
     rows = connection.execute(
         text(
-            """
-            SELECT p.settings ->> :setting AS key, count(*) AS n
-            FROM executions e JOIN processes p ON p.id = e.process_id AND p.org_id = e.org_id
-            WHERE e.org_id = :org_id AND p.settings ->> :setting = ANY(:workflow_keys)
-            GROUP BY p.settings ->> :setting
-            """
+            "SELECT process_id, count(*) AS n FROM executions "
+            "WHERE org_id = :org_id AND process_id = ANY(:process_ids) GROUP BY process_id"
         ),
-        {
-            "setting": WORKFLOW_KEY_SETTING,
-            "org_id": parse_org_id(org_id),
-            "workflow_keys": list(WORKFLOW_KEYS.values()),
-        },
+        {"org_id": org_id, "process_ids": list(names_by_id)},
     ).all()
-    return {WORKFLOW_BY_KEY[row.key]: row.n for row in rows}
+    return {names_by_id[row.process_id]: row.n for row in rows}
 
 
 def build_import_verification(
@@ -2890,7 +2931,7 @@ def bootstrap_whistlebird(
     tenant (see ``require_disposable_org``).
     """
     org_id = parse_org_id(org_id)
-    require_disposable_target(target_url, org_id, "Bootstrap")
+    require_disposable_target(target_url, org_id, "Bootstrap", without_np3=True)
 
     preflight = {
         "core": build_core_dry_run(legacy_url),
@@ -2898,7 +2939,7 @@ def bootstrap_whistlebird(
         "manifest": build_manifest_dry_run(manifest_path),
     }
     setup = ensure_target_org_admin(target_url, org_id, admin_email, admin_password)
-    password_sync = sync_whistlebird_admin_password(target_url, org_id, admin_email)
+    password_sync = sync_whistlebird_admin_password(target_url, org_id, admin_email, password=admin_password)
     reset = reset_target_org(target_url, org_id)
     workflows = setup_product_workflows(target_url, org_id)
     raw_materials = apply_raw_material_inventory(legacy_url, target_url, org_id)
@@ -2971,7 +3012,7 @@ def _arguments() -> argparse.Namespace:
         "--rebuild-whistlebird-ltd",
         dest="rebuild_whistlebird",
         action="store_true",
-        help="Preflight, create Whistlebird Ltd if needed, reset its data, replay the full load, "
+        help="Preflight the existing disposable tenant, reset its data, replay the full load, "
         "and require matching verification.",
     )
     parser.add_argument(

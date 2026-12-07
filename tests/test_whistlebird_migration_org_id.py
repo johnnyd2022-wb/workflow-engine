@@ -114,6 +114,23 @@ def test_a_single_untagged_legacy_workflow_is_adopted_not_duplicated(db, orgs):
     assert len(rows) == len(wm.PRODUCT_WORKFLOWS)
 
 
+def test_adoption_persists_when_workflow_definitions_need_no_repairs(db, orgs):
+    target, _neighbour = orgs
+    url = _url(db)
+    wm.setup_product_workflows(url, target.id)
+    before = wm.workflow_process_ids(db, target.id)
+    db.execute(
+        text("UPDATE processes SET settings = settings - :key WHERE org_id = :org"),
+        {"key": wm.WORKFLOW_KEY_SETTING, "org": target.id},
+    )
+    db.commit()
+
+    report = wm.setup_product_workflows(url, target.id)
+
+    assert report["created"] == report["inputs_repaired"] == []
+    assert wm.workflow_process_ids(db, target.id) == before
+
+
 def test_ambiguous_untagged_legacy_workflows_refuse_and_write_nothing(db, orgs):
     target, _neighbour = orgs
     repository = ProcessRepository(db)
@@ -139,6 +156,8 @@ def test_two_workflows_carrying_one_key_refuse(db, orgs):
 
     with pytest.raises(wm.TargetOrgError, match="More than one workflow"):
         wm.workflow_process_ids(db, target.id)
+    with pytest.raises(wm.TargetOrgError, match="More than one workflow"):
+        wm.loaded_executions_by_workflow(db, target.id)
     with pytest.raises(wm.TargetOrgError, match="More than one workflow"):
         wm.setup_product_workflows(_url(db), target.id)
 
@@ -170,13 +189,19 @@ def test_reset_refuses_an_org_that_is_no_longer_the_disposable_tenant(db, orgs, 
     wm.setup_product_workflows(url, neighbour.id)
     # The neighbour holds the disposable tenant's name; the target (selected by id) does not.
     monkeypatch.setattr(wm, "WHISTLEBIRD_ORG_NAME", neighbour.name)
+    monkeypatch.setenv("WHISTLEBIRD_DISPOSABLE_ORG_ID", str(target.id))
 
     with pytest.raises(wm.TargetOrgError, match="only permitted on the disposable"):
         wm.reset_target_org(url, target.id)
+    with pytest.raises(wm.TargetOrgError, match="configured disposable organisation ID"):
+        wm.reset_target_org(url, neighbour.id)
+    with pytest.raises(wm.TargetOrgError, match="configured disposable organisation ID"):
+        wm.sync_whistlebird_admin_password(url, neighbour.id)
     assert len(_processes(db, target.id)) == len(wm.PRODUCT_WORKFLOWS)
     assert len(_processes(db, neighbour.id)) == len(wm.PRODUCT_WORKFLOWS)
 
-    # The disposable tenant itself resets, and only it.
+    # Explicitly designating the other disposable test org permits its reset only.
+    monkeypatch.setenv("WHISTLEBIRD_DISPOSABLE_ORG_ID", str(neighbour.id))
     report = wm.reset_target_org(url, neighbour.id)
     assert report["org_id"] == str(neighbour.id)
     assert _processes(db, neighbour.id) == []

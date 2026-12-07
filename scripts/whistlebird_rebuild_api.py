@@ -18,7 +18,7 @@ intent.
 
     uv run python scripts/whistlebird_rebuild_api.py --base-url https://localhost:8005 --insecure \\
         --target-url postgresql://workflow_rw:...@localhost:8401/workflow-engine-test \\
-        --confirm-reset-whistlebird-ltd
+        --org-id <id> --confirm-reset-whistlebird-ltd
 """
 
 from __future__ import annotations
@@ -113,6 +113,7 @@ def target_org_problems(args: argparse.Namespace) -> list[str]:
         with engine.connect() as conn:
             if args.resume:
                 wm.target_org_name(conn, args.org_id)
+                wm.workflow_process_ids(conn, args.org_id)
             else:
                 wm.require_disposable_org(conn, args.org_id, "Rebuild")
     except wm.TargetOrgError as exc:
@@ -136,9 +137,10 @@ def preflight(args: argparse.Namespace) -> list[str]:
         # Found here, before the reset: a legacy source that fails later would leave a wiped tenant.
         problems.append(f"legacy source unusable ({args.legacy_source}): {type(exc).__name__}: {exc}")
     problems.extend(check_replay_plan(args))
-    problems.extend(target_org_problems(args))
-    if not args.resume and not args.discard_unsnapshotted_np3:
-        unsnapshotted = np3.np3_unsnapshotted(args.target_url, args.org_id, manifest)
+    org_problems = target_org_problems(args)
+    problems.extend(org_problems)
+    if not org_problems and not args.resume and not args.discard_unsnapshotted_np3:
+        unsnapshotted = np3.np3_unsnapshotted(args.target_url, args.org_id, manifest, admin_email=args.admin_email)
         if unsnapshotted:
             problems.append(
                 "the reset would delete NP3 evidence the manifest does not hold "
@@ -165,8 +167,19 @@ def rebuild(args: argparse.Namespace) -> dict[str, Any]:
         report["tenant"] = wm.ensure_target_org_admin(
             args.target_url, args.org_id, args.admin_email, args.admin_password
         )
-        report["password_sync"] = wm.sync_whistlebird_admin_password(args.target_url, args.org_id, args.admin_email)
-        report["reset"] = wm.reset_target_org(args.target_url, args.org_id)
+        report["password_sync"] = wm.sync_whistlebird_admin_password(
+            args.target_url, args.org_id, args.admin_email, password=args.admin_password
+        )
+    client = replay.ReplayClient(args.base_url, verify_tls=not args.insecure)
+    client.login(args.admin_email, args.admin_password, args.org_id)
+    if not args.resume:
+        report["reset"] = wm.reset_target_org(
+            args.target_url,
+            args.org_id,
+            np3_manifest_path=args.np3_manifest,
+            discard_unsnapshotted_np3=args.discard_unsnapshotted_np3,
+            admin_email=args.admin_email,
+        )
         report["workflows"] = wm.setup_product_workflows(args.target_url, args.org_id)
         report["compliant_setup"] = wm.ensure_compliant_nz_alcohol_setup(args.target_url, args.org_id)
     report["replay"] = replay.run_replay(
@@ -183,6 +196,7 @@ def rebuild(args: argparse.Namespace) -> dict[str, Any]:
         disposals_manifest_path=args.disposals_manifest,
         suppliers_manifest_path=args.suppliers_manifest,
         recent_batches_manifest_path=args.recent_batches_manifest,
+        authenticated_client=client,
     )
     report["timestamps"] = correct.correct_timestamps(
         args.legacy_source,
@@ -273,7 +287,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _arguments(argv)
     try:
         report = rebuild(args)
-    except (RebuildRefusedError, replay.ReplayRejectedError) as exc:
+    except (RebuildRefusedError, replay.ReplayRejectedError, wm.TargetOrgError, np3.Np3ManifestError) as exc:
         print(exc, file=sys.stderr)
         return 1
     print(json.dumps(report, indent=2, sort_keys=True, default=str))

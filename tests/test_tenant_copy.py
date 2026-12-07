@@ -5,6 +5,8 @@ so the properties that matter are isolation (no other tenant's row crosses), com
 (every tenant table, verified) and that a failed or repeated copy changes nothing.
 """
 
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from uuid import uuid4
@@ -174,10 +176,24 @@ def test_copy_refuses_an_existing_organisation_unless_replacing(databases):
     with target.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM notes")).scalar_one() == 3, "a refused copy changes nothing"
 
-    result = tenant_copy.copy(source, target, ours, replace=True)
+    result = tenant_copy.copy(source, target, ours, replace=True, expected_target_name="Ours")
     assert result["replaced_rows_deleted"] == 7
     with target.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM notes")).scalar_one() == 2
+
+
+def test_copy_refuses_to_replace_a_renamed_target(databases):
+    source, target = databases
+    ours, _theirs = _seed(source)
+    tenant_copy.copy(source, target, ours)
+    with target.begin() as conn:
+        conn.execute(text("UPDATE organisations SET name = 'Live' WHERE id = :org"), {"org": ours})
+    with pytest.raises(tenant_copy.TenantCopyError, match="does not match --expect-target-name"):
+        tenant_copy.copy(source, target, ours, replace=True, expected_target_name="Ours")
+    with target.connect() as conn:
+        assert (
+            conn.execute(text("SELECT name FROM organisations WHERE id = :org"), {"org": ours}).scalar_one() == "Live"
+        )
 
 
 def test_copy_refuses_a_target_on_a_different_migration(databases):
@@ -238,3 +254,29 @@ def test_copy_refuses_when_a_different_target_organisation_already_has_the_name(
         tenant_copy.copy(source, target, ours, replace=True)
     with target.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM notes WHERE org_id = :b"), {"b": theirs}).scalar_one() == 1
+
+
+@pytest.mark.parametrize(
+    ("options", "configured"),
+    [(("--org-id", "different-id"), True), (("--target-url=unexpected",), True), (("--replace",), False), ((), False)],
+)
+def test_production_wrapper_refuses_unapproved_target_options(tmp_path, monkeypatch, options, configured):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    shutil.copy(Path(tenant_copy.__file__).with_name("prod_seed_from_test.sh"), scripts)
+    prod_db = scripts / "prod_db.sh"
+    prod_db.write_text("#!/bin/sh\ntouch reached-production-wrapper\nexit 99\n")
+    prod_db.chmod(0o700)
+    stub_bin = tmp_path / "bin"
+    stub_bin.mkdir()
+    uv = stub_bin / "uv"
+    uv.write_text("#!/bin/sh\nprintf '%s\\n' postgresql://stub\n")
+    uv.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{stub_bin}:/usr/bin:/bin")
+    org_id = str(uuid4())
+    monkeypatch.setenv("WHISTLEBIRD_DISPOSABLE_ORG_ID", org_id if configured else str(uuid4()))
+    result = subprocess.run(
+        ["bash", str(scripts / "prod_seed_from_test.sh"), org_id, *options], capture_output=True, check=False
+    )
+    assert not (tmp_path / "reached-production-wrapper").exists()
+    assert result.returncode == 2
