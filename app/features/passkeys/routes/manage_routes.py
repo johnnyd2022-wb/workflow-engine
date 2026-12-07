@@ -36,8 +36,18 @@ logger = get_logger(__name__)
 passkeys_bp = Blueprint("passkeys", __name__, url_prefix="/api/core/passkeys", template_folder="../frontend/templates")
 
 _REGISTER_SESSION_KEY = "passkey_register_challenge"
+# The passkey being set up again for passwordless sign-in (spec PL12): replaced once the new one is stored.
+_REPLACE_SESSION_KEY = "passkey_register_replaces"
 
 DEVICE_LABELS = {"multi_device": "Synced passkey", "single_device": "This device only"}
+
+
+def passwordless_state(passkey) -> str:
+    """Whether a passkey can sign in without a password: "yes", "no" or "unknown" (the browser didn't say)."""
+    if passkey.discoverable is None:
+        return "unknown"
+    return "yes" if passkey.discoverable else "no"
+
 
 # One bucket for every route here that checks a password (security audit F6).
 _reauth_limit = limiter.shared_limit(reauth.REAUTH_RATE_LIMIT, scope=reauth.REAUTH_RATE_SCOPE, key_func=reauth.rate_key)
@@ -77,6 +87,7 @@ def serialize(passkey) -> dict:
         "name": passkey.name,
         "device_type": passkey.device_type,
         "device_label": DEVICE_LABELS.get(passkey.device_type, "Passkey"),
+        "passwordless": passwordless_state(passkey),
         "created_at": passkey.created_at.isoformat() if passkey.created_at else None,
         "last_used_at": passkey.last_used_at.isoformat() if passkey.last_used_at else None,
     }
@@ -141,18 +152,28 @@ def registration_options():
     except InvalidInputError as exc:
         return exc.response()
     user = g.current_user
+    db = db_session()
+    replacing = None
+    if data.replace_passkey_id is not None:
+        pid = _passkey_id(data.replace_passkey_id)
+        replacing = PasskeyRepository(db).get_for_user(g.current_org_id, user.id, pid) if pid else None
+        if replacing is None:
+            return _not_found()
     if not reauth.reauthenticated(user, data.password):
         log_action("passkey_reauth_failed", "user", user.id, None, user.org_id, user.id)
         return _reauth_failed()
-    db = db_session()
     try:
-        ceremony = passkey_service.registration_options(db, rp, user)
+        ceremony = passkey_service.registration_options(db, rp, user, replacing=replacing)
         db.commit()
     except Exception:
         db.rollback()
         logger.exception("passkey_registration_options_failed")
         return jsonify({"error": "Internal server error"}), 500
     session[_REGISTER_SESSION_KEY] = str(ceremony.challenge_id)
+    if replacing is not None:
+        session[_REPLACE_SESSION_KEY] = str(replacing.id)
+    else:
+        session.pop(_REPLACE_SESSION_KEY, None)
     return jsonify({"options": ceremony.options})
 
 
@@ -170,19 +191,27 @@ def register_passkey():
         return exc.response()
     user = g.current_user
     challenge_id = session.pop(_REGISTER_SESSION_KEY, None)
+    replaces_id = _passkey_id(session.pop(_REPLACE_SESSION_KEY, None))
     db = db_session()
+    replaced = None
     try:
         db.refresh(user, with_for_update={"key_share": True})
+        old = PasskeyRepository(db).get_for_user(g.current_org_id, user.id, replaces_id) if replaces_id else None
         passkey = passkey_service.complete_registration(
             db,
             rp,
             user,
             challenge_id,
             credential_dict(data.credential),
-            name=data.name,
+            name=data.name or (old.name if old else None),
             platform=_platform_from_user_agent(),
+            discoverable=data.credential.discoverable,
         )
         backup_codes = factors.first_factor_added(db, user)
+        if old is not None:
+            # The new passkey is stored first, so the account is never without it; 2FA and backup codes stay.
+            replaced = str(old.id)
+            PasskeyRepository(db).delete(old)
         db.commit()
     except PasskeyError as exc:
         db.commit()  # Persist challenge consumption on a rejected ceremony.
@@ -199,6 +228,15 @@ def register_passkey():
         "ip_address": request.remote_addr,
     }
     log_action("passkey_added", "user", user.id, details, user.org_id, user.id)
+    if replaced:
+        log_action(
+            "passkey_removed",
+            "user",
+            user.id,
+            {"passkey_id": replaced, "last_factor": False, "replaced_by": str(passkey.id)},
+            user.org_id,
+            user.id,
+        )
     from app.core.utils.emit_event import emit_event
 
     emit_event(
