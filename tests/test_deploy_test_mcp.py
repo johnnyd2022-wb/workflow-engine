@@ -23,13 +23,15 @@ def _exe(path: Path, body: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
 
 
-def _deploy(tmp_path, *args, app_healthy=True, mcp_healthy=True, mcp_pull_ok=True, valkey_password=None):
+def _deploy(tmp_path, *args, app_healthy=True, mcp_healthy=True, mcp_pull_ok=True, valkey_password=None, fail_on=None):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    fail_case = f'case "$1 $*" in "run "*{fail_on}*) exit 1 ;; esac\n' if fail_on else ""
     calls = tmp_path / "calls.log"
     _exe(
         bin_dir / "docker",
         f'echo "docker $*" >> {calls}\n'
+        f"{fail_case}"
         'case "$1" in\n'
         "  inspect) echo true ;;\n"
         '  logs) echo "boot log line" ;;\n'

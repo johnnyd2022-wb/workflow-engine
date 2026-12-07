@@ -176,7 +176,7 @@ generation. The UI's "Sync now" enqueues and shows "Syncing…", and every Xero 
 - Xero Accounting API (existing calls, now only from the worker for sync). Tests never call the real
   Xero API and never use real tokens: Xero is stubbed at `XeroAPIClient`'s methods or the SDK call.
 - Postgres NOTIFY to Pulse (`pg_notify`, existing `app.core.realtime.publish`).
-- A new long-running process/container `xero-sync-<env>` started by `scripts/run_test.sh` and
+- A new long-running process/container `xero-sync-<env>` started by `scripts/run_test.sh`, `scripts/deploy_test_simple.sh` (the CD test deploy) and
   `scripts/run_prod.sh` (optional start, never fails a deploy) and `docker-compose.xero-sync.yml` locally.
 
 ## Assumptions
