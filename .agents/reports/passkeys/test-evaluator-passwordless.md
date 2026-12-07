@@ -339,3 +339,16 @@ break if aborts misfired (button after autofill, password after a failed passkey
 | 12 | drop `deduct_when` (audit F2) | red (1) |
 
 Every mutation restored; the full file is green (49 passed) afterwards.
+
+---
+
+## Round 2 (2026-12-08): VERDICT valid
+
+Codex hit its usage limit (until 2026-12-12), so round 2 ran on a fresh read-only Claude (sonnet) grader with no
+part in writing the tests. It found every round-1 item addressed, PL6, PL7 and the PL10 introspection mutation-
+proof by reading the code, and nothing weakened. Residual, accepted: the PL10 runtime limit tests run only where
+auth limits aren't relaxed (locally, not in CI), and PL14's abort-on-close and silent self-abort are proven only
+indirectly by the e2e flows. The abort code is `conditionalAbort` in `app/ui/templates/landing.html`, not
+`passkeys.js`.
+
+VERDICT: valid
