@@ -33,6 +33,7 @@ gaps against the spec's own block and switch rules (AC29, A23, A10).
 ## Findings
 
 - **F1 [fix] MEDIUM: a story's `approval_note` is served to every Hub member in every org.**
+  Already fixed, `stories.py:131-141` (verified 2026-12-07 by findings-sweep): `approval_note`, `body` and `media_links` are added only for a platform admin or the featured business's manager. Pinned by `test_f1_approval_note_and_working_copy_stay_between_biz_e_and_the_business`.
   `app/features/hub/services/stories.py:328-336`. `serialize()` adds `approval_note` (also `status`,
   `body`, `media_links`) for any non-public viewer. `can_edit` and `can_approve` gate only the
   buttons, not the field. `hub-pages.js:734` hides the note in the UI, but the API still returns it.
@@ -49,6 +50,7 @@ gaps against the spec's own block and switch rules (AC29, A23, A10).
   - rule_added: none. This is a field-exposure logic flaw, not a syntactic pattern.
 
 - **F2 [fix] MEDIUM: the default Hub display name is the user's email local part, shown across orgs.**
+  Already fixed, `membership.py:62-65` (verified 2026-12-07 by findings-sweep): `_name_for` falls back to "Hub member", never the email. Pinned by `test_f2_no_email_text_as_a_display_name`.
   `app/features/hub/services/membership.py:62-64` (`_name_for`), used at line 116.
   `first_name`/`last_name` are nullable (`app/core/db/models/user.py:37-38`), and invited users often
   have neither. On their first Hub visit, the member row is created with
@@ -65,6 +67,7 @@ gaps against the spec's own block and switch rules (AC29, A23, A10).
   - rule_added: none.
 
 - **F3 [fix] LOW: a story's feed post outlives the featured business's stories switch and entitlement (A23).**
+  Already fixed, `feed.py:84-92` (verified 2026-12-07 by findings-sweep): a story post is shown only while its `HubStory` is published and `pillar_on_clause(HubStory.org_id, "stories")` holds. Pinned by `test_f3_story_post_follows_the_featured_business` and `test_f3_story_post_hidden_when_featured_org_switches_stories_off`.
   `app/features/hub/services/feed.py:33` filters story posts by
   `pillar_on_clause(HubPost.org_id, "feed")`. That `org_id` is the **platform admin's** org
   (`stories.py:507`), not the featured org's. `viewer.pillar("stories")` (feed.py:40) is the
@@ -77,6 +80,7 @@ gaps against the spec's own block and switch rules (AC29, A23, A10).
     hide or unhide the post from the same hooks that change those switches.
 
 - **F4 [fix] LOW: blocked members still create notifications for the person who blocked them (AC29).**
+  Already fixed, `common.py:148-160` (verified 2026-12-07 by findings-sweep): `notify` takes `actor` and skips when `is_blocked_between(actor, member)`, and all call sites pass `actor=`. Pinned by three `test_f4_*` tests in `tests/hub/test_hub_audit_fixes.py`, which count stored rows (the notifications API hides a blocked actor's rows, so counting through it passed with the guard deleted; found and fixed by findings-sweep 2026-12-07).
   - **Where:** `offers.py:256-263` (order request: `publishers_of` has no block check),
     `offers.py:297-298` (status update notifies a requester who blocked the seller),
     `events.py:161-164` (cancel notifies `going` members who blocked the host).
@@ -89,6 +93,7 @@ gaps against the spec's own block and switch rules (AC29, A23, A10).
     possible, but it would be noisy. Moving the check into `notify` is the real guard.
 
 - **F5 [fix] LOW: group member lists include members blocked either way (AC17/AC29 spirit).**
+  Already fixed, `groups.py:49-51,197` (verified 2026-12-07 by findings-sweep): the member list goes through `_visible_members`, which drops `blocked_ids`. Pinned by `test_f5_group_members_hide_blocked`.
   `groups.py:381-385`: `get()` builds the member cards without `blocked_ids`. Business pages
   (`profiles.py:214`), event attendees (`events.py:111`) and the directory do filter.
   - **Probe result:** `P6 blocker sees in group members: ['Alex', 'Bea']`, where Alex is blocked.
@@ -115,6 +120,7 @@ gaps against the spec's own block and switch rules (AC29, A23, A10).
     `website` link (`hub-pages.js:447`) already does this.
 
 - **F8 [fix] LOW: reports accept removed or unreadable targets and act as an existence oracle.**
+  Already fixed, `moderation.py:_target_text` (verified 2026-12-07 by findings-sweep): each target type goes through its readable lookup (`readable_comment`, `events._readable`, `profiles.get_member`) and answers 404. Pinned by `test_f8_reports_only_on_what_the_reporter_can_see`.
   `moderation.py:95-124`.
   - **Removed comments:** a `comment` report checks the parent post but not
     `comment.removed_at` or the comment author's block state.
@@ -155,6 +161,7 @@ gaps against the spec's own block and switch rules (AC29, A23, A10).
     unread counts, and compute `can_reply` only on the inbox page.
 
 - **F12 [informational] `embed_url` Vimeo id check uses `str.isdigit()`.**
+  Already fixed, `stories.py:65` (verified 2026-12-07 by findings-sweep): the Vimeo id check is `re.fullmatch(r"[0-9]{1,15}", ...)`. Pinned by `test_f12_vimeo_id_must_be_ascii_digits` (added by findings-sweep 2026-12-07).
   `stories.py:264`. `isdigit()` accepts non-ASCII digits (`'²'`, `'١٢٣'`). The output host is
   fixed (`player.vimeo.com`), so the worst case is a broken embed, not an injection. Use
   `re.fullmatch(r"[0-9]{1,15}", ...)`.

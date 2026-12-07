@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import pytest
+
 from app.core.db.models.user import UserRole
+from app.features.hub.services.common import InvalidError
+from app.features.hub.services.stories import embed_url
 
 
 def _published_story(hub, admin_user, *, note=None):
@@ -60,16 +64,47 @@ def test_f3_story_post_hidden_when_featured_org_switches_stories_off(hub, platfo
     assert not any(p["story_id"] == story["id"] for p in b.get("/api/hub/feed").get_json()["posts"])
 
 
+def _stored_notifications(hub, member_id) -> int:
+    """Notification rows in the DB, not what the API shows.
+
+    `/api/hub/notifications` hides a blocked actor's rows (AC29), so counting through it can't tell "never
+    created" from "created and hidden": a test built on it stays green with the block guard deleted.
+    """
+    from app.features.hub.models import HubNotification
+
+    hub.db.expire_all()
+    return hub.db.query(HubNotification).filter(HubNotification.member_id == member_id).count()
+
+
 def test_f4_blocked_members_never_notify_through_any_path(hub):
     from tests.hub.conftest import offer_payload
 
     a, b = hub.login("a_staff"), hub.login("b_staff")
     offer = a.post("/api/hub/offers", json=offer_payload()).get_json()
     req = b.post(f"/api/hub/offers/{offer['id']}/order-requests", json={"quantity": 1}).get_json()
+    requester_id = hub.member(b)["id"]
+    a.put(f"/api/hub/blocks/{requester_id}")
+    before = _stored_notifications(hub, requester_id)
+    assert a.patch(f"/api/hub/order-requests/{req['id']}", json={"status": "declined"}).status_code == 200
+    assert _stored_notifications(hub, requester_id) == before
+
+
+def test_f4_order_request_does_not_notify_a_seller_who_blocked_the_requester(hub):
+    """The audit's P4 probe: the seller had blocked Ben, Ben then asked to order, and the seller got a notification."""
+    from tests.hub.conftest import offer_payload
+
+    a, b = hub.login("a_staff"), hub.login("b_staff")
+    offer = a.post("/api/hub/offers", json=offer_payload()).get_json()
+    seller_id = hub.member(a)["id"]
+    order = f"/api/hub/offers/{offer['id']}/order-requests"
+    # Control: while nobody is blocked an order request does notify the seller. Without it the assertion
+    # below could pass because the notify path never ran at all.
+    assert b.post(order, json={"quantity": 1}).status_code == 201
+    assert _stored_notifications(hub, seller_id) == 1
     a.put(f"/api/hub/blocks/{hub.member(b)['id']}")
-    before = len(b.get("/api/hub/notifications").get_json()["notifications"])
-    a.patch(f"/api/hub/order-requests/{req['id']}", json={"status": "declined"})
-    assert len(b.get("/api/hub/notifications").get_json()["notifications"]) == before
+    # The request itself still goes through (the audit's `status 201`); only the notification is withheld.
+    assert b.post(order, json={"quantity": 1}).status_code == 201
+    assert _stored_notifications(hub, seller_id) == 1
 
 
 def test_f4_event_cancellation_does_not_notify_a_blocked_member(hub):
@@ -78,10 +113,11 @@ def test_f4_event_cancellation_does_not_notify_a_blocked_member(hub):
         "/api/hub/events", json={"title": "E", "kind": "social", "starts_at": "2030-01-01T10:00:00+00:00"}
     ).get_json()
     assert b.put(f"/api/hub/events/{ev['id']}/rsvp", json={"status": "going"}).status_code == 200
-    a.put(f"/api/hub/blocks/{hub.member(b)['id']}")
-    before = len(b.get("/api/hub/notifications").get_json()["notifications"])
+    guest_id = hub.member(b)["id"]
+    a.put(f"/api/hub/blocks/{guest_id}")
+    before = _stored_notifications(hub, guest_id)
     assert a.post(f"/api/hub/events/{ev['id']}/cancel").status_code == 200  # the action itself goes through
-    assert len(b.get("/api/hub/notifications").get_json()["notifications"]) == before
+    assert _stored_notifications(hub, guest_id) == before
 
 
 def test_f5_group_members_hide_blocked(hub, platform_admin):
@@ -175,3 +211,14 @@ def test_f11_unread_poll_is_a_bounded_number_of_queries(hub):
         event.remove(engine, "before_cursor_execute", _count)
     assert resp.get_json()["messages"] == 6
     assert count["n"] < 40, count["n"]
+
+
+@pytest.mark.parametrize("vimeo_id", ["\u00b2", "\u0661\u0662\u0663", "12\u00b3"])
+def test_f12_vimeo_id_must_be_ascii_digits(vimeo_id):
+    """`str.isdigit()` accepts superscripts and Arabic-Indic digits; the id check must not."""
+    with pytest.raises(InvalidError):
+        embed_url(f"https://vimeo.com/{vimeo_id}")
+
+
+def test_f12_a_plain_ascii_vimeo_id_still_embeds():
+    assert embed_url("https://vimeo.com/123456789") == "https://player.vimeo.com/video/123456789"
