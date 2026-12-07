@@ -18,6 +18,7 @@ Usage:
     uv run python scripts/whistlebird_replay.py \\
         --base-url http://localhost:8001 \\
         --target-url postgresql://workflow_rw:...@localhost:8401/workflow-engine-test \\
+        --org-id <id> \\
         --admin-email johnny@whistlebird.co.nz \\
         --admin-password-env WHISTLEBIRD_ADMIN_PASSWORD
 

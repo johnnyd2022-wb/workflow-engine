@@ -33,7 +33,7 @@ onward) no longer come from the legacy `purchases_gns` table -- as of 2026-09-18
 (`quantity` → L, `abv` folded into the record). This is the one raw-material source the
 API-replay path (`scripts/whistlebird_replay.py`) no longer needs legacy-DB access for;
 see that manifest's `_comment` and `whistlebird_replay_timeline.manifest_ngs_receipts`.
-The ORM-direct `--rebuild-whistlebird-test` path still reads `purchases_gns` directly and
+The ORM-direct `--rebuild-whistlebird-ltd` path still reads `purchases_gns` directly and
 is unaffected by this change.
 
 Reused supplier batch codes get a ` (lot <id>)` suffix; the original code is kept in

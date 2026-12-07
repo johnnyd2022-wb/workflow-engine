@@ -28,9 +28,9 @@ Like the timestamp pass this is internal tooling for the disposable demo tenant,
 replay (`whistlebird_rebuild_api.py` does), and it is idempotent, so it can also be run on its own
 against an existing tenant without a reset:
 
-    uv run python scripts/whistlebird_lot_details.py plan   --target-url postgresql://...
-    uv run python scripts/whistlebird_lot_details.py apply  --target-url postgresql://...
-    uv run python scripts/whistlebird_lot_details.py verify --target-url postgresql://...
+    uv run python scripts/whistlebird_lot_details.py plan   --target-url postgresql://... --org-id <id>
+    uv run python scripts/whistlebird_lot_details.py apply  --target-url postgresql://... --org-id <id>
+    uv run python scripts/whistlebird_lot_details.py verify --target-url postgresql://... --org-id <id>
 
 It never overwrites a batch code someone already set, and it only writes non-quantity columns, so
 stock levels and the audit trail are untouched.

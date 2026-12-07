@@ -27,7 +27,7 @@ The timestamp-correction pass dates these replayed operations to the manifest’
 September maceration appear as new production in October.
 
     uv run python scripts/whistlebird_recent_batches.py apply \\
-        --base-url https://localhost:8005 --insecure --target-url postgresql://...
+        --base-url https://localhost:8005 --insecure --target-url postgresql://... --org-id <id>
 """
 
 from __future__ import annotations

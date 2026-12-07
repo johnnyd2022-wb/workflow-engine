@@ -144,7 +144,7 @@ whose marker already exists, so every action is re-runnable.
 ```bash
 # The API replay (scripts/whistlebird_rebuild_api.py) needs none of the legacy variables below:
 # it reads docs/whistlebird-legacy-source.json. WB_LEGACY_DATABASE_URL is only for the older
-# ORM-direct path here (dry-runs, --rebuild-whistlebird-test), which still queries the live
+# ORM-direct path here (dry-runs, --rebuild-whistlebird-ltd), which still queries the live
 # database, and for re-exporting the snapshot.
 export WB_LEGACY_DATABASE_URL='postgresql://wb_admin:whistlebird@localhost:5401/whistlebird_inventory'
 export BIZE_MIGRATION_DATABASE_URL='postgresql://workflow_rw:<db password>@localhost:8401/workflow-engine-test'

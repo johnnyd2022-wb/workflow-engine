@@ -440,7 +440,7 @@ legacy DB, not keep depending on it. Moved all 17 (the original 9 plus the 8 abo
 they're never double-purchased across both sources.  `build_import_verification` was
 updated to match (drops `purchases_gns` from its expected-count sources and pools NGS
 from the manifest too when `include_replay_ngs_purchases=True`). The ORM-direct
-`--rebuild-whistlebird-test` path is untouched and still reads `purchases_gns` directly --
+`--rebuild-whistlebird-ltd` path is untouched and still reads `purchases_gns` directly --
 it's the lesser-preferred pathway already documented as missing the dedicated-NGS
 behaviour, not the one this independence was requested for.
 
@@ -460,7 +460,7 @@ real `_enrich_ingredient_codes` bug the first live run caught, and the botanical
 backfill it also needed). Summary: `ProductionBatch.pending_steps` + a manifest step spec
 of `{"pending": true}` lets a batch be imported with only the steps that have really
 happened completed, leaving the rest genuinely PENDING in the target -- same as a real
-user mid-process. Only the API-replay path supports this; `--rebuild-whistlebird-test`
+user mid-process. Only the API-replay path supports this; `--rebuild-whistlebird-ltd`
 skips a pending batch entirely rather than falsely complete it.
 
 Verified against a full reset -> replay (684 events) -> timestamp-correction ->
@@ -615,7 +615,7 @@ clone the repository, start the app, run `scripts/whistlebird_rebuild_api.py`.
   (or connects to the URL) first, so an unreadable source stops the run instead of leaving a
   wiped tenant.
 - **Not converted.** The older ORM-direct path (`--dry-run-core`, `--dry-run-production`,
-  `--rebuild-whistlebird-test`) runs aggregate SQL and `SHOW TimeZone` against the live
+  `--rebuild-whistlebird-ltd`) runs aggregate SQL and `SHOW TimeZone` against the live
   database and still needs `WB_LEGACY_DATABASE_URL`.
 - **Still outside version control by design.** The admin password (KeePassXC entry
   `workflow-engine/Whistlebird Ltd`) and the app's own Xero/PostHog credentials.

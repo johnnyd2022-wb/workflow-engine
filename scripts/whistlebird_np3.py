@@ -15,7 +15,7 @@ control, the same two-pass way the Core history is:
 
 Source of truth: `docs/whistlebird-np3-evidence-source.json`. Get evidence into it with
 
-    uv run python scripts/whistlebird_np3.py snapshot --target-url ...
+    uv run python scripts/whistlebird_np3.py snapshot --target-url ... --org-id <id>
 
 which reads the org's NP3 rows out of the database. Snapshot **before** any reset: the
 scoped reset deletes `compliance_records`, and `scripts/whistlebird_rebuild_api.py`

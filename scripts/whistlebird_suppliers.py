@@ -19,7 +19,7 @@ has a main contact.
 
     uv run python scripts/whistlebird_suppliers.py validate
     uv run python scripts/whistlebird_suppliers.py apply --org-id <id> --base-url https://localhost:8005 --insecure
-    uv run python scripts/whistlebird_suppliers.py verify --target-url postgresql://...
+    uv run python scripts/whistlebird_suppliers.py verify --target-url postgresql://... --org-id <id>
 
 `apply` is idempotent: it adds only the suppliers that are missing, then dates and verifies them.
 """

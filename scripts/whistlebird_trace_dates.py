@@ -20,8 +20,8 @@ and must not become, something the application does: in the live app every actio
 stamped when it happens, and nothing here changes that. The org name is checked, the pass
 is idempotent, and it can be re-run on its own after every Xero sync:
 
-    uv run python scripts/whistlebird_trace_dates.py apply  --target-url postgresql://...
-    uv run python scripts/whistlebird_trace_dates.py verify --target-url postgresql://...
+    uv run python scripts/whistlebird_trace_dates.py apply  --target-url postgresql://... --org-id <id>
+    uv run python scripts/whistlebird_trace_dates.py verify --target-url postgresql://... --org-id <id>
 
 `whistlebird_rebuild_api.py` runs it after the lot-details pass.
 """
