@@ -21,6 +21,7 @@ from app.features.compliant import record_files as record_files_module
 from app.features.compliant.models import ComplianceRecord, ComplianceReport
 from app.features.compliant.modules.nz_alcohol import excise_tariff
 from app.features.compliant.modules.nz_alcohol.catalogue import capture_requirements, framework_by_slug
+from app.features.compliant.modules.nz_alcohol.live_evidence import source_labels
 from app.features.compliant.modules.nz_alcohol.national_programmes import GUIDANCE
 from app.features.compliant.modules.nz_alcohol.np3_audit import evidence_playbook, np3_log_template
 from app.features.compliant.modules.nz_alcohol.workflow_rules import (
@@ -210,6 +211,8 @@ def np3_audit():
             headers={"Content-Disposition": "attachment; filename=np3-verification-evidence.pdf"},
         )
 
+    refs = [[ref for item in row["derived_evidence"] for ref in item["source_refs"]] for row in audit["rows"]]
+    labels = source_labels(db_session, _org_id(), (ref for row_refs in refs for ref in row_refs))
     output = StringIO()
     writer = csv.writer(output)
     writer.writerow(
@@ -219,11 +222,11 @@ def np3_audit():
             "Status",
             "Evidence records",
             "Evidence references",
-            "Production record IDs",
+            "Production records",
             "Last recorded",
         ]
     )
-    for row in audit["rows"]:
+    for row, row_refs in zip(audit["rows"], refs, strict=True):
         writer.writerow(
             [
                 _csv_safe(row["category"]),
@@ -231,7 +234,7 @@ def np3_audit():
                 _csv_safe(row["state"]),
                 _csv_safe("; ".join(row["evidence_titles"])),
                 _csv_safe("; ".join(row["evidence_references"])),
-                _csv_safe("; ".join(ref for item in row["derived_evidence"] for ref in item["source_refs"])),
+                _csv_safe("; ".join(labels.get(ref, "Production record unavailable") for ref in row_refs)),
                 _csv_safe(row["latest_recorded_at"] or ""),
             ]
         )

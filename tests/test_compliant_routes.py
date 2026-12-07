@@ -10,6 +10,8 @@ from uuid import uuid4
 
 import pytest
 
+from app.core.db.models.execution_evidence import ExecutionEvidence
+from app.core.db.models.execution_step import ExecutionStep
 from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.inventory_movement import InventoryMovementType
 from app.core.db.models.organisation import Organisation
@@ -740,6 +742,21 @@ def test_np3_live_evidence_projects_real_core_dag_lineage(db, flask_app):
         raw_material.supplier = "Traceable Malt Co"
         raw_material.supplier_batch_number = "MALT-2026-09"
         raw_material.purchase_date = date(2026, 9, 1)
+        finished_lot = db.get(InventoryItem, graph["f1_id"])
+        finished_lot.extra_data = {**(finished_lot.extra_data or {}), "batch_number": 42}
+        producing_step = db.get(ExecutionStep, finished_lot.source_execution_step_id)
+        producing_step.execution_data = {"Batch number": "RUN-42"}
+        db.add(
+            ExecutionEvidence(
+                org_id=org.id,
+                execution_id=graph["execution_id"],
+                file_name="=Bottling-log.pdf",
+                storage_path="test/bottling-log.pdf",
+                mime_type="application/pdf",
+                file_size=1,
+                checksum_sha256="0" * 64,
+            )
+        )
         db.commit()
 
         observations, summary = derive_np3_core_evidence(db, org.id)
@@ -757,6 +774,19 @@ def test_np3_live_evidence_projects_real_core_dag_lineage(db, flask_app):
         row = next(row for row in audit.get_json()["rows"] if row["control_id"] == "trace-and-recall")
         assert row["derived_evidence_count"] == 1
         assert str(graph["f1_id"]) in row["derived_evidence"][0]["source_refs"]
+
+        csv_response = client.get("/api/compliant/np3-audit?format=csv")
+        assert csv_response.status_code == 200
+        csv_text = csv_response.get_data(as_text=True)
+        rows = {row["Verification topic"]: row["Production records"] for row in csv.DictReader(io.StringIO(csv_text))}
+        assert "F1 · Batch 42" in csv_text
+        assert "R1 · Batch MALT-2026-09" in csv_text
+        assert "Linear Test Process · Batch RUN-42" in rows[row["topic"]]
+        assert "Step2" in rows[row["topic"]]
+        assert "=Bottling-log.pdf" in csv_text
+        assert str(graph["f1_id"]) not in csv_text
+        assert str(graph["execution_id"]) not in csv_text
+        assert str(producing_step.id) not in csv_text
     finally:
         clear_org_synthetic_data(db, org.id)
         db.query(Organisation).filter(Organisation.id == org.id).delete(synchronize_session=False)

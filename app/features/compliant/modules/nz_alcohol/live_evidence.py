@@ -7,21 +7,83 @@ domain interpretation and retains the Core IDs used for every audit-register row
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Iterable
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from app.core.db.models.execution import Execution
 from app.core.db.models.execution_evidence import EVIDENCE_STATUS_ACTIVE, ExecutionEvidence
 from app.core.db.models.execution_step import ExecutionStep, ExecutionStepStatus
 from app.core.db.models.inventory_item import InventoryItem, InventoryType
+from app.core.db.models.process import Process
+from app.core.db.models.step import Step
+from app.features.execution.record_step import batch_label
 from app.features.traceability.dagtraversal import DAGTracer
 
 
 def _limited_ids(values: Iterable[UUID | str | None], limit: int = 25) -> list[str]:
     """Return stable, bounded source IDs for UI/CSV and avoid unbounded audit payloads."""
     return sorted({str(value) for value in values if value is not None})[:limit]
+
+
+def source_labels(session: Session, org_id: UUID, source_refs: Iterable[str]) -> dict[str, str]:
+    """Resolve the audit's bounded list of Core references for a human-readable export."""
+    ids = {UUID(ref) for ref in source_refs}
+    if not ids:
+        return {}
+
+    lots = session.query(InventoryItem).filter(InventoryItem.org_id == org_id, InventoryItem.id.in_(ids)).all()
+    files = (
+        session.query(ExecutionEvidence.id, ExecutionEvidence.file_name)
+        .filter(
+            ExecutionEvidence.org_id == org_id,
+            ExecutionEvidence.id.in_(ids),
+            ExecutionEvidence.evidence_status == EVIDENCE_STATUS_ACTIVE,
+        )
+        .all()
+    )
+    steps = (
+        session.query(ExecutionStep.id, ExecutionStep.execution_id, Step.name)
+        .join(Step, Step.id == ExecutionStep.step_id)
+        .filter(ExecutionStep.org_id == org_id, ExecutionStep.id.in_(ids), Step.org_id == org_id)
+        .all()
+    )
+    batch_ids = ids | {execution_id for _, execution_id, _ in steps}
+    batches = (
+        session.query(Execution, Process.name)
+        .join(Process, Process.id == Execution.process_id)
+        .filter(Execution.org_id == org_id, Execution.id.in_(batch_ids), Process.org_id == org_id)
+        .all()
+    )
+    batch_steps = defaultdict(list)
+    if batches:
+        recorded_steps = (
+            session.query(ExecutionStep)
+            .filter(ExecutionStep.org_id == org_id, ExecutionStep.execution_id.in_([batch.id for batch, _ in batches]))
+            .order_by(ExecutionStep.step_number)
+            .all()
+        )
+        for step in recorded_steps:
+            batch_steps[step.execution_id].append(step)
+
+    labels = {str(file_id): name for file_id, name in files}
+    for lot in lots:
+        batch_number = lot.supplier_batch_number or (lot.extra_data or {}).get("batch_number")
+        labels[str(lot.id)] = f"{lot.name} · Batch {batch_number}" if batch_number is not None else lot.name
+    batch_labels = {}
+    for execution, process_name in batches:
+        code = batch_label(batch_steps[execution.id])
+        day = (execution.completed_at or execution.started_at).date()
+        batch_labels[execution.id] = f"{process_name} · Batch {code}" if code else f"{process_name} · {day:%Y-%m-%d}"
+        if execution.id in ids:
+            labels[str(execution.id)] = batch_labels[execution.id]
+    for step_id, execution_id, name in steps:
+        if execution_id in batch_labels:
+            labels[str(step_id)] = f"{batch_labels[execution_id]} · {name}"
+    return labels
 
 
 def _observation(
