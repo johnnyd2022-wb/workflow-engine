@@ -2367,21 +2367,40 @@ class TestXeroFailuresOnInvoiceRoutes:
 
     LINE = {"description": "Gin 700ml", "quantity": 1, "unit_amount": 50}
 
-    def test_xero_refusing_to_authorise_an_invoice_is_a_400_in_xeros_words(self, app_client, db, org, monkeypatch):
+    def test_xero_refusing_an_invoice_create_is_a_400_in_xeros_words(self, app_client, db, org, monkeypatch):
         from app.features.crm.services import xero_api_client as xero_api_client_module
+
+        contact = _xero_customer(db, org.id)
+
+        def refuse(self, **kwargs):
+            raise _xero_bad_request("Account code '999' is not a valid code")
+
+        monkeypatch.setattr(xero_api_client_module.XeroAPIClient, "create_invoice", refuse)
+
+        resp = app_client.post(
+            f"/api/crm/customers/{contact.id}/invoices",
+            json={"invoice_date": "2026-10-01", "line_items": [self.LINE]},
+        )
+
+        assert resp.status_code == 400
+        assert "Account code '999' is not a valid code" in json.loads(resp.data)["error"]
+
+    def test_there_is_no_route_to_authorise_an_invoice(self, app_client, db, org, monkeypatch):
+        """Founder, 2026-12-08: Biz-E never authorises invoices; they are approved in Xero. The
+        authorise route was removed for now (review-later RL-INVOICE-AUTHORISE), not hidden, so a
+        draft cannot be approved from here by any client."""
+        from app.features.crm.models.xero_invoice import XeroInvoice
 
         _connect_xero(db, org.id)
         invoice = _draft_invoice(db, org.id, _xero_customer(db, org.id))
 
-        def refuse(self, **kwargs):
-            raise _xero_bad_request("Invoice not of valid status for modification")
-
-        monkeypatch.setattr(xero_api_client_module.XeroAPIClient, "authorise_invoice", refuse)
-
         resp = app_client.post(f"/api/crm/invoices/{invoice.id}/authorise")
 
-        assert resp.status_code == 400
-        assert "Invoice not of valid status for modification" in json.loads(resp.data)["error"]
+        assert resp.status_code in (404, 405)
+        db.expire_all()
+        assert db.get(XeroInvoice, invoice.id).status == "DRAFT"
+        rules = {rule.rule for rule in app_client.application.url_map.iter_rules()}
+        assert not any(rule.endswith("/authorise") and "/api/crm/" in rule for rule in rules)
 
     def test_an_expired_xero_connection_on_invoice_create_asks_for_a_reconnect(self, app_client, db, org, monkeypatch):
         from app.features.crm.services import xero_api_client as xero_api_client_module

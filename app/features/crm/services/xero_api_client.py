@@ -503,8 +503,7 @@ class XeroAPIClient:
     ):
         """Create a DRAFT ACCREC invoice in Xero and return the created invoice model.
 
-        Always DRAFT: Biz-E never creates an approved invoice. Approving one is the separate
-        ``authorise_invoice`` call.
+        Always DRAFT: Biz-E never approves an invoice; that is done in Xero (founder, 2026-12-08).
         """
         from xero_python.accounting import AccountingApi
         from xero_python.accounting.models import Contact, Invoice, Invoices, LineItem
@@ -557,28 +556,6 @@ class XeroAPIClient:
         if errors:
             raise ValueError("; ".join(str(getattr(error, "message", error)) for error in errors))
         return invoice
-
-    def authorise_invoice(self, *, xero_invoice_id: str):
-        """Authorise an existing ACCREC invoice in Xero."""
-        from xero_python.accounting import AccountingApi
-        from xero_python.accounting.models import Invoice, Invoices
-
-        api = AccountingApi(self._get_api_client())
-        tenant_id = self._xero_tenant_id
-
-        payload = Invoices(invoices=[Invoice(status="AUTHORISED")])
-
-        def _authorise():
-            try:
-                return api.update_invoice(tenant_id, xero_invoice_id, invoices=payload)
-            except TypeError:
-                return api.update_invoice(tenant_id, xero_invoice_id, payload)
-
-        result = self._call_with_retry(_authorise)
-        invoices = getattr(result, "invoices", None) or []
-        if not invoices:
-            raise RuntimeError("Xero did not return an updated invoice")
-        return invoices[0]
 
     def get_invoice_pdf(self, *, xero_invoice_id: str) -> bytes:
         """Fetch an invoice PDF from Xero."""

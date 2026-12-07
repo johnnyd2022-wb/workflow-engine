@@ -13,7 +13,6 @@ from app.core.backend.event_writer import EventWriter
 from app.core.db.models.inventory_item import InventoryItem, InventoryType
 from app.core.db.models.step import Step
 from app.core.services.product_identity import label_outputs, mapped_products, mapping_products
-from app.core.utils.time import utc_now
 from app.features.crm.repositories.crm_task_repo import CRMNoteRepository, CRMTaskRepository
 from app.features.crm.repositories.product_mapping_repo import ProductMappingRepository
 from app.features.crm.repositories.sales_traceability_repo import SalesTraceabilityConfigRepository
@@ -487,8 +486,8 @@ class CRMService:
                 due_date = _suggest_due_date_from_terms(invoice_date, contact.payment_terms)
 
             # Biz-E only ever creates DRAFT invoices (founder, 2026-12-08): a person reviews and
-            # approves them in Xero, or with the separate authorise action. A payload that asks for
-            # any other status is refused rather than quietly drafted.
+            # approves them in Xero. A payload that asks for any other status is refused rather than
+            # quietly drafted.
             requested_status = str(data.get("invoice_status") or "DRAFT").strip().upper()
             if requested_status != "DRAFT":
                 raise ValueError("Invoices are created as drafts only. Approve them in Xero once checked.")
@@ -562,56 +561,6 @@ class CRMService:
                 "total": float(getattr(created, "total", 0) or 0),
             }
 
-    def authorise_invoice(self, invoice_id: UUID, org_id: UUID) -> dict:
-        from app.features.crm.services.xero_api_client import XeroAPIClient
-        from app.features.xero_sync.services.queue import enqueue_sync_quietly
-
-        with start_span(
-            "crm.invoice.authorise",
-            attributes={"org_id": str(org_id), "invoice_id": str(invoice_id)},
-        ):
-            inv = self.invoice_repo.get_by_id(invoice_id, org_id)
-            if not inv:
-                self._log_access_denied(org_id=org_id, ref_kind="invoice_id", ref_id=invoice_id)
-                raise ValueError("Invoice not found")
-            if not inv.xero_invoice_id:
-                raise ValueError("Invoice is missing Xero invoice id")
-
-            current = (inv.status or "").strip().upper()
-            if current in {"AUTHORISED", "PAID"}:
-                return _serialise_invoice(inv, with_line_items=True, db=self.db)
-            if current and current != "DRAFT":
-                raise ValueError(f"Only draft invoices can be authorised (current status: {current}).")
-
-            updated = XeroAPIClient(self.db, org_id).authorise_invoice(xero_invoice_id=inv.xero_invoice_id)
-
-            # Update local copy immediately, then refresh from Xero in background for full fidelity.
-            updated_status = getattr(updated, "status", None)
-            if updated_status:
-                status_before = current
-                inv.status = str(updated_status)
-                inv.updated_at = utc_now()
-                self._emit_event(
-                    org_id=org_id,
-                    event_type="crm_invoice.authorised",
-                    entity_type="crm_invoice",
-                    entity_id=inv.id,
-                    payload={
-                        "invoice_id": str(inv.id),
-                        "xero_invoice_id": inv.xero_invoice_id,
-                        "status_before": status_before,
-                        "status_after": inv.status,
-                    },
-                    diff={"status": {"before": status_before, "after": inv.status}},
-                )
-                self.db.commit()
-
-            # The local copy already carries Xero's new status; the worker's sync brings the rest.
-            if enqueue_sync_quietly(self.db, org_id, "incremental", triggered_by="crm_invoice_authorise"):
-                self.db.commit()
-
-            return _serialise_invoice(inv, with_line_items=True, db=self.db)
-
     def get_invoice_pdf(self, invoice_id: UUID, org_id: UUID) -> tuple[bytes, str]:
         from app.features.crm.services.xero_api_client import XeroAPIClient
 
@@ -623,11 +572,13 @@ class CRMService:
             raise ValueError("Invoice is missing Xero invoice id")
         status = (inv.status or "").strip().upper()
         if status == "DRAFT":
-            raise ValueError("Xero does not provide PDFs for draft invoices. Authorise the invoice, then download.")
+            raise ValueError(
+                "Xero does not provide PDFs for draft invoices. Approve the invoice in Xero, then download."
+            )
         if status and status not in {"AUTHORISED", "PAID", "SUBMITTED"}:
             raise ValueError(
                 f"Invoice status '{status}' is not downloadable from Xero yet. "
-                "Authorise or sync the latest status, then retry."
+                "Approve it in Xero or sync the latest status, then retry."
             )
 
         pdf_bytes = XeroAPIClient(self.db, org_id).get_invoice_pdf(xero_invoice_id=inv.xero_invoice_id)

@@ -574,17 +574,6 @@ def create_customer_invoice(contact_id: str):
     return jsonify({"invoice": invoice}), 201
 
 
-@api_bp.route("/api/crm/invoices/<invoice_id>/authorise", methods=["POST"])
-@requires_auth
-def authorise_invoice(invoice_id: str):
-    org_id = UUID(g.org_id)
-    try:
-        invoice = _crm_service().authorise_invoice(UUID(invoice_id), org_id)
-    except Exception as e:  # noqa: BLE001 - every Xero failure gets an answer the page can show
-        return _xero_failure(e, "authorise_invoice")
-    return jsonify({"invoice": invoice}), 200
-
-
 @api_bp.route("/api/crm/invoices/<invoice_id>/pdf", methods=["GET"])
 @requires_auth
 def get_invoice_pdf(invoice_id: str):
