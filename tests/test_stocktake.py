@@ -385,3 +385,169 @@ def test_stocktake_adjustments_keep_the_lot_history_balanced(st, counted, reason
     assert db.get(InventoryItem, vat44.id).quantity == Decimal(counted)
     alerts = run_stock_integrity_check(org.id, db).data["system_alerts"]
     assert not [a for a in alerts if a["id"] == f"stock:{vat44.id}:balance_mismatch"], alerts
+
+
+# --- NAMEID-STOCKTAKE-PLACES: system places and returned stock by identity, never by name ----------
+
+
+def _system(db, org, kind):
+    return db.query(StockLocation).filter(StockLocation.org_id == org.id, StockLocation.system_kind == kind).all()
+
+
+def test_a_persons_place_with_the_system_name_never_receives_write_offs(st):
+    """A place someone made called "Unaccounted loss", inside the licensed area, is never the write-off place."""
+    db, org, client = st["db"], st["org"], st["client"]
+    theirs = [
+        StockLocation(org_id=org.id, name=stocktake.LOSS_PLACE, inside_licensed_area=True),
+        StockLocation(org_id=org.id, name=stocktake.REMOVED_PLACE, inside_licensed_area=True),
+    ]
+    db.add_all(theirs)
+    db.commit()
+    st["lot"]("VAT44", 50)
+    body = _count(client, _start(client), {(MAIN, "VAT44"): "45"})
+    resp = client.post(
+        f"/api/core/stocktakes/{body['id']}/lines/{_line(body, 'VAT44')['id']}/resolve",
+        json={
+            "reasons": [
+                {"reason": "removed_unrecorded", "quantity": "2"},
+                {"reason": "unexplained_loss", "quantity": "3"},
+            ]
+        },
+    )
+    assert resp.status_code == 200, resp.get_json()
+
+    db.expire_all()
+    for place in theirs:  # nothing went to the person's places
+        assert db.query(InventoryItem).filter(InventoryItem.location_id == place.id).count() == 0
+    (loss,) = _system(db, org, "stocktake_loss")
+    (removed,) = _system(db, org, "stocktake_removed")
+    for place, qty in ((loss, 3), (removed, 2)):
+        assert place.inside_licensed_area is False and place.id not in {p.id for p in theirs}
+        assert place.name.startswith(stocktake.LOSS_PLACE if place is loss else stocktake.REMOVED_PLACE)
+        lot = db.query(InventoryItem).filter(InventoryItem.location_id == place.id).one()
+        assert lot.quantity == Decimal(qty)
+
+    # Both write-offs left the licensed area: dutiable removals on the entry and in the reconciliation.
+    d = excise.draft(db, org.id, TODAY.replace(day=1), "monthly", today=TODAY)
+    assert d["lines"][0]["units"] == "5"
+    (gin,) = client.get(f"/api/core/stocktakes/{body['id']}/reconciliation").get_json()["products"]
+    assert gin["removed"] == "5"
+
+    # Pickers tell the two "Unaccounted loss" places apart and offer the person's, never the system's.
+    out = resp.get_json()
+    names = [p["name"] for p in out["places"]]
+    assert stocktake.LOSS_PLACE in names and loss.name not in names and len(names) == len(set(names))
+    samples, lost = _line(out, "VAT44")["resolutions"]
+    assert lost["system_place"] is True and lost["place"] != stocktake.LOSS_PLACE
+    pos = client.get("/api/core/stock-position").get_json()
+    assert {p["name"] for p in pos["places"] if p["system_place"]} == {loss.name, removed.name}
+    locs = client.get("/api/core/stock-locations").get_json()["locations"]
+    labels = [loc["label"] for loc in locs]
+    assert len(labels) == len(set(labels))
+
+
+def test_renaming_the_system_place_keeps_it(st):
+    db, org, client = st["db"], st["org"], st["client"]
+    st["lot"]("VAT44", 50)
+    st["lot"]("VAT45", 20)
+    body = _count(client, _start(client), {(MAIN, "VAT44"): "48", (MAIN, "VAT45"): "19"})
+
+    def lose(batch, qty):
+        line = _line(body, batch)
+        resp = client.post(
+            f"/api/core/stocktakes/{body['id']}/lines/{line['id']}/resolve",
+            json={"reasons": [{"reason": "unexplained_loss", "quantity": qty}]},
+        )
+        assert resp.status_code == 200, resp.get_json()
+
+    lose("VAT44", "2")
+    (place,) = _system(db, org, "stocktake_loss")
+    place.name = "Write-offs"
+    db.commit()
+    lose("VAT45", "1")
+
+    db.expire_all()
+    assert [p.id for p in _system(db, org, "stocktake_loss")] == [place.id]
+    named = db.query(StockLocation).filter(StockLocation.org_id == org.id, StockLocation.name == stocktake.LOSS_PLACE)
+    assert named.count() == 0  # no second place made under the old name
+    held = db.query(InventoryItem).filter(InventoryItem.location_id == place.id).all()
+    assert sorted(i.quantity for i in held) == [Decimal("1"), Decimal("2")]
+
+
+def test_returned_stock_finds_its_lot_by_the_recorded_move_after_a_rename(st):
+    db, org, client = st["db"], st["org"], st["client"]
+    vat44 = st["lot"]("VAT44", 50)
+    _new, transfer = st["repo"].move_lot(org.id, vat44.id, "6", st["car"].id, TODAY)
+    db.commit()
+    car_lot_id = transfer.to_item_id
+    db.get(InventoryItem, vat44.id).name = "Gin (renamed)"  # the shelf lot is renamed; the car's isn't
+    db.commit()
+
+    body = _count(client, _start(client), {(MAIN, "VAT44"): "47", ("Sam's car", "VAT44"): "3"})
+    shelf = _line(body, "VAT44")
+    resp = client.post(
+        f"/api/core/stocktakes/{body['id']}/lines/{shelf['id']}/resolve",
+        json={"reasons": [{"reason": "returned", "quantity": "3", "location_id": str(st["car"].id)}]},
+    )
+    assert resp.status_code == 200, resp.get_json()
+    db.expire_all()
+    assert db.get(InventoryItem, car_lot_id).quantity == Decimal("3")
+    at_main = db.query(InventoryItem).filter(InventoryItem.org_id == org.id, InventoryItem.location_id.is_(None))
+    assert sum(i.quantity for i in at_main) == Decimal("47")
+
+
+def test_returned_stock_never_comes_from_an_unlinked_lot_with_the_same_name_and_batch(st):
+    db, org, client = st["db"], st["org"], st["client"]
+    vat44 = st["lot"]("VAT44", 50)
+    stranger = st["repo"].create_inventory_item(
+        org_id=org.id,
+        name=vat44.name,
+        quantity="6",
+        unit="bottles",
+        inventory_type=vat44.inventory_type,
+        supplier_batch_number="VAT44",
+        location_id=st["car"].id,
+    )
+    db.commit()
+    body = _count(client, _start(client), {(MAIN, "VAT44"): "53"})
+    resp = client.post(
+        f"/api/core/stocktakes/{body['id']}/lines/{_line(body, 'VAT44')['id']}/resolve",
+        json={"reasons": [{"reason": "returned", "quantity": "3", "location_id": str(st["car"].id)}]},
+    )
+    assert resp.status_code == 400 and "enough of this batch" in resp.get_json()["error"]
+    db.expire_all()
+    assert db.get(InventoryItem, stranger.id).quantity == Decimal("6")
+
+
+def test_place_labels_tell_colliding_names_apart_without_ids(db):
+    from uuid import uuid4
+
+    from app.features.inventory.stock_locations import MAIN_PLACE, place_labels
+
+    org_id = uuid4()
+
+    def loc(name, minute, kind=None):
+        from datetime import UTC, datetime
+
+        return StockLocation(
+            id=uuid4(),
+            org_id=org_id,
+            name=name,
+            system_kind=kind,
+            created_at=datetime(2026, 1, 1, 0, minute, tzinfo=UTC),
+        )
+
+    mine, system, other, main_twin, solo = (
+        loc("Unaccounted loss", 1),
+        loc("Unaccounted loss", 2, "stocktake_loss"),
+        loc("unaccounted loss ", 3),
+        loc(MAIN_PLACE, 4),
+        loc("Sam's car", 5),
+    )
+    labels = place_labels(db, org_id, {x.id: x for x in (mine, system, other, main_twin, solo)})
+    assert labels[mine.id] == "Unaccounted loss"
+    assert labels[system.id] == "Unaccounted loss (stocktake)"
+    assert labels[other.id] == "unaccounted loss (3)"
+    assert labels[main_twin.id] == f"{MAIN_PLACE} (2)"
+    assert labels[solo.id] == "Sam's car"
+    assert not any(str(x) in "".join(labels.values()) for x in labels)

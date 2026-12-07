@@ -18,6 +18,7 @@ from pydantic import Field, StringConstraints
 from sqlalchemy.exc import IntegrityError
 
 from app.core.db import db_session
+from app.core.db.models.site import Site
 from app.core.db.models.stock_location import StockLocation
 from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.core.security.permissions import requires_auth
@@ -25,6 +26,7 @@ from app.core.utils.log_action import log_action
 from app.utils.request_validation import CleanName, InvalidInputError, JsonInput, read_json
 
 stock_locations_bp = Blueprint("stock_locations", __name__)
+MAIN_PLACE = "Licensed area (main)"  # what stock with no place is called
 
 
 class CreateLocationInput(JsonInput):
@@ -40,14 +42,51 @@ class MoveStockInput(JsonInput):
     note: Annotated[str, StringConstraints(max_length=500, pattern=r"^[^\x00]*$")] | None = None
 
 
+def place_labels(session, org_id: UUID, locations: dict) -> dict:
+    """{location_id: what to call it}: its name, told apart when two places share one.
+
+    Names are only labels: two places (at different sites, or a system place and a person's own)
+    can read the same. A clash takes the site's name, then a number, so a picker never shows two
+    identical entries. Never an id.
+    """
+    by_name: dict = {}
+    for loc in sorted(locations.values(), key=lambda x: (x.created_at is None, x.created_at, str(x.id))):
+        by_name.setdefault(loc.name.strip().casefold(), []).append(loc)
+    by_name.setdefault(MAIN_PLACE.casefold(), [])
+    labels = {loc.id: loc.name for loc in locations.values()}
+    main = MAIN_PLACE.casefold()  # stock with no place reads as this, so it clashes too
+    clashing = [(key, group) for key, group in by_name.items() if len(group) + (key == main) > 1]
+    site_ids = {loc.site_id for _, group in clashing for loc in group if loc.site_id}
+    sites = (
+        dict(session.query(Site.id, Site.name).filter(Site.org_id == org_id, Site.id.in_(site_ids)).all())
+        if site_ids
+        else {}
+    )
+    for key, group in clashing:
+        site_names = [sites.get(loc.site_id) for loc in group]
+        by_site = key != main and len(set(site_names)) == len(group) and all(site_names)
+        for n, loc in enumerate(group, start=2 if key == main else 1):
+            if by_site:
+                labels[loc.id] = f"{loc.name.strip()} ({sites[loc.site_id]})"
+            elif loc.system_kind:
+                labels[loc.id] = f"{loc.name.strip()} (stocktake)"
+            elif n > 1:
+                labels[loc.id] = f"{loc.name.strip()} ({n})"
+    return labels
+
+
 def _org_id() -> UUID:
     return UUID(g.org_id)
 
 
-def _serialise(loc: StockLocation) -> dict:
+def _serialise(loc: StockLocation, label: str | None = None) -> dict:
     return {
         "id": str(loc.id),
         "name": loc.name,
+        # The name, told apart from any other place called the same (place_labels).
+        "label": label or loc.name,
+        # A place the system made for itself (the stocktake's write-off places).
+        "system_place": bool(loc.system_kind),
         "inside_licensed_area": bool(loc.inside_licensed_area),
         "is_active": bool(loc.is_active),
         "site_id": str(loc.site_id) if loc.site_id else None,
@@ -63,10 +102,11 @@ def list_locations():
         .order_by(StockLocation.name.asc())
         .all()
     )
+    labels = place_labels(db_session, _org_id(), {r.id: r for r in rows})
     return jsonify(
         {
-            "locations": [_serialise(r) for r in rows],
-            "default": {"id": None, "name": "Licensed area (main)", "inside_licensed_area": True},
+            "locations": [_serialise(r, labels[r.id]) for r in rows],
+            "default": {"id": None, "name": MAIN_PLACE, "inside_licensed_area": True},
         }
     ), 200
 

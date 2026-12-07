@@ -231,11 +231,11 @@
       $('[data-st-count-summary]').textContent = lineSummary(st.summary) + (st.status === 'done' ? ' · Finished' : '');
       var wrap = $('[data-st-lines]');
       wrap.replaceChildren();
-      var lastPlace = null;
+      var lastPlace;  // by id (null is the main area): two places can share a name
       st.lines.forEach(function (line) {
-        if (line.place !== lastPlace) {
+        if (line.place_id !== lastPlace) {
           wrap.append(el('div', { className: 'st-place', text: line.place + (line.inside_licensed_area ? '' : ' (outside)') }));
-          lastPlace = line.place;
+          lastPlace = line.place_id;
         }
         wrap.append(renderLine(line));
       });
