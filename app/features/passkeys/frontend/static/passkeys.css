@@ -57,7 +57,7 @@ html[data-spa-theme="dark"] #page-content .pk-item__icon { background: color-mix
   background: var(--ui-border); }
 #page-content .pk-sheet[open] { animation: pk-sheet-up .22s ease-out; }
 @keyframes pk-sheet-up { from { transform: translateY(100%); } to { transform: translateY(0); } }
-@media (prefers-reduced-motion: reduce) { .pk-sheet[open] { animation: none; } }
+@media (prefers-reduced-motion: reduce) { #page-content .pk-sheet[open] { animation: none; } }
 #page-content .pk-sheet::backdrop { background: rgb(15 23 42 / 45%); }
 #page-content .pk-sheet h2 { margin: 0 0 4px; font-size: 18px; }
 #page-content .settings-card .pk-sheet form.pk-sheet__form { display: grid; gap: 14px; width: 100%; max-width: none; margin: 0; justify-items: stretch; }

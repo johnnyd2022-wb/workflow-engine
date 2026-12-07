@@ -207,6 +207,7 @@ def test_older_session_confirms_password_before_disabling_totp(passkey_page: Pag
     from app.features.passkeys.routes import reauth
 
     page = passkey_page
+    page.emulate_media(reduced_motion="reduce")
     secret = pyotp.random_base32()
     db = db_session()
     with unscoped():
@@ -225,6 +226,7 @@ def test_older_session_confirms_password_before_disabling_totp(passkey_page: Pag
     card = page.locator("[data-passkeys-card]")
     card.locator("[data-pk-totp-off]").click()
     dialog = page.locator("[data-pk-sheet]")
+    expect(dialog).to_have_css("animation-name", "none")
     dialog.get_by_role("button", name="Turn off").click()
     password = dialog.locator("[data-pk-input-password]")
     expect(password).to_be_visible()
