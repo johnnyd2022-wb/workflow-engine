@@ -13,6 +13,12 @@ Opening stock is written with its own reason (``OPENING_BALANCE``), carries
 ``extra_data.opening_stock`` and the as-of date, and is not a traceability gap. Xero sales
 dated before the go-live date are left out of batch matching (see
 ``SalesTraceabilityService``).
+
+Finished goods are counted against a product's identity, the workflow output
+(``source_output_id``), never its name (wb NAMEID-FIFO): sales draw stock by that id, so a
+lot without one can't be sold. Each final output gets its own row, even when two workflows
+name their product alike. A row posted without an id is never matched by its name: it is
+recorded without one and waits on this page for the owner to say which product it is.
 """
 
 from __future__ import annotations
@@ -32,7 +38,9 @@ from app.core.db.models.process import Process
 from app.core.db.models.step import Step
 from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason
+from app.core.domain.library_stock import library_output_id
 from app.core.security.permissions import requires_auth
+from app.core.services.product_identity import is_product_output, product_outputs
 from app.core.utils.log_action import log_action
 from app.core.utils.unit_conversion import is_count_unit, whole_count_error
 from app.observability import get_logger
@@ -59,6 +67,14 @@ class OpeningStockRow(JsonInput):
     abv_percent: Annotated[Decimal, Field(ge=0, le=100, decimal_places=4)] | Literal[""] | None = None
     bottled_on: date | Literal[""] | None = None
     batch_id: Annotated[CleanText, StringConstraints(max_length=255)] | None = None
+    # Which product (workflow output) a finished row is. The page always sends it.
+    source_output_id: UUID | None = None
+    # The part-filled remainder of that product, in mL: its own product (library stock).
+    library: bool = False
+
+
+class OpeningProductInput(JsonInput):
+    source_output_id: UUID
 
 
 class OpeningStockInput(JsonInput):
@@ -114,8 +130,19 @@ def final_outputs_by_workflow(session, org_id: UUID) -> list[dict]:
     return entries
 
 
+def _uuid(value) -> UUID | None:
+    try:
+        return UUID(str(value))
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
 def workflow_outputs(session, org_id: UUID) -> dict:
-    """Final outputs (one per workflow's last step) and intermediate outputs, by name."""
+    """Final outputs, one per workflow output (never merged by name), and intermediate outputs.
+
+    A final output carries its ``source_output_id`` (None for a recipe saved before outputs had
+    ids). Intermediate outputs only suggest names for work in progress, so they stay by name.
+    """
     finals, intermediates, seen_final, seen_mid = [], [], set(), set()
     workflow_count = 0
     for process, ordered in _ordered_steps(session, org_id):
@@ -128,16 +155,19 @@ def workflow_outputs(session, org_id: UUID) -> dict:
                 name = output["name"].strip()
                 entry = {"name": name, "unit": (output.get("unit") or "units").strip(), "workflow": process.name}
                 entry["counted"] = is_count_unit(entry["unit"])
-                if last and name.casefold() not in seen_final:
-                    seen_final.add(name.casefold())
-                    finals.append(entry)
-                elif not last and name.casefold() not in seen_mid:
+                if last:
+                    output_id = _uuid(output.get("id"))
+                    key = str(output_id) if output_id else f"name:{process.id}:{name.casefold()}"
+                    if key not in seen_final:
+                        seen_final.add(key)
+                        finals.append({**entry, "source_output_id": str(output_id) if output_id else None})
+                elif name.casefold() not in seen_mid:
                     seen_mid.add(name.casefold())
                     intermediates.append(entry)
     return {"final_outputs": finals, "intermediate_outputs": intermediates, "workflow_count": workflow_count}
 
 
-def _opening_items(session, org_id: UUID) -> list[dict]:
+def _opening_items(session, org_id: UUID, labels: dict[str, str]) -> list[dict]:
     rows = (
         session.query(InventoryItem)
         .filter(InventoryItem.org_id == org_id, InventoryItem.extra_data.contains({"opening_stock": True}))
@@ -154,6 +184,9 @@ def _opening_items(session, org_id: UUID) -> list[dict]:
             "batch_id": r.supplier_batch_number,
             "abv_percent": (r.extra_data or {}).get("abv_percent"),
             "bottled_on": (r.extra_data or {}).get("bottled_on"),
+            # Finished goods with no product identity can't be sold until the owner picks one.
+            "needs_product": r.inventory_type == InventoryType.FINAL_PRODUCT.value and r.source_output_id is None,
+            "product_label": labels.get(str(r.source_output_id)) if r.source_output_id else None,
         }
         for r in rows
     ]
@@ -167,12 +200,37 @@ def go_live_status(session, org_id: UUID) -> dict:
         .filter(InventoryItem.org_id == org_id, InventoryItem.inventory_type == InventoryType.RAW_MATERIAL.value)
         .count()
     )
+    products = product_outputs(session, org_id)
+    labels = {p["source_output_id"]: p["label"] for p in products}
+    for entry in outputs["final_outputs"]:
+        entry["label"] = labels.get(entry["source_output_id"]) or entry["name"]
     return {
         "go_live_date": org.go_live_date.isoformat() if org and org.go_live_date else None,
         **outputs,
         "raw_material_count": raw_count,
-        "opening_items": _opening_items(session, org_id),
+        "opening_items": _opening_items(session, org_id, labels),
+        # What a row waiting for its product can be: ids for the API, labels for people.
+        "products": [{"source_output_id": p["source_output_id"], "label": p["label"]} for p in products],
     }
+
+
+def _opening_output(session, org_id: UUID, row: OpeningStockRow, index: int) -> UUID | None:
+    """The product identity a finished row is counted against, or None to wait for review.
+
+    The page sends the id of the "Workflow – Output" the row is for. A row with none is never
+    matched by its name: it is recorded, and waits on this page for the owner to pick one.
+    """
+    if row.inventory_type != "final_product":
+        return None
+    if row.source_output_id is None:
+        if row.library:
+            raise InvalidInputError(
+                {f"items.{index}.source_output_id": f"Row {index + 1}: say whose library stock it is."}
+            )
+        return None
+    if not is_product_output(session, org_id, row.source_output_id):
+        raise InvalidInputError({f"items.{index}.source_output_id": f"Row {index + 1}: pick one of your products."})
+    return library_output_id(row.source_output_id) if row.library else row.source_output_id
 
 
 def _opening_row_values(row: OpeningStockRow, index: int, known_finals: dict) -> dict:
@@ -234,8 +292,16 @@ def register_routes(bp):
             return jsonify({"error": "Set your go-live date first."}), 409
         try:
             rows = read_json(OpeningStockInput).items
-            known = {o["name"].casefold(): o for o in workflow_outputs(db_session, org_id)["final_outputs"]}
-            parsed = [_opening_row_values(row, i, known) for i, row in enumerate(rows)]
+            finals = workflow_outputs(db_session, org_id)["final_outputs"]
+            # Only a unit fallback for a row that names no unit; identity is resolved below.
+            known = {o["name"].casefold(): o for o in finals}
+            parsed = [
+                {
+                    **_opening_row_values(row, i, known),
+                    "source_output_id": _opening_output(db_session, org_id, row, i),
+                }
+                for i, row in enumerate(rows)
+            ]
         except InvalidInputError as exc:
             return exc.response()
         repo = InventoryRepository(db_session)
@@ -256,6 +322,7 @@ def register_routes(bp):
                     supplier_batch_number=row["batch_id"],
                     purchase_date=date.fromisoformat(row["bottled_on"]) if row["bottled_on"] else org.go_live_date,
                     extra_data=extra,
+                    source_output_id=row["source_output_id"],
                     commit=False,
                     write_reason=InventoryQuantityWriteReason.OPENING_BALANCE,
                     site_id=getattr(g, "validated_site_id", None),
@@ -271,7 +338,53 @@ def register_routes(bp):
             return jsonify({"error": "Failed to record opening stock"}), 500
 
         log_action("opening_stock", "organisation", org_id, {"rows": len(created)}, org_id, g.current_user.id)
-        return jsonify({"created": len(created), **go_live_status(db_session, org_id)}), 201
+        waiting = sum(
+            1
+            for item in created
+            if item.inventory_type == InventoryType.FINAL_PRODUCT.value and not item.source_output_id
+        )
+        return jsonify({"created": len(created), "needs_product": waiting, **go_live_status(db_session, org_id)}), 201
+
+    @bp.route("/api/core/opening-stock/<uuid:item_id>/product", methods=["PUT"])
+    @requires_auth
+    def set_opening_stock_product(item_id):
+        """Say which product an opening-stock line is, so it can be sold.
+
+        For a finished line recorded without a product identity (its name matched no product, or
+        more than one). Takes the workflow output's id; the page offers the products by label.
+        """
+        org_id = _org_id()
+        try:
+            output_id = read_json(OpeningProductInput).source_output_id
+        except InvalidInputError as exc:
+            return exc.response()
+        item = (
+            db_session.query(InventoryItem)
+            .filter(
+                InventoryItem.org_id == org_id,
+                InventoryItem.id == item_id,
+                InventoryItem.inventory_type == InventoryType.FINAL_PRODUCT.value,
+                InventoryItem.extra_data.contains({"opening_stock": True}),
+            )
+            .first()
+        )
+        if item is None:
+            return jsonify({"error": "Opening stock line not found"}), 404
+        if item.source_output_id is not None:
+            return jsonify({"error": "This line already says which product it is."}), 409
+        if not is_product_output(db_session, org_id, output_id):
+            return jsonify({"error": "Pick one of your products."}), 400
+        item.source_output_id = output_id
+        db_session.commit()
+        log_action(
+            "opening_stock_product",
+            "inventory_item",
+            item.id,
+            {"source_output_id": str(output_id)},
+            org_id,
+            g.current_user.id,
+        )
+        return jsonify(go_live_status(db_session, org_id)), 200
 
 
 # Its own blueprint so backend.py doesn't grow.

@@ -106,14 +106,23 @@ def _sale_line_for(session: Session, org_id: UUID, note: XeroCreditNote, mapping
     invoice_ids = [str(i) for i in (note.allocated_invoice_ids or [])]
     if not invoice_ids:
         return None
+    # The credited product by identity (wb NAMEID-FIFO): the sale line this mapping made, or a
+    # line whose batch was made from the mapping's workflow output. Never by product name.
+    same_product = SalesFifoAllocation.product_mapping_id == mapping.id
+    if mapping.biz_e_source_output_id is not None:
+        same_product = same_product | SalesFifoAllocation.inventory_item_id.in_(
+            session.query(InventoryItem.id).filter(
+                InventoryItem.org_id == org_id,
+                InventoryItem.source_output_id == mapping.biz_e_source_output_id,
+            )
+        )
     candidates = (
         session.query(SalesFifoAllocation)
         .filter(
             SalesFifoAllocation.org_id == org_id,
             SalesFifoAllocation.xero_invoice_id.in_(invoice_ids),
             SalesFifoAllocation.tasting_allocation_id.is_(None),
-            (SalesFifoAllocation.product_mapping_id == mapping.id)
-            | (SalesFifoAllocation.product_name == mapping.biz_e_product_name),
+            same_product,
         )
         .order_by(SalesFifoAllocation.created_at.desc(), SalesFifoAllocation.id)
         .all()
@@ -244,6 +253,7 @@ def record_return(
 
     allocation = None
     contact_name = None
+    source_output_id = None
     if allocation_id is not None:
         allocation = (
             session.query(SalesFifoAllocation)
@@ -295,6 +305,7 @@ def record_return(
         contact_name = credit_note.contact
         if allocation is None:
             product_name = mapping.biz_e_product_name
+            source_output_id = mapping.biz_e_source_output_id
             allocation = _sale_line_for(session, org_id, credit_note, mapping, qty)
     if allocation is None:
         product_name = (product_name or "").strip()
@@ -304,12 +315,13 @@ def record_return(
             raise ReturnError("That product name is too long")
     xero_invoice_id = allocation.xero_invoice_id if allocation else None
     unit = allocation.unit if allocation else unit
-    if not unit:
+    if not unit and source_output_id is not None:
+        # The product's unit, read from its own stock by identity, never from a same-named product.
         unit = (
             session.query(InventoryItem.unit)
             .filter(
                 InventoryItem.org_id == org_id,
-                InventoryItem.name == product_name,
+                InventoryItem.source_output_id == source_output_id,
                 InventoryItem.inventory_type == InventoryType.FINAL_PRODUCT.value,
             )
             .order_by(InventoryItem.created_at.desc())
@@ -320,6 +332,10 @@ def record_return(
         raise ReturnError("Say what unit it came back in")
 
     original = session.get(InventoryItem, allocation.inventory_item_id) if allocation else None
+    if original is not None and original.org_id != org_id:
+        original = None
+    if original is not None:
+        source_output_id = original.source_output_id
     site_id, received_at_location = _place(session, org_id, location_id, original)
 
     # The stock moves first, then the row is written whole: the table's check ties condition to
@@ -354,6 +370,9 @@ def record_return(
             quantity=qty,
             unit=unit,
             inventory_type=InventoryType.FINAL_PRODUCT.value,
+            # Still the same product by identity, so a resaleable return can be sold again by
+            # FIFO and a recall of that output finds it (wb NAMEID-FIFO).
+            source_output_id=source_output_id,
             extra_data=extra,
             commit=False,
             site_id=site_id,

@@ -56,7 +56,8 @@ class AdjustQuantityInput(JsonInput):
 
 
 class ConsumeFifoInput(JsonInput):
-    name: LotName
+    # The workflow output the stock was made from (wb NAMEID-FIFO): never a product name.
+    source_output_id: UUID
     quantity: PositiveQuantity
     reference: LotText | None = None
     site_id: UUID | None = None

@@ -23,6 +23,7 @@ from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 from app.features.tastings.models import TastingAllocation, TastingStockLot
 from app.features.tastings.services import tasting_service as service
+from tests.product_outputs import link_product
 from tests.test_tastings import payload, world  # noqa: F401 -- shared fixture
 
 OCT = date(2026, 10, 1)
@@ -80,7 +81,15 @@ def _sale(db, org, quantity, day=date(2026, 10, 20), name="INV-EVENT"):
 def _map(db, org, item):
     # Sales match oldest batch first by its number, so a sold product carries a numbered batch.
     item.extra_data = {**item.extra_data, "batch_number": 12}
-    db.add(ProductMapping(org_id=org.id, biz_e_product_name=item.name, xero_description_pattern="Sampling Gin 700"))
+    # ...and is the product the mapping sells by identity, its workflow output (NAMEID-FIFO).
+    db.add(
+        ProductMapping(
+            org_id=org.id,
+            biz_e_product_name=item.name,
+            biz_e_source_output_id=link_product(db, org.id, item.name),
+            xero_description_pattern="Sampling Gin 700",
+        )
+    )
     db.commit()
 
 

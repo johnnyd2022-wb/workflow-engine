@@ -32,6 +32,9 @@ class SaleLine:
     # Ex GST in the invoice's currency; None when it can't be told (live-cogs 8.1f-2 margins).
     revenue: Decimal | None = None
     currency: str | None = None
+    # The workflow output the product mapping sells (wb NAMEID-FIFO): the product's identity.
+    # None when the mapping names no output yet; product_name is display text only.
+    source_output_id: UUID | None = None
 
 
 @dataclass
@@ -194,6 +197,7 @@ class XeroSalesSource:
                         sold_on=invoice.date,
                         reference=reference,
                         product_name=match.biz_e_product_name,
+                        source_output_id=match.biz_e_source_output_id,
                         units=quantity * int(match.units_per_line or 1),
                         batches=batches,
                         revenue=_ex_gst(line, inclusive),

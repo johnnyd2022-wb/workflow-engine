@@ -34,6 +34,7 @@ from app.features.crm.services.sales_traceability_service import SalesTraceabili
 from tests import test_crm as crm_fixtures
 from tests.dag_traversal_helpers import clear_org_synthetic_data
 from tests.factories import ExecutionFactory, InventoryItemFactory, ProcessFactory
+from tests.product_outputs import link_product
 
 db = crm_fixtures.db
 org = crm_fixtures.org
@@ -349,7 +350,11 @@ class TestSalesTraceability:
         """[CONTROL] already held by ``consume_final_product_lot``; the explicit lookup after it is belt and braces."""
         theirs = self._batch(db, other_org.id)
         mapping = ProductMapping(
-            org_id=org.id, biz_e_product_name="Gin - final product", xero_description_pattern="Gin", match_type="exact"
+            org_id=org.id,
+            biz_e_product_name="Gin - final product",
+            biz_e_source_output_id=link_product(db, org.id, "Gin - final product"),
+            xero_description_pattern="Gin",
+            match_type="exact",
         )
         db.add(mapping)
         invoice = XeroInvoice(

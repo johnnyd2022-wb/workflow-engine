@@ -301,6 +301,8 @@ def _seed_lineage(db, org_id, inv) -> None:
     process = procs.create_process(
         org_id, "Whistlebird Dry Gin", category=ProcessCategory.MANUFACTURING, is_draft=False
     )
+    # Each output has its own id: the stock it makes carries it, and sales draw by it (NAMEID-FIFO).
+    output_ids = [uuid.uuid4() for _ in steps]
     for number, (step_name, output, qty, unit) in enumerate(steps, start=1):
         procs.add_step(
             process_id=process.id,
@@ -309,7 +311,7 @@ def _seed_lineage(db, org_id, inv) -> None:
             position=number * 1000,
             name=step_name,
             inputs=[],
-            outputs=[{"name": output, "quantity": qty, "unit": unit}],
+            outputs=[{"id": str(output_ids[number - 1]), "name": output, "quantity": qty, "unit": unit}],
         )
     db.commit()
 
@@ -336,6 +338,7 @@ def _seed_lineage(db, org_id, inv) -> None:
                 supplier_batch_number=f"{prefix}-{code}",
                 source_execution_id=execution.id,
                 source_execution_step_id=rows[index].id,
+                source_output_id=output_ids[index],
                 source_step_name=steps[index][0],
             )
 
@@ -410,7 +413,7 @@ def _seed_lineage(db, org_id, inv) -> None:
             )
         )
         for allocation in inv.consume_final_product_fifo(
-            org_id, product, str(qty), reference=invoice_number, commit=False
+            org_id, output_ids[2], str(qty), reference=invoice_number, commit=False, label=product
         ):
             db.add(
                 SalesFifoAllocation(
@@ -1064,7 +1067,15 @@ def _seed_excise(db, org_id, inv) -> None:
                 excise_category=category,
             )
         )
-        db.add(ProductMapping(org_id=org_id, biz_e_product_name=name, xero_description_pattern=name))
+        db.add(
+            ProductMapping(
+                org_id=org_id,
+                biz_e_product_name=name,
+                # The lineage gin by identity; the limoncello has no stock or workflow here.
+                biz_e_source_output_id=lot.source_output_id if name == gin and lot is not None else None,
+                xero_description_pattern=name,
+            )
+        )
     older = (
         db.query(XeroInvoice)
         .filter(XeroInvoice.org_id == org_id, XeroInvoice.invoice_number.like("INV-102%"))
@@ -2601,14 +2612,34 @@ def _seed_tastings(db, org_id, inv) -> None:
                 created_by_user_id=rep.id,
             )
         )
+    from app.core.db.models.process import ProcessCategory
+    from app.core.db.repositories.process_repo import ProcessRepository
+
+    range_items = [
+        ("Wildflower Gin", "44", "WB-26-041"),
+        ("Solstice Gin", "42", "WB-26-038"),
+        ("Green Gold Gin", "40", "WB-26-036"),
+    ]
+    # The opening stock says which workflow output it is, so invoice lines can be linked to it
+    # by identity (NAMEID-FIFO).
+    range_output_ids = [uuid.uuid4() for _ in range_items]
+    procs = ProcessRepository(db)
+    gin_range = procs.create_process(org_id, "Gin range", category=ProcessCategory.MANUFACTURING, is_draft=False)
+    procs.add_step(
+        process_id=gin_range.id,
+        org_id=org_id,
+        step_number=1,
+        position=1000,
+        name="Bottle",
+        inputs=[],
+        outputs=[
+            {"id": str(output_id), "name": name, "quantity": 24, "unit": "bottles"}
+            for output_id, (name, _abv, _batch) in zip(range_output_ids, range_items, strict=True)
+        ],
+    )
+    db.flush()
     products = []
-    for index, (name, abv, batch) in enumerate(
-        [
-            ("Wildflower Gin", "44", "WB-26-041"),
-            ("Solstice Gin", "42", "WB-26-038"),
-            ("Green Gold Gin", "40", "WB-26-036"),
-        ]
-    ):
+    for index, (name, abv, batch) in enumerate(range_items):
         item = inv.create_inventory_item(
             org_id=org_id,
             name=name,
@@ -2616,6 +2647,7 @@ def _seed_tastings(db, org_id, inv) -> None:
             unit="bottles",
             inventory_type="final_product",
             supplier_batch_number=batch,
+            source_output_id=range_output_ids[index],
             extra_data={"opening_stock": True, "abv_percent": abv, "batch_number": batch},
         )
         profile = (
@@ -2725,7 +2757,12 @@ def _seed_event_sales(db, org_id, rep, today, products, event) -> None:
     )
     db.add(stall)
     db.add(
-        ProductMapping(org_id=org_id, biz_e_product_name=products[0].name, xero_description_pattern=products[0].name)
+        ProductMapping(
+            org_id=org_id,
+            biz_e_product_name=products[0].name,
+            biz_e_source_output_id=products[0].source_output_id,
+            xero_description_pattern=products[0].name,
+        )
     )
     db.flush()
     for number, contact, quantity in [("INV-2201", stall, 3), ("INV-2202", None, 1)]:

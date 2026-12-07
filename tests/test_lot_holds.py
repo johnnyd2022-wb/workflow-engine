@@ -18,6 +18,7 @@ from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReaso
 from app.core.security.auth_service import AuthService
 from app.core.services import lot_holds
 from tests.factories import DEFAULT_TEST_PASSWORD
+from tests.product_outputs import link_product
 from tests.test_compliant_routes import _admin_client, flask_app  # noqa: F401 -- fixture re-export
 from tests.test_go_live import _cleanup
 
@@ -157,7 +158,7 @@ def test_a_sale_skips_the_held_lot_and_drains_the_next(db, org):
     older = _lot(db, org_obj.id, name, "6", InventoryType.FINAL_PRODUCT, age_days=30)
     newer = _lot(db, org_obj.id, name, "6", InventoryType.FINAL_PRODUCT, age_days=1)
     _hold(db, org_obj.id, older)
-    InventoryRepository(db).consume_final_product_fifo(org_obj.id, name, "4", commit=True)
+    InventoryRepository(db).consume_final_product_fifo(org_obj.id, link_product(db, org_obj.id, name), "4", commit=True)
     db.refresh(older)
     db.refresh(newer)
     assert (older.quantity, newer.quantity) == (Decimal("6"), Decimal("2"))
@@ -169,7 +170,9 @@ def test_a_sale_only_held_stock_could_fill_is_refused_not_taken(db, org):
     only = _lot(db, org_obj.id, name, "6", InventoryType.FINAL_PRODUCT)
     _hold(db, org_obj.id, only)
     with pytest.raises(ValueError):
-        InventoryRepository(db).consume_final_product_fifo(org_obj.id, name, "4", commit=True)
+        InventoryRepository(db).consume_final_product_fifo(
+            org_obj.id, link_product(db, org_obj.id, name), "4", commit=True
+        )
     db.rollback()
     db.refresh(only)
     assert only.quantity == Decimal("6")
