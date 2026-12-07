@@ -27,6 +27,7 @@ from app.core.domain.ready_date_rules import (
     duration_to_timedelta,
 )
 from app.core.utils.internal_counters import inc_counter
+from app.features.compliance_checks.checks.lot_output import lots_by_output, output_definition_for_lot
 from app.features.compliance_checks.routes.corechecks import CheckResult
 from app.observability import get_logger
 
@@ -81,10 +82,6 @@ def _add_duration(dt: datetime, value: int, unit: str) -> datetime:
     """Add duration to datetime using domain duration_to_timedelta (months ≈ 30d, years ≈ 365d)."""
     delta = duration_to_timedelta(value, unit)
     return dt + delta
-
-
-def _normalize(s: str | None) -> str:
-    return ((s or "").strip()).lower()
 
 
 def _get_ready_date_config(output: dict) -> dict | None:
@@ -173,7 +170,10 @@ def is_inventory_item_ready_for_consumption(
     if not step_id:
         return (True, None)
     execution_step = (
-        session.query(ExecutionStep).filter(ExecutionStep.id == step_id).options(joinedload(ExecutionStep.step)).first()
+        session.query(ExecutionStep)
+        .filter(ExecutionStep.id == step_id, ExecutionStep.org_id == item.org_id)
+        .options(joinedload(ExecutionStep.step))
+        .first()
     )
     if not execution_step or not execution_step.step or not execution_step.completed_at:
         return (True, None)
@@ -181,27 +181,16 @@ def is_inventory_item_ready_for_consumption(
     completed_dt = _normalize_dt(execution_step.completed_at)
     if not completed_dt:
         return (True, None)
-    item_name_norm = _normalize(item.name or "")
-    item_unit = (item.unit or "").strip()
-    for out_def in step_outputs:
-        if not isinstance(out_def, dict):
-            continue
-        if _normalize(out_def.get("name") or "") != item_name_norm:
-            continue
-        if (out_def.get("unit") or "").strip() != item_unit:
-            continue
-        config = _get_ready_date_config(out_def)
-        if not config:
-            return (True, None)
+    out_def = output_definition_for_lot(item, step_outputs)
+    config = _get_ready_date_config(out_def) if out_def else None
+    if config:
         ready_dt, _ = _compute_ready_and_warn(config, completed_dt, item)
-        # now < ready_dt → not ready; now >= ready_dt → ready (inclusive)
         if ready_dt and now < ready_dt:
             return (
                 False,
                 f"Item '{item.name or 'Unknown'}' is not ready for use until {ready_dt.date().isoformat()}. "
                 "Complete the step from the UI and confirm if you intend to use it anyway.",
             )
-        return (True, None)
     return (True, None)
 
 
@@ -239,7 +228,7 @@ def get_operator_ready_instant_for_item(
     if es is None:
         es = (
             session.query(ExecutionStep)
-            .filter(ExecutionStep.id == step_id)
+            .filter(ExecutionStep.id == step_id, ExecutionStep.org_id == item.org_id)
             .options(joinedload(ExecutionStep.step))
             .first()
         )
@@ -249,18 +238,9 @@ def get_operator_ready_instant_for_item(
     completed_dt = _normalize_dt(es.completed_at)
     if not completed_dt:
         return None
-    item_name_norm = _normalize(item.name or "")
-    item_unit = (item.unit or "").strip()
-    for out_def in step_outputs:
-        if not isinstance(out_def, dict):
-            continue
-        if _normalize(out_def.get("name") or "") != item_name_norm:
-            continue
-        if (out_def.get("unit") or "").strip() != item_unit:
-            continue
-        config = _get_ready_date_config(out_def)
-        if not config:
-            return None
+    out_def = output_definition_for_lot(item, step_outputs)
+    config = _get_ready_date_config(out_def) if out_def else None
+    if config:
         ready_dt, _ = _compute_ready_and_warn(config, completed_dt, item)
         return ready_dt
     return None
@@ -355,14 +335,9 @@ def run_output_ready_date_check(org_id: UUID, session: Session) -> CheckResult:
         .filter(InventoryItem.source_execution_step_id.in_(step_ids_with_ready_date))
         .all()
     )
-    inventory_map: dict[tuple[UUID, str, str], list[InventoryItem]] = {}
+    inventory_by_step: dict[UUID, list[InventoryItem]] = {}
     for item in inventory_items:
-        key = (
-            item.source_execution_step_id,
-            _normalize(item.name or ""),
-            (item.unit or "").strip(),
-        )
-        inventory_map.setdefault(key, []).append(item)
+        inventory_by_step.setdefault(item.source_execution_step_id, []).append(item)
 
     for es in execution_steps:
         if not es.step:
@@ -375,21 +350,21 @@ def run_output_ready_date_check(org_id: UUID, session: Session) -> CheckResult:
         if not completed_dt:
             continue
 
-        for out_def in step_outputs:
+        inventory_by_output = lots_by_output(step_outputs, inventory_by_step.get(es.id, []))
+        for output_index, out_def in enumerate(step_outputs):
             if not isinstance(out_def, dict):
                 continue
             config = _get_ready_date_config(out_def)
             if not config:
                 continue
             out_name = (out_def.get("name") or "").strip()
-            out_unit = (out_def.get("unit") or "").strip()
             if not out_name:
                 continue
 
             if len(ready_date_items) >= MAX_READY_DATE_ITEMS:
                 break
 
-            items = inventory_map.get((es.id, _normalize(out_name), out_unit.strip()), [])
+            items = inventory_by_output.get(output_index, [])
 
             for item in items:
                 if item.id in seen_item_ids:

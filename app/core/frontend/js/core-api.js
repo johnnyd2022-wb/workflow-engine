@@ -955,16 +955,24 @@ if (typeof window !== 'undefined') {
         return t;
     };
 
-    window.getExecutionOutputId = function(output) {
-        if (!output) return 'out-unknown';
-        if (output.id != null && String(output.id).trim() !== '') return String(output.id);
-        return output.name ? 'out-' + String(output.name).replace(/\s+/g, '-') : 'out-unknown';
+    window.getExecutionOutputFormKey = function(output, index) {
+        return output.id ? String(output.id) : 'out-' + index;
     };
 
-    // Single source of truth for execution expiry UI markup (used by execution-modal.js and render modules)
-    window.renderExecutionExpiryUI = function(output, escapeHtml) {
-        if (!output || typeof escapeHtml !== 'function') return '';
-        var outputId = window.getExecutionOutputId(output);
+    window.getExecutionOutputLabels = function(outputs) {
+        var names = outputs.map(function(output) { return output.name || 'Output'; });
+        var totals = new Map();
+        var seen = new Map();
+        names.forEach(function(name) { totals.set(name, (totals.get(name) || 0) + 1); });
+        return names.map(function(name) {
+            var position = (seen.get(name) || 0) + 1;
+            seen.set(name, position);
+            return totals.get(name) > 1 ? name + ' (' + position + ' of ' + totals.get(name) + ')' : name;
+        });
+    };
+
+    // Shared markup for the operator's expiry fields.
+    window.renderExecutionExpiryUI = function(outputId, escapeHtml) {
         var enc = function(s) { return escapeHtml(s == null ? '' : String(s)); };
         return '<div class="execute-output-expiry-input" data-output-id="' + enc(outputId) + '" style="margin-bottom: 12px; padding: 12px 16px; background: hsl(38, 92%, 95%); border: 1px solid var(--warning, #f59e0b); border-radius: var(--radius-md);">' +
             '<div style="display:flex; align-items:center; justify-content:space-between; gap: 12px; margin-bottom: 8px;">' +
@@ -979,8 +987,8 @@ if (typeof window !== 'undefined') {
             '<div class="execute-output-expiry-duration-fields" style="display:block; margin-bottom: 10px;">' +
             '<label style="display:block; font-size: 12px; color: #92400e; margin-bottom: 4px;">Duration</label>' +
             '<div style="display:flex; gap: 10px; align-items:center;">' +
-            '<input type="number" min="1" class="execute-output-expiry-duration-value" data-output-id="' + enc(outputId) + '" placeholder="30" style="flex:1; width:100%; padding: 8px 12px; border-radius: var(--radius-md); border: 1px solid var(--border-default); font-size: 13px;">' +
-            '<select class="execute-output-expiry-duration-unit form-select" data-output-id="' + enc(outputId) + '" style="width: 150px; padding: 8px 12px; border-radius: var(--radius-md); border: 1px solid var(--border-default); background: var(--bg-card); font-size: 13px;">' +
+            '<input type="number" min="1" class="execute-output-expiry-duration-value" data-output-id="' + enc(outputId) + '" placeholder="30" style="flex:1; width:0; min-width:4rem; padding: 8px 12px; border-radius: var(--radius-md); border: 1px solid var(--border-default); font-size: 13px;">' +
+            '<select class="execute-output-expiry-duration-unit form-select" data-output-id="' + enc(outputId) + '" style="flex: 0 1 150px; min-width:0; width: 150px; padding: 8px 12px; border-radius: var(--radius-md); border: 1px solid var(--border-default); background: var(--bg-card); font-size: 13px;">' +
             '<option value="hours">Hours</option>' +
             '<option value="days" selected>Days</option>' +
             '<option value="weeks">Weeks</option>' +
@@ -996,8 +1004,8 @@ if (typeof window !== 'undefined') {
             '<div class="execute-output-expiry-warning-fields" style="display:none; margin-top: 10px;">' +
             '<label style="display:block; font-size: 12px; color: #92400e; margin-bottom: 4px;">Warn before expiry</label>' +
             '<div style="display:flex; gap: 10px; align-items:center;">' +
-            '<input type="number" min="0" class="execute-output-expiry-warning-value" data-output-id="' + enc(outputId) + '" placeholder="7" value="7" style="flex:1; width:100%; padding: 8px 12px; border-radius: var(--radius-md); border: 1px solid var(--border-default); font-size: 13px;">' +
-            '<select class="execute-output-expiry-warning-unit form-select" data-output-id="' + enc(outputId) + '" style="width: 150px; padding: 8px 12px; border-radius: var(--radius-md); border: 1px solid var(--border-default); background: var(--bg-card); font-size: 13px;">' +
+            '<input type="number" min="0" class="execute-output-expiry-warning-value" data-output-id="' + enc(outputId) + '" placeholder="7" value="7" style="flex:1; width:0; min-width:4rem; padding: 8px 12px; border-radius: var(--radius-md); border: 1px solid var(--border-default); font-size: 13px;">' +
+            '<select class="execute-output-expiry-warning-unit form-select" data-output-id="' + enc(outputId) + '" style="flex: 0 1 150px; min-width:0; width: 150px; padding: 8px 12px; border-radius: var(--radius-md); border: 1px solid var(--border-default); background: var(--bg-card); font-size: 13px;">' +
             '<option value="hours">Hours</option>' +
             '<option value="days" selected>Days</option>' +
             '<option value="weeks">Weeks</option>' +
@@ -1061,9 +1069,7 @@ if (typeof window !== 'undefined') {
     };
 
     // Ready date at execution: single date-of-availability picker (used when step output ready_date.mode === 'set_at_execution')
-    window.renderExecutionReadyDateUI = function(output, escapeHtml) {
-        if (!output || typeof escapeHtml !== 'function') return '';
-        var outputId = window.getExecutionOutputId(output);
+    window.renderExecutionReadyDateUI = function(outputId, escapeHtml) {
         var enc = function(s) { return escapeHtml(s == null ? '' : String(s)); };
         return '<div class="execute-output-ready-date-input" data-output-id="' + enc(outputId) + '" style="margin-bottom: 12px; padding: 12px 16px; background: hsl(220, 92%, 95%); border: 1px solid var(--info, #3b82f6); border-radius: var(--radius-md);">' +
             '<div style="font-weight: 700; color: #1e40af; font-size: 13px; margin-bottom: 8px;">Set date of availability for this output</div>' +
