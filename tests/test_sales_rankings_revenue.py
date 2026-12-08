@@ -81,6 +81,11 @@ def shop(db, org):
     return {"corner": corner, "harbour": harbour}
 
 
+def _id(shop, who) -> str:
+    """A customer as the APIs return it: its id."""
+    return str(shop[who].id)
+
+
 def _invoice(db, org, contact, lines, *, inclusive, status="AUTHORISED", currency="NZD", day=DAY):
     """``lines`` are (description, quantity, line_amount, tax). Tax-inclusive lines carry their GST."""
     amounts = sum((D(a) for _d, _q, a, _t in lines), D("0"))
@@ -173,7 +178,7 @@ def _figures(db, org):
     start, end = OCT
 
     def by_contact(rows, field):
-        return {row["contact_name"]: D(str(row[field])).quantize(D("0.01")) for row in rows}
+        return {row["contact_id"]: D(str(row[field])).quantize(D("0.01")) for row in rows}  # by id, never name
 
     def by_product(rows):
         out: dict = {}
@@ -224,7 +229,7 @@ def test_gst_registered_sale_ranks_ex_gst(db, org, shop):
     f = _figures(db, org)
 
     assert f["monthly"] == D("100")
-    _assert_agree_with_monthly(f, {"Corner Store": D("100.00")}, {"Wildflower Gin": D("100.00")})
+    _assert_agree_with_monthly(f, {_id(shop, "corner"): D("100.00")}, {"Wildflower Gin": D("100.00")})
 
 
 def test_freight_counts_ex_gst_like_any_other_line(db, org, shop):
@@ -241,7 +246,9 @@ def test_freight_counts_ex_gst_like_any_other_line(db, org, shop):
     f = _figures(db, org)
 
     assert f["monthly"] == D("150")
-    _assert_agree_with_monthly(f, {"Corner Store": D("150.00")}, {"Wildflower Gin": D("100.00"), "Freight": D("50.00")})
+    _assert_agree_with_monthly(
+        f, {_id(shop, "corner"): D("150.00")}, {"Wildflower Gin": D("100.00"), "Freight": D("50.00")}
+    )
 
 
 def test_a_foreign_currency_invoice_is_counted_not_added(db, org, shop):
@@ -257,10 +264,10 @@ def test_a_foreign_currency_invoice_is_counted_not_added(db, org, shop):
 
     assert f["monthly"] == D("100")
     assert f["monthly_row"]["not_converted"] == 1
-    assert [row["contact_name"] for row in ranked] == ["Corner Store", "Harbour Bar"]
+    assert [row["contact_id"] for row in ranked] == [_id(shop, "corner"), _id(shop, "harbour")]
     harbour = ranked[1]
     assert (harbour["total"], harbour["not_converted"], harbour["invoice_count"]) == (0.0, 1, 1)
-    assert f["breakdown"] == {"Corner Store": D("100.00"), "Harbour Bar": D("0.00")}
+    assert f["breakdown"] == {_id(shop, "corner"): D("100.00"), _id(shop, "harbour"): D("0.00")}
     assert f["top_products"] == {"Wildflower Gin": D("100.00")}
     assert f["product_rankings"] == {"Wildflower Gin": D("100.00")}
     assert f["summary"] == D("100.00")
@@ -280,7 +287,7 @@ def test_a_credit_note_comes_off_its_customer_and_product_ex_gst(db, org, shop):
     f = _figures(db, org)
 
     assert f["monthly"] == D("80")
-    _assert_agree_with_monthly(f, {"Corner Store": D("80.00")}, {"Wildflower Gin": D("80.00")})
+    _assert_agree_with_monthly(f, {_id(shop, "corner"): D("80.00")}, {"Wildflower Gin": D("80.00")})
     (row,) = XeroInvoiceRepository(db).customer_sales_breakdown(org.id)
     assert (row["invoice_count"], row["invoiced_inc_gst"]) == (1, 92.0)  # 115 - 23: the old figure, kept
 
@@ -296,7 +303,7 @@ def test_a_tax_inclusive_credit_note_comes_off_ex_gst(db, org, shop, line_tax):
     f = _figures(db, org)
 
     assert f["monthly"] == D("80")
-    _assert_agree_with_monthly(f, {"Corner Store": D("80.00")}, {"Wildflower Gin": D("80.00")})
+    _assert_agree_with_monthly(f, {_id(shop, "corner"): D("80.00")}, {"Wildflower Gin": D("80.00")})
     (gin,) = XeroInvoiceRepository(db).top_products(org.id, limit=None)
     assert gin["invoiced_inc_gst"] == 92.0  # 115 - 23
 
@@ -312,7 +319,7 @@ def test_voided_invoices_and_credit_notes_add_nothing(db, org, shop):
     f = _figures(db, org)
 
     assert f["monthly"] == D("100")
-    _assert_agree_with_monthly(f, {"Corner Store": D("100.00")}, {"Wildflower Gin": D("100.00")})
+    _assert_agree_with_monthly(f, {_id(shop, "corner"): D("100.00")}, {"Wildflower Gin": D("100.00")})
     (row,) = XeroInvoiceRepository(db).customer_sales_breakdown(org.id)
     assert (row["invoice_count"], row["invoiced_inc_gst"]) == (1, 115.0)
 
@@ -337,9 +344,9 @@ def test_rankings_and_breakdown_report_not_converted_beside_the_rows(app_client,
         assert body["revenue"] == expected, entity
     breakdown = app_client.get("/api/crm/analytics/customer-breakdown").get_json()
     assert breakdown["revenue"] == expected
-    assert [(r["contact_name"], r["total"], r["not_converted"]) for r in breakdown["customers"]] == [
-        ("Corner Store", 100.0, 0),
-        ("Harbour Bar", 0.0, 2),
+    assert [(r["contact_id"], r["total"], r["not_converted"]) for r in breakdown["customers"]] == [
+        (_id(shop, "corner"), 100.0, 0),
+        (_id(shop, "harbour"), 0.0, 2),
     ]
     by_store = app_client.get(f"/api/crm/analytics/product-sales-by-store?{window}").get_json()
     assert by_store["revenue"] == expected
@@ -352,9 +359,9 @@ def test_the_sales_overview_rankings_follow_the_rule(db, org, shop):
 
     overview = CRMService(db).get_overview(org.id)
 
-    assert [(r["contact_name"], r["total"]) for r in overview["top_customers"]] == [
-        ("Corner Store", 100.0),
-        ("Harbour Bar", 0.0),
+    assert [(r["contact_id"], r["total"]) for r in overview["top_customers"]] == [
+        (_id(shop, "corner"), 100.0),
+        (_id(shop, "harbour"), 0.0),
     ]
     assert [(r["description"], r["total_revenue"]) for r in overview["top_products"]] == [("Wildflower Gin", 100.0)]
     assert overview["product_sales_summary"]["total_revenue"] == 100.0
