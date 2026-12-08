@@ -128,8 +128,12 @@ about 14 MB, with `HEALTHCHECK /pulse -healthcheck`.
 docker build -f services/pulse/Dockerfile -t pulse services/pulse
 ```
 
-The image isn't added to `docker_build_publish` or any deploy job yet. Production deployment is the
-founder's decision.
+CI builds it in `docker_build_publish` as `$CI_REGISTRY_IMAGE/pulse:test-<sha>` and `:prod-<sha>` (one build,
+two tags). `deploy_test` runs the test tag as `pulse-test` through `scripts/deploy_test_simple.sh` (`start_pulse`
+in `scripts/deploy_common.sh`; `docs/deploy-registry-cd.md`, "Pulse rides along too"): on `workflow-observability`,
+`:8090` inside, published on `127.0.0.1:8091`, read-only with every capability dropped. It starts only once the CI/CD
+variables `PULSE_TICKET_SECRET_TEST` and `PULSE_DATABASE_URL_TEST` exist, and it never fails or rolls back the app
+deploy. Production deployment (`scripts/run_prod.sh`) is the founder's decision and not wired yet.
 
 ## Hosting: Cloudflare routes needed (not applied here)
 
@@ -138,8 +142,11 @@ needs, for a separate small terraform MR:
 
 | Hostname | Service (tunnel ingress) | Notes |
 |---|---|---|
-| `rt.biz-e.app` | `http://pulse:8090` (the prod Pulse container) | Proxied (orange cloud). |
-| `rt-test.biz-e.app` | `http://pulse-test:8090` (the test Pulse container) | Proxied. |
+| `rt.biz-e.app` | the prod Pulse container (not deployed yet) | Proxied (orange cloud). |
+| `rt-test.biz-e.app` | `http://host.docker.internal:8091` (`pulse-test`'s published port) | Proxied. |
+
+The tunnel reaches the test app, admin and MCP the same way (`host.docker.internal:<port>` in
+`terraform/cloudflare/main.tf`); `http://pulse-test:8090` works only from a container on `workflow-observability`.
 
 For each route:
 
