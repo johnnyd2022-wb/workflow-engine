@@ -81,7 +81,7 @@ def test_container_that_exits_during_startup_fails_without_waiting(tmp_path):
 
 
 def _job_script() -> str:
-    text = (ROOT / ".gitlab-ci.yml").read_text()
+    text = (ROOT / "ci" / "pipeline.yml").read_text()
     job = text.split("\ndeploy_test:\n", 1)[1].split("\n  environment:", 1)[0]
     block = re.search(r"    - \|\n((?:      .*\n|\s*\n)+)", job + "\n").group(1)
     return "\n".join(line[6:] for line in block.splitlines())

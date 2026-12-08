@@ -64,7 +64,7 @@ def test_unparseable_audit_output_fails(monkeypatch, tmp_path):
 
 
 def test_ci_job_allows_only_the_warning_exit_code():
-    text = open(gate.Path(__file__).resolve().parents[1] / ".gitlab-ci.yml").read()
+    text = open(gate.Path(__file__).resolve().parents[1] / "ci" / "pipeline.yml").read()
     job = text.split("\nuv_audit:\n", 1)[1].split("\n\n", 1)[0]
     assert "scripts/uv_audit_gate.py" in job
     assert "exit_codes: [3]" in job

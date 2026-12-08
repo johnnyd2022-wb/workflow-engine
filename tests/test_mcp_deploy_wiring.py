@@ -21,7 +21,7 @@ def _stage(name: str) -> str:
 
 
 def _job(name: str) -> str:
-    text = (ROOT / ".gitlab-ci.yml").read_text()
+    text = (ROOT / "ci" / "pipeline.yml").read_text()
     return re.split(r"(?m)^[A-Za-z_][\w-]*:\n", text.split(f"\n{name}:\n", 1)[1], maxsplit=1)[0]
 
 
@@ -77,7 +77,7 @@ def test_docker_build_publish_builds_and_pushes_both_mcp_images():
         assert f'"$CI_REGISTRY_IMAGE/{tag}"' in job
         assert f'docker push "$CI_REGISTRY_IMAGE/{tag}"' in job
     # Still only on main, as the app images are.
-    assert "- main" in job
+    assert "- *if_main" in job
 
 
 def test_deploy_test_runs_the_mcp_test_container_from_that_image():

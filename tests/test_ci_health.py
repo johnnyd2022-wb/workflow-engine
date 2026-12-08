@@ -2,6 +2,7 @@
 
 import pytest
 
+from scripts import ci_health
 from scripts.ci_health import classify
 
 STAMP = "2026-11-02T07:58:44.477696Z 01O "
@@ -118,3 +119,23 @@ def test_failed_lines_keep_a_collection_error_far_above_the_tail():
     assert "ERROR: not found: /builds/w/tests/test_sites.py::test_renamed" in lines
     assert "no tests ran in 2.28s" in lines
     assert classify_job("relevant_tests", lines, tail)[0] == "selection_stale_nodeid"
+
+
+def test_a_failed_parent_pipeline_reports_its_child_pipelines_failed_jobs(monkeypatch):
+    """Every CI job runs in a child pipeline (ci/pipeline.yml): the parent's /jobs lists none of them."""
+    responses = {
+        "pipelines/10/jobs": [{"id": 1, "name": "terraform_cloudflare_plan"}],
+        "pipelines/10/bridges": [
+            {"name": "ci_mr", "downstream_pipeline": {"id": 11, "project_id": int(ci_health.PROJECT)}},
+            {"name": "not_started", "downstream_pipeline": None},
+        ],
+        "pipelines/11/jobs": [{"id": 2, "name": "relevant_tests"}, {"id": 3, "name": "main_green"}],
+        "pipelines/11/bridges": [],
+    }
+
+    def gl(path, raw=False):
+        return list(responses[path.split(f"projects/{ci_health.PROJECT}/", 1)[1].split("?", 1)[0]])
+
+    monkeypatch.setattr(ci_health, "gl", gl)
+    names = [j["name"] for j in ci_health.failed_jobs_with_children(10)]
+    assert names == ["terraform_cloudflare_plan", "relevant_tests", "main_green"]
