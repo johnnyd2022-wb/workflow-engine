@@ -1,15 +1,19 @@
 """Stock on hand and output already planned for one product, as engine supplies (GL-P07 B3).
 
-Netting and the stock-cover forecast both read stock through here, so they agree on what
-counts: stock of exactly that workflow output, at the planning site, owned by the same party,
-not expired, not under an open quality hold (lot_holds) or flagged on hold / quarantined / in
-transit, less what an unfinished batch has
-already recorded using. Planned output is every live batch of that output at that site.
+Netting, the stock-cover forecast and promise dates all read stock through here, so they agree
+on what counts (AVAILABILITY_RULE): stock of exactly that workflow output, at the planning site,
+owned by the same party, not expired, not under an open quality hold (lot_holds) or flagged on
+hold / quarantined / in transit, less what an unfinished batch has already recorded using. Each
+lot is supply from its Ready Date (the output's ready-date rule, read through
+``output_ready_date_check.resolve_lot_ready_instant``), not before. A lot whose ready date can't
+be worked out yet counts from today, with a reason, as the execution consumption guard and the
+inventory list treat it as usable now. Planned output is every live batch of that output at that
+site.
 """
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
@@ -24,6 +28,18 @@ from app.features.planning.engine import StockKey, Supply
 from app.features.planning.models import PlanningDemand
 
 HOLD_FLAGS = ("on_hold", "quarantined", "in_transit")
+
+# Which availability rule planning counts stock by (design review X3: each response says which
+# rule it used). "Usable": the lot can be used for this demand, from its Ready Date on.
+AVAILABILITY_RULE = {
+    "id": "planning.usable",
+    "description": (
+        "Lots made as this product at this site and owned by the same party; not expired, "
+        "under a quality hold, on hold, quarantined or in transit; less inputs already recorded "
+        "on unfinished steps. Each lot counts from its Ready Date; a lot whose Ready Date "
+        "isn't known counts from today, as it can be used now."
+    ),
+}
 LIVE_EXECUTION = (ExecutionStatus.PENDING, ExecutionStatus.IN_PROGRESS)
 
 
@@ -70,8 +86,39 @@ def demand_owners(db, org_id: UUID, demands) -> dict[UUID, UUID | None]:
     return {row.id: customers.get(row.source_ref) if row.source == "contract" else None for row in demands}
 
 
+def _ready_day(instant: datetime) -> date:
+    """The planning day a lot becomes usable: the server's local calendar day of its ready
+    instant, the same clock as ``today`` (``date.today()``). A lot ready at any time that day
+    counts from that day, as a batch does."""
+    return instant.astimezone().date()
+
+
+def _ready_dates(db, org_id: UUID, items) -> dict:
+    """{lot id: (ready instant or None (usable now), known)}."""
+    from sqlalchemy.orm import joinedload
+
+    from app.core.db.models.execution_step import ExecutionStep
+    from app.features.compliance_checks.checks.output_ready_date_check import resolve_lot_ready_instant
+
+    step_ids = {item.source_execution_step_id for item in items if item.source_execution_step_id}
+    steps = {}
+    if step_ids:
+        steps = {
+            row.id: row
+            for row in db.query(ExecutionStep)
+            .filter(ExecutionStep.org_id == org_id, ExecutionStep.id.in_(step_ids))
+            .options(joinedload(ExecutionStep.step))
+            .all()
+        }
+    ready = {}
+    for item in items:
+        ready[item.id] = resolve_lot_ready_instant(db, item, execution_step=steps.get(item.source_execution_step_id))
+    return ready
+
+
 def on_hand(db, org_id: UUID, output_id: UUID, unit: str, site, owner_id, *, today: date):
-    """(supplies, reasons). Each lot is one supply, ready today, expiring on its expiry date."""
+    """(supplies, reasons). Each lot is one supply, ready on its Ready Date (today if it has
+    none or it has passed), expiring on its expiry date."""
     from app.core.services.lot_holds import held_lot_ids_subquery
     from app.features.planning.material_adapter import _pending_inputs
 
@@ -88,13 +135,16 @@ def on_hand(db, org_id: UUID, output_id: UUID, unit: str, site, owner_id, *, tod
         if owner_id is not None
         else InventoryItem.contract_customer_id.is_(None)
     )
-    items = query.order_by(InventoryItem.id).all()
+    items = [
+        item
+        for item in query.order_by(InventoryItem.id).all()
+        if not _held(item) and (item.expiry_date is None or item.expiry_date >= today)
+    ]
     pending = _pending_inputs(db, org_id, [item.id for item in items])
+    ready_at = _ready_dates(db, org_id, items)
     key = stock_key(output_id, unit, site, owner_id)
     supplies, reasons = [], []
     for item in items:
-        if _held(item) or (item.expiry_date is not None and item.expiry_date < today):
-            continue
         try:
             quantity = convert_quantity_decimal(Decimal(item.quantity), item.unit, unit)
             for used, used_unit in pending.get(str(item.id), ()):
@@ -102,8 +152,18 @@ def on_hand(db, org_id: UUID, output_id: UUID, unit: str, site, owner_id, *, tod
         except (TypeError, ValueError, InvalidOperation):
             reasons.append(f"{item.name} is recorded in {item.unit}, which can't be counted as {unit}")
             continue
-        if quantity > 0:
-            supplies.append(Supply(f"lot:{item.id}", key, quantity, today, item.expiry_date))
+        if quantity <= 0:
+            continue
+        instant, known = ready_at[item.id]
+        if not known:
+            # The output has a ready-date rule but this lot's date isn't known. Execution lets it be
+            # used now and the inventory list shows it as usable, so it counts from today, and says so.
+            shown = format(quantity.normalize(), "f")
+            reasons.append(f"{shown} {unit} of {item.name} have no Ready Date recorded, so they count as ready now")
+        ready = max(_ready_day(instant), today) if instant is not None else today
+        if item.expiry_date is not None and item.expiry_date < ready:
+            continue  # out of date before it can be used
+        supplies.append(Supply(f"lot:{item.id}", key, quantity, ready, item.expiry_date))
     return supplies, list(dict.fromkeys(reasons))
 
 

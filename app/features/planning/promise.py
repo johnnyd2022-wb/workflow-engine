@@ -152,7 +152,7 @@ def promise(db, org_id: UUID, data: dict, *, today: date) -> dict:
     from app.features.planning import placement
     from app.features.planning.batch_models import PlanningWorkflowSetting
     from app.features.planning.batch_service import resolve_planning_site
-    from app.features.planning.stock import on_hand
+    from app.features.planning.stock import AVAILABILITY_RULE, on_hand
 
     try:
         output_id = UUID(str((data or {}).get("source_output_id")))
@@ -171,24 +171,52 @@ def promise(db, org_id: UUID, data: dict, *, today: date) -> dict:
     site = resolve_planning_site(db, org, (data or {}).get("site_id"))
 
     supplies, _ = on_hand(db, org_id, output_id, unit, site, None, today=today)
-    in_stock = sum((s.quantity for s in supplies), Decimal(0))
+    # In stock now is what is ready today; a resting lot only counts from its Ready Date.
+    in_stock = sum((s.quantity for s in supplies if s.ready_date <= today), Decimal(0))
+    resting = sum((s.quantity for s in supplies if s.ready_date > today), Decimal(0))
+    stocked = {
+        "unit": unit,
+        "in_stock": float(in_stock),
+        "resting": float(resting),
+        "availability_rule": AVAILABILITY_RULE,
+    }
     if in_stock >= quantity:
         return {
             "ready_date": today.isoformat(),
             "from": "stock",
-            "unit": unit,
-            "in_stock": float(in_stock),
+            **stocked,
             "reason": f"In stock now: {in_stock.normalize():f} {unit} on hand",
+        }
+    # The first day stock already made covers it, counting each resting lot from its ready date.
+    # On each day a lot becomes ready, count every lot ready by then and not yet out of date.
+    from_stock = None
+    for day in sorted({s.ready_date for s in supplies}):
+        gathered = sum(
+            (s.quantity for s in supplies if s.ready_date <= day and (s.expiry_date is None or s.expiry_date >= day)),
+            Decimal(0),
+        )
+        if gathered.is_finite() and gathered >= quantity:
+            from_stock = day
+            break
+    stock_answer = None
+    if from_stock is not None:
+        stock_answer = {
+            "ready_date": from_stock.isoformat(),
+            "from": "stock",
+            **stocked,
+            "reason": (
+                f"Ready {_fmt(from_stock)} from stock: {in_stock.normalize():f} {unit} on hand and "
+                f"{resting.normalize():f} {unit} resting until their Ready Date"
+            ),
         }
 
     snapshot = setting.snapshot or {}
     readiness = list(snapshot.get("readiness_reasons") or [])
     if readiness or not snapshot.get("elapsed_seconds"):
-        return {
+        return stock_answer or {
             "ready_date": None,
             "from": "unknown",
-            "unit": unit,
-            "in_stock": float(in_stock),
+            **stocked,
             "reason": readiness[0] if readiness else "This product's step timings aren't set yet",
         }
     elapsed = timedelta(seconds=int(snapshot["elapsed_seconds"]))
@@ -198,11 +226,10 @@ def promise(db, org_id: UUID, data: dict, *, today: date) -> dict:
     from app.features.planning.material_adapter import MAX_BATCHES
 
     if batches > MAX_BATCHES:
-        return {
+        return stock_answer or {
             "ready_date": None,
             "from": "too_large",
-            "unit": unit,
-            "in_stock": float(in_stock),
+            **stocked,
             "batches": batches,
             "reason": f"That's {batches} batches, more than can be promised at once: plan it instead",
         }
@@ -216,11 +243,10 @@ def promise(db, org_id: UUID, data: dict, *, today: date) -> dict:
         else:
             start, note = placement.place(capacity, snapshot, today, today=today)
             if start is None:
-                return {
+                return stock_answer or {
                     "ready_date": None,
                     "from": "capacity",
-                    "unit": unit,
-                    "in_stock": float(in_stock),
+                    **stocked,
                     "reason": note or "No capacity found",
                 }
             placement.add(capacity, snapshot, start)
@@ -230,13 +256,14 @@ def promise(db, org_id: UUID, data: dict, *, today: date) -> dict:
     start = first_start
     # Day-level dates round a part day up, as the planner does.
     ready = last_start + timedelta(days=-(-int(elapsed.total_seconds()) // 86400))
+    if from_stock is not None and from_stock <= ready:
+        return stock_answer  # resting stock is ready no later than new batches would be
     held = f"{in_stock.normalize():f} {unit} in stock, " if in_stock else ""
     capacity_note = f" ({problem.lower()})" if problem else ""
     return {
         "ready_date": ready.isoformat(),
         "from": "plan",
-        "unit": unit,
-        "in_stock": float(in_stock),
+        **stocked,
         "batches": batches,
         "start_date": start.isoformat(),
         "reason": (
