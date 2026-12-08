@@ -67,13 +67,13 @@
       {% endif %}
       {% if person.is_active %}
       {{ post('admin.reset_password') }}
-        <p>Forgotten password. Sets a temporary one, shown once, and clears any lockout.</p>
+        <p>Forgotten password. Sets a temporary one, shown once, signs them out everywhere, and clears any lockout.</p>
         <div class="workspace-form__actions"><button type="submit" class="workspace-button">Reset password</button></div>
       </form>
       {% endif %}
       {% if person.two_factor_enabled %}
       {{ post('admin.reset_two_factor') }}
-        <p>Lost authenticator. Switches 2FA off and removes their backup codes and remembered devices. Confirm who you are talking to first.</p>
+        <p>Lost authenticator. Switches 2FA off, removes their backup codes and remembered devices, and signs them out everywhere. Confirm who you are talking to first.</p>
         <div class="workspace-form__actions"><button type="submit" class="workspace-button">Reset 2FA</button></div>
       </form>
       {% endif %}
@@ -85,13 +85,13 @@
       {% endif %}
       {% if devices %}
       {{ post('admin.forget_devices') }}
-        <p>Lost or shared device. Forgets every browser allowed to skip 2FA; the next sign-in asks for a code.</p>
+        <p>Lost or shared device. Signs them out everywhere and forgets every browser allowed to skip 2FA; the next sign-in asks for a code.</p>
         <div class="workspace-form__actions"><button type="submit" class="workspace-button">Forget remembered devices</button></div>
       </form>
       {% endif %}
       {% if google_linked %}
       {{ post('admin.unlink_google') }}
-        <p>Linked the wrong Google account. Removes the link; they sign in with their password and can link again in Settings.</p>
+        <p>Linked the wrong Google account. Removes the link and signs them out everywhere; they sign in with their password and can link again in Settings.</p>
         <div class="workspace-form__actions"><button type="submit" class="workspace-button">Unlink Google</button></div>
       </form>
       {% endif %}
@@ -133,7 +133,7 @@
       {% if person.is_active %}
       {{ post('admin.set_active') }}
         <input type="hidden" name="active" value="no">
-        <p>Deactivating stops them signing in. Their records stay.</p>
+        <p>Deactivating signs them out everywhere and stops them signing in. Their records stay.</p>
         <div class="workspace-form__actions"><button type="submit" class="workspace-button">Deactivate</button></div>
       </form>
       {% elif not invited %}

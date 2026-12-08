@@ -28,6 +28,7 @@ from app.features.passkeys.routes.payloads import (
 )
 from app.features.passkeys.services import factors, passkey_service
 from app.features.passkeys.services.passkey_service import PasskeyError
+from app.features.session_revocation.services.session_ids import end_user_sessions
 from app.observability import get_logger
 from app.utils.request_validation import InvalidInputError, read_json
 
@@ -327,6 +328,8 @@ def remove_passkey(passkey_id: str):
         logger.exception("passkey_removal_failed")
         return jsonify({"error": "Internal server error"}), 500
 
+    # A second factor is gone: the person's other sessions end, this one stays (SESSION-END-ON-ACCOUNT-CHANGE).
+    end_user_sessions(db, user, keep_current=True)
     details = {"passkey_id": removed_id, "last_factor": last_factor, **(cleared or {})}
     log_action("passkey_removed", "user", user.id, details, user.org_id, user.id)
     if last_factor:
