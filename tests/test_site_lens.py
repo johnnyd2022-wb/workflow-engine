@@ -53,12 +53,9 @@ def test_inventory_says_where_each_line_is_and_narrows_to_a_site(world):  # noqa
     ).get_json()
     body = {"quantity": "5", "unit": "kg", "inventory_type": "raw_material"}
     admin.post("/api/core/inventory", json={**body, "name": "Juniper"})
-    admin.post("/api/core/inventory", json={**body, "name": "Orris", "site_id": bond["id"]})
-    from app.core.db import db_session
-
-    with unscoped():
-        orris = db_session.query(InventoryItem).filter(InventoryItem.name == "Orris").one()
-    moved = admin.post(f"/api/core/inventory/{orris.id}/move", json={"quantity": "5", "to_location_id": bay["id"]})
+    # Use the id the API returned, never the name: other tests' rows in the shared DB can be called Orris too.
+    orris = admin.post("/api/core/inventory", json={**body, "name": "Orris", "site_id": bond["id"]}).get_json()
+    moved = admin.post(f"/api/core/inventory/{orris['id']}/move", json={"quantity": "5", "to_location_id": bay["id"]})
     assert moved.status_code == 201, moved.get_json()
 
     lines = {i["name"]: i for i in admin.get("/api/core/inventory").get_json()["inventory_items"]}
