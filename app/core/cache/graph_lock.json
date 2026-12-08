@@ -37,14 +37,14 @@
       }
     },
     "sales_monthly_trend": {
-      "fingerprint": "8a8e1a7601103899ddaa860f8478e6bdf1aa383ca2d115ad789ca34e5a828052",
+      "fingerprint": "13d9389e4baf6d0e45f363a3d509013d31a202d39ad1aaf5e3410ac197ba5cce",
       "reviewed": {
         "dispatch: .add(...) on an unknown receiver; app candidates that touch data: OperationalCaseEventRepository.add, OperationalCaseLinkRepository.add @ XeroInvoiceRepository._revenue_by": {
           "calls": [
-            "bucket(note.date).add(sub_total=raw.get('sub_total'), total=note.total, total_tax=raw.get('total_tax'), currency=note.currency, credit=True)",
-            "bucket(row.date).add(sub_total=row.sub_total, total=row.total, total_tax=row.total_tax, currency=row.currency_code)"
+            "total.add(sub_total=raw.get('sub_total'), total=note.total, total_tax=raw.get('total_tax'), currency=note.currency, credit=True)",
+            "total.add(sub_total=row.sub_total, total=row.total, total_tax=row.total_tax, currency=row.currency_code)"
           ],
-          "reason": "Reviewed 2026-11-30: the receiver is bucket(...)'s return value, a RevenueTotal built in the same function (buckets[k] = RevenueTotal(currency=...)). RevenueTotal.add is in-memory Decimal arithmetic.",
+          "reason": "Reviewed 2026-11-30, receiver renamed 2026-12-09 (review of !825): the receiver is a value yielded by the local generator targets(), which yields only bucket(...)'s return or buckets[orphan_key], both RevenueTotal instances built in the same function. RevenueTotal.add is in-memory Decimal arithmetic.",
           "targets": [
             "app.features.crm.services.sales_sources:RevenueTotal.add"
           ]
@@ -59,7 +59,7 @@
       }
     },
     "sales_overview_analytics": {
-      "fingerprint": "175ce17d3af47005f763c09a99f29c9ed2019cbafc32acfed54928c846f9a341",
+      "fingerprint": "78d231249ad099bc65091edc9f27b9cb9e4068d7d1aef9eee1106c6586d81310",
       "reviewed": {
         "dispatch: .add(...) on an unknown receiver; app candidates that touch data: OperationalCaseEventRepository.add, OperationalCaseLinkRepository.add @ CRMService._rank_product_rows": {
           "calls": [
@@ -79,10 +79,10 @@
         },
         "dispatch: .add(...) on an unknown receiver; app candidates that touch data: OperationalCaseEventRepository.add, OperationalCaseLinkRepository.add @ XeroInvoiceRepository._revenue_by": {
           "calls": [
-            "bucket(note.date).add(sub_total=raw.get('sub_total'), total=note.total, total_tax=raw.get('total_tax'), currency=note.currency, credit=True)",
-            "bucket(row.date).add(sub_total=row.sub_total, total=row.total, total_tax=row.total_tax, currency=row.currency_code)"
+            "total.add(sub_total=raw.get('sub_total'), total=note.total, total_tax=raw.get('total_tax'), currency=note.currency, credit=True)",
+            "total.add(sub_total=row.sub_total, total=row.total, total_tax=row.total_tax, currency=row.currency_code)"
           ],
-          "reason": "Reviewed 2026-11-30: the receiver is bucket(...)'s return value, a RevenueTotal built in the same function; RevenueTotal.add is in-memory Decimal arithmetic.",
+          "reason": "Reviewed 2026-11-30, receiver renamed 2026-12-09 (review of !825): the receiver is a value yielded by the local generator targets(), only bucket(...)'s return or buckets[orphan_key], RevenueTotals built in the same function; RevenueTotal.add is in-memory Decimal arithmetic.",
           "targets": [
             "app.features.crm.services.sales_sources:RevenueTotal.add"
           ]

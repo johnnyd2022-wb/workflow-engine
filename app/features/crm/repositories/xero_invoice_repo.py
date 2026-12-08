@@ -340,23 +340,13 @@ class XeroInvoiceRepository:
         """Invoice revenue per ``key(date)`` through the one rule in ``sales_sources`` (X1): ex GST,
         base currency, credit notes taken off. Authorised and paid sales invoices (ACCREC) only.
 
-        With ``orphans`` (a key), documents with no known customer (an invoice with no contact, a credit
-        note whose Xero ContactID no contact here has) are also added to that bucket, in the same queries."""
-        from sqlalchemy import exists, literal
+        With ``orphans`` (a key and an ``(invoice, credit note)`` pair of "has a customer" expressions),
+        documents with no known customer are also added to that bucket, in the same queries."""
+        from sqlalchemy import literal
 
-        from app.features.crm.models.xero_contact import XeroContact
         from app.features.crm.services.sales_sources import RevenueTotal
 
-        if orphans is None:
-            invoice_has_customer = note_has_customer = literal(True)
-        else:
-            invoice_has_customer = exists().where(
-                XeroContact.org_id == XeroInvoice.org_id, XeroContact.id == XeroInvoice.contact_id
-            )
-            note_has_customer = exists().where(
-                XeroContact.org_id == XeroCreditNote.org_id,
-                XeroContact.xero_contact_id == XeroCreditNote.xero_contact_id,
-            )
+        orphan_key, (invoice_has_customer, note_has_customer) = orphans or (None, (literal(True), literal(True)))
 
         currency = self._base_currency(org_id)
         buckets: dict = {}
@@ -406,10 +396,10 @@ class XeroInvoiceRepository:
 
         def targets(row):
             yield bucket(row.date)
-            if orphans is not None and not row.has_customer:
-                if orphans not in buckets:
-                    buckets[orphans] = RevenueTotal(currency=currency)
-                yield buckets[orphans]
+            if orphan_key is not None and not row.has_customer:
+                if orphan_key not in buckets:
+                    buckets[orphan_key] = RevenueTotal(currency=currency)
+                yield buckets[orphan_key]
 
         for row in invoices:
             for total in targets(row):
@@ -433,6 +423,9 @@ class XeroInvoiceRepository:
         are shown beside them, never folded in silently. ``without_customer`` is the same rule over the
         invoices and credit notes with no known customer (no contact, or a Xero ContactID no contact
         here has): customer views leave them out, so the customers plus it come to ``total``."""
+        from sqlalchemy import exists
+
+        from app.features.crm.models.xero_contact import XeroContact
         from app.features.crm.services.sales_sources import RevenueTotal
 
         filters, credit_filters = [], []
@@ -443,8 +436,19 @@ class XeroInvoiceRepository:
             filters.append(XeroInvoice.date < end_date)
             credit_filters.append(XeroCreditNote.date < end_date)
         empty = RevenueTotal(currency=self._base_currency(org_id))
+        has_customer = (
+            exists().where(XeroContact.org_id == XeroInvoice.org_id, XeroContact.id == XeroInvoice.contact_id),
+            exists().where(
+                XeroContact.org_id == XeroCreditNote.org_id,
+                XeroContact.xero_contact_id == XeroCreditNote.xero_contact_id,
+            ),
+        )
         buckets = self._revenue_by(
-            org_id, lambda _day: "window", *filters, credit_filters=tuple(credit_filters), orphans="without_customer"
+            org_id,
+            lambda _day: "window",
+            *filters,
+            credit_filters=tuple(credit_filters),
+            orphans=("without_customer", has_customer),
         )
         window = buckets.get("window") or empty
         return {**window.as_json(), "without_customer": (buckets.get("without_customer") or empty).as_json()}
