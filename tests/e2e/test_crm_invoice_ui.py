@@ -4,9 +4,11 @@ Closes the "Customer / invoice CRUD (e2e)" and "CRM invoice row actions (e2e)" d
 .agents/reports/e2e/coverage-index.md. Customers made in Biz-E are covered by
 test_crm_contact_sync_ui.py; this covers the other write path, the form that sends an invoice
 to Xero. tests/test_crm.py::TestCRMInvoiceCreation covers the service. What only a browser
-shows is the form itself: that what a person types is what reaches Xero, that choosing
-Authorised really sends AUTHORISED, and that a refusal is read out rather than swallowed. The
-same goes for the row's own buttons: Authorise on a draft, View, and Download.
+shows is the form itself: that what a person types is what reaches Xero, always as a draft
+(CRM-INVOICE-UX, founder 2026-12-08: Biz-E never creates or authorises an approved invoice), that
+a refusal is read out rather than swallowed, and that a long invoice's lines, totals and Save
+draft can be scrolled to and read at phone and laptop widths. The same goes for the row's own
+buttons, View and Download.
 
 Same harness as test_crm_contact_sync_ui.py: Playwright routes every request into the Flask
 test client, and Xero is faked at the XeroAPIClient boundary. Opening the form also asks Xero
@@ -57,8 +59,7 @@ class FakeXeroInvoices:
         self.created: list[dict] = []
         self.xero_ids: list[str] = []  # Xero's id for each invoice created, in order
         self.fail_with: Exception | None = None
-        # What a row's Authorise, View and Download ask Xero for, and a failure for all three.
-        self.authorised: list[str] = []
+        # What a row's View and Download ask Xero for, and a failure for both.
         self.viewed: list[str] = []
         self.downloaded: list[str] = []
         self.fail_row_action_with: Exception | None = None
@@ -77,7 +78,9 @@ class FakeXeroInvoices:
             fake.xero_ids.append(invoice.invoice_id)
             total = sum(line["quantity"] * line["unit_amount"] for line in sent["line_items"])
             invoice.contact = SimpleNamespace(contact_id=sent["contact_xero_id"])
-            invoice.status = sent["status"]
+            # create_invoice takes no status: everything Biz-E sends Xero is a draft.
+            assert "status" not in sent
+            invoice.status = "DRAFT"
             invoice.date, invoice.due_date = sent["invoice_date"], sent["due_date"]
             invoice.sub_total = invoice.total = invoice.amount_due = total
             invoice.total_tax = 0
@@ -98,15 +101,6 @@ class FakeXeroInvoices:
                 for n, line in enumerate(sent["line_items"])
             ]
             fake._xero_invoices.append(invoice)
-            return invoice
-
-        def authorise_invoice(_client, *, xero_invoice_id):
-            if fake.fail_row_action_with:
-                raise fake.fail_row_action_with
-            fake.authorised.append(xero_invoice_id)
-            # The sync the app runs straight afterwards pulls this same invoice back.
-            invoice = next(i for i in fake._xero_invoices if i.invoice_id == xero_invoice_id)
-            invoice.status = "AUTHORISED"
             return invoice
 
         def get_online_invoice_url(_client, *, xero_invoice_id):
@@ -135,7 +129,6 @@ class FakeXeroInvoices:
 
         xero_client = xero_api_client_module.XeroAPIClient
         monkeypatch.setattr(xero_client, "create_invoice", create_invoice)
-        monkeypatch.setattr(xero_client, "authorise_invoice", authorise_invoice)
         monkeypatch.setattr(xero_client, "get_online_invoice_url", get_online_invoice_url)
         monkeypatch.setattr(xero_client, "get_invoice_pdf", get_invoice_pdf)
         monkeypatch.setattr(xero_client, "get_all_contacts", lambda self, **kw: [])
@@ -145,17 +138,49 @@ class FakeXeroInvoices:
         monkeypatch.setattr(xero_client, "_get_api_client", unfaked)
         return self
 
+    def approve_in_xero(self, xero_invoice_id):
+        """Someone approves the draft in Xero itself; the next sync brings that status in."""
+        next(i for i in self._xero_invoices if i.invoice_id == xero_invoice_id).status = "AUTHORISED"
+
 
 @pytest.fixture()
 def xero_invoices(monkeypatch):
     fake = FakeXeroInvoices().install(monkeypatch)
-    yield fake
+    worker = _a_running_sync_worker()
+    try:
+        yield fake
+    finally:
+        _stop(worker)
     assert fake.unfaked == [], "the app reached for Xero somewhere this test did not fake"
 
 
+def _a_running_sync_worker():
+    """The sync line on the page reports the worker down when no worker has beaten its heartbeat
+    lately, and then re-checks only every 30 s, longer than SYNC_WAIT_MS. The real worker beats
+    from its own thread; here it beats once, before the page opens, so a test never depends on
+    a heartbeat some earlier test happened to leave in the database."""
+    from app.features.xero_sync.services.settings import XeroSyncSettings
+    from app.features.xero_sync.services.worker import XeroSyncWorker
+
+    worker = XeroSyncWorker(settings=XeroSyncSettings(enabled=True), worker_id=f"e2e-invoice-ui-{uuid4().hex[:8]}")
+    worker.beat()
+    return worker
+
+
+def _stop(worker):
+    from app.features.xero_sync.models.heartbeat import XeroSyncHeartbeat
+
+    db = worker.session_factory()
+    try:
+        db.query(XeroSyncHeartbeat).filter(XeroSyncHeartbeat.worker_id == worker.worker_id).delete()
+        db.commit()
+    finally:
+        db.close()
+
+
 def _run_queued_sync(org):
-    """Creating or authorising an invoice queues a Xero sync (XERO-BG-SYNC); run it as the worker would. The
-    page follows the queued sync and reloads its invoices when it finishes (js/xero-sync-status.js)."""
+    """Creating an invoice queues a Xero sync (XERO-BG-SYNC); run it as the worker would. The page follows
+    the queued sync and reloads its invoices when it finishes (js/xero-sync-status.js)."""
     from app.features.xero_sync.services.settings import XeroSyncSettings
     from app.features.xero_sync.services.worker import XeroSyncWorker
 
@@ -170,17 +195,16 @@ SYNC_WAIT_MS = 12_000
 def _open_the_invoice_form(page, contact):
     page.goto(f"https://crm.test/crm/customers/{contact.id}")
     page.get_by_role("tab", name=re.compile(r"^Invoices")).click()
-    page.get_by_role("button", name="New Invoice").click()
-    form = page.locator(".crm-task-sheet-overlay").filter(has_text="New Invoice")
+    page.get_by_role("button", name="New invoice").click()
+    form = page.get_by_role("dialog", name="New invoice")
     expect(form).to_be_visible()
     return form
 
 
 def _fill_the_line(form, description, quantity, unit_price):
-    # Labels here are not tied to their inputs, so the fields are found by what they are.
-    form.get_by_placeholder("Type or choose product").fill(description)
-    form.locator("input[type=number]").nth(0).fill(quantity)
-    form.locator("input[type=number]").nth(1).fill(unit_price)
+    form.get_by_label("Description, line 1").fill(description)
+    form.get_by_label("Quantity, line 1").fill(quantity)
+    form.get_by_label("Unit price, line 1").fill(unit_price)
 
 
 def _click_and_read_the_alert(page, button):
@@ -207,9 +231,9 @@ def test_a_draft_invoice_reaches_xero_as_typed_and_is_listed(xero_invoices, sale
     contact = _xero_contact(db, org.id, name="Harbour Spirits Co.")
 
     form = _open_the_invoice_form(page, contact)
-    expect(form.get_by_role("button", name="Create Draft")).to_be_visible()
+    expect(form.get_by_role("button", name="Save draft")).to_be_visible()
     _fill_the_line(form, "Botanical gin, 700ml case", "2", "75")
-    form.get_by_role("button", name="Create Draft").click()
+    form.get_by_role("button", name="Save draft").click()
 
     expect(form).to_be_hidden()
     _run_queued_sync(org)
@@ -219,31 +243,26 @@ def test_a_draft_invoice_reaches_xero_as_typed_and_is_listed(xero_invoices, sale
 
     (sent,) = xero_invoices.created
     assert xero_invoices.credit_note_syncs, "invoice refresh must include the credit-note stream"
-    assert sent["status"] == "DRAFT"
+    assert "status" not in sent  # drafted unconditionally by XeroAPIClient.create_invoice
     assert sent["contact_xero_id"] == contact.xero_contact_id
     assert [(line["description"], line["quantity"], line["unit_amount"]) for line in sent["line_items"]] == [
         ("Botanical gin, 700ml case", 2.0, 75.0)
     ]
 
 
-def test_choosing_authorised_sends_it_authorised(xero_invoices, sales_page, db, org):
+def test_the_form_offers_no_way_to_make_an_approved_invoice(xero_invoices, sales_page, db, org):
+    """Founder, 2026-12-08: invoices made in Biz-E are drafts, approved in Xero. Before, a
+    "Create Invoice As" select offered Authorised and the button became "Create & Authorise"."""
     page = sales_page
     _connect(db, org.id)
     contact = _xero_contact(db, org.id, name="Harbour Spirits Co.")
 
     form = _open_the_invoice_form(page, contact)
-    _fill_the_line(form, "Botanical gin, 700ml case", "1", "75")
-    form.locator("select.crm-form-select").first.select_option("AUTHORISED")
-    # The button says what will happen before it happens.
-    expect(form.get_by_role("button", name="Create Draft")).to_have_count(0)
-    form.get_by_role("button", name="Create & Authorise").click()
 
-    expect(form).to_be_hidden()
-    _run_queued_sync(org)
-    expect(page.locator(".crm-invoice-row").filter(has_text="INV-0001").locator(".crm-badge")).to_have_text(
-        "AUTHORISED", timeout=SYNC_WAIT_MS
-    )
-    assert [sent["status"] for sent in xero_invoices.created] == ["AUTHORISED"]
+    expect(form.locator("option[value=AUTHORISED]")).to_have_count(0)
+    expect(form.get_by_role("button", name=re.compile("Authoris"))).to_have_count(0)
+    expect(form.get_by_role("button", name="Save draft")).to_be_visible()
+    expect(form).to_contain_text("Saved to Xero as a draft")
 
 
 def test_a_form_with_no_line_is_stopped_before_it_reaches_xero(xero_invoices, sales_page, db, org):
@@ -255,7 +274,7 @@ def test_a_form_with_no_line_is_stopped_before_it_reaches_xero(xero_invoices, sa
     page.on("request", lambda r: posted.append(r.url) if r.method == "POST" and r.url.endswith("/invoices") else None)
 
     form = _open_the_invoice_form(page, contact)
-    told = _click_and_read_the_alert(page, form.get_by_role("button", name="Create Draft"))
+    told = _click_and_read_the_alert(page, form.get_by_role("button", name="Save draft"))
 
     assert told == "At least one line item is required."
     expect(form).to_be_visible()
@@ -273,14 +292,14 @@ def test_a_xero_failure_is_read_out_and_keeps_what_was_typed(xero_invoices, sale
 
     form = _open_the_invoice_form(page, contact)
     _fill_the_line(form, "Botanical gin, 700ml case", "2", "75")
-    told = _click_and_read_the_alert(page, form.get_by_role("button", name="Create Draft"))
+    told = _click_and_read_the_alert(page, form.get_by_role("button", name="Save draft"))
 
     assert told == "Xero could not be reached. Try again in a moment."
     # The form is still open with the line in it and the button is ready again, so a retry is
-    # one click, not a retype. (While sending the button reads "Creating…" and is disabled.)
+    # one click, not a retype. (While sending the button reads "Saving…" and is disabled.)
     expect(form).to_be_visible()
-    expect(form.get_by_role("button", name="Create Draft")).to_be_enabled()
-    expect(form.get_by_placeholder("Type or choose product")).to_have_value("Botanical gin, 700ml case")
+    expect(form.get_by_role("button", name="Save draft")).to_be_enabled()
+    expect(form.get_by_label("Description, line 1")).to_have_value("Botanical gin, 700ml case")
     assert xero_invoices.created == []
     expect(page.locator(".crm-invoice-row")).to_have_count(0)
 
@@ -294,31 +313,40 @@ def test_a_xero_refusal_is_read_out_in_xeros_words(xero_invoices, sales_page, db
 
     form = _open_the_invoice_form(page, contact)
     _fill_the_line(form, "Botanical gin, 700ml case", "2", "75")
-    told = _click_and_read_the_alert(page, form.get_by_role("button", name="Create Draft"))
+    told = _click_and_read_the_alert(page, form.get_by_role("button", name="Save draft"))
 
     assert told == "Xero refused this: Account code '999' is not a valid code"
     expect(form).to_be_visible()
     assert xero_invoices.created == []
 
 
-# --- the row's own buttons: Authorise, View, Download -------------------------------------
+# --- the row's own buttons: View, Download ---------------------------------------------------
 
 
-def _a_listed_invoice(page, db, org, status):
-    """Raise an invoice through the form, so the row under test is one the page itself listed."""
+def _a_listed_invoice(page, xero_invoices, db, org, status):
+    """Raise an invoice through the form, so the row under test is one the page itself listed. An
+    AUTHORISED one was approved in Xero afterwards and came back with the next sync."""
     _connect(db, org.id)
     contact = _xero_contact(db, org.id, name="Harbour Spirits Co.")
     form = _open_the_invoice_form(page, contact)
     _fill_the_line(form, "Botanical gin, 700ml case", "2", "75")
-    if status == "AUTHORISED":
-        form.locator("select.crm-form-select").first.select_option("AUTHORISED")
-        form.get_by_role("button", name="Create & Authorise").click()
-    else:
-        form.get_by_role("button", name="Create Draft").click()
+    form.get_by_role("button", name="Save draft").click()
     expect(form).to_be_hidden()
     _run_queued_sync(org)
     row = page.locator(".crm-invoice-row").filter(has_text="INV-0001")
-    expect(row.locator(".crm-badge")).to_have_text(status, timeout=SYNC_WAIT_MS)
+    expect(row.locator(".crm-badge")).to_have_text("DRAFT", timeout=SYNC_WAIT_MS)
+    if status == "AUTHORISED":
+        from app.features.xero_sync.services.queue import enqueue_sync
+
+        (xero_id,) = xero_invoices.xero_ids
+        xero_invoices.approve_in_xero(xero_id)
+        enqueue_sync(db, org.id, "incremental", triggered_by="scheduled")
+        db.commit()
+        _run_queued_sync(org)
+        page.reload()
+        page.get_by_role("tab", name=re.compile(r"^Invoices")).click()
+        row = page.locator(".crm-invoice-row").filter(has_text="INV-0001")
+        expect(row.locator(".crm-badge")).to_have_text("AUTHORISED")
     return row
 
 
@@ -332,43 +360,19 @@ def _record_window_opens(page):
     page.evaluate("() => { window.__opened = []; window.open = (...args) => { window.__opened.push(args); } }")
 
 
-def test_authorising_a_draft_row_asks_xero_and_marks_it_authorised(xero_invoices, sales_page, db, org):
-    row = _a_listed_invoice(sales_page, db, org, "DRAFT")
-    authorise = row.get_by_role("button", name="Authorise", exact=True)
-    expect(authorise).to_be_visible()
+def test_a_draft_row_offers_no_authorise_button(xero_invoices, sales_page, db, org):
+    """Founder, 2026-12-08: Biz-E never authorises invoices. The row's Authorise button and the
+    route behind it were removed for now (review-later RL-INVOICE-AUTHORISE)."""
+    row = _a_listed_invoice(sales_page, xero_invoices, db, org, "DRAFT")
+    _open_the_row(row)
 
-    authorise.click()
-
-    expect(row.locator(".crm-badge")).to_have_text("AUTHORISED")
-    # Nothing left to authorise: no button at all, not even the "Authorising…" one.
-    expect(row.get_by_role("button", name=re.compile(r"^Authoris"))).to_have_count(0)
-    assert xero_invoices.authorised == xero_invoices.xero_ids
-
-
-def test_an_authorised_row_offers_no_authorise_button(xero_invoices, sales_page, db, org):
-    """[CONTROL] the button shows for a draft because it is a draft, not for every row."""
-    row = _a_listed_invoice(sales_page, db, org, "AUTHORISED")
-
-    expect(row.get_by_role("button", name=re.compile(r"^Authoris"))).to_have_count(0)
-
-
-def test_a_failed_authorise_is_read_out_and_leaves_the_row_a_draft(xero_invoices, sales_page, db, org):
-    page = sales_page
-    row = _a_listed_invoice(page, db, org, "DRAFT")
-    xero_invoices.fail_row_action_with = RuntimeError("no usable reply")
-    authorise = row.get_by_role("button", name="Authorise", exact=True)
-
-    told = _click_and_read_the_alert(page, authorise)
-
-    assert told == "Xero could not be reached. Try again in a moment."
-    expect(row.locator(".crm-badge")).to_have_text("DRAFT")
-    expect(authorise).to_be_enabled()  # ready for a retry (while sending it reads "Authorising…")
-    assert xero_invoices.authorised == []
+    expect(row.get_by_role("button", name=re.compile(r"Authoris"))).to_have_count(0)
+    expect(row.get_by_role("button", name="View", exact=True)).to_be_visible()
 
 
 def test_view_opens_the_online_invoice_in_a_tab_that_cannot_reach_back(xero_invoices, sales_page, db, org):
     page = sales_page
-    row = _a_listed_invoice(page, db, org, "AUTHORISED")
+    row = _a_listed_invoice(page, xero_invoices, db, org, "AUTHORISED")
     _open_the_row(row)
     _record_window_opens(page)
 
@@ -385,7 +389,7 @@ def test_view_opens_the_online_invoice_in_a_tab_that_cannot_reach_back(xero_invo
 
 def test_a_view_xero_cannot_answer_opens_nothing_and_says_so(xero_invoices, sales_page, db, org):
     page = sales_page
-    row = _a_listed_invoice(page, db, org, "AUTHORISED")
+    row = _a_listed_invoice(page, xero_invoices, db, org, "AUTHORISED")
     _open_the_row(row)
     _record_window_opens(page)
     xero_invoices.fail_row_action_with = RuntimeError("no usable reply")
@@ -398,7 +402,7 @@ def test_a_view_xero_cannot_answer_opens_nothing_and_says_so(xero_invoices, sale
 
 def test_download_saves_the_invoices_pdf_under_its_number(xero_invoices, sales_page, db, org):
     page = sales_page
-    row = _a_listed_invoice(page, db, org, "AUTHORISED")
+    row = _a_listed_invoice(page, xero_invoices, db, org, "AUTHORISED")
     _open_the_row(row)
 
     with page.expect_download() as downloading:
@@ -410,13 +414,180 @@ def test_download_saves_the_invoices_pdf_under_its_number(xero_invoices, sales_p
     assert xero_invoices.downloaded == xero_invoices.xero_ids
 
 
-def test_download_of_a_draft_says_to_authorise_first(xero_invoices, sales_page, db, org):
+def test_download_of_a_draft_says_to_approve_it_in_xero_first(xero_invoices, sales_page, db, org):
     """Xero renders no PDF for a draft, so the page says what to do instead of saving nothing."""
     page = sales_page
-    row = _a_listed_invoice(page, db, org, "DRAFT")
+    row = _a_listed_invoice(page, xero_invoices, db, org, "DRAFT")
     _open_the_row(row)
 
     told = _click_and_read_the_alert(page, row.get_by_role("button", name="Download", exact=True))
 
-    assert told == "Xero does not provide PDFs for draft invoices. Authorise the invoice, then download."
+    assert told == "Xero does not provide PDFs for draft invoices. Approve the invoice in Xero, then download."
     assert xero_invoices.downloaded == []
+
+
+# --- CRM-INVOICE-UX (founder, 2026-12-08): "I cannot scroll down or see the values" ------------
+#
+# Before: the New invoice sheet's body was a flex column whose children could shrink, so with a
+# few lines the line cards were squashed to fit and clipped by their own overflow: hidden, the
+# body never scrolled, and the totals sat behind a "Preview Invoice" toggle. On a phone an open
+# invoice's six-column table was cut off at the right by its card. Both are checked here the way a
+# person meets them: scroll to each thing, then require that it is on screen and not clipped.
+
+# Anything visible that an ancestor with overflow other than visible cuts off, after scrolling it
+# into view. Returns a description of each, so a failure says what could not be seen.
+#
+# scrollIntoView also scrolls a box with overflow: hidden, which a person cannot do, and would bring
+# a clipped element back into view; so every such box is put back at the top before measuring. A
+# number wider than its own input (part of a price cut off) counts as cut too; long free text in a
+# text input scrolls inside it, as text inputs do.
+_CLIPPED_JS = """(root) => {
+    const cut = [];
+    const label = (el) => (el.value || el.textContent || el.getAttribute("aria-label") || "").trim().slice(0, 30);
+    const pinUnscrollable = (el) => {
+        for (let up = el.parentElement; up && up !== document.documentElement; up = up.parentElement) {
+            const style = getComputedStyle(up);
+            if (["hidden", "clip"].includes(style.overflowY)) up.scrollTop = 0;
+            if (["hidden", "clip"].includes(style.overflowX)) up.scrollLeft = 0;
+        }
+    };
+    for (const el of root.querySelectorAll("input, select, button, td, dd, dt, strong")) {
+        const box = el.getBoundingClientRect();
+        if (!box.width || !box.height || getComputedStyle(el).visibility === "hidden") continue;
+        el.scrollIntoView({block: "nearest", inline: "nearest", behavior: "instant"});
+        pinUnscrollable(el);
+        if (el.type === "number" && el.value && el.scrollWidth > el.clientWidth + 1) {
+            cut.push(`input "${label(el)}" is wider than its box (${el.scrollWidth} > ${el.clientWidth})`);
+            continue;
+        }
+        const rect = el.getBoundingClientRect();
+        for (let up = el.parentElement; up && up !== document.documentElement; up = up.parentElement) {
+            // A fixed box (the sheet) is laid out against the viewport: nothing above it clips it.
+            if (getComputedStyle(up).position === "fixed") break;
+            if (getComputedStyle(up).overflow === "visible") continue;
+            const edge = up.getBoundingClientRect();
+            if (rect.top < edge.top - 1 || rect.bottom > edge.bottom + 1 || rect.left < edge.left - 1 || rect.right > edge.right + 1) {
+                cut.push(`${el.tagName.toLowerCase()} "${label(el)}" cut by ${up.tagName.toLowerCase()}.${String(up.className).split(" ")[0]} (${Math.round(rect.top)}-${Math.round(rect.bottom)} vs ${Math.round(edge.top)}-${Math.round(edge.bottom)}, ${Math.round(rect.left)}-${Math.round(rect.right)} vs ${Math.round(edge.left)}-${Math.round(edge.right)})`);
+                break;
+            }
+        }
+    }
+    return cut;
+}"""
+
+LONG_INVOICE = [
+    ("Harbour Gin 700 mL", "24", "42.50"),
+    ("Navy Strength Gin 500 mL", "12", "48"),
+    ("Kawakawa Bitters 200 mL", "18", "19.50"),
+    ("Feijoa Liqueur 500 mL", "6", "36"),
+    ("Summer Cup 700 mL, a limited release for the hospitality trade", "6", "39"),
+    ("Gift pack: Harbour Gin with two copa glasses", "4", "69"),
+    ("Boysenberry Liqueur 500 mL", "6", "34"),
+    ("Freight: Wellington CBD", "1", "35"),
+]
+LONG_INVOICE_TOTAL = "$2,912.00"  # 1020 + 576 + 351 + 216 + 234 + 276 + 204 + 35; no tax rates known yet
+
+
+def _no_sideways_scroll(page):
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "the page scrolls sideways"
+
+
+@pytest.mark.parametrize(
+    "viewport", [{"width": 375, "height": 812}, {"width": 1280, "height": 800}], ids=["375", "1280"]
+)
+def test_a_long_invoice_can_be_scrolled_to_every_value_its_totals_and_save(
+    xero_invoices, sales_page, db, org, viewport
+):
+    page = sales_page
+    page.set_viewport_size(viewport)
+    _connect(db, org.id)
+    contact = _xero_contact(db, org.id, name="Harbour Spirits Co.")
+
+    form = _open_the_invoice_form(page, contact)
+    for n, (description, quantity, unit_price) in enumerate(LONG_INVOICE, start=1):
+        if n > 1:
+            form.get_by_role("button", name="+ Add a line").click()
+        line = f"line {n}"
+        form.get_by_label(f"Description, {line}").fill(description)
+        form.get_by_label(f"Quantity, {line}").fill(quantity)
+        form.get_by_label(f"Unit price, {line}").fill(unit_price)
+
+    # Every field, value and total in the sheet can be scrolled to and read whole.
+    assert form.locator(".crm-task-sheet__body").evaluate(_CLIPPED_JS) == []
+    last = form.locator(".cd-invoice-line").last
+    last.scroll_into_view_if_needed()
+    expect(last.get_by_label("Unit price, line 8")).to_be_in_viewport()
+    expect(last.get_by_label("Unit price, line 8")).to_have_value("35")
+    expect(last.locator("[data-cd-line-amount]")).to_contain_text("$35.00")
+    totals = form.locator("[data-cd-invoice-totals]")
+    totals.scroll_into_view_if_needed()
+    expect(totals).to_be_in_viewport()  # and the clip check above proves each figure is shown whole
+    expect(totals.locator("[data-cd-total=subtotal]")).to_have_text(LONG_INVOICE_TOTAL)
+    expect(totals.locator("[data-cd-total=total]")).to_have_text(LONG_INVOICE_TOTAL)
+    save = form.get_by_role("button", name="Save draft")
+    expect(save).to_be_in_viewport(ratio=1)  # the footer stays on screen wherever the body is scrolled
+    if viewport["width"] <= 480:
+        _no_sideways_scroll(page)
+
+    save.click()
+    expect(form).to_be_hidden()
+    _run_queued_sync(org)
+    row = page.locator(".crm-invoice-row").filter(has_text="INV-0001")
+    expect(row.locator(".crm-badge")).to_have_text("DRAFT", timeout=SYNC_WAIT_MS)
+    (sent,) = xero_invoices.created
+    assert [(line["description"], line["quantity"], line["unit_amount"]) for line in sent["line_items"]] == [
+        (d, float(q), float(u)) for d, q, u in LONG_INVOICE
+    ]
+
+    # The listed invoice, opened: every line, its amount and the totals are readable at this width.
+    _open_the_row(row)
+    detail = row.locator(".cd-invoice-detail")
+    expect(detail).to_be_visible()
+    assert detail.evaluate(_CLIPPED_JS) == []
+    expect(detail.locator("tbody tr")).to_have_count(len(LONG_INVOICE))
+    last_line = detail.locator("tbody tr").last
+    last_line.scroll_into_view_if_needed()
+    expect(last_line).to_contain_text("Freight: Wellington CBD")
+    expect(last_line).to_contain_text("$35.00")
+    total = detail.locator(".cd-invoice-totals__grand dd")
+    total.scroll_into_view_if_needed()
+    expect(total).to_be_in_viewport(ratio=1)
+    expect(total).to_have_text(LONG_INVOICE_TOTAL)
+    if viewport["width"] <= 480:
+        _no_sideways_scroll(page)
+
+
+# Review of !816 at 375px: a five-figure unit price showed as "2345.67" (its first digit under the
+# input's spin buttons and edge), and with a nine-figure total the footer's "Total" label was pushed off the sheet's left edge, because the
+# total and both buttons did not fit on one row.
+_FOOTER_OUTSIDE_JS = """(footer) => {
+    const edge = footer.getBoundingClientRect();
+    const out = [];
+    for (const el of footer.querySelectorAll("span, strong, button")) {
+        const rect = el.getBoundingClientRect();
+        if (!rect.width) continue;
+        if (rect.left < edge.left - 1 || rect.right > edge.right + 1 || rect.left < 0 || rect.right > innerWidth + 1) {
+            out.push(`${el.tagName.toLowerCase()} "${el.textContent.trim().slice(0, 20)}" at ${Math.round(rect.left)}-${Math.round(rect.right)} vs ${Math.round(edge.left)}-${Math.round(edge.right)}`);
+        }
+    }
+    return out;
+}"""
+
+
+def test_on_a_phone_a_large_price_and_the_sheet_footer_are_read_whole(xero_invoices, sales_page, db, org):
+    page = sales_page
+    page.set_viewport_size({"width": 375, "height": 812})
+    _connect(db, org.id)
+    contact = _xero_contact(db, org.id, name="Harbour Spirits Co.")
+
+    form = _open_the_invoice_form(page, contact)
+    # Bigger than most invoices on purpose: the footer must hold any figure, not just a typical one.
+    _fill_the_line(form, "A year's barrel stock, sold whole", "1200", "123456.78")
+
+    assert form.locator(".crm-task-sheet__body").evaluate(_CLIPPED_JS) == []
+    expect(form.get_by_label("Unit price, line 1")).to_have_value("123456.78")
+    footer = form.locator(".cd-invoice-sheet__footer")
+    expect(footer).to_contain_text("$148,148,136.00")
+    assert footer.evaluate(_FOOTER_OUTSIDE_JS) == []
+    expect(form.get_by_role("button", name="Save draft")).to_be_in_viewport(ratio=1)
+    _no_sideways_scroll(page)

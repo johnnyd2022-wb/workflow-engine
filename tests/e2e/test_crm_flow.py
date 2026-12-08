@@ -248,15 +248,15 @@ def test_xero_callback_rejects_mismatched_oauth_state(logged_in_page):
 
 
 def test_invoice_actions_404_cleanly_for_unknown_invoice(logged_in_page):
-    """Authorise/PDF/view-url against an invoice id that doesn't exist in this org must
-    return a clean 400 with a JSON error body, never a bare 500."""
+    """PDF/view-url against an invoice id that doesn't exist in this org must return a clean
+    400 with a JSON error body, never a bare 500. (Authorise was removed on 2026-12-08: Biz-E
+    never authorises invoices, so that route is a 404/405 now.)"""
     fake_id = str(uuid.uuid4())
 
     authorise = logged_in_page.request.post(
         f"/api/crm/invoices/{fake_id}/authorise", headers=csrf_headers(logged_in_page)
     )
-    assert authorise.status == 400, f"expected 400, got {authorise.status}: {authorise.text()}"
-    assert "error" in authorise.json()
+    assert authorise.status in (404, 405), f"expected the route to be gone, got {authorise.status}"
 
     pdf = logged_in_page.request.get(f"/api/crm/invoices/{fake_id}/pdf")
     assert pdf.status == 400, f"expected 400, got {pdf.status}: {pdf.text()}"

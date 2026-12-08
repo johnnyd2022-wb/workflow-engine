@@ -185,8 +185,6 @@ operations:
     summary: Assign matching line
   crm_crm_api_assign_task_lane:
     summary: Assign task lane
-  crm_crm_api_authorise_invoice:
-    summary: Authorise invoice
   crm_crm_api_churn_risk:
     summary: Get churn risk
   crm_crm_api_confirm_matching_line:

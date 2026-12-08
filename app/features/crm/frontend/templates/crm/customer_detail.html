@@ -247,7 +247,7 @@
           </ul>
         </section>
         <div class="crm-card">
-          {# A new or authorised invoice comes in with the next Xero sync; this line says when that was. #}
+          {# A new invoice, or one approved in Xero, comes in with the next Xero sync; this line says when that was. #}
           <div class="cd-xero-sync">{% include "crm/_xero_sync.html" %}</div>
           <p class="crm-empty" role="status" x-show="invoicesLoading">Loading invoices…</p>
           <div class="crm-error-banner" role="alert" x-show="invoiceError" x-cloak><span x-text="invoiceError"></span> <button type="button" class="crm-btn crm-btn--secondary crm-btn--sm" @click="loadInvoices(invoicePage)">Retry</button></div>
@@ -269,65 +269,57 @@
                   <span class="crm-badge" :class="invoiceBadgeClass(inv.status)" x-text="inv.status">—</span>
                   <span class="crm-invoice-date" x-text="formatDate(inv.date)">—</span>
                   <template x-if="inv.due_date">
-                    <span class="crm-invoice-date" style="opacity:.7;">Due <span x-text="formatDate(inv.due_date)"></span></span>
+                    <span class="crm-invoice-date cd-invoice-due">Due <span x-text="formatDate(inv.due_date)"></span></span>
                   </template>
                 </div>
-                <div style="display:flex; align-items:center; gap:10px;">
-                  <button
-                    type="button"
-                    class="crm-btn crm-btn--primary crm-btn--sm"
-                    x-show="canAuthoriseInvoice(inv)"
-                    x-cloak
-                    @click.stop="authoriseInvoice(inv)"
-                    :disabled="authorisingInvoiceId === inv.id"
-                    x-text="authorisingInvoiceId === inv.id ? 'Authorising…' : 'Authorise'"
-                  ></button>
+                <div class="cd-invoice-head-end">
                   <span class="crm-invoice-total" x-text="formatCurrency(inv.total, inv.currency_code)">—</span>
                   <svg class="crm-invoice-chevron" :class="openInvoiceId === inv.id ? 'open' : ''" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
                 </div>
               </div>
 
-              {# Line items accordion #}
-              <div x-show="openInvoiceId === inv.id" x-cloak class="crm-line-items">
+              {# Line items accordion. On a phone each line becomes a card (customer-detail.css), so no column is cut off. #}
+              <div x-show="openInvoiceId === inv.id" x-cloak class="crm-line-items cd-invoice-detail">
                 <template x-if="inv.line_items && inv.line_items.length">
-                  <table>
+                  <table class="cd-invoice-detail__lines">
                     <thead>
                       <tr>
-                        <th>Description</th>
-                        <th>Code</th>
-                        <th style="text-align:right;">Qty</th>
-                        <th style="text-align:right;">Unit</th>
-                        <th style="text-align:right;">Amount</th>
-                        <th>Tax Type</th>
+                        <th scope="col">Description</th>
+                        <th scope="col">Code</th>
+                        <th scope="col" class="amount">Qty</th>
+                        <th scope="col" class="amount">Unit price</th>
+                        <th scope="col">Tax</th>
+                        <th scope="col" class="amount">Amount</th>
                       </tr>
                     </thead>
                     <tbody>
                       <template x-for="li in inv.line_items" :key="li.id">
                         <tr>
-                          <td x-text="li.description || '—'">—</td>
-                          <td x-text="li.item_code || '—'">—</td>
-                          <td class="amount" x-text="li.quantity != null ? li.quantity : '—'">—</td>
-                          <td class="amount" x-text="li.unit_amount != null ? formatCurrency(li.unit_amount, inv.currency_code) : '—'">—</td>
-                          <td class="amount" x-text="li.line_amount != null ? formatCurrency(li.line_amount, inv.currency_code) : '—'">—</td>
-                          <td x-text="li.tax_type || '—'">—</td>
+                          <td class="cd-li__desc" x-text="li.description || '—'">—</td>
+                          <td class="cd-li__code" x-text="li.item_code || '—'">—</td>
+                          <td class="amount cd-li__qty" x-text="li.quantity != null ? formatQuantity(li.quantity) : '—'">—</td>
+                          <td class="amount cd-li__unit" x-text="li.unit_amount != null ? formatCurrency(li.unit_amount, inv.currency_code) : '—'">—</td>
+                          <td class="cd-li__tax" x-text="taxTypeLabel(li.tax_type)">—</td>
+                          <td class="amount cd-li__amount" x-text="li.line_amount != null ? formatCurrency(li.line_amount, inv.currency_code) : '—'">—</td>
+                          <td class="cd-li__meta" x-text="lineItemSummary(li, inv.currency_code)"></td>
                         </tr>
                       </template>
                     </tbody>
                   </table>
                 </template>
                 <template x-if="!inv.line_items || !inv.line_items.length">
-                  <p style="font-size:0.8rem; color:var(--text-secondary,#9ca3af); padding:8px 0;">No line items for this invoice.</p>
+                  <p class="cd-invoice-detail__none">No line items for this invoice.</p>
                 </template>
-                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; padding-top:8px; border-top:1px solid var(--border-default,#e5e7eb); margin-top:8px; gap:10px; font-size:0.8rem;">
-                  <div style="display:flex; align-items:center; gap:8px;">
-                    <button type="button" class="crm-btn crm-btn--primary crm-btn--sm" @click.stop="viewInvoice(inv)">View</button>
-                    <button type="button" class="crm-btn crm-btn--primary crm-btn--sm" @click.stop="downloadInvoice(inv)">Download</button>
+                <div class="cd-invoice-detail__foot">
+                  <div class="cd-invoice-detail__actions">
+                    <button type="button" class="crm-btn crm-btn--secondary crm-btn--sm" @click.stop="viewInvoice(inv)">View</button>
+                    <button type="button" class="crm-btn crm-btn--secondary crm-btn--sm" @click.stop="downloadInvoice(inv)">Download</button>
                   </div>
-                  <div style="display:flex; align-items:center; gap:20px; flex-wrap:wrap; justify-content:flex-end; margin-left:auto;">
-                    <span style="color:var(--text-secondary,#6b7280);">Subtotal: <strong x-text="formatCurrency(inv.sub_total, inv.currency_code)"></strong></span>
-                    <span style="color:var(--text-secondary,#6b7280);">Tax: <strong x-text="formatCurrency(inv.total_tax, inv.currency_code)"></strong></span>
-                    <span style="font-weight:700; color:var(--text-primary,#111827);">Total: <strong x-text="formatCurrency(inv.total, inv.currency_code)"></strong></span>
-                  </div>
+                  <dl class="cd-invoice-totals cd-invoice-totals--compact" aria-label="Invoice totals">
+                    <div><dt>Subtotal</dt><dd x-text="formatCurrency(inv.sub_total, inv.currency_code)"></dd></div>
+                    <div><dt>Tax</dt><dd x-text="formatCurrency(inv.total_tax, inv.currency_code)"></dd></div>
+                    <div class="cd-invoice-totals__grand"><dt>Total</dt><dd x-text="formatCurrency(inv.total, inv.currency_code)"></dd></div>
+                  </dl>
                 </div>
                 <div class="cd-return-entry" x-show="canRecordReturns" x-cloak>
                   <button type="button" class="crm-btn crm-btn--secondary crm-btn--sm" x-show="returnInvoiceId !== inv.id" @click.stop="openReturn(inv)">Record a return</button>
@@ -551,114 +543,107 @@
     </div>
   </div>
 
+  {# New invoice: a bottom sheet. The body scrolls; the total and Save draft stay in the footer.
+     Biz-E only ever creates DRAFT invoices (founder, 2026-12-08), so there is no status to choose. #}
   <div class="crm-task-sheet-overlay" x-show="showInvoiceModal" x-cloak @click.self="closeInvoiceModal()" style="display:flex;">
-    <div class="crm-task-sheet">
+    <div class="crm-task-sheet cd-invoice-sheet" role="dialog" aria-modal="true" aria-labelledby="cd-invoice-sheet-title">
       <div class="crm-task-sheet__header">
-        <span class="crm-task-sheet__title">New Invoice</span>
-        <button aria-label="Close" class="crm-btn crm-btn--ghost" @click="closeInvoiceModal()" style="font-size:1.2rem;">&times;</button>
+        <span class="crm-task-sheet__title" id="cd-invoice-sheet-title">New invoice</span>
+        <button type="button" aria-label="Close" class="crm-btn crm-btn--ghost cd-invoice-sheet__close" @click="closeInvoiceModal()">&times;</button>
       </div>
-      <div class="crm-task-sheet__body">
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
-          <div class="crm-form-group">
-            <label class="crm-form-label">Invoice Date <span style="color:var(--crm-red);">*</span></label>
-            <input class="crm-form-input" type="date" x-model="invoiceForm.invoice_date" @change="applyInvoiceDueDateDefault(true)">
-          </div>
-          <div class="crm-form-group">
-            <label class="crm-form-label">Due Date</label>
-            <input class="crm-form-input" type="date" x-model="invoiceForm.due_date">
-            <p style="font-size:.72rem; color:var(--text-secondary,#6b7280); margin-top:4px;">
-              <span x-show="hasSalesTerms" x-cloak>Auto-calculated from Xero terms.</span>
-              <span x-show="!hasSalesTerms" x-cloak>Auto-calculated from Xero terms when available.</span>
-            </p>
-          </div>
-        </div>
-        <div class="crm-form-group">
-          <label class="crm-form-label">Create Invoice As</label>
-          <select class="crm-form-select" x-model="invoiceForm.invoice_status">
-            <option value="DRAFT">Draft</option>
-            <option value="AUTHORISED">Authorised</option>
-          </select>
+      <div class="crm-task-sheet__body cd-invoice-sheet__body" data-cd-invoice-body>
+        <p class="cd-invoice-sheet__draft-note">
+          Saved to Xero as a <strong>draft</strong>. Check it and approve it in Xero; it shows here as approved after the next sync.
+        </p>
+        <div class="cd-invoice-sheet__dates">
+          <label class="cd-field">
+            <span class="cd-field__label">Invoice date <span class="cd-field__req" aria-hidden="true">*</span></span>
+            <input class="crm-form-input" type="date" aria-label="Invoice date" x-model="invoiceForm.invoice_date" @change="applyInvoiceDueDateDefault(true)">
+          </label>
+          <label class="cd-field">
+            <span class="cd-field__label">Due date</span>
+            <input class="crm-form-input" type="date" aria-label="Due date" x-model="invoiceForm.due_date">
+            <span class="cd-field__hint" x-text="hasSalesTerms ? 'From the customer’s Xero payment terms.' : 'From Xero payment terms when the customer has them.'"></span>
+          </label>
         </div>
 
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:4px;">
-          <p class="crm-form-label" style="margin:0;">Line Items</p>
-          <button class="crm-btn crm-btn--secondary crm-btn--sm" @click="addInvoiceLine()">+ Line Item</button>
+        <div class="cd-invoice-sheet__lines-head">
+          <h3 class="cd-invoice-sheet__subtitle">Lines</h3>
+          <span class="cd-invoice-sheet__count" x-text="invoiceLineCountLabel"></span>
         </div>
 
-        <template x-for="(row, idx) in invoiceForm.line_items" :key="idx">
-          <div class="crm-card" style="padding:10px; border-radius:10px;">
-            <div class="crm-form-group" style="margin-bottom:8px;">
-              <label class="crm-form-label">Suggested Items</label>
-              <select class="crm-form-select" x-model="row.option_key" @change="applyLineItemOption(idx)">
-                <option value="">Select a line item (optional)</option>
-                <optgroup label="Repeat purchase items" x-show="repeatLineItemOptions.length > 0">
-                  <template x-for="opt in repeatLineItemOptions" :key="('repeat-' + (opt.description || '') + '-' + (opt.item_code || ''))">
-                    <option :value="('' + (opt.description || '') + '||' + (opt.item_code || ''))" x-text="opt.display_label"></option>
-                  </template>
-                </optgroup>
-                <optgroup label="All items">
-                  <template x-for="opt in allLineItemOptions" :key="('all-' + (opt.description || '') + '-' + (opt.item_code || ''))">
-                    <option :value="('' + (opt.description || '') + '||' + (opt.item_code || ''))" x-text="opt.display_label"></option>
-                  </template>
-                </optgroup>
-              </select>
-            </div>
-            <div style="display:grid; grid-template-columns:2fr 1.4fr .9fr 1fr auto; gap:8px; align-items:end;">
-              <div class="crm-form-group">
-                <label class="crm-form-label">Description <span style="color:var(--crm-red);">*</span></label>
-                <input class="crm-form-input" x-model="row.description" @change="applyLineItemText(idx)" placeholder="Type or choose product">
+        <ol class="cd-invoice-lines">
+          <template x-for="(row, idx) in invoiceForm.line_items" :key="row.key">
+            <li class="cd-invoice-line" :data-line-index="idx">
+              <div class="cd-invoice-line__top">
+                <span class="cd-invoice-line__number" x-text="'Line ' + (idx + 1)"></span>
+                <button type="button" class="cd-invoice-line__remove" :aria-label="'Remove line ' + (idx + 1)" @click="removeInvoiceLine(idx)">Remove</button>
               </div>
-              <div class="crm-form-group">
-                <label class="crm-form-label">Item Code</label>
-                <input class="crm-form-input" x-model="row.item_code" placeholder="Optional">
+              <div class="cd-invoice-line__what">
+              <label class="cd-field cd-invoice-line__pick" x-show="lineItemOptions.length > 0">
+                <span class="cd-field__label">Pick a product</span>
+                <select class="crm-form-select" :aria-label="'Pick a product for line ' + (idx + 1)" x-model="row.option_key" @change="applyLineItemOption(idx)">
+                  <option value="">Choose from past invoices (optional)</option>
+                  <optgroup label="This customer buys" x-show="repeatLineItemOptions.length > 0">
+                    <template x-for="opt in repeatLineItemOptions" :key="('repeat-' + (opt.description || '') + '-' + (opt.item_code || ''))">
+                      <option :value="('' + (opt.description || '') + '||' + (opt.item_code || ''))" x-text="opt.display_label"></option>
+                    </template>
+                  </optgroup>
+                  <optgroup label="All items">
+                    <template x-for="opt in allLineItemOptions" :key="('all-' + (opt.description || '') + '-' + (opt.item_code || ''))">
+                      <option :value="('' + (opt.description || '') + '||' + (opt.item_code || ''))" x-text="opt.display_label"></option>
+                    </template>
+                  </optgroup>
+                </select>
+              </label>
+              <label class="cd-field cd-invoice-line__desc">
+                <span class="cd-field__label">Description <span class="cd-field__req" aria-hidden="true">*</span></span>
+                <input class="crm-form-input" :aria-label="'Description, line ' + (idx + 1)" x-model="row.description" @change="applyLineItemText(idx)" placeholder="Type or choose product">
+              </label>
               </div>
-              <div class="crm-form-group">
-                <label class="crm-form-label">Qty <span style="color:var(--crm-red);">*</span></label>
-                <input class="crm-form-input" type="number" min="0.01" step="0.01" x-model.number="row.quantity">
+              <div class="cd-invoice-line__numbers">
+                <label class="cd-field cd-invoice-line__code">
+                  <span class="cd-field__label">Item code</span>
+                  <input class="crm-form-input" :aria-label="'Item code, line ' + (idx + 1)" x-model="row.item_code" placeholder="Optional">
+                </label>
+                <label class="cd-field">
+                  <span class="cd-field__label">Qty <span class="cd-field__req" aria-hidden="true">*</span></span>
+                  <input class="crm-form-input" type="number" inputmode="decimal" min="0.01" step="0.01" :aria-label="'Quantity, line ' + (idx + 1)" x-model.number="row.quantity">
+                </label>
+                <label class="cd-field">
+                  <span class="cd-field__label">Unit price <span class="cd-field__req" aria-hidden="true">*</span></span>
+                  <input class="crm-form-input" type="number" inputmode="decimal" min="0" step="0.01" :aria-label="'Unit price, line ' + (idx + 1)" x-model.number="row.unit_amount">
+                </label>
               </div>
-              <div class="crm-form-group">
-                <label class="crm-form-label">Unit Price <span style="color:var(--crm-red);">*</span></label>
-                <input class="crm-form-input" type="number" min="0" step="0.01" x-model.number="row.unit_amount">
+              <div class="cd-invoice-line__foot">
+                <span class="cd-invoice-line__source" x-show="row.source_invoice_date" x-cloak>Price from the invoice of <span x-text="formatDate(row.source_invoice_date)"></span></span>
+                <span class="cd-invoice-line__amount" data-cd-line-amount>
+                  <span x-text="invoiceLineTaxLabel(row)"></span>
+                  <strong x-text="formatCurrency(invoiceLineAmount(row), 'NZD')"></strong>
+                </span>
               </div>
-              <button class="crm-btn crm-btn--ghost crm-btn--sm" style="color:var(--crm-red);" @click="removeInvoiceLine(idx)">✕</button>
-            </div>
-            <div style="font-size:.72rem; color:var(--text-secondary,#6b7280); margin-top:6px;" x-show="row.source_invoice_date" x-cloak>
-              Price prefilled from invoice dated <span x-text="formatDate(row.source_invoice_date)"></span>
-            </div>
-          </div>
-        </template>
-        <button class="crm-btn crm-btn--secondary crm-btn--sm" @click="showInvoicePreview = !showInvoicePreview">
-          <span x-text="showInvoicePreview ? 'Hide Preview' : 'Preview Invoice'"></span>
-        </button>
-        <div class="crm-card" style="padding:10px;" x-show="showInvoicePreview" x-cloak>
-          <div style="font-size:.76rem; color:var(--text-secondary,#6b7280); margin-bottom:6px;">
-            Invoice preview (Xero status: <span x-text="invoiceForm.invoice_status || 'DRAFT'"></span>)
-          </div>
-          <table class="crm-table crm-table--compact" style="width:100%;">
-            <thead><tr><th>Description</th><th style="text-align:right;">Qty</th><th style="text-align:right;">Unit</th><th style="text-align:right;">GST</th><th style="text-align:right;">Line Total</th></tr></thead>
-            <tbody>
-              <template x-for="(row, idx) in previewInvoiceRows" :key="('preview-' + (idx))">
-                <tr>
-                  <td x-text="row.description || '—'"></td>
-                  <td style="text-align:right;" x-text="row.quantity || '—'"></td>
-                  <td style="text-align:right;" x-text="formatCurrency(row.unit_amount, 'NZD')"></td>
-                  <td style="text-align:right;" x-text="formatCurrency(row.gst_total, 'NZD')"></td>
-                  <td style="text-align:right;" x-text="formatCurrency(row.line_total, 'NZD')"></td>
-                </tr>
-              </template>
-            </tbody>
-          </table>
-          <div style="display:flex; justify-content:flex-end; margin-top:8px; font-size:.82rem; font-weight:700; gap:14px; flex-wrap:wrap;">
-            <span>Subtotal: <span style="margin-left:6px;" x-text="formatCurrency(previewInvoiceTotal, 'NZD')"></span></span>
-            <span>GST: <span style="margin-left:6px;" x-text="formatCurrency(previewInvoiceGstTotal, 'NZD')"></span></span>
-            <span>Total: <span style="margin-left:6px;" x-text="formatCurrency(previewInvoiceGrandTotal, 'NZD')"></span></span>
-          </div>
-        </div>
+            </li>
+          </template>
+        </ol>
+        <button type="button" class="crm-btn crm-btn--secondary cd-invoice-sheet__add" @click="addInvoiceLine()">+ Add a line</button>
+
+        <dl class="cd-invoice-totals" data-cd-invoice-totals aria-label="Invoice totals">
+          <div><dt>Subtotal</dt><dd data-cd-total="subtotal" x-text="formatCurrency(previewInvoiceTotal, 'NZD')"></dd></div>
+          <div><dt>GST</dt><dd data-cd-total="gst" x-text="formatCurrency(previewInvoiceGstTotal, 'NZD')"></dd></div>
+          <div class="cd-invoice-totals__grand"><dt>Total</dt><dd data-cd-total="total" x-text="formatCurrency(previewInvoiceGrandTotal, 'NZD')"></dd></div>
+        </dl>
+        <p class="cd-field__hint cd-invoice-totals__note" x-show="invoiceHasUnknownTax" x-cloak>
+          GST is shown only for lines with a tax rate from a past invoice. Xero applies the account’s default rate to the rest.
+        </p>
       </div>
-      <div class="crm-task-sheet__footer">
-        <button class="crm-btn crm-btn--secondary" @click="closeInvoiceModal()">Cancel</button>
-        <button class="crm-btn crm-btn--primary" @click="submitInvoice()" :disabled="creatingInvoice">
-          <span x-text="creatingInvoice ? 'Creating…' : (invoiceForm.invoice_status === 'AUTHORISED' ? 'Create & Authorise' : 'Create Draft')"></span>
+      <div class="crm-task-sheet__footer cd-invoice-sheet__footer">
+        <div class="cd-invoice-sheet__footer-total" aria-hidden="true">
+          <span>Total</span>
+          <strong x-text="formatCurrency(previewInvoiceGrandTotal, 'NZD')"></strong>
+        </div>
+        <button type="button" class="crm-btn crm-btn--secondary" @click="closeInvoiceModal()">Cancel</button>
+        <button type="button" class="crm-btn crm-btn--primary" data-cd-save-invoice @click="submitInvoice()" :disabled="creatingInvoice">
+          <span x-text="creatingInvoice ? 'Saving…' : 'Save draft'"></span>
         </button>
       </div>
     </div>
