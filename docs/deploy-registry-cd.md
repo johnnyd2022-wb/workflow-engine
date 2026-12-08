@@ -16,8 +16,10 @@ deploy step is a `docker pull <sha>`, not a second build that could silently div
 
 ```
 docker_build_publish          build+push $CI_REGISTRY_IMAGE/app:test-<sha> and :prod-<sha>,
-        |                     and $CI_REGISTRY_IMAGE/mcp:test-<sha> and :prod-<sha>
-deploy_test                   pull :test-<sha>, run it as workflow-engine-test, then the MCP
+        |                     and $CI_REGISTRY_IMAGE/mcp:test-<sha> and :prod-<sha>,
+        |                     and $CI_REGISTRY_IMAGE/pulse:test-<sha> and :prod-<sha>
+deploy_test                   pull :test-<sha>, run it as workflow-engine-test, then Pulse from
+        |                     pulse:test-<sha> as pulse-test (optional), then the MCP
         |                     server from mcp:test-<sha> as workflow-engine-mcp-test
         |
 cd_e2e                        Playwright against the just-deployed container (E2E_BASE_URL),
@@ -45,6 +47,21 @@ runs `scripts/run_mcp.sh test` for the public MCP server (`bize_mcp`, spec `.age
 rollback redeploys the app image only, so it never touches the MCP container. `mcp:test-<sha>` and
 `mcp:prod-<sha>` are the same bytes under two tags (there is one `mcp` target); there is no `mcp:test-stable`.
 Production has no CD: `scripts/run_prod.sh` runs `scripts/run_mcp.sh prod` itself after the app.
+
+## Pulse rides along too, and can never fail a deploy
+
+`deploy_test_simple.sh <app-image> <mcp-image> <pulse-image>` starts Pulse, the real-time service
+(`services/pulse/README.md`), as `pulse-test` once the app is healthy: on `workflow-observability`, listening on
+`:8090` (so `pulse-test:8090` on that network) and published on `127.0.0.1:8091` for the Cloudflare tunnel. Real
+time is an enhancement, every page polls without it, so Pulse never changes the exit code: with no secret, a failed
+pull, a failed start or an unhealthy container, the job notes it and goes on (an unhealthy one is removed rather
+than left crash-looping). A Pulse that is up but not yet `LISTEN`ing is a warning naming `PULSE_DATABASE_URL`. A
+rollback passes no Pulse image, so `pulse-test` is left as it is.
+
+It starts only when both CI/CD variables exist (environment `test`): `PULSE_TICKET_SECRET_TEST` (32+ bytes, shared
+with the app, which gets it by name) and `PULSE_DATABASE_URL_TEST` (the DSN for its one `LISTEN` connection; URL-encode
+the password). The app also gets `PULSE_PUBLIC_URL` from `[realtime] public_url` in `app/config/test.ini`. Whether
+pages use Pulse is `[realtime] enabled` there, which the deploy never overrides.
 
 ## Why one repository, not one tag
 

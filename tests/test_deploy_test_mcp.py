@@ -23,22 +23,42 @@ def _exe(path: Path, body: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
 
 
-def _deploy(tmp_path, *args, app_healthy=True, mcp_healthy=True, mcp_pull_ok=True, valkey_password=None, fail_on=None):
+def _deploy(
+    tmp_path,
+    *args,
+    app_healthy=True,
+    mcp_healthy=True,
+    mcp_pull_ok=True,
+    valkey_password=None,
+    fail_on=None,
+    pulse_healthy=True,
+    pulse_pull_ok=True,
+    pulse_listening=True,
+    extra_env=None,
+):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     fail_case = f'case "$1 $*" in "run "*{fail_on}*) exit 1 ;; esac\n' if fail_on else ""
     calls = tmp_path / "calls.log"
+    # Pulse logs this once its LISTEN connection is up; start_pulse waits for it (and only warns without it).
+    pulse_log = """echo '{"event":"pulse_bus_listening"}'""" if pulse_listening else ":"
+    # env.log: for each `docker run`, its --name and whether the Pulse secrets were in docker's environment (the
+    # script passes them by name, so the command line alone cannot show they arrived).
+    envs = tmp_path / "env.log"
     _exe(
         bin_dir / "docker",
         f'echo "docker $*" >> {calls}\n'
+        f'[ "$1" = run ] && echo "$* | secret_len=${{#PULSE_TICKET_SECRET}} dsn=${{PULSE_DATABASE_URL:+set}}" >> {envs}\n'
         f"{fail_case}"
         'case "$1" in\n'
         "  inspect) echo true ;;\n"
-        '  logs) echo "boot log line" ;;\n'
-        f'  pull) case "$2" in *mcp*) {"exit 0" if mcp_pull_ok else "exit 1"} ;; esac ;;\n'
+        '  logs) echo "boot log line"\n'
+        f'        case "$*" in *pulse-test*) {pulse_log} ;; esac ;;\n'
+        f'  pull) case "$2" in *mcp*) {"exit 0" if mcp_pull_ok else "exit 1"} ;; *pulse*) {"exit 0" if pulse_pull_ok else "exit 1"} ;; esac ;;\n'
         '  exec) case "$*" in\n'
         "    *valkey-cli*) echo PONG; exit 0 ;;\n"
         f"    *healthz*) {'exit 0' if mcp_healthy else 'exit 1'} ;;\n"
+        f"    *-healthcheck*) {'exit 0' if pulse_healthy else 'exit 1'} ;;\n"
         f"    *) {'exit 0' if app_healthy else 'exit 1'} ;;\n"
         "  esac ;;\n"
         "esac\n"
@@ -55,10 +75,13 @@ def _deploy(tmp_path, *args, app_healthy=True, mcp_healthy=True, mcp_pull_ok=Tru
         "DEPLOY_HEALTH_INTERVAL": "0",
         "MCP_HEALTH_ATTEMPTS": "3",
         "MCP_HEALTH_INTERVAL": "0",
+        "PULSE_HEALTH_ATTEMPTS": "3",
+        "PULSE_HEALTH_INTERVAL": "0",
         "HOME": str(tmp_path),
     }
     if valkey_password is not None:
         env["VALKEY_PASSWORD_TEST"] = valkey_password  # how CD supplies it: a protected CI/CD variable
+    env.update(extra_env or {})
     argv = ["bash", str(SCRIPT), *args]
     out = subprocess.run(argv, cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
     log = calls.read_text().splitlines() if calls.exists() else []

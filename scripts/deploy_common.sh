@@ -2,6 +2,23 @@
 # Shared helpers for human-triggered run_prod.sh and run_test.sh.
 # Sourcing only defines functions. Callers set environment-specific Docker arguments.
 
+# ini_value FILE SECTION KEY -> the value of KEY in [SECTION], or nothing.
+ini_value() {
+    awk -v section="[$2]" -v key="$3" '
+        /^[[:space:]]*\[/ { line = $0; gsub(/[[:space:]]/, "", line); in_section = (line == section); next }
+        in_section && /^[[:space:]]*[#;]/ { next }
+        in_section {
+            split($0, kv, "=")
+            name = kv[1]; gsub(/[[:space:]]/, "", name)
+            if (name == key) {
+                value = substr($0, index($0, "=") + 1)
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
+                print value
+                exit
+            }
+        }' "$1"
+}
+
 acquire_deploy_lock() {
     # This lock is shared across worktrees for this operator. Other users must not deploy
     # concurrently. Nothing below reads deployment secrets or changes Docker until Git passes.
@@ -224,4 +241,80 @@ start_xero_sync_worker() {
         "${APP_ARGS[@]}" \
         "$IMAGE" uv run workflow xero worker >/dev/null || return 1 # set -e is off under the caller's `||`
     echo "Started $name (the Xero sync worker; [xero_sync] enabled in app/config/${DEPLOY_ENV}.ini decides whether it syncs)."
+}
+
+# resolve_pulse_settings TARGET: export what Pulse, the real-time service (services/pulse/README.md), and the app's
+# side of it need. Never prints a secret.
+#   PULSE_TICKET_SECRET  the HMAC key both share: PULSE_TICKET_SECRET, else (test) PULSE_TICKET_SECRET_TEST, the
+#                        CI/CD variable. Emptied unless it is at least 32 bytes (Pulse refuses to start on less) and
+#                        not GitLab's PROTECTED placeholder.
+#   PULSE_DATABASE_URL   the DSN for Pulse's one LISTEN connection: PULSE_DATABASE_URL, else PULSE_DATABASE_URL_TEST.
+#   PULSE_PUBLIC_URL     the browser-facing origin the app hands out: PULSE_PUBLIC_URL, else [realtime] public_url
+#                        in app/config/<target>.ini.
+resolve_pulse_settings() {
+    local target=$1 root
+    root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+    PULSE_TICKET_SECRET="${PULSE_TICKET_SECRET:-}"
+    PULSE_DATABASE_URL="${PULSE_DATABASE_URL:-}"
+    if [ "$target" = test ]; then
+        PULSE_TICKET_SECRET="${PULSE_TICKET_SECRET:-${PULSE_TICKET_SECRET_TEST:-}}"
+        PULSE_DATABASE_URL="${PULSE_DATABASE_URL:-${PULSE_DATABASE_URL_TEST:-}}"
+    fi
+    if [ "$PULSE_TICKET_SECRET" = PROTECTED ] || [ "${#PULSE_TICKET_SECRET}" -lt 32 ]; then
+        PULSE_TICKET_SECRET=""
+    fi
+    [ "$PULSE_DATABASE_URL" != PROTECTED ] || PULSE_DATABASE_URL=""
+    PULSE_PUBLIC_URL="${PULSE_PUBLIC_URL:-$(ini_value "$root/app/config/${target}.ini" realtime public_url)}"
+    export PULSE_TICKET_SECRET PULSE_DATABASE_URL PULSE_PUBLIC_URL
+}
+
+# start_pulse: (re)start Pulse as pulse-$DEPLOY_ENV from IMAGE, on NETWORK, listening on :8090 inside the container
+# (the README's port, reachable as pulse-$DEPLOY_ENV:8090 on the network) and published on 127.0.0.1:HOST_PORT for
+# the Cloudflare tunnel, which reaches the host's services through host.docker.internal. Needs PULSE_TICKET_SECRET
+# and PULSE_DATABASE_URL (resolve_pulse_settings) and ALLOWED_ORIGINS; both secrets go in by name, never on the
+# command line. /metrics stays on the container's own loopback.
+# Pulse is optional: call it as `start_pulse || echo "Note: ..."`. Real time is an enhancement, every page polls
+# without it, so it must never fail a deploy or roll an app back. A Pulse that does not pass /healthz is removed
+# rather than left crash-looping. The old container is stopped first (SIGTERM: streams get pulse.shutdown and the
+# browsers reconnect, or poll, a moment later).
+start_pulse() {
+    : "${IMAGE:?}" "${NETWORK:?}" "${DEPLOY_ENV:?}" "${HOST_PORT:?}" "${ALLOWED_ORIGINS:?}"
+    local name="pulse-${DEPLOY_ENV}"
+    if docker container inspect "$name" >/dev/null 2>&1; then
+        docker stop -t 15 "$name" >/dev/null 2>&1 || true
+        docker rm "$name" >/dev/null 2>&1 || return 1
+    fi
+    docker run -d --name "$name" --restart unless-stopped --network "$NETWORK" \
+        -p "127.0.0.1:${HOST_PORT}:8090" \
+        --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+        -e PULSE_TICKET_SECRET -e PULSE_DATABASE_URL \
+        -e PULSE_ALLOWED_ORIGINS="$ALLOWED_ORIGINS" \
+        -e PULSE_TRUST_CF_HEADER=true \
+        "$IMAGE" >/dev/null || return 1 # set -e is off under the caller's `||`
+    # The image has no shell or curl: its own binary is the probe (GET /healthz on :8090).
+    for _ in $(seq 1 "${PULSE_HEALTH_ATTEMPTS:-30}"); do
+        if [ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" != true ]; then
+            break
+        fi
+        if docker exec "$name" /pulse -healthcheck >/dev/null 2>&1; then
+            echo "Started $name on 127.0.0.1:${HOST_PORT} ([realtime] enabled in app/config/${DEPLOY_ENV}.ini decides whether pages use it)."
+            # /healthz is up even while the LISTEN connection is not (/readyz is the one that says so, and the image
+            # cannot probe it). Pulse retries the database on its own, so a slow or wrong DSN is a warning, not a
+            # failure: until it listens, it delivers nothing and pages poll.
+            for _ in $(seq 1 "${PULSE_HEALTH_ATTEMPTS:-30}"); do
+                if docker logs "$name" 2>&1 | grep -q '"event":"pulse_bus_listening"'; then
+                    echo "$name is listening for events."
+                    return 0
+                fi
+                sleep "${PULSE_HEALTH_INTERVAL:-2}"
+            done
+            echo "Warning: $name is up but not listening to the database yet (check PULSE_DATABASE_URL: host, database, and a URL-encoded password). It keeps retrying; pages poll meanwhile." >&2
+            return 0
+        fi
+        sleep "${PULSE_HEALTH_INTERVAL:-2}"
+    done
+    echo "$name did not pass its health check. Last log lines:" >&2
+    docker logs --tail 20 "$name" >&2 || true
+    docker rm -f "$name" >/dev/null 2>&1 || true
+    return 1
 }
