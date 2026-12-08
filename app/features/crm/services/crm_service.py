@@ -967,6 +967,8 @@ class CRMService:
             ),
             "unmapped_xero_items": len(unmapped_rows),
             "unmapped_line_revenue": float(unmapped_revenue),
+            # Line revenue is ex GST in the base currency (X1); what it couldn't add is counted here.
+            "revenue": self.invoice_repo.revenue_basis(org_id, start_date, end_date),
             "unmapped": sorted(
                 unmapped_rows, key=lambda row: (row["contact_name"].casefold(), (row["description"] or "").casefold())
             ),
@@ -1076,6 +1078,7 @@ class CRMService:
                 "description": row["description"],
                 "total_qty": row["total_qty"],
                 "total_revenue": row["total_revenue"],
+                "invoiced_inc_gst": row.get("invoiced_inc_gst", 0.0),
             }
             contact = {}
             if by_contact:
@@ -1099,6 +1102,7 @@ class CRMService:
                     "item_code": None,
                     "total_qty": Decimal("0"),
                     "total_revenue": Decimal("0"),
+                    "invoiced_inc_gst": Decimal("0"),
                     "xero_items": [],
                     "_codes": set(),
                     "_invoices": set(),
@@ -1109,6 +1113,7 @@ class CRMService:
             units_per_line = int(getattr(match, "units_per_line", 1) or 1)
             product["total_qty"] += Decimal(str(row["total_qty"])) * units_per_line
             product["total_revenue"] += Decimal(str(row["total_revenue"]))
+            product["invoiced_inc_gst"] += Decimal(str(row.get("invoiced_inc_gst") or 0))
             product["xero_items"].append(entry)
             if by_contact:
                 product["_invoices"].update(row.get("invoice_ids", ()))
@@ -1122,6 +1127,7 @@ class CRMService:
             product["item_code"] = ", ".join(sorted(product.pop("_codes"), key=str.casefold)) or None
             product["total_qty"] = float(product["total_qty"])
             product["total_revenue"] = float(product["total_revenue"])
+            product["invoiced_inc_gst"] = float(product["invoiced_inc_gst"])
             product["xero_items"].sort(
                 key=lambda item: ((item["item_code"] or "").casefold(), (item["description"] or "").casefold())
             )
@@ -1234,6 +1240,7 @@ class CRMService:
             "unmapped_products": analytics["unmapped_products"],
             "unmapped_products_count": analytics["unmapped_products_count"],
             "product_sales_summary": analytics["product_sales_summary"],
+            "ranking_revenue": analytics["ranking_revenue"],
             "top_customers": analytics["top_customers"],
             "authorised_customer_count": analytics["authorised_customer_count"],
             "contact_completeness": analytics["contact_completeness"],

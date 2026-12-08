@@ -5,8 +5,9 @@ source: .agents/reports/design-review/2026-11-17-mcp-costing-planning-analytics.
 code: app/features/crm/services/sales_sources.py (RevenueTotal), app/features/crm/repositories/xero_invoice_repo.py,
   app/features/crm/services/{crm_service,home_sales,sales_overview,sales_trend}.py, app/features/crm/routes/api_routes.py
 assumptions:
-  - This spec describes the code on origin/main at e5f8cb82 (8 Dec 2026). It changes no behaviour.
-    Where a figure doesn't follow the revenue rule, it is a "Known gap" with its wb id.
+  - This spec describes the code on origin/main at e5f8cb82 (8 Dec 2026), plus DR-A3-CUSTOMER-REVENUE
+    (customer breakdown, rankings, top products and a customer's months moved onto the rule; G1 and G2
+    closed). Where a figure doesn't follow the revenue rule, it is a "Known gap" with its wb id.
   - Revenue is ex GST in the base currency (X1, decided in !738). Converting foreign currency is
     not done: foreign documents are counted, never added.
   - The source of truth is the local copy of Xero (`xero_invoices`, `xero_invoice_line_items`,
@@ -73,9 +74,35 @@ runs in NZ time, so today is the NZ date there. A UTC host is still on the previ
 | Monthly sales | `GET /api/crm/analytics/monthly-sales?months=N` → `CRMService.monthly_sales` → `sales_trend` (be-cache) → `monthly_sales_totals` | Newest month first, the N most recent months **that have documents** (N clamped 1–24, default 12). Each row is the rule's fields + `month` (`YYYY-MM`) + `period_complete` (month < today's month) |
 | Daily sales | `XeroInvoiceRepository.daily_sales_totals_for_period` (Home's month-to-date chart) | Days with documents in `[start, end)`, oldest first, each the rule's fields + `day` |
 | Home totals | `GET /api/core/dashboard/summary` → `get_dashboard_overview` → `home_sales_figures` (be-cache) → `home_revenue` | The response's `sales` block carries `current_month_revenue` (this calendar month's `total`, a float) and `revenue_vs_last_month_pct` = round((current − previous) ÷ previous × 100, 1), null when last month's `total` is 0 or absent. Last month's figure is used only for that percentage and isn't returned. Daily sales for the 1st of the month through today feed `insight_series.revenue_goal_mtd`, a **cumulative** series of whole dollars: each day's `total` goes through Python `round()` (half to even) before it is added up, so it isn't a 2-dp revenue figure |
-| Sales overview | `GET /api/crm/overview` → `sales_overview_analytics` (be-cache) | `current_month_revenue` and `revenue_vs_last_month_pct` as Home, plus `monthly_trend`: the six most recent months with documents from `monthly_sales_totals`, oldest first. Its `top_customers`, `top_products` and `product_sales_summary` don't follow the rule (G1, G2) |
-| A customer's months | `GET /api/crm/customers/<id>/analytics` → `monthly_sales_totals_for_contact` | The rule applied to that customer's invoices, oldest month first, optional inclusive `start_date`/`end_date`. **Credit notes are not taken off**: a credit note isn't linked to a customer by id here. `total_revenue` = Σ of the monthly `total`s (float) |
+| Sales overview | `GET /api/crm/overview` → `sales_overview_analytics` (be-cache) | `current_month_revenue` and `revenue_vs_last_month_pct` as Home, plus `monthly_trend`: the six most recent months with documents from `monthly_sales_totals`, oldest first. `top_customers`, `top_products`, `top_customers_by_product` and `product_sales_summary` follow the ranking rules below (all time), with `ranking_revenue`: the rule's fields for all time |
+| A customer's months | `GET /api/crm/customers/<id>/analytics` → `monthly_sales_totals_for_contact` | The rule applied to that customer's invoices and credit notes, oldest month first, optional inclusive `start_date`/`end_date`. A credit note is the customer's when its Xero ContactID (`xero_credit_notes.xero_contact_id`) is the customer's `xero_contacts.xero_contact_id`, never by contact name; it comes off in its own month. A customer with no Xero ContactID has no credit notes. `total_revenue` = Σ of the monthly `total`s (float). Its `top_products` are that customer's product ranking |
 | Period total | `sales_totals_for_period` (costing bridge and margins comparison) | The rule over `[start, end)`, `total` as a Decimal |
+
+### Customer and product rankings
+
+The same rule, grouped by customer or by product, so each ranking adds up to the rule's `total`
+for its window.
+
+| Figure | Where | Rule |
+| --- | --- | --- |
+| Customer breakdown and rankings | `GET /api/crm/analytics/customer-breakdown`, `GET /api/crm/analytics/rankings?entity=customers`, the Sales overview's `top_customers` → `customer_sales_breakdown` | `RevenueTotal` per customer: its authorised and paid invoices and its credit notes (by Xero ContactID, as a customer's months). Each row: `total` (ex GST, base currency), `invoiced_inc_gst` (the old figure), `invoice_count` (any currency), `not_converted`, `ex_gst_unknown`, `last_invoice_date`. Ranked by `total`; equal totals by name, then id. A customer with only foreign-currency invoices is listed with `total` 0 and its `not_converted` count |
+| Product revenue | `top_products` (top products, product rankings, a customer's top products), `customer_product_breakdown` (customers by product, product sales by store, the overview's top customer per product), `product_sales_summary` | Line by line. An invoice line's ex GST is `_ex_gst`, the rule margins use: the line less its tax when the invoice's lines were entered tax-inclusive (read from its totals, `_tax_inclusive`), the line as entered otherwise. A credit-note line comes off the same Xero item (and customer, by Xero ContactID), its tax read from the note's `line_tax_amounts` snapshot; with one line, the note's tax. A line in another currency, or whose ex GST can't be told, adds nothing. Units sold (`total_qty`) count invoice lines in any currency; credit notes don't take units off (a credit may be a price adjustment, not a return). Each row also carries `invoiced_inc_gst`: the lines GST-inclusive, every currency |
+| What a ranking couldn't add | `revenue` beside `GET /api/crm/analytics/rankings` (its window), `customer-breakdown` and `product-sales-by-store` (its window); `ranking_revenue` on the Sales overview (all time) | `RevenueTotal.as_json()` for the window: `total`, `invoiced_inc_gst`, `invoice_count`, `currency`, `not_converted`, `ex_gst_unknown` |
+
+Ranking amounts stay floats rounded to 2 dp, as these APIs have always returned. The documents a
+ranking adds and its `total` are the rule's, so mapped and unmapped products together, or all
+customers, come to the period's `total`, except for invoices and credit notes with no customer
+(left out of customer views) and a line whose document's ex GST is known but whose own isn't.
+
+**Worked numbers** (October 2026, NZD, `tests/test_sales_rankings_revenue.py`):
+
+| Case | Monthly `total` | Customer breakdown and rankings | Products | Before |
+| --- | --- | --- | --- | --- |
+| Gin 115 with 15 GST, tax-inclusive | 100 | Corner Store 100 | Gin 100 | 115 everywhere |
+| Gin 115 (15 GST) + freight 57.50 (7.50 GST), tax-inclusive | 150 | Corner Store 150 | Gin 100, Freight 50 | 172.50; Gin 115, Freight 57.50 |
+| Corner gin 100 + 15 GST NZD; Harbour 5 gin 500 USD | 100, `not_converted` 1 | Corner 100, Harbour 0 (`not_converted` 1) | Gin 100 (6 units) | Harbour 500 first, Corner 115; Gin 600 |
+| Corner gin 100 + 15 GST, credit 20 + 3 GST for gin | 80 | Corner 80 (`invoiced_inc_gst` 92) | Gin 80 | Corner 115; Gin 100 |
+| As the first, plus a voided 9000 invoice, a deleted 500 invoice and a voided 50 credit | 100 | Corner 100 | Gin 100 | 115 |
 
 ### Contact analytics (`GET /api/crm/analytics/customer-contact`)
 
@@ -102,7 +129,7 @@ of their latest sale and their latest task:
 
 `rev` = `tests/test_sales_revenue_ex_gst.py`, `sac` = `tests/test_sales_analytics_contract.py`
 (added with this spec), `crm` = `tests/test_crm.py::TestCRMAnalyticsAPI`,
-`cn` = `tests/test_xero_credit_notes.py`.
+`cn` = `tests/test_xero_credit_notes.py`, `rnk` = `tests/test_sales_rankings_revenue.py`.
 
 | AC | Criterion | Test |
 | --- | --- | --- |
@@ -114,14 +141,16 @@ of their latest sale and their latest task:
 | AC-S6 | Credit notes come off ex GST in their own month and don't add to `invoice_count` | `rev::test_x1_a_credit_note_comes_off_ex_gst`, `cn::test_overview_period_and_monthly_revenue_subtract_authorised_partial_and_full_credits` |
 | AC-S7 | Months and days follow the document date in any process timezone; Home's month-to-date on the 1st is that day only | `sac::test_ac_s7_months_and_days_follow_the_document_date_in_any_process_timezone` |
 | AC-S8 | Daily, period and customer-month totals use the same rule as monthly | `rev::test_x1_daily_and_customer_totals_use_the_same_ex_gst_rule`, `cn::test_overview_period_and_monthly_revenue_subtract_authorised_partial_and_full_credits` |
-| AC-S9 | A customer's months are invoices only (credit notes not taken off) | `sac::test_ac_s9_a_customers_months_do_not_take_credit_notes_off`, `crm::test_customer_analytics_report_monthly_totals_and_top_products`, `crm::test_customer_analytics_end_date_is_inclusive` |
+| AC-S9 | A customer's months take off that customer's credit notes (by Xero ContactID), never another customer's or one with no customer | `sac::test_ac_s9_a_customers_months_take_off_only_their_own_credit_notes`, `crm::test_customer_analytics_report_monthly_totals_and_top_products`, `crm::test_customer_analytics_end_date_is_inclusive` |
 | AC-S10 | Monthly sales is newest first, months clamped 1–24 (default 12), with `period_complete` | `crm::test_monthly_sales_totals_receivables_per_month_newest_first`, `crm::test_monthly_sales_clamps_the_months_window`, `crm::test_monthly_sales_distinguishes_open_and_ended_calendar_months`, `crm::test_monthly_sales_empty` |
 | AC-S11 | Home's this month, last month, receivables and daily month-to-date are live, tenant-isolated and exclude draft, voided, supplier and next-month documents | `tests/test_home_sales_projection.py::test_home_sales_totals_and_tasks_are_live_isolated_and_constant_query_count` |
 | AC-S11b | `revenue_vs_last_month_pct` = round((this month − last month) ÷ last month × 100, 1): 120 against 100 is 20.0 (Sales overview; Home uses the same formula in `get_dashboard_overview`) | `tests/test_be_cache_security.py::test_sales_overview_is_identical_cached_and_uncached_and_tracks_each_new_table` |
 | AC-S12 | Contact analytics: latest sale or task, recent/cooling/stale/never buckets and order; drafts, bills, future sales and cancelled tasks aren't contact | `crm::test_customer_contact_takes_the_latest_sale_or_task`, `crm::test_customer_list_and_detail_carry_the_contact_date` |
 | AC-S13 | No figure reads another org's documents or customers | `crm::test_monthly_sales_totals_receivables_per_month_newest_first` (other org's invoice), `crm::test_customer_contact_excludes_other_orgs`, `crm::test_customer_analytics_never_expose_another_orgs_customer`, `tests/test_home_sales_projection.py` |
+| AC-S14 | The customer breakdown, customer rankings, product rankings, customers by product, top products and the product summary follow the rule and add up to monthly sales' `total`: a GST-registered sale, freight, a foreign-currency invoice, a credit note and voided or deleted documents (worked numbers above) | `rnk::test_gst_registered_sale_ranks_ex_gst`, `rnk::test_freight_counts_ex_gst_like_any_other_line`, `rnk::test_a_foreign_currency_invoice_is_counted_not_added`, `rnk::test_a_credit_note_comes_off_its_customer_and_product_ex_gst`, `rnk::test_voided_invoices_and_credit_notes_add_nothing` |
+| AC-S15 | Rankings, the customer breakdown and product sales by store report the rule's figures for their window (`revenue`) beside the rows, so `not_converted` and `ex_gst_unknown` are shown, never folded in; the Sales overview does the same as `ranking_revenue` | `rnk::test_rankings_and_breakdown_report_not_converted_beside_the_rows`, `rnk::test_the_sales_overview_rankings_follow_the_rule` |
 
-Run: `env -u ENVIRONMENT TZ=UTC uv run pytest tests/test_sales_analytics_contract.py tests/test_sales_revenue_ex_gst.py tests/test_xero_credit_notes.py tests/test_home_sales_projection.py "tests/test_crm.py::TestCRMAnalyticsAPI" -q`
+Run: `env -u ENVIRONMENT TZ=UTC uv run pytest tests/test_sales_analytics_contract.py tests/test_sales_rankings_revenue.py tests/test_sales_revenue_ex_gst.py tests/test_xero_credit_notes.py tests/test_home_sales_projection.py "tests/test_crm.py::TestCRMAnalyticsAPI" -q`
 
 ## Known gaps (behaviour unchanged here)
 
@@ -129,8 +158,6 @@ None of these may be called authoritative until fixed.
 
 | Gap | What the code does | wb |
 | --- | --- | --- |
-| **G1 Customer breakdown and customer rankings** | `GET /api/crm/analytics/customer-breakdown`, `GET /api/crm/analytics/rankings?entity=customers` and the Sales overview's `top_customers` use `customer_sales_breakdown`, which sums Xero `total` as a float: **GST-inclusive, every currency unconverted, credit notes not taken off**. A customer with one 115 NZD invoice (100 ex GST) shows 115. This is the pre-X1 figure, and X1's "customer" fix covered only `monthly_sales_totals_for_contact` | DR-A3-CUSTOMER-REVENUE |
-| **G2 Product revenue in rankings** | `customer_product_breakdown`, `top_products` and `product_sales_summary` (product rankings, customers-by-product, product sales by store, a customer's top products, and the Sales overview's `top_products` and `product_sales_summary.total_revenue`) sum `line_amount` as entered: GST-inclusive when the invoice's lines were tax-inclusive, every currency, as floats | DR-A3-CUSTOMER-REVENUE |
 | **G3 "Today" on a non-NZ host** | Home works out its own day in NZ time (`_APP_TZ`), but `get_dashboard_overview`, monthly `period_complete` and contact `days_since_contact` use the process's `date.today()`. On a UTC host before 12:00/13:00 NZ on the 1st, Home's month revenue is last month's while its daily chart is this month's. Production runs in NZ time, so production is unaffected | DR-A3-TODAY-TZ |
 | **G4 Task day in the database timezone** | A task's contact day is `date(completed_at or created_at)` in the database session's timezone (UTC), so a task done at 08:00 NZ counts as the previous day | DR-A3-TODAY-TZ |
 | **G5 Monthly sales skips empty months** | A month with no documents has no row, so `months=12` can reach back more than 12 calendar months | none: display choice, recorded here |
@@ -147,6 +174,7 @@ None. Xero is read only through the local copy that the existing sync writes.
 ## Out of scope
 
 - Fixing the known gaps above.
+- Churn risk's `lifetime_value` (`churn_risk_data`) still sums Xero `total`; churn is out of scope (below).
 - Margins and cost of sales: `.agents/specs/live-cogs.md` (8.1f-2). Margins use the same ex-GST,
   base-currency line rule and return `unmapped` (A1, !738), but count only lines mapped to a product.
 - Excise (`sales_excise`), churn risk, receivables ageing and the Xero sync itself.

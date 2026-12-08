@@ -41,7 +41,7 @@ def _month_starts(today: date) -> tuple[date, date, date]:
         "xero_invoice_line_items",
         "xero_invoices",
     ),
-    version=2,  # top products keyed by workflow output (NAMEID-MARGINS)
+    version=3,  # rankings ex GST in the base currency, with ranking_revenue (DR-A3-CUSTOMER-REVENUE)
     requires=("sales.view",),
 )
 def sales_overview_analytics(session, org_id: UUID, *, today: date) -> dict:
@@ -65,6 +65,8 @@ def sales_overview_analytics(session, org_id: UUID, *, today: date) -> dict:
         "unmapped_products_count": unmapped_products_count,
         "top_customers": repo.customer_sales_breakdown(org_id, top_n=200),
         "product_sales_summary": repo.product_sales_summary(org_id),
+        # The all-time rule figures top customers and products add up to, with what they couldn't add.
+        "ranking_revenue": repo.revenue_basis(org_id),
         "authorised_customer_count": repo.authorised_customer_count(org_id),
         "contact_completeness": service.contact_repo.contact_completeness_for_org(org_id),
         "top_customers_by_product": service._top_customers_by_product(org_id, limit=50),

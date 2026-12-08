@@ -942,8 +942,11 @@ def monthly_sales():
 def customer_breakdown():
     org_id = UUID(g.org_id)
     top_n = min(50, max(1, _integer_query("top_n", 20)))
-    data = _crm_service().customer_breakdown(org_id, top_n=top_n)
-    return jsonify({"customer_breakdown": data, "customers": data}), 200
+    service = _crm_service()
+    data = service.customer_breakdown(org_id, top_n=top_n)
+    # Ex GST in the base currency (X1); ``revenue`` counts the documents it couldn't add.
+    revenue = service.invoice_repo.revenue_basis(org_id)
+    return jsonify({"customer_breakdown": data, "customers": data, "revenue": revenue}), 200
 
 
 @api_bp.route("/api/crm/analytics/rankings", methods=["GET"])
@@ -1041,7 +1044,8 @@ def rankings():
             except Exception:
                 return jsonify({"error": "end_month must be YYYY-MM"}), 400
 
-    data = _crm_service().rankings(
+    service = _crm_service()
+    data = service.rankings(
         org_id,
         entity=entity,
         direction=direction,
@@ -1049,7 +1053,9 @@ def rankings():
         start_date=start_date,
         end_date=end_date,
     )
-    return jsonify({"rankings": data}), 200
+    # Ex GST in the base currency (X1); ``revenue`` counts the documents the rankings couldn't add.
+    revenue = service.invoice_repo.revenue_basis(org_id, start_date, end_date)
+    return jsonify({"rankings": data, "revenue": revenue}), 200
 
 
 @api_bp.route("/api/crm/analytics/product-sales-by-store", methods=["GET"])

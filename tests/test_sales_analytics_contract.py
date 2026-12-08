@@ -4,7 +4,7 @@ Worked numbers for the rules the spec states and no other test pinned: month and
 the document date whatever the process timezone, only authorised and paid documents count, a
 foreign-currency credit note is counted rather than subtracted, an amount that can't be told ex GST
 is counted rather than guessed, the costing base currency decides what "foreign" means, and a
-customer's months don't take credit notes off.
+customer's months take off only that customer's credit notes.
 """
 
 from __future__ import annotations
@@ -56,12 +56,13 @@ def _invoice(db, org, day, sub_total, tax, *, status="AUTHORISED", currency="NZD
     return row
 
 
-def _credit(db, org, day, sub_total, tax, *, status="AUTHORISED", currency="NZD"):
+def _credit(db, org, day, sub_total, tax, *, status="AUTHORISED", currency="NZD", xero_contact_id=None):
     db.add(
         XeroCreditNote(
             org_id=org.id,
             xero_credit_note_id=f"cn-{uuid4()}",
             xero_tenant_id="contract",
+            xero_contact_id=xero_contact_id,
             status=status,
             date=day,
             total=D(str(sub_total)) + D(str(tax)),
@@ -162,23 +163,34 @@ def test_ac_s4_the_costing_base_currency_decides_what_is_foreign(db, org):
     assert (row["currency"], row["total"], row["not_converted"]) == ("AUD", "40.00", 1)
 
 
-def test_ac_s9_a_customers_months_do_not_take_credit_notes_off(db, org):
-    """Credit notes carry no customer link here, so a customer's months are invoices only, while
-    the business's month takes the credit off."""
+def test_ac_s9_a_customers_months_take_off_only_their_own_credit_notes(db, org):
+    """A credit note comes off the customer its Xero ContactID names, in its own month. Another
+    customer's credit, and one with no customer, come off the business's month only."""
     contact = XeroContact(org_id=org.id, xero_contact_id=f"c-{uuid4()}", xero_tenant_id="contract", name="Corner Store")
-    db.add(contact)
+    other = XeroContact(org_id=org.id, xero_contact_id=f"c-{uuid4()}", xero_tenant_id="contract", name="Corner Store")
+    db.add_all([contact, other])
     db.flush()
     day = date(2026, 10, 8)
     _invoice(db, org, day, 100, 15, contact=contact)
-    _credit(db, org, day, 20, 3)
+    _credit(db, org, day, 20, 3, xero_contact_id=contact.xero_contact_id)
+    _credit(db, org, date(2026, 11, 2), 10, 1.5, xero_contact_id=contact.xero_contact_id)
+    _credit(db, org, day, 7, 1.05, xero_contact_id=other.xero_contact_id)  # same name, another customer
+    _credit(db, org, day, 5, 0.75)  # no customer
     db.commit()
     repo = XeroInvoiceRepository(db)
 
-    (customer_month,) = repo.monthly_sales_totals_for_contact(contact.id, org.id)
-    (org_month,) = repo.monthly_sales_totals(org.id, months=1)
+    months = repo.monthly_sales_totals_for_contact(contact.id, org.id)
+    october_only = repo.monthly_sales_totals_for_contact(
+        contact.id, org.id, start_date=date(2026, 10, 1), end_date=date(2026, 11, 1)
+    )
+    org_months = {row["month"]: row["total"] for row in repo.monthly_sales_totals(org.id, months=2)}
 
-    assert (customer_month["month"], customer_month["total"]) == ("2026-10", "100.00")
-    assert org_month["total"] == "80.00"
+    assert [(row["month"], row["total"], row["invoice_count"]) for row in months] == [
+        ("2026-10", "80.00", 1),
+        ("2026-11", "-10.00", 0),
+    ]
+    assert [(row["month"], row["total"]) for row in october_only] == [("2026-10", "80.00")]
+    assert org_months == {"2026-10": "68.00", "2026-11": "-10.00"}
 
 
 def test_ac_s1_amounts_are_two_decimal_strings_rounded_half_up():

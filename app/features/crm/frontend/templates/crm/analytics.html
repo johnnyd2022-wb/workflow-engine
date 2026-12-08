@@ -116,7 +116,7 @@
     <div class="workspace-columns">
       <section class="workspace-card" aria-labelledby="analytics-top-title">
         <h2 id="analytics-top-title">Top customers</h2>
-        <p class="workspace-caption">By total invoiced revenue.</p>
+        <p class="workspace-caption">By invoice revenue, ex GST, credit notes taken off.<span x-show="breakdownNotConverted() > 0" x-cloak x-text="' ' + breakdownNotConverted() + (breakdownNotConverted() === 1 ? ' document' : ' documents') + ' in another currency not included.'"></span></p>
         <div class="sales-analytics__body">
           <div x-show="loadingBreakdown"><template x-for="i in 5" :key="i"><div class="crm-skeleton" style="height:36px; border-radius:6px; margin-bottom:8px;"></div></template></div>
           <p class="sales-analytics__empty" x-show="!loadingBreakdown && breakdown.length === 0" x-cloak>No authorised sales yet.</p>
@@ -246,6 +246,7 @@ function crmAnalytics() {
     monthsBack: 12,
     salesData: [],
     breakdown: [],
+    breakdownRevenue: {},
     churnData: [],
     contactRows: [],
     contactSummary: {},
@@ -388,10 +389,15 @@ function crmAnalytics() {
       }
     },
 
+    breakdownNotConverted() {
+      return Number(this.breakdownRevenue.not_converted || 0);
+    },
+
     async loadBreakdown() {
       try {
         const data = await CRMAPI.getCustomerBreakdown(50);
         this.breakdown = data.customers || [];
+        this.breakdownRevenue = data.revenue || {};
       } catch (e) {
         this.error = e.message || 'Failed to load customer breakdown.';
       } finally {

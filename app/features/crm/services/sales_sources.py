@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from types import SimpleNamespace
 from typing import Protocol
 from uuid import UUID
 
@@ -310,6 +311,85 @@ class RevenueTotal:
             "not_converted": self.not_converted,
             "ex_gst_unknown": self.ex_gst_unknown,
         }
+
+
+def invoice_line_amounts(line, inclusive: bool | None) -> tuple[Decimal | None, Decimal | None]:
+    """``(ex GST, GST-inclusive)`` of one invoice line, in the invoice's currency.
+
+    Ex GST is ``_ex_gst`` (the rule margins use). The GST-inclusive figure is the line as entered when
+    the lines were tax-inclusive, the line plus its tax otherwise, so a whole invoice's lines add up to
+    Xero's ``total``."""
+    amount = _decimal(line.line_amount)
+    if amount is None:
+        return None, None
+    return _ex_gst(line, inclusive), amount if inclusive else amount + (_decimal(line.tax_amount) or Decimal("0"))
+
+
+def credit_line_amounts(
+    *, line_key: str, line_amount, note_total, raw_fields: dict | None, current_lines: dict
+) -> tuple[Decimal | None, Decimal | None]:
+    """``(ex GST, GST-inclusive)`` of one credit-note line, in the note's currency.
+
+    Credit-note lines keep no tax column: their tax is in the note's ``raw_fields`` snapshot
+    (``line_tax_amounts``), keyed like the line. ``current_lines`` maps each current line's key to its
+    amount, used when the snapshot has no ``line_amounts``. Whether the lines were tax-inclusive is read
+    from the note's totals as for an invoice. A tax-inclusive line whose tax isn't known is unknown ex GST
+    (None), never the GST-inclusive amount; with one line, the note's tax is that line's."""
+    raw = raw_fields or {}
+    amount = _decimal(line_amount)
+    if amount is None:
+        return None, None
+    amounts = raw.get("line_amounts") or current_lines
+    inclusive = _tax_inclusive(
+        SimpleNamespace(sub_total=raw.get("sub_total"), total=note_total),
+        [SimpleNamespace(line_amount=a) for a in amounts.values()],
+    )
+    tax = (raw.get("line_tax_amounts") or {}).get(line_key)
+    if tax is None and len(amounts) == 1:
+        tax = raw.get("total_tax")
+    tax = _decimal(tax)
+    if inclusive:
+        return (None if tax is None else amount - tax), amount
+    return amount, amount + (tax or Decimal("0"))
+
+
+@dataclass
+class LineRevenue:
+    """Revenue of a group of invoice and credit-note lines (a product, a customer's product) by the
+    rule ``RevenueTotal`` applies to whole documents: ex GST, base currency, credit lines taken off.
+
+    A foreign-currency line is never added to ``revenue``; its document is counted once in
+    ``not_converted``. A line whose ex-GST amount can't be told is not added either; its document is
+    counted in ``ex_gst_unknown``. Units sold (``quantity``) count in any currency, invoices only: a
+    credit note may be a price adjustment, not a return. ``invoiced_inc_gst`` is the old figure."""
+
+    currency: str
+    revenue: Decimal = Decimal("0")
+    invoiced_inc_gst: Decimal = Decimal("0")
+    quantity: Decimal = Decimal("0")
+    invoice_ids: set = field(default_factory=set)
+    foreign_documents: set = field(default_factory=set)
+    unknown_documents: set = field(default_factory=set)
+
+    def add(self, *, document_id, ex_gst, inc_gst, currency, quantity=None, credit: bool = False) -> None:
+        sign = -1 if credit else 1
+        if not credit:
+            self.invoice_ids.add(document_id)
+            self.quantity += _decimal(quantity) or Decimal("0")
+        if inc_gst is not None:
+            self.invoiced_inc_gst += sign * inc_gst
+        if currency and currency.upper() != self.currency:
+            self.foreign_documents.add(document_id)
+            return
+        if ex_gst is None:
+            self.unknown_documents.add(document_id)
+            return
+        self.revenue += sign * ex_gst
+
+
+def money_float(value: Decimal) -> float:
+    """A 2-dp revenue figure as a float, for the ranking APIs that have always returned numbers."""
+    return float(value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
 SALES_SOURCES: dict[str, SalesSource] = {"xero": XeroSalesSource()}

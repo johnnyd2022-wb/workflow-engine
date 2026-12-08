@@ -385,6 +385,162 @@ class XeroInvoiceRepository:
                 )
         return buckets
 
+    def revenue_basis(self, org_id: UUID, start_date: date | None = None, end_date: date | None = None) -> dict:
+        """The rule's figures for a window (or all time): what the rankings beside it add up to.
+
+        Rankings report it so the documents they couldn't add (``not_converted``, ``ex_gst_unknown``)
+        are shown beside them, never folded in silently."""
+        from app.features.crm.services.sales_sources import RevenueTotal, base_currency
+
+        filters, credit_filters = [], []
+        if start_date:
+            filters.append(XeroInvoice.date >= start_date)
+            credit_filters.append(XeroCreditNote.date >= start_date)
+        if end_date:
+            filters.append(XeroInvoice.date < end_date)
+            credit_filters.append(XeroCreditNote.date < end_date)
+        buckets = self._revenue_by(org_id, lambda _day: "window", *filters, credit_filters=tuple(credit_filters))
+        window = buckets.get("window") or RevenueTotal(currency=base_currency(self.db, org_id))
+        return window.as_json()
+
+    def _line_revenue(
+        self,
+        org_id: UUID,
+        key,
+        *,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        contact_id: UUID | None = None,
+        by_customer: bool = False,
+    ) -> dict:
+        """Invoice and credit-note lines grouped by ``key(line)`` into ``LineRevenue`` (the X1 rule).
+
+        Authorised and paid sales invoices and credit notes dated in [start, end). A credit note belongs
+        to a customer through its Xero ContactID (``xero_contacts.xero_contact_id``), never its contact
+        name. ``by_customer`` (or ``contact_id``) leaves out documents with no known customer. Each line
+        passed to ``key`` carries ``contact_id``, ``contact_name``, ``item_code``, ``description`` and
+        ``document_id``."""
+        from types import SimpleNamespace
+
+        from app.features.crm.models.xero_contact import XeroContact
+        from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
+        from app.features.crm.services.sales_sources import (
+            LineRevenue,
+            _tax_inclusive,
+            base_currency,
+            credit_line_amounts,
+            invoice_line_amounts,
+        )
+
+        currency = base_currency(self.db, org_id)
+        need_contact = by_customer or contact_id is not None
+        groups: dict = {}
+
+        def add(line, **amounts):
+            k = key(line)
+            if k not in groups:
+                groups[k] = LineRevenue(currency=currency)
+            groups[k].add(document_id=line.document_id, **amounts)
+
+        invoice_contact = (XeroContact.org_id == XeroInvoice.org_id) & (XeroContact.id == XeroInvoice.contact_id)
+        q = (
+            self.db.query(
+                XeroInvoice.id.label("document_id"),
+                XeroInvoice.sub_total,
+                XeroInvoice.total,
+                XeroInvoice.currency_code,
+                XeroContact.id.label("contact_id"),
+                XeroContact.name.label("contact_name"),
+                XeroInvoiceLineItem.item_code,
+                XeroInvoiceLineItem.description,
+                XeroInvoiceLineItem.quantity,
+                XeroInvoiceLineItem.line_amount,
+                XeroInvoiceLineItem.tax_amount,
+            )
+            .join(
+                XeroInvoiceLineItem,
+                (XeroInvoiceLineItem.org_id == XeroInvoice.org_id) & (XeroInvoiceLineItem.invoice_id == XeroInvoice.id),
+            )
+            .filter(
+                XeroInvoice.org_id == org_id,
+                XeroInvoice.invoice_type == "ACCREC",
+                XeroInvoice.status.in_(["AUTHORISED", "PAID"]),
+            )
+        )
+        q = q.join(XeroContact, invoice_contact) if need_contact else q.outerjoin(XeroContact, invoice_contact)
+        if contact_id is not None:
+            q = q.filter(XeroInvoice.contact_id == contact_id)
+        if start_date:
+            q = q.filter(XeroInvoice.date >= start_date)
+        if end_date:
+            q = q.filter(XeroInvoice.date < end_date)
+        by_invoice: dict = {}
+        for row in q.all():
+            by_invoice.setdefault(row.document_id, []).append(row)
+        for rows in by_invoice.values():
+            inclusive = _tax_inclusive(rows[0], rows)  # the invoice's lines are all here: date is per invoice
+            for row in rows:
+                ex_gst, inc_gst = invoice_line_amounts(row, inclusive)
+                add(row, ex_gst=ex_gst, inc_gst=inc_gst, currency=row.currency_code, quantity=row.quantity)
+
+        note_contact = (XeroContact.org_id == XeroCreditNote.org_id) & (
+            XeroContact.xero_contact_id == XeroCreditNote.xero_contact_id
+        )
+        q = (
+            self.db.query(
+                XeroCreditNote.id.label("document_id"),
+                XeroCreditNote.total.label("note_total"),
+                XeroCreditNote.currency,
+                XeroCreditNote.raw_fields,
+                XeroContact.id.label("contact_id"),
+                XeroContact.name.label("contact_name"),
+                XeroCreditNoteLine.line_key,
+                XeroCreditNoteLine.item_code,
+                XeroCreditNoteLine.description,
+                XeroCreditNoteLine.line_amount,
+            )
+            .join(
+                XeroCreditNoteLine,
+                (XeroCreditNoteLine.org_id == XeroCreditNote.org_id)
+                & (XeroCreditNoteLine.credit_note_id == XeroCreditNote.id),
+            )
+            .filter(
+                XeroCreditNote.org_id == org_id,
+                XeroCreditNote.status.in_(["AUTHORISED", "PAID"]),
+                XeroCreditNote.date.isnot(None),
+                XeroCreditNoteLine.is_current.is_(True),
+            )
+        )
+        q = q.join(XeroContact, note_contact) if need_contact else q.outerjoin(XeroContact, note_contact)
+        if contact_id is not None:
+            q = q.filter(XeroContact.id == contact_id)
+        if start_date:
+            q = q.filter(XeroCreditNote.date >= start_date)
+        if end_date:
+            q = q.filter(XeroCreditNote.date < end_date)
+        by_note: dict = {}
+        for row in q.all():
+            by_note.setdefault(row.document_id, []).append(row)
+        for rows in by_note.values():
+            current = {row.line_key: row.line_amount for row in rows}
+            for row in rows:
+                ex_gst, inc_gst = credit_line_amounts(
+                    line_key=row.line_key,
+                    line_amount=row.line_amount,
+                    note_total=row.note_total,
+                    raw_fields=row.raw_fields,
+                    current_lines=current,
+                )
+                line = SimpleNamespace(
+                    document_id=row.document_id,
+                    contact_id=row.contact_id,
+                    contact_name=row.contact_name,
+                    item_code=row.item_code,
+                    description=row.description,
+                )
+                add(line, ex_gst=ex_gst, inc_gst=inc_gst, currency=row.currency, credit=True)
+        return groups
+
     def home_revenue(
         self, org_id: UUID, previous_start: date, month_start: date, next_start: date, today: date
     ) -> tuple[dict, list[dict]]:
@@ -509,63 +665,34 @@ class XeroInvoiceRepository:
         *,
         contact_id: UUID | None = None,
     ) -> list[dict]:
-        total_revenue_expr = func.sum(XeroInvoiceLineItem.line_amount)
-        q = (
-            self.db.query(
-                XeroInvoiceLineItem.item_code,
-                XeroInvoiceLineItem.description,
-                func.sum(XeroInvoiceLineItem.quantity).label("total_qty"),
-                total_revenue_expr.label("total_revenue"),
-            )
-            .join(XeroInvoice, XeroInvoiceLineItem.invoice_id == XeroInvoice.id)
-            .filter(
-                XeroInvoice.org_id == org_id,
-                XeroInvoiceLineItem.org_id == org_id,
-                XeroInvoice.invoice_type == "ACCREC",
-                XeroInvoice.status.in_(["AUTHORISED", "PAID"]),
-            )
+        """Line revenue per Xero item (code and description), by the X1 rule: ex GST, base currency,
+        credit-note lines taken off. ``invoiced_inc_gst`` keeps the old GST-inclusive figure."""
+        groups = self._line_revenue(
+            org_id,
+            lambda line: (line.item_code, line.description),
+            start_date=start_date,
+            end_date=end_date,
+            contact_id=contact_id,
         )
-        if contact_id is not None:
-            q = q.filter(XeroInvoice.contact_id == contact_id)
-        if start_date:
-            q = q.filter(XeroInvoice.date >= start_date)
-        if end_date:
-            q = q.filter(XeroInvoice.date < end_date)
-
-        order_expr = total_revenue_expr.desc().nulls_last() if descending else total_revenue_expr.asc().nulls_last()
-        q = q.group_by(XeroInvoiceLineItem.item_code, XeroInvoiceLineItem.description).order_by(order_expr)
+        rows = _ranked(groups, descending, lambda k: ((k[1] or "").casefold(), (k[0] or "").casefold()))
         if limit is not None:
-            q = q.limit(limit)
-        rows = q.all()
+            rows = rows[:limit]
         return [
-            {
-                "item_code": row.item_code,
-                "description": row.description,
-                "total_qty": float(row.total_qty or 0),
-                "total_revenue": float(row.total_revenue or 0),
-            }
-            for row in rows
+            {"item_code": item_code, "description": description, **_line_figures(line)}
+            for (item_code, description), line in rows
         ]
 
     def product_sales_summary(self, org_id: UUID) -> dict:
-        """Totals for every authorised customer-sales line, independent of a ranked view."""
-        row = (
-            self.db.query(
-                func.sum(XeroInvoiceLineItem.quantity).label("total_qty"),
-                func.sum(XeroInvoiceLineItem.line_amount).label("total_revenue"),
-            )
-            .join(XeroInvoice, XeroInvoiceLineItem.invoice_id == XeroInvoice.id)
-            .filter(
-                XeroInvoice.org_id == org_id,
-                XeroInvoiceLineItem.org_id == org_id,
-                XeroInvoice.invoice_type == "ACCREC",
-                XeroInvoice.status.in_(["AUTHORISED", "PAID"]),
-            )
-            .one()
-        )
+        """Totals for every authorised customer-sales line, independent of a ranked view: units sold
+        and line revenue by the X1 rule (ex GST, base currency, credit-note lines taken off)."""
+        from app.features.crm.services.sales_sources import LineRevenue, base_currency
+
+        groups = self._line_revenue(org_id, lambda _line: "all")
+        total = groups.get("all") or LineRevenue(currency=base_currency(self.db, org_id))
         return {
-            "total_qty": float(row.total_qty or 0),
-            "total_revenue": float(row.total_revenue or 0),
+            "total_qty": float(total.quantity),
+            "total_revenue": _money_float(total.revenue),
+            "invoiced_inc_gst": _money_float(total.invoiced_inc_gst),
         }
 
     def monthly_sales_totals(self, org_id: UUID, months: int = 12) -> list[dict]:
@@ -591,14 +718,31 @@ class XeroInvoiceRepository:
         start_date: date | None = None,
         end_date: date | None = None,
     ) -> list[dict]:
-        """One customer's monthly invoice revenue, oldest first, by the same rule. Credit notes carry
-        no contact id here, so (as before) they are not taken off a customer's months."""
+        """One customer's monthly invoice revenue, oldest first, by the same rule. A credit note comes
+        off the customer its Xero ContactID names (``xero_contacts.xero_contact_id``), in its own month;
+        a customer with no Xero ContactID has no credit notes."""
+        from app.features.crm.models.xero_contact import XeroContact
+
         filters = [XeroInvoice.contact_id == contact_id]
+        xero_contact_id = (
+            self.db.query(XeroContact.xero_contact_id)
+            .filter(XeroContact.org_id == org_id, XeroContact.id == contact_id)
+            .scalar()
+        )
+        credit_filters = [XeroCreditNote.xero_contact_id == xero_contact_id]
         if start_date:
             filters.append(XeroInvoice.date >= start_date)
+            credit_filters.append(XeroCreditNote.date >= start_date)
         if end_date:
             filters.append(XeroInvoice.date < end_date)
-        buckets = self._revenue_by(org_id, lambda day: day.strftime("%Y-%m"), *filters, credits=False)
+            credit_filters.append(XeroCreditNote.date < end_date)
+        buckets = self._revenue_by(
+            org_id,
+            lambda day: day.strftime("%Y-%m"),
+            *filters,
+            credits=xero_contact_id is not None,
+            credit_filters=tuple(credit_filters),
+        )
         return [{"month": month, **buckets[month].as_json()} for month in sorted(buckets)]
 
     def customer_sales_breakdown(
@@ -609,40 +753,94 @@ class XeroInvoiceRepository:
         end_date: date | None = None,
         descending: bool = True,
     ) -> list[dict]:
-        """Per-contact sales totals."""
+        """Per-customer invoice revenue by the X1 rule (``RevenueTotal``): ex GST, base currency, the
+        customer's credit notes (matched by Xero ContactID) taken off. ``total`` is a 2-dp float, as this
+        has always returned; ``invoiced_inc_gst`` keeps the old figure (Xero totals, every currency)."""
         from app.features.crm.models.xero_contact import XeroContact
+        from app.features.crm.services.sales_sources import RevenueTotal, base_currency
 
-        total_expr = func.sum(XeroInvoice.total)
-        q = (
+        currency = base_currency(self.db, org_id)
+        customers: dict = {}
+
+        def customer(contact_id, name) -> dict:
+            if contact_id not in customers:
+                customers[contact_id] = {"name": name, "revenue": RevenueTotal(currency=currency), "last": None}
+            return customers[contact_id]
+
+        invoices = (
             self.db.query(
                 XeroInvoice.contact_id,
-                XeroContact.name.label("contact_name"),
-                total_expr.label("total"),
-                func.count(XeroInvoice.id).label("invoice_count"),
-                func.max(XeroInvoice.date).label("last_invoice_date"),
+                XeroContact.name,
+                XeroInvoice.date,
+                XeroInvoice.sub_total,
+                XeroInvoice.total,
+                XeroInvoice.total_tax,
+                XeroInvoice.currency_code,
             )
-            .join(XeroContact, XeroInvoice.contact_id == XeroContact.id)
+            .join(XeroContact, (XeroContact.org_id == XeroInvoice.org_id) & (XeroContact.id == XeroInvoice.contact_id))
             .filter(
                 XeroInvoice.org_id == org_id,
                 XeroInvoice.invoice_type == "ACCREC",
                 XeroInvoice.status.in_(["AUTHORISED", "PAID"]),
             )
         )
+        notes = (
+            self.db.query(
+                XeroContact.id,
+                XeroContact.name,
+                XeroCreditNote.total,
+                XeroCreditNote.currency,
+                XeroCreditNote.raw_fields,
+            )
+            .join(
+                XeroContact,
+                (XeroContact.org_id == XeroCreditNote.org_id)
+                & (XeroContact.xero_contact_id == XeroCreditNote.xero_contact_id),
+            )
+            .filter(
+                XeroCreditNote.org_id == org_id,
+                XeroCreditNote.status.in_(["AUTHORISED", "PAID"]),
+                XeroCreditNote.date.isnot(None),
+            )
+        )
         if start_date:
-            q = q.filter(XeroInvoice.date >= start_date)
+            invoices = invoices.filter(XeroInvoice.date >= start_date)
+            notes = notes.filter(XeroCreditNote.date >= start_date)
         if end_date:
-            q = q.filter(XeroInvoice.date < end_date)
-        order_expr = total_expr.desc().nulls_last() if descending else total_expr.asc().nulls_last()
-        rows = q.group_by(XeroInvoice.contact_id, XeroContact.name).order_by(order_expr).limit(top_n).all()
+            invoices = invoices.filter(XeroInvoice.date < end_date)
+            notes = notes.filter(XeroCreditNote.date < end_date)
+        for row in invoices.all():
+            entry = customer(row.contact_id, row.name)
+            entry["revenue"].add(
+                sub_total=row.sub_total, total=row.total, total_tax=row.total_tax, currency=row.currency_code
+            )
+            if row.date and (entry["last"] is None or row.date > entry["last"]):
+                entry["last"] = row.date
+        for row in notes.all():
+            raw = row.raw_fields or {}
+            customer(row.id, row.name)["revenue"].add(
+                sub_total=raw.get("sub_total"),
+                total=row.total,
+                total_tax=raw.get("total_tax"),
+                currency=row.currency,
+                credit=True,
+            )
+
+        # Names break ties for display order only; the customer is its id.
+        ordered = sorted(customers.items(), key=lambda item: ((item[1]["name"] or "").casefold(), str(item[0])))
+        ordered.sort(key=lambda item: item[1]["revenue"].revenue, reverse=descending)
         return [
             {
-                "contact_id": str(row.contact_id),
-                "contact_name": row.contact_name,
-                "total": float(row.total or 0),
-                "invoice_count": row.invoice_count,
-                "last_invoice_date": row.last_invoice_date.isoformat() if row.last_invoice_date else None,
+                "contact_id": str(contact_id),
+                "contact_name": entry["name"],
+                "total": _money_float(entry["revenue"].revenue),
+                "invoiced_inc_gst": _money_float(entry["revenue"].invoiced_inc_gst),
+                "invoice_count": entry["revenue"].invoice_count,
+                "not_converted": entry["revenue"].not_converted,
+                "ex_gst_unknown": entry["revenue"].ex_gst_unknown,
+                "last_invoice_date": entry["last"].isoformat() if entry["last"] else None,
             }
-            for row in rows
+            for contact_id, entry in ordered[:top_n]
         ]
 
     def authorised_customer_count(self, org_id: UUID) -> int:
@@ -668,56 +866,33 @@ class XeroInvoiceRepository:
         *,
         include_invoice_ids: bool = False,
     ) -> list[dict]:
-        from app.features.crm.models.xero_contact import XeroContact
-
-        revenue_expr = func.sum(XeroInvoiceLineItem.line_amount)
-        q = (
-            self.db.query(
-                XeroInvoice.contact_id,
-                XeroContact.name.label("contact_name"),
-                XeroInvoiceLineItem.item_code,
-                XeroInvoiceLineItem.description,
-                func.sum(XeroInvoiceLineItem.quantity).label("total_qty"),
-                revenue_expr.label("total_revenue"),
-                func.count(func.distinct(XeroInvoice.id)).label("invoice_count"),
-            )
-            .join(XeroInvoice, XeroInvoiceLineItem.invoice_id == XeroInvoice.id)
-            .join(XeroContact, XeroInvoice.contact_id == XeroContact.id)
-            .filter(
-                XeroInvoice.org_id == org_id,
-                XeroInvoiceLineItem.org_id == org_id,
-                XeroInvoice.invoice_type == "ACCREC",
-                XeroInvoice.status.in_(["AUTHORISED", "PAID"]),
-            )
+        """Line revenue per customer and Xero item by the X1 rule, as ``top_products``. A credit note
+        counts against the customer its Xero ContactID names; one with no known customer is left out."""
+        groups = self._line_revenue(
+            org_id,
+            lambda line: (line.contact_id, line.contact_name, line.item_code, line.description),
+            start_date=start_date,
+            end_date=end_date,
+            by_customer=True,
         )
-        if include_invoice_ids:
-            q = q.add_columns(func.array_agg(func.distinct(XeroInvoice.id)).label("invoice_ids"))
-        if start_date:
-            q = q.filter(XeroInvoice.date >= start_date)
-        if end_date:
-            q = q.filter(XeroInvoice.date < end_date)
-        order_expr = revenue_expr.desc().nulls_last() if descending else revenue_expr.asc().nulls_last()
-        q = q.group_by(
-            XeroInvoice.contact_id,
-            XeroContact.name,
-            XeroInvoiceLineItem.item_code,
-            XeroInvoiceLineItem.description,
-        ).order_by(order_expr)
+        rows = _ranked(
+            groups,
+            descending,
+            lambda k: ((k[1] or "").casefold(), str(k[0]), (k[3] or "").casefold(), (k[2] or "").casefold()),
+        )
         if limit is not None:
-            q = q.limit(limit)
-        rows = q.all()
+            rows = rows[:limit]
         return [
             {
-                "contact_id": str(row.contact_id) if row.contact_id else None,
-                "contact_name": row.contact_name,
-                "item_code": row.item_code,
-                "description": row.description,
-                "total_qty": float(row.total_qty or 0),
-                "total_revenue": float(row.total_revenue or 0),
-                "invoice_count": int(row.invoice_count or 0),
-                **({"invoice_ids": row.invoice_ids} if include_invoice_ids else {}),
+                "contact_id": str(contact_id) if contact_id else None,
+                "contact_name": contact_name,
+                "item_code": item_code,
+                "description": description,
+                **_line_figures(line),
+                "invoice_count": len(line.invoice_ids),
+                **({"invoice_ids": sorted(line.invoice_ids, key=str)} if include_invoice_ids else {}),
             }
-            for row in rows
+            for (contact_id, contact_name, item_code, description), line in rows
         ]
 
     def churn_risk_data(self, org_id: UUID) -> list[dict]:
@@ -787,3 +962,24 @@ class XeroInvoiceRepository:
 
     def count_for_org(self, org_id: UUID) -> int:
         return self.db.query(XeroInvoice).filter(XeroInvoice.org_id == org_id).count()
+
+
+def _money_float(value) -> float:
+    from app.features.crm.services.sales_sources import money_float
+
+    return money_float(value)
+
+
+def _ranked(groups: dict, descending: bool, tie_key) -> list:
+    """``(key, LineRevenue)`` pairs by revenue; ``tie_key(key)`` orders equal revenue for display."""
+    ordered = sorted(groups.items(), key=lambda item: tie_key(item[0]))
+    ordered.sort(key=lambda item: item[1].revenue, reverse=descending)
+    return ordered
+
+
+def _line_figures(line) -> dict:
+    return {
+        "total_qty": float(line.quantity),
+        "total_revenue": _money_float(line.revenue),
+        "invoiced_inc_gst": _money_float(line.invoiced_inc_gst),
+    }

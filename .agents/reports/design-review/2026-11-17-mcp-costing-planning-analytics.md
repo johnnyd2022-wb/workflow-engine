@@ -157,7 +157,7 @@ measurement or a decision before it counts as a defect.
       roll-forward in its posting period. Reconcile that timing difference before changing either
       report's treatment of closed months.
 - **A3. Sales analytics has no spec.** Gap. Write the contract with worked numbers before calling monthly sales, customer breakdown or contact analytics authoritative.
-    - Status: fixed in !814 (`.agents/specs/sales-analytics.md`: the revenue rule with worked numbers, date basis and timezone, AC→test map). Monthly, daily, Home and a customer's months follow it. Customer breakdown, customer and product rankings do not yet (still GST-inclusive, unconverted): known gaps wb DR-A3-CUSTOMER-REVENUE and DR-A3-TODAY-TZ.
+    - Status: fixed in !814 (`.agents/specs/sales-analytics.md`: the revenue rule with worked numbers, date basis and timezone, AC→test map). Monthly, daily, Home and a customer's months follow it. Customer breakdown, customer and product rankings, top products and a customer's months follow it too (DR-A3-CUSTOMER-REVENUE). Open: DR-A3-TODAY-TZ.
 
 ## Production planning findings
 
