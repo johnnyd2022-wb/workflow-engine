@@ -88,3 +88,100 @@ test('Invoices tab fetches paginated history instead of stopping at five recent 
   assert.match(TEMPLATE, /x-text="invoiceRangeLabel"/);
   assert.match(TEMPLATE, /x-text="invoicePageLabel"/);
 });
+
+// --- CRM-INVOICE-UX (founder, 2026-12-08): the New invoice sheet is draft only and always shows its totals ---
+
+function makeInvoicePage() {
+  const sent = [];
+  const context = vm.createContext({
+    CRMAPI: { createCustomerInvoice: async (id, body) => { sent.push({ id, body }); return {}; } },
+    document: { getElementById: () => null, querySelector: () => null },
+    window: { dispatchEvent: () => {} },
+    CustomEvent: class { constructor(name) { this.type = name; } },
+    alert: (message) => { throw new Error(`unexpected alert: ${message}`); },
+    console,
+  });
+  vm.runInContext(SRC, context);
+  const page = context.crmCustomerDetail('contact-1');
+  page.$nextTick = (fn) => fn && fn();
+  page.applyInvoiceDueDateDefault = async () => {};
+  page.loadInvoices = async () => {};
+  return { page, sent };
+}
+
+test('the invoice sent to Xero carries no status: Biz-E only ever creates drafts', async () => {
+  const { page, sent } = makeInvoicePage();
+  page.resetInvoiceForm();
+  Object.assign(page.invoiceForm.line_items[0], { description: 'Harbour Gin 700 mL', quantity: 2, unit_amount: 42.5 });
+
+  await page.submitInvoice();
+
+  assert.equal(sent.length, 1);
+  assert.equal('invoice_status' in sent[0].body, false);
+  assert.equal(
+    JSON.stringify(sent[0].body.line_items.map((l) => [l.description, l.quantity, l.unit_amount])),
+    JSON.stringify([['Harbour Gin 700 mL', 2, 42.5]]),
+  );
+  // The sheet offers no status choice, and its button says what happens.
+  assert.doesNotMatch(TEMPLATE, /invoice_status|Create & Authorise|value="AUTHORISED"/);
+  assert.match(TEMPLATE, /'Save draft'/);
+});
+
+test('the sheet totals every line as it is typed, with GST only where the tax rate is known', () => {
+  const { page } = makeInvoicePage();
+  page.resetInvoiceForm();
+  page.addInvoiceLine();
+  page.addInvoiceLine();
+  const [gin, freight, stand] = page.invoiceForm.line_items;
+  Object.assign(gin, { description: 'Harbour Gin', quantity: 24, unit_amount: 42.5, tax_type: 'OUTPUT2' });
+  Object.assign(freight, { description: 'Freight', quantity: 1, unit_amount: 35, tax_type: 'NONE' });
+  Object.assign(stand, { description: 'Tasting stand', quantity: 1, unit_amount: 120 });
+
+  assert.equal(page.invoiceLineAmount(gin), 1020);
+  assert.equal(page.invoiceLineTaxLabel(gin), '+ GST');
+  assert.equal(page.invoiceLineTaxLabel(freight), 'No GST');
+  assert.equal(page.invoiceLineTaxLabel(stand), '');
+  assert.equal(page.previewInvoiceTotal, 1175);
+  assert.equal(page.previewInvoiceGstTotal, 153);
+  assert.equal(page.previewInvoiceGrandTotal, 1328);
+  assert.equal(page.invoiceHasUnknownTax, true); // the stand has no rate here: the note says Xero decides
+  assert.equal(page.invoiceLineCountLabel, '3 lines');
+});
+
+test('removing a line keeps the other lines with their own keys and values', () => {
+  const { page } = makeInvoicePage();
+  page.resetInvoiceForm();
+  page.addInvoiceLine();
+  page.addInvoiceLine();
+  page.invoiceForm.line_items.forEach((row, n) => { row.description = `Line ${n + 1}`; });
+  const keys = page.invoiceForm.line_items.map((row) => row.key);
+  assert.equal(new Set(keys).size, 3);
+
+  page.removeInvoiceLine(1);
+
+  assert.equal(
+    JSON.stringify(page.invoiceForm.line_items.map((row) => [row.key, row.description])),
+    JSON.stringify([[keys[0], 'Line 1'], [keys[2], 'Line 3']]),
+  );
+  page.removeInvoiceLine(0);
+  page.removeInvoiceLine(0);
+  assert.equal(page.invoiceForm.line_items.length, 1, 'the last line is replaced by a blank one, never none');
+  assert.equal(page.invoiceForm.line_items[0].description, '');
+});
+
+test('there is no way to authorise an invoice from the customer page', () => {
+  const { page } = makeInvoicePage();
+  assert.equal(typeof page.authoriseInvoice, 'undefined');
+  assert.equal(typeof page.canAuthoriseInvoice, 'undefined');
+  assert.doesNotMatch(TEMPLATE, /authoriseInvoice|canAuthoriseInvoice/);
+});
+
+test('an open invoice line reads as one sentence on a phone', () => {
+  const { page } = makeInvoicePage();
+  assert.equal(
+    page.lineItemSummary({ quantity: '24.0000', unit_amount: 42.5, item_code: 'HG-700', tax_type: 'OUTPUT2' }, 'NZD'),
+    '24 × $42.50 · HG-700 · GST 15%',
+  );
+  assert.equal(page.taxTypeLabel('SOMETHINGNEW'), 'SOMETHINGNEW');
+  assert.equal(page.taxTypeLabel(null), '—');
+});

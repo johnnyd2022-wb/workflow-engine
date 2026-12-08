@@ -4,7 +4,7 @@ wb XERO-BG-SYNC. Spec: `.agents/specs/xero_sync.md`. Plan: `.agents/plans/xero-s
 
 Every Xero sync runs in one standalone process, `uv run workflow xero worker`, in its own container
 `xero-sync-<env>` built from the app's image. No web request runs a sync: "Sync now", the first sync after
-connecting Xero, invoice create and authorise, and the costing historical purchases run only add a row to
+connecting Xero, invoice create, and the costing historical purchases run only add a row to
 `xero_sync_requests` and return. `tests/test_xero_sync_import_guard.py` fails if any route can import
 `XeroSyncService`.
 
@@ -35,7 +35,7 @@ connecting Xero, invoice create and authorise, and the costing historical purcha
 ## Turning it on in production
 
 Production ships with it **off**. Routine imports and web historical purchases pause. Invoice
-create/authorise and OAuth connect still perform their user-requested actions and queue no sync. The Xero status
+create and OAuth connect still perform their user-requested actions and queue no sync. The Xero status
 read still refreshes a near-expiry token. The operator command `workflow costing enable --history-from …`
 can still import historical purchases under the org lock.
 

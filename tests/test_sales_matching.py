@@ -388,20 +388,23 @@ def test_sale_nodes_carry_presold_and_review_status(world):
 
 @pytest.fixture
 def draft_invoice(world, monkeypatch):
-    """A draft invoice that Xero authorises. The stubbed sync does what the real one ends with:
-    reconcile every invoice against stock (XeroSyncService._sync_invoices)."""
-    from app.features.crm.services.xero_api_client import XeroAPIClient
+    """A draft invoice, as Biz-E creates them. Biz-E never authorises one (founder, 2026-12-08):
+    someone approves it in Xero, and the next sync brings it in. The stubbed sync does what the real
+    one does: take Xero's status for the invoice, then reconcile every invoice against stock
+    (XeroSyncService._sync_invoices)."""
     from app.features.crm.services.xero_sync_service import XeroSyncService
 
     inv, _line = world["invoice"](date(2026, 10, 25), "4")
     inv.status = "DRAFT"
     world["db"].commit()
-    monkeypatch.setattr(XeroAPIClient, "__init__", lambda self, db, org_id: None)
-    monkeypatch.setattr(
-        XeroAPIClient, "authorise_invoice", lambda self, xero_invoice_id: type("X", (), {"status": "AUTHORISED"})()
-    )
+    approved_in_xero = set()
+    inv.approve_in_xero = lambda: approved_in_xero.add(inv.id)
 
     def sync(self, org_id, triggered_by="manual"):
+        from app.features.crm.models.xero_invoice import XeroInvoice
+
+        for invoice_id in approved_in_xero:
+            self.db.get(XeroInvoice, invoice_id).status = "AUTHORISED"
         SalesTraceabilityService(self.db).reconcile_org(org_id)
         self.db.commit()
         return _ok_sync()
@@ -425,33 +428,41 @@ def _ok_sync(**counts):
 
 
 def _run_queued_syncs(world):
-    """Authorise and "Sync now" queue a sync (XERO-BG-SYNC); run what this org queued, as the worker would."""
+    """ "Sync now" and the hourly schedule queue a sync (XERO-BG-SYNC); run what this org queued, as the worker would."""
     from app.features.xero_sync.services.settings import XeroSyncSettings
     from app.features.xero_sync.services.worker import XeroSyncWorker
 
     return XeroSyncWorker(settings=XeroSyncSettings(enabled=True)).run_pending(org_ids=[world["org"].id])
 
 
-def test_in_fifo_mode_a_sales_person_authorising_an_invoice_takes_its_stock_off(world, draft_invoice):
+def _the_next_sync(world):
+    from app.features.xero_sync.services.queue import enqueue_sync
+
+    enqueue_sync(world["db"], world["org"].id, "incremental", triggered_by="scheduled")
+    world["db"].commit()
+    return _run_queued_syncs(world)
+
+
+def test_in_fifo_mode_an_invoice_approved_in_xero_takes_its_stock_off_on_the_next_sync(world, draft_invoice):
     world["mode"]("fifo")
     lot = world["lot"]("VAT40", 10, date(2026, 9, 1))
-    sales = world["login_as"]("sales")  # sales.record, no inventory.adjust
 
-    resp = sales.post(f"/api/crm/invoices/{draft_invoice.id}/authorise")
-    assert resp.status_code == 200, resp.get_json()
-    assert [o.status for o in _run_queued_syncs(world)] == ["done"]
+    assert [o.status for o in _the_next_sync(world)] == ["done"]
+    assert world["allocations"]() == [] and _stock(world, lot) == 10  # still a draft: nothing sold yet
+
+    draft_invoice.approve_in_xero()
+    assert [o.status for o in _the_next_sync(world)] == ["done"]
     (allocation,) = world["allocations"]()
     assert allocation.inventory_item_id == lot.id and Decimal(str(allocation.quantity)) == 4
     assert _stock(world, lot) == 6
 
 
-def test_in_manual_mode_authorising_leaves_stock_until_someone_with_stock_access_picks(world, draft_invoice):
+def test_in_manual_mode_an_approved_invoice_leaves_stock_until_someone_with_stock_access_picks(world, draft_invoice):
     world["mode"]("manual")
     lot = world["lot"]("VAT40", 10, date(2026, 9, 1))
-    sales = world["login_as"]("sales")
 
-    assert sales.post(f"/api/crm/invoices/{draft_invoice.id}/authorise").status_code == 200
-    _run_queued_syncs(world)
+    draft_invoice.approve_in_xero()
+    _the_next_sync(world)
     assert world["allocations"]() == [] and _stock(world, lot) == 10
     queue = world["client"].get("/api/crm/matching").get_json()
     assert [row["invoice_id"] for row in queue["to_assign"]] == [draft_invoice.xero_invoice_id]
@@ -531,8 +542,8 @@ def test_a_save_that_leaves_out_the_mode_keeps_it(world):
 
 
 def test_in_fifo_mode_a_manual_xero_sync_under_sales_manage_applies_authorised_sales(world, monkeypatch):
-    """e085bb41, decided: a sync only brings in sales Xero already holds, and applies them to stock
-    as authorising does under sales.record (GL-S01). It is not a stock permission of its own."""
+    """e085bb41, decided: a sync only brings in sales Xero already holds, and applies the authorised
+    ones to stock (GL-S01). It is not a stock permission of its own."""
     from types import SimpleNamespace
 
     from app.features.crm.services.xero_sync_service import XeroSyncService

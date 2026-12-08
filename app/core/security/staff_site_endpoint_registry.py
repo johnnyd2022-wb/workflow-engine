@@ -243,7 +243,6 @@ ENDPOINT_COVERAGE = {
     ("core.update_step", "PUT"): "blocked",
     ("crm.crm_api.assign_matching_line", "POST"): "blocked",
     ("crm.crm_api.assign_task_lane", "PUT"): "blocked",
-    ("crm.crm_api.authorise_invoice", "POST"): "blocked",
     ("crm.crm_api.churn_risk", "GET"): "blocked",
     ("crm.crm_api.customer_contact", "GET"): "blocked",
     ("crm.crm_api.customer_import", "POST"): "blocked",

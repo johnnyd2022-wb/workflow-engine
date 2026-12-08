@@ -42,17 +42,19 @@ PERMISSIONS: dict[str, str] = {
     "inventory.view": "See stock on hand, suppliers and traceability",
     "inventory.adjust": "Receive, edit, adjust and remove stock; manage suppliers",
     "sales.view": "See customers, invoices and revenue",
-    # GL-S01 (founder, 2026-10-26): with FIFO matching, a sale always takes its stock off, so
-    # authorising an invoice reduces stock under sales.record alone. Choosing the batch by hand
-    # or re-running matching moves stock on purpose and also needs inventory.adjust.
+    # GL-S01 (founder, 2026-10-26): with FIFO matching, a sale always takes its stock off once the
+    # invoice is authorised. Biz-E creates invoices as drafts only and never authorises them
+    # (CRM-INVOICE-UX, founder 2026-12-08): that is done in Xero, and the next sync applies it.
+    # Choosing the batch by hand or re-running matching moves stock on purpose and also needs
+    # inventory.adjust.
     "sales.record": (
-        "Add customers, notes and tasks; edit customer details; create and authorise invoices "
-        "(with FIFO matching, an authorised invoice takes its stock off the oldest batches)"
+        "Add customers, notes and tasks; edit customer details; create draft invoices "
+        "(with FIFO matching, an invoice authorised in Xero takes its stock off the oldest batches)"
     ),
     # SALES-PERM (2026-11-06, follows GL-S01): connecting Xero and syncing only bring in sales
-    # Xero already holds, and a sync applies them to stock exactly as authorising does under
-    # sales.record. Changing the matching mode decides whether waiting sales take stock, so it
-    # also needs inventory.adjust (checked in the traceability-config route).
+    # Xero already holds, and a sync applies authorised ones to stock (GL-S01). Changing the
+    # matching mode decides whether waiting sales take stock, so it also needs inventory.adjust
+    # (checked in the traceability-config route).
     "sales.manage": (
         "Connect Xero and sync, map products, configure sales traceability "
         "(a sync applies authorised sales to stock; changing the matching mode also needs inventory.adjust)"
