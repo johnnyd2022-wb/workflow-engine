@@ -25,7 +25,7 @@ SPACED_ID = (
 
 def conversion_lines() -> list[str]:
     """The relevant_tests shell lines that rewrite the target files, in the order they run."""
-    text = (ROOT / ".gitlab-ci.yml").read_text()
+    text = (ROOT / "ci" / "pipeline.yml").read_text()
     job = text[text.index("\nrelevant_tests:") : text.index("\nmr_e2e:")]
     return [
         line.strip()
@@ -56,7 +56,7 @@ def test_path_rules_output_still_becomes_one_target_per_line(tmp_path):
 
 
 def test_job_runtime_gates_follow_the_final_tia_targets(tmp_path):
-    text = (ROOT / ".gitlab-ci.yml").read_text()
+    text = (ROOT / "ci" / "pipeline.yml").read_text()
     job = text[text.index("\nrelevant_tests:") : text.index("\nmr_e2e:")]
     (tmp_path / "relevant-pytest-targets").write_text(
         "tests/test_ci_health.py\ntests/e2e/test_session_expiry.py::test_expiry[with spaces]\n"

@@ -33,6 +33,11 @@ Cross-check three places that must agree: `app/config/`, `alembic.ini`/`migratio
 
 ## 1. Baseline pipeline (create or extend `.gitlab-ci.yml`)
 
+In biz-e the jobs live in the child pipeline `ci/pipeline.yml`; `.gitlab-ci.yml` only holds the
+trigger jobs that queue it (one MR pipeline and one main pipeline at a time). Add jobs to the
+child and follow its rule table in `docs/ci-one-pipeline.md`: a child never sees
+`merge_request_event`, so `only: merge_requests` silently drops the job.
+
 ```yaml
 stages: [lint, test, security, migrations, e2e]
 
