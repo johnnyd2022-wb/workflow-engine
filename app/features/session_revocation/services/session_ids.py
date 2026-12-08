@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 from flask import current_app, session
 
 from app.core.db.repositories.user_repo import UserRepository
+from app.core.realtime.control import disconnect_streams
 from app.core.security.tenant_scope import tenant_scope
 from app.features.session_revocation.repositories.revoked_session_repo import (
     RevokedAdminSessionRepository,
@@ -30,10 +31,21 @@ def parse_session_id(value) -> UUID | None:
 
 
 def revoke_current_session(db) -> None:
-    """Record the signed-in session in this request's cookie as ended. The caller clears the cookie.
+    """Record the signed-in session in this request's cookie as ended, and cut the person's open
+    Pulse streams. The caller clears the cookie.
 
     Commits, so the revocation holds even if a request that was already in flight writes the old
     cookie back after this response.
+
+    A Pulse stream is opened with a ticket, not the cookie, so refusing the cookie alone would leave
+    an open stream delivering for up to ``PULSE_MAX_STREAM_AGE`` (15 minutes; PULSE-LOGOUT-REVOKE).
+    The disconnect goes out only after the revocation has committed, so a stream that is cut asks
+    for a fresh ticket only once this session is refused. It is best effort: if it fails (Pulse's
+    queue full, say), the revocation still holds and logout still succeeds, and the stream ends at
+    its maximum age instead. Pulse knows a stream's user and org, not its session, so the person's
+    streams on other devices are cut too: their sessions are still valid, and they re-ticket and
+    resume from their last event without missing one. Pulse also refuses, for a ticket's lifetime,
+    a stream for this user and org whose ticket was minted before the cut.
     """
     session_id = parse_session_id(session.get(SESSION_ID_KEY))
     user_id = parse_session_id(session.get("user_id"))
@@ -46,6 +58,12 @@ def revoke_current_session(db) -> None:
             org_id, user_id, session_id, now, now + current_app.permanent_session_lifetime
         )
     db.commit()
+    try:
+        disconnect_streams(user_id=user_id, org_id=org_id, session=db)
+        db.commit()  # a NOTIFY is sent, or refused, at commit
+    except Exception:
+        db.rollback()
+        logger.warning("pulse_logout_disconnect_failed", user_id=str(user_id), org_id=str(org_id), exc_info=True)
 
 
 def load_session_user(db, user_id: UUID):
