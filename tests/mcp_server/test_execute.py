@@ -175,7 +175,7 @@ def test_ac26_a_list_the_app_returns_whole_is_cut_to_50_rows_with_a_note():
     assert any("50 of 130" in n for n in entry["notes"])
 
 
-def test_ac26_output_over_256_kb_is_truncated_with_a_note():
+def test_ac26_output_over_32_kb_is_truncated_with_a_note():
     big = [{"id": str(i), "text": "x" * 1500} for i in range(50)]
     routes = {
         "/api/core/holds": json_response(200, {"holds": big}),
@@ -188,9 +188,10 @@ def test_ac26_output_over_256_kb_is_truncated_with_a_note():
         ]
         result = mcp.execute("bza_x", *calls)
         assert not result.is_error, result.text
-    assert len(result.text.encode()) <= 256 * 1024 + 2048
-    assert any("256 KB" in n for n in result.data["notes"])
+    assert len(result.text.encode()) <= 32 * 1024, "design review M3: 32 KB, no slack"
     assert all(r["ok"] for r in result.results), "rows are left out; the calls still succeeded"
+    assert all(r["truncated"] is True for r in result.results)
+    assert all(any("32 KB" in n for n in r["notes"]) for r in result.results)
 
 
 def test_select_trims_the_result(world, mcp, admin_token):

@@ -5,7 +5,9 @@
   cursor (a string) or an offset into a list the app returns whole (an integer);
 * text people typed (names, notes) is passed through as data, but clipped so one giant note can't
   flood an assistant's context;
-* unknown stays unknown: nothing here turns ``null`` into ``0``.
+* unknown stays unknown: nothing here turns ``null`` into ``0``;
+* one tool result is at most ``MAX_RESULT_BYTES`` (32 KB) of JSON (design review M3);
+* an operation's compact shape (``x-bize.compact``) keeps the fields an assistant needs and drops the rest.
 """
 
 from __future__ import annotations
@@ -16,6 +18,8 @@ import json
 from typing import Any
 
 MAX_ROWS = 50
+# Design review M3: about 8-10k tokens. Every tool fits its own result under this; ``server`` refuses anything over.
+MAX_RESULT_BYTES = 32 * 1024
 MAX_TEXT = 2000
 MAX_NESTED = 50
 TRUNCATED = " …[truncated]"
@@ -109,3 +113,47 @@ def slice_page(rows: list, offset: int) -> tuple[list, int | None]:
     page = rows[offset : offset + MAX_ROWS]
     end = offset + MAX_ROWS
     return page, (end if end < len(rows) else None)
+
+
+# A shape: field name -> ``None`` (keep the value whole) or a nested shape (keep only those fields inside it).
+Shape = dict[str, "Shape | None"]
+
+
+def parse_shape(value: Any, depth: int = 0) -> Shape | None:
+    """``x-bize.compact`` as a shape, or ``None`` when it is absent or malformed (then results stay whole).
+
+    The overlay writes a shape as a list whose entries are a field name, or a mapping from field names to a
+    nested shape: ``[id, name, {steps: [step_number, name]}]``.
+    """
+    if not isinstance(value, list) or not value or depth > 6:
+        return None
+    shape: Shape = {}
+    for entry in value:
+        if isinstance(entry, str) and entry:
+            shape[entry] = None
+        elif isinstance(entry, dict) and entry:
+            for name, inner in entry.items():
+                nested = parse_shape(inner, depth + 1)
+                if not isinstance(name, str) or nested is None:
+                    return None
+                shape[name] = nested
+        else:
+            return None
+    return shape
+
+
+def project(value: Any, shape: Shape) -> Any:
+    """``value`` with only the fields ``shape`` names, applied to each element of a list.
+
+    A field the value does not have stays absent: it is never added as ``null`` or ``0``. A value that is not
+    an object or a list (``null``, a number) is returned as it is.
+    """
+    if isinstance(value, list):
+        return [project(item, shape) for item in value]
+    if not isinstance(value, dict):
+        return value
+    kept: dict[str, Any] = {}
+    for name, inner in shape.items():
+        if name in value:
+            kept[name] = value[name] if inner is None else project(value[name], inner)
+    return kept

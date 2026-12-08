@@ -14,6 +14,8 @@ from pathlib import Path
 import pytest
 
 from app.features.crm.models.xero_invoice import XeroInvoice
+from bize_mcp.select import compile_expression, evaluate
+from bize_mcp.shaping import MAX_RESULT_BYTES
 from tests.mcp_oauth.conftest import flask_app  # noqa: F401 - used by showcase_world
 from tests.mcp_server.support import FlaskTransport, Mcp, make_config
 from tests.openapi.seeds import SEEDS, showcase_world  # noqa: F401 - shared test data
@@ -254,6 +256,32 @@ def test_business_questions_find_the_operation_and_get_the_expected_answer(quest
     ).results[0]
     assert returned["ok"], returned
     answer = returned["data"]
+    if isinstance(answer, list) and all(isinstance(item, str) for item in answer):
+        answer = sorted(answer)
+    assert answer == question.expected
+
+
+@pytest.fixture(scope="module")
+def second_token(showcase_world):
+    """A second grant for the same admin: execute is limited to 30 a minute per grant."""
+    from tests.mcp_oauth.support import make_client, mint_grant
+
+    _grant, access, _refresh = mint_grant(showcase_world.db, showcase_world.admin, make_client(showcase_world.db))
+    return access
+
+
+@pytest.mark.parametrize("question", QUESTIONS, ids=lambda q: q.text)
+def test_business_questions_are_answered_by_the_compact_default(question, showcase_world, business_tools, second_token):
+    """Design review M3: what execute returns with no select still holds every answer, under 32 KB."""
+    harness, _ = business_tools
+    token = second_token
+    params = {**SEEDS[question.operation](showcase_world).params, **question.query}
+    params.update({name: showcase_world.ids[key] for name, key in question.seeded_params.items()})
+    result = harness.execute(token, {"id": "answer", "operation_id": question.operation, "params": params})
+    returned = result.results[0]
+    assert returned["ok"], returned
+    assert len(result.text.encode()) <= MAX_RESULT_BYTES
+    answer = evaluate(compile_expression(question.selection), returned["data"])
     if isinstance(answer, list) and all(isinstance(item, str) for item in answer):
         answer = sorted(answer)
     assert answer == question.expected

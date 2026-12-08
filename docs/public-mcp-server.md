@@ -10,8 +10,8 @@ database credentials and no app secrets (its one secret is the shared rate-limit
 | Tool | What it does |
 |---|---|
 | `discover` | Searches business knowledge (`docs/knowledge/*.md`) and the operations this person may run. Search takes up to 300 characters of `query`, a `domain` up to 60 characters, `kind` of `concepts`, `operations`, or `all` (default), and `limit` of 1–20 per result group (default 10). An empty query returns the overview and full topic list. |
-| `docs` | One concept’s full Markdown, or one operation’s description, parameter schemas, top-level response fields, related operations and example. Pass `include_response_schema: true` with an `operation_id` for the full response schema. |
-| `execute` | Runs 1–5 allowlisted `GET` operations. A later call may use an earlier result (`{"$from": "a", "path": "inventory_items[0].id"}`); `select` trims a result (fields, `[n]`, `[*]`, `{name: path}`). No code is run. |
+| `docs` | One concept’s full Markdown, or one operation’s description, parameter schemas, top-level response fields, `compact_shape`, related operations and example. Pass `include_response_schema: true` with an `operation_id` for the full response schema (left out, with a note, if it would push the result over 32 KB). |
+| `execute` | Runs 1–5 allowlisted `GET` operations. A later call may use an earlier result (`{"$from": "a", "path": "inventory_items[0].id"}`); `select` trims a result (fields, `[n]`, `[*]`, `{name: path}`); `full: true` returns every field instead of the operation's compact shape. No code is run. |
 
 The model works as discover → docs → execute → explain. Operations come from the app's OpenAPI document
 (`GET /api/openapi.json?audience=mcp`, fetched with the caller's own token and cached 5 minutes per
@@ -26,8 +26,22 @@ tool descriptions tell the model to use them rather than do arithmetic.
   encoded; only declared query parameters are sent. `limit` is always sent, at most 50.
 * The token goes only in the outbound `Authorization` header. No cookies are kept between callers and
   redirects are never followed. Output is also scrubbed of anything shaped like a token.
-* Limits: 5 calls, 10 s in total (5 s per call), 50 rows per list, 256 KB of output, 30 `execute` calls a
-  minute per caller (the app adds 120 requests a minute per grant).
+* Limits: 5 calls, 10 s in total (5 s per call), 50 rows per list, 32 KB of output per tool result, 30
+  `execute` calls a minute per caller (the app adds 120 requests a minute per grant).
+* **Output is at most 32 KB** (about 8–10k tokens; design review M3). Over it, `execute` drops whole rows
+  from the end of the biggest list, never part of a row, and says so on that result: `truncated: true`,
+  `returned: [{path, returned, total}]`, `has_more: true`, no `next_cursor` (it would skip the dropped rows),
+  and a note on how to see the rest (a smaller `limit` or `page_size`, a filter, `select`). Several big
+  results share the 32 KB rather than one being emptied. A result with no rows to drop is a `too_large`
+  error. `docs` stays under 32 KB too, and the server refuses whole any result that still would not.
+* **Compact shapes** (design review M3). A heavy operation declares `x-bize.compact` in the overlay: the
+  fields an assistant needs to answer (`[total_count, {inventory_items: [id, name, quantity, unit]}]`).
+  `execute` returns that shape by default and marks the result `shape: compact`; `full: true` on a call
+  returns every field, and `select` always reads the full result. A field the response lacks stays absent,
+  never `null`. The shape is MCP-only: the app's own responses are unchanged. The coverage check refuses a
+  shape naming a field the response schema does not document. The lots and batches lists, a batch, the
+  workflows list, invoices and the three traces have one; the to-sale trace leaves customer email, phone
+  and address to `full`.
 * List results include `total_count`, and inventory and invoice lists provide server-calculated totals
   for the whole filtered set. The totals are outside the row data and survive a `select` projection.
   Inventory totals describe on-hand quantities by stored unit. Invoice revenue covers authorised and
@@ -37,7 +51,8 @@ tool descriptions tell the model to use them rather than do arithmetic.
   which is false for the current calendar month or a future month. It measures calendar coverage.
   The `months` request parameter controls how many months with activity to return.
 * Trace, excise and stocktake reconciliation results are complete-or-fail. If a result exceeds the row
-  or output limit, `execute` returns `incomplete`, collection counts where available, and a link to
+  or output limit (judged on the shape that would be returned, so a compact trace can fit where the full
+  one would not), `execute` returns `incomplete`, collection counts where available, and a link to
   the relevant Biz-E page.
 * **Text from outside the organisation is marked, never rewritten** (design review S6). Customer and
   supplier names and invoice text come from Xero's contacts and bills, so anyone who can put text in Xero
