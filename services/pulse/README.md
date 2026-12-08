@@ -42,9 +42,12 @@ session it has since revoked, or answers `{"enabled": false}` when real time is 
 revoked session or the kill switch stops hearing hints within that window. To act at once, send a
 `pulse_control` NOTIFY: `uv run workflow pulse disconnect [--user <id>] [--org <id>]`
 (`app/core/realtime/control.py`), and every matching open stream gets `pulse.reauth` now.
+Logout sends one for the signed-out user. For the next 65 seconds (a ticket's lifetime plus clock
+skew) Pulse also refuses a matching stream whose ticket was issued in or before that second
+(`ticket_cut_off`), so a ticket minted just before the logout can't open a fresh stream after it.
 
 Refusals are JSON `{"error": "<code>"}`: 401 `ticket_*` (malformed, signature, claims, expired,
-not_yet_valid, lifetime, replayed), 403 `origin_not_allowed` or `topic_not_granted`, 429
+not_yet_valid, lifetime, replayed, cut_off), 403 `origin_not_allowed` or `topic_not_granted`, 429
 `user_connection_limit` or `ip_connection_limit`, 503 `unavailable` (process cap or shutting down).
 
 ## Configuration (environment only)
