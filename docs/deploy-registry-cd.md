@@ -56,7 +56,9 @@ Production has no CD: `scripts/run_prod.sh` runs `scripts/run_mcp.sh prod` itsel
 time is an enhancement, every page polls without it, so Pulse never changes the exit code: with no secret, a failed
 pull, a failed start or an unhealthy container, the job notes it and goes on (an unhealthy one is removed rather
 than left crash-looping). A Pulse that is up but not yet `LISTEN`ing is a warning naming `PULSE_DATABASE_URL`. A
-rollback passes no Pulse image, so `pulse-test` is left as it is.
+rollback passes no Pulse image, so `pulse-test` is left as it is. The image build is optional in the same way: if
+`docker_build_publish` cannot build or push `pulse:*`, it warns and the app still deploys (the Pulse pull then fails
+and `pulse-test` is left as it is).
 
 It starts only when both CI/CD variables exist (environment `test`): `PULSE_TICKET_SECRET_TEST` (32+ bytes, shared
 with the app, which gets it by name) and `PULSE_DATABASE_URL_TEST` (the DSN for its one `LISTEN` connection; URL-encode

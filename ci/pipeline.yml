@@ -1007,11 +1007,17 @@ docker_build_publish:
       docker push "$CI_REGISTRY_IMAGE/mcp:prod-$CI_COMMIT_SHORT_SHA"
       # Pulse, the real-time service (services/pulse/README.md): its own Go image, one build under two tags like
       # MCP. deploy_test starts pulse-test from the test tag; nothing deploys the prod tag yet.
-      docker build -f services/pulse/Dockerfile \
+      # Optional like pulse-test itself: a failed Pulse build or push (a Go or gcr.io base-image outage, a broken
+      # Dockerfile) must not stop the app deploying. deploy_test then fails to pull it and leaves pulse-test as it is.
+      if docker build -f services/pulse/Dockerfile \
         -t "$CI_REGISTRY_IMAGE/pulse:test-$CI_COMMIT_SHORT_SHA" \
-        -t "$CI_REGISTRY_IMAGE/pulse:prod-$CI_COMMIT_SHORT_SHA" services/pulse
-      docker push "$CI_REGISTRY_IMAGE/pulse:test-$CI_COMMIT_SHORT_SHA"
-      docker push "$CI_REGISTRY_IMAGE/pulse:prod-$CI_COMMIT_SHORT_SHA"
+        -t "$CI_REGISTRY_IMAGE/pulse:prod-$CI_COMMIT_SHORT_SHA" services/pulse &&
+        docker push "$CI_REGISTRY_IMAGE/pulse:test-$CI_COMMIT_SHORT_SHA" &&
+        docker push "$CI_REGISTRY_IMAGE/pulse:prod-$CI_COMMIT_SHORT_SHA"; then
+        echo "Pushed pulse:test-$CI_COMMIT_SHORT_SHA and pulse:prod-$CI_COMMIT_SHORT_SHA."
+      else
+        echo "⚠️  The Pulse image did not build or push. The app deploys without it; pulse-test stays as it is."
+      fi
   rules:
     - *nightly_never
     - *if_main

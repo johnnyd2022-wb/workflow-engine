@@ -34,6 +34,7 @@ def _deploy(
     pulse_healthy=True,
     pulse_pull_ok=True,
     pulse_listening=True,
+    pulse_log_noise=0,
     extra_env=None,
 ):
     bin_dir = tmp_path / "bin"
@@ -42,6 +43,10 @@ def _deploy(
     calls = tmp_path / "calls.log"
     # Pulse logs this once its LISTEN connection is up; start_pulse waits for it (and only warns without it).
     pulse_log = """echo '{"event":"pulse_bus_listening"}'""" if pulse_listening else ":"
+    if (
+        pulse_log_noise
+    ):  # lines logged after it; like the real docker logs, a reader that quits early kills it (SIGPIPE)
+        pulse_log += f'; seq 1 {pulse_log_noise} | sed \'s/^/{{"event":"pulse_noise","n":/;s/$/}}/\' || exit $?'
     # env.log: for each `docker run`, its --name and whether the Pulse secrets were in docker's environment (the
     # script passes them by name, so the command line alone cannot show they arrived).
     envs = tmp_path / "env.log"

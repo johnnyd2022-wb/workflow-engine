@@ -9,7 +9,11 @@ argument) is read from ci/pipeline.yml, as tests/test_mcp_deploy_wiring.py does 
 from __future__ import annotations
 
 import re
+import stat
+import subprocess
 from pathlib import Path
+
+import yaml
 
 from tests.test_deploy_test_mcp import APP_REF, MCP_REF, _app_probe, _deploy
 
@@ -163,7 +167,9 @@ def _job(name: str) -> str:
 def test_docker_build_publish_builds_and_pushes_the_pulse_image_under_test_and_prod_tags():
     job = _job("docker_build_publish")
     assert "docker build -f services/pulse/Dockerfile" in job
-    assert re.search(r"(?m)services/pulse$", job), "the build context is services/pulse (the Dockerfile's COPY . .)"
+    assert re.search(r"(?m)services/pulse( &&)?$", job), (
+        "the build context is services/pulse (the Dockerfile's COPY . .)"
+    )
     for tag in ("pulse:test-$CI_COMMIT_SHORT_SHA", "pulse:prod-$CI_COMMIT_SHORT_SHA"):
         assert f'-t "$CI_REGISTRY_IMAGE/{tag}"' in job
         assert f'docker push "$CI_REGISTRY_IMAGE/{tag}"' in job
@@ -200,3 +206,64 @@ def test_a_listening_pulse_says_so(tmp_path):
     out, _log = _deploy(tmp_path, APP_REF, MCP_REF, PULSE_REF, extra_env=PULSE_ENV)
     assert "pulse-test is listening for events." in out.stdout
     assert "not listening" not in out.stderr
+
+
+def test_a_listening_pulse_with_a_long_log_is_still_seen_as_listening(tmp_path):
+    """The deploy runs under pipefail: `docker logs | grep -q` fails once the log outgrows the pipe buffer, because
+    grep -q quits at the first match and docker logs then dies of SIGPIPE. That printed a false DSN warning."""
+    out, _log = _deploy(tmp_path, APP_REF, MCP_REF, PULSE_REF, extra_env=PULSE_ENV, pulse_log_noise=20000)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "pulse-test is listening for events." in out.stdout
+    assert "not listening" not in out.stderr
+
+
+_BUILD_OF = {"pulse": "services/pulse/Dockerfile", "app": "--target test"}  # a `docker build` argument naming it
+
+
+def _build_publish(tmp_path, fail_build_of):
+    """Runs docker_build_publish's real script with a fake docker that fails `docker build` of one target."""
+
+    class _Loader(yaml.SafeLoader):
+        pass
+
+    _Loader.add_multi_constructor("!", lambda loader, suffix, node: None)
+    pipeline = yaml.load((ROOT / "ci" / "pipeline.yml").read_text(), Loader=_Loader)
+    script = "\n".join(pipeline["docker_build_publish"]["script"])
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "calls.log"
+    docker = bin_dir / "docker"
+    docker.write_text(
+        "#!/bin/bash\n"
+        f'echo "docker $*" >> {calls}\n'
+        f'case "$1 $*" in "build "*{_BUILD_OF[fail_build_of]}*) exit 1 ;; esac\n'
+        "exit 0\n"
+    )
+    docker.chmod(docker.stat().st_mode | stat.S_IEXEC)
+    env = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "CI_REGISTRY": "registry.example",
+        "CI_REGISTRY_USER": "ci",
+        "CI_REGISTRY_PASSWORD": "pw",
+        "CI_REGISTRY_IMAGE": "registry.example/we",
+        "CI_COMMIT_SHORT_SHA": "abc",
+    }
+    out = subprocess.run(["bash", "-c", script], cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)
+    return out, calls.read_text().splitlines()
+
+
+def test_a_failed_pulse_image_build_never_stops_the_app_deploying(tmp_path):
+    """docker_build_publish gates deploy_test. Pulse is optional, so its image must not be able to fail that job."""
+    out, log = _build_publish(tmp_path, "pulse")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "docker push registry.example/we/app:test-abc" in log
+    assert "docker push registry.example/we/mcp:test-abc" in log
+    assert not any("pulse:" in line for line in log if line.startswith("docker push")), "nothing half-built is pushed"
+    assert "The Pulse image did not build or push" in out.stdout
+
+
+def test_a_failed_app_image_build_still_fails_the_job(tmp_path):
+    """The other side of the guard above: only Pulse is optional."""
+    out, _log = _build_publish(tmp_path, "app")
+    assert out.returncode != 0

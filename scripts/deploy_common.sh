@@ -302,7 +302,9 @@ start_pulse() {
             # cannot probe it). Pulse retries the database on its own, so a slow or wrong DSN is a warning, not a
             # failure: until it listens, it delivers nothing and pages poll.
             for _ in $(seq 1 "${PULSE_HEALTH_ATTEMPTS:-30}"); do
-                if docker logs "$name" 2>&1 | grep -q '"event":"pulse_bus_listening"'; then
+                # grep -c, not grep -q: under the caller's pipefail, grep -q exits at the first match and a longer
+                # log dies of SIGPIPE, so the pipeline fails even though the line is there.
+                if docker logs "$name" 2>&1 | grep -c '"event":"pulse_bus_listening"' >/dev/null; then
                     echo "$name is listening for events."
                     return 0
                 fi
