@@ -570,3 +570,41 @@ def test_ac21_unauthenticated_access_to_the_signed_in_endpoints_is_not_a_data_le
     assert anon.get("/api/core/mcp/grants").status_code in {401, 302}
     assert anon.get("/api/core/mcp/me").status_code in {401, 302}
     assert anon.put("/api/core/mcp/settings", json={}).status_code in {401, 302, 400}
+
+
+# --- review of !820: an assistant's grant ends whenever the person's sessions do -----------------
+
+
+def test_deactivating_and_bringing_someone_back_does_not_revive_their_assistant(world, db):
+    """Their browser sessions stay ended after reactivation (SESSION-END-ON-ACCOUNT-CHANGE); so must the grant."""
+    from app.admin_site import operations as ops
+
+    user = world.users["member"]
+    grant, access, _r = _token_for(world, "member")
+    assert _get(world, "/api/core/inventory", access).status_code == 200
+
+    ops.set_user_active(db, world.org.id, user.id, False, actor="test")
+    ops.set_user_active(db, world.org.id, user.id, True, actor="test")
+
+    resp = _get(world, "/api/core/inventory", access)
+    assert resp.status_code == 401
+    db.expire_all()
+    assert db.get(OAuthGrant, grant.id).revoked_at is not None
+
+
+def test_a_staff_2fa_reset_ends_the_assistant_on_the_lost_device(world, db):
+    from app.admin_site import operations as ops
+
+    user = world.users["member"]
+    grant, access, _r = _token_for(world, "member")
+    assert _get(world, "/api/core/inventory", access).status_code == 200
+
+    row = db.get(User, user.id)
+    row.totp_secret, row.two_factor_enabled = "JBSWY3DPEHPK3PXP", True
+    db.commit()
+
+    ops.reset_two_factor(db, world.org.id, user.id, actor="test")
+
+    assert _get(world, "/api/core/inventory", access).status_code == 401
+    db.expire_all()
+    assert db.get(OAuthGrant, grant.id).revoked_at is not None

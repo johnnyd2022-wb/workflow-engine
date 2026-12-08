@@ -37,6 +37,18 @@ def auth_stamp(password_hash: str | None) -> str:
     return hmac.new(b"bize-session-auth", (password_hash or "").encode(), hashlib.sha256).hexdigest()[:32]
 
 
+def session_stamp(user) -> str:
+    """The stamp a signed-in session must carry: ``auth_stamp`` of the password, plus the user's
+    ``session_generation`` (SESSION-END-ON-ACCOUNT-CHANGE). Bumping the generation ends every session
+    signed in before, as a password change does. Generation 0 is exactly ``auth_stamp``, so sessions
+    from before the generation existed carry on. ``tenant_context`` checks it on every request."""
+    password_hash = getattr(user, "password_hash", None) if user is not None else None
+    generation = (getattr(user, "session_generation", 0) or 0) if user is not None else 0
+    if not generation:
+        return auth_stamp(password_hash)
+    return auth_stamp(f"{password_hash or ''}\x00generation:{generation}")
+
+
 class AuthService:
     """Service for authentication and authorization"""
 
@@ -165,7 +177,7 @@ class AuthService:
             "user_id": str(user_id),
             # GL-A02: ties the session to the password it was signed in with; a password change
             # makes every other session's stamp stale (tenant_context checks it on each request).
-            "auth_stamp": auth_stamp(user.password_hash if user is not None else None),
+            "auth_stamp": session_stamp(user),
             "org_id": str(org_id),
             "user_email": user_email,  # Store as user_email for consistency
             "org_name": org_name,  # Store org_name for lightweight access

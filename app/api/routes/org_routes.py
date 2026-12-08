@@ -43,6 +43,7 @@ from app.core.security.staff_site_roles import (
 )
 from app.core.utils.emit_event import emit_event
 from app.core.utils.log_action import log_action
+from app.features.session_revocation.services.session_ids import cut_streams, end_user_sessions
 from app.observability import get_logger
 from app.utils.request_validation import InvalidInputError, read_json
 
@@ -306,6 +307,13 @@ def update_user(user_id: str):
         if is_active is not None:
             target.is_active = is_active
         db.commit()
+        # SESSION-END-ON-ACCOUNT-CHANGE. Deactivated: every session ends now, and stays ended if they are
+        # brought back. Role changed: sessions stay (permissions are read on every request), but open Pulse
+        # streams were granted topics under the old role, so they re-ticket under the new one.
+        if is_active is False and before["is_active"]:
+            end_user_sessions(db, target)
+        elif role is not None and (role_value(target) != before["role"]):
+            cut_streams(db, target.id, target.org_id)
 
         after = serialize_person(target)
         log_action(
@@ -382,6 +390,7 @@ def delete_user(user_id: str):
         # Soft delete through the repository (it commits): history is kept, sign-in stops.
         if not UserRepository(db).delete_user(target_id, g.current_org_id):
             return jsonify({"error": "Failed to delete user"}), 500
+        end_user_sessions(db, target)  # every session and stream ends (SESSION-END-ON-ACCOUNT-CHANGE)
         log_action("delete", "user", target_id, {"email": target_email}, g.current_org_id, g.current_user.id)
         return jsonify({"message": "User deleted successfully"}), 200
 
@@ -546,6 +555,15 @@ def update_role(role_id: str):
     except PeopleError as e:
         db.rollback()
         return jsonify({"error": str(e)}), 400
+    if sorted(before["permissions"]) != sorted(role.permissions or []) or (
+        before["site_access_mode"],
+        sorted(before["site_ids"]),
+    ) != (mode, sorted(str(x) for x in ids)):
+        # As for a role change on one person: sessions stay (permissions are read per request), but the
+        # holders' open Pulse streams were granted topics under the old permissions (SESSION-END-ON-ACCOUNT-CHANGE).
+        holders = db.query(User.id).filter(User.org_id == g.current_org_id, User.custom_role_id == role.id).all()
+        for (holder_id,) in holders:
+            cut_streams(db, holder_id, g.current_org_id)
     log_action(
         "update",
         "org_role",
