@@ -6,8 +6,9 @@ order of the checks is the contract:
 1. the access token exists, is unrevoked and unexpired, its grant is unrevoked, and the grant's
    audience is this deployment's configured MCP resource  -> else 401 ``invalid_token``
 2. the grant is rate limited (120 a minute)                -> else 429
-3. the person is active, their organisation is active, their access has not ended, and they have
-   not changed their password since they approved          -> else 401 ``invalid_token``
+3. the person is active, their organisation is active, their access has not ended, and their
+   sessions have not been ended since they approved (a password change, deactivation, a 2FA reset:
+   ``session_stamp``, SESSION-END-ON-ACCOUNT-CHANGE)        -> else 401 ``invalid_token``
 4. the organisation has assistants on and the person's role is ticked -> else 403 ``mcp_not_allowed``
 5. the client is not switched off by Biz-E                  -> else 401 ``invalid_token``
 
@@ -26,7 +27,7 @@ from app.api.ratelimit_store import RETRY_AFTER_SECONDS
 from app.core.db.models.organisation import Organisation, OrganisationStatus
 from app.core.db.models.user import User
 from app.core.security.access_policy import access_expired
-from app.core.security.auth_service import auth_stamp
+from app.core.security.auth_service import session_stamp
 from app.core.security.tenant_scope import tenant_scope
 from app.features.mcp_oauth.models import OAuthClient, OAuthGrant
 from app.features.mcp_oauth.repositories.grant_repo import GrantRepository
@@ -113,7 +114,7 @@ def authenticate(db, raw: str, *, now: datetime | None = None, calculation: bool
             raise _invalid("account_unavailable")
         if access_expired(user, now):
             raise _invalid("access_ended")
-        if auth_stamp(user.password_hash) != grant.auth_stamp:
+        if session_stamp(user) != grant.auth_stamp:
             token_service.revoke(db, repo, grant, "password_changed", now)
             raise _invalid("password_changed")
         if not is_allowed_for(db, org_id, user):

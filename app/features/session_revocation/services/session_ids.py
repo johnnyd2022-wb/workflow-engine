@@ -64,7 +64,8 @@ def revoke_current_session(db) -> None:
 
 
 def cut_streams(db, user_id, org_id, *, event: str = "pulse_disconnect_failed") -> None:
-    """Cut the person's open Pulse streams in this org (``disconnect_streams``), best effort.
+    """Cut the person's open Pulse streams in this org (``disconnect_streams``), best effort. With
+    ``user_id`` None, every stream in the org (a suspension).
 
     Call after the change that makes their sessions invalid has committed, so a cut stream asks for a
     fresh ticket only once Flask would refuse or narrow it. Sent in its own commit: if the NOTIFY fails

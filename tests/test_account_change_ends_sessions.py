@@ -24,6 +24,7 @@ import pytest
 
 from app.admin_site import operations as ops
 from app.core.db.models.audit_log import AuditLog
+from app.core.db.models.org_role import OrgRole
 from app.core.db.models.organisation import Organisation
 from app.core.db.models.trusted_device import TrustedDevice
 from app.core.db.models.two_factor_backup_code import TwoFactorBackupCode
@@ -56,6 +57,7 @@ def world(db):
     for model in (AuditLog, TrustedDevice, TwoFactorBackupCode, UserIdentity, UserPasskey):
         db.query(model).filter(model.org_id == org_id).delete(synchronize_session=False)
     db.query(User).filter(User.org_id == org_id).delete(synchronize_session=False)
+    db.query(OrgRole).filter(OrgRole.org_id == org_id).delete(synchronize_session=False)
     db.query(Organisation).filter(Organisation.id == org_id).delete(synchronize_session=False)
     db.commit()
 
@@ -414,3 +416,57 @@ def test_staff_recovery_actions_end_every_session(world, db, pulse_control, acti
     assert pulse_control() == [_cut(user)]
     assert one.get(SIGNED_IN_ONLY).status_code == 401
     assert two.get(SIGNED_IN_ONLY).status_code == 401
+
+
+# --- review of !820: permissions narrowed for many people at once, and a suspended org ----------
+
+
+def _custom_role_holder(flask_app, db, org_id):
+    admin = _signed_in(flask_app, _person(db, org_id, UserRole.ADMIN))
+    made = admin.post(
+        "/org/roles",
+        json={"name": "Cellar door", "base_role": "sales", "permissions": ["sales.view", "inventory.view"]},
+    )
+    assert made.status_code == 201, made.get_json()
+    role_id = made.get_json()["custom_roles"][0]["id"]
+    holder = _person(db, org_id, UserRole.SALES)
+    db.get(User, holder.id).custom_role_id = role_id
+    db.commit()
+    return admin, role_id, holder
+
+
+def test_narrowing_a_custom_roles_permissions_cuts_every_holders_streams(world, db, pulse_control):
+    """Like a role change on one person: sessions stay, but streams were granted topics under the old permissions."""
+    flask_app, org_id = world
+    admin, role_id, holder = _custom_role_holder(flask_app, db, org_id)
+    theirs = _signed_in(flask_app, holder)
+    pulse_control()
+
+    assert admin.patch(f"/org/roles/{role_id}", json={"permissions": ["sales.view"]}).status_code == 200
+
+    assert pulse_control() == [_cut(holder)]
+    assert theirs.get(SIGNED_IN_ONLY).status_code == 200
+
+
+def test_renaming_a_custom_role_cuts_nothing(world, db, pulse_control):
+    flask_app, org_id = world
+    admin, role_id, _holder = _custom_role_holder(flask_app, db, org_id)
+    pulse_control()
+
+    assert admin.patch(f"/org/roles/{role_id}", json={"name": "Tasting room"}).status_code == 200
+
+    assert pulse_control() == []
+
+
+def test_suspending_an_org_cuts_every_stream_in_it(world, db, pulse_control):
+    """Flask refuses the suspended org's re-ticket; without the cut its open streams ran on for up to 15 minutes."""
+    from app.core.db.models.organisation import OrganisationStatus
+
+    _, org_id = world
+    pulse_control()
+
+    ops.set_organisation_status(db, org_id, OrganisationStatus.SUSPENDED, actor="test")
+    assert pulse_control() == [{"action": "disconnect", "org": str(org_id)}]
+
+    ops.set_organisation_status(db, org_id, OrganisationStatus.ACTIVE, actor="test")
+    assert pulse_control() == []

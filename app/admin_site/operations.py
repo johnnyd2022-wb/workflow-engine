@@ -196,6 +196,9 @@ def set_organisation_status(db: Session, org_id, status: OrganisationStatus, *, 
     before = org.status
     with unscoped():
         org = OrganisationRepository(db).update_org(org.id, status=status)
+    if status == OrganisationStatus.SUSPENDED:
+        # Every open Pulse stream in the org ends now; Flask refuses the re-ticket (SESSION-END-ON-ACCOUNT-CHANGE).
+        cut_streams(db, None, org.id, event="pulse_org_disconnect_failed")
     _audit(org.id, "set_status", "organisation", org.id, actor, before=before.value, after=status.value)
     return org
 

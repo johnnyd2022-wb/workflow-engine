@@ -555,6 +555,15 @@ def update_role(role_id: str):
     except PeopleError as e:
         db.rollback()
         return jsonify({"error": str(e)}), 400
+    if sorted(before["permissions"]) != sorted(role.permissions or []) or (
+        before["site_access_mode"],
+        sorted(before["site_ids"]),
+    ) != (mode, sorted(str(x) for x in ids)):
+        # As for a role change on one person: sessions stay (permissions are read per request), but the
+        # holders' open Pulse streams were granted topics under the old permissions (SESSION-END-ON-ACCOUNT-CHANGE).
+        holders = db.query(User.id).filter(User.org_id == g.current_org_id, User.custom_role_id == role.id).all()
+        for (holder_id,) in holders:
+            cut_streams(db, holder_id, g.current_org_id)
     log_action(
         "update",
         "org_role",

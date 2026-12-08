@@ -18,7 +18,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from sqlalchemy.exc import IntegrityError
 
 from app.core.security.access_policy import PERMISSIONS, READ_PERMISSIONS, permissions_for
-from app.core.security.auth_service import auth_stamp
+from app.core.security.auth_service import session_stamp
 from app.core.utils.log_action import log_action
 from app.features.mcp_oauth import SCOPE_READ, SUPPORTED_SCOPES
 from app.features.mcp_oauth.models import OAuthClient, OAuthGrant
@@ -188,8 +188,8 @@ def approve(db, user, req: AuthorizeRequest) -> str:
     repo = GrantRepository(db)
     org_id = user.org_id
     grant = repo.get_live_grant(org_id, user.id, req.client.id)
-    if grant is not None and grant.auth_stamp != auth_stamp(user.password_hash):
-        # The password changed since this connection was made. It is over: do not revive its tokens
+    if grant is not None and grant.auth_stamp != session_stamp(user):
+        # The password changed, or their sessions were ended, since this connection was made. It is over: do not revive its tokens
         # by refreshing the stamp in place; start a fresh grant.
         repo.revoke_grant(org_id, grant.id, "password_changed", now)
         db.flush()
@@ -212,7 +212,7 @@ def approve(db, user, req: AuthorizeRequest) -> str:
                 raise
     grant.scope = req.scope
     grant.resource = req.resource
-    grant.auth_stamp = auth_stamp(user.password_hash)
+    grant.auth_stamp = session_stamp(user)
     raw = new_token(CODE_PREFIX)
     repo.add_code(
         org_id,
