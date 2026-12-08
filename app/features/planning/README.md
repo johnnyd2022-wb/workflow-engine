@@ -1,6 +1,9 @@
 # Production planning
 
-The persisted manual-demand board is documented in
+What the planner computes today (stock cover, netting, the start check), with every formula,
+worked examples and the tests that prove them, is specified in
+[production-planning.md](../../../.agents/specs/production-planning.md). That spec is current;
+where the sections below describe an earlier slice, it wins. The user-facing summary is
 [planned-batches.md](../../../docs/planned-batches.md). Its proposed dates remain
 separate from delivery forecasts and production clearance.
 
