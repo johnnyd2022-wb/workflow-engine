@@ -32,6 +32,16 @@ _LINE_KEYS = (
 class XeroInvoiceRepository:
     def __init__(self, db: Session):
         self.db = db
+        self._currencies: dict[UUID, str] = {}
+
+    def _base_currency(self, org_id: UUID) -> str:
+        """The org's revenue currency, read once per repository (one request): every revenue figure
+        here asks for it, and the Sales overview builds several."""
+        if org_id not in self._currencies:
+            from app.features.crm.services.sales_sources import base_currency
+
+            self._currencies[org_id] = base_currency(self.db, org_id)
+        return self._currencies[org_id]
 
     def upsert_invoice(
         self,
@@ -181,9 +191,9 @@ class XeroInvoiceRepository:
         return q
 
     def list_revenue(self, org_id, *, start_date, end_date, outstanding_only):
-        from app.features.crm.services.sales_sources import RevenueTotal, base_currency
+        from app.features.crm.services.sales_sources import RevenueTotal
 
-        revenue = RevenueTotal(currency=base_currency(self.db, org_id))
+        revenue = RevenueTotal(currency=self._base_currency(org_id))
         rows = (
             self._org_invoice_query(org_id, start_date, end_date, outstanding_only)
             .filter(XeroInvoice.status.in_(["AUTHORISED", "PAID"]))
@@ -329,9 +339,9 @@ class XeroInvoiceRepository:
     def _revenue_by(self, org_id: UUID, key, *filters, credits: bool = True, credit_filters=()) -> dict:
         """Invoice revenue per ``key(date)`` through the one rule in ``sales_sources`` (X1): ex GST,
         base currency, credit notes taken off. Authorised and paid sales invoices (ACCREC) only."""
-        from app.features.crm.services.sales_sources import RevenueTotal, base_currency
+        from app.features.crm.services.sales_sources import RevenueTotal
 
-        currency = base_currency(self.db, org_id)
+        currency = self._base_currency(org_id)
         buckets: dict = {}
 
         def bucket(day):
@@ -390,7 +400,7 @@ class XeroInvoiceRepository:
 
         Rankings report it so the documents they couldn't add (``not_converted``, ``ex_gst_unknown``)
         are shown beside them, never folded in silently."""
-        from app.features.crm.services.sales_sources import RevenueTotal, base_currency
+        from app.features.crm.services.sales_sources import RevenueTotal
 
         filters, credit_filters = [], []
         if start_date:
@@ -400,7 +410,7 @@ class XeroInvoiceRepository:
             filters.append(XeroInvoice.date < end_date)
             credit_filters.append(XeroCreditNote.date < end_date)
         buckets = self._revenue_by(org_id, lambda _day: "window", *filters, credit_filters=tuple(credit_filters))
-        window = buckets.get("window") or RevenueTotal(currency=base_currency(self.db, org_id))
+        window = buckets.get("window") or RevenueTotal(currency=self._base_currency(org_id))
         return window.as_json()
 
     def _line_revenue(
@@ -427,12 +437,11 @@ class XeroInvoiceRepository:
         from app.features.crm.services.sales_sources import (
             LineRevenue,
             _tax_inclusive,
-            base_currency,
             credit_line_amounts,
             invoice_line_amounts,
         )
 
-        currency = base_currency(self.db, org_id)
+        currency = self._base_currency(org_id)
         need_contact = by_customer or contact_id is not None
         groups: dict = {}
 
@@ -552,9 +561,9 @@ class XeroInvoiceRepository:
         """
         from datetime import timedelta
 
-        from app.features.crm.services.sales_sources import RevenueTotal, base_currency
+        from app.features.crm.services.sales_sources import RevenueTotal
 
-        currency = base_currency(self.db, org_id)
+        currency = self._base_currency(org_id)
         day_end = today + timedelta(days=1)
         monthly: dict = {}
         daily: dict = {}
@@ -611,7 +620,7 @@ class XeroInvoiceRepository:
 
     def sales_totals_for_period(self, org_id: UUID, start_date: date, end_date: date) -> dict:
         """Invoice revenue in [start, end): ``total`` ex GST in the base currency, as a Decimal."""
-        from app.features.crm.services.sales_sources import RevenueTotal, base_currency
+        from app.features.crm.services.sales_sources import RevenueTotal
 
         buckets = self._revenue_by(
             org_id,
@@ -620,7 +629,7 @@ class XeroInvoiceRepository:
             XeroInvoice.date < end_date,
             credit_filters=(XeroCreditNote.date >= start_date, XeroCreditNote.date < end_date),
         )
-        period = buckets.get("period") or RevenueTotal(currency=base_currency(self.db, org_id))
+        period = buckets.get("period") or RevenueTotal(currency=self._base_currency(org_id))
         return {
             "total": period.revenue,
             "invoiced_inc_gst": period.invoiced_inc_gst,
@@ -685,10 +694,10 @@ class XeroInvoiceRepository:
     def product_sales_summary(self, org_id: UUID) -> dict:
         """Totals for every authorised customer-sales line, independent of a ranked view: units sold
         and line revenue by the X1 rule (ex GST, base currency, credit-note lines taken off)."""
-        from app.features.crm.services.sales_sources import LineRevenue, base_currency
+        from app.features.crm.services.sales_sources import LineRevenue
 
         groups = self._line_revenue(org_id, lambda _line: "all")
-        total = groups.get("all") or LineRevenue(currency=base_currency(self.db, org_id))
+        total = groups.get("all") or LineRevenue(currency=self._base_currency(org_id))
         return {
             "total_qty": float(total.quantity),
             "total_revenue": _money_float(total.revenue),
@@ -757,9 +766,9 @@ class XeroInvoiceRepository:
         customer's credit notes (matched by Xero ContactID) taken off. ``total`` is a 2-dp float, as this
         has always returned; ``invoiced_inc_gst`` keeps the old figure (Xero totals, every currency)."""
         from app.features.crm.models.xero_contact import XeroContact
-        from app.features.crm.services.sales_sources import RevenueTotal, base_currency
+        from app.features.crm.services.sales_sources import RevenueTotal
 
-        currency = base_currency(self.db, org_id)
+        currency = self._base_currency(org_id)
         customers: dict = {}
 
         def customer(contact_id, name) -> dict:
