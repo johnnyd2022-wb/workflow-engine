@@ -133,7 +133,10 @@ html[data-spa-theme="dark"] #page-content .cd-fact--bad .cd-fact__value, html[da
 #page-content .cd-invoice-line__remove:focus-visible { outline: 2px solid var(--ui-accent, #0d9488); outline-offset: 1px; }
 #page-content .cd-invoice-line__what { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 10px; }
 #page-content .cd-invoice-line__numbers { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, .8fr) minmax(0, 1fr); gap: 10px; }
-#page-content .cd-invoice-line__numbers input[type="number"] { text-align: right; font-variant-numeric: tabular-nums; }
+#page-content .cd-invoice-line__numbers input[type="number"] { text-align: right; font-variant-numeric: tabular-nums; appearance: textfield; -moz-appearance: textfield; }
+/* No spin buttons: nobody steps a price by 0.01, and on a phone they covered the start of the figure. */
+#page-content .cd-invoice-line__numbers input[type="number"]::-webkit-inner-spin-button,
+#page-content .cd-invoice-line__numbers input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 #page-content .cd-invoice-line__foot { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
 #page-content .cd-invoice-line__source { font-size: 12px; color: var(--ui-text-muted, #64748b); }
 #page-content .cd-invoice-line__amount { display: inline-flex; align-items: baseline; gap: 8px; margin-left: auto; font-variant-numeric: tabular-nums; }
@@ -142,7 +145,8 @@ html[data-spa-theme="dark"] #page-content .cd-fact--bad .cd-fact__value, html[da
 #page-content .cd-invoice-sheet__add { align-self: flex-start; }
 #page-content .cd-invoice-sheet .cd-invoice-totals { align-self: flex-end; width: min(100%, 20rem); padding: 14px 16px; border-radius: 12px; background: var(--ui-surface-subtle, #f8fafc); }
 #page-content .cd-invoice-totals__note { align-self: flex-end; max-width: 20rem; text-align: right; }
-#page-content .cd-invoice-sheet__footer { align-items: center; gap: 10px; padding: 12px 20px; }
+/* Wraps rather than overflows: on a phone a large total and both buttons do not fit on one row. */
+#page-content .cd-invoice-sheet__footer { flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 12px 20px; }
 #page-content .cd-invoice-sheet__footer-total { display: flex; align-items: baseline; gap: 8px; margin-right: auto; font-variant-numeric: tabular-nums; }
 #page-content .cd-invoice-sheet__footer-total span { font-size: 12px; color: var(--ui-text-muted, #64748b); }
 #page-content .cd-invoice-sheet__footer-total strong { font-size: 1.05rem; }
@@ -151,7 +155,9 @@ html[data-spa-theme="dark"] #page-content .cd-fact--bad .cd-fact__value, html[da
   #page-content .cd-invoice-sheet__body { padding: 16px 16px 20px; }
   #page-content .cd-invoice-line { padding: 10px 12px 12px; }
   #page-content .cd-invoice-line__what { grid-template-columns: minmax(0, 1fr); }
-  #page-content .cd-invoice-line__numbers { grid-template-columns: minmax(0, 1fr) minmax(0, .8fr) minmax(0, 1fr); gap: 8px; }
+  /* Qty and Unit price side by side at half width each, so a five-figure price fits; Item code above them. */
+  #page-content .cd-invoice-line__numbers { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  #page-content .cd-invoice-line__code { grid-column: 1 / -1; }
   #page-content .cd-invoice-sheet .cd-invoice-totals, #page-content .cd-invoice-totals__note { align-self: stretch; width: auto; max-width: none; text-align: left; }
   #page-content .cd-invoice-sheet__footer { padding: 10px 16px; }
 }

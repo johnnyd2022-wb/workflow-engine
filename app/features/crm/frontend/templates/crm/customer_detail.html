@@ -301,7 +301,7 @@
                           <td class="amount cd-li__unit" x-text="li.unit_amount != null ? formatCurrency(li.unit_amount, inv.currency_code) : '—'">—</td>
                           <td class="cd-li__tax" x-text="taxTypeLabel(li.tax_type)">—</td>
                           <td class="amount cd-li__amount" x-text="li.line_amount != null ? formatCurrency(li.line_amount, inv.currency_code) : '—'">—</td>
-                          <td class="cd-li__meta" aria-hidden="true" x-text="lineItemSummary(li, inv.currency_code)"></td>
+                          <td class="cd-li__meta" x-text="lineItemSummary(li, inv.currency_code)"></td>
                         </tr>
                       </template>
                     </tbody>
