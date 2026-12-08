@@ -2,6 +2,7 @@ from sqlalchemy import exists
 from sqlalchemy.dialects.postgresql import insert
 
 from app.core.db.models.user import User
+from app.features.session_revocation.models.revoked_admin_session import RevokedAdminSession
 from app.features.session_revocation.models.revoked_session import RevokedSession
 
 
@@ -48,3 +49,25 @@ class RevokedSessionRepository:
         )
         row = self.db.query(User, revoked).filter(User.id == user_id).first()
         return (row[0], bool(row[1])) if row is not None else (None, False)
+
+
+class RevokedAdminSessionRepository:
+    """The staff admin site's signed-out sessions. Global: staff sessions belong to no organisation."""
+
+    def __init__(self, db):
+        self.db = db
+
+    def revoke(self, session_id, now, expires_at):
+        """Record a session as ended, and drop rows whose sessions have expired anyway."""
+        self.db.query(RevokedAdminSession).filter(RevokedAdminSession.expires_at <= now).delete(
+            synchronize_session=False
+        )
+        # Two tabs can sign the same session out at once: the second is a no-op, not an error.
+        self.db.execute(
+            insert(RevokedAdminSession)
+            .values(id=session_id, revoked_at=now, expires_at=expires_at)
+            .on_conflict_do_nothing(index_elements=[RevokedAdminSession.id])
+        )
+
+    def is_revoked(self, session_id) -> bool:
+        return self.db.query(exists().where(RevokedAdminSession.id == session_id)).scalar()
