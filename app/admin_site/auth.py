@@ -14,14 +14,22 @@ from __future__ import annotations
 import hmac
 import secrets
 import time
+from datetime import timedelta
 
 from flask import Blueprint, current_app, g, redirect, render_template, request, session, url_for
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 
 from app.admin_site.settings import IDLE_MINUTES, SESSION_HOURS, AdminSettings
+from app.core.db import db_session
 from app.features.google_sign_in.oidc import callback_state, exchange_verified_identity, google_client
 from app.features.google_sign_in.service import authoritative_email
+from app.features.session_revocation.services.session_ids import (
+    SESSION_ID_KEY,
+    admin_session_ended,
+    new_session_id,
+    revoke_admin_session,
+)
 from app.observability import get_logger
 
 logger = get_logger(__name__)
@@ -54,20 +62,35 @@ def permitted_email(claims: dict, admin_settings: AdminSettings) -> str | None:
     return email.strip().lower()
 
 
+def _revoke_session() -> None:
+    """Record the session in this cookie as over on the server, so no copy of it signs in again.
+
+    The session is a signed cookie: clearing it only deletes the browser's copy. Every way a
+    session ends here (sign-out, a new sign-in replacing it, a failed sign-in, a time limit)
+    goes through this, the admin site's use of the customer app's mechanism (wb FLAKE-LOGOUT-E2E).
+    """
+    if SESSION_ID_KEY in session:
+        revoke_admin_session(db_session(), session[SESSION_ID_KEY], timedelta(hours=SESSION_HOURS))
+
+
 def _start_session(email: str, subject: str) -> None:
+    _revoke_session()
     session.clear()
     session.permanent = True
     now = time.time()
-    session.update(admin_email=email, admin_sub=subject, signed_in_at=now, last_seen_at=now)
+    session.update(
+        admin_email=email, admin_sub=subject, signed_in_at=now, last_seen_at=now, **{SESSION_ID_KEY: new_session_id()}
+    )
 
 
 def _end_session() -> None:
+    _revoke_session()
     session.clear()
     session.permanent = True
 
 
 def current_admin() -> str | None:
-    """The signed-in admin's email, re-checked against the allow-list and both time limits."""
+    """The signed-in admin's email, re-checked against the allow-list, both time limits and sign-out."""
     email = session.get("admin_email")
     now = time.time()
     signed_in_at = session.get("signed_in_at")
@@ -78,6 +101,8 @@ def current_admin() -> str | None:
         or not isinstance(last_seen_at, (int, float))
         or now - signed_in_at > SESSION_HOURS * 3600
         or now - last_seen_at > IDLE_MINUTES * 60
+        # Last, as the only check that reads the database. No sid = from before session ids: ends.
+        or admin_session_ended(db_session(), session.get(SESSION_ID_KEY))
     ):
         return None
     return email
