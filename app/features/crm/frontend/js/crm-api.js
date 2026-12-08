@@ -122,9 +122,6 @@ window.CRMAPI = (function () {
   async function createCustomerInvoice(contactId, data) {
     return request(`/customers/${contactId}/invoices`, { method: 'POST', body: data });
   }
-  async function authoriseInvoice(invoiceId) {
-    return request(`/invoices/${invoiceId}/authorise`, { method: 'POST', body: {} });
-  }
   async function getInvoiceViewUrl(invoiceId) {
     return request(`/invoices/${invoiceId}/view-url`);
   }
@@ -201,7 +198,7 @@ window.CRMAPI = (function () {
   return {
     request, csrfToken, navigate,
     getXeroStatus, getXeroAuthUrl, triggerSync, disconnectXero,
-    getCustomers, getCustomer, createCustomer, importCustomers, updateCustomer, setCustomerXeroSync, retryCustomerXeroSync, getContactSyncSettings, updateContactSyncSettings, getCustomerInvoices, getOrgInvoices, getCustomerLineItemOptions, getOrgLineItemOptions, getCustomerLineItemPricing, getCustomerInvoiceDefaults, getCustomerAnalytics, createCustomerInvoice, authoriseInvoice, getInvoiceViewUrl, invoicePdfUrl,
+    getCustomers, getCustomer, createCustomer, importCustomers, updateCustomer, setCustomerXeroSync, retryCustomerXeroSync, getContactSyncSettings, updateContactSyncSettings, getCustomerInvoices, getOrgInvoices, getCustomerLineItemOptions, getOrgLineItemOptions, getCustomerLineItemPricing, getCustomerInvoiceDefaults, getCustomerAnalytics, createCustomerInvoice, getInvoiceViewUrl, invoicePdfUrl,
     createNote, updateNote, deleteNote,
     getTasks, createTask, updateTask, deleteTask, getTaskLanes, createTaskLane, updateTaskLane, reorderTaskLanes, deleteTaskLane, assignTaskLane,
     getMonthlySales, getCustomerBreakdown, getProductSalesByStore, getRankings, getChurnRisk, getCustomerContact, getOverview, getPendingReturns, recordCreditNoteLineNoReturn, recordCustomerReturn, getReturnPlaces, getCustomerReturns, getReturnableSaleLines, getTraceabilityConfig, updateTraceabilityConfig, getOrgUsers,

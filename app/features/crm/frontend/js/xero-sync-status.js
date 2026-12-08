@@ -40,7 +40,7 @@ function xeroSyncStatus() {
       var self = this;
       this.load();
       this._tick = setInterval(function () { self.now = Date.now(); }, TICK_MS);
-      // A page that queued a sync itself (an invoice created or authorised) says so; follow it from here.
+      // A page that queued a sync itself (an invoice created) says so; follow it from here.
       this._onQueued = function () {
         if (!self.enabled) return;
         if (self.state === 'idle') self.state = 'queued';

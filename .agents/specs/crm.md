@@ -105,8 +105,10 @@ the mechanism tenant isolation actually relies on here).
   helpers: prior line-item descriptions/pricing for a customer (for autocomplete), and a
   suggested due date derived from the customer's Xero payment terms (fetched from Xero and
   cached onto the local contact row the first time it's needed).
-- `POST /api/crm/customers/<id>/invoices` — creates a DRAFT or AUTHORISED ACCREC invoice in
-  Xero (never against a customer missing a `xero_contact_id`), validates every line item
+- `POST /api/crm/customers/<id>/invoices` — creates a DRAFT ACCREC invoice in Xero (never
+  against a customer missing a `xero_contact_id`). Only ever a draft (CRM-INVOICE-UX, founder
+  2026-12-08): an `invoice_status` other than DRAFT is a 400 before Xero is called, and the
+  invoice is approved in Xero. Validates every line item
   (`description` required, `quantity > 0`, `unit_amount` present), commits a local
   `crm_invoice.created` event, then best-effort incremental-syncs so the new invoice shows
   up locally without waiting for the next scheduled sync. Insufficient Xero scope → 401
@@ -114,13 +116,11 @@ the mechanism tenant isolation actually relies on here).
   (returned with `ValidationErrors` under `summarize_errors=False`) is a 400 in Xero's words,
   never a created invoice. Every attempt of one create carries the same idempotency key, so a
   retry after a 5xx cannot make a second invoice.
-- All four Xero-calling invoice routes (create, authorise, pdf, view-url): an expired Xero
+- All three Xero-calling invoice routes (create, pdf, view-url): an expired Xero
   connection → 401 with `action: reconnect_xero`; a Xero refusal → 400 with Xero's message;
   Xero unreachable → 502 with a message. A non-Xero exception stays a 500.
-- `POST /api/crm/invoices/<id>/authorise` — authorises a DRAFT invoice in Xero. Already
-  AUTHORISED/PAID → returns the current state idempotently (no-op, not an error). Any
-  other non-DRAFT status → 400. Updates the local row immediately, then best-effort
-  refreshes from Xero.
+- `POST /api/crm/invoices/<id>/authorise` — removed (CRM-INVOICE-UX, founder 2026-12-08; review
+  later as RL-INVOICE-AUTHORISE). An invoice is approved in Xero and the next sync brings its status in.
 - `GET /api/crm/invoices/<id>/pdf` — streams the Xero-rendered PDF. DRAFT invoices are
   rejected (Xero doesn't render PDFs for drafts) with a clear 400 message.
 - `GET /api/crm/invoices/<id>/view-url` — Xero's hosted online-invoice URL; falls back to
@@ -197,7 +197,7 @@ the caller as 401 `xero_insufficient_scope` rather than retried.
 - Creating/editing Xero contacts from this app (contacts are read-only, sync only).
 - A background/scheduled sync job — sync is triggered by OAuth connect, manual
   `POST /api/crm/xero/sync`, or opportunistically after a local invoice
-  create/authorise (best-effort incremental, failure swallowed).
+  create (best-effort incremental, failure swallowed).
 - Multi-currency handling beyond storing whatever `currency_code` Xero reports.
 
 ## Notes for the audit

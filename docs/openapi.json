@@ -19193,48 +19193,6 @@
         }
       }
     },
-    "/api/crm/invoices/{invoice_id}/authorise": {
-      "post": {
-        "operationId": "crm_crm_api_authorise_invoice",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "invoice_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The request succeeded. The response body is not described yet."
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          }
-        },
-        "security": [
-          {
-            "sessionCookie": []
-          }
-        ],
-        "summary": "Authorise invoice",
-        "tags": [
-          "sales"
-        ],
-        "x-bize": {
-          "domain": "sales",
-          "feature": "crm",
-          "mcp": false,
-          "permission": "sales.record",
-          "schema_status": "skeleton"
-        }
-      }
-    },
     "/api/crm/invoices/{invoice_id}/pdf": {
       "get": {
         "operationId": "crm_crm_api_get_invoice_pdf",
