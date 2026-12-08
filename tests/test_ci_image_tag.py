@@ -36,7 +36,7 @@ def test_tag_matches_the_shell_pipeline_the_build_job_uses():
     ).stdout.strip()
     assert ci_image_tag.image_tag() == shell
     assert (
-        "cat ci/Dockerfile.ci pyproject.toml uv.lock | sha256sum | cut -c1-16" in (ROOT / ".gitlab-ci.yml").read_text()
+        "cat ci/Dockerfile.ci pyproject.toml uv.lock | sha256sum | cut -c1-16" in (ROOT / "ci" / "pipeline.yml").read_text()
     )
 
 
@@ -69,7 +69,7 @@ def test_pinned_tag_is_read_from_the_ci_config(tmp_path):
 
 def test_python_jobs_fall_back_cleanly_on_a_bare_image():
     """Every skipped install step must be guarded, so a job still works without the image."""
-    config = (ROOT / ".gitlab-ci.yml").read_text()
+    config = (ROOT / "ci" / "pipeline.yml").read_text()
     ci_part = config.split("# CD: build stage")[0]
     for line in ci_part.splitlines():
         stripped = line.strip().lstrip("- ")

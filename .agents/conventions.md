@@ -33,7 +33,7 @@ always-on core blueprint predates it. `app/core/backend/backend.py` was a single
 5,820-line route file when this section was written; it is now a remainder of a few
 hundred lines, its routes carved out into sibling modules in `app/core/backend/`
 (`execution_routes.py`, `inventory_routes.py`, `process_design_routes.py`, …). The
-`backend_size` CI job (`.gitlab-ci.yml:139`, `scripts/check_backend_size.py`) fails any MR
+`backend_size` CI job (`ci/pipeline.yml:120`, `scripts/check_backend_size.py`) fails any MR
 that makes `backend.py` longer, so a new route never goes there — put it in a feature
 slice (or a `*_routes.py` module beside the others for Core) and don't copy the
 monolith's shape.

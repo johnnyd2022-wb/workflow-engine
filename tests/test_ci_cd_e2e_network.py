@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _job(name: str) -> str:
-    text = (ROOT / ".gitlab-ci.yml").read_text()
+    text = (ROOT / "ci" / "pipeline.yml").read_text()
     return re.split(r"(?m)^[A-Za-z_][\w-]*:\n", text.split(f"\n{name}:\n", 1)[1], maxsplit=1)[0]
 
 

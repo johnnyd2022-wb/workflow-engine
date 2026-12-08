@@ -82,9 +82,16 @@ convention: `johnnyd2022` (`.claude/agents/AGENTS.md`).
 glab ci status --live   # or: glab mr view --web and check manually
 ```
 
+The MR pipeline is a parent with one trigger job (`ci_mr`) and every CI job in its child
+pipeline (`docs/ci-one-pipeline.md`). It may sit in "Waiting for resource: ci-mr" behind another
+MR's pipeline; that is the queue, not a hang. The child's job IDs come from the bridge:
+`glab api "projects/:id/pipelines/<parent>/bridges"` → `downstream_pipeline.id` →
+`glab api "projects/:id/pipelines/<child>/jobs"`.
+
 Do not report the MR as done while the pipeline is still running. If a job fails:
 
-1. Read the failure, not just the red X — `glab ci trace <job>` for the actual log.
+1. Read the failure, not just the red X — `glab api "projects/:id/jobs/<job id>/trace"` for the
+   actual log (the job ID from the child pipeline above).
 2. **CI-only failure** (passed locally, fails in the runner): usually an env/config
    mismatch — check the mapping comment at the top of `.gitlab-ci.yml` first (written by
    `ci-gate`'s self-discovery pass) before guessing at a new cause.

@@ -219,7 +219,7 @@ def test_the_image_is_pinned_to_an_exact_release_everywhere():
     script = SCRIPT.read_text()
     assert f"IMAGE={VALKEY_IMAGE}" in script
     assert re.fullmatch(r"valkey/valkey:\d+\.\d+\.\d+", VALKEY_IMAGE)
-    ci = (ROOT / ".gitlab-ci.yml").read_text()
+    ci = (ROOT / "ci" / "pipeline.yml").read_text()
     pinned = set(re.findall(r"valkey/valkey:[\w.\-]+", ci))
     assert pinned == {VALKEY_IMAGE}, pinned
 
