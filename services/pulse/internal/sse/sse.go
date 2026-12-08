@@ -55,6 +55,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := hub.NewClient(adm.Claims.Sub, adm.Claims.Org, adm.IP, adm.Topics, h.SendBuffer)
+	c.Issued = time.Unix(adm.Claims.IAT, 0)
 	resume, err := h.Hub.Register(c, adm.LastID)
 	if err != nil {
 		h.Gate.Write(w, r, gate.LimitRefusal(err, h.Gate.Metrics))

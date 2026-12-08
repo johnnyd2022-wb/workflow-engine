@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"gitlab.com/whistlebird/workflow-engine/services/pulse/internal/auth"
 	"gitlab.com/whistlebird/workflow-engine/services/pulse/internal/event"
 	"gitlab.com/whistlebird/workflow-engine/services/pulse/internal/metrics"
 )
@@ -28,6 +29,9 @@ var (
 	ErrIPLimit   = errors.New("too many connections from this address")
 	ErrFull      = errors.New("server is at its connection limit")
 	ErrClosed    = errors.New("hub is shutting down")
+	// ErrCutOff: the ticket was issued at or before a Disconnect that matches it, so it may
+	// belong to a session that has since ended. The transports answer 401 ticket_cut_off.
+	ErrCutOff = errors.New("ticket issued before a disconnect")
 )
 
 // Close reasons.
@@ -57,6 +61,10 @@ type Client struct {
 	once          sync.Once
 	reason        string // set before done is closed
 	registered    bool   // guarded by Hub.mu
+
+	// Issued is the ticket's iat. Register refuses the client if a matching Disconnect came at
+	// or after it; the zero time skips that check.
+	Issued time.Time
 }
 
 // NewClient makes a client with a send buffer of size buf.
@@ -130,7 +138,18 @@ type Hub struct {
 	m       *metrics.Metrics
 	active  int           // stream handlers still running (Enter/Leave), registered or not
 	drained chan struct{} // closed once the hub is shut down and active reaches 0
+	cutoffs []cutoff      // recent Disconnects, kept while a ticket issued before them could be live
 }
+
+// cutoff is one Disconnect: an empty user or org matches any, as in Disconnect.
+type cutoff struct {
+	user, org string
+	at        time.Time
+}
+
+// cutoffMemory is how long a Disconnect is remembered: the longest a ticket issued before it
+// stays usable (its lifetime, plus the skew allowed past exp).
+const cutoffMemory = auth.MaxLifetime + auth.ClockSkew
 
 // New makes a hub keeping ringSize recent hints.
 func New(ringSize int, limits Limits, m *metrics.Metrics) *Hub {
@@ -175,6 +194,8 @@ func (h *Hub) Register(c *Client, lastID string) (Resume, error) {
 		return Resume{}, ErrUserLimit
 	case h.perIP[c.IP] >= h.limits.PerIP:
 		return Resume{}, ErrIPLimit
+	case h.cutOffLocked(c):
+		return Resume{}, ErrCutOff
 	}
 	for _, t := range c.Topics {
 		set := h.topics[t]
@@ -333,9 +354,23 @@ func (h *Hub) Shutdown() {
 
 // Disconnect cuts off every client of user and org with ReasonReauth; an empty user or org
 // matches any. It returns how many were cut off.
+//
+// It also refuses, for cutoffMemory, any matching stream whose ticket was issued in or before
+// this second. Otherwise a ticket minted just before a logout, and not yet spent, could open a
+// stream after the cut that runs to its maximum age (PULSE-LOGOUT-REVOKE). A ticket carries
+// whole seconds, so a fresh ticket minted in the same second is refused too; the browser
+// backs off and its next ticket gets in.
 func (h *Hub) Disconnect(user, org string) int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	now := time.Now()
+	kept := h.cutoffs[:0]
+	for _, c := range h.cutoffs {
+		if now.Sub(c.at) < cutoffMemory {
+			kept = append(kept, c)
+		}
+	}
+	h.cutoffs = append(kept, cutoff{user: user, org: org, at: now})
 	n := 0
 	for _, set := range h.topics {
 		for c := range set {
@@ -347,6 +382,18 @@ func (h *Hub) Disconnect(user, org string) int {
 		}
 	}
 	return n
+}
+
+func (h *Hub) cutOffLocked(c *Client) bool {
+	if c.Issued.IsZero() {
+		return false
+	}
+	for _, k := range h.cutoffs {
+		if (k.user == "" || c.User == k.user) && (k.org == "" || c.Org == k.org) && c.Issued.Unix() <= k.at.Unix() {
+			return true
+		}
+	}
+	return false
 }
 
 // Enter records a stream handler starting. It returns false once the hub is shut down; the

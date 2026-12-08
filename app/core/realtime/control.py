@@ -6,6 +6,9 @@ Flask refuses when real time is switched off (``{"enabled": false}``) or the ses
 valid. That is how the kill switch reaches streams that are already open. Without it a stream
 still ends within ``PULSE_MAX_STREAM_AGE`` (15 minutes) and re-tickets the same way.
 
+Logout sends one for the signed-out user (``session_revocation.services.session_ids``), so a
+signed-out page's stream stops at once instead of running on to its maximum age.
+
 The wire format matches ``services/pulse/internal/bus/control.go``; keep the two in step.
 """
 
