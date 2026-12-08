@@ -431,11 +431,12 @@ def test_r1_pricing_failure_after_insert_leaves_nothing_even_with_idempotency(wo
 
     monkeypatch.setattr(service, "set_lot_price", broken)
     before = db.query(InventoryItem).filter(InventoryItem.org_id == org.id).count()
+    name = f"Atomic Kawakawa {uuid4().hex[:12]}"  # a fixed label can match another test's leaked row
     response = client.post(
         "/api/core/inventory",
         headers={"Idempotency-Key": str(uuid4())},
         json={
-            "name": "Atomic Kawakawa",
+            "name": name,
             "quantity": "5",
             "unit": "kg",
             "inventory_type": "raw_material",
@@ -445,7 +446,7 @@ def test_r1_pricing_failure_after_insert_leaves_nothing_even_with_idempotency(wo
     assert response.status_code == (400 if failure == "costing" else 500)
     db.expire_all()
     assert db.query(InventoryItem).filter(InventoryItem.org_id == org.id).count() == before
-    assert db.query(InventoryItem).filter(InventoryItem.name == "Atomic Kawakawa").count() == 0
+    assert db.query(InventoryItem).filter(InventoryItem.name == name).count() == 0
     assert db.query(ApiIdempotencyKey).filter(ApiIdempotencyKey.org_id == org.id).count() == 0
 
 

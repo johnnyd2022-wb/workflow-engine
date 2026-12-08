@@ -258,10 +258,11 @@ def test_create_item_rejects_source_execution_id_from_another_org(db, app_client
     foreign_execution = ExecutionFactory(org_id=other_org.id, process_id=process.id)
     db.commit()
 
+    name = f"Poisoned Item {uuid4().hex[:12]}"  # a fixed label can match another test's leaked row
     resp = app_client.post(
         "/api/core/inventory",
         json={
-            "name": "Poisoned Item",
+            "name": name,
             "quantity": "5",
             "unit": "kg",
             "source_execution_id": str(foreign_execution.id),
@@ -271,7 +272,7 @@ def test_create_item_rejects_source_execution_id_from_another_org(db, app_client
     assert resp.status_code == 400, resp.data
     assert "not found" in resp.get_json()["error"].lower()
     # And nothing was written.
-    assert db.query(InventoryItem).filter(InventoryItem.name == "Poisoned Item").count() == 0
+    assert db.query(InventoryItem).filter(InventoryItem.name == name).count() == 0
 
 
 def test_create_item_rejects_source_execution_step_id_from_another_org(db, app_client, org, other_org):
@@ -279,10 +280,11 @@ def test_create_item_rejects_source_execution_step_id_from_another_org(db, app_c
     _process, _execution, foreign_step = _foreign_execution_step(db, other_org)
     assert foreign_step is not None, "fixture must produce a real execution step to reference"
 
+    name = f"Poisoned Item Step {uuid4().hex[:12]}"  # a fixed label can match another test's leaked row
     resp = app_client.post(
         "/api/core/inventory",
         json={
-            "name": "Poisoned Item Step",
+            "name": name,
             "quantity": "5",
             "unit": "kg",
             "source_execution_step_id": str(foreign_step.id),
@@ -290,7 +292,7 @@ def test_create_item_rejects_source_execution_step_id_from_another_org(db, app_c
     )
 
     assert resp.status_code == 400, resp.data
-    assert db.query(InventoryItem).filter(InventoryItem.name == "Poisoned Item Step").count() == 0
+    assert db.query(InventoryItem).filter(InventoryItem.name == name).count() == 0
 
 
 def test_cross_tenant_reference_rejection_emits_access_denied(db, app_client, org, other_org, caplog):
@@ -353,10 +355,11 @@ def test_create_item_rejects_source_output_id_without_a_step(db, app_client, org
     with no FK, so there is nothing to join against — an id with no step is unverifiable and
     must be refused rather than trusted. test-evaluator caught that the first fix validated
     the two FK columns and left this one arbitrary."""
+    name = f"Orphan Output Ref {uuid4().hex[:12]}"  # a fixed label can match another test's leaked row
     resp = app_client.post(
         "/api/core/inventory",
         json={
-            "name": "Orphan Output Ref",
+            "name": name,
             "quantity": "5",
             "unit": "kg",
             "source_output_id": str(uuid4()),
@@ -364,17 +367,18 @@ def test_create_item_rejects_source_output_id_without_a_step(db, app_client, org
     )
 
     assert resp.status_code == 400, resp.data
-    assert db.query(InventoryItem).filter(InventoryItem.name == "Orphan Output Ref").count() == 0
+    assert db.query(InventoryItem).filter(InventoryItem.name == name).count() == 0
 
 
 def test_create_item_rejects_source_output_id_from_another_orgs_step(db, app_client, org, other_org):
     """[REGRESSION] F1: an output id belonging to a neighbour's step, with that step's id."""
     _process, _execution, foreign_step = _foreign_execution_step(db, other_org)
 
+    name = f"Foreign Output Ref {uuid4().hex[:12]}"  # a fixed label can match another test's leaked row
     resp = app_client.post(
         "/api/core/inventory",
         json={
-            "name": "Foreign Output Ref",
+            "name": name,
             "quantity": "5",
             "unit": "kg",
             "source_execution_step_id": str(foreign_step.id),
@@ -383,7 +387,7 @@ def test_create_item_rejects_source_output_id_from_another_orgs_step(db, app_cli
     )
 
     assert resp.status_code == 400, resp.data
-    assert db.query(InventoryItem).filter(InventoryItem.name == "Foreign Output Ref").count() == 0
+    assert db.query(InventoryItem).filter(InventoryItem.name == name).count() == 0
 
 
 def test_create_item_rejects_source_output_id_not_declared_by_its_own_step(db, app_client, org):
@@ -403,10 +407,11 @@ def test_create_item_rejects_source_output_id_not_declared_by_its_own_step(db, a
     db.commit()
 
     undeclared_output_id = str(uuid4())
+    name = f"Undeclared Output Ref {uuid4().hex[:12]}"  # a fixed label can match another test's leaked row
     resp = app_client.post(
         "/api/core/inventory",
         json={
-            "name": "Undeclared Output Ref",
+            "name": name,
             "quantity": "5",
             "unit": "kg",
             "source_execution_id": str(execution.id),
@@ -417,7 +422,7 @@ def test_create_item_rejects_source_output_id_not_declared_by_its_own_step(db, a
 
     assert resp.status_code == 400, resp.data
     assert "not an output of that execution step" in resp.get_json()["error"]
-    assert db.query(InventoryItem).filter(InventoryItem.name == "Undeclared Output Ref").count() == 0
+    assert db.query(InventoryItem).filter(InventoryItem.name == name).count() == 0
 
 
 def test_create_item_accepts_own_org_source_output_id(db, app_client, org):
@@ -598,13 +603,14 @@ def test_adjust_rejects_infinity_with_400(db, app_client, org):
 def test_create_rejects_huge_exponent_quantity_with_400(db, app_client, org):
     """[REGRESSION] F3: Decimal("1e400") is finite and parses, but quantizing it to 4dp needs ~404
     significant digits and raises InvalidOperation outside coerce_stored_quantity's try."""
+    name = f"Huge Item {uuid4().hex[:12]}"  # a fixed label can match another test's leaked row
     resp = app_client.post(
         "/api/core/inventory",
-        json={"name": "Huge Item", "quantity": "1e400", "unit": "kg"},
+        json={"name": name, "quantity": "1e400", "unit": "kg"},
     )
 
     assert resp.status_code == 400, resp.data
-    assert db.query(InventoryItem).filter(InventoryItem.name == "Huge Item").count() == 0
+    assert db.query(InventoryItem).filter(InventoryItem.name == name).count() == 0
 
 
 def test_update_rejects_huge_exponent_quantity_with_400(db, app_client, org):
@@ -648,14 +654,15 @@ def test_create_rejects_unknown_inventory_type(db, app_client, org):
     """[REGRESSION] F6: an item stored with an off-enum type silently disappears from every exact-match
     view, including /out-of-stock — the recall-tracing view. Found because the E2E stage's
     own helper passes "RAW_MATERIAL" (uppercase) and the item vanished."""
+    name = f"Wrong Type Item {uuid4().hex[:12]}"  # a fixed label can match another test's leaked row
     resp = app_client.post(
         "/api/core/inventory",
-        json={"name": "Wrong Type Item", "quantity": "5", "unit": "kg", "inventory_type": "RAW_MATERIAL"},
+        json={"name": name, "quantity": "5", "unit": "kg", "inventory_type": "RAW_MATERIAL"},
     )
 
     assert resp.status_code == 400, resp.data
     assert "inventory_type" in resp.get_json()["error"]
-    assert db.query(InventoryItem).filter(InventoryItem.name == "Wrong Type Item").count() == 0
+    assert db.query(InventoryItem).filter(InventoryItem.name == name).count() == 0
 
 
 def test_create_accepts_every_valid_inventory_type(db, app_client, org):
