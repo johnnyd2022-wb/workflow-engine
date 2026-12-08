@@ -26,6 +26,7 @@ from app.core.db.models.user import User, UserRole
 from app.core.security.auth_service import AuthService
 from app.core.security.tenant_scope import unscoped
 from app.features.google_sign_in.service import validate_verified_claims
+from app.features.session_revocation.services.session_ids import new_session_id
 from app.utils.config_loader import config
 
 CLIENT_ID = "admin-test.apps.googleusercontent.com"
@@ -105,7 +106,9 @@ def _google_sign_in(browser, claims, monkeypatch):
 def _signed_in(browser, email=JOHNNY, **changes):
     now = time.time()
     with browser.session_transaction() as session:
-        session.update(admin_email=email, admin_sub="sub", signed_in_at=now, last_seen_at=now)
+        # A session id, as every real sign-in sets one: a session without one is from before
+        # sign-out was recorded on the server, and ends (wb ADMIN-LOGOUT-REVOKE).
+        session.update(admin_email=email, admin_sub="sub", signed_in_at=now, last_seen_at=now, sid=new_session_id())
         session.update(changes)
 
 

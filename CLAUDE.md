@@ -193,6 +193,9 @@ The app lives under `/core/*`. The legacy `/workflow-engine/settings` URL redire
 `sid` in `revoked_sessions` and `tenant_context` refuses it: clearing the cookie alone left every earlier copy valid.
 A session with no `sid` (one from before this) ends too, so a hand-built test session needs one
 (`app/features/session_revocation/`, `tests/test_logout_revokes_session.py`).
+The staff admin site (`app/admin_site/`, its own `bize_admin_session` cookie) does the same with
+`revoked_admin_sessions` (staff belong to no org), checked in `require_admin`; every way an admin
+session ends, a new sign-in included, records it (`tests/test_admin_sign_out_revokes_session.py`).
 
 **Database sessions**: Scoped per request; cleaned up in `teardown_appcontext`. All queries are multi-tenant filtered by `org_id`.
 
