@@ -221,7 +221,7 @@ operations:
         - total_count
         - totals
         - has_more
-        - inventory_items: [id, name, inventory_type, quantity, unit, expiry_date, ready_date_display, quality_hold,
+        - inventory_items: [id, name, display_label, inventory_type, quantity, unit, expiry_date, ready_date_display, quality_hold,
             committed, system_findings, supplier, supplier_batch_number, site_id, location_name, process_name,
             source_execution_id]
       outside_text:

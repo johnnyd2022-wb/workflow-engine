@@ -20,12 +20,17 @@ import pytest
 
 from bize_mcp.server import _success
 from bize_mcp.shaping import MAX_RESULT_BYTES, parse_shape, project
+from bize_mcp.tools.execute import PARTIAL_LIST
 from tests.mcp_server.support import Mcp, fixture_document, json_response, stub_app
 
 INVENTORY = "/api/core/inventory"
 INVOICES = "/api/crm/invoices"
 PROCESS = "/api/core/processes/"
 TRACE = "/api/core/inventory/trace-backward/"
+HOLDS = "/api/core/holds"
+PROCESSES = "/api/core/processes"
+EXECUTIONS = "/api/core/executions"
+STOCK_POSITION = "/api/core/stock-position"
 ITEM_ID = "8f0b6a52-7a1e-4d55-9d0e-2f7c0d1e9a10"
 COMPACT_LOTS = ["total_count", "has_more", {"inventory_items": ["id", "name", "quantity", "unit"]}]
 
@@ -231,3 +236,77 @@ def test_project_keeps_named_fields_inside_lists_and_leaves_non_objects_alone():
 @pytest.mark.parametrize("bad", [[], "id", [1], [{"rows": "x"}], [{"rows": []}], None])
 def test_a_malformed_compact_shape_means_the_whole_result(bad):
     assert parse_shape(bad) is None
+
+
+# ---- review of !819 ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("pad", range(640, 670))
+def test_a_result_cut_close_to_32_kb_still_fits_once_wrapped(pad):
+    """The cut counts the ``{"results":...,"ok":...}`` around the results: before, about one row size in
+    forty landed within those bytes of the limit, and the server then refused the whole execute."""
+    rows = [{"id": f"r{i}", "t": "x" * pad} for i in range(50)]
+    with Mcp(stub_app({HOLDS: json_response(200, {"holds": rows})}, document=document())) as mcp:
+        result = mcp.execute("bza_x", call("a", "list_open_holds"))
+    assert not result.is_error, result.text[:200]
+    assert size(result) <= MAX_RESULT_BYTES
+    assert result.results[0]["truncated"] is True
+
+
+def test_one_row_over_32_kb_is_kept_with_the_list_inside_it_cut():
+    steps = [{"step_number": i, "text": "y" * 1500} for i in range(30)]
+    body = {"processes": [{"id": "p1", "name": "Gin", "steps": steps}], "total_count": 1}
+    with Mcp(stub_app({PROCESSES: json_response(200, body)}, document=document())) as mcp:
+        result = mcp.execute("bza_x", call("a", "list_processes"))
+    entry = result.results[0]
+    assert entry["ok"] and entry["truncated"] is True
+    (process,) = entry["data"]["processes"]
+    kept = len(process["steps"])
+    assert 0 < kept < 30 and process["steps"] == steps[:kept], "the row stays, its own list is cut by whole rows"
+    assert entry["returned"] == [
+        {"path": "processes", "returned": 1, "total": 1},
+        {"path": "processes[0].steps", "returned": kept, "total": 30},
+    ]
+    assert any(f"processes[0].steps has {kept} of 30 rows" in n for n in entry["notes"])
+    assert size(result) <= MAX_RESULT_BYTES
+
+
+def test_a_selected_list_inside_a_row_reports_its_own_total_not_the_operation_total():
+    steps = [{"id": f"s{i}", "text": "z" * 1500} for i in range(40)]
+    body = {"executions": [{"id": "e1", "execution_steps": steps}], "total_count": 83, "has_more": True}
+    with Mcp(stub_app({EXECUTIONS: json_response(200, body)}, document=document())) as mcp:
+        entry = mcp.execute("bza_x", call("a", "list_executions", select="executions[0].execution_steps")).results[0]
+    kept = len(entry["data"])
+    assert entry["returned"] == [{"path": "data", "returned": kept, "total": 40}], "40 steps, not 83 batches"
+
+
+def test_a_list_the_app_returns_whole_reports_its_full_length_when_cut():
+    holds = [{"id": str(i), "t": "h" * 1500} for i in range(130)]
+    with Mcp(stub_app({HOLDS: json_response(200, {"holds": holds})}, document=document())) as mcp:
+        entry = mcp.execute("bza_x", call("a", "list_open_holds")).results[0]
+    record = entry["returned"][0]
+    assert record["total"] == 130, "the rows the 50-row cap left out are still rows the assistant has not seen"
+
+
+def test_a_cut_calculation_says_not_to_add_up_the_rows():
+    lines = [{"name": f"Lot {i}", "value": "1.00", "t": "v" * 1500} for i in range(40)]
+    body = {"total": "40.00", "lines": lines}
+    with Mcp(stub_app({STOCK_POSITION: json_response(200, body)}, document=document())) as mcp:
+        entry = mcp.execute("bza_x", call("a", "get_stock_position")).results[0]
+    assert entry["truncated"] is True
+    assert PARTIAL_LIST in entry["notes"]
+
+
+def test_the_paging_hint_starts_from_the_page_or_cursor_the_call_asked_for():
+    rows = lots(50)
+    body = {"inventory_items": rows, "total_count": 200, "has_more": True, "next_cursor": "c-next"}
+    invoices = [{"id": str(i), "invoice_number": f"INV-{i}", "reference": "r" * 1500} for i in range(50)]
+    paged = {"invoices": invoices, "total_count": 400, "page": 3, "page_size": 50}
+    routes = {INVENTORY: json_response(200, body), INVOICES: json_response(200, paged)}
+    with Mcp(stub_app(routes, document=document())) as mcp:
+        cursor = mcp.execute("bza_x", call("a", "list_inventory", {"cursor": "c-prev"})).results[0]
+        page = mcp.execute("bza_x", call("a", "crm_list_invoices", {"page": 3, "page_size": 50})).results[0]
+    kept = cursor["returned"][0]["returned"]
+    assert f"call again with the same cursor and limit={kept}" in " ".join(cursor["notes"])
+    kept = page["returned"][0]["returned"]
+    assert f"page_size={kept} and step through page from {100 // kept + 1}" in " ".join(page["notes"])

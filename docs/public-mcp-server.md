@@ -32,7 +32,9 @@ tool descriptions tell the model to use them rather than do arithmetic.
   from the end of the biggest list, never part of a row, and says so on that result: `truncated: true`,
   `returned: [{path, returned, total}]`, `has_more: true`, no `next_cursor` (it would skip the dropped rows),
   and a note on how to see the rest (a smaller `limit` or `page_size`, a filter, `select`). Several big
-  results share the 32 KB rather than one being emptied. A result with no rows to drop is a `too_large`
+  results share the 32 KB rather than one being emptied. When one row is over the limit by itself, it is
+  kept and the biggest list inside it is cut instead (`processes[0].steps`). The 32 KB counts the whole
+  tool result, the `{"results": …, "ok": …}` around the results included. A result with no rows to drop is a `too_large`
   error. `docs` stays under 32 KB too, and the server refuses whole any result that still would not.
 * **Compact shapes** (design review M3). A heavy operation declares `x-bize.compact` in the overlay: the
   fields an assistant needs to answer (`[total_count, {inventory_items: [id, name, quantity, unit]}]`).
