@@ -439,3 +439,39 @@ def test_analytics_period_total_adds_decimal_string_months_ex_gst(browser, app_u
         expect(card.locator(".workspace-caption").first).to_contain_text("ex GST")
     finally:
         context.close()
+
+
+def test_rankings_say_they_are_ex_gst_and_count_other_currencies(browser, app_url, workspace_user):
+    """DR-A3-CUSTOMER-REVENUE: top customers and products are ex GST in the base currency, so a document in
+    another currency is left out of them. Both cards and the Analytics top-customers card say how many."""
+    context, page = _page(browser, app_url, workspace_user, 1440)
+    try:
+        _data(page)
+        page.unroute("**/api/crm/overview")
+        page.route(
+            "**/api/crm/overview",
+            lambda route: route.fulfill(json={**OVERVIEW, "ranking_revenue": {"currency": "NZD", "not_converted": 2}}),
+        )
+        _ready(page)
+        for widget in ("top_customers", "top_products"):
+            card = page.locator(f'[data-widget-type="{widget}"]')
+            expect(card).to_contain_text("ex GST")
+            expect(card).to_contain_text("2 documents in another currency not included")
+
+        page.route(
+            "**/api/crm/analytics/customer-breakdown*",
+            lambda route: route.fulfill(
+                json={
+                    "customers": [
+                        {"contact_id": "c1", "contact_name": "Corner Store", "total": 100, "invoice_count": 1}
+                    ],
+                    "revenue": {"currency": "NZD", "not_converted": 1},
+                }
+            ),
+        )
+        page.goto("/crm/analytics")
+        top = page.locator("section", has=page.locator("#analytics-top-title"))
+        expect(top).to_contain_text("By invoice revenue, ex GST, credit notes taken off.")
+        expect(top).to_contain_text("1 document in another currency not included.")
+    finally:
+        context.close()
