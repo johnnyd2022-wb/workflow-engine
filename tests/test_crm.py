@@ -2397,8 +2397,7 @@ class TestXeroFailuresOnInvoiceRoutes:
         resp = app_client.post(f"/api/crm/invoices/{invoice.id}/authorise")
 
         assert resp.status_code in (404, 405)
-        db.expire_all()
-        assert db.get(XeroInvoice, invoice.id).status == "DRAFT"
+        assert db.query(XeroInvoice.status).filter(XeroInvoice.id == invoice.id).scalar() == "DRAFT"
         rules = {rule.rule for rule in app_client.application.url_map.iter_rules()}
         assert not any(rule.endswith("/authorise") and "/api/crm/" in rule for rule in rules)
 
