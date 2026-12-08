@@ -10,6 +10,10 @@ org filter in the same query, and ends in `.one()`, `.first()`, `.scalar()`, `.c
 the like. Fix one by using the id the API or factory returned; failing that, filter on the test's
 own org_id, or give the label a uuid4 suffix. A label built at runtime (an f-string, a variable) is
 not judged here: it is usually uuid-suffixed, and a static check can't tell.
+
+Known blind spots (none occur in tests/ today; review catches them): a query built in one statement
+and finished in another (`q = ...filter(X.name == "A")` then `q.one()`), and `.in_([...])` /
+`.like(...)` / `.ilike(...)` against literals. There is no allowlist: scope the lookup instead.
 """
 
 from __future__ import annotations
@@ -19,10 +23,11 @@ from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
 
-# Display labels: two rows can share one. `email` is left out on purpose: `users.email` is unique,
-# and the per-customer portal emails are caught by review, not worth the false positives here.
+# Labels two rows can share. `email` is in: a portal principal's email is unique only per (org, customer)
+# (!823 fixed three such lookups), and even a globally unique `users.email` literal finds a leaked row
+# instead of the test's own. It costs no false positives: every email lookup in tests/ uses a runtime value.
 LABELS = frozenset(
-    {"name", "title", "label", "sku", "display_name", "inventory_name", "product_name", "biz_e_product_name"}
+    {"name", "title", "label", "sku", "display_name", "inventory_name", "product_name", "biz_e_product_name", "email"}
 )
 TERMINALS = frozenset({"one", "first", "scalar", "one_or_none", "scalar_one", "scalar_one_or_none", "count", "all"})
 ORG_KEYS = ("org_id", "organization_id")
@@ -74,13 +79,30 @@ def _literal_label_filters(call: ast.Call) -> list[str]:
     return hits
 
 
+def _is_org_column(node: ast.AST) -> bool:
+    return isinstance(node, ast.Attribute) and node.attr in ORG_KEYS
+
+
+def _scopes_to_org(arg: ast.AST) -> bool:
+    """`X.org_id == v` or `X.org_id.in_(...)`. Not `X.org_id != v`, and not `X.source_org_id == v`."""
+    for node in ast.walk(arg):
+        if isinstance(node, ast.Compare) and isinstance(node.ops[0], ast.Eq):
+            if any(_is_org_column(side) for side in (node.left, *node.comparators)):
+                return True
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "in_":
+            if _is_org_column(node.func.value):
+                return True
+    return False
+
+
 def _mentions_org(calls: list[ast.Call]) -> bool:
     for call in calls:
+        if not (isinstance(call.func, ast.Attribute) and call.func.attr in ("filter", "where", "filter_by")):
+            continue
         if any(kw.arg in ORG_KEYS for kw in call.keywords):
             return True
-        if isinstance(call.func, ast.Attribute) and call.func.attr in ("filter", "where", "filter_by"):
-            if any(key in ast.unparse(arg) for arg in call.args for key in ORG_KEYS):
-                return True
+        if any(_scopes_to_org(arg) for arg in call.args):
+            return True
     return False
 
 
@@ -123,14 +145,24 @@ FLAGGED = [
     'db.query(X).filter(X.sku == "GIN-70").all()[0]',
     'db.execute(select(X).where(X.title == "Recall")).scalar_one()',
     'db.query(X).filter(X.active.is_(True)).filter("Orris" == X.name).one_or_none()',
+    # The pre-!823 portal lookups: the email is unique only per (org, customer).
+    'db.query(PortalPrincipal).filter_by(email="owner0@brand.test").one()',
+    'db.query(User).filter(User.email == "a@b.test").one()',
+    # Something org-shaped that doesn't scope the query to the test's org.
+    'db.query(X).filter(X.name == "Orris", X.org_id != org.id).one()',
+    'db.query(X).filter(X.name == "Orris", X.source_org_id == org.id).one()',
+    'db.query(X).filter(X.name == "Orris", X.id == other_org_id).one()',
+    'db.query(X).filter(X.name == "Orris").one(org_id=1)',
 ]
 QUIET = [
     'db.query(InventoryItem).filter(InventoryItem.org_id == org.id, InventoryItem.name == "Orris").one()',
     'db.query(X).filter_by(org_id=org.id, name="Orris").one()',
     'db.query(X).filter(X.name == "Orris").filter(X.org_id == org.id).count()',
+    'db.query(X).filter(X.org_id.in_(org_ids), X.name == "Orris").count()',
+    'db.query(P).filter_by(org_id=org.id, customer_id=c, email="owner0@brand.test").one()',
     "db.query(InventoryItem).filter(InventoryItem.name == name).one()",
     "db.query(InventoryItem).filter(InventoryItem.id == item_id).one()",
-    'db.query(User).filter(User.email == "a@b.test").one()',
+    "db.query(User).filter(User.email == account['email']).one()",
     'db.query(X).filter(X.name == "Orris").all()',
 ]
 
