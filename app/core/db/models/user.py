@@ -43,6 +43,8 @@ class User(TenantScoped, Base):
     two_factor_enabled = Column(Boolean, default=False, nullable=False)
     # Conservative default (24h); long sessions only with explicit user choice in settings.
     session_timeout_minutes = Column(Integer, default=24 * 60, nullable=False)
+    # Bumped to end every session this person holds (session_stamp; SESSION-END-ON-ACCOUNT-CHANGE).
+    session_generation = Column(Integer, default=0, server_default="0", nullable=False)
     # Time-limited access (e.g. an Auditor for a verification visit). After this moment
     # the account can't sign in or use an existing session.
     access_expires_at = Column(DateTime(timezone=True), nullable=True)

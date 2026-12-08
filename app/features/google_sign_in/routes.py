@@ -23,6 +23,7 @@ from app.features.google_sign_in.oidc import callback_state, exchange_verified_i
 from app.features.google_sign_in.service import PROVIDER, GoogleSignInError, assert_account_available, resolve_identity
 from app.features.mcp_oauth.services import pending_authorization
 from app.features.passkeys.routes.pending_login import revoke_pending_login, start_pending_login
+from app.features.session_revocation.services.session_ids import cut_streams, end_user_sessions
 from app.observability import get_logger
 from app.utils.request_validation import InvalidInputError, JsonInput, read_form, read_json
 
@@ -291,6 +292,9 @@ def unlink():
         db.commit()
         for key in ("google_sub", "google_authenticated_at"):
             session.pop(key, None)
+        # A sign-in method is gone: sessions it signed in on other devices end, this one stays
+        # (SESSION-END-ON-ACCOUNT-CHANGE).
+        end_user_sessions(db, user, keep_current=True)
         log_action("google_identity_unlinked", "user", user.id, None, user.org_id, user.id)
         return redirect("/core/settings?google=unlinked")
     except GoogleSignInError:
@@ -326,6 +330,8 @@ def set_password():
         rotate_session()
         session.update(AuthService(db).generate_session(user))
         session["session_timeout_minutes"] = user.session_timeout_minutes
+        # The new password ended the other sessions (GL-A02); their Pulse streams end too.
+        cut_streams(db, user.id, user.org_id)
         return redirect("/core/settings?google=password-added")
     except (GoogleSignInError, PeopleError):
         return _error("Use a valid password and matching confirmation.")

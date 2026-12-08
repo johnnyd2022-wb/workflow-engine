@@ -4,7 +4,9 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from flask import current_app, session
+from sqlalchemy import update
 
+from app.core.db.models.user import User
 from app.core.db.repositories.user_repo import UserRepository
 from app.core.realtime.control import disconnect_streams
 from app.core.security.tenant_scope import tenant_scope
@@ -58,12 +60,49 @@ def revoke_current_session(db) -> None:
             org_id, user_id, session_id, now, now + current_app.permanent_session_lifetime
         )
     db.commit()
+    cut_streams(db, user_id, org_id, event="pulse_logout_disconnect_failed")
+
+
+def cut_streams(db, user_id, org_id, *, event: str = "pulse_disconnect_failed") -> None:
+    """Cut the person's open Pulse streams in this org (``disconnect_streams``), best effort.
+
+    Call after the change that makes their sessions invalid has committed, so a cut stream asks for a
+    fresh ticket only once Flask would refuse or narrow it. Sent in its own commit: if the NOTIFY fails
+    (Pulse's queue full, say) nothing is undone, and the stream ends at its maximum age instead.
+    """
     try:
         disconnect_streams(user_id=user_id, org_id=org_id, session=db)
         db.commit()  # a NOTIFY is sent, or refused, at commit
     except Exception:
         db.rollback()
-        logger.warning("pulse_logout_disconnect_failed", user_id=str(user_id), org_id=str(org_id), exc_info=True)
+        logger.warning(event, user_id=str(user_id), org_id=str(org_id), exc_info=True)
+
+
+def end_user_sessions(db, user, *, keep_current: bool = False) -> None:
+    """End every signed-in session ``user`` holds, and cut their Pulse streams (SESSION-END-ON-ACCOUNT-CHANGE).
+
+    There is no index of a person's sessions (each is a signed cookie), so this bumps
+    ``users.session_generation``: ``session_stamp`` covers it, and ``tenant_context`` ends any session whose
+    stamp is from an earlier generation, as it does after a password change (GL-A02). With ``keep_current``
+    (the person changed their own credentials) this request's cookie is re-stamped and stays signed in;
+    their other sessions end. Without it (an admin acted on them) every session ends.
+
+    Call after the change itself has committed. Commits. The current device's stream is cut too when
+    ``keep_current``: its session is still valid, so it re-tickets and resumes without missing an event.
+    """
+    db.execute(
+        update(User)
+        .where(User.id == user.id, User.org_id == user.org_id)
+        .values(session_generation=User.session_generation + 1)
+    )
+    db.commit()
+    db.refresh(user)
+    if keep_current and str(session.get("user_id")) == str(user.id):
+        from app.core.security.auth_service import session_stamp  # auth_service imports this module
+
+        session["auth_stamp"] = session_stamp(user)
+        session.modified = True
+    cut_streams(db, user.id, user.org_id)
 
 
 def load_session_user(db, user_id: UUID):
