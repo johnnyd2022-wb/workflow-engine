@@ -6,12 +6,13 @@ idle or absolute limit. These tests replay a pre-sign-out cookie, the way a stol
 still in flight at sign-out would. Real PostgreSQL.
 """
 
+import time
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
 
-from app.admin_site.settings import SESSION_HOURS
+from app.admin_site.settings import IDLE_MINUTES, SESSION_HOURS
 from app.features.session_revocation.models import RevokedAdminSession
 from app.features.session_revocation.repositories.revoked_session_repo import RevokedAdminSessionRepository
 from app.features.session_revocation.services.session_ids import SESSION_ID_KEY
@@ -77,7 +78,7 @@ def test_a_replayed_cookie_cannot_post_either(site, monkeypatch):
     copied = _cookie(browser)
     browser.post("/sign-out")
     _put_back(browser, copied)
-    assert browser.post("/sign-out").status_code in {302, 401}
+    assert browser.post("/sign-out").status_code == 401
     # The POST above must not have revived anything: a write route refuses with 401.
     _put_back(browser, copied)
     assert browser.post(f"/organisations/{uuid4()}/notes", data={"body": "x"}).status_code == 401
@@ -101,7 +102,7 @@ def test_signing_out_twice_is_not_an_error(site, monkeypatch):
     assert browser.post("/sign-out").status_code == 302
     _put_back(browser, copied)
     # A second tab signing the same session out: the session is already over, so it is refused, not a 500.
-    assert browser.post("/sign-out").status_code in {302, 401}
+    assert browser.post("/sign-out").status_code == 401
 
 
 def test_each_sign_in_gets_its_own_session_id(site, monkeypatch):
@@ -136,6 +137,23 @@ def test_a_refused_sign_in_attempt_ends_the_session_it_replaced(site, monkeypatc
     copied = _cookie(browser)
     assert _google_sign_in(browser, _claims("someone.else@whistlebird.co.nz"), monkeypatch).status_code == 403
     _put_back(browser, copied)
+    assert _shut_out(browser)
+
+
+def test_a_session_that_timed_out_ends_every_copy_of_it(site, monkeypatch):
+    """A copy kept alive elsewhere dies when the admin's own copy is refused for being idle.
+
+    Each copy carries its own last-seen time, so a stolen copy in use stays inside the idle limit
+    after the admin's browser has gone quiet. When the admin comes back and their copy is refused,
+    that refusal ends the session on the server, and the copy in use with it.
+    """
+    _, browser = site
+    _signed_in_with_google(browser, monkeypatch)
+    kept_alive = _cookie(browser)
+    with browser.session_transaction() as session:
+        session["last_seen_at"] = time.time() - IDLE_MINUTES * 60 - 1
+    assert _shut_out(browser)
+    _put_back(browser, kept_alive)
     assert _shut_out(browser)
 
 
