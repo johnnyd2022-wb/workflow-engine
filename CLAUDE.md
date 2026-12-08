@@ -189,7 +189,10 @@ The app lives under `/core/*`. The legacy `/workflow-engine/settings` URL redire
 
 **Inventory**: Quantity writes require an `InventoryQuantityWriteReason` enum value (guards against untracked mutations). Unit conversion utilities live in `app/core/utils/`. Wastage is tracked in a separate table with batch-based entry hashing for idempotency.
 
-**Security**: Session-based auth + TOTP 2FA (pyotp). CSRF via Flask-WTF — SPAs send `X-CSRFToken` header. Rate limiting via Flask-Limiter is per-route with no app-wide default (the `limiter` in `app/api/routes/auth_routes.py`): only `/auth/login`, `/auth/signup`, `/auth/accept-invite`, `/auth/verify-2fa`, the contract-manufacturing portal's sign-in, accept, logout and staff-invite routes, and the public `/telemetry*` ingest routes carry a limit. `/auth/verify-2fa` is keyed on the pending account (the IP only when no 2FA login is pending), and five wrong codes also end the pending session (F6 in `.agents/reports/auth/security-audit.md`, patched 2026-09-25, pinned by `tests/test_admin_2fa_policy.py`). Passwords hashed with bcrypt.
+**Security**: Session-based auth + TOTP 2FA (pyotp). CSRF via Flask-WTF — SPAs send `X-CSRFToken` header. Rate limiting via Flask-Limiter is per-route with no app-wide default (the `limiter` in `app/api/routes/auth_routes.py`): only `/auth/login`, `/auth/signup`, `/auth/accept-invite`, `/auth/verify-2fa`, the contract-manufacturing portal's sign-in, accept, logout and staff-invite routes, and the public `/telemetry*` ingest routes carry a limit. `/auth/verify-2fa` is keyed on the pending account (the IP only when no 2FA login is pending), and five wrong codes also end the pending session (F6 in `.agents/reports/auth/security-audit.md`, patched 2026-09-25, pinned by `tests/test_admin_2fa_policy.py`). Passwords hashed with bcrypt. The session is a signed cookie, so logout also records the session's
+`sid` in `revoked_sessions` and `tenant_context` refuses it: clearing the cookie alone left every earlier copy valid.
+A session with no `sid` (one from before this) ends too, so a hand-built test session needs one
+(`app/features/session_revocation/`, `tests/test_logout_revokes_session.py`).
 
 **Database sessions**: Scoped per request; cleaned up in `teardown_appcontext`. All queries are multi-tenant filtered by `org_id`.
 

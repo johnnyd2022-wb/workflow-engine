@@ -15,6 +15,7 @@ from app.core.db.repositories.backup_code_repo import BackupCodeRepository
 from app.core.db.repositories.organisation_repo import OrganisationRepository
 from app.core.db.repositories.user_repo import UserRepository
 from app.core.utils.time import utc_now
+from app.features.session_revocation.services.session_ids import SESSION_ID_KEY, new_session_id
 
 # CRITICAL: Timing-parity dummy hash for `authenticate()`.
 #
@@ -169,6 +170,9 @@ class AuthService:
             "user_email": user_email,  # Store as user_email for consistency
             "org_name": org_name,  # Store org_name for lightweight access
             "created_at": utc_now().isoformat(),
+            # FLAKE-LOGOUT-E2E: a random id for this signed-in session, so logout can end it on the
+            # server too (the cookie is signed, and a copy of it stays valid after it is cleared).
+            SESSION_ID_KEY: new_session_id(),
         }
         return session_data
 

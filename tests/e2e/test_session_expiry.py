@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -54,6 +54,7 @@ def _install_expired_session(context, app_url: str, user_id: str) -> None:
     payload = {
         "user_id": user_id,
         "auth_stamp": stamp,
+        "sid": str(uuid4()),  # a session with no id ends before the inactivity check (FLAKE-LOGOUT-E2E)
         "last_activity_at": stale_activity,
         "session_timeout_minutes": _FORGED_TIMEOUT_MINUTES,
     }
