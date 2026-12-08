@@ -43,6 +43,7 @@ from app.core.security.people import (
 )
 from app.core.security.tenant_scope import unscoped
 from app.features.passkeys.repositories.passkey_repo import PasskeyRepository
+from app.features.session_revocation.services.session_ids import cut_streams, end_user_sessions
 from app.observability import get_logger
 
 LOGGER = get_logger(__name__)
@@ -195,6 +196,9 @@ def set_organisation_status(db: Session, org_id, status: OrganisationStatus, *, 
     before = org.status
     with unscoped():
         org = OrganisationRepository(db).update_org(org.id, status=status)
+    if status == OrganisationStatus.SUSPENDED:
+        # Every open Pulse stream in the org ends now; Flask refuses the re-ticket (SESSION-END-ON-ACCOUNT-CHANGE).
+        cut_streams(db, None, org.id, event="pulse_org_disconnect_failed")
     _audit(org.id, "set_status", "organisation", org.id, actor, before=before.value, after=status.value)
     return org
 
@@ -447,6 +451,8 @@ def reset_password(
         user = repo.update_user(user.id, org_id=org.id, password_hash=AuthService.hash_password(password))
         repo.reset_failed_login_attempts(user.id)
         repo.unlock_account(user.id)
+        # The new password ended their sessions (GL-A02); their Pulse streams end too.
+        cut_streams(db, user.id, user.org_id)
     _audit(org.id, "reset_password", "user", user.id, actor, email=user.email)
     return user, password
 
@@ -480,6 +486,8 @@ def set_user_role(db: Session, org_id, user_id, role, *, actor: str) -> User:
             _keeps_an_admin(db, org, user)
         before = user.role
         user = UserRepository(db).update_user(user.id, org_id=org.id, role=new_role)
+        # Sessions stay (permissions are read per request); streams re-ticket under the new role.
+        cut_streams(db, user.id, user.org_id)
     _audit(org.id, "set_role", "user", user.id, actor, email=user.email, before=before.value, after=new_role.value)
     return user
 
@@ -496,6 +504,8 @@ def set_user_active(db: Session, org_id, user_id, active: bool, *, actor: str) -
         if not active:
             _keeps_an_admin(db, org, user)
         user = UserRepository(db).update_user(user.id, org_id=org.id, is_active=active)
+        if not active:
+            end_user_sessions(db, user)  # and they stay ended if the person is brought back
     _audit(org.id, "reactivate" if active else "deactivate", "user", user.id, actor, email=user.email)
     return user
 
@@ -532,6 +542,7 @@ def reset_two_factor(db: Session, org_id, user_id, *, actor: str) -> User:
         # Passkeys belong to the same enrolment (wb AUTH-PASSKEYS): a person who lost their devices loses them too.
         PasskeyRepository(db).delete_all_for_user(org.id, user.id)
         UserRepository(db).disable_two_factor(user.id)  # commits
+        end_user_sessions(db, user)  # whoever holds the lost devices is signed out too
     _audit(org.id, "reset_two_factor", "user", user.id, actor, email=user.email)
     return user
 
@@ -575,6 +586,7 @@ def unlink_google(db: Session, org_id, user_id, *, actor: str) -> User:
             raise AdminOperationError(f"{user.email} signs in with Google only. Reset their password first.")
         linked.delete(synchronize_session=False)
         db.commit()
+        end_user_sessions(db, user)  # sessions the wrong Google account signed in end
     _audit(org.id, "unlink_google", "user", user.id, actor, email=user.email)
     return user
 
@@ -596,6 +608,7 @@ def forget_devices(db: Session, org_id, user_id, *, actor: str) -> tuple[User, i
         user = _user_in_org(db, org, user_id=user_id)
         removed = TrustedDeviceRepository(db).delete_user_devices(user.id)
         db.commit()
+        end_user_sessions(db, user)  # a lost laptop's open session ends too, not only its 2FA skip
     _audit(org.id, "forget_devices", "user", user.id, actor, email=user.email, removed=removed)
     return user, removed
 

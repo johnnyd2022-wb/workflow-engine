@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from app.core.db.models.organisation import Organisation, OrganisationStatus
 from app.core.db.models.user import User
 from app.core.security.access_policy import access_expired
-from app.core.security.auth_service import auth_stamp
+from app.core.security.auth_service import session_stamp
 from app.core.security.tenant_scope import tenant_scope, unscoped
 from app.core.utils.log_action import log_action
 from app.features.mcp_oauth import SUPPORTED_SCOPES
@@ -97,7 +97,8 @@ def _client(db, client_id: str) -> OAuthClient:
 
 
 def _check_user_and_org(db, grant: OAuthGrant, repo: GrantRepository, now: datetime) -> None:
-    """The person must still be able to use their account, and must not have changed their password."""
+    """The person must still be able to use their account, and must not have changed their password or had
+    their sessions ended since they approved (``session_stamp``; the revoke reason stays ``password_changed``)."""
     user = db.query(User).filter(User.org_id == grant.org_id, User.id == grant.user_id).one_or_none()
     org = db.query(Organisation).filter(Organisation.id == grant.org_id).one_or_none()
     if (
@@ -108,7 +109,7 @@ def _check_user_and_org(db, grant: OAuthGrant, repo: GrantRepository, now: datet
         or org.status != OrganisationStatus.ACTIVE
     ):
         raise TokenError("invalid_grant", "The account is not available")
-    if auth_stamp(user.password_hash) != grant.auth_stamp:
+    if session_stamp(user) != grant.auth_stamp:
         revoke(db, repo, grant, "password_changed", now)
         raise TokenError("invalid_grant", "The password has changed; connect again")
 

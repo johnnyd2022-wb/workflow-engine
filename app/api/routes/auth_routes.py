@@ -59,7 +59,11 @@ from app.features.passkeys.routes.pending_login import (
     start_pending_login,
 )
 from app.features.passkeys.services.factors import passkey_count
-from app.features.session_revocation.services.session_ids import revoke_current_session
+from app.features.session_revocation.services.session_ids import (
+    cut_streams,
+    end_user_sessions,
+    revoke_current_session,
+)
 from app.observability import get_logger, start_span, traced
 from app.ui.legal import TERMS_VERSION
 from app.utils.request_validation import InvalidInputError, read_json
@@ -1228,6 +1232,8 @@ def _disable_totp_keep_passkeys(user):
         db.rollback()
         logger.exception("Failed to disable TOTP alongside passkeys")
         return jsonify({"error": "Internal server error"}), 500
+    # A second factor is gone: the person's other sessions end, this one stays (SESSION-END-ON-ACCOUNT-CHANGE).
+    end_user_sessions(db, user, keep_current=True)
     _clear_pending_totp_secret()
     reauth.clear_totp_setup()
     log_action(
@@ -1511,6 +1517,8 @@ def disable_2fa():
 
             # Commit transaction atomically
             db.commit()
+            # 2FA is off: the person's other sessions end, this one stays (SESSION-END-ON-ACCOUNT-CHANGE).
+            end_user_sessions(db, user, keep_current=True)
             reauth.clear_totp_setup()
             _clear_pending_totp_secret()
 
@@ -1763,6 +1771,9 @@ def change_password():
             getattr(updated_user, "session_timeout_minutes", None) or DEFAULT_SESSION_TIMEOUT_MINUTES
         )
         session.modified = True  # Single write flag at end of mutation
+        # The new password already ended the other sessions (GL-A02); their open Pulse streams end too
+        # (SESSION-END-ON-ACCOUNT-CHANGE). This device's stream re-tickets on the new session.
+        cut_streams(db, updated_user.id, updated_user.org_id)
 
         return jsonify({"message": "Password updated successfully"}), 200
 
