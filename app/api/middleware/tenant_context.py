@@ -16,9 +16,9 @@ from werkzeug.exceptions import HTTPException
 
 from app.core.db import db_session
 from app.core.db.repositories.organisation_repo import OrganisationRepository
-from app.core.db.repositories.user_repo import UserRepository
 from app.core.security.auth_service import auth_stamp
 from app.core.security.tenant_scope import activate_request_org_id, clear_request_org_id, unscoped
+from app.features.session_revocation.services.session_ids import SESSION_ID_KEY, load_session_user
 from app.observability import get_logger
 
 LOGGER = get_logger(__name__)
@@ -180,12 +180,12 @@ def setup_tenant_context(app):
         db = db_session()
         try:
             # Load user
-            user_repo = UserRepository(db)
             # Resolving a session's user is the one query that must happen before an
             # organisation can be known. Mark it explicitly unscoped rather than
             # relying on the filter's fail-open fallback (and its warning log).
             with unscoped():
-                user = user_repo.get_user_by_id(user_uuid)
+                # One query: the user, and whether this session was signed out (FLAKE-LOGOUT-E2E).
+                user, revoked = load_session_user(db, user_uuid)
             if not user or not getattr(user, "is_active", False):
                 LOGGER.warning("unknown_or_inactive_user_attempt", user_id=str(user_uuid))
                 # A deleted/deactivated account leaves a valid-but-stale cookie in
@@ -204,6 +204,18 @@ def setup_tenant_context(app):
             if current is None or not hmac.compare_digest(str(current), stamp):
                 LOGGER.info(
                     "session_ended_by_password_change" if current is not None else "session_ended_unstamped",
+                    user_id=str(user_uuid),
+                )
+                session.clear()  # nosemgrep: bize-session-clear-without-rotate
+                session.modified = True
+                abort(401, "Session expired or account is unavailable")
+
+            # FLAKE-LOGOUT-E2E: a session that was signed out is over, even when a copy of its cookie
+            # comes back (a request in flight at logout writes one back as it finishes). So is one
+            # with no session id, which predates them and could never be signed out.
+            if revoked:
+                LOGGER.info(
+                    "session_ended_revoked" if session.get(SESSION_ID_KEY) else "session_ended_without_id",
                     user_id=str(user_uuid),
                 )
                 session.clear()  # nosemgrep: bize-session-clear-without-rotate

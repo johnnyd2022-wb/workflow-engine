@@ -106,6 +106,7 @@ def _authenticate(browser, user):
             org_id=str(user.org_id),
             user_email=user.email,
             auth_stamp=auth_stamp(user.password_hash),
+            sid=str(uuid4()),
         )
 
 

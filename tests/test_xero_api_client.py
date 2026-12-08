@@ -459,20 +459,14 @@ class TestCreateInvoice:
         assert (line.description, line.item_code, line.quantity) == ("Gin 700ml", "GIN-700", 6)
         assert (line.unit_amount, line.tax_type, line.account_code) == (42.5, "OUTPUT2", "200")
 
-    def test_status_is_normalised_and_authorised_is_allowed(self, xero, fake_api):
-        install, calls = fake_api
-        install(create_invoices=_created(invoice_id="inv-1"))
-
-        self._create(xero, status=" authorised ")
-
-        assert calls[0][2]["invoices"].invoices[0].status == "AUTHORISED"
-
-    @pytest.mark.parametrize("status", ["PAID", "VOIDED", "SUBMITTED", "nonsense"])
-    def test_a_status_other_than_draft_or_authorised_is_refused_before_calling_xero(self, xero, fake_api, status):
+    @pytest.mark.parametrize("status", ["AUTHORISED", "DRAFT", "PAID"])
+    def test_the_caller_cannot_choose_a_status_every_created_invoice_is_a_draft(self, xero, fake_api, status):
+        # Founder, 2026-12-08: invoices created from Biz-E are always DRAFT. There is no status
+        # argument to pass, so nothing can ask Xero for an approved invoice through create.
         install, calls = fake_api
         install(create_invoices=_created(invoice_id="never"))
 
-        with pytest.raises(ValueError, match="DRAFT or AUTHORISED"):
+        with pytest.raises(TypeError, match="status"):
             self._create(xero, status=status)
         assert calls == []
 
@@ -543,38 +537,12 @@ class TestCreateInvoice:
         assert calls[0][2]["idempotency_key"] != calls[1][2]["idempotency_key"]
 
 
-class TestAuthoriseInvoice:
-    def test_sends_an_authorised_status_update_for_the_given_invoice(self, xero, fake_api):
-        install, calls = fake_api
-        install(update_invoice=_created(invoice_id="inv-1", status="AUTHORISED"))
+def test_the_client_has_no_way_to_authorise_an_invoice():
+    """Founder, 2026-12-08: Biz-E never authorises invoices; that is done in Xero. The client's
+    authorise call was removed for now (review-later RL-INVOICE-AUTHORISE), not just hidden."""
+    from app.features.crm.services.xero_api_client import XeroAPIClient
 
-        result = xero.authorise_invoice(xero_invoice_id="inv-1")
-
-        assert result.status == "AUTHORISED"
-        (name, args, kwargs) = calls[0]
-        assert name == "update_invoice"
-        assert args == (TENANT_ID, "inv-1")
-        assert [i.status for i in kwargs["invoices"].invoices] == ["AUTHORISED"]
-
-    def test_falls_back_to_the_positional_payload_when_the_sdk_rejects_the_keyword(self, xero, fake_api):
-        install, calls = fake_api
-
-        def keyword_unsupported(tenant_id, invoice_id, *args, **kwargs):
-            if "invoices" in kwargs:
-                raise TypeError("unexpected keyword argument 'invoices'")
-            return _created(invoice_id=invoice_id, status="AUTHORISED")
-
-        install(update_invoice=keyword_unsupported)
-
-        assert xero.authorise_invoice(xero_invoice_id="inv-1").invoice_id == "inv-1"
-        assert calls[1][1][2].invoices[0].status == "AUTHORISED"
-
-    def test_an_empty_reply_is_an_error(self, xero, fake_api):
-        install, _calls = fake_api
-        install(update_invoice=SimpleNamespace(invoices=[]))
-
-        with pytest.raises(RuntimeError, match="did not return an updated invoice"):
-            xero.authorise_invoice(xero_invoice_id="inv-1")
+    assert not hasattr(XeroAPIClient, "authorise_invoice")
 
 
 # ---------------------------------------------------------------------------

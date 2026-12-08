@@ -8,6 +8,29 @@ function blankEditForm() {
   return { name: '', first_name: '', last_name: '', email_address: '', phone_number: '', addresses: { POBOX: blankAddress(), STREET: blankAddress() } };
 }
 
+// One line on the New invoice sheet. `key` keeps each line's inputs with it when another line is removed.
+var invoiceLineSeq = 0;
+function blankInvoiceLine() {
+  invoiceLineSeq += 1;
+  return {
+    key: `line-${invoiceLineSeq}`,
+    option_key: '',
+    description: '',
+    item_code: '',
+    quantity: null,
+    unit_amount: null,
+    tax_type: '',
+    account_code: '',
+    source_invoice_date: '',
+  };
+}
+// Whether Xero charges GST on a line with this tax type; null when the line has none to go on.
+function invoiceLineTaxable(taxType) {
+  const code = String(taxType || '').toUpperCase();
+  if (!code) return null;
+  return !['NONE', 'EXEMPT', 'ZERO', 'NO'].some((word) => code.includes(word));
+}
+
 function crmCustomerDetail(contactId) {
   return {
     contactId,
@@ -50,13 +73,10 @@ function crmCustomerDetail(contactId) {
     allLineItemOptions: [],
     loadingLineItemOptions: false,
     showInvoiceModal: false,
-    showInvoicePreview: false,
     creatingInvoice: false,
-    authorisingInvoiceId: null,
     invoiceForm: {
       invoice_date: '',
       due_date: '',
-      invoice_status: 'DRAFT',
       line_items: [],
     },
     loading: true,
@@ -311,6 +331,33 @@ function crmCustomerDetail(contactId) {
     formatCurrency(v, code = 'NZD') {
       if (v == null) return '—';
       return new Intl.NumberFormat('en-NZ', { style: 'currency', currency: code || 'NZD', minimumFractionDigits: 2 }).format(v);
+    },
+
+    formatQuantity(v) {
+      const n = Number(v);
+      return Number.isFinite(n) ? n.toLocaleString('en-NZ', { maximumFractionDigits: 4 }) : '—';
+    },
+
+    // Xero's NZ tax type codes in words; an unfamiliar code is shown as Xero has it.
+    taxTypeLabel(code) {
+      if (!code) return '—';
+      return {
+        OUTPUT2: 'GST 15%',
+        INPUT2: 'GST 15%',
+        NONE: 'No GST',
+        ZERORATEDOUTPUT: 'Zero rated',
+        EXEMPTOUTPUT: 'Exempt',
+      }[String(code).toUpperCase()] || code;
+    },
+
+    // A line on a phone: "24 × $42.50 · HG-700 · GST 15%".
+    lineItemSummary(li, currency) {
+      const parts = [];
+      if (li.quantity != null && li.unit_amount != null) parts.push(`${this.formatQuantity(li.quantity)} × ${this.formatCurrency(li.unit_amount, currency)}`);
+      else if (li.quantity != null) parts.push(`Qty ${this.formatQuantity(li.quantity)}`);
+      if (li.item_code) parts.push(li.item_code);
+      if (li.tax_type) parts.push(this.taxTypeLabel(li.tax_type));
+      return parts.join(' · ');
     },
 
     formatDate(d) {
@@ -580,22 +627,9 @@ function crmCustomerDetail(contactId) {
       this.invoiceForm = {
         invoice_date: iso,
         due_date: '',
-        invoice_status: 'DRAFT',
-        line_items: [
-          {
-            option_key: '',
-            description: '',
-            item_code: '',
-            quantity: null,
-            unit_amount: null,
-            tax_type: '',
-            account_code: '',
-            source_invoice_date: '',
-          },
-        ],
+        line_items: [blankInvoiceLine()],
       };
       this.applyInvoiceDueDateDefault(false);
-      this.showInvoicePreview = false;
     },
 
     async openInvoiceModal() {
@@ -606,37 +640,11 @@ function crmCustomerDetail(contactId) {
 
     closeInvoiceModal() {
       this.showInvoiceModal = false;
-      this.showInvoicePreview = false;
-    },
-
-    canAuthoriseInvoice(inv) {
-      const status = String(inv?.status || '').toUpperCase();
-      return status === 'DRAFT';
     },
 
     // The Xero sync worker finished a sync (js/xero-sync-status.js): show what it brought in.
     async afterXeroSync() {
       await this.loadInvoices(this.invoicePage || 1);
-    },
-
-    async authoriseInvoice(inv) {
-      if (!inv?.id) return;
-      if (!this.canAuthoriseInvoice(inv)) return;
-      this.authorisingInvoiceId = inv.id;
-      try {
-        const { invoice } = await CRMAPI.authoriseInvoice(inv.id);
-        window.dispatchEvent(new CustomEvent('xero-sync-queued'));
-        const idx = this.invoices.findIndex((x) => x.id === inv.id);
-        if (idx !== -1 && invoice) {
-          this.invoices[idx] = invoice;
-        } else {
-          await this.loadInvoices(this.invoicePage || 1);
-        }
-      } catch (e) {
-        alert(e.message || 'Failed to authorise invoice.');
-      } finally {
-        this.authorisingInvoiceId = null;
-      }
     },
 
     async applyInvoiceDueDateDefault(force = false) {
@@ -711,21 +719,44 @@ function crmCustomerDetail(contactId) {
     },
 
     addInvoiceLine() {
-      this.invoiceForm.line_items.push({
-        option_key: '',
-        description: '',
-        item_code: '',
-        quantity: null,
-        unit_amount: null,
-        tax_type: '',
-        account_code: '',
-        source_invoice_date: '',
-      });
+      this.invoiceForm.line_items.push(blankInvoiceLine());
+      // Bring the new line into view and put the cursor in it, so a long invoice never hides where typing goes.
+      const index = this.invoiceForm.line_items.length - 1;
+      if (typeof this.$nextTick === 'function') {
+        this.$nextTick(() => {
+          const line = document.querySelector(`.cd-invoice-line[data-line-index="${index}"]`);
+          if (!line) return;
+          line.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+          const field = line.querySelector('.cd-invoice-line__desc input');
+          if (field) field.focus({ preventScroll: true });
+        });
+      }
     },
 
     removeInvoiceLine(idx) {
       this.invoiceForm.line_items.splice(idx, 1);
-      if (!this.invoiceForm.line_items.length) this.addInvoiceLine();
+      if (!this.invoiceForm.line_items.length) this.invoiceForm.line_items.push(blankInvoiceLine());
+    },
+
+    invoiceLineAmount(row) {
+      const qty = Number(row?.quantity || 0);
+      const unit = Number(row?.unit_amount || 0);
+      return (qty > 0 ? qty : 0) * (unit || 0);
+    },
+
+    invoiceLineTaxLabel(row) {
+      const taxable = invoiceLineTaxable(row?.tax_type);
+      if (taxable === null) return '';
+      return taxable ? '+ GST' : 'No GST';
+    },
+
+    get invoiceLineCountLabel() {
+      const n = (this.invoiceForm?.line_items || []).length;
+      return `${n} line${n === 1 ? '' : 's'}`;
+    },
+
+    get invoiceHasUnknownTax() {
+      return this.previewInvoiceRows.some((row) => invoiceLineTaxable(row.tax_type) === null);
     },
 
     async applyLineItemOption(idx) {
@@ -786,10 +817,8 @@ function crmCustomerDetail(contactId) {
         .map((row) => {
           const qty = Number(row.quantity || 0);
           const unit = Number(row.unit_amount || 0);
-          const lineTotal = (qty > 0 ? qty : 0) * (unit || 0);
-          const taxType = String(row.tax_type || '').toUpperCase();
-          const taxable = !!taxType && !taxType.includes('NONE') && !taxType.includes('EXEMPT') && !taxType.includes('ZERO') && !taxType.includes('NO');
-          const gst = taxable ? (lineTotal * 0.15) : 0;
+          const lineTotal = this.invoiceLineAmount(row);
+          const gst = invoiceLineTaxable(row.tax_type) ? (lineTotal * 0.15) : 0;
           return {
             description: row.description || '',
             quantity: qty || null,
@@ -846,7 +875,6 @@ function crmCustomerDetail(contactId) {
         await CRMAPI.createCustomerInvoice(this.contactId, {
           invoice_date: this.invoiceForm.invoice_date,
           due_date: this.invoiceForm.due_date || null,
-          invoice_status: this.invoiceForm.invoice_status || 'DRAFT',
           line_items,
         });
         await this.loadInvoices(1);

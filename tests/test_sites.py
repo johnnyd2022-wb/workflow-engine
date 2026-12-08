@@ -266,6 +266,7 @@ def test_permissions_and_settings_page_link(world, db, flask_app):  # noqa: F811
     with client.session_transaction() as session:
         session["user_id"] = str(production.id)
         session["auth_stamp"] = auth_stamp(production.password_hash)
+        session["sid"] = str(uuid4())
     assert client.get("/api/core/sites").status_code == 200
     assert client.get(f"/api/core/sites/{default['id']}/position").status_code == 200
     assert client.put("/api/core/sites/settings", json={"enabled": False}).status_code == 403

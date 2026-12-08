@@ -1,0 +1,234 @@
+---
+slug: production-planning
+status: approved-unattended
+source: .agents/reports/design-review/2026-11-17-mcp-costing-planning-analytics.md (P1–P5, X3); wb DR-P5A3
+code: app/features/planning/ (forecast_service, engine, stock, batch_service, start_service, placement, routes)
+assumptions:
+  - This spec describes the code on origin/main at e5f8cb82 (8 Dec 2026). It changes no behaviour.
+    Where the code differs from the design review's intent, the difference is a "Known gap"
+    with its wb id, not a silent fix.
+  - "Today" is the app server's `date.today()` (every planning route passes it in). Production runs
+    in NZ time, so a planning day is an NZ calendar day. CI runs in UTC.
+  - Quantities are Decimals in the workflow output's own unit. No unit is converted except a lot
+    recorded in a convertible unit (stock.on_hand), and a lot that can't be converted is skipped
+    with a reason.
+---
+
+# Production planning: stock cover, netting and the start check
+
+## Description
+
+The planner answers three questions for each product a business makes (a product here is a
+**workflow output**, identified by `source_output_id`, never by its name):
+
+1. **Stock cover.** How fast does it sell, when does it run out, and what should be made to keep
+   a target number of weeks of cover? (`GET /api/core/planner/cover`, `forecast_service.cover`.)
+2. **Netting.** When a demand is planned, how much of it do stock on hand and batches already
+   planned cover, and how many physical batches make up the rest?
+   (`POST /api/core/planner/demands/<id>/plan`, `batch_service.plan_demand`.)
+3. **The start check.** Can this planned batch start now, and if not, why not?
+   (`POST /api/core/planner/batches/<id>/start`; `start_service.evaluate_start`, `can_start_batch`,
+   `start_batch`.)
+
+Every number is computed on read from records. Nothing in this spec reserves stock or writes a
+forecast, apart from the explicit **Plan it** action (`POST /api/core/planner/cover/plan`, AC-P11) and material commitments made by a
+material check (`material_adapter`, out of scope here).
+
+### 1. Stock on hand: which rule planning uses (X3)
+
+The design review found four definitions of stock on hand (X3). Planning uses its own rule,
+`stock.on_hand`, for both stock cover and netting, so the two always agree with each other. A lot
+counts when **all** of these hold:
+
+| Rule | Code |
+| --- | --- |
+| Same organisation | `InventoryItem.org_id == org_id` |
+| Made as this workflow output | `InventoryItem.source_output_id == output_id` (see Known gap P4) |
+| Quantity above zero | `quantity > 0` |
+| At the planning site | NULL site counts as the default site's; another site's lot doesn't count |
+| Same owner | producer stock for producer demand; a contract customer's stock only for that customer's demand |
+| Not under an open quality hold | `lot_holds` |
+| Not flagged on hold, quarantined or in transit | `extra_data.on_hold / quarantined / in_transit`; a non-dict `extra_data`, or one carrying `contract_customer_id`, also excludes the lot |
+| Not expired | `expiry_date` is NULL or on/after today |
+| Less pending inputs | what an unfinished execution step has already recorded taking from the lot is subtracted |
+
+Each counted lot is supply **ready today** (Known gap PLANNING-LOT-READINESS), usable through its
+expiry date. Costing's stock value, `stocktake.stock_position` and the inventory list use other
+rules. Unifying them is X3, not this spec.
+
+**Worked example (AC-P8):** 30 bottles made as the output, plus a same-named "Gin" lot of 500 with
+no output id, an expired lot of 400 and a lot of 300 flagged on hold. Stock on hand is **30**.
+
+### 2. The stock-cover row: every number, with its formula
+
+Inputs per product: the sales lines from every connected sales source
+(`sales_sources.sale_lines`). A line counts for an output only through its product mapping's
+`biz_e_source_output_id`. Lines whose mapping names no output are listed once under
+`unmapped_products` (by product name, for display only).
+
+| Field | Formula |
+| --- | --- |
+| `window_weeks` | `N`, the sales window: query `weeks`, default 12, 4–52 inclusive, otherwise 400 |
+| `rate_weeks` | `N`, unless the output's first sale falls inside the window: then `min(N, max(2, ceil(days since first sale / 7)))` |
+| `rate_note` | Says when `rate_weeks < N` ("First sold 3 weeks ago, so the rate is over those 3 weeks, not 12"), or when the 2-week minimum applies |
+| base rate | units sold in `[today − N weeks, today)` ÷ `rate_weeks` |
+| `seasonality_factor` | Only when **this output's** first sale is at least 364 days ago: `ahead ÷ before`, clamped to 0.25–4. `ahead` = units in last year's next N weeks `[today−364d, today−364d+N wk)` ÷ N. `before` = units in last year's trailing weeks `[today−364d−B wk, today−364d)` ÷ B, where B = N, or the whole weeks between the first sale and `today−364d` when it first sold inside them. No factor when B < 2 or `before` is 0 |
+| `seasonality` | The note: with a factor, "Last year the next N weeks sold P% of the B weeks before them" (P = clamped factor × 100); otherwise the reason there is none |
+| `weekly_rate` | base rate × factor (or the base rate when there is no factor), shown to 2 dp, trailing zeros dropped |
+| `on_hand` | Σ stock on hand (section 1) |
+| `planned` | Σ quantity of live, **unblocked** batches of this output at this site, for the producer: status `planned`, or `started` with the execution still pending/in progress, whose demand is still open. A batch whose use-by date is before its ready date isn't counted. Unlike a lot, a batch with no site counts only when no site is chosen: at the default site, only batches stored with that site's id count (`stock.planned_output`) |
+| `blocked` | Σ quantity of live batches with status `blocked`, by the same rules |
+| `blocked_note` | "<blocked> <unit> in blocked batches aren't counted until they can start", when `blocked` > 0 |
+| `ordered` | Σ open **manual** demand for this output and unit, at **every** site: a demand carries no site, so a multi-site business sees each site's cover reduced by all its manual orders. Forecast demand is the plan itself, and contract demand is met from the customer's own stock, so neither is counted |
+| `available` | `on_hand + planned − ordered` (a total with no timing: the run-out date handles timing) |
+| `runs_out_on` | See below |
+| `target_weeks` | The stock target's weeks of cover at this site (0 < w ≤ 104, 2 dp), or null |
+| `batch_quantity`, `elapsed_days` | From the output's planning setting: batch size, and `ceil(elapsed_seconds / 86400)` of the workflow's critical path |
+| `suggestion` | See below |
+| `unknowns` | Each missing input as a sentence: no sales source, no mapping sells this output, no batch size set, a lot in a unit that can't be converted |
+
+**Run-out date.** Rate 0: `today` if `available ≤ 0`, otherwise none. Rate > 0:
+`engine.days_until_out(stock + planned batches, weekly_rate, withdrawals = each open manual
+order as (due_date, quantity))`. Each supply is drawn only from its ready date (stock: today;
+batch: `theoretical_ready_date`, else proposed start + `elapsed_days`) and only through its
+expiry date, first-expiring first. Each order is taken whole on its due date (today if overdue).
+The answer is the first day nothing is left, even if a later batch would restock it, rounded
+down to whole days. Over 5 years there is no date, and the summary says "Lasts more than 5
+years".
+
+**Suggestion** (only with a target, a rate and a batch size):
+`horizon = target_weeks × 7 + elapsed_days` days;
+`ready = Σ stock, planned **and blocked** batches whose ready date is within the horizon`;
+`need = weekly_rate × horizon ÷ 7 − ready + ordered`. If `need > 0`:
+`batches = ceil(need ÷ batch_quantity)`, `quantity = batches × batch_quantity`,
+`due_date = max(today, runs_out_on or today)`, `plan_by = max(today, due_date − elapsed_days)`.
+A blocked batch counts here, though not in `available`: it is already planned and needs
+unblocking, not repeating.
+
+Display only, not part of the contract (no AC pins it): rows are sorted by run-out date (none
+last), then name, and a product appears when it sold in the last year, has a target, or an active
+mapping sells it.
+
+### 3. Worked examples (design review P1–P3, fixed in !742)
+
+**P1. The seasonal factor compares like with like.** The year averages 100 a week. It sold 150 a
+week from October to December and 80 a week from January to March. On 31 December, with a
+12-week window, the trailing rate is 150. Last year the next 12 weeks sold 80 a week against 150
+a week in the 12 weeks before them, so the factor is 80 ÷ 150 = **0.53** and the forecast is
+**80 a week**. The old rule divided by the annual average and forecast 150 × 80 ÷ 100 = 120, which
+counted the season twice. The factor is clamped: last year's next weeks at 10 a week against 100
+before them is ×0.1, held at **×0.25** (AC-P3).
+
+**P2. Run-out walks supply by its ready date; blocked batches are not stock.** 30 on hand, selling
+10 a week, with a 100-bottle batch ready in 8 weeks: it runs out on **day 21**. Adding the batch to
+today's stock said week 13. A second example has 100 on hand, 100 ready on day 20, an order for
+100 due on day 30, and sales of 10 a week. It runs out on **day 70**: (200 − 100) units hold
+70 days of sales at 10 a week, and the order doesn't take today's stock early. A blocked batch of
+500 ready in a week leaves `planned` 0, `blocked` 500, `available` 30 and a run-out on **day 21**.
+With an 8-week target it suggests nothing: 8 weeks plus 2 days at 10 a week is 83, which is less
+than 30 + 500.
+
+**P3. A new product is rated over the weeks it has been selling.** First sold 15 days ago at 30 a
+week, 90 in all, on a 12-week window: `rate_weeks` 3, rate **30 a week**, not 90 ÷ 12 = 7.5. First
+sold 3 days ago with 30 units: the 2-week minimum gives **15 a week**, and the note names the
+minimum.
+
+**Suggestion.** 10 a week, 50 on hand, batch size 250, elapsed 2 days and an 8-week target. It
+runs out on day 35 (50 ÷ 10 × 7). The horizon is 58 days and need = 10 × 58 ÷ 7 − 50 = 32.9, so
+the suggestion is **1 batch of 250**, due day 35 and planned by day 33. The sentence reads
+"Gin runs out <day 35> at 10 bottles a week; plan 1 batch by <day 33>."
+
+### 4. Netting a demand (`plan_demand`)
+
+The demand competes with every other open, non-forecast demand for the same output, unit and
+owner, earliest due first (then priority, then id), for stock on hand plus batches already
+planned for **other** manual and contract demand. Only the chosen demand's shortfall is rounded up
+to whole batches of the setting's size, dated backwards from its due date (never before today)
+along the workflow's critical path. When stock covers it, nothing is planned. A forecast demand
+(from Plan it) is already net, so it is planned on its own, against no stock. At most 500
+physical batches per request. Each batch stores `covered_quantity` and `shortfall_quantity` in its
+snapshot.
+
+### 5. The start check (B4)
+
+A batch can start only when **all** of these hold. Each is recalculated from records at the
+moment of asking: no stored flag or request field grants clearance.
+
+| Check | Blocker text (examples) | Code |
+| --- | --- | --- |
+| Not cancelled or started; proposed start is today or earlier | "Move the proposed start to today before starting early" | `start_batch` |
+| Revision matches and demand is open | "This batch changed; reload before starting" / "This demand is no longer open" | `start_batch` |
+| Workflow unchanged since planning, current version pinned, native quantity equals the batch | "Workflow changed; review and replan this batch" | `start_batch`, `_validate_recipe` |
+| Ready-date rules readable | "Output ready-date settings need review" | `snapshot.start_reasons` |
+| **Materials**: the latest material check exists and wasn't short; each committed lot still exists, isn't on quality hold, isn't expired, and has enough left after pending inputs and other batches' claims. A recipe with no bought-in inputs needs no commitment | "Materials have not been checked", "Not enough materials to start", "Only 2 kg of Juniper is left on hand; this batch holds 5 kg" | `_material_blockers` |
+| **Capacity**: no assigned resource group goes over its day capacity from today on, counting every other live batch at the site. A site with no capacity setting is not constrained | "Still is full on 9 Dec (900 of 480 minutes)" | `_capacity_blockers`, `placement` |
+| **Compliance**: the org's enabled industry module says the site may produce on the start day. NZ alcohol: a food registration covering manufacturing at the site on that day | "No food registration covers manufacturing at Main on 9 Dec; record it under Compliance, Food registrations" | `_compliance_blockers` |
+
+`start_batch` also requires an `Idempotency-Key` (8–110 characters). A retry with the same key
+returns the same execution, and the key can't be reused for another batch.
+
+## Users & permissions
+
+- Reading the cover, board and start state: `production.view`. Saving targets, planning,
+  Plan it, starting and replanning: `production.record` (`access_policy`). CSRF on every POST.
+- **tenant_scoped: yes.** Every query filters `org_id` explicitly: `inventory_items`,
+  `planning_demands`, `planning_batches`, `planning_stock_targets`,
+  `planning_workflow_settings`, `planning_material_*`, `planning_capacity_settings`,
+  `product_mappings`, `xero_*` (through `sales_sources`), `executions`, `lot_holds`. Another
+  org's sales, stock, targets or batches never count, even when they name this org's output id.
+
+## Acceptance criteria → tests
+
+Tests are in `tests/features/planning/` unless stated. `ds` = `test_demand_sources.py`,
+`sc` = `test_stock_cover_contract.py` (added with this spec), `csr` = `test_capacity_start_replan.py`.
+
+| AC | Criterion | Test |
+| --- | --- | --- |
+| AC-P1 | The rate is units sold in the window ÷ window weeks; a sale outside the window doesn't count | `ds::test_rate_runs_out_and_a_target_suggests_whole_batches_with_a_plan_by_date` |
+| AC-P2 | P3: an output first sold inside the window is rated over whole weeks since its first sale (min 2), with `rate_weeks` and `rate_note` | `ds::test_a_new_product_is_rated_over_the_weeks_since_its_first_sale`, `ds::test_another_orgs_sales_targets_and_stock_never_count` |
+| AC-P3 | P1: with a year of **its own** sales, the factor is last year's next N weeks ÷ last year's same trailing N weeks (or the weeks it sold in, min 2), clamped 0.25–4; otherwise none, with the reason | `ds::test_the_season_compares_last_years_next_weeks_with_last_years_same_trailing_weeks`, `ds::test_with_a_years_sales_the_coming_weeks_are_scaled_by_last_years_season`, `ds::test_a_season_compares_with_as_much_of_last_years_trailing_weeks_as_it_sold_in`, `ds::test_seasonality_needs_a_year_of_that_products_own_sales`, `sc::test_ac_p3_the_seasonal_factor_is_clamped_to_a_quarter` |
+| AC-P4 | P2: run-out draws each supply from its ready date until its expiry, takes orders on their due dates, and stops at the first day nothing is left | `ds::test_days_until_out_draws_each_supply_from_its_ready_date_until_it_expires`, `ds::test_days_until_out_takes_each_order_on_its_due_date`, `ds::test_a_batch_ready_later_does_not_hide_a_stock_out_before_it_arrives`, `ds::test_an_order_due_after_a_batch_arrives_does_not_take_todays_stock` |
+| AC-P5 | Rate 0 gives no run-out date with stock and today without; past 5 years there is no date | `sc::test_ac_p5_no_sales_in_the_window_is_a_zero_rate_with_no_run_out_date`, `ds::test_stock_that_lasts_beyond_the_horizon_has_no_runs_out_date` |
+| AC-P6 | P2: blocked batches are reported in `blocked` + `blocked_note`, are not in `planned`/`available`/run-out, and do count against the suggestion | `ds::test_a_blocked_batch_is_reported_but_not_counted_as_stock` |
+| AC-P7 | `available = on_hand + planned − ordered`; `ordered` is open manual demand only (not forecast, not contract), at every site | `ds::test_available_counts_planned_batches_and_takes_off_open_orders`, `sc::test_ac_p7_a_contract_order_is_not_in_the_producers_ordered`, `sc::test_ac_p7_a_manual_order_comes_off_every_sites_cover`, `ds::test_an_order_due_after_a_batch_arrives_does_not_take_todays_stock` (its forecast demand isn't in `ordered`) |
+| AC-P8 | Stock on hand follows section 1's rule: same output id, site, owner; not expired, quality-held or flagged (on hold, quarantined, in transit, non-dict JSON, contract marker); less inputs recorded on unfinished steps | `sc::test_ac_p8_on_hand_counts_only_usable_lots_made_as_that_output`, `sc::test_ac_p8_hold_flags_in_a_lots_json_keep_it_out_of_stock`, `sc::test_ac_p8_an_input_recorded_on_an_unfinished_step_comes_off_on_hand`, `ds::test_held_expired_and_other_org_stock_is_never_counted`, `ds::test_a_lot_under_a_quality_hold_is_not_stock_until_released`, `ds::test_contract_demand_is_not_met_from_the_producers_own_stock`, `ds::test_stock_cover_targets_and_plan_it_follow_the_chosen_site` |
+| AC-P9 | The suggestion is whole batches covering target weeks + elapsed days, planned by run-out − elapsed days; nothing when covered | `ds::test_rate_runs_out_and_a_target_suggests_whole_batches_with_a_plan_by_date`, `ds::test_a_target_already_covered_suggests_nothing` |
+| AC-P10 | Unknown inputs stay unknown with a reason; unmapped products are listed | `ds::test_unknowns_stay_unknown_with_a_reason` |
+| AC-P11 | Targets: 0 < w ≤ 104, 2 dp, set/changed/cleared per site; Plan it turns the suggestion into one forecast demand, idempotent on its key, refused without a target or a shortfall | `ds::test_invalid_targets_are_refused`, `ds::test_a_target_is_set_changed_and_cleared_and_foreign_outputs_are_refused`, `ds::test_plan_it_creates_a_forecast_demand_planned_in_one_go_and_a_retry_repeats_it`, `ds::test_plan_it_without_a_target_or_a_shortfall_is_refused` |
+| AC-P12 | Netting: a demand plans only its shortfall; earlier-due demand takes stock first; other demand's batches are supply; more than 500 batches in one request is refused | `ds::test_a_demand_covered_by_stock_on_hand_plans_no_batches`, `ds::test_a_demand_only_plans_its_shortfall`, `ds::test_earlier_due_demand_takes_the_stock_first`, `ds::test_batches_already_planned_for_another_demand_count_as_supply`, `test_batches.py::test_plan_limit_and_tenant_scope_injection_are_rejected`, `test_engine.py` (all) |
+| AC-P13 | Start check, materials: unchecked, short, quality-held, used-up or over-claimed lots block; enough held stock clears | `csr::test_a_batch_whose_materials_were_never_checked_cannot_start`, `csr::test_a_short_batch_cannot_start`, `csr::test_held_and_on_hand_materials_clear_the_start_and_start_consumes_them`, `csr::test_a_lot_put_on_quality_hold_after_the_check_blocks_the_start`, `csr::test_stock_used_since_the_check_blocks_the_start`, `csr::test_two_starts_can_never_take_more_than_the_lot_has`, `csr::test_nonfinite_recorded_input_blocks_start_without_crashing` |
+| AC-P14 | Start check, capacity: a full resource group blocks; no capacity setting means no constraint | `csr::test_a_full_still_blocks_the_start`, `csr::test_a_site_without_capacity_settings_is_not_constrained` |
+| AC-P15 | Start check, compliance: the site's module can block | `csr::test_the_sites_compliance_module_can_block_the_start` |
+| AC-P16 | No stored flag or payload clears a start; start is idempotent, version-pinned and never scales the recipe | `test_batches.py::test_unchecked_start_cannot_be_unlocked_by_database_flags_or_payload`, `::test_can_start_requires_fresh_trusted_checks_and_available_site`, `::test_start_requires_valid_retry_key`, `::test_concurrent_start_retries_create_one_execution`, `::test_start_pins_exact_version_even_when_recipe_definition_is_identical`, `::test_start_never_scales_native_recipe_to_a_planner_quantity`, `::test_start_cannot_ignore_pin_date_stale_revision_or_cancelled_demand` |
+| AC-P17 | Tenant isolation and permissions on every planning route | `ds::test_another_orgs_sales_targets_and_stock_never_count`, `ds::test_new_routes_need_the_planner_permissions`, `test_batches.py::test_other_org_cannot_read_mutate_or_start_plan_and_db_rejects_foreign_demand`, `::test_all_new_mutation_routes_enforce_real_csrf` |
+
+Run: `env -u ENVIRONMENT TZ=UTC uv run pytest tests/features/planning -q` (date-sensitive: also run
+with NZ time).
+
+## Known gaps (behaviour unchanged here)
+
+| Gap | What the code does | wb |
+| --- | --- | --- |
+| **P4** lots with no output id | `on_hand` counts only lots with `source_output_id`. Bought-in, imported and legacy finished lots are not stock to the planner, so cover is understated and netting over-plans. Pinned as today's rule by AC-P8 so a fix has to change that test on purpose | DR-RISKS (validate the size first), then a fix item |
+| **Lot ready dates** | Every counted lot is supply **today**, even a resting lot whose output Ready Date is weeks away | PLANNING-LOT-READINESS |
+| **Out-of-stock weeks** | A week with no sales because there was no stock counts as zero demand (P3 ASSUMPTION in !742), so the rate after a stock-out is understated | none: a decision for the founder |
+| **One stock rule per operation** | Costing, stocktake and the inventory list each count stock differently (X3) | X3 in the design review |
+| **Orders have no site** | `ordered` and the run-out's order withdrawals take every open manual order off each site's cover, because `planning_demands` has no site column | none: found in the !814 review, needs a decision before multi-site planning. Pinned by `sc::test_ac_p7_a_manual_order_comes_off_every_sites_cover` |
+| **NZ time only** | "Today" is the server's local date; a non-NZ business would see day edges in NZ time | design review "Gaps" |
+
+## Data model
+
+No change. Reads `planning_*`, `inventory_items`, `lot_holds`, `executions`, `execution_steps`,
+`product_mappings`, `xero_invoices`, `xero_invoice_line_items`. **destructive: no.**
+
+## External surfaces
+
+None new. The sales rate reads the local Xero copy through `sales_sources`, never Xero's API.
+
+## Out of scope
+
+- Changing any behaviour, including the known gaps above.
+- Order promise dates (`promise.py`), the board's day/week views, replan triggers, material
+  check internals (`material_adapter`, `materials.py`) beyond the blockers they produce.
+  `docs/planner-material-observations.md` and `docs/planner-capacity-observations.md` describe them.
+- Sales revenue figures: `.agents/specs/sales-analytics.md`.

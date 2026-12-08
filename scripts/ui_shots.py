@@ -79,6 +79,7 @@ SEED_KINDS = (
     "moves",
     "tasks",
     "customer",
+    "invoices",
     "people",
     "cases",
     "hub",
@@ -2494,6 +2495,79 @@ def _seed_customer(db, org_id, inv) -> None:
     db.commit()
 
 
+def _seed_customer_invoices(db, org_id, inv) -> None:
+    """For the customer page's Invoices tab: give the profiled customer (seed `customer` first) a
+    draft and an authorised invoice with a dozen taxed lines, one with a long description, so the
+    lines, totals and actions can be checked at phone width."""
+    from app.features.crm.models.xero_contact import XeroContact
+    from app.features.crm.models.xero_invoice import XeroInvoice
+    from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
+
+    contact = db.query(XeroContact).filter(XeroContact.org_id == org_id, XeroContact.first_name == "Aroha").first()
+    if contact is None:
+        raise ValueError("invoices requires the customer seed")
+    products = [
+        ("Harbour Gin 700 mL", "HG-700", 24, "42.50"),
+        ("Navy Strength Gin 500 mL", "NS-500", 12, "48.00"),
+        ("Kawakawa Bitters 200 mL", "KB-200", 18, "19.50"),
+        ("Feijoa Liqueur 500 mL", "FL-500", 6, "36.00"),
+        (
+            "Summer Cup 700 mL, a limited release for the hospitality trade with a long description",
+            "SC-700",
+            6,
+            "39.00",
+        ),
+        ("Gift pack: Harbour Gin with two copa glasses", "GP-HG", 4, "69.00"),
+        ("Boysenberry Liqueur 500 mL", "BL-500", 6, "34.00"),
+        ("Harbour Gin 200 mL", "HG-200", 24, "16.00"),
+        ("Navy Strength Gin 700 mL", "NS-700", 6, "62.00"),
+        ("Tasting stand hire", None, 1, "120.00"),
+        ("Freight: Wellington CBD", "FRT", 1, "35.00"),
+        ("Point-of-sale cards", None, 10, "0.00"),
+    ]
+    today = date.today()
+    for number, status, days_back in (("INV-2041", "DRAFT", 1), ("INV-2040", "AUTHORISED", 9)):
+        invoice = XeroInvoice(
+            org_id=org_id,
+            xero_invoice_id=str(uuid.uuid4()),
+            xero_tenant_id="ui-shots",
+            contact_id=contact.id,
+            invoice_type="ACCREC",
+            invoice_number=number,
+            status=status,
+            date=today - timedelta(days=days_back),
+            due_date=today + timedelta(days=20 - days_back),
+            currency_code="NZD",
+        )
+        db.add(invoice)
+        db.flush()
+        sub_total = Decimal(0)
+        for position, (description, code, qty, unit) in enumerate(products, start=1):
+            amount = Decimal(unit) * qty
+            sub_total += amount
+            db.add(
+                XeroInvoiceLineItem(
+                    org_id=org_id,
+                    invoice_id=invoice.id,
+                    xero_line_item_id=f"{number}-{position}",
+                    description=description,
+                    item_code=code,
+                    quantity=Decimal(qty),
+                    unit_amount=Decimal(unit),
+                    line_amount=amount,
+                    account_code="200",
+                    tax_type="OUTPUT2",
+                    tax_amount=(amount * Decimal("0.15")).quantize(Decimal("0.01")),
+                )
+            )
+        invoice.sub_total = sub_total
+        invoice.total_tax = (sub_total * Decimal("0.15")).quantize(Decimal("0.01"))
+        invoice.total = invoice.sub_total + invoice.total_tax
+        invoice.amount_due = invoice.total
+        invoice.amount_paid = Decimal(0)
+    db.commit()
+
+
 def _seed_people(db, org_id, inv) -> None:
     """A small team for People and roles: each built-in role, an auditor with an end date, an
     invite waiting, someone who left, and a custom role two of them hold."""
@@ -3245,6 +3319,7 @@ def cmd_seed(args) -> int:
             "people": _seed_people,
             "cases": _seed_cases,
             "customer": _seed_customer,
+            "invoices": _seed_customer_invoices,
             "tasks": _seed_tasks,
             "premises": _seed_premises,
             "wine": _seed_wine,

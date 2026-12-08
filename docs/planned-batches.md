@@ -1,106 +1,61 @@
-# Persisted production board
+# Production planner
 
-This slice of roadmap 7.3b/c/f turns an explicit manual production demand into
-individual physical batches, with frozen workflow timing and editable proposed
-dates. Open the Production demand workspace, then **Production board**. Staff
-with `production.view` can read the board; `production.record` is required to
-save settings, plan batches or change them. Mutations retain Flask-WTF CSRF.
+The planner turns what you need to make into physical batches. It shows when each product runs
+out, and it says whether a batch can start. Open **Production → Planner**. Anyone with
+`production.view` can read it. Planning, changing or starting batches needs `production.record`.
 
-## Quantities and timing
+The exact rules, every formula and worked examples are in the spec:
+[`.agents/specs/production-planning.md`](../.agents/specs/production-planning.md).
 
-Choose a stable workflow output, its usual batch quantity and explicit duration
-and waiting time for every step. Units come from the workflow, not the request.
-Counted quantities must be whole numbers. The output must map to exactly one
-workflow in the current organisation. Missing, draft or ambiguous mappings and
-stale settings cannot create batches.
+## Stock cover
 
-Manual demand is a quantity the producer has chosen to make. This adapter rounds
-the entire quantity to the configured batch size; it does **not** deduct inventory,
-WIP or existing order allocations. The net-requirements engine is available for
-future stock/order adapters, but is not connected to this persistence path.
-Each request creates at most 500 physical batches. A repeat request returns the
-same live generation; only cancelling all of its batches permits a new generation.
-Planning at a different site requires reviewing and cancelling the prior plan.
+For each product (a workflow output) that sells, has a stock target, or has a product mapping:
 
-The critical path follows step dependencies, including waits. Enabled valid fixed
-output-ready durations use Core's duration conversion, and overlapping output
-waits on one step use the longest duration. Dates round partial days upward and
-start no earlier than today. A batch freezes its quantity, unit, workflow digest,
-step durations/waits, readiness rules' timing contribution, demand reference,
-due date, selected site, settings revision and latest process version
-ID/number/snapshot digest. Missing or inconsistent versions prevent a start.
-Later settings changes leave
-existing snapshots intact. Changed workflow definitions require review before
-execution starts.
+- **Rate**: units sold a week over the chosen window (4–52 weeks, default 12), from your connected
+  sales source. A new product is rated over the weeks since its first sale (at least 2).
+- **Seasonal adjustment**: once a product has a year of its own sales, its rate is scaled by how
+  last year's coming weeks sold against the weeks just before them (×0.25 to ×4).
+- **On hand**: lots made as this product at this site that aren't expired, on hold or under a
+  quality hold, less what an unfinished batch has already used. Lots with no workflow output,
+  such as bought-in, imported or legacy stock, are not counted yet.
+- **Planned / blocked / ordered**: output of batches that can go ahead, output of blocked batches
+  (shown on its own, not counted as stock) and open manual orders.
+- **Runs out on**: the first day stock runs out, using each batch from its ready date and each
+  order on its due date.
+- **Suggestion**: with a weeks-of-cover target, the whole batches to plan and the date to plan them
+  by. **Plan it** turns the suggestion into planned batches in one step.
 
-`proposed_start_date` is editable. `theoretical_ready_date` is a timing estimate,
-and remains null when an output's readiness cannot be predicted. For a valid
-`set_at_execution` ready-date rule, production can supply the actual date later;
-malformed rules require review before starting. `forecast_ready_date` remains
-null until current material, capacity and compliance stages are integrated.
-No timing estimate is published as a delivery promise or portal forecast.
+Anything the planner can't work out stays blank and gives the reason. It never guesses.
 
-## Board and changes
+## Planning a demand
 
-The board supports week, month and day views and a single column on phones.
-Batches sort by proposed start, descending priority and physical batch number
-within each demand. Staff can change priority, pin/unpin a date, manually move an
-unpinned batch to today or later, or cancel it. These actions require the current
-revision and commit an audit entry in the same transaction. Cancelling a demand
-cancels all unstarted batches atomically; a demand with a started batch requires
-review instead. Started batches are immutable through planning controls.
+Planning a demand nets it against stock on hand and batches already planned for other orders,
+earliest due first. It then rounds the shortfall up to whole batches and dates them back from the
+due date along the workflow's step timings. A contract customer's order is met only from that
+customer's stock. Each batch keeps a snapshot of its quantity, timing and workflow version, so a
+later settings change doesn't alter it.
 
-An organisation row lock serialises planning changes; composite foreign keys
-enforce same-organisation demand, workflow, setting, site and execution references.
-Output and unit identities are revalidated by the service. The board returns at
-most 1,000 batches over at most 91 days, with an explicit truncation notice.
-There is no drag interaction, automatic replan, capacity calendar or dashboard
-projection in this slice.
+The board shows batches by day, week or month. You can change priority, pin or move a date, or
+cancel a batch. Started batches can't be changed.
 
-## Execution start seam
+## Starting a batch
 
-The start route exists, but its production check adapter always reports that
-materials, capacity and site compliance have not been checked. The button remains
-disabled and a direct request cannot bypass this by changing stored blockers or
-sending clearance flags. Future adapters must recalculate trusted checks within
-the start transaction, including stock scope, ownership, readiness/expiry,
-commitments, resource capacity and module constraints.
+**Start** works only when every check passes at that moment:
 
-When that trusted boundary clears a batch, the service checks the open demand,
-proposed date and revision, locks and compares the workflow definition, and calls
-the existing `ExecutionRepository.create_execution(commit=False)`. It verifies
-the execution's organisation, planned site and step set before linking it.
-The selected output's native workflow quantity must exactly equal the planned
-physical quantity. The repository cannot apply a multiplier, so missing or
-mismatched quantities cannot start. The pinned process version must still be the
-current version, even if a later version has identical recipe fields, and its
-snapshot must match the locked live definition. Execution creation, planning
-status, idempotency response and audit commit together.
-The required `Idempotency-Key` is organisation-scoped and binds the batch and
-revision; retries cannot create another execution. Physical output quantities
-are still recorded through the existing execution flow; expected yield is not
-a guaranteed output or a new stock allocation.
+- **Materials**: the latest material check found enough, and the lots it holds are still there,
+  not on hold, not expired and not taken by another batch.
+- **Capacity**: the site's resource groups aren't over capacity on any day the batch uses them.
+  A site with no capacity settings isn't limited.
+- **Compliance**: the site's compliance module allows production that day. For NZ alcohol, a food
+  registration must cover manufacturing at the site.
+- The workflow hasn't changed since planning, the proposed start is today or earlier, and the
+  order is still open.
 
-Sites' `app.core.db.site_operations.resolve_site` and repository site argument are
-used when that prerequisite is installed. The resolver owns its operations gate.
-The site foundation permits only the validated default site without this seam.
-The planner never switches on multiple-site operations. Additional registered
-sites may receive proposed work while execution remains unavailable there.
+Each blocker is shown as a sentence. Starting creates the execution once, even if you press it
+twice.
 
-## Integration and migration order
+## Not done yet
 
-This branch includes read-only prerequisite code from !423 (timing/net engine),
-!428 (material engine), !425 (manual demand) and !427 (site foundation). Parent
-branches remain untouched. On this integration branch the migration chain is:
-
-`custom_roles_001 → multiple_sites_001 → planner_demands_001 → planned_batches_001`.
-
-The copy of !425's demand migration is sequenced after !427; it does not add
-`depends_on` or another Alembic head. When restacking sibling contract and site
-operation migrations, retain one linear chain. The source MR !426 already follows
-`planner_demands_001`; the merge train must sequence sibling descendants explicitly.
-
-Remaining work: authenticated sales/contract/target adapters, inventory netting,
-expected supplier delivery records, material/recipe and capacity adapters,
-compliance clearance, automatic replanning, drag interactions, dashboard work and
-versioned order/portal forecasts. The full 7.3b/c/f checklist items remain open.
+- Lots with no workflow output aren't counted as stock (design review P4).
+- A lot resting before its Ready Date counts as stock today (wb PLANNING-LOT-READINESS).
+- Planned dates are not delivery promises, and planning never reserves finished stock.
