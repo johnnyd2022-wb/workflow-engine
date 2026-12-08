@@ -336,10 +336,27 @@ class XeroInvoiceRepository:
         counter = Counter(days)
         return counter.most_common(1)[0][0]
 
-    def _revenue_by(self, org_id: UUID, key, *filters, credits: bool = True, credit_filters=()) -> dict:
+    def _revenue_by(self, org_id: UUID, key, *filters, credits: bool = True, credit_filters=(), orphans=None) -> dict:
         """Invoice revenue per ``key(date)`` through the one rule in ``sales_sources`` (X1): ex GST,
-        base currency, credit notes taken off. Authorised and paid sales invoices (ACCREC) only."""
+        base currency, credit notes taken off. Authorised and paid sales invoices (ACCREC) only.
+
+        With ``orphans`` (a key), documents with no known customer (an invoice with no contact, a credit
+        note whose Xero ContactID no contact here has) are also added to that bucket, in the same queries."""
+        from sqlalchemy import exists, literal
+
+        from app.features.crm.models.xero_contact import XeroContact
         from app.features.crm.services.sales_sources import RevenueTotal
+
+        if orphans is None:
+            invoice_has_customer = note_has_customer = literal(True)
+        else:
+            invoice_has_customer = exists().where(
+                XeroContact.org_id == XeroInvoice.org_id, XeroContact.id == XeroInvoice.contact_id
+            )
+            note_has_customer = exists().where(
+                XeroContact.org_id == XeroCreditNote.org_id,
+                XeroContact.xero_contact_id == XeroCreditNote.xero_contact_id,
+            )
 
         currency = self._base_currency(org_id)
         buckets: dict = {}
@@ -357,6 +374,7 @@ class XeroInvoiceRepository:
                 XeroInvoice.total,
                 XeroInvoice.total_tax,
                 XeroInvoice.currency_code,
+                invoice_has_customer.label("has_customer"),
             )
             .filter(
                 XeroInvoice.org_id == org_id,
@@ -368,7 +386,13 @@ class XeroInvoiceRepository:
             .all()
         )
         notes = (
-            self.db.query(XeroCreditNote.date, XeroCreditNote.total, XeroCreditNote.currency, XeroCreditNote.raw_fields)
+            self.db.query(
+                XeroCreditNote.date,
+                XeroCreditNote.total,
+                XeroCreditNote.currency,
+                XeroCreditNote.raw_fields,
+                note_has_customer.label("has_customer"),
+            )
             .filter(
                 XeroCreditNote.org_id == org_id,
                 XeroCreditNote.status.in_(["AUTHORISED", "PAID"]),
@@ -379,14 +403,21 @@ class XeroInvoiceRepository:
             if credits
             else []
         )
+
+        def targets(row):
+            yield bucket(row.date)
+            if orphans is not None and not row.has_customer:
+                if orphans not in buckets:
+                    buckets[orphans] = RevenueTotal(currency=currency)
+                yield buckets[orphans]
+
         for row in invoices:
-            bucket(row.date).add(
-                sub_total=row.sub_total, total=row.total, total_tax=row.total_tax, currency=row.currency_code
-            )
-        if notes:
-            for note in notes:
-                raw = note.raw_fields or {}
-                bucket(note.date).add(
+            for total in targets(row):
+                total.add(sub_total=row.sub_total, total=row.total, total_tax=row.total_tax, currency=row.currency_code)
+        for note in notes:
+            raw = note.raw_fields or {}
+            for total in targets(note):
+                total.add(
                     sub_total=raw.get("sub_total"),
                     total=note.total,
                     total_tax=raw.get("total_tax"),
@@ -399,7 +430,9 @@ class XeroInvoiceRepository:
         """The rule's figures for a window (or all time): what the rankings beside it add up to.
 
         Rankings report it so the documents they couldn't add (``not_converted``, ``ex_gst_unknown``)
-        are shown beside them, never folded in silently."""
+        are shown beside them, never folded in silently. ``without_customer`` is the same rule over the
+        invoices and credit notes with no known customer (no contact, or a Xero ContactID no contact
+        here has): customer views leave them out, so the customers plus it come to ``total``."""
         from app.features.crm.services.sales_sources import RevenueTotal
 
         filters, credit_filters = [], []
@@ -409,9 +442,12 @@ class XeroInvoiceRepository:
         if end_date:
             filters.append(XeroInvoice.date < end_date)
             credit_filters.append(XeroCreditNote.date < end_date)
-        buckets = self._revenue_by(org_id, lambda _day: "window", *filters, credit_filters=tuple(credit_filters))
-        window = buckets.get("window") or RevenueTotal(currency=self._base_currency(org_id))
-        return window.as_json()
+        empty = RevenueTotal(currency=self._base_currency(org_id))
+        buckets = self._revenue_by(
+            org_id, lambda _day: "window", *filters, credit_filters=tuple(credit_filters), orphans="without_customer"
+        )
+        window = buckets.get("window") or empty
+        return {**window.as_json(), "without_customer": (buckets.get("without_customer") or empty).as_json()}
 
     def _line_revenue(
         self,
@@ -474,6 +510,7 @@ class XeroInvoiceRepository:
                 XeroInvoice.org_id == org_id,
                 XeroInvoice.invoice_type == "ACCREC",
                 XeroInvoice.status.in_(["AUTHORISED", "PAID"]),
+                XeroInvoice.date.isnot(None),  # as _revenue_by: an undated invoice is in no window
             )
         )
         q = q.join(XeroContact, invoice_contact) if need_contact else q.outerjoin(XeroContact, invoice_contact)
@@ -791,6 +828,7 @@ class XeroInvoiceRepository:
                 XeroInvoice.org_id == org_id,
                 XeroInvoice.invoice_type == "ACCREC",
                 XeroInvoice.status.in_(["AUTHORISED", "PAID"]),
+                XeroInvoice.date.isnot(None),  # as _revenue_by: an undated invoice is in no window
             )
         )
         notes = (

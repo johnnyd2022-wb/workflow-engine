@@ -338,6 +338,14 @@ def test_rankings_and_breakdown_report_not_converted_beside_the_rows(app_client,
         "invoice_count": 2,
         "not_converted": 2,
         "ex_gst_unknown": 0,
+        "without_customer": {  # every document here has a customer
+            "total": "0.00",
+            "invoiced_inc_gst": "0.00",
+            "invoice_count": 0,
+            "currency": "NZD",
+            "not_converted": 0,
+            "ex_gst_unknown": 0,
+        },
     }
     for entity in ("customers", "products", "customers_by_product"):
         body = app_client.get(f"/api/crm/analytics/rankings?entity={entity}&{window}").get_json()
@@ -367,3 +375,41 @@ def test_the_sales_overview_rankings_follow_the_rule(db, org, shop):
     assert overview["product_sales_summary"]["total_revenue"] == 100.0
     assert overview["ranking_revenue"]["not_converted"] == 1
     assert overview["ranking_revenue"]["total"] == "100.00"
+
+
+def test_documents_with_no_customer_are_reported_beside_the_customer_rankings(app_client, db, org, shop):
+    """Corner gin 100 + 15 GST, credit 20 + 3 GST with no Xero ContactID, credit 10 + 1.50 GST for a
+    ContactID no contact here has. Monthly sales and products: 100 - 20 - 10 = 70. Customers can't hold
+    the two orphan credits: Corner 100. ``revenue.without_customer`` (-30) is what closes the gap."""
+    _invoice(db, org, shop["corner"], [("Wildflower Gin", 1, "100", "15")], inclusive=False)
+    _credit(db, org, shop["corner"], "Wildflower Gin", "20", "3").xero_contact_id = None
+    _credit(db, org, shop["corner"], "Wildflower Gin", "10", "1.50").xero_contact_id = f"gone-{uuid4()}"
+    db.commit()
+
+    f = _figures(db, org)
+    body = app_client.get("/api/crm/analytics/rankings?entity=customers&start_month=2026-10&end_month=2026-10")
+    revenue = body.get_json()["revenue"]
+
+    assert f["monthly"] == D("70")
+    assert f["top_products"] == {"Wildflower Gin": D("70.00")}
+    assert f["breakdown"] == f["customer_rankings"] == {_id(shop, "corner"): D("100.00")}
+    assert revenue["total"] == "70.00"
+    orphans = revenue["without_customer"]
+    assert (orphans["total"], orphans["invoice_count"]) == ("-30.00", 0)
+    assert sum(f["breakdown"].values(), D("0")) + D(orphans["total"]) == D(revenue["total"])
+
+
+def test_an_undated_invoice_is_in_no_ranking_as_it_is_in_no_month(db, org, shop):
+    """An authorised invoice with no date is in no month, so no all-time ranking or summary adds it."""
+    _invoice(db, org, shop["corner"], [("Wildflower Gin", 1, "100", "15")], inclusive=False)
+    _invoice(db, org, shop["corner"], [("Wildflower Gin", 4, "400", "60")], inclusive=False, day=None)
+    db.commit()
+    repo = XeroInvoiceRepository(db)
+
+    (row,) = repo.customer_sales_breakdown(org.id)
+    (gin,) = repo.top_products(org.id, limit=None)
+
+    assert repo.revenue_basis(org.id)["total"] == "100.00"
+    assert (row["total"], row["invoice_count"]) == (100.0, 1)
+    assert (gin["total_revenue"], gin["total_qty"]) == (100.0, 1.0)
+    assert repo.product_sales_summary(org.id)["total_revenue"] == 100.0

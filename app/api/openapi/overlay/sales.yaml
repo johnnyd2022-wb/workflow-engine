@@ -220,7 +220,8 @@ operations:
       Customers ranked by invoice revenue: ex GST in the base currency, the customer's credit notes
       (by Xero ContactID) taken off. `invoiced_inc_gst` is the legacy GST-inclusive figure and mixes
       currencies. `revenue` beside the rows counts the documents no ranking could add
-      (`not_converted`, `ex_gst_unknown`).
+      (`not_converted`, `ex_gst_unknown`); its `without_customer` is the same rule over invoices and
+      credit notes with no known customer, so the customers plus it come to `revenue.total`.
   crm_crm_api_customer_contact:
     summary: Get customer contact
   crm_crm_api_customer_import:
@@ -283,7 +284,8 @@ operations:
       Customers, products or customers by product, ranked by revenue ex GST in the base currency,
       credit notes taken off (spec sales-analytics). `invoiced_inc_gst` on each row is the legacy
       GST-inclusive figure and mixes currencies. `revenue` beside the rows is the period's revenue
-      rule: its `not_converted` and `ex_gst_unknown` count the documents the rankings couldn't add.
+      rule: its `not_converted` and `ex_gst_unknown` count the documents the rankings couldn't add, and
+      `without_customer` the invoices and credit notes with no known customer, which customer views leave out.
   crm_crm_api_reorder_task_lanes:
     summary: Reorder task lanes
   crm_crm_api_retry_customer_xero_sync:
