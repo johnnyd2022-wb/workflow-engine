@@ -127,6 +127,7 @@ measurement or a decision before it counts as a defect.
 - **M3. Context limits are loose.** Confirmed in code.
     - Problem: one `execute` may return 256 KB (~60–70k tokens); `docs` 20,000 chars; records come back whole.
     - Fix: cap output near 32 KB; a default compact projection per operation in the overlay.
+    - Status: fixed in !819 (every tool result at most 32 KB; execute cuts whole rows and reports `truncated`, `returned`/`total` and how to page or narrow, never mid-object; `x-bize.compact` gives the lots and batches lists, a batch, workflows, invoices and the three traces a default shape, `full: true` for every field. On a Whistlebird-sized seed the forward trace went from 95 KB to 16 KB and a lot page from 57 KB to 22 KB; the 24 M4 answers are unchanged).
 - **M4. Nothing tests that the assistant gets the right answer.** Gap.
     - Problem: "prefer layer-3 operations" is a description instruction; `discover` is keyword scoring with no synonyms.
     - Fix: 20–30 real questions with known answers on seeded data as a regression set; `aliases` in topic frontmatter where it misses.

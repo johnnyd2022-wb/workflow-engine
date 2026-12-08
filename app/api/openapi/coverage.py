@@ -106,6 +106,32 @@ def _outside_text_problems(document: dict, bize: dict, schema: dict | None) -> l
     ]
 
 
+def _items(document: dict, node: dict) -> dict:
+    """What a field holds per row: an array's ``items``, or the field itself when it is not an array."""
+    items = node.get("items")
+    return _resolve(document, items) if items else node
+
+
+def _compact_problems(document: dict, shape, schema: dict, prefix: str = "") -> list[str]:
+    """Design review M3: every field a compact shape keeps is a documented property of the response.
+
+    Strict even where the schema is open (``additionalProperties: true``), because a misspelt name would
+    otherwise drop the field from every assistant answer without a word.
+    """
+    node = _items(document, _resolve(document, schema))
+    problems: list[str] = []
+    for entry in shape:
+        pairs = [(entry, None)] if isinstance(entry, str) else list(entry.items())
+        for name, inner in pairs:
+            path = f"{prefix}.{name}" if prefix else name
+            found = _property(document, node, name)
+            if not found:
+                problems.append(f"compact field {path!r} is not a documented property of the response")
+            elif inner is not None:
+                problems += _compact_problems(document, inner, found, path)
+    return problems
+
+
 def mcp_problems(document: dict) -> dict[str, list[str]]:
     """For each ``x-bize.mcp`` operation, what is missing before an assistant can use it. Empty when complete."""
     ids = {op["operationId"] for _p, _m, op in _operations(document)}
@@ -132,6 +158,8 @@ def mcp_problems(document: dict) -> dict[str, list[str]]:
             if "example" not in media:
                 problems.append("has no response example")
             problems += _outside_text_problems(document, bize, media["schema"])
+            if "compact" in bize:
+                problems += _compact_problems(document, bize["compact"], media["schema"])
             if bize.get("kind") == "list":
                 if "total_count" not in media["schema"].get("properties", {}):
                     problems.append("list response has no total_count")

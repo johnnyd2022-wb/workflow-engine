@@ -10479,6 +10479,25 @@
           "production"
         ],
         "x-bize": {
+          "compact": [
+            "count",
+            "total_count",
+            "has_more",
+            {
+              "executions": [
+                "id",
+                "process_id",
+                "status",
+                "progress",
+                "total_steps",
+                "current_step",
+                "created_at",
+                "started_at",
+                "completed_at",
+                "completed_by"
+              ]
+            }
+          ],
           "concepts": [
             "production.batches",
             "production.steps"
@@ -10641,6 +10660,25 @@
           "production"
         ],
         "x-bize": {
+          "compact": [
+            "id",
+            "process_id",
+            "status",
+            "started_at",
+            "completed_at",
+            "evidence",
+            {
+              "execution_steps": [
+                "id",
+                "step_number",
+                "step_name",
+                "status",
+                "completed_at",
+                "actual_inputs",
+                "actual_outputs"
+              ]
+            }
+          ],
           "concepts": [
             "production.batches",
             "production.inputs_and_outputs",
@@ -11359,6 +11397,32 @@
           "inventory"
         ],
         "x-bize": {
+          "compact": [
+            "total_count",
+            "totals",
+            "has_more",
+            {
+              "inventory_items": [
+                "id",
+                "name",
+                "display_label",
+                "inventory_type",
+                "quantity",
+                "unit",
+                "expiry_date",
+                "ready_date_display",
+                "quality_hold",
+                "committed",
+                "system_findings",
+                "supplier",
+                "supplier_batch_number",
+                "site_id",
+                "location_name",
+                "process_name",
+                "source_execution_id"
+              ]
+            }
+          ],
           "concepts": [
             "inventory.lots",
             "inventory.availability",
@@ -12091,6 +12155,78 @@
         ],
         "x-bize": {
           "app_page": "/core/sourcemap",
+          "compact": [
+            {
+              "traced_item": [
+                "id",
+                "name",
+                "inventory_type",
+                "quantity",
+                "unit",
+                "batch_id",
+                "process_name",
+                "source_execution_id",
+                "source_step_name",
+                "supplier",
+                "supplier_batch_number",
+                "purchase_date",
+                "expiry_date"
+              ]
+            },
+            {
+              "all_items": [
+                "id",
+                "name",
+                "inventory_type",
+                "quantity",
+                "unit",
+                "batch_id",
+                "process_name",
+                "source_execution_id",
+                "source_step_name",
+                "supplier",
+                "supplier_batch_number",
+                "purchase_date",
+                "expiry_date"
+              ]
+            },
+            {
+              "raw_materials": [
+                "id",
+                "name",
+                "inventory_type",
+                "quantity",
+                "unit",
+                "batch_id",
+                "process_name",
+                "source_execution_id",
+                "source_step_name",
+                "supplier",
+                "supplier_batch_number",
+                "purchase_date",
+                "expiry_date"
+              ]
+            },
+            {
+              "intermediates": [
+                "id",
+                "name",
+                "inventory_type",
+                "quantity",
+                "unit",
+                "batch_id",
+                "process_name",
+                "source_execution_id",
+                "source_step_name",
+                "supplier",
+                "supplier_batch_number",
+                "purchase_date",
+                "expiry_date"
+              ]
+            },
+            "connections",
+            "trace_steps"
+          ],
           "complete": true,
           "concepts": [
             "traceability.back"
@@ -12165,6 +12301,12 @@
                       "items": {
                         "additionalProperties": true,
                         "properties": {
+                          "batch_id": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
                           "customer_address": {
                             "description": "A sale node's customer address, one line.",
                             "type": [
@@ -12174,6 +12316,13 @@
                           },
                           "customer_email": {
                             "description": "A sale node's customer email.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "customer_id": {
+                            "description": "A sale node's customer (the Xero contact's id in Biz-E).",
                             "type": [
                               "string",
                               "null"
@@ -12200,8 +12349,21 @@
                               "null"
                             ]
                           },
+                          "expiry_date": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
                           "id": {
                             "type": "string"
+                          },
+                          "inventory_type": {
+                            "description": "A lot's stage, or `sale` for a sale node.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           },
                           "invoice_number": {
                             "description": "A sale node's Xero invoice number.",
@@ -12210,8 +12372,22 @@
                               "null"
                             ]
                           },
+                          "invoice_status": {
+                            "description": "A sale node's Xero invoice status.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
                           "item_code": {
                             "description": "A sale node's Xero item code on the invoice line.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "match_status": {
+                            "description": "`pending_review` while the owner still has to confirm the batch matched to this sale line.",
                             "type": [
                               "string",
                               "null"
@@ -12225,8 +12401,56 @@
                             "description": "`sale` for a sale line; absent on a lot.",
                             "type": "string"
                           },
+                          "presold": {
+                            "description": "True when the sale line was filled from a batch made after the invoice.",
+                            "type": [
+                              "boolean",
+                              "null"
+                            ]
+                          },
+                          "process_name": {
+                            "description": "The workflow that made the lot, when it was made.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "quantity": {
+                            "description": "A lot's quantity, or the quantity on the sale line.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "sale_date": {
+                            "description": "A sale node's invoice date.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "source_execution_id": {
+                            "description": "The batch that made the lot.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
                           "supplier": {
                             "description": "A lot's supplier.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "supplier_batch_number": {
+                            "description": "A raw material's supplier batch.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "unit": {
                             "type": [
                               "string",
                               "null"
@@ -12296,6 +12520,49 @@
         ],
         "x-bize": {
           "app_page": "/core/sourcemap",
+          "compact": [
+            {
+              "traced_item": [
+                "id",
+                "name",
+                "inventory_type",
+                "quantity",
+                "unit",
+                "batch_id",
+                "process_name",
+                "source_execution_id",
+                "source_step_name",
+                "supplier",
+                "supplier_batch_number",
+                "purchase_date",
+                "expiry_date"
+              ]
+            },
+            {
+              "all_items": [
+                "id",
+                "node_type",
+                "name",
+                "inventory_type",
+                "quantity",
+                "unit",
+                "batch_id",
+                "process_name",
+                "source_execution_id",
+                "supplier",
+                "supplier_batch_number",
+                "expiry_date",
+                "sale_date",
+                "invoice_number",
+                "invoice_status",
+                "customer_id",
+                "customer_name",
+                "presold",
+                "match_status"
+              ]
+            },
+            "connections"
+          ],
           "complete": true,
           "concepts": [
             "traceability.to_sale",
@@ -12461,6 +12728,77 @@
         ],
         "x-bize": {
           "app_page": "/core/sourcemap",
+          "compact": [
+            {
+              "raw_material": [
+                "id",
+                "name",
+                "inventory_type",
+                "quantity",
+                "unit",
+                "batch_id",
+                "process_name",
+                "source_execution_id",
+                "source_step_name",
+                "supplier",
+                "supplier_batch_number",
+                "purchase_date",
+                "expiry_date"
+              ]
+            },
+            {
+              "all_items": [
+                "id",
+                "name",
+                "inventory_type",
+                "quantity",
+                "unit",
+                "batch_id",
+                "process_name",
+                "source_execution_id",
+                "source_step_name",
+                "supplier",
+                "supplier_batch_number",
+                "purchase_date",
+                "expiry_date"
+              ]
+            },
+            {
+              "intermediates": [
+                "id",
+                "name",
+                "inventory_type",
+                "quantity",
+                "unit",
+                "batch_id",
+                "process_name",
+                "source_execution_id",
+                "source_step_name",
+                "supplier",
+                "supplier_batch_number",
+                "purchase_date",
+                "expiry_date"
+              ]
+            },
+            {
+              "finals": [
+                "id",
+                "name",
+                "inventory_type",
+                "quantity",
+                "unit",
+                "batch_id",
+                "process_name",
+                "source_execution_id",
+                "source_step_name",
+                "supplier",
+                "supplier_batch_number",
+                "purchase_date",
+                "expiry_date"
+              ]
+            },
+            "connections"
+          ],
           "complete": true,
           "concepts": [
             "traceability.forward"
@@ -15113,6 +15451,22 @@
           "production"
         ],
         "x-bize": {
+          "compact": [
+            "total_count",
+            {
+              "processes": [
+                "id",
+                "name",
+                "description",
+                "category",
+                "is_draft",
+                "step_count",
+                "active_executions",
+                "completed_executions",
+                "steps"
+              ]
+            }
+          ],
           "concepts": [
             "production.workflows",
             "production.steps"
@@ -19153,6 +19507,43 @@
           "sales"
         ],
         "x-bize": {
+          "compact": [
+            "kind",
+            "page",
+            "page_size",
+            "total",
+            "total_count",
+            "totals",
+            "has_more",
+            {
+              "invoices": [
+                "id",
+                "invoice_number",
+                "contact_id",
+                "contact_name",
+                "date",
+                "due_date",
+                "status",
+                "currency_code",
+                "sub_total",
+                "total_tax",
+                "total",
+                "amount_due",
+                "amount_paid",
+                "fully_paid_on_date",
+                "reference",
+                {
+                  "line_items": [
+                    "description",
+                    "item_code",
+                    "quantity",
+                    "unit_amount",
+                    "line_amount"
+                  ]
+                }
+              ]
+            }
+          ],
           "concepts": [
             "sales.xero_invoices",
             "sales.fifo_matching"

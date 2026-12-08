@@ -24,6 +24,9 @@ what the query string accepts or what the body looks like, so those live here, k
           mcp: true             # an assistant may call it
           outside_text:         # an mcp operation lists the response fields written outside the organisation
             - {path: "invoices[].contact_name", origin: xero}   # [] for none; "a.b[].c" is a field path
+          compact:              # what an assistant gets unless it asks for every field (design review M3):
+            - total_count       #   a field kept whole, or {field: [...]} for the fields kept inside it
+            - invoices: [id, invoice_number, status, total]   # applied to each row of a list
           concepts: [inventory.availability]
           related_operations: [core_get_process]
           domain: inventory     # only to override what the generator derives
@@ -48,7 +51,7 @@ OVERLAY_DIR = Path(__file__).parent / "overlay"
 
 OPERATION_KEYS = frozenset({"summary", "description", "parameters", "response", "errors", "request_body", "x-bize"})
 XBIZE_KEYS = frozenset(
-    {"kind", "mcp", "concepts", "related_operations", "domain", "complete", "app_page", "outside_text"}
+    {"kind", "mcp", "concepts", "related_operations", "domain", "complete", "app_page", "outside_text", "compact"}
 )
 # Where text written outside the organisation comes from (design review S6). Portal-authored text has no
 # value here on purpose: an assistant never receives it, so no operation may declare it (see coverage.py).
@@ -136,6 +139,27 @@ def _check_outside_text(name: str, where: str, value) -> None:
         seen.add(path)
 
 
+def _check_compact(name: str, where: str, value, depth: int = 0) -> None:
+    """``compact`` is a nonempty list of field names and ``{field: <compact>}`` mappings, each field once."""
+    if not isinstance(value, list) or not value or depth > 6:
+        raise OverlayError(
+            f"{where}: {name} x-bize.compact must be a nonempty list of field names and {{field: [...]}} mappings"
+        )
+    seen: set[str] = set()
+    for entry in value:
+        pairs = [(entry, None)] if isinstance(entry, str) else list(entry.items()) if isinstance(entry, dict) else []
+        if not pairs:
+            raise OverlayError(f"{where}: {name} x-bize.compact entry {entry!r} is not a field name or a mapping")
+        for field, inner in pairs:
+            if not isinstance(field, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", field):
+                raise OverlayError(f"{where}: {name} x-bize.compact field {field!r} is not a plain field name")
+            if field in seen:
+                raise OverlayError(f"{where}: {name} x-bize.compact lists {field!r} twice")
+            seen.add(field)
+            if inner is not None:
+                _check_compact(name, where, inner, depth + 1)
+
+
 def _check_operation(name: str, where: str, entry) -> None:
     if not isinstance(entry, dict):
         raise OverlayError(f"{where}: {name} must be a mapping")
@@ -154,6 +178,8 @@ def _check_operation(name: str, where: str, entry) -> None:
         raise OverlayError(f"{where}: {name} x-bize.mcp must be true or false")
     if "outside_text" in xbize:
         _check_outside_text(name, where, xbize["outside_text"])
+    if "compact" in xbize:
+        _check_compact(name, where, xbize["compact"])
     response = entry.get("response")
     if response is not None and not (
         isinstance(response, dict) and ("schema" in response or response.get("status") == 204)

@@ -136,6 +136,17 @@ operations:
     x-bize:
       kind: list
       mcp: true
+      compact:
+        - kind
+        - page
+        - page_size
+        - total
+        - total_count
+        - totals
+        - has_more
+        - invoices: [id, invoice_number, contact_id, contact_name, date, due_date, status, currency_code, sub_total,
+            total_tax, total, amount_due, amount_paid, fully_paid_on_date, reference,
+            {line_items: [description, item_code, quantity, unit_amount, line_amount]}]
       outside_text:
         - {path: "invoices[].contact_name", origin: xero}
         - {path: "invoices[].invoice_number", origin: xero}
