@@ -12,7 +12,7 @@ operations:
       out first. `available` follows the planner's rules: stock on hold or expired is not counted, open orders
       are taken off, and a blocked batch is not counted (`blocked`, `blocked_note`). A lot still waiting for its
       Ready Date is not stock today: `on_hand` is what is ready now and `resting` what is waiting (`resting_note`),
-      and a lot whose Ready Date isn't known yet is left out with a reason in `unknowns`. `availability_rule` names
+      and a lot whose Ready Date wasn't recorded counts as ready now, with a reason in `unknowns`. `availability_rule` names
       the stock rule used. `available` is a total; the
       run-out date accounts for timing: each resting lot and each batch counts only from its ready date and each
       order is taken on its due date, so a late batch does not hide an earlier stock-out. A product

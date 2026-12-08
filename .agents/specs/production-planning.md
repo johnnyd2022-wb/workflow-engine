@@ -65,7 +65,7 @@ output ready-date check and the inventory list already use
 | A Ready Date recorded at execution (`extra_data.ready_date_actual`) | that date |
 | Its output has a fixed wait (`ready_date.mode = fixed_duration`) | the producing step's actual `completed_at` + the wait |
 | Its output has no ready-date rule | today |
-| The rule's date can't be worked out yet (set at execution with none recorded, or the producing step hasn't completed) | **never**: not counted, and the row's `unknowns` says "<n> <unit> of <lot> have no Ready Date yet, so they aren't counted" |
+| The rule's date can't be worked out yet (set at execution with none recorded, e.g. a lot made before the rule was added; or the producing step hasn't completed) | **today**, as the consumption guard lets it be used now and the inventory list shows it as usable; the row's `unknowns` says "<n> <unit> of <lot> have no Ready Date recorded, so they count as ready now" (review of !824: leaving it out showed healthy stock as a stock-out) |
 
 A ready instant becomes a planning day as the server's local calendar day of that instant, the
 same clock as "today"; a lot ready at any time that day counts from that day, as a batch does. A
@@ -187,7 +187,8 @@ stock (section 1). `in_stock` is what is ready today and `resting` what is waiti
 Date; both and `availability_rule` are in every answer. When `in_stock` covers n, the answer is
 today, from stock. Otherwise the answer is the earlier of: the first day lots already made
 cover n, counting each from its Ready Date (`from: "stock"`, "Ready <day> from stock: …"), and
-the day batches for n − `in_stock` would be ready (`from: "plan"`). When no batch date can be
+the day batches for n − `in_stock` would be ready (`from: "plan"`). A lot out of date by a day
+isn't counted on that day (`::test_ac_p21_a_promise_does_not_count_a_lot_that_is_out_of_date_by_the_day_it_answers`). When no batch date can be
 given (unknown timings, too many batches, no capacity), a stock answer is given if there is one.
 
 ### 5. The start check (B4)
@@ -242,7 +243,7 @@ Tests are in `tests/features/planning/` unless stated. `ds` = `test_demand_sourc
 | AC-P15 | Start check, compliance: the site's module can block | `csr::test_the_sites_compliance_module_can_block_the_start` |
 | AC-P16 | No stored flag or payload clears a start; start is idempotent, version-pinned and never scales the recipe | `test_batches.py::test_unchecked_start_cannot_be_unlocked_by_database_flags_or_payload`, `::test_can_start_requires_fresh_trusted_checks_and_available_site`, `::test_start_requires_valid_retry_key`, `::test_concurrent_start_retries_create_one_execution`, `::test_start_pins_exact_version_even_when_recipe_definition_is_identical`, `::test_start_never_scales_native_recipe_to_a_planner_quantity`, `::test_start_cannot_ignore_pin_date_stale_revision_or_cancelled_demand` |
 | AC-P18 | Section 1: a lot counts from its Ready Date (fixed wait from actual completion, or a recorded date); one that expires before it is ready never counts. Resting stock is in `resting`, not `on_hand`; it arrives in the run-out walk on its ready date and counts toward the suggestion only when ready within the horizon | `test_lot_readiness.py::test_ac_p18_a_lot_resting_three_weeks_is_not_stock_today`, `::test_ac_p18_a_resting_lot_restocks_the_run_out_walk_on_its_ready_date`, `::test_ac_p18_a_resting_lot_counts_toward_the_suggestion_only_when_ready_within_the_cover`, `::test_ac_p18_a_lot_that_expires_before_its_ready_date_never_counts` |
-| AC-P19 | A lot whose output has a ready-date rule but no date yet isn't counted, and `unknowns` says so | `test_lot_readiness.py::test_ac_p19_a_lot_with_no_ready_date_yet_is_not_counted_and_says_why`, `::test_ac_p19_a_lot_whose_producing_step_has_not_completed_has_no_ready_date` |
+| AC-P19 | A lot whose output has a ready-date rule but no date recorded counts as on hand today, and `unknowns` says so | `test_lot_readiness.py::test_ac_p19_a_lot_with_no_ready_date_recorded_counts_now_and_says_why`, `::test_ac_p19_a_lot_whose_producing_step_has_not_completed_counts_now`; the guard and the planner share the rule: `::test_ac_p18_the_consumption_guard_reads_the_same_ready_date_as_the_planner` |
 | AC-P20 | Netting takes a resting lot only for demand due on or after its Ready Date | `test_lot_readiness.py::test_ac_p20_netting_takes_a_resting_lot_only_from_its_ready_date` (due sooner / due later) |
 | AC-P21 | A promise counts only ready stock as in stock now; resting stock answers when it is ready sooner than new batches; responses name the availability rule | `test_lot_readiness.py::test_ac_p21_a_promise_does_not_count_resting_stock_as_in_stock_now`, `::test_ac_p21_a_promise_waits_for_resting_stock_when_it_is_ready_sooner_than_a_batch`, `::test_ac_p18_a_lot_resting_three_weeks_is_not_stock_today` (cover's `availability_rule`) |
 | AC-P17 | Tenant isolation and permissions on every planning route | `ds::test_another_orgs_sales_targets_and_stock_never_count`, `ds::test_new_routes_need_the_planner_permissions`, `test_batches.py::test_other_org_cannot_read_mutate_or_start_plan_and_db_rejects_foreign_demand`, `::test_all_new_mutation_routes_enforce_real_csrf` |

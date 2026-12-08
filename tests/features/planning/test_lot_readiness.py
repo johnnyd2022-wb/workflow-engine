@@ -5,8 +5,8 @@ Ready Date through the same rule the execution consumption guard and the output 
 use (`output_ready_date_check.resolve_lot_ready_instant`): a fixed wait counted from when the
 producing step actually completed, or a date recorded at execution. A resting lot is not stock
 today; it arrives in the run-out walk, in netting and in a promise on its ready date, the way a
-planned batch does. A lot whose output has a ready-date rule but no date yet is not counted, and
-the row says so.
+planned batch does. A lot whose output has a ready-date rule but no date recorded counts from
+today, as execution lets it be used now, and the row says so.
 
 Times are built from local noon, so the planning day (the server's local date) is the same under
 TZ=UTC and NZ time.
@@ -20,6 +20,7 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.db.models.execution_step import ExecutionStep
 from app.core.db.models.step import Step
+from app.features.compliance_checks.checks import output_ready_date_check
 from app.features.planning import batch_service, forecast_service, promise, stock
 from tests.features.planning import test_demand_sources as sources
 
@@ -128,9 +129,11 @@ def test_ac_p18_a_resting_lot_counts_toward_the_suggestion_only_when_ready_withi
     assert row["suggestion"]["batches"] == 1
 
 
-def test_ac_p19_a_lot_with_no_ready_date_yet_is_not_counted_and_says_why(db, demand_world, sales):
-    """The output's Ready Date is set at execution and none was recorded: the date is unknown.
-    The lot isn't stock now or later, and the row says so; nothing is guessed."""
+def test_ac_p19_a_lot_with_no_ready_date_recorded_counts_now_and_says_why(db, demand_world, sales):
+    """The output's Ready Date is set at execution and none was recorded (a lot made before the
+    rule was added): the date is unknown. Execution lets the lot be used now and the inventory list
+    shows it as usable, so the planner counts it as on hand too, and the row says so. Leaving it
+    out would show healthy stock as a stock-out."""
     org_id, output_id, _ = sources._setup(db, demand_world)
     _selling_ten_a_week(db, org_id, output_id, sales)
     _rest(db, org_id, output_id, {"enabled": True, "mode": "set_at_execution"})
@@ -141,9 +144,8 @@ def test_ac_p19_a_lot_with_no_ready_date_yet_is_not_counted_and_says_why(db, dem
 
     (row,) = sources._cover(db, org_id)["products"]
 
-    assert row["on_hand"] == "30"
-    assert row["resting"] == "0"
-    assert "100 bottles of Gin have no Ready Date yet, so they aren't counted" in row["unknowns"]
+    assert (row["on_hand"], row["resting"], row["available"]) == ("130", "0", "130")
+    assert "100 bottles of Gin have no Ready Date recorded, so they count as ready now" in row["unknowns"]
 
 
 @pytest.mark.parametrize(("due_in_days", "planned"), [(7, True), (30, False)], ids=["due_sooner", "due_later"])
@@ -194,9 +196,10 @@ def test_ac_p21_a_promise_waits_for_resting_stock_when_it_is_ready_sooner_than_a
     assert result["reason"].startswith(f"Ready {promise._fmt(TODAY + timedelta(days=1))} from stock")
 
 
-def test_ac_p19_a_lot_whose_producing_step_has_not_completed_has_no_ready_date(db, demand_world, sales):
+def test_ac_p19_a_lot_whose_producing_step_has_not_completed_counts_now(db, demand_world, sales):
     """A three-week wait counts from when bottling actually completed. A lot whose bottling step
-    hasn't completed has no ready date to count from, so it isn't counted (not today, not later)."""
+    hasn't completed has no ready date to count from; execution would let it be used, so it counts
+    from today, and the row says so."""
     org_id, output_id, _ = sources._setup(db, demand_world)
     _selling_ten_a_week(db, org_id, output_id, sales)
     _rest(db, org_id, output_id, THREE_WEEKS)
@@ -205,8 +208,8 @@ def test_ac_p19_a_lot_whose_producing_step_has_not_completed_has_no_ready_date(d
 
     (row,) = sources._cover(db, org_id)["products"]
 
-    assert (row["on_hand"], row["resting"], row["available"]) == ("20", "0", "20")
-    assert "100 bottles of Gin have no Ready Date yet, so they aren't counted" in row["unknowns"]
+    assert (row["on_hand"], row["resting"], row["available"]) == ("120", "0", "120")
+    assert "100 bottles of Gin have no Ready Date recorded, so they count as ready now" in row["unknowns"]
 
 
 def test_ac_p18_a_lot_that_expires_before_its_ready_date_never_counts(db, demand_world, sales):
@@ -222,3 +225,32 @@ def test_ac_p18_a_lot_that_expires_before_its_ready_date_never_counts(db, demand
     (row,) = sources._cover(db, org_id)["products"]
 
     assert (row["on_hand"], row["resting"]) == ("20", "0")
+
+
+def test_ac_p21_a_promise_does_not_count_a_lot_that_is_out_of_date_by_the_day_it_answers(db, demand_world):
+    """400 ready now but out of date after today, and 300 resting until tomorrow; 600 wanted.
+    Tomorrow the 400 are gone, so stock never covers it: the answer is new batches on day 2, not
+    tomorrow "from stock"."""
+    org_id, output_id, _ = sources._setup(db, demand_world)  # 250-bottle batches taking 2 days
+    sources._stock(db, org_id, output_id, 400, expiry_date=TODAY)
+    resting = sources._stock(db, org_id, output_id, 300)
+    resting.extra_data = {"ready_date_actual": {"date": _local_noon(1).isoformat()}}
+    db.flush()
+
+    result = promise.promise(db, org_id, {"source_output_id": str(output_id), "quantity": "600"}, today=TODAY)
+
+    assert result["from"] == "plan"
+    assert result["ready_date"] == (TODAY + timedelta(days=2)).isoformat()
+
+
+def test_ac_p18_the_consumption_guard_reads_the_same_ready_date_as_the_planner(db, demand_world):
+    """One rule: the execution guard blocks a lot until the instant the planner counts it from."""
+    org_id, output_id, _ = sources._setup(db, demand_world)
+    _rest(db, org_id, output_id, THREE_WEEKS)
+    lot = _bottled(db, org_id, output_id, 100, -7)
+    ready = _local_noon(14)
+
+    assert output_ready_date_check.resolve_lot_ready_instant(db, lot) == (ready, True)
+    ok, _ = output_ready_date_check.is_inventory_item_ready_for_consumption(db, lot, now=ready - timedelta(seconds=1))
+    assert not ok
+    assert output_ready_date_check.is_inventory_item_ready_for_consumption(db, lot, now=ready) == (True, None)

@@ -188,13 +188,15 @@ def promise(db, org_id: UUID, data: dict, *, today: date) -> dict:
             "reason": f"In stock now: {in_stock.normalize():f} {unit} on hand",
         }
     # The first day stock already made covers it, counting each resting lot from its ready date.
-    from_stock, gathered = None, Decimal(0)
-    for supply in sorted(supplies, key=lambda s: s.ready_date):
-        if supply.expiry_date is not None and supply.expiry_date < supply.ready_date:
-            continue
-        gathered += supply.quantity
+    # On each day a lot becomes ready, count every lot ready by then and not yet out of date.
+    from_stock = None
+    for day in sorted({s.ready_date for s in supplies}):
+        gathered = sum(
+            (s.quantity for s in supplies if s.ready_date <= day and (s.expiry_date is None or s.expiry_date >= day)),
+            Decimal(0),
+        )
         if gathered.is_finite() and gathered >= quantity:
-            from_stock = supply.ready_date
+            from_stock = day
             break
     stock_answer = None
     if from_stock is not None:

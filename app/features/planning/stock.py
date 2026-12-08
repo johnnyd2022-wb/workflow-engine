@@ -5,9 +5,10 @@ on what counts (AVAILABILITY_RULE): stock of exactly that workflow output, at th
 owned by the same party, not expired, not under an open quality hold (lot_holds) or flagged on
 hold / quarantined / in transit, less what an unfinished batch has already recorded using. Each
 lot is supply from its Ready Date (the output's ready-date rule, read through
-``output_ready_date_check.resolve_lot_ready_instant``), not before; a lot whose ready date can't
-be worked out yet isn't counted, with a reason. Planned output is every live batch of that
-output at that site.
+``output_ready_date_check.resolve_lot_ready_instant``), not before. A lot whose ready date can't
+be worked out yet counts from today, with a reason, as the execution consumption guard and the
+inventory list treat it as usable now. Planned output is every live batch of that output at that
+site.
 """
 
 from __future__ import annotations
@@ -35,8 +36,8 @@ AVAILABILITY_RULE = {
     "description": (
         "Lots made as this product at this site and owned by the same party; not expired, "
         "under a quality hold, on hold, quarantined or in transit; less inputs already recorded "
-        "on unfinished steps. Each lot counts from its Ready Date, and a lot whose Ready Date "
-        "isn't known yet doesn't count."
+        "on unfinished steps. Each lot counts from its Ready Date; a lot whose Ready Date "
+        "isn't known counts from today, as it can be used now."
     ),
 }
 LIVE_EXECUTION = (ExecutionStatus.PENDING, ExecutionStatus.IN_PROGRESS)
@@ -93,7 +94,7 @@ def _ready_day(instant: datetime) -> date:
 
 
 def _ready_dates(db, org_id: UUID, items) -> dict:
-    """{lot id: ready instant or None (usable now)}; a lot whose ready date is unknown is left out."""
+    """{lot id: (ready instant or None (usable now), known)}."""
     from sqlalchemy.orm import joinedload
 
     from app.core.db.models.execution_step import ExecutionStep
@@ -111,9 +112,7 @@ def _ready_dates(db, org_id: UUID, items) -> dict:
         }
     ready = {}
     for item in items:
-        instant, known = resolve_lot_ready_instant(db, item, execution_step=steps.get(item.source_execution_step_id))
-        if known:
-            ready[item.id] = instant
+        ready[item.id] = resolve_lot_ready_instant(db, item, execution_step=steps.get(item.source_execution_step_id))
     return ready
 
 
@@ -155,12 +154,12 @@ def on_hand(db, org_id: UUID, output_id: UUID, unit: str, site, owner_id, *, tod
             continue
         if quantity <= 0:
             continue
-        if item.id not in ready_at:
-            # The output has a ready-date rule but this lot's date isn't known: not a guess.
+        instant, known = ready_at[item.id]
+        if not known:
+            # The output has a ready-date rule but this lot's date isn't known. Execution lets it be
+            # used now and the inventory list shows it as usable, so it counts from today, and says so.
             shown = format(quantity.normalize(), "f")
-            reasons.append(f"{shown} {unit} of {item.name} have no Ready Date yet, so they aren't counted")
-            continue
-        instant = ready_at[item.id]
+            reasons.append(f"{shown} {unit} of {item.name} have no Ready Date recorded, so they count as ready now")
         ready = max(_ready_day(instant), today) if instant is not None else today
         if item.expiry_date is not None and item.expiry_date < ready:
             continue  # out of date before it can be used

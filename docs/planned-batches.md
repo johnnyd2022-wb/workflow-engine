@@ -20,7 +20,7 @@ For each product (a workflow output) that sells, has a stock target, or has a pr
   Lots with no workflow output, such as bought-in, imported or legacy stock, are not counted yet.
 - **Resting**: lots still waiting for their Ready Date (for example a three-week wait after
   bottling). They aren't stock today: each counts from its Ready Date, like a planned batch. A
-  lot whose Ready Date isn't known yet isn't counted, and the row says so.
+  lot whose Ready Date wasn't recorded counts as ready now (it can be used now), and the row says so.
 - **Planned / blocked / ordered**: output of batches that can go ahead, output of blocked batches
   (shown on its own, not counted as stock) and open manual orders.
 - **Runs out on**: the first day stock runs out, using each resting lot and each batch from its
