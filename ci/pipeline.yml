@@ -1005,6 +1005,19 @@ docker_build_publish:
         -t "$CI_REGISTRY_IMAGE/mcp:prod-$CI_COMMIT_SHORT_SHA" .
       docker push "$CI_REGISTRY_IMAGE/mcp:test-$CI_COMMIT_SHORT_SHA"
       docker push "$CI_REGISTRY_IMAGE/mcp:prod-$CI_COMMIT_SHORT_SHA"
+      # Pulse, the real-time service (services/pulse/README.md): its own Go image, one build under two tags like
+      # MCP. deploy_test starts pulse-test from the test tag; nothing deploys the prod tag yet.
+      # Optional like pulse-test itself: a failed Pulse build or push (a Go or gcr.io base-image outage, a broken
+      # Dockerfile) must not stop the app deploying. deploy_test then fails to pull it and leaves pulse-test as it is.
+      if docker build -f services/pulse/Dockerfile \
+        -t "$CI_REGISTRY_IMAGE/pulse:test-$CI_COMMIT_SHORT_SHA" \
+        -t "$CI_REGISTRY_IMAGE/pulse:prod-$CI_COMMIT_SHORT_SHA" services/pulse &&
+        docker push "$CI_REGISTRY_IMAGE/pulse:test-$CI_COMMIT_SHORT_SHA" &&
+        docker push "$CI_REGISTRY_IMAGE/pulse:prod-$CI_COMMIT_SHORT_SHA"; then
+        echo "Pushed pulse:test-$CI_COMMIT_SHORT_SHA and pulse:prod-$CI_COMMIT_SHORT_SHA."
+      else
+        echo "⚠️  The Pulse image did not build or push. The app deploys without it; pulse-test stays as it is."
+      fi
   rules:
     - *nightly_never
     - *if_main
@@ -1071,6 +1084,9 @@ ci_image_build:
 #   CI/CD variables, if the Xero OAuth flow needs to work in the deployed test
 #   container. Optional in the same sense PostHog is -- omitting them just means
 #   Xero connect won't complete, nothing else breaks.
+#   PULSE_TICKET_SECRET_TEST (32+ random bytes) and PULSE_DATABASE_URL_TEST (the test DB's DSN, password
+#   URL-encoded), protected + masked, environment test, for pulse-test (services/pulse/README.md). Optional the
+#   same way: without them deploy_test notes it and every page polls.
 # ============================================================================
 
 deploy_test:
@@ -1083,9 +1099,12 @@ deploy_test:
     # and cd_e2e (which rollback_test_on_failure needs) won't run, so roll back here.
     # Exit 4 = the app is healthy but the MCP server did not come up: the job fails, the app is left
     # alone. The rollback below redeploys the app image only, so it never touches the MCP server.
+    # The third image is Pulse (pulse-test): optional, it never changes the exit code, and a rollback leaves it as it
+    # is. It starts only once PULSE_TICKET_SECRET_TEST and PULSE_DATABASE_URL_TEST exist (CI/CD variables, environment
+    # test); until then the job says so and moves on.
     - |
       status=0
-      ./scripts/deploy_test_simple.sh "$CI_REGISTRY_IMAGE/app:test-$CI_COMMIT_SHORT_SHA" "$CI_REGISTRY_IMAGE/mcp:test-$CI_COMMIT_SHORT_SHA" || status=$?
+      ./scripts/deploy_test_simple.sh "$CI_REGISTRY_IMAGE/app:test-$CI_COMMIT_SHORT_SHA" "$CI_REGISTRY_IMAGE/mcp:test-$CI_COMMIT_SHORT_SHA" "$CI_REGISTRY_IMAGE/pulse:test-$CI_COMMIT_SHORT_SHA" || status=$?
       if [ "$status" -eq 3 ]; then
         echo "New app unhealthy -- rolling back to last known-good :test-stable"
         if ! ./scripts/deploy_test_simple.sh "$CI_REGISTRY_IMAGE/app:test-stable"; then

@@ -60,23 +60,7 @@ esac
 VALKEY_URI="redis://valkey-$TARGET:6379/0" # scripts/run_valkey.sh's container on the same network
 MCP_PORT=8030 # what the image listens on
 
-# ini_value FILE SECTION KEY -> the value of KEY in [SECTION], or nothing.
-ini_value() {
-    awk -v section="[$2]" -v key="$3" '
-        /^[[:space:]]*\[/ { line = $0; gsub(/[[:space:]]/, "", line); in_section = (line == section); next }
-        in_section && /^[[:space:]]*[#;]/ { next }
-        in_section {
-            split($0, kv, "=")
-            name = kv[1]; gsub(/[[:space:]]/, "", name)
-            if (name == key) {
-                value = substr($0, index($0, "=") + 1)
-                gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
-                print value
-                exit
-            }
-        }' "$1"
-}
-
+# ini_value comes from deploy_common.sh.
 config_file="app/config/${TARGET}.ini"
 PUBLIC_URL="$(ini_value "$config_file" mcp resource)"
 ISSUER_URL="$(ini_value "$config_file" mcp issuer)"
