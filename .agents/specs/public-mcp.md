@@ -307,8 +307,10 @@ loops. If added, it would run behind the same gate below.
 - **Credentials.** The caller's token is added by the server to the outbound `Authorization`
   header. It never appears in tool input, output, docs or logs.
 - **Limits per `execute`:** 5 calls, 10 s total and 5 s per call, 50 rows per list (a
-  `next_cursor` passes the app's own paging on), and 256 KB of output. Over the limit, results
-  are truncated with a note saying so. Each caller is also limited to 30 `execute` calls a
+  `next_cursor` passes the app's own paging on), and 32 KB of output (design review M3, was
+  256 KB). Over the limit, whole rows are dropped from the end of the biggest list and the result
+  says so: `truncated: true`, `returned` and `total` counts, and how to page or narrow. Heavy
+  operations return their overlay `x-bize.compact` shape unless a call sets `full: true`. Each caller is also limited to 30 `execute` calls a
   minute, on top of the app's 120 requests a minute per grant.
 - **Audit.** Each `execute` is logged as `mcp.execute`, with the user, org, client, grant,
   operation ids, statuses and duration. Parameters are logged only as names. The app logs each
@@ -515,7 +517,7 @@ visible to users.manage for the switch and roles, to everyone for "Your connecti
   returns both results. A sixth call is refused. An operation id that isn't allowlisted, is a
   non-GET, or isn't held by the caller is "not found", with no request made to the app. An
   undeclared parameter is refused. A list of 120 lots returns 50 rows plus `next_cursor`.
-  Output over 256 KB is truncated with a note.
+  Output over 32 KB is truncated by whole rows with `truncated`, the counts and a note (design review M3).
 - AC27: A lot with no cost returns `unit_cost: null` with a status, never 0. `docs(topic)`
   returns the Markdown with its frontmatter fields. `docs(operation_id)` returns the
   operation's schema and related operations.

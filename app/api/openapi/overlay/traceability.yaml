@@ -104,6 +104,14 @@ operations:
       app_page: /core/sourcemap
       kind: calculation
       mcp: true
+      compact:
+        - traced_item: &trace_item [id, name, inventory_type, quantity, unit, batch_id, process_name, source_execution_id,
+            source_step_name, supplier, supplier_batch_number, purchase_date, expiry_date]
+        - all_items: *trace_item
+        - raw_materials: *trace_item
+        - intermediates: *trace_item
+        - connections
+        - trace_steps
       outside_text:
         - {path: "all_items[].supplier", origin: xero}
         - {path: "intermediates[].supplier", origin: xero}
@@ -154,6 +162,13 @@ operations:
       app_page: /core/sourcemap
       kind: calculation
       mcp: true
+      compact:
+        - raw_material: &trace_item_forward [id, name, inventory_type, quantity, unit, batch_id, process_name,
+            source_execution_id, source_step_name, supplier, supplier_batch_number, purchase_date, expiry_date]
+        - all_items: *trace_item_forward
+        - intermediates: *trace_item_forward
+        - finals: *trace_item_forward
+        - connections
       outside_text:
         - {path: "all_items[].supplier", origin: xero}
         - {path: "finals[].supplier", origin: xero}
@@ -208,6 +223,23 @@ operations:
                 customer_phone: {type: [string, "null"], description: "A sale node's customer phone."}
                 customer_address: {type: [string, "null"], description: "A sale node's customer address, one line."}
                 item_code: {type: [string, "null"], description: "A sale node's Xero item code on the invoice line."}
+                inventory_type: {type: [string, "null"], description: "A lot's stage, or `sale` for a sale node."}
+                quantity: {type: [string, "null"], description: "A lot's quantity, or the quantity on the sale line."}
+                unit: {type: [string, "null"]}
+                batch_id: {type: [string, "null"]}
+                process_name: {type: [string, "null"], description: "The workflow that made the lot, when it was made."}
+                source_execution_id: {type: [string, "null"], description: "The batch that made the lot."}
+                supplier_batch_number: {type: [string, "null"], description: "A raw material's supplier batch."}
+                expiry_date: {type: [string, "null"]}
+                sale_date: {type: [string, "null"], description: "A sale node's invoice date."}
+                invoice_status: {type: [string, "null"], description: "A sale node's Xero invoice status."}
+                customer_id: {type: [string, "null"], description: "A sale node's customer (the Xero contact's id in Biz-E)."}
+                presold:
+                  type: [boolean, "null"]
+                  description: True when the sale line was filled from a batch made after the invoice.
+                match_status:
+                  type: [string, "null"]
+                  description: "`pending_review` while the owner still has to confirm the batch matched to this sale line."
           connections:
             type: array
             items: {$ref: "#/components/schemas/TraceConnection"}
@@ -220,6 +252,13 @@ operations:
       app_page: /core/sourcemap
       kind: calculation
       mcp: true
+      compact:
+        - traced_item: [id, name, inventory_type, quantity, unit, batch_id, process_name, source_execution_id,
+            source_step_name, supplier, supplier_batch_number, purchase_date, expiry_date]
+        - all_items: [id, node_type, name, inventory_type, quantity, unit, batch_id, process_name, source_execution_id,
+            supplier, supplier_batch_number, expiry_date, sale_date, invoice_number, invoice_status, customer_id,
+            customer_name, presold, match_status]
+        - connections
       outside_text:
         - {path: "all_items[].customer_address", origin: xero}
         - {path: "all_items[].customer_email", origin: xero}

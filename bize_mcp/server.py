@@ -40,7 +40,7 @@ from bize_mcp.errors import ToolFailureError, UnauthorizedError
 from bize_mcp.knowledge import Knowledge
 from bize_mcp.logging_setup import configure_logging, install_redaction, redact, redact_value
 from bize_mcp.ratelimit import SharedStore, Window
-from bize_mcp.shaping import clip_text
+from bize_mcp.shaping import MAX_RESULT_BYTES, clip_text
 from bize_mcp.tools import TOOLS, ToolContext
 from bize_mcp.tools.execute import new_window
 from bize_mcp.validation import check_arguments
@@ -162,6 +162,14 @@ def _scrub(structured: dict[str, Any]) -> tuple[str, dict[str, Any]]:
 
 def _success(structured: dict[str, Any]) -> types.CallToolResult:
     text, data = _scrub(structured)
+    if len(text.encode()) > MAX_RESULT_BYTES:
+        # Each tool fits its own result (execute cuts whole rows and says so). This is the backstop: a result
+        # that still got through is refused whole, never cut mid-JSON (design review M3).
+        logger.warning("tool_result_too_large bytes=%d", len(text.encode()))
+        return _failure(
+            "The result was over 32 KB. Ask for less: use select, filters or a smaller page.",
+            {"error": {"kind": "too_large", "limit_bytes": MAX_RESULT_BYTES}},
+        )
     # ``execute`` reports ``ok: false`` when any of its calls failed: the results are still all there.
     failed = data.get("ok") is False
     return types.CallToolResult(

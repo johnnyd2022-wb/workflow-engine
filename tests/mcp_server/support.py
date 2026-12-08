@@ -164,8 +164,11 @@ ME_ADMIN = {
 }
 
 
-def stub_app(routes: dict, *, me=None, grant_per_token: bool = False):
-    """A StubTransport answering ``/api/core/mcp/me`` plus ``{path: response-or-callable}``."""
+def stub_app(routes: dict, *, me=None, grant_per_token: bool = False, document: dict | None = None):
+    """A StubTransport answering ``/api/core/mcp/me`` plus ``{path: response-or-callable}``.
+
+    ``document`` replaces the fixture OpenAPI document as the catalogue.
+    """
 
     def handler(request: httpx2.Request):
         if request.url.path == ME_PATH:
@@ -174,7 +177,7 @@ def stub_app(routes: dict, *, me=None, grant_per_token: bool = False):
                 body = {**body, "grant_id": "grant-" + request.headers.get("authorization", "")[-8:]}
             return json_response(200, body)
         if request.url.path == CATALOGUE_PATH:
-            return json_response(200, fixture_document())
+            return json_response(200, document if document is not None else fixture_document())
         target = routes.get(request.url.path)
         if target is None:
             return json_response(404, {"error": "Not found"})

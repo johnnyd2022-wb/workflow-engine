@@ -17,14 +17,18 @@ and this module enforces, outside the model, on every call:
 * text from outside the organisation (customer and supplier names, invoice text from Xero) is listed under
   ``outside_text`` in each result that can hold it, by field path and origin, so the model is told which
   values are someone else's words before it reads them;
-* limits: 5 calls, 10 s in total and 5 s per call, 50 rows per list, 256 KB of output, 30
-  ``execute`` calls a minute per caller;
+* each operation's compact shape (``x-bize.compact``) is the default projection: the fields an assistant needs
+  to answer. ``full: true`` on a call returns every field; ``select`` projects from the full result;
+* limits: 5 calls, 10 s in total and 5 s per call, 50 rows per list, 32 KB of output, 30
+  ``execute`` calls a minute per caller. Output over 32 KB is cut by whole rows, never mid-object, and the
+  result says so: ``truncated``, how many rows came back of how many, and how to page or narrow;
 * one ``mcp.execute`` audit event per run (operation ids, statuses, duration; parameter *names* only).
 """
 
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import re
@@ -37,7 +41,7 @@ from bize_mcp.catalogue import Operation
 from bize_mcp.errors import ToolFailureError
 from bize_mcp.ratelimit import Window
 from bize_mcp.select import SelectError, compile_expression, evaluate
-from bize_mcp.shaping import MAX_ROWS, clip
+from bize_mcp.shaping import MAX_RESULT_BYTES, MAX_ROWS, clip, project
 from bize_mcp.tools.base import Tool, ToolContext
 from bize_mcp.validation import check_arguments, schema
 
@@ -46,7 +50,7 @@ audit = logging.getLogger("bize_mcp.audit")
 MAX_CALLS = 5
 TOTAL_SECONDS = 10.0
 CALL_SECONDS = 5.0
-MAX_OUTPUT_BYTES = 256 * 1024
+MAX_OUTPUT_BYTES = MAX_RESULT_BYTES
 EXECUTES_PER_MINUTE = 30
 _ID = r"^[A-Za-z0-9_\-]{1,32}$"
 _BAD_SEGMENT = re.compile(r"[\x00-\x1f\x7f/\\]")
@@ -56,7 +60,10 @@ DESCRIPTION = (
     "{id, operation_id, params, select?}. A later call can use an earlier result as a parameter: "
     '{"$from": "<id>", "path": "items[0].id"}. select trims a result: fields, [n], [*] and '
     "{name: path} objects, for example inventory_items[*].{id: id, name: name}. Lists come back as at "
-    "most 50 rows. Use total_count and totals for all matches. Never add up a partial page. "
+    "most 50 rows. Results use each operation's compact shape (docs shows it as compact_shape): set "
+    '"full": true on a call for every field, or use select. Output is capped at 32 KB; when rows are cut '
+    "the result has truncated: true, returned and total counts, and a note saying how to page or narrow. "
+    "Use total_count and totals for all matches. Never add up a partial page. "
     "If has_more is true, use next_cursor or the documented page parameters where available. "
     "Trace, excise and reconciliation results are complete or return an incomplete error with an app link. "
     "Costs that are unknown stay null "
@@ -75,6 +82,7 @@ INPUT = schema(
                     "operation_id": {"type": "string", "minLength": 1, "maxLength": 120},
                     "params": {"type": "object"},
                     "select": {"type": "string", "maxLength": 300},
+                    "full": {"type": "boolean"},
                 },
                 required=("id", "operation_id"),
             ),
@@ -180,15 +188,17 @@ def _cap_lists(value: Any, where: str, notes: list[str], depth: int = 0) -> Any:
     return value
 
 
-def _longest_list(value: Any, found: list | None = None) -> list | None:
+def _lists(value: Any, path: str = "", found: list | None = None) -> list[tuple[str, list]]:
+    """Every nonempty list inside ``value``, with its field path (``items``, ``items[].lines``)."""
+    found = [] if found is None else found
     if isinstance(value, list):
-        if len(value) > 1 and (found is None or len(value) > len(found)):
-            found = value
+        if value:
+            found.append((path or "data", value))
         for item in value:
-            found = _longest_list(item, found)
+            _lists(item, f"{path}[]", found)
     elif isinstance(value, dict):
-        for item in value.values():
-            found = _longest_list(item, found)
+        for key, item in value.items():
+            _lists(item, f"{path}.{key}" if path else key, found)
     return found
 
 
@@ -207,7 +217,13 @@ def _collection_counts(value: Any, path: str, counts: dict[str, int]) -> bool:
     return over_limit
 
 
-def _incomplete(ctx: ToolContext, call: dict, operation: Operation, counts: dict[str, int]) -> dict:
+def _incomplete(
+    ctx: ToolContext,
+    call: dict,
+    operation: Operation,
+    counts: dict[str, int],
+    message: str = "This result exceeds the assistant limits. Open the result in Biz-E.",
+) -> dict:
     page = operation.app_page
     app_link = (
         {"app_url": ctx.issuer_url + page}
@@ -217,7 +233,7 @@ def _incomplete(ctx: ToolContext, call: dict, operation: Operation, counts: dict
     return _error(
         call,
         "incomplete",
-        "This result exceeds the assistant limits. Open the result in Biz-E.",
+        message,
         counts={key[:120]: counts[key] for key in sorted(counts, key=lambda key: (key.count("."), key))[:20]},
         limit=MAX_ROWS,
         **app_link,
@@ -229,29 +245,208 @@ def _size(value: Any) -> int:
     return len(json.dumps(value, separators=(",", ":")))
 
 
-def _fit(results: list[dict], notes: list[str], incomplete: dict[str, dict]) -> None:
-    """Trim ordinary results or replace an entire complete result to meet the shared byte limit."""
-    omitted_rows = False
-    while _size(results) > MAX_OUTPUT_BYTES:
+# What ``run`` wraps the results in, ``{"results":[...],"ok":false}``: the server measures the whole tool
+# result, so the results get the limit less this (design review M3; without it a result cut to just under
+# 32 KB went over once wrapped, and the server refused all of it).
+ENVELOPE_BYTES = _size({"results": [], "ok": False}) - 2
+RESULTS_BUDGET = MAX_OUTPUT_BYTES - ENVELOPE_BYTES
+
+MORE_ROWS = "More rows are available: pass next_cursor as the cursor parameter of the same operation."
+PARTIAL_LIST = "This is a partial list. Do not add up the displayed rows; use totals when available."
+CAPPED = "Output is capped at 32 KB, so {path} has"
+
+
+def _how_to_see_more(operation: Operation | None, entry: dict, main_list: bool, returned: int, params: dict) -> str:
+    """What the assistant can do to see the rows the byte cap left out: page smaller, narrow, or trim fields."""
+    ways: list[str] = []
+    names = {p.name for p in operation.params} if operation else set()
+    size = max(returned, 1)
+    if main_list and {"limit", "cursor"} <= names:
+        start = "with the same cursor and " if params.get("cursor") else "with "
+        ways.append(f"call again {start}limit={size} and pass each next_cursor as cursor")
+    elif main_list and {"page", "page_size"} <= names:
+        page, page_size = params.get("page"), params.get("page_size")
+        if isinstance(page, int) and isinstance(page_size, int) and page > 1:
+            # The first row this call returned, as a page of ``size`` rows: it may repeat some rows already seen.
+            ways.append(
+                f"call again with page_size={size} and step through page from {(page - 1) * page_size // size + 1}"
+            )
+        else:
+            ways.append(f"call again with page_size={size} and step through page")
+    filters = sorted(n for n in names - {"limit", "cursor", "page", "page_size"} if n not in _path_params(operation))
+    if filters:
+        ways.append("narrow it with " + ", ".join(filters[:5]))
+    if operation is not None and operation.compact is not None and entry.get("shape") != "compact":
+        ways.append("leave out full to get the compact shape")
+    ways.append("use select to return fewer fields")
+    return "; ".join(ways)
+
+
+def _path_params(operation: Operation | None) -> set[str]:
+    return {p.name for p in operation.params if p.where == "path"} if operation else set()
+
+
+def _list_lengths(value: Any) -> dict[str, int]:
+    """The length of ``value`` (as ``data``) or of each list directly inside it, before any row was left out."""
+    if isinstance(value, list):
+        return {"data": len(value)}
+    if isinstance(value, dict):
+        return {key: len(item) for key, item in value.items() if isinstance(item, list)}
+    return {}
+
+
+def _total(entry: dict, path: str, rows: list, view: dict) -> tuple[bool, int]:
+    """Whether ``path`` is the operation's own list, and how many rows it has in all.
+
+    The operation's own list is a top-level list of an unselected result, or a selection that has one row
+    per row of the page (``inventory_items[*].{id: id}``): its total is ``total_count`` when the operation
+    gives one. A selection of something else (``executions[0].execution_steps``) is counted as selected.
+    """
+    lengths, page = view.get("lengths", {}), view.get("page", {})
+    if path == "data":
+        main = lengths.get("data") in page.values()
+    else:
+        main = isinstance(entry.get("data"), dict) and "." not in path and "[" not in path
+    counted = lengths.get(path, len(rows)) if main else len(rows)
+    total_count = entry.get("total_count")
+    total = total_count if main and isinstance(total_count, int) else counted
+    return main, max(total, counted, len(rows))
+
+
+def _fits(results: list[dict], entry: dict, share: int | None) -> bool:
+    return _size(results) <= RESULTS_BUDGET or (share is not None and _size(entry) <= share)
+
+
+def _trim(
+    results: list[dict], entry: dict, path: str, rows: list, operation: Operation | None, share: int, view: dict
+) -> None:
+    """Keep the most whole rows of ``rows`` that let ``results`` fit, and say so in ``entry``.
+
+    "Fit" is the whole output under the limit. When that can't happen even with no rows here, because other
+    results are big too, it is this result under its ``share`` of the limit, so one big result is not emptied
+    to make room for another. The truncation record and note are part of what is measured. At least one row
+    always goes, so the caller's loop ends. A list cut a second time keeps its first record, total and note.
+    """
+    before = list(rows)
+    main_list, total = _total(entry, path, before, view)
+    records = entry.setdefault("returned", [])
+    record = next((r for r in records if r["path"] == path), None)
+    if record is None:
+        record = {"path": path, "returned": 0, "total": total}
+        records.append(record)
+    total = record["total"]
+    entry["truncated"] = True
+    notes = entry.setdefault("notes", [])
+    if MORE_ROWS in notes:
+        notes.remove(MORE_ROWS)  # the cursor would skip the rows left out, so it goes
+    if PARTIAL_LIST not in notes:
+        notes.append(PARTIAL_LIST)
+    prefix = CAPPED.format(path=path)
+    note_at = next((i for i, note in enumerate(notes) if note.startswith(prefix + " ")), None)
+    if note_at is None:
+        note_at = len(notes)
+        notes.append("")
+    params = view.get("params", {})
+
+    share_used: int | None = None
+
+    def fits(count: int) -> bool:
+        rows[:] = before[:count]
+        record["returned"] = count
+        notes[note_at] = (
+            f"{prefix} {count} of {total} rows. "
+            f"To see the rest: {_how_to_see_more(operation, entry, main_list, count, params)}."
+        )
+        return _fits(results, entry, share_used)
+
+    low, high = 0, len(before) - 1
+    if not fits(low):
+        share_used = share
+        if not fits(low):
+            return
+    while low < high:  # the most rows that fit: fits(low) holds, and every count above high does not
+        middle = (low + high + 1) // 2
+        if fits(middle):
+            low = middle
+        else:
+            high = middle - 1
+    fits(low)
+    if low == 0 and before:
+        _keep_first_row(results, entry, path, rows, before, operation, share)
+
+
+def _keep_first_row(
+    results: list[dict],
+    entry: dict,
+    path: str,
+    rows: list,
+    before: list,
+    operation: Operation | None,
+    share: int,
+) -> None:
+    """When the first row alone is over the limit, keep it and cut the biggest list inside it instead.
+
+    An answer of "0 of 1 rows" helps no one when the row is one process with 200 steps. Kept only if that
+    fits; otherwise the result stays at no rows, as ``_trim`` left it.
+    """
+    first = copy.deepcopy(before[0])
+    inner = sorted(_lists(first, f"{path}[0]"), key=lambda found: _size(found[1]), reverse=True)
+    if not inner:
+        return
+    saved = copy.deepcopy(entry)
+    rows[:] = [first]
+    record = next(r for r in entry["returned"] if r["path"] == path)
+    record["returned"] = 1
+    prefix = CAPPED.format(path=path)
+    notes = entry["notes"]
+    at = next(i for i, note in enumerate(notes) if note.startswith(prefix + " "))
+    notes[at] = notes[at].replace(f"{prefix} 0 of ", f"{prefix} 1 of ", 1)
+    inner_path, inner_rows = inner[0]
+    _trim(results, entry, inner_path, inner_rows, operation, share, {})
+    if not _fits(results, entry, share) or not inner_rows:
+        entry.clear()
+        entry.update(saved)
+
+
+def _fit(
+    results: list[dict], incomplete: dict[str, dict], operations: dict[str, Operation], views: dict[str, dict]
+) -> None:
+    """Cut whole rows from the largest results until the output is under the byte limit (design review M3).
+
+    Rows are dropped from the end of the biggest list, never from inside a row. A result marked complete
+    (trace, excise, reconciliation) is never cut: it becomes its incomplete error instead (design review M2).
+    A result with no list to cut becomes a ``too_large`` error. Either way the assistant is told.
+    """
+    while _size(results) > RESULTS_BUDGET:
         candidates = [entry for entry in results if entry["ok"]]
+        if not candidates:
+            break  # only error entries remain, and they are small
         entry = max(candidates, key=_size)
         if error := incomplete.get(entry["id"]):
             entry.clear()
             entry.update(error)
             continue
-        longest = _longest_list(entry.get("data"))
-        if longest is None:
-            error = _error(entry, "too_large", "This result was too large to return.")
+        data = entry.get("data")
+        lists = sorted(_lists(data), key=lambda found: _size(found[1]), reverse=True)
+        if not lists:
+            error = _error(
+                entry, "too_large", "This result is over 32 KB with no rows to leave out. Use select for fewer fields."
+            )
             entry.clear()
             entry.update(error)
-        else:
-            del longest[max(1, len(longest) // 2) :]
-            entry.pop("next_cursor", None)  # it would skip the rows left out
-            if "total_count" in entry:
-                entry["has_more"] = True
-            omitted_rows = True
-    if omitted_rows:
-        notes.append("Output was over 256 KB, so some rows were left out. Narrow it with select or filters.")
+            continue
+        path, rows = lists[0]
+        operation = operations.get(entry["operation_id"])
+        if isinstance(data, dict):
+            data.pop("next_cursor", None)  # it would skip the rows left out
+            if "has_more" in data:
+                data["has_more"] = True
+        entry.pop("next_cursor", None)
+        if operation is not None and operation.kind == "list":
+            entry["has_more"] = True
+        # Each result's share of the budget, less the commas between them.
+        share = (RESULTS_BUDGET - len(results)) // len(candidates)
+        _trim(results, entry, path, rows, operation, share, views.get(entry["id"], {}))
 
 
 UNDECLARED_OUTSIDE_TEXT = (
@@ -280,6 +475,7 @@ async def _one(
     failed: set,
     deadline: float,
     incomplete: dict[str, dict],
+    views: dict[str, dict] | None = None,
 ):
     operation = operations.get(call["operation_id"])
     if operation is None:
@@ -310,12 +506,25 @@ async def _one(
         extra = {"retry_after_seconds": error.retry_after_seconds} if error.kind == "rate_limited" else {}
         return _error(call, error.kind, error.message, **extra), None
     notes: list[str] = []
-    data = evaluate(expression, raw) if expression else raw
+    compact = expression is None and operation.compact is not None and call.get("full") is not True
+    if expression:
+        data = evaluate(expression, raw)
+    elif compact:
+        data = project(raw, operation.compact)
+    else:
+        data = raw
+    if views is not None:
+        # What _fit needs to report a total and a way to the rest: list lengths before any row is left out.
+        views[call["id"]] = {"lengths": _list_lengths(data), "page": _list_lengths(raw), "params": params}
     if operation.complete:
         counts: dict[str, int] = {}
         over_limit = _collection_counts(raw, "", counts)
-        error = _incomplete(ctx, call, operation, counts)
-        if over_limit or _size(raw) > MAX_OUTPUT_BYTES or (isinstance(raw, dict) and raw.get("has_more")):
+        message = "This result exceeds the assistant limits. Open the result in Biz-E."
+        if operation.compact is not None and not compact and expression is None:
+            message += " Or leave out full to get the compact shape, which may fit."
+        error = _incomplete(ctx, call, operation, counts, message)
+        # Judged on what would be returned: the compact shape of a trace can fit where every field would not.
+        if over_limit or _size(data) > MAX_OUTPUT_BYTES or (isinstance(raw, dict) and raw.get("has_more")):
             return error, None
         incomplete[call["id"]] = error
     else:
@@ -326,6 +535,8 @@ async def _one(
         "ok": True,
         "data": data,
     }
+    if compact:
+        entry["shape"] = "compact"
     if operation.kind == "list" and isinstance(raw, dict):
         for key in ("total_count", "totals", "has_more"):
             if key in raw:
@@ -341,9 +552,9 @@ async def _one(
         notes.append("No next_cursor is offered because some rows were left out: ask for fewer rows or filter.")
     elif cursor:
         entry["next_cursor"] = cursor
-        notes.append("More rows are available: pass next_cursor as the cursor parameter of the same operation.")
+        notes.append(MORE_ROWS)
     if partial_list or (operation.kind == "list" and cursor):
-        notes.append("This is a partial list. Do not add up the displayed rows; use totals when available.")
+        notes.append(PARTIAL_LIST)
     _mark_outside_text(entry, operation, notes)
     if notes:
         entry["notes"] = notes
@@ -361,6 +572,7 @@ async def run(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     done: dict[str, Any] = {}
     failed: set[str] = set()
     incomplete: dict[str, dict] = {}
+    views: dict[str, dict] = {}
     outcome = ""
     try:
         # Keyed on the grant, not the token, so refreshing the access token doesn't reset the budget.
@@ -373,23 +585,19 @@ async def run(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
             )
         operations = await ctx.operations()
         for call in calls:
-            entry, raw = await _one(ctx, call, operations, done, failed, deadline, incomplete)
+            entry, raw = await _one(ctx, call, operations, done, failed, deadline, incomplete, views)
             results.append(entry)
             if entry["ok"]:
                 done[call["id"]] = raw
             else:
                 failed.add(call["id"])
-        notes: list[str] = []
-        _fit(results, notes, incomplete)
+        _fit(results, incomplete, operations, views)
     except ToolFailureError as error:
         outcome = error.kind
         raise
     finally:
         _audit(ctx, calls, results, started, outcome)
-    body: dict[str, Any] = {"results": results, "ok": all(r["ok"] for r in results)}
-    if notes:
-        body["notes"] = notes
-    return body
+    return {"results": results, "ok": all(r["ok"] for r in results)}
 
 
 def _audit(ctx: ToolContext, calls: list[dict], results: list[dict], started: float, outcome: str = "") -> None:
