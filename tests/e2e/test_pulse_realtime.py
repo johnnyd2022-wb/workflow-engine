@@ -4,7 +4,8 @@ AC22: a ping from one browser reaches the other through Pulse within 1000 ms.
 AC23: with Pulse killed, the client reports 'fallback', the page's poll runs, and nothing logs a
 console error except Chromium's own network lines for the cut stream and refused reconnects.
 The kill switch reaches an open stream: switched off plus a pulse_control disconnect, the page
-drops to its poll and gets no new stream.
+drops to its poll and gets no new stream. So does logout (wb PULSE-LOGOUT-REVOKE): the signed-out
+page's stream is cut at once, not left delivering for up to PULSE_MAX_STREAM_AGE.
 
 Pulse is built from services/pulse with the Go toolchain (or taken from PULSE_BINARY, as CI's
 pulse_e2e job does); without either these skip with a reason, unless PULSE_E2E_REQUIRED=1.
@@ -25,7 +26,7 @@ from urllib.parse import quote
 
 import pytest
 
-from tests.e2e.conftest import assert_clean_page, attach_probe
+from tests.e2e.conftest import assert_clean_page, attach_probe, login_through_ui
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SERVICE_DIR = REPO_ROOT / "services" / "pulse"
@@ -231,6 +232,44 @@ def test_the_kill_switch_reaches_an_open_stream(pulse, browser, storage_state_pa
         assert statuses[:3] == ["idle", "connecting", "live"] and statuses[-2:] == ["connecting", "fallback"], statuses
         assert streams == [], "no stream is opened once Flask says real time is off"
         assert_clean_page(page)
+    finally:
+        ctx.close()
+
+
+def test_logout_cuts_an_open_stream(pulse, browser, app_url, fresh_user):
+    """wb PULSE-LOGOUT-REVOKE (review of MR !811, finding 2). A stream is opened with a ticket, not the
+    cookie, so before this a signed-out page's stream kept delivering hints until it reached its
+    maximum age (15 minutes). Logout now cuts it: Pulse sends pulse.reauth, the re-ticket is refused
+    (401, the session is revoked), the page stops, and a hint sent after logout never arrives."""
+    from app.core.db import db_session
+    from app.core.realtime.events import publish
+    from app.core.realtime.topics import user_topic
+
+    user = fresh_user()  # its own sign-in: logout revokes the session, and storage_state is shared
+    ctx = browser.new_context(base_url=app_url, ignore_https_errors=True)
+    page = ctx.new_page()
+    try:
+        attach_probe(page)
+        login_through_ui(page, user["email"], user["password"])
+        page.goto(PAGE)
+        page.wait_for_function("() => window.Pulse && typeof window.Pulse.on === 'function'")
+        user_id = page.evaluate(SUBSCRIBE, {"pollMs": 60000})
+        page.wait_for_function("() => Pulse.status() === 'live'", timeout=5000)
+        tickets = []
+        page.on("response", lambda r: tickets.append(r.status) if r.url.endswith("/api/realtime/ticket") else None)
+
+        # Signing out in another tab: same browser, same cookie, this page's stream still open.
+        assert page.request.post("/auth/logout").status == 200
+
+        page.wait_for_function("() => Pulse.status() === 'fallback'", timeout=5000)
+        assert tickets == [401], f"the cut stream asks for one fresh ticket and is refused: {tickets}"
+        publish(user_topic(user_id), "pulse.ping", cursor="after-logout", session=db_session)
+        db_session.commit()
+        db_session.remove()
+        page.wait_for_timeout(1500)
+        assert page.evaluate("() => window.__pulse.got") == [], "a hint reached the signed-out page"
+        statuses = page.evaluate("() => window.__pulse.statuses")
+        assert statuses[:3] == ["idle", "connecting", "live"] and statuses[-2:] == ["connecting", "fallback"], statuses
     finally:
         ctx.close()
 

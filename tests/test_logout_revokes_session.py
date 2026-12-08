@@ -189,3 +189,111 @@ def test_revoking_drops_spent_rows_and_stays_inside_the_org(app_and_org, db):
         db.rollback()
         db.query(Organisation).filter(Organisation.id == other_org.id).delete(synchronize_session=False)
         db.commit()
+
+
+# --------------------------------------------------------------------------------------
+# Open Pulse streams (wb PULSE-LOGOUT-REVOKE). A stream is opened with a ticket, not the
+# cookie, so refusing the cookie alone left an open stream delivering hints for up to
+# PULSE_MAX_STREAM_AGE (15 minutes). Logout now tells Pulse to cut it, the way the kill
+# switch does (app/core/realtime/control.py). The browser then asks for a fresh ticket, which
+# the revoked session can't get. tests/e2e/test_pulse_realtime.py proves it against real Pulse.
+# --------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def pulse_control():
+    """Every pulse_control NOTIFY that commits while the test runs (a raw LISTEN connection)."""
+    import json
+    import select
+    import time
+
+    from app.core.db import engine
+
+    raw = engine.raw_connection()
+    conn = raw.driver_connection
+    conn.autocommit = True
+    with conn.cursor() as cur:
+        cur.execute("LISTEN pulse_control")
+
+    def drain(timeout: float = 0.5) -> list[dict]:
+        deadline = time.monotonic() + timeout
+        out = []
+        while (remaining := deadline - time.monotonic()) > 0:
+            if select.select([conn], [], [], remaining) == ([], [], []):
+                break
+            conn.poll()
+            while conn.notifies:
+                note = conn.notifies.pop(0)
+                if note.channel == "pulse_control":
+                    out.append(json.loads(note.payload))
+        return out
+
+    yield drain
+    with conn.cursor() as cur:
+        cur.execute("UNLISTEN *")
+    raw.invalidate()
+
+
+def _ids(client):
+    with client.session_transaction() as sess:
+        return sess["user_id"], sess["org_id"]
+
+
+def test_logout_cuts_the_persons_open_pulse_streams(app_and_org, db, pulse_control):
+    flask_app, org_id = app_and_org
+    client = _signed_in(flask_app, db, org_id)
+    user_id, session_org = _ids(client)
+    pulse_control()  # nothing from signing in counts
+
+    assert client.post("/auth/logout").status_code == 200
+
+    assert pulse_control() == [{"action": "disconnect", "user": user_id, "org": session_org}]
+
+
+def test_logout_cuts_only_that_persons_streams(app_and_org, db, pulse_control):
+    """Never everyone's: a disconnect with no user and no org ends every stream on the server."""
+    flask_app, org_id = app_and_org
+    mine = _signed_in(flask_app, db, org_id)
+    theirs = _signed_in(flask_app, db, org_id)
+    my_id, _ = _ids(mine)
+    their_id, _ = _ids(theirs)
+    pulse_control()
+
+    mine.post("/auth/logout")
+
+    sent = pulse_control()
+    assert [c.get("user") for c in sent] == [my_id], sent
+    assert their_id not in {c.get("user") for c in sent}
+    assert theirs.get(SIGNED_IN_ONLY).status_code == 200
+
+
+def test_a_logout_that_ends_nothing_cuts_no_streams(app_and_org, db, pulse_control):
+    """Replaying a signed-out cookie at /auth/logout is refused before logout runs; nothing is sent."""
+    flask_app, org_id = app_and_org
+    client = _signed_in(flask_app, db, org_id)
+    before_logout = _session_cookie(client, flask_app)
+    client.post("/auth/logout")
+    pulse_control()
+    _put_back(client, flask_app, before_logout)
+
+    client.post("/auth/logout")
+    _client(flask_app).post("/auth/logout")
+
+    assert pulse_control() == []
+
+
+def test_a_cookie_copied_before_logout_gets_no_new_pulse_ticket(app_and_org, db, monkeypatch):
+    """What a cut stream does next is ask for a ticket. With a copy of the signed-out cookie (another
+    tab's in-flight request, or a stolen copy) it is refused, so the stream stays closed."""
+    monkeypatch.setenv("PULSE_ENABLED", "1")
+    monkeypatch.setenv("PULSE_PUBLIC_URL", "https://rt.example.test")
+    monkeypatch.setenv("PULSE_TICKET_SECRET", "x" * 64)
+    flask_app, org_id = app_and_org
+    client = _signed_in(flask_app, db, org_id)
+    assert client.post("/api/realtime/ticket").get_json()["enabled"] is True
+    before_logout = _session_cookie(client, flask_app)
+
+    client.post("/auth/logout")
+    _put_back(client, flask_app, before_logout)
+
+    assert client.post("/api/realtime/ticket").status_code == 401
