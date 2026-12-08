@@ -4,9 +4,10 @@ status: approved-unattended
 source: .agents/reports/design-review/2026-11-17-mcp-costing-planning-analytics.md (P1–P5, X3); wb DR-P5A3
 code: app/features/planning/ (forecast_service, engine, stock, batch_service, start_service, placement, routes)
 assumptions:
-  - This spec describes the code on origin/main at e5f8cb82 (8 Dec 2026). It changes no behaviour.
-    Where the code differs from the design review's intent, the difference is a "Known gap"
-    with its wb id, not a silent fix.
+  - This spec describes the code on origin/main at e5f8cb82 (8 Dec 2026). Where the code differs
+    from the design review's intent, the difference is a "Known gap" with its wb id, not a
+    silent fix. Amended by PLANNING-LOT-READINESS (lots count from their Ready Date: section 1,
+    AC-P18 to AC-P21).
   - "Today" is the app server's `date.today()` (every planning route passes it in). Production runs
     in NZ time, so a planning day is an NZ calendar day. CI runs in UTC.
   - Quantities are Decimals in the workflow output's own unit. No unit is converted except a lot
@@ -37,8 +38,10 @@ material check (`material_adapter`, out of scope here).
 ### 1. Stock on hand: which rule planning uses (X3)
 
 The design review found four definitions of stock on hand (X3). Planning uses its own rule,
-`stock.on_hand`, for both stock cover and netting, so the two always agree with each other. A lot
-counts when **all** of these hold:
+`stock.on_hand`, for stock cover, netting and promise dates, so they always agree with each
+other. The rule is named `planning.usable` (`stock.AVAILABILITY_RULE`), and each planner response
+that counts stock says so in `availability_rule` (`{id, description}`): the cover response, the
+plan response and the promise. A lot counts when **all** of these hold:
 
 | Rule | Code |
 | --- | --- |
@@ -52,12 +55,36 @@ counts when **all** of these hold:
 | Not expired | `expiry_date` is NULL or on/after today |
 | Less pending inputs | what an unfinished execution step has already recorded taking from the lot is subtracted |
 
-Each counted lot is supply **ready today** (Known gap PLANNING-LOT-READINESS), usable through its
-expiry date. Costing's stock value, `stocktake.stock_position` and the inventory list use other
-rules. Unifying them is X3, not this spec.
+**Ready Date.** Each counted lot is supply from its **Ready Date**, usable through its expiry
+date. The Ready Date comes from the one readiness rule the execution consumption guard, the
+output ready-date check and the inventory list already use
+(`output_ready_date_check.resolve_lot_ready_instant`; the output's rule is found by its id, !807):
+
+| Lot | Counts from |
+| --- | --- |
+| A Ready Date recorded at execution (`extra_data.ready_date_actual`) | that date |
+| Its output has a fixed wait (`ready_date.mode = fixed_duration`) | the producing step's actual `completed_at` + the wait |
+| Its output has no ready-date rule | today |
+| The rule's date can't be worked out yet (set at execution with none recorded, or the producing step hasn't completed) | **never**: not counted, and the row's `unknowns` says "<n> <unit> of <lot> have no Ready Date yet, so they aren't counted" |
+
+A ready instant becomes a planning day as the server's local calendar day of that instant, the
+same clock as "today"; a lot ready at any time that day counts from that day, as a batch does. A
+ready date in the past is today. A lot that expires before its Ready Date isn't counted. Before
+its Ready Date a lot is **resting**: it isn't stock today, and it arrives in the run-out walk, in
+netting and in a promise on its ready date, the way a planned batch does.
+
+Costing's stock value, `stocktake.stock_position` and the inventory list use other rules.
+Unifying them is X3, not this spec.
 
 **Worked example (AC-P8):** 30 bottles made as the output, plus a same-named "Gin" lot of 500 with
 no output id, an expired lot of 400 and a lot of 300 flagged on hold. Stock on hand is **30**.
+
+**Worked example (AC-P18):** Gin is bottled with a three-week wait and sells 10 a week. 20
+bottles were bottled 30 days ago (ready since day −9) and 100 were bottled today (ready on day
+21). `on_hand` 20, `resting` 100, `available` 120. The 20 last 14 days, so it runs out on
+**day 14**, before the 100 are ready: they can't cover demand due sooner. Counting the 100 as
+stock today said day 84. Had the 100 been bottled 7 days ago (ready day 14), they arrive as the
+20 run out and it runs out on **day 84**.
 
 ### 2. The stock-cover row: every number, with its formula
 
@@ -75,22 +102,24 @@ Inputs per product: the sales lines from every connected sales source
 | `seasonality_factor` | Only when **this output's** first sale is at least 364 days ago: `ahead ÷ before`, clamped to 0.25–4. `ahead` = units in last year's next N weeks `[today−364d, today−364d+N wk)` ÷ N. `before` = units in last year's trailing weeks `[today−364d−B wk, today−364d)` ÷ B, where B = N, or the whole weeks between the first sale and `today−364d` when it first sold inside them. No factor when B < 2 or `before` is 0 |
 | `seasonality` | The note: with a factor, "Last year the next N weeks sold P% of the B weeks before them" (P = clamped factor × 100); otherwise the reason there is none |
 | `weekly_rate` | base rate × factor (or the base rate when there is no factor), shown to 2 dp, trailing zeros dropped |
-| `on_hand` | Σ stock on hand (section 1) |
+| `on_hand` | Σ stock on hand (section 1) whose Ready Date is today or earlier |
+| `resting` | Σ stock on hand (section 1) whose Ready Date is after today |
+| `resting_note` | "<resting> <unit> resting until <first ready day>" ("… or later" when the lots are ready on different days), when `resting` > 0; also appended to `sentence` |
 | `planned` | Σ quantity of live, **unblocked** batches of this output at this site, for the producer: status `planned`, or `started` with the execution still pending/in progress, whose demand is still open. A batch whose use-by date is before its ready date isn't counted. Unlike a lot, a batch with no site counts only when no site is chosen: at the default site, only batches stored with that site's id count (`stock.planned_output`) |
 | `blocked` | Σ quantity of live batches with status `blocked`, by the same rules |
 | `blocked_note` | "<blocked> <unit> in blocked batches aren't counted until they can start", when `blocked` > 0 |
 | `ordered` | Σ open **manual** demand for this output and unit, at **every** site: a demand carries no site, so a multi-site business sees each site's cover reduced by all its manual orders. Forecast demand is the plan itself, and contract demand is met from the customer's own stock, so neither is counted |
-| `available` | `on_hand + planned − ordered` (a total with no timing: the run-out date handles timing) |
+| `available` | `on_hand + resting + planned − ordered` (a total with no timing: the run-out date handles timing) |
 | `runs_out_on` | See below |
 | `target_weeks` | The stock target's weeks of cover at this site (0 < w ≤ 104, 2 dp), or null |
 | `batch_quantity`, `elapsed_days` | From the output's planning setting: batch size, and `ceil(elapsed_seconds / 86400)` of the workflow's critical path |
 | `suggestion` | See below |
-| `unknowns` | Each missing input as a sentence: no sales source, no mapping sells this output, no batch size set, a lot in a unit that can't be converted |
+| `unknowns` | Each missing input as a sentence: no sales source, no mapping sells this output, no batch size set, a lot in a unit that can't be converted, a lot with no Ready Date yet |
 
 **Run-out date.** Rate 0: `today` if `available ≤ 0`, otherwise none. Rate > 0:
 `engine.days_until_out(stock + planned batches, weekly_rate, withdrawals = each open manual
-order as (due_date, quantity))`. Each supply is drawn only from its ready date (stock: today;
-batch: `theoretical_ready_date`, else proposed start + `elapsed_days`) and only through its
+order as (due_date, quantity))`. Each supply is drawn only from its ready date (lot: its Ready
+Date, section 1; batch: `theoretical_ready_date`, else proposed start + `elapsed_days`) and only through its
 expiry date, first-expiring first. Each order is taken whole on its due date (today if overdue).
 The answer is the first day nothing is left, even if a later batch would restock it, rounded
 down to whole days. Over 5 years there is no date, and the summary says "Lasts more than 5
@@ -98,7 +127,7 @@ years".
 
 **Suggestion** (only with a target, a rate and a batch size):
 `horizon = target_weeks × 7 + elapsed_days` days;
-`ready = Σ stock, planned **and blocked** batches whose ready date is within the horizon`;
+`ready = Σ lots (on hand and resting), planned **and blocked** batches whose ready date is within the horizon`;
 `need = weekly_rate × horizon ÷ 7 − ready + ordered`. If `need > 0`:
 `batches = ceil(need ÷ batch_quantity)`, `quantity = batches × batch_quantity`,
 `due_date = max(today, runs_out_on or today)`, `plan_by = max(today, due_date − elapsed_days)`.
@@ -142,12 +171,24 @@ the suggestion is **1 batch of 250**, due day 35 and planned by day 33. The sent
 
 The demand competes with every other open, non-forecast demand for the same output, unit and
 owner, earliest due first (then priority, then id), for stock on hand plus batches already
-planned for **other** manual and contract demand. Only the chosen demand's shortfall is rounded up
+planned for **other** manual and contract demand. A lot is supply only from its Ready Date
+(section 1): a resting lot can't meet demand due before it is ready, and can meet demand due on
+or after it. The response carries `availability_rule`. Only the chosen demand's shortfall is rounded up
 to whole batches of the setting's size, dated backwards from its due date (never before today)
 along the workflow's critical path. When stock covers it, nothing is planned. A forecast demand
 (from Plan it) is already net, so it is planned on its own, against no stock. At most 500
 physical batches per request. Each batch stores `covered_quantity` and `shortfall_quantity` in its
 snapshot.
+
+### 4a. Promise dates for a new order (`promise.promise`)
+
+`GET /api/core/planner/promise` answers "when could a new order for n be ready?" from the same
+stock (section 1). `in_stock` is what is ready today and `resting` what is waiting for its Ready
+Date; both and `availability_rule` are in every answer. When `in_stock` covers n, the answer is
+today, from stock. Otherwise the answer is the earlier of: the first day lots already made
+cover n, counting each from its Ready Date (`from: "stock"`, "Ready <day> from stock: …"), and
+the day batches for n − `in_stock` would be ready (`from: "plan"`). When no batch date can be
+given (unknown timings, too many batches, no capacity), a stock answer is given if there is one.
 
 ### 5. The start check (B4)
 
@@ -200,17 +241,21 @@ Tests are in `tests/features/planning/` unless stated. `ds` = `test_demand_sourc
 | AC-P14 | Start check, capacity: a full resource group blocks; no capacity setting means no constraint | `csr::test_a_full_still_blocks_the_start`, `csr::test_a_site_without_capacity_settings_is_not_constrained` |
 | AC-P15 | Start check, compliance: the site's module can block | `csr::test_the_sites_compliance_module_can_block_the_start` |
 | AC-P16 | No stored flag or payload clears a start; start is idempotent, version-pinned and never scales the recipe | `test_batches.py::test_unchecked_start_cannot_be_unlocked_by_database_flags_or_payload`, `::test_can_start_requires_fresh_trusted_checks_and_available_site`, `::test_start_requires_valid_retry_key`, `::test_concurrent_start_retries_create_one_execution`, `::test_start_pins_exact_version_even_when_recipe_definition_is_identical`, `::test_start_never_scales_native_recipe_to_a_planner_quantity`, `::test_start_cannot_ignore_pin_date_stale_revision_or_cancelled_demand` |
+| AC-P18 | Section 1: a lot counts from its Ready Date (fixed wait from actual completion, or a recorded date); one that expires before it is ready never counts. Resting stock is in `resting`, not `on_hand`; it arrives in the run-out walk on its ready date and counts toward the suggestion only when ready within the horizon | `test_lot_readiness.py::test_ac_p18_a_lot_resting_three_weeks_is_not_stock_today`, `::test_ac_p18_a_resting_lot_restocks_the_run_out_walk_on_its_ready_date`, `::test_ac_p18_a_resting_lot_counts_toward_the_suggestion_only_when_ready_within_the_cover`, `::test_ac_p18_a_lot_that_expires_before_its_ready_date_never_counts` |
+| AC-P19 | A lot whose output has a ready-date rule but no date yet isn't counted, and `unknowns` says so | `test_lot_readiness.py::test_ac_p19_a_lot_with_no_ready_date_yet_is_not_counted_and_says_why`, `::test_ac_p19_a_lot_whose_producing_step_has_not_completed_has_no_ready_date` |
+| AC-P20 | Netting takes a resting lot only for demand due on or after its Ready Date | `test_lot_readiness.py::test_ac_p20_netting_takes_a_resting_lot_only_from_its_ready_date` (due sooner / due later) |
+| AC-P21 | A promise counts only ready stock as in stock now; resting stock answers when it is ready sooner than new batches; responses name the availability rule | `test_lot_readiness.py::test_ac_p21_a_promise_does_not_count_resting_stock_as_in_stock_now`, `::test_ac_p21_a_promise_waits_for_resting_stock_when_it_is_ready_sooner_than_a_batch`, `::test_ac_p18_a_lot_resting_three_weeks_is_not_stock_today` (cover's `availability_rule`) |
 | AC-P17 | Tenant isolation and permissions on every planning route | `ds::test_another_orgs_sales_targets_and_stock_never_count`, `ds::test_new_routes_need_the_planner_permissions`, `test_batches.py::test_other_org_cannot_read_mutate_or_start_plan_and_db_rejects_foreign_demand`, `::test_all_new_mutation_routes_enforce_real_csrf` |
 
 Run: `env -u ENVIRONMENT TZ=UTC uv run pytest tests/features/planning -q` (date-sensitive: also run
 with NZ time).
 
-## Known gaps (behaviour unchanged here)
+## Known gaps
 
 | Gap | What the code does | wb |
 | --- | --- | --- |
 | **P4** lots with no output id | `on_hand` counts only lots with `source_output_id`. Bought-in, imported and legacy finished lots are not stock to the planner, so cover is understated and netting over-plans. Pinned as today's rule by AC-P8 so a fix has to change that test on purpose | DR-RISKS (validate the size first), then a fix item |
-| **Lot ready dates** | Every counted lot is supply **today**, even a resting lot whose output Ready Date is weeks away | PLANNING-LOT-READINESS |
+| **Raw material readiness** | The material check (`material_adapter.resolve_availability`) still counts a raw lot as available today; only finished stock (section 1) waits for its Ready Date | none: out of scope here (materials are their own spec) |
 | **Out-of-stock weeks** | A week with no sales because there was no stock counts as zero demand (P3 ASSUMPTION in !742), so the rate after a stock-out is understated | none: a decision for the founder |
 | **One stock rule per operation** | Costing, stocktake and the inventory list each count stock differently (X3) | X3 in the design review |
 | **Orders have no site** | `ordered` and the run-out's order withdrawals take every open manual order off each site's cover, because `planning_demands` has no site column | none: found in the !814 review, needs a decision before multi-site planning. Pinned by `sc::test_ac_p7_a_manual_order_comes_off_every_sites_cover` |
@@ -227,7 +272,8 @@ None new. The sales rate reads the local Xero copy through `sales_sources`, neve
 
 ## Out of scope
 
-- Changing any behaviour, including the known gaps above.
+- Changing any behaviour beyond lot Ready Dates (PLANNING-LOT-READINESS), including the known
+  gaps above.
 - Order promise dates (`promise.py`), the board's day/week views, replan triggers, material
   check internals (`material_adapter`, `materials.py`) beyond the blockers they produce.
   `docs/planner-material-observations.md` and `docs/planner-capacity-observations.md` describe them.

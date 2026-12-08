@@ -204,17 +204,37 @@ def get_operator_ready_instant_for_item(
 
     Pass ``execution_step`` when already loaded (e.g. batch inventory API) to avoid per-item queries.
     """
+    return resolve_lot_ready_instant(session, item, execution_step=execution_step)[0]
+
+
+def resolve_lot_ready_instant(
+    session: Session,
+    item: InventoryItem,
+    *,
+    execution_step: ExecutionStep | None = None,
+) -> tuple[datetime | None, bool]:
+    """(ready instant, known) for a lot under its output's ready-date rule.
+
+    - (instant, True): usable from that instant (inclusive), whether past or future.
+    - (None, True): no ready-date rule applies to the lot; it is usable now.
+    - (None, False): the lot's output has a ready-date rule, but the date can't be worked out
+      yet (set at execution and none recorded, or the producing step hasn't completed).
+
+    The one readiness rule: the inventory list, the planner and
+    ``get_operator_ready_instant_for_item`` all read it from here. Pass ``execution_step``
+    (with ``step`` loaded) when already loaded to avoid a query per lot.
+    """
     extra = (item.extra_data or {}) if isinstance(item.extra_data, dict) else {}
     actual = extra.get("ready_date_actual")
     if isinstance(actual, dict) and actual.get("date"):
         dt = _normalize_dt(actual.get("date"))
         if dt:
-            return dt
+            return dt, True
     if isinstance(actual, str) and actual.strip():
         raw_s = actual.strip()
         dt = _normalize_dt(raw_s)
         if dt:
-            return dt
+            return dt, True
         inc_counter("ready_date_parse_failures")
         _log.debug(
             "ready_date_actual string did not parse (expect ISO-8601): %.120s",
@@ -223,7 +243,7 @@ def get_operator_ready_instant_for_item(
 
     step_id = getattr(item, "source_execution_step_id", None)
     if not step_id:
-        return None
+        return None, True
     es = execution_step
     if es is None:
         es = (
@@ -232,18 +252,18 @@ def get_operator_ready_instant_for_item(
             .options(joinedload(ExecutionStep.step))
             .first()
         )
-    if not es or not es.step or not es.completed_at:
-        return None
+    if not es or not es.step:
+        return None, True
     step_outputs = getattr(es.step, "outputs", None) or []
-    completed_dt = _normalize_dt(es.completed_at)
-    if not completed_dt:
-        return None
     out_def = output_definition_for_lot(item, step_outputs)
     config = _get_ready_date_config(out_def) if out_def else None
-    if config:
-        ready_dt, _ = _compute_ready_and_warn(config, completed_dt, item)
-        return ready_dt
-    return None
+    if not config:
+        return None, True
+    completed_dt = _normalize_dt(es.completed_at)
+    if not completed_dt:
+        return None, False
+    ready_dt, _ = _compute_ready_and_warn(config, completed_dt, item)
+    return ready_dt, ready_dt is not None
 
 
 def _compute_ready_and_warn(
