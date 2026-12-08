@@ -193,7 +193,7 @@ def promise(db, org_id: UUID, data: dict, *, today: date) -> dict:
         if supply.expiry_date is not None and supply.expiry_date < supply.ready_date:
             continue
         gathered += supply.quantity
-        if gathered >= quantity:
+        if gathered.is_finite() and gathered >= quantity:
             from_stock = supply.ready_date
             break
     stock_answer = None
