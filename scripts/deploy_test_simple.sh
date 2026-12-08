@@ -5,12 +5,15 @@
 # Local dev (unchanged): ./scripts/deploy_test_simple.sh
 #   Builds the `test` target from Dockerfile.multi locally, same as before.
 #
-# CD (new): ./scripts/deploy_test_simple.sh <image-ref> [<mcp-image-ref>]
+# CD (new): ./scripts/deploy_test_simple.sh <image-ref> [<mcp-image-ref> [<pulse-image-ref>]]
 #   Pulls the given image (e.g. $CI_REGISTRY_IMAGE/app:test-<sha> or :test-stable)
 #   from the registry instead of building -- this is what makes CD deploy exactly
 #   the artifact CI already tested, not a fresh rebuild of whatever's on disk.
 #   With a second image (e.g. $CI_REGISTRY_IMAGE/mcp:test-<sha>) it also starts the public MCP
 #   server (scripts/run_mcp.sh) once the app is healthy.
+#   With a third (e.g. $CI_REGISTRY_IMAGE/pulse:test-<sha>) it also (re)starts Pulse, the real-time service, as
+#   pulse-test, when PULSE_TICKET_SECRET(_TEST) and PULSE_DATABASE_URL(_TEST) are set. Optional: it never changes
+#   the exit code.
 #
 # Exit codes: 0 up; 1 failed before the old app was touched; 3 the new app never became healthy
 # (CI rolls back to :test-stable); 4 the app is up but the MCP server is not (the app is left alone).
@@ -79,6 +82,11 @@ if [ -n "$BE_CACHE_PASSWORD" ]; then
         echo "⚠️  be-cache-test did not start; the app runs uncached."
     fi
 fi
+
+# Pulse, the real-time service (services/pulse/README.md): the app mints tickets with the same secret Pulse checks,
+# and hands browsers PULSE_PUBLIC_URL. Pulse itself starts after the app is healthy (below). Whether pages use it is
+# [realtime] enabled in app/config/test.ini; with it off, or with no secret, every page polls.
+resolve_pulse_settings test
 
 # Build and run Docker container for test.
 # The filter must match the app container's name exactly -- "name=workflow-engine-test"
@@ -167,6 +175,13 @@ DOCKER_RUN_ARGS=(
     --network workflow-observability
     "${APP_ARGS[@]}"
 )
+# Only the app: the Xero sync worker mints no tickets.
+if [ -n "$PULSE_PUBLIC_URL" ]; then
+    DOCKER_RUN_ARGS+=(-e PULSE_PUBLIC_URL="$PULSE_PUBLIC_URL")
+fi
+if [ -n "$PULSE_TICKET_SECRET" ]; then
+    DOCKER_RUN_ARGS+=(-e PULSE_TICKET_SECRET) # by name: the value never reaches the command line
+fi
 
 # From here the old app is gone: any failure exits 3 so the CI job rolls back to :test-stable
 # (a "name already in use" or port conflict used to exit 125 and leave test with no app).
@@ -220,6 +235,38 @@ echo "Browse to: https://test-workflow-engine.whistlebird.co.nz"
 echo "== Xero sync worker"
 IMAGE="$RUN_IMAGE" NETWORK=workflow-observability DEPLOY_ENV=test start_xero_sync_worker ||
     echo "Note: xero-sync-test did not start; queued Xero syncs wait until it does." >&2
+
+# Pulse (services/pulse/README.md), the real-time service. Optional like the Xero worker: pages poll without it, so
+# a missing secret, a failed pull or an unhealthy Pulse is a note, never a failed deploy or a rollback.
+#   CD:        a third image, $CI_REGISTRY_IMAGE/pulse:test-<sha>
+#   rollback:  no third image, so pulse-test is left as it is
+#   local dev: built here from services/pulse when the secret and the DSN are exported
+echo "== Pulse"
+PULSE_IMAGE_REF="${3:-}"
+if [ -n "$IMAGE_REF" ] && [ -z "$PULSE_IMAGE_REF" ]; then
+    echo "No Pulse image given: leaving pulse-test as it is."
+elif [ -z "$PULSE_TICKET_SECRET" ] || [ -z "$PULSE_DATABASE_URL" ]; then
+    echo "Note: Pulse not started: it needs PULSE_TICKET_SECRET_TEST (32+ bytes) and PULSE_DATABASE_URL_TEST. Pages poll." >&2
+else
+    pulse_ok=1
+    if [ -n "$PULSE_IMAGE_REF" ]; then
+        echo "Pulling $PULSE_IMAGE_REF from registry..."
+        docker pull "$PULSE_IMAGE_REF" || pulse_ok=0
+        PULSE_RUN_IMAGE="$PULSE_IMAGE_REF"
+    else
+        echo "Building the Pulse image locally..."
+        docker build -f services/pulse/Dockerfile -t workflow-engine:pulse-test services/pulse || pulse_ok=0
+        PULSE_RUN_IMAGE="workflow-engine:pulse-test"
+    fi
+    if [ "$pulse_ok" = 1 ]; then
+        # Exact origins the test app is served from; Pulse refuses a stream from any other page.
+        IMAGE="$PULSE_RUN_IMAGE" NETWORK=workflow-observability DEPLOY_ENV=test HOST_PORT="${PULSE_HOST_PORT:-8091}" \
+            ALLOWED_ORIGINS="${PULSE_ALLOWED_ORIGINS:-https://test.biz-e.app}" start_pulse || pulse_ok=0
+    fi
+    if [ "$pulse_ok" = 0 ]; then
+        echo "Note: pulse-test is not up; pages poll until it is. The app was left alone." >&2
+    fi
+fi
 
 # The public MCP server (bize_mcp, roadmap 8.2d) goes in only now that the app is healthy: it is
 # no use without the app, and a problem with it must never cost the app its place. From here a
