@@ -14,12 +14,14 @@ The page is any signed-in page: pulse.js is in the shell, idle until Pulse.on() 
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import shutil
 import socket
 import subprocess
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from urllib.parse import quote
@@ -272,6 +274,86 @@ def test_logout_cuts_an_open_stream(pulse, browser, app_url, fresh_user):
         assert statuses[:3] == ["idle", "connecting", "live"] and statuses[-2:] == ["connecting", "fallback"], statuses
     finally:
         ctx.close()
+
+
+MINT_TICKET = """async () => {
+  const token = document.querySelector('meta[name="csrf-token"]').content;
+  const resp = await fetch('/api/realtime/ticket', {method: 'POST', credentials: 'same-origin',
+                                                    headers: {'X-CSRFToken': token, Accept: 'application/json'}});
+  return resp.json();
+}"""
+
+
+def _open_sse(pulse, ticket: str, origin: str) -> tuple[int, str]:
+    """Open /sse with a ticket, as a browser would; the status, and the refusal code if refused."""
+    req = urllib.request.Request(f"{pulse.url}/sse?ticket={quote(ticket)}", headers={"Origin": origin})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310
+            return resp.status, ""
+    except urllib.error.HTTPError as err:
+        return err.code, json.loads(err.read() or b"{}").get("error", "")
+
+
+def test_a_ticket_minted_before_logout_opens_no_stream_after_it(pulse, browser, app_url, fresh_user):
+    """Review of MR !817, finding 1. A ticket lives 60 seconds and isn't tied to the session, so one
+    minted just before logout and not yet spent (a reconnect in flight, or a copy) used to open a fresh
+    stream after the cut, which then ran its full 15 minutes. Pulse now refuses it: ticket_cut_off."""
+    user = fresh_user()
+    ctx = browser.new_context(base_url=app_url, ignore_https_errors=True)
+    page = ctx.new_page()
+    try:
+        login_through_ui(page, user["email"], user["password"])
+        page.goto(PAGE)
+        minted = page.evaluate(MINT_TICKET)
+        assert minted["enabled"] is True, minted
+
+        assert page.request.post("/auth/logout").status == 200
+
+        assert _open_sse(pulse, minted["ticket"], app_url) == (401, "ticket_cut_off")
+    finally:
+        ctx.close()
+
+
+def test_logout_on_one_device_leaves_the_other_streaming(pulse, browser, app_url, fresh_user):
+    """Review of MR !817, the trade-off. Pulse can't tell one session's stream from another's, so logout
+    cuts the person's other devices too. Each must re-ticket on its own still-valid session and go
+    live again, stay signed in, and keep getting hints."""
+    from app.core.db import db_session
+    from app.core.realtime.events import publish
+    from app.core.realtime.topics import user_topic
+
+    user = fresh_user()
+    leaving_ctx = browser.new_context(base_url=app_url, ignore_https_errors=True)
+    staying_ctx = browser.new_context(base_url=app_url, ignore_https_errors=True)
+    leaving, staying = leaving_ctx.new_page(), staying_ctx.new_page()
+    try:
+        attach_probe(staying)
+        login_through_ui(leaving, user["email"], user["password"])
+        login_through_ui(staying, user["email"], user["password"])
+        staying.goto(PAGE)
+        staying.wait_for_function("() => window.Pulse && typeof window.Pulse.on === 'function'")
+        user_id = staying.evaluate(SUBSCRIBE, {"pollMs": 60000})
+        staying.wait_for_function("() => Pulse.status() === 'live'", timeout=5000)
+
+        assert leaving.request.post("/auth/logout").status == 200
+
+        # Cut (pulse.reauth -> 'connecting'), then live again on a fresh ticket. A ticket minted in the
+        # same second as the cut is refused once (ticket_cut_off); the client backs off and gets in.
+        staying.wait_for_function(
+            "() => { const s = window.__pulse.statuses; return s.length > 3 && s[s.length - 1] === 'live'; }",
+            timeout=10000,
+        )
+        publish(user_topic(user_id), "pulse.ping", cursor="after-other-logout", session=db_session)
+        db_session.commit()
+        db_session.remove()
+        staying.wait_for_function("() => window.__pulse.got.length === 1", timeout=3000)
+        assert staying.request.get("/auth/csrf-token").status == 200, "the other device was signed out"
+        statuses = staying.evaluate("() => window.__pulse.statuses")
+        assert statuses[:4] == ["idle", "connecting", "live", "connecting"], statuses
+        assert_clean_page(staying)
+    finally:
+        leaving_ctx.close()
+        staying_ctx.close()
 
 
 def test_with_real_time_switched_off_no_stream_is_opened(browser, storage_state_path, app_url, monkeypatch):

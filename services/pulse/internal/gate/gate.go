@@ -99,8 +99,14 @@ func (g *Gate) ticketRefused(reason string) error {
 	return &Refusal{http.StatusUnauthorized, "ticket_" + reason}
 }
 
-// LimitRefusal maps a hub limit error to a refusal.
+// LimitRefusal maps an error from hub.Register to a refusal.
 func LimitRefusal(err error, m *metrics.Metrics) *Refusal {
+	if errors.Is(err, hub.ErrCutOff) {
+		// Not a limit: the ticket predates a disconnect (a logout). The browser re-tickets,
+		// and Flask refuses a session that has ended.
+		m.TicketRejected("cut_off")
+		return &Refusal{http.StatusUnauthorized, "ticket_cut_off"}
+	}
 	m.ConnsRefused.Add(1)
 	switch {
 	case errors.Is(err, hub.ErrUserLimit):

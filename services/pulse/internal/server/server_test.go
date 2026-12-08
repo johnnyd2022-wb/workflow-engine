@@ -518,6 +518,42 @@ func TestDisconnectEndsOnlyMatchingStreams(t *testing.T) {
 	}
 }
 
+// PULSE-LOGOUT-REVOKE: a ticket minted before a disconnect (a logout) and not yet spent can't
+// open a stream after it, or that stream would run to its maximum age. On SSE and WS alike, it
+// is refused for that user in that org only; a ticket minted after the cut (another device of
+// the same person, re-ticketing on its still-valid session) gets in.
+func TestATicketIssuedBeforeADisconnectOpensNoStream(t *testing.T) {
+	e := newEnv(t, nil)
+	org, otherOrg := testutil.UUID(), testutil.UUID()
+	u, other := testutil.UUID(), testutil.UUID()
+	early := func(user, o string) string { return testutil.Ticket(testutil.Claims(user, o, "user:"+user)) }
+	mintedBefore, mintedBeforeWS := early(u, org), early(u, org)
+	otherUser, otherOrgTicket := early(other, org), early(u, otherOrg)
+
+	e.srv.Hub.Disconnect(u, org)
+
+	if code, msg := status(t, e.get(t, e.sseURL(mintedBefore, nil), testutil.Origin, nil)); code != http.StatusUnauthorized || msg != "ticket_cut_off" {
+		t.Fatalf("SSE with a ticket minted before the cut: %d %q", code, msg)
+	}
+	_, resp, err := websocket.Dial(context.Background(), wsURL(e, mintedBeforeWS, nil),
+		&websocket.DialOptions{HTTPHeader: http.Header{"Origin": {testutil.Origin}}})
+	if err == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("WS with a ticket minted before the cut: %v %+v", err, resp)
+	}
+	if got := e.srv.Gate.Metrics.TicketsRejected("cut_off"); got != 2 {
+		t.Fatalf("cut_off rejections %d, want 2", got)
+	}
+	if e.srv.Hub.Count() != 0 {
+		t.Fatalf("%d streams registered", e.srv.Hub.Count())
+	}
+
+	e.open(t, otherUser, nil, nil)
+	e.open(t, otherOrgTicket, nil, nil)
+	after := testutil.Claims(u, org, "user:"+u)
+	after.IAT, after.Exp = after.IAT+1, after.Exp+1 // the next second: minted after the cut
+	e.open(t, testutil.Ticket(after), nil, nil)
+}
+
 // Drain waits for every stream handler, WS included, to finish after Shutdown.
 func TestDrainWaitsForWSHandlers(t *testing.T) {
 	e := newEnv(t, nil)

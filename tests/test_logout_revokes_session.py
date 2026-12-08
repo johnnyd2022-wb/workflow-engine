@@ -297,3 +297,22 @@ def test_a_cookie_copied_before_logout_gets_no_new_pulse_ticket(app_and_org, db,
     _put_back(client, flask_app, before_logout)
 
     assert client.post("/api/realtime/ticket").status_code == 401
+
+
+def test_logout_still_ends_the_session_when_the_pulse_disconnect_fails(app_and_org, db, monkeypatch):
+    """The disconnect is best effort: a failed NOTIFY (raised, or refused at commit when Pulse's queue is
+    full) must not roll back the revocation or fail the logout. Both used to share one commit."""
+    from app.features.session_revocation.services import session_ids
+
+    def refused(**_):
+        raise RuntimeError("too many notifications in the NOTIFY queue")
+
+    monkeypatch.setattr(session_ids, "disconnect_streams", refused)
+    flask_app, org_id = app_and_org
+    client = _signed_in(flask_app, db, org_id)
+    before_logout = _session_cookie(client, flask_app)
+
+    assert client.post("/auth/logout").status_code == 200
+
+    _put_back(client, flask_app, before_logout)
+    assert client.get(SIGNED_IN_ONLY).status_code == 401
