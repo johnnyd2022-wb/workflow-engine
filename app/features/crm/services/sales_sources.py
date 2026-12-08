@@ -374,15 +374,15 @@ class LineRevenue:
     def add(self, *, document_id, ex_gst, inc_gst, currency, quantity=None, credit: bool = False) -> None:
         sign = -1 if credit else 1
         if not credit:
-            self.invoice_ids.add(document_id)
+            self.invoice_ids |= {document_id}  # set unions, not .add: nothing here reads data
             self.quantity += _decimal(quantity) or Decimal("0")
         if inc_gst is not None:
             self.invoiced_inc_gst += sign * inc_gst
         if currency and currency.upper() != self.currency:
-            self.foreign_documents.add(document_id)
+            self.foreign_documents |= {document_id}
             return
         if ex_gst is None:
-            self.unknown_documents.add(document_id)
+            self.unknown_documents |= {document_id}
             return
         self.revenue += sign * ex_gst
 

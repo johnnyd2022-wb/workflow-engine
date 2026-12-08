@@ -37,6 +37,7 @@ def _month_starts(today: date) -> tuple[date, date, date]:
         "crm_sales_traceability_config",
         "product_mappings",
         "xero_contacts",
+        "xero_credit_note_lines",
         "xero_credit_notes",
         "xero_invoice_line_items",
         "xero_invoices",
