@@ -44,8 +44,9 @@ class OAuthGrant(TenantScoped, Base):
     client_pk = Column(UUID(as_uuid=True), ForeignKey("oauth_clients.id", ondelete="CASCADE"), nullable=False)
     scope = Column(Text, nullable=False, default="bize.read", server_default="bize.read")
     resource = Column(Text, nullable=False)
-    # The user's password fingerprint when they approved (auth_stamp). A different one now means the
-    # password has changed since, which ends the grant (GL-A02 parity with sessions).
+    # The user's session stamp when they approved (``session_stamp``: the password fingerprint plus
+    # ``users.session_generation``). A different one now means the password changed or their sessions
+    # were ended since (deactivation, a 2FA reset, ...), which ends the grant (parity with sessions).
     auth_stamp = Column(Text, nullable=False)
     created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utc_now)
     last_used_at = Column(TIMESTAMP(timezone=True), nullable=True)

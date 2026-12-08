@@ -590,3 +590,21 @@ def test_token_request_rejects_repeated_grant_type(world):
     assert response.status_code == 400
     assert response.json["error"] == "invalid_request"
     assert "one grant_type" in response.json["error_description"]
+
+
+def test_a_refresh_after_the_persons_sessions_were_ended_is_refused_and_ends_the_grant(world, db):
+    """Review of !820: deactivating and bringing someone back ends their browser sessions for good; a refresh
+    token held by an assistant must not outlive them either."""
+    from app.admin_site import operations as ops
+
+    _code, _verifier, form = connect(world)
+    first = token(world, form).get_json()
+    user = world.users["member"]
+    ops.set_user_active(db, world.org.id, user.id, False, actor="test")
+    ops.set_user_active(db, world.org.id, user.id, True, actor="test")
+
+    resp = token(world, refresh_form_for(world, first["refresh_token"]))
+
+    assert resp.status_code == 400 and resp.get_json()["error"] == "invalid_grant"
+    db.expire_all()
+    assert db.query(OAuthGrant).filter_by(org_id=world.org.id).one().revoked_at is not None

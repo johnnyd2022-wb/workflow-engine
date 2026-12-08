@@ -16,7 +16,7 @@ from werkzeug.exceptions import HTTPException
 
 from app.core.db import db_session
 from app.core.db.repositories.organisation_repo import OrganisationRepository
-from app.core.security.auth_service import auth_stamp
+from app.core.security.auth_service import session_stamp
 from app.core.security.tenant_scope import activate_request_org_id, clear_request_org_id, unscoped
 from app.features.session_revocation.services.session_ids import SESSION_ID_KEY, load_session_user
 from app.observability import get_logger
@@ -196,10 +196,11 @@ def setup_tenant_context(app):
                 session.modified = True
                 abort(401, "Session expired or account is unavailable")
 
-            # GL-A02: a session signed in before the password last changed is over. A session with no
+            # GL-A02: a session signed in before the password last changed is over, and so is one signed
+            # in before the user's sessions were ended (session_generation; SESSION-END-ON-ACCOUNT-CHANGE). A session with no
             # stamp predates this check, and nothing on the server says which password it signed in
             # with, so it ends too: deploying this signs everyone out once.
-            stamp = auth_stamp(user.password_hash)
+            stamp = session_stamp(user)
             current = session.get("auth_stamp")
             if current is None or not hmac.compare_digest(str(current), stamp):
                 LOGGER.info(
