@@ -81,6 +81,20 @@ def _invite(context, index=0):
     return response.get_json()["invite_link"].split("#")[1]
 
 
+def _principal(db, context, index=0):
+    """The principal `_invite(context, index)` made, found by its org and customer ids: the email
+    is a fixed label, and a leaked portal_world in another org can hold the same one."""
+    return (
+        db.query(PortalPrincipal)
+        .filter_by(
+            org_id=context["orgs"][0 if index < 2 else 1].id,
+            customer_id=UUID(context["customers"][index]["id"]),
+            email=f"owner{index}@brand.test",
+        )
+        .one()
+    )
+
+
 def _client(context):
     client = context["app"].test_client()
     client.environ_base["wsgi.url_scheme"] = "https"
@@ -128,7 +142,7 @@ def test_invitation_session_separation_and_one_use(portal_world, db):
         for value in cookie
     )
     nonce = client.get_cookie(COOKIE_NAME).value
-    principal = db.query(PortalPrincipal).filter_by(email="owner0@brand.test").one()
+    principal = _principal(db, w)
     assert not hasattr(principal, "role") and not hasattr(principal, "user_id")
     assert db.query(User).count() == users_before
     with client.session_transaction() as state:
@@ -575,7 +589,7 @@ def test_expiry_deactivation_revocation_and_login_rotation(portal_world, db):
     w = portal_world
     client = _accept(w)
     raw = client.get_cookie(COOKIE_NAME).value
-    principal = db.query(PortalPrincipal).filter_by(email="owner0@brand.test").one()
+    principal = _principal(db, w)
     row = db.query(PortalSession).filter_by(token_hash=token_hash(raw)).one()
     row.last_seen_at = datetime.now(UTC) - timedelta(minutes=31)
     db.commit()
@@ -611,7 +625,7 @@ def test_expiry_deactivation_revocation_and_login_rotation(portal_world, db):
 def test_account_throttle_and_real_ip_rate_limit(portal_world, db):
     w = portal_world
     client = _accept(w)
-    principal = db.query(PortalPrincipal).filter_by(email="owner0@brand.test").one()
+    principal = _principal(db, w)
     body = {"customer_id": w["customers"][0]["id"], "email": "owner0@brand.test", "password": "incorrect"}
     for _ in range(5):
         assert client.post("/portal/api/login", json=body).status_code == 401
