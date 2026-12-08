@@ -115,8 +115,24 @@ def _invoice(db, org, contact, lines, *, inclusive, status="AUTHORISED", currenc
     return invoice
 
 
-def _credit(db, org, contact, description, amount, tax, *, status="AUTHORISED", currency="NZD", day=DAY):
-    """A tax-exclusive credit note of one line: ``amount`` ex GST plus ``tax``."""
+def _credit(
+    db,
+    org,
+    contact,
+    description,
+    amount,
+    tax,
+    *,
+    status="AUTHORISED",
+    currency="NZD",
+    day=DAY,
+    inclusive=False,
+    line_tax=True,
+):
+    """A credit note of one line: ``amount`` ex GST plus ``tax``, the line entered tax-exclusive or
+    (``inclusive``) as the GST-inclusive amount, as Xero's snapshot stores it. Without ``line_tax`` the
+    snapshot predates per-line tax, so only the note's tax is known."""
+    line = str(D(amount) + D(tax)) if inclusive else amount
     note = XeroCreditNote(
         org_id=org.id,
         xero_credit_note_id=f"cn-{uuid4()}",
@@ -130,8 +146,8 @@ def _credit(db, org, contact, description, amount, tax, *, status="AUTHORISED", 
         raw_fields={
             "sub_total": amount,
             "total_tax": tax,
-            "line_amounts": {"l1": amount},
-            "line_tax_amounts": {"l1": tax},
+            "line_amounts": {"l1": line},
+            **({"line_tax_amounts": {"l1": tax}} if line_tax else {}),
         },
     )
     db.add(note)
@@ -143,7 +159,7 @@ def _credit(db, org, contact, description, amount, tax, *, status="AUTHORISED", 
             line_key="l1",
             description=description,
             quantity=D("1"),
-            line_amount=D(amount),
+            line_amount=D(line),
         )
     )
     db.flush()
@@ -267,6 +283,22 @@ def test_a_credit_note_comes_off_its_customer_and_product_ex_gst(db, org, shop):
     _assert_agree_with_monthly(f, {"Corner Store": D("80.00")}, {"Wildflower Gin": D("80.00")})
     (row,) = XeroInvoiceRepository(db).customer_sales_breakdown(org.id)
     assert (row["invoice_count"], row["invoiced_inc_gst"]) == (1, 92.0)  # 115 - 23: the old figure, kept
+
+
+@pytest.mark.parametrize("line_tax", [True, False], ids=["line-tax", "note-tax-only"])
+def test_a_tax_inclusive_credit_note_comes_off_ex_gst(db, org, shop, line_tax):
+    """Gin 115 inc 15 GST; a credit line entered as 23 inc 3 GST comes off as 20: 80. Before: 115 and 115.
+    A one-line note synced before per-line tax was kept takes the note's tax as the line's."""
+    _invoice(db, org, shop["corner"], [("Wildflower Gin", 1, "115", "15")], inclusive=True)
+    _credit(db, org, shop["corner"], "Wildflower Gin", "20", "3", inclusive=True, line_tax=line_tax)
+    db.commit()
+
+    f = _figures(db, org)
+
+    assert f["monthly"] == D("80")
+    _assert_agree_with_monthly(f, {"Corner Store": D("80.00")}, {"Wildflower Gin": D("80.00")})
+    (gin,) = XeroInvoiceRepository(db).top_products(org.id, limit=None)
+    assert gin["invoiced_inc_gst"] == 92.0  # 115 - 23
 
 
 def test_voided_invoices_and_credit_notes_add_nothing(db, org, shop):
