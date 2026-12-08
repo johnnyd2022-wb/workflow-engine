@@ -146,8 +146,36 @@ class FakeXeroInvoices:
 @pytest.fixture()
 def xero_invoices(monkeypatch):
     fake = FakeXeroInvoices().install(monkeypatch)
-    yield fake
+    worker = _a_running_sync_worker()
+    try:
+        yield fake
+    finally:
+        _stop(worker)
     assert fake.unfaked == [], "the app reached for Xero somewhere this test did not fake"
+
+
+def _a_running_sync_worker():
+    """The sync line on the page reports the worker down when no worker has beaten its heartbeat
+    lately, and then re-checks only every 30 s, longer than SYNC_WAIT_MS. The real worker beats
+    from its own thread; here it beats once, before the page opens, so a test never depends on
+    a heartbeat some earlier test happened to leave in the database."""
+    from app.features.xero_sync.services.settings import XeroSyncSettings
+    from app.features.xero_sync.services.worker import XeroSyncWorker
+
+    worker = XeroSyncWorker(settings=XeroSyncSettings(enabled=True), worker_id=f"e2e-invoice-ui-{uuid4().hex[:8]}")
+    worker.beat()
+    return worker
+
+
+def _stop(worker):
+    from app.features.xero_sync.models.heartbeat import XeroSyncHeartbeat
+
+    db = worker.session_factory()
+    try:
+        db.query(XeroSyncHeartbeat).filter(XeroSyncHeartbeat.worker_id == worker.worker_id).delete()
+        db.commit()
+    finally:
+        db.close()
 
 
 def _run_queued_sync(org):
@@ -408,12 +436,30 @@ def test_download_of_a_draft_says_to_approve_it_in_xero_first(xero_invoices, sal
 
 # Anything visible that an ancestor with overflow other than visible cuts off, after scrolling it
 # into view. Returns a description of each, so a failure says what could not be seen.
+#
+# scrollIntoView also scrolls a box with overflow: hidden, which a person cannot do, and would bring
+# a clipped element back into view; so every such box is put back at the top before measuring. A
+# number wider than its own input (part of a price cut off) counts as cut too; long free text in a
+# text input scrolls inside it, as text inputs do.
 _CLIPPED_JS = """(root) => {
     const cut = [];
+    const label = (el) => (el.value || el.textContent || el.getAttribute("aria-label") || "").trim().slice(0, 30);
+    const pinUnscrollable = (el) => {
+        for (let up = el.parentElement; up && up !== document.documentElement; up = up.parentElement) {
+            const style = getComputedStyle(up);
+            if (["hidden", "clip"].includes(style.overflowY)) up.scrollTop = 0;
+            if (["hidden", "clip"].includes(style.overflowX)) up.scrollLeft = 0;
+        }
+    };
     for (const el of root.querySelectorAll("input, select, button, td, dd, dt, strong")) {
         const box = el.getBoundingClientRect();
         if (!box.width || !box.height || getComputedStyle(el).visibility === "hidden") continue;
         el.scrollIntoView({block: "nearest", inline: "nearest", behavior: "instant"});
+        pinUnscrollable(el);
+        if (el.type === "number" && el.value && el.scrollWidth > el.clientWidth + 1) {
+            cut.push(`input "${label(el)}" is wider than its box (${el.scrollWidth} > ${el.clientWidth})`);
+            continue;
+        }
         const rect = el.getBoundingClientRect();
         for (let up = el.parentElement; up && up !== document.documentElement; up = up.parentElement) {
             // A fixed box (the sheet) is laid out against the viewport: nothing above it clips it.
@@ -421,7 +467,7 @@ _CLIPPED_JS = """(root) => {
             if (getComputedStyle(up).overflow === "visible") continue;
             const edge = up.getBoundingClientRect();
             if (rect.top < edge.top - 1 || rect.bottom > edge.bottom + 1 || rect.left < edge.left - 1 || rect.right > edge.right + 1) {
-                cut.push(`${el.tagName.toLowerCase()} "${(el.value || el.textContent || el.getAttribute("aria-label") || "").trim().slice(0, 30)}" cut by ${up.tagName.toLowerCase()}.${String(up.className).split(" ")[0]} (${Math.round(rect.top)}-${Math.round(rect.bottom)} vs ${Math.round(edge.top)}-${Math.round(edge.bottom)}, ${Math.round(rect.left)}-${Math.round(rect.right)} vs ${Math.round(edge.left)}-${Math.round(edge.right)})`);
+                cut.push(`${el.tagName.toLowerCase()} "${label(el)}" cut by ${up.tagName.toLowerCase()}.${String(up.className).split(" ")[0]} (${Math.round(rect.top)}-${Math.round(rect.bottom)} vs ${Math.round(edge.top)}-${Math.round(edge.bottom)}, ${Math.round(rect.left)}-${Math.round(rect.right)} vs ${Math.round(edge.left)}-${Math.round(edge.right)})`);
                 break;
             }
         }
@@ -509,3 +555,39 @@ def test_a_long_invoice_can_be_scrolled_to_every_value_its_totals_and_save(
     expect(total).to_have_text(LONG_INVOICE_TOTAL)
     if viewport["width"] <= 480:
         _no_sideways_scroll(page)
+
+
+# Review of !816 at 375px: a five-figure unit price showed as "2345.67" (its first digit under the
+# input's spin buttons and edge), and with a nine-figure total the footer's "Total" label was pushed off the sheet's left edge, because the
+# total and both buttons did not fit on one row.
+_FOOTER_OUTSIDE_JS = """(footer) => {
+    const edge = footer.getBoundingClientRect();
+    const out = [];
+    for (const el of footer.querySelectorAll("span, strong, button")) {
+        const rect = el.getBoundingClientRect();
+        if (!rect.width) continue;
+        if (rect.left < edge.left - 1 || rect.right > edge.right + 1 || rect.left < 0 || rect.right > innerWidth + 1) {
+            out.push(`${el.tagName.toLowerCase()} "${el.textContent.trim().slice(0, 20)}" at ${Math.round(rect.left)}-${Math.round(rect.right)} vs ${Math.round(edge.left)}-${Math.round(edge.right)}`);
+        }
+    }
+    return out;
+}"""
+
+
+def test_on_a_phone_a_large_price_and_the_sheet_footer_are_read_whole(xero_invoices, sales_page, db, org):
+    page = sales_page
+    page.set_viewport_size({"width": 375, "height": 812})
+    _connect(db, org.id)
+    contact = _xero_contact(db, org.id, name="Harbour Spirits Co.")
+
+    form = _open_the_invoice_form(page, contact)
+    # Bigger than most invoices on purpose: the footer must hold any figure, not just a typical one.
+    _fill_the_line(form, "A year's barrel stock, sold whole", "1200", "123456.78")
+
+    assert form.locator(".crm-task-sheet__body").evaluate(_CLIPPED_JS) == []
+    expect(form.get_by_label("Unit price, line 1")).to_have_value("123456.78")
+    footer = form.locator(".cd-invoice-sheet__footer")
+    expect(footer).to_contain_text("$148,148,136.00")
+    assert footer.evaluate(_FOOTER_OUTSIDE_JS) == []
+    expect(form.get_by_role("button", name="Save draft")).to_be_in_viewport(ratio=1)
+    _no_sideways_scroll(page)
