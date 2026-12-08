@@ -21,6 +21,7 @@ from typing import Any
 from bize_mcp import auth
 from bize_mcp.auth import Identity
 from bize_mcp.client import AppClient
+from bize_mcp.shaping import Shape, parse_shape
 
 CATALOGUE_PATH = "/api/openapi.json"
 CATALOGUE_TTL = 300.0
@@ -62,6 +63,8 @@ class Operation:
     # Response fields holding text written outside the organisation, as (path, origin) pairs: ``()`` means the
     # operation says there are none, ``None`` means it did not say (treated as "all of it may be").
     outside_text: tuple[tuple[str, str], ...] | None = None
+    # The default compact projection (design review M3): ``None`` means results come back whole.
+    compact: Shape | None = None
 
     @property
     def required_params(self) -> list[str]:
@@ -216,6 +219,7 @@ def parse(document: Any) -> dict[str, Operation]:
                 complete=extension.get("complete") is True,
                 app_page=extension.get("app_page"),
                 outside_text=_outside_text(extension.get("outside_text")),
+                compact=parse_shape(extension.get("compact")),
             )
     return found
 

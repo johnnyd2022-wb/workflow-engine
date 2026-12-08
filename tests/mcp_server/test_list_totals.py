@@ -180,11 +180,12 @@ def test_m2_a_complete_operation_under_the_limits_returns_whole():
     assert "notes" not in entry
 
 
-def test_m2_a_complete_operation_over_256_kb_is_incomplete_not_trimmed():
-    entry = _run_trace(_trace(45, bulky=True)).results[0]
-    assert entry["ok"] is False, "no list is over 50 rows, but 256 KB would trim one: still incomplete"
+def test_m2_a_complete_operation_over_32_kb_is_incomplete_not_trimmed():
+    # About 42 KB: under the old 256 KB limit, over M3's 32 KB.
+    entry = _run_trace(_trace(7, bulky=True)).results[0]
+    assert entry["ok"] is False, "no list is over 50 rows, but 32 KB would trim one: still incomplete"
     assert entry["error"]["kind"] == "incomplete"
-    assert entry["error"]["counts"]["all_items"] == 45
+    assert entry["error"]["counts"]["all_items"] == 7
 
 
 def test_m2_selection_cannot_make_an_incomplete_trace_look_complete():
@@ -197,7 +198,7 @@ def test_m2_selection_cannot_make_an_incomplete_trace_look_complete():
 
 
 def test_m2_a_complete_result_is_replaced_whole_at_the_shared_output_limit():
-    body = _trace(25, bulky=True)
+    body = _trace(3, bulky=True)  # about 18 KB: one fits in 32 KB, two do not
     transport = stub_app({TRACE_PATH + ITEM_ID: json_response(200, body)})
     with Mcp(transport) as mcp:
         entries = mcp.execute(

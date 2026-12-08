@@ -2,22 +2,29 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
 from bize_mcp.catalogue import Operation
 from bize_mcp.errors import ToolFailureError
 from bize_mcp.knowledge import Topic
-from bize_mcp.shaping import clip
+from bize_mcp.shaping import MAX_RESULT_BYTES, clip
 from bize_mcp.tools.base import Tool, ToolContext
 from bize_mcp.validation import schema
 
-MAX_DOC_TEXT = 20_000
+# One text field (a topic's Markdown, a description). The whole result is held under MAX_RESULT_BYTES too.
+MAX_DOC_TEXT = 12_000
+SCHEMA_OMITTED = (
+    "The full response schema is over the 32 KB result limit. Use response_fields and compact_shape, "
+    "and select the nested fields you need."
+)
 
 DESCRIPTION = (
     "Read the full document for one business concept (topic, e.g. inventory.availability) or an operation "
-    "guide with parameters, response fields, related operations and an example. Set include_response_schema "
-    "to true for the full response schema, including nested fields for select. Give exactly one of topic "
+    "guide with parameters, response fields, the compact_shape execute returns by default, related "
+    "operations and an example. Set include_response_schema to true for the full response schema, including "
+    "nested fields for select. Give exactly one of topic "
     "or operation_id, both taken from discover. Read the "
     "concept before answering questions about stock, batches, costs or compliance: it says what to "
     "assume and what not to."
@@ -56,6 +63,8 @@ def _operation_doc(op: Operation, allowed: dict[str, Operation], topics: set[str
         "outside_text": None
         if op.outside_text is None
         else [{"path": path, "origin": origin} for path, origin in op.outside_text],
+        # What execute returns unless a call sets full: true (design review M3); null means every field.
+        "compact_shape": (op.raw.get("x-bize") or {}).get("compact") if op.compact is not None else None,
         "concepts": list(op.concepts),
         "concept_topics": [c for c in op.concepts if c in topics],
         "related_operations": [r for r in op.related_operations if r in allowed],
@@ -109,11 +118,20 @@ async def run(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     if op is None:
         raise ToolFailureError("Not found", kind="not_found")
     document = _operation_doc(op, allowed, set(ctx.knowledge.topics))
+    fields = list((op.response_schema or {}).get("properties", {}))
     if args.get("include_response_schema", False):
         document["response_schema"] = op.response_schema
+        if _size(clip(document, MAX_DOC_TEXT)) > MAX_RESULT_BYTES:
+            document["response_schema"] = None
+            document["response_schema_omitted"] = SCHEMA_OMITTED
+            document["response_fields"] = fields
     else:
-        document["response_fields"] = list((op.response_schema or {}).get("properties", {}))
+        document["response_fields"] = fields
     return clip(document, MAX_DOC_TEXT)
+
+
+def _size(value: Any) -> int:
+    return len(json.dumps(value, separators=(",", ":")))
 
 
 DOCS = Tool("docs", DESCRIPTION, INPUT, run)

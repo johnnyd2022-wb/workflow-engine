@@ -16,6 +16,7 @@
         "responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {"type": "object", "properties": {"inventory_items": {"type": "array"}, "has_more": {"type": "boolean"}, "next_cursor": {"type": ["string", "null"]}}}}}}},
         "x-bize": {"permission": "inventory.view", "domain": "inventory", "kind": "list", "mcp": true, "outside_text": [{"path": "inventory_items[].supplier", "origin": "xero"}],
                    "concepts": ["inventory.availability"], "related_operations": ["get_stock_position", "trace_inventory_backward"],
+                   "compact": ["total_count", "totals", "has_more", {"inventory_items": ["id", "name", "inventory_type", "quantity", "unit", "expiry_date", "ready_date_display", "quality_hold", "committed", "system_findings", "supplier", "supplier_batch_number", "site_id", "location_name", "process_name", "source_execution_id"]}],
                    "example": {"params": {"type": "raw_material", "limit": 10}}}
       },
       "post": {
