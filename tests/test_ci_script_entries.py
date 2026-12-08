@@ -35,7 +35,7 @@ def plain_items_that_become_mappings(text: str) -> list[str]:
     return bad
 
 
-@pytest.mark.parametrize("config", [".gitlab-ci.yml", "terraform/ci.yml"])
+@pytest.mark.parametrize("config", [".gitlab-ci.yml", "ci/pipeline.yml", "terraform/ci.yml"])
 def test_no_script_line_parses_as_a_mapping(config):
     assert plain_items_that_become_mappings((ROOT / config).read_text()) == []
 

@@ -195,6 +195,9 @@ In the same commit it sends Pulse a `disconnect` for that user, so an open real-
 (it holds a ticket, not the cookie, and would otherwise run on for up to 15 minutes).
 A session with no `sid` (one from before this) ends too, so a hand-built test session needs one
 (`app/features/session_revocation/`, `tests/test_logout_revokes_session.py`).
+The staff admin site (`app/admin_site/`, its own `bize_admin_session` cookie) does the same with
+`revoked_admin_sessions` (staff belong to no org), checked in `require_admin`; every way an admin
+session ends, a new sign-in included, records it (`tests/test_admin_sign_out_revokes_session.py`).
 
 **Database sessions**: Scoped per request; cleaned up in `teardown_appcontext`. All queries are multi-tenant filtered by `org_id`.
 
