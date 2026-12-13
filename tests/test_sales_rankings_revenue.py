@@ -422,3 +422,15 @@ def test_product_revenue_excludes_an_invoice_with_unknown_document_revenue(db, o
     repo = XeroInvoiceRepository(db)
     assert repo.revenue_basis(org.id)["ex_gst_unknown"] == 1
     assert repo.product_sales_summary(org.id)["total_revenue"] == 0
+
+
+def test_unknown_credit_does_not_reduce_product_revenue(db, org, shop):
+    _invoice(db, org, shop["corner"], [("Wildflower Gin", 1, "100", "15")], inclusive=False)
+    _credit(db, org, shop["corner"], "Wildflower Gin", "20", "3")
+    note = db.query(XeroCreditNote).filter_by(org_id=org.id).one()
+    note.raw_fields = {"line_amounts": {"l1": "20"}, "line_tax_amounts": {"l1": "3"}}
+    db.flush()
+    repo = XeroInvoiceRepository(db)
+    assert repo.revenue_basis(org.id)["ex_gst_unknown"] == 1
+    summary = repo.product_sales_summary(org.id)
+    assert summary == {"total_revenue": 100.0, "total_qty": 1.0, "invoiced_inc_gst": 92.0}
