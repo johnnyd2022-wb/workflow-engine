@@ -413,3 +413,12 @@ def test_an_undated_invoice_is_in_no_ranking_as_it_is_in_no_month(db, org, shop)
     assert (row["total"], row["invoice_count"]) == (100.0, 1)
     assert (gin["total_revenue"], gin["total_qty"]) == (100.0, 1.0)
     assert repo.product_sales_summary(org.id)["total_revenue"] == 100.0
+
+
+def test_product_revenue_excludes_an_invoice_with_unknown_document_revenue(db, org, shop):
+    invoice = _invoice(db, org, shop["corner"], [("Wildflower Gin", 1, "100", "15")], inclusive=False)
+    invoice.sub_total = invoice.total_tax = None
+    db.flush()
+    repo = XeroInvoiceRepository(db)
+    assert repo.revenue_basis(org.id)["ex_gst_unknown"] == 1
+    assert repo.product_sales_summary(org.id)["total_revenue"] == 0
