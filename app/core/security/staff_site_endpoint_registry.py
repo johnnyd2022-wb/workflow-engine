@@ -458,6 +458,8 @@ ENDPOINT_COVERAGE = {
     ("planning.planning_workflows", "GET"): "blocked",
     ("planning.save_planning_workflow", "POST"): "blocked",
     ("planning.sync_planning_demand", "POST"): "blocked",
+    ("planning.review_lot_links", "GET"): "blocked",
+    ("planning.save_lot_link", "POST"): "blocked",
     ("planning.get_stock_cover", "GET"): "blocked",
     ("planning.save_stock_target", "POST"): "blocked",
     ("planning.plan_stock_cover", "POST"): "blocked",

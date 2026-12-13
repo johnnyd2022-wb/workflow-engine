@@ -46,7 +46,7 @@ plan response and the promise. A lot counts when **all** of these hold:
 | Rule | Code |
 | --- | --- |
 | Same organisation | `InventoryItem.org_id == org_id` |
-| Made as this workflow output | `InventoryItem.source_output_id == output_id` (see Known gap P4) |
+| Identified as this output | `InventoryItem.source_output_id == output_id` or, only in its absence, a reviewed planning link to that output |
 | Quantity above zero | `quantity > 0` |
 | At the planning site | NULL site counts as the default site's; another site's lot doesn't count |
 | Same owner | producer stock for producer demand; a contract customer's stock only for that customer's demand |
@@ -78,6 +78,13 @@ Unifying them is X3, not this spec.
 
 **Worked example (AC-P8):** 30 bottles made as the output, plus a same-named "Gin" lot of 500 with
 no output id, an expired lot of 400 and a lot of 300 flagged on hold. Stock on hand is **30**.
+In Planner → Keep in stock, a producer can review finished lots at the chosen site and link one
+to a published workflow output with compatible units. Linking the 500 bottles raises on-hand
+stock to **530**. Removing the link returns it to **30**. The producer chooses each lot and
+output explicitly. A recorded inventory output always takes precedence. Links apply only to
+planning and leave lineage, FIFO and costing unchanged. The normal availability filters apply.
+GET `/api/core/planner/lot-links` needs `production.view`. POST to that path plus the lot ID
+needs `production.record`, audits the old and new link, and rejects a stale selection with 409.
 
 **Worked example (AC-P18):** Gin is bottled with a three-week wait and sells 10 a week. 20
 bottles were bottled 30 days ago (ready since day −9) and 100 were bottled today (ready on day
@@ -233,7 +240,7 @@ Tests are in `tests/features/planning/` unless stated. `ds` = `test_demand_sourc
 | AC-P5 | Rate 0 gives no run-out date with stock and today without; past 5 years there is no date | `sc::test_ac_p5_no_sales_in_the_window_is_a_zero_rate_with_no_run_out_date`, `ds::test_stock_that_lasts_beyond_the_horizon_has_no_runs_out_date` |
 | AC-P6 | P2: blocked batches are reported in `blocked` + `blocked_note`, are not in `planned`/`available`/run-out, and do count against the suggestion | `ds::test_a_blocked_batch_is_reported_but_not_counted_as_stock` |
 | AC-P7 | `available = on_hand + planned − ordered`; `ordered` is open manual demand only (not forecast, not contract), at every site | `ds::test_available_counts_planned_batches_and_takes_off_open_orders`, `sc::test_ac_p7_a_contract_order_is_not_in_the_producers_ordered`, `sc::test_ac_p7_a_manual_order_comes_off_every_sites_cover`, `ds::test_an_order_due_after_a_batch_arrives_does_not_take_todays_stock` (its forecast demand isn't in `ordered`) |
-| AC-P8 | Stock on hand follows section 1's rule: same output id, site, owner; not expired, quality-held or flagged (on hold, quarantined, in transit, non-dict JSON, contract marker); less inputs recorded on unfinished steps | `sc::test_ac_p8_on_hand_counts_only_usable_lots_made_as_that_output`, `sc::test_ac_p8_hold_flags_in_a_lots_json_keep_it_out_of_stock`, `sc::test_ac_p8_an_input_recorded_on_an_unfinished_step_comes_off_on_hand`, `ds::test_held_expired_and_other_org_stock_is_never_counted`, `ds::test_a_lot_under_a_quality_hold_is_not_stock_until_released`, `ds::test_contract_demand_is_not_met_from_the_producers_own_stock`, `ds::test_stock_cover_targets_and_plan_it_follow_the_chosen_site` |
+| AC-P8 | Stock on hand follows section 1's rule: same recorded or explicitly linked output id, site, owner; not expired, quality-held or flagged (on hold, quarantined, in transit, non-dict JSON, contract marker); less inputs recorded on unfinished steps | `sc::test_ac_p8_on_hand_counts_only_usable_lots_made_as_that_output`, `test_lot_links.py::test_review_and_revoke_via_api`, `sc::test_ac_p8_hold_flags_in_a_lots_json_keep_it_out_of_stock`, `sc::test_ac_p8_an_input_recorded_on_an_unfinished_step_comes_off_on_hand`, `ds::test_held_expired_and_other_org_stock_is_never_counted`, `ds::test_a_lot_under_a_quality_hold_is_not_stock_until_released`, `ds::test_contract_demand_is_not_met_from_the_producers_own_stock`, `ds::test_stock_cover_targets_and_plan_it_follow_the_chosen_site` |
 | AC-P9 | The suggestion is whole batches covering target weeks + elapsed days, planned by run-out − elapsed days; nothing when covered | `ds::test_rate_runs_out_and_a_target_suggests_whole_batches_with_a_plan_by_date`, `ds::test_a_target_already_covered_suggests_nothing` |
 | AC-P10 | Unknown inputs stay unknown with a reason; unmapped products are listed | `ds::test_unknowns_stay_unknown_with_a_reason` |
 | AC-P11 | Targets: 0 < w ≤ 104, 2 dp, set/changed/cleared per site; Plan it turns the suggestion into one forecast demand, idempotent on its key, refused without a target or a shortfall | `ds::test_invalid_targets_are_refused`, `ds::test_a_target_is_set_changed_and_cleared_and_foreign_outputs_are_refused`, `ds::test_plan_it_creates_a_forecast_demand_planned_in_one_go_and_a_retry_repeats_it`, `ds::test_plan_it_without_a_target_or_a_shortfall_is_refused` |
@@ -255,7 +262,6 @@ with NZ time).
 
 | Gap | What the code does | wb |
 | --- | --- | --- |
-| **P4** lots with no output id | `on_hand` counts only lots with `source_output_id`. Bought-in, imported and legacy finished lots are not stock to the planner, so cover is understated and netting over-plans. Pinned as today's rule by AC-P8 so a fix has to change that test on purpose | DR-RISKS (validate the size first), then a fix item |
 | **Raw material readiness** | The material check (`material_adapter.resolve_availability`) still counts a raw lot as available today; only finished stock (section 1) waits for its Ready Date | none: out of scope here (materials are their own spec) |
 | **Out-of-stock weeks** | A week with no sales because there was no stock counts as zero demand (P3 ASSUMPTION in !742), so the rate after a stock-out is understated | none: a decision for the founder |
 | **One stock rule per operation** | Costing, stocktake and the inventory list each count stock differently (X3) | X3 in the design review |
@@ -264,7 +270,7 @@ with NZ time).
 
 ## Data model
 
-No change. Reads `planning_*`, `inventory_items`, `lot_holds`, `executions`, `execution_steps`,
+Adds `planning_lot_links` with one tenant-scoped link per reviewed lot. Reads `planning_*`, `inventory_items`, `lot_holds`, `executions`, `execution_steps`,
 `product_mappings`, `xero_invoices`, `xero_invoice_line_items`. **destructive: no.**
 
 ## External surfaces
@@ -273,7 +279,7 @@ None new. The sales rate reads the local Xero copy through `sales_sources`, neve
 
 ## Out of scope
 
-- Changing any behaviour beyond lot Ready Dates (PLANNING-LOT-READINESS), including the known
+- Changing any behaviour beyond lot Ready Dates (PLANNING-LOT-READINESS) and reviewed links (DR-P4-LEGACY-LOTS), including the known
   gaps above.
 - Order promise dates (`promise.py`), the board's day/week views, replan triggers, material
   check internals (`material_adapter`, `materials.py`) beyond the blockers they produce.

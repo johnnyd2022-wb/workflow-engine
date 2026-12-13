@@ -18,14 +18,14 @@ from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
 from sqlalchemy import String as SAString
-from sqlalchemy import cast, or_
+from sqlalchemy import and_, cast, or_, select
 
 from app.core.db.models.execution import Execution, ExecutionStatus
-from app.core.db.models.inventory_item import InventoryItem
+from app.core.db.models.inventory_item import InventoryItem, InventoryType
 from app.core.utils.unit_conversion import convert_quantity_decimal
 from app.features.planning.batch_models import PlanningBatch
 from app.features.planning.engine import StockKey, Supply
-from app.features.planning.models import PlanningDemand
+from app.features.planning.models import PlanningDemand, PlanningLotLink
 
 HOLD_FLAGS = ("on_hold", "quarantined", "in_transit")
 
@@ -34,7 +34,7 @@ HOLD_FLAGS = ("on_hold", "quarantined", "in_transit")
 AVAILABILITY_RULE = {
     "id": "planning.usable",
     "description": (
-        "Lots made as this product at this site and owned by the same party; not expired, "
+        "Lots made or linked to this product at this site and owned by the same party; not expired, "
         "under a quality hold, on hold, quarantined or in transit; less inputs already recorded "
         "on unfinished steps. Each lot counts from its Ready Date; a lot whose Ready Date "
         "isn't known counts from today, as it can be used now."
@@ -124,7 +124,19 @@ def on_hand(db, org_id: UUID, output_id: UUID, unit: str, site, owner_id, *, tod
 
     query = db.query(InventoryItem).filter(
         InventoryItem.org_id == org_id,
-        InventoryItem.source_output_id == output_id,
+        or_(
+            InventoryItem.source_output_id == output_id,
+            and_(
+                InventoryItem.source_output_id.is_(None),
+                InventoryItem.inventory_type == InventoryType.FINAL_PRODUCT.value,
+                InventoryItem.contract_customer_id.is_(None),
+                InventoryItem.id.in_(
+                    select(PlanningLotLink.lot_id).where(
+                        PlanningLotLink.org_id == org_id, PlanningLotLink.source_output_id == output_id
+                    )
+                ),
+            ),
+        ),
         InventoryItem.quantity > 0,
         _at_site(InventoryItem.site_id, site),
         # A lot under a quality hold (GL-P02) can't be sold or used until it is released.
@@ -138,7 +150,9 @@ def on_hand(db, org_id: UUID, output_id: UUID, unit: str, site, owner_id, *, tod
     items = [
         item
         for item in query.order_by(InventoryItem.id).all()
-        if not _held(item) and (item.expiry_date is None or item.expiry_date >= today)
+        if not _held(item)
+        and (item.expiry_date is None or item.expiry_date >= today)
+        and not (item.source_output_id is None and (item.extra_data or {}).get("library_stock"))
     ]
     pending = _pending_inputs(db, org_id, [item.id for item in items])
     ready_at = _ready_dates(db, org_id, items)

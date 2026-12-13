@@ -162,3 +162,58 @@ operations:
     summary: Save stock target
   planning_start_planning_batch:
     summary: Start planning batch
+  planning_review_lot_links:
+    summary: Review finished lots without a recorded workflow output at one planning site
+    parameters:
+      - name: site_id
+        in: query
+        description: Selected planning site, defaulting to the main site.
+        schema: {type: string, format: uuid}
+    errors: [400]
+    response:
+      description: Producer-owned finished lots without an inventory output ID and published planning choices.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [lots, outputs]
+        properties:
+          lots:
+            type: array
+            items:
+              type: object
+              additionalProperties: false
+              required: [id, name, batch, received, quantity, unit, source_output_id]
+              properties:
+                id: {type: string, format: uuid}
+                name: {type: string}
+                batch: {type: [string, "null"]}
+                received: {type: string, format: date}
+                quantity: {type: string}
+                unit: {type: string}
+                source_output_id: {type: [string, "null"], format: uuid}
+          outputs:
+            type: array
+            items:
+              type: object
+              additionalProperties: false
+              required: [id, name, unit, process_name]
+              properties:
+                id: {type: string, format: uuid}
+                name: {type: string}
+                unit: {type: string}
+                process_name: {type: string}
+  planning_save_lot_link:
+    summary: Set or remove a planning-only output link for one finished lot
+    description: >-
+      Supply the currently reviewed expected_output_id (null for an unlinked lot), the new
+      source_output_id (null to unlink) and an optional site_id. Does not change inventory provenance.
+    errors: [400, 404, 409]
+    response:
+      description: The lot and the reviewed planning output, or null after unlinking.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [lot_id, source_output_id]
+        properties:
+          lot_id: {type: string, format: uuid}
+          source_output_id: {type: [string, "null"], format: uuid}
