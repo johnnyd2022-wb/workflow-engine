@@ -73,6 +73,20 @@
         <p class="workspace-caption" data-cover-caption>How fast each product sells, and when to make more.</p>
         <p class="workspace-empty" data-cover-empty hidden>No product has sales or a stock target yet. Link products to the workflow output they're made by in Sales, or set a target here.</p>
         <p class="workspace-empty" data-cover-error hidden></p>
+        {% if can('production.record') %}
+        <details class="planner-closed planner-links" data-lot-review>
+          <summary>Review finished lots missing a workflow output</summary>
+          <p class="workspace-caption">Link a lot at this site to a product for planning only. Inventory records and sales stay unchanged. Holds, expiry and Ready Dates still apply.</p>
+          <p class="workspace-caption" role="status" data-link-message></p>
+          <form data-link-form class="workspace-form" hx-boost="false" hidden>
+            <label>Finished lot<select name="lot" required></select></label>
+            <label>Workflow output<select name="output"></select></label>
+            <div class="workspace-form__actions">
+              <button class="workspace-button" type="submit" disabled>Save link</button>
+            </div>
+          </form>
+        </details>
+        {% endif %}
         <div class="planner-rows" data-cover-list></div>
         <div class="planner-attention" data-sales-unmapped hidden>
           <strong>Sold, but not linked to a workflow output</strong>

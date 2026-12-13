@@ -254,3 +254,53 @@ def test_phone_site_picker_drives_cover_targets_and_plan(browser, app_url, works
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     finally:
         context.close()
+
+
+def test_review_links_one_finished_lot_by_id_and_can_remove_it(browser, app_url, workspace_user):
+    context, page = _page(browser, app_url, workspace_user, 390)
+    lot = {
+        "id": "abcd1234-0000-4000-8000-000000000002",
+        "name": "Gin",
+        "unit": "L",
+        "quantity": "30",
+        "batch": "0923",
+        "received": "2026-09-01",
+        "source_output_id": None,
+    }
+    outputs = [
+        {"id": key, "process_name": workflow, "name": "Gin", "unit": "L"}
+        for key, workflow in ((GIN, "Original"), (PINK, "Pink"))
+    ]
+    saved = []
+
+    def save(route):
+        body = route.request.post_data_json
+        saved.append(body)
+        lot["source_output_id"] = body["source_output_id"]
+        route.fulfill(json={"lot_id": lot["id"], "source_output_id": lot["source_output_id"]})
+
+    try:
+        page.route("**/api/core/planner/lot-links", lambda r: r.fulfill(json={"lots": [lot], "outputs": outputs}))
+        page.route("**/api/core/planner/lot-links/" + lot["id"], save)
+        page.goto("/core/planner")
+        expect(page.locator("[data-planner-layout]")).to_have_attribute("aria-busy", "false")
+        page.locator("[data-lot-review] summary").click()
+        form = page.locator("[data-link-form]")
+        form.get_by_label("Finished lot").select_option(lot["id"])
+        output = form.get_by_label("Workflow output")
+        expect(output).to_have_value("")
+        output.select_option(PINK)
+        form.get_by_role("button", name="Save link").click()
+        expect(form.get_by_label("Finished lot")).to_have_value("")
+        form.get_by_label("Finished lot").select_option(lot["id"])
+        expect(output).to_have_value(PINK)
+        output.select_option("")
+        form.get_by_role("button", name="Remove link").click()
+        expect(form.get_by_label("Finished lot")).to_have_value("")
+        assert saved == [
+            {"expected_output_id": None, "source_output_id": PINK, "site_id": None},
+            {"expected_output_id": PINK, "source_output_id": None, "site_id": None},
+        ]
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    finally:
+        context.close()

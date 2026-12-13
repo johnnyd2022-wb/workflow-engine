@@ -217,6 +217,80 @@
       });
     }
 
+    var review = root.querySelector('[data-lot-review]');
+    var linkForm = root.querySelector('[data-link-form]');
+    var linkVersion = 0;
+
+    async function reviewLots() {
+      var version = ++linkVersion;
+      linkForm.hidden = true;
+      if (!review.open) return;
+      var message = root.querySelector('[data-link-message]');
+      message.textContent = 'Loading finished lots…';
+      try {
+        var data = await api('/api/core/planner/lot-links' + (siteId ? '?site_id=' + encodeURIComponent(siteId) : ''));
+        if (version !== linkVersion) return;
+        var lots = linkForm.elements.lot;
+        var outputs = linkForm.elements.output;
+        var button = linkForm.querySelector('button');
+        lots.replaceChildren(new Option('Choose a finished lot', ''));
+        data.lots.forEach(function (lot) {
+          var details = [lot.name, amount(lot.quantity, lot.unit), lot.batch, lot.received, lot.id.slice(0, 8)];
+          if (lot.source_output_id) details.push('Linked');
+          lots.add(new Option(details.filter(Boolean).join(' · '), lot.id));
+        });
+        function updateButton() {
+          var current = lots.selectedIndex > 0 ? data.lots[lots.selectedIndex - 1].source_output_id : null;
+          button.textContent = current && !outputs.value ? 'Remove link' : 'Save link';
+          button.disabled = !lots.value || (outputs.value || null) === current;
+        }
+        function showOutput() {
+          outputs.replaceChildren(new Option('No planning link', ''));
+          data.outputs.forEach(function (row) {
+            var label = row.process_name + ' · ' + row.name + ' (' + row.unit + ') · ' + row.id.slice(0, 8);
+            outputs.add(new Option(label, row.id));
+          });
+          var current = lots.selectedIndex > 0 ? data.lots[lots.selectedIndex - 1].source_output_id : null;
+          if (current && !data.outputs.some(function (row) { return row.id === current; })) {
+            outputs.add(new Option('Unavailable output · ' + current.slice(0, 8), current));
+          }
+          outputs.value = current || '';
+          outputs.disabled = !lots.value;
+          updateButton();
+        }
+        lots.onchange = showOutput;
+        outputs.onchange = updateButton;
+        showOutput();
+        linkForm.hidden = !data.lots.length;
+        message.textContent = !data.lots.length ? 'No finished lots need review here.'
+          : data.outputs.length ? '' : 'Publish a workflow with a product output to create links.';
+        linkForm.onsubmit = async function (event) {
+          event.preventDefault();
+          if (!lots.value || button.disabled || version !== linkVersion) return;
+          var lot = data.lots[lots.selectedIndex - 1];
+          var outputId = outputs.value || null;
+          button.disabled = lots.disabled = outputs.disabled = true;
+          try {
+            await api('/api/core/planner/lot-links/' + encodeURIComponent(lot.id), 'POST',
+              { source_output_id: outputId, expected_output_id: lot.source_output_id, site_id: siteId });
+            if (version !== linkVersion) return;
+            lot.source_output_id = outputId;
+            say(lot.name + (outputId ? ' linked for planning.' : ' unlinked from planning.'));
+            await loadCover();
+            await reviewLots();
+          } catch (err) {
+            if (err.name !== 'AbortError' && version === linkVersion) message.textContent = err.message;
+          } finally {
+            lots.disabled = false;
+            if (version === linkVersion) { outputs.disabled = false; updateButton(); }
+          }
+        };
+      } catch (err) {
+        if (err.name !== 'AbortError' && version === linkVersion) message.textContent = err.message;
+      }
+    }
+    if (review) review.addEventListener('toggle', reviewLots, {signal: controller.signal});
+
     function coverPath() {
       return '/api/core/planner/cover' + (siteId ? '?site_id=' + encodeURIComponent(siteId) : '');
     }
@@ -368,6 +442,7 @@
       if (event.target.matches('[data-output-select]')) syncQuantityStep(event.target);
       if (!event.target.matches('[data-cover-site-select]')) return;
       siteId = event.target.value || null;
+      if (review) reviewLots();
       say('');
       await loadCover();
     }
