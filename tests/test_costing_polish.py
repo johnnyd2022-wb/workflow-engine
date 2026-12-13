@@ -153,6 +153,7 @@ def test_a_cost_per_unit_built_on_an_estimated_price_says_so(world, db):  # noqa
     (gin,) = [p for p in _products(client) if p["name"] == "Gin"]
     assert gin["ready"] is True and gin["unit_cost"] is not None
     assert gin["unit_cost_status"] == "estimated"
+    assert gin["all_time"]["status"] == "estimated"
 
 
 def test_costing_the_list_out_of_budget_leaves_figures_out_not_readiness(world, db, monkeypatch):  # noqa: F811
@@ -187,7 +188,8 @@ def test_costing_the_list_out_of_budget_leaves_figures_out_not_readiness(world, 
     products = response.get_json()["products"]
     assert {p["key"]: p["ready"] for p in products} == before
     assert all(p["unit_cost"] is None for p in products)
-    assert len(handed_out) == 1, "only the figures pass asked for an engine of its own, so only it was over budget"
+    assert len(handed_out) == 2  # latest and all-time each have a separate budget
+    assert any(p["all_time"] == {"unavailable": True} for p in products)
 
 
 def test_a_spent_node_budget_never_drops_later_products_figures(world, db, monkeypatch):  # noqa: F811
@@ -250,3 +252,38 @@ def test_a_product_used_by_another_still_shows_its_own_figure(world, db, monkeyp
             continue
         own = client.get(f"/api/core/costing/readiness/{row['key']}").get_json()
         assert row["unit_cost"] == own.get("unit_cost"), (max_nodes, row, own)
+
+
+def test_all_time_weighting_includes_depleted_batches_and_reports_coverage(world, db):  # noqa: F811
+    from tests.costing_helpers import ExecutionRepository, complete, produced_lots, workflow
+    from tests.test_costing_bridge import sample
+
+    org, client = world
+    execution, (step,) = workflow(db, org.id, [[{"name": "Gin", "unit": "bottles"}]])
+    first = lot(db, org.id, "First", 1, "L")
+    price(db, org.id, first.id, 500, 1)
+    complete(client, execution, step, [(first, 1, "L")], [{"name": "Gin", "quantity": 100, "unit": "bottles"}])
+    sample(db, org, produced_lots(db, org.id, step.id)[0], 100)
+    db.commit()
+    second = lot(db, org.id, "Second", 1, "L")
+    next_batch = ExecutionRepository(db).create_execution(org_id=org.id, process_id=execution.process_id)
+    db.commit()
+    complete(
+        client,
+        next_batch,
+        next_batch.execution_steps[0],
+        [(second, 1, "L")],
+        [{"name": "Gin", "quantity": 200, "unit": "bottles"}],
+    )
+
+    def average():
+        return next(p["all_time"] for p in _products(client) if p["name"] == "Gin")
+
+    partial = average()
+    assert partial["costed"] == 1 and partial["batches"] == 2
+    assert D(partial["unit_cost"]) == 5
+    price(db, org.id, second.id, 1600, 1)
+    full = average()
+    assert full["costed"] == full["batches"] == 2
+    assert D(full["unit_cost"]) == 7
+    assert full["status"] == "actual"

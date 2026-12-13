@@ -299,9 +299,21 @@
       button.setAttribute('aria-expanded', 'false');
       var detailId = 'co-detail-' + p.key.replace(/[^a-z0-9]/gi, '-');
       button.setAttribute('aria-controls', detailId);
-      button.appendChild(el('span', 'co-row__name', p.name || 'Unnamed product'));
+      var label = el('span', 'co-row__name', p.name || 'Unnamed product');
+      var avg = p.all_time;
+      if (avg && avg.unavailable) {
+        label.appendChild(el('span', 'co-average cost-muted', 'All-time average unavailable'));
+      } else if (avg && avg.batches) {
+        var average = avg.unit_cost != null && window.BizECost
+          ? window.BizECost.money(avg.unit_cost) + ' per ' + unitWord(avg.unit)
+          : 'unavailable';
+        if (avg.status === 'estimated') average += ' (estimated)';
+        var coverage = avg.costed + ' of ' + avg.batches + (avg.batches === 1 ? ' batch' : ' batches') + ' included';
+        label.appendChild(el('span', 'co-average cost-muted', 'All-time average ' + average + ' · ' + coverage));
+      }
+      button.appendChild(label);
       var perUnit = p.ready && p.unit_cost != null && window.BizECost
-        ? window.BizECost.money(p.unit_cost) + ' per ' + unitWord(p.unit)
+        ? (avg && avg.batches ? 'Latest batch ' : '') + window.BizECost.money(p.unit_cost) + ' per ' + unitWord(p.unit)
         : null;
       var status = p.ready
         ? (perUnit && p.unit_cost_status === 'estimated'
