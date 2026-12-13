@@ -1,6 +1,6 @@
 """Home must remain a live, tenant-scoped projection rather than the full Sales analysis."""
 
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -15,14 +15,10 @@ from tests.factories import OrganisationFactory
 
 @pytest.mark.parametrize("today", [date(2026, 1, 15), date(2026, 10, 15)])
 def test_home_sales_totals_and_tasks_are_live_isolated_and_constant_query_count(db, monkeypatch, today):
-    from app.features.crm.services import crm_service
+    from app.features.crm import sales_calendar
 
-    class Clock(date):
-        @classmethod
-        def today(cls):
-            return today
-
-    monkeypatch.setattr(crm_service, "date", Clock)
+    midnight = datetime.combine(today, datetime.min.time(), sales_calendar.SALES_TZ)
+    monkeypatch.setattr(sales_calendar, "utc_now", lambda: midnight.astimezone(UTC))
     own, other = OrganisationFactory(), OrganisationFactory()
     own_id, other_id = own.id, other.id
     month_start = today.replace(day=1)
