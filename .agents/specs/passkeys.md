@@ -285,3 +285,26 @@ UI) where the browser supports it. A user-verified passkey is both factors, so t
   (`AUTH-PASSKEYS-ADMIN-SITE`).
 - Passkey step-up inside the MCP OAuth flows (`AUTH-PASSKEYS-MCP`).
 - Attestation verification and authenticator allow-lists (we request `none`).
+
+## Extending passkey sign-in to other identities
+
+Implementation plan for AUTH-PASSKEYS-ADMIN-SITE, AUTH-PASSKEYS-PORTAL and AUTH-PASSKEYS-MCP.
+The staff and portal sign-in changes below are proposals. Only the app user flow is enabled today.
+
+- Share the assertion verifier in `services/assertions.py`. Each site owns its challenge,
+  relying party, credential lookup and session. Consume a short-lived challenge once, including
+  on failure. Lock the credential while reading and updating its counter. Require user verification
+  for passwordless sign-in. Exercise each site's authentication through an isolated test client.
+- Staff admin uses an allow-listed Google identity without a tenant user row. Enrol after fresh
+  Google authentication. Keep credentials in a staff-only store tied to the verified Google subject
+  and enrolled address. Use the configured staff origin. Check the current allow-list at sign-in,
+  keep existing session time limits and revocation, and preserve Google recovery. Test removal
+  from the allow-list, credential revocation and rejection of customer app passkeys.
+- Contract manufacturing uses a PortalPrincipal. Enrol in a recently authenticated portal session.
+  Bind credentials to the organisation, customer and principal. Reuse the active-customer,
+  active-principal and lockout checks in portal_auth.authenticate, then issue only the existing
+  portal session and audit event. Revoke credentials alongside portal access. Test two customers
+  with the same email, disabled access, lockout, replay and the password fallback.
+- MCP OAuth redirects to the app login. Both passkey methods must restore the validated authorization
+  request with unchanged state and PKCE challenge. Display consent before issuing any grant or code.
+  See tests/mcp_oauth/test_passkey_consent.py. No separate MCP identity store is needed.

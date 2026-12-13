@@ -28,7 +28,6 @@ from webauthn import (
     generate_authentication_options,
     generate_registration_options,
     options_to_json,
-    verify_authentication_response,
     verify_registration_response,
 )
 from webauthn.helpers import (
@@ -56,6 +55,7 @@ from app.features.passkeys.models.user_passkey import NAME_MAX_LENGTH, UserPassk
 from app.features.passkeys.repositories.challenge_repo import ChallengeRepository
 from app.features.passkeys.repositories.login_challenge_repo import LoginChallengeRepository
 from app.features.passkeys.repositories.passkey_repo import PasskeyRepository
+from app.features.passkeys.services.assertions import verify_assertion
 from app.observability import get_logger
 
 logger = get_logger(__name__)
@@ -299,13 +299,13 @@ def _verify_assertion(
     (flushed by the caller). Returns ``(user_verified, None)``, or ``(False, reason)`` when it is rejected.
     Shared by the second-factor and the passwordless sign-in, so both apply the same sign-count rule."""
     try:
-        verified = verify_authentication_response(
-            credential=parsed,
-            expected_challenge=challenge,
-            expected_rp_id=rp.rp_id,
-            expected_origin=list(rp.origins),
-            credential_public_key=passkey.public_key,
-            credential_current_sign_count=passkey.sign_count,
+        verified = verify_assertion(
+            rp,
+            parsed,
+            challenge=challenge,
+            credential_id=passkey.credential_id,
+            public_key=passkey.public_key,
+            sign_count=passkey.sign_count,
             require_user_verification=require_user_verification,
         )
     except WebAuthnException as exc:
