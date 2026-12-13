@@ -42,6 +42,7 @@ from app.features.crm.routes.crm_payloads import (
     UpdateMappingInput,
     UpdateTaskInput,
 )
+from app.features.crm.sales_calendar import sales_today
 from app.features.crm.services.crm_service import CRMService
 from app.features.crm.services.xero_api_client import XeroInsufficientScopeError, _extract_exception_error_message
 from app.features.crm.services.xero_oauth_service import XeroTokenExpiredError
@@ -974,7 +975,7 @@ def rankings():
 
     if period_n:
         n = min(3650, max(1, _integer_query("period_n", 12)))
-        today = date.today()
+        today = sales_today()
         # Inclusive "last n <unit>" window ending today.
         end_date = today + timedelta(days=1)
         if period_unit == "days":
@@ -1012,7 +1013,7 @@ def rankings():
                 ) from None
     elif months:
         m = min(36, max(1, _integer_query("months", 12)))
-        today = date.today()
+        today = sales_today()
         current_month_start = today.replace(day=1)
         y = current_month_start.year
         mm = current_month_start.month - (m - 1)

@@ -27,6 +27,7 @@ from app.core.db.models.task_board_lane import TaskBoardLane  # noqa: F401 - reg
 from app.core.db.repositories.organisation_repo import OrganisationRepository
 from app.core.db.repositories.user_repo import UserRepository
 from app.core.security.auth_service import AuthService
+from app.features.crm.sales_calendar import sales_today
 from tests.product_outputs import output_for
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -1508,15 +1509,16 @@ class TestCRMAnalyticsAPI:
                 contact_id=contact.id,
                 invoice_type=invoice_type,
                 status=status,
-                date=date.today() - timedelta(days=days_ago),
+                date=sales_today() - timedelta(days=days_ago),
                 total=total,
             )
         )
 
     def _task(self, db, org, contact, *, created_days_ago, completed_days_ago=None, status="pending"):
         from app.features.crm.models.crm_task import CRMTask
+        from app.features.crm.sales_calendar import SALES_TZ
 
-        now = datetime.now(UTC)
+        now = datetime.now(SALES_TZ)
         db.add(
             CRMTask(
                 org_id=org.id,
@@ -1527,6 +1529,36 @@ class TestCRMAnalyticsAPI:
                 completed_at=None if completed_days_ago is None else now - timedelta(days=completed_days_ago),
             )
         )
+
+    @pytest.mark.parametrize("month", [1, 7])
+    def test_contact_day_uses_nz_midnight(self, db, org, monkeypatch, month):
+        from sqlalchemy import text
+
+        from app.features.crm import sales_calendar
+        from app.features.crm.models.crm_task import CRMTask
+        from app.features.crm.repositories.xero_contact_repo import XeroContactRepository
+        from app.features.crm.services.crm_service import _serialise_last_contact
+
+        day = date(2026, month, 1)
+        instant = datetime.combine(day, datetime.min.time(), sales_calendar.SALES_TZ).astimezone(UTC)
+        monkeypatch.setattr(sales_calendar, "utc_now", lambda: instant)
+        assert sales_today() == day
+        db.execute(text("SET LOCAL TIME ZONE 'UTC'"))
+        customer = self._customer(db, org, "Midnight")
+        db.add(
+            CRMTask(
+                org_id=org.id,
+                contact_id=customer.id,
+                title="Call",
+                status="completed",
+                created_at=instant - timedelta(hours=1),
+                completed_at=instant,
+            )
+        )
+        db.flush()
+        entry = XeroContactRepository(db).last_contact_for_org(org.id)[customer.id]
+        assert entry["date"] == day
+        assert _serialise_last_contact(entry)["days_since_contact"] == 0
 
     def test_customer_contact_takes_the_latest_sale_or_task(self, app_client, db, org):
         """AC: a customer's contact date is their most recent sale or task, whichever is later."""
@@ -1552,9 +1584,9 @@ class TestCRMAnalyticsAPI:
         rows = {row["contact_name"]: row for row in data["customers"]}
         assert set(rows) == {"Sale led", "Task led", "Gone quiet", "Never contacted"}
         assert (rows["Sale led"]["last_contact_source"], rows["Sale led"]["days_since_contact"]) == ("sale", 5)
-        assert rows["Sale led"]["last_contact_date"] == (date.today() - timedelta(days=5)).isoformat()
+        assert rows["Sale led"]["last_contact_date"] == (sales_today() - timedelta(days=5)).isoformat()
         assert rows["Task led"]["last_contact_source"] == "task"
-        assert rows["Task led"]["days_since_contact"] in (59, 60, 61)  # UTC completion vs local today
+        assert rows["Task led"]["days_since_contact"] == 60
         assert rows["Gone quiet"]["days_since_contact"] == 120
         assert rows["Never contacted"] == {
             "contact_id": rows["Never contacted"]["contact_id"],
@@ -1577,7 +1609,7 @@ class TestCRMAnalyticsAPI:
         contact = self._customer(db, org, "Listed customer")
         self._sale(db, org, contact, 3)
         db.commit()
-        expected = (date.today() - timedelta(days=3)).isoformat()
+        expected = (sales_today() - timedelta(days=3)).isoformat()
 
         listed = json.loads(app_client.get("/api/crm/customers").data)["customers"]
         assert [(c["name"], c["last_contact_date"], c["last_contact_source"]) for c in listed] == [
@@ -1843,8 +1875,8 @@ class TestCRMAnalyticsAPI:
 
     def test_rankings_relative_windows_keep_today_and_drop_old_sales(self, app_client, db, org):
         contact = self._customer(db, org, "Recent")
-        self._invoice(db, org, contact, date.today(), [("Gin", 1, 50)])
-        self._invoice(db, org, contact, date.today() - timedelta(days=400), [("Gin", 1, 900)])
+        self._invoice(db, org, contact, sales_today(), [("Gin", 1, 50)])
+        self._invoice(db, org, contact, sales_today() - timedelta(days=400), [("Gin", 1, 900)])
         db.commit()
 
         for params in ({"months": 1}, {"period_n": 7, "period_unit": "days"}, {"period_n": 1, "period_unit": "weeks"}):
@@ -1984,7 +2016,7 @@ class TestCRMAnalyticsAPI:
     def test_monthly_sales_distinguishes_open_and_ended_calendar_months(self, app_client, db, org):
         from datetime import timedelta
 
-        today = date.today()
+        today = sales_today()
         prior_month = today.replace(day=1) - timedelta(days=1)
         mine = self._customer(db, org, "Mine")
         self._invoice(db, org, mine, today, [("Gin", 1, 100)])

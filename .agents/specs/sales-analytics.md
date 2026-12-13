@@ -61,10 +61,9 @@ October: `total` **130.00** (100 + 50 − 20), `invoice_count` 4 (INV-1, INV-2, 
 (115 + 57.50 + 500 + 230 − 23 − 57.50). The tests pin each row on its own (AC table).
 
 **Timezone and month edges.** An invoice dated 31 Oct is October revenue and one dated 1 Nov is
-November revenue, whether the server runs in UTC or NZ time. What can differ is **today**, and so
-which month is "this month". Each figure takes today from the server's `date.today()`. Production
-runs in NZ time, so today is the NZ date there. A UTC host is still on the previous day until
-12:00 or 13:00 NZ (Known gap G3).
+November revenue, whether the server runs in UTC or NZ time. Sales windows, monthly completion and contact age
+use the Pacific/Auckland calendar. Task timestamps are converted to that timezone before taking
+their date. Invoice dates stay as recorded.
 
 ### Figures that follow the rule
 
@@ -131,8 +130,6 @@ None of these may be called authoritative until fixed.
 | --- | --- | --- |
 | **G1 Customer breakdown and customer rankings** | `GET /api/crm/analytics/customer-breakdown`, `GET /api/crm/analytics/rankings?entity=customers` and the Sales overview's `top_customers` use `customer_sales_breakdown`, which sums Xero `total` as a float: **GST-inclusive, every currency unconverted, credit notes not taken off**. A customer with one 115 NZD invoice (100 ex GST) shows 115. This is the pre-X1 figure, and X1's "customer" fix covered only `monthly_sales_totals_for_contact` | DR-A3-CUSTOMER-REVENUE |
 | **G2 Product revenue in rankings** | `customer_product_breakdown`, `top_products` and `product_sales_summary` (product rankings, customers-by-product, product sales by store, a customer's top products, and the Sales overview's `top_products` and `product_sales_summary.total_revenue`) sum `line_amount` as entered: GST-inclusive when the invoice's lines were tax-inclusive, every currency, as floats | DR-A3-CUSTOMER-REVENUE |
-| **G3 "Today" on a non-NZ host** | Home works out its own day in NZ time (`_APP_TZ`), but `get_dashboard_overview`, monthly `period_complete` and contact `days_since_contact` use the process's `date.today()`. On a UTC host before 12:00/13:00 NZ on the 1st, Home's month revenue is last month's while its daily chart is this month's. Production runs in NZ time, so production is unaffected | DR-A3-TODAY-TZ |
-| **G4 Task day in the database timezone** | A task's contact day is `date(completed_at or created_at)` in the database session's timezone (UTC), so a task done at 08:00 NZ counts as the previous day | DR-A3-TODAY-TZ |
 | **G5 Monthly sales skips empty months** | A month with no documents has no row, so `months=12` can reach back more than 12 calendar months | none: display choice, recorded here |
 | **Foreign currency** | Never converted: a business that invoices abroad sees that revenue only as a count | L2 in the design review (deferred) |
 

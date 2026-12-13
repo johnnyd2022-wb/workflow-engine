@@ -21,6 +21,7 @@ from app.features.crm.repositories.xero_invoice_repo import XeroInvoiceRepositor
 from app.features.crm.repositories.xero_sync_job_repo import XeroSyncJobRepository
 from app.features.crm.repositories.xero_tenant_repo import XeroTenantRepository
 from app.features.crm.repositories.xero_token_repo import XeroTokenRepository
+from app.features.crm.sales_calendar import SALES_TZ, sales_today
 from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 from app.features.crm.services.xero_oauth_service import XeroOAuthService, XeroTokenExpiredError
 from app.observability import get_logger, start_span
@@ -215,13 +216,11 @@ class CRMService:
         page: int = 1,
         page_size: int = 50,
     ) -> dict:
-        from datetime import date
-
         start_date = None
         end_date = None
         outstanding_only = False
         if kind == "this_month":
-            today = date.today()
+            today = sales_today()
             start_date = today.replace(day=1)
             if start_date.month == 12:
                 end_date = start_date.replace(year=start_date.year + 1, month=1)
@@ -835,10 +834,10 @@ class CRMService:
     def monthly_sales(self, org_id: UUID, months: int = 12) -> list[dict]:
         from app.features.crm.services.sales_trend import sales_monthly_trend
 
-        return sales_monthly_trend(self.db, org_id, months=months, current_month=date.today().strftime("%Y-%m"))
+        return sales_monthly_trend(self.db, org_id, months=months, current_month=sales_today().strftime("%Y-%m"))
 
     def daily_sales_for_period(self, org_id: UUID, start_date: date, end_date: date) -> list[dict]:
-        today = date.today()
+        today = sales_today()
         if start_date == today.replace(day=1) and end_date == today + timedelta(days=1):
             # Home's month-to-date window: part of the figures get_dashboard_overview just read.
             from app.features.crm.services.home_sales import home_sales_figures
@@ -1171,7 +1170,7 @@ class CRMService:
         """
         from app.features.crm.services.home_sales import home_sales_figures
 
-        figures = home_sales_figures.for_request(self.db, org_id, today=date.today())
+        figures = home_sales_figures.for_request(self.db, org_id, today=sales_today())
         # Ex GST in the base currency (X1); a float here because Home does arithmetic on it.
         current = float(figures["current_month_revenue"] or 0)
         previous = float(figures["previous_month_revenue"] or 0)
@@ -1183,11 +1182,11 @@ class CRMService:
         }
 
     def get_overview(self, org_id: UUID) -> dict:
-        from datetime import date, timedelta
+        from datetime import timedelta
 
         from app.features.crm.services.sales_overview import sales_overview_analytics
 
-        today = date.today()
+        today = sales_today()
         trace_cfg = self.traceability_repo.get_for_org(org_id)
         completed_archive_days = int(getattr(trace_cfg, "task_done_archive_days", 7) or 7)
         completed_archive_days = min(90, max(1, completed_archive_days))
@@ -1202,7 +1201,11 @@ class CRMService:
             task
             for task in tasks
             if task.status in ("pending", "in_progress")
-            or (task.status == "completed" and task.completed_at and task.completed_at.date() >= completed_cutoff)
+            or (
+                task.status == "completed"
+                and task.completed_at
+                and task.completed_at.astimezone(SALES_TZ).date() >= completed_cutoff
+            )
             or task.status == "cancelled"
         ]
         tasks_by_status = {
@@ -1548,7 +1551,7 @@ def _serialise_last_contact(entry: dict | None) -> dict:
     return {
         "last_contact_date": entry["date"].isoformat(),
         "last_contact_source": entry["source"],
-        "days_since_contact": (date.today() - entry["date"]).days,
+        "days_since_contact": (sales_today() - entry["date"]).days,
     }
 
 
