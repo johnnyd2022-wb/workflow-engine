@@ -5,7 +5,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import UUID
 
 revision = "planning_lot_links_001"
-down_revision = "session_generation_001"
+down_revision = "cache_generations_004"
 branch_labels = None
 depends_on = None
 
