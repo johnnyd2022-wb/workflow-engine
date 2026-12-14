@@ -9,16 +9,23 @@ import json
 from uuid import UUID
 
 from flask import Blueprint, Response, request
+from flask_limiter.util import get_remote_address
 from sqlalchemy import func, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.api.routes.auth_routes import limiter
 from app.core.db import db_session
 from app.core.db.models.api_idempotency_key import ApiIdempotencyKey
 from app.core.security.tenant_scope import tenant_scope, unscoped
 from app.features.crm.models.xero_tenant import XeroTenant
-from app.features.xero_sync.services.queue import XeroSyncDisabledError, enqueue_sync, sync_enabled
+from app.features.xero_sync.services.queue import (
+    WEBHOOK_RECEIPT_PREFIX,
+    XeroSyncDisabledError,
+    enqueue_sync,
+    sync_enabled,
+)
 from app.observability import get_logger
 from app.utils.config_loader import config
 
@@ -32,6 +39,7 @@ def _tenants(body: bytes) -> set[str]:
     if not isinstance(payload, dict) or not isinstance(payload.get("events"), list):
         raise ValueError("Expected Xero events")
     tenants = set()
+    malformed = 0
     for event in payload["events"]:
         if not isinstance(event, dict) or event.get("tenantType") != "ORGANISATION":
             continue
@@ -40,9 +48,13 @@ def _tenants(body: bytes) -> set[str]:
         if event.get("eventType") not in ("CREATE", "UPDATE"):
             continue
         tenant = event.get("tenantId")
-        if not isinstance(tenant, str):
-            raise ValueError("Missing Xero organisation")
-        tenants.add(str(UUID(tenant)))
+        try:
+            tenants.add(str(UUID(tenant if isinstance(tenant, str) else "")))
+        except ValueError:
+            malformed += 1
+    if malformed:
+        # A bad event must not discard the other tenants in this signed batch.
+        logger.warning("xero_webhook.invalid_tenant", count=malformed)
     return tenants
 
 
@@ -69,7 +81,11 @@ def _enqueue(db: Session, tenants: set[str], digest: str) -> None:
         .values(
             [
                 dict(
-                    org_id=org_id, key="xero-webhook:" + digest, payload_hash=digest, response_json="", http_status=200
+                    org_id=org_id,
+                    key=WEBHOOK_RECEIPT_PREFIX + digest,
+                    payload_hash=digest,
+                    response_json="",
+                    http_status=200,
                 )
                 for (org_id,) in orgs
             ]
@@ -86,6 +102,7 @@ def _enqueue(db: Session, tenants: set[str], digest: str) -> None:
 
 # Xero authenticates with a delivery signature, never a browser session.
 @webhook_bp.post("/webhooks/xero")  # nosemgrep: route-missing-requires-auth
+@limiter.limit("120 per minute", key_func=get_remote_address)
 def receive():
     """Authenticate the exact request bytes, including the empty intent-to-receive batch."""
     key = config.xero_webhook_key

@@ -211,7 +211,9 @@ A signed contact, invoice or credit note creation or update queues an incrementa
 each connected organisation matching the Xero tenant. Session cookies cannot select that
 organisation. Empty handshake deliveries, unsupported events and disconnected tenants queue
 nothing. The sync kill switch still applies. Delivery receipts and queue rows commit together,
-so failed requests can be retried. See `tests/test_xero_webhook.py` and `docs/xero-sync-worker.md`.
+so failed requests can be retried. The worker removes webhook receipts older than 35 days.
+An invalid tenant ID does not discard other signed events. The receiver limits each IP to
+120 requests per minute before reading the body. See `tests/test_xero_webhook.py` and `docs/xero-sync-worker.md`.
 
 ## Out of scope
 - Applying Cloudflare Access changes. The founder enables the delivery path per environment.
