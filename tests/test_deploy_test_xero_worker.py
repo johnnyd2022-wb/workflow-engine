@@ -37,6 +37,7 @@ def test_the_worker_gets_the_apps_database_password_but_not_its_port_or_name(tmp
     assert "--name workflow-engine-test" not in line
     app_run = next(x for x in log if x.startswith("docker run -d --name workflow-engine-test "))
     assert "-p 8001:8001" in app_run and "-e ENVIRONMENT=test" in app_run
+    assert "-e XERO_WEBHOOK_KEY_TEST" in app_run and "XERO_WEBHOOK_KEY_TEST" not in line
 
 
 def test_a_worker_that_fails_to_start_never_fails_the_deploy(tmp_path):
