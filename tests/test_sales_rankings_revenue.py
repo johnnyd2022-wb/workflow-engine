@@ -420,17 +420,53 @@ def test_product_revenue_excludes_an_invoice_with_unknown_document_revenue(db, o
     invoice.sub_total = invoice.total_tax = None
     db.flush()
     repo = XeroInvoiceRepository(db)
-    assert repo.revenue_basis(org.id)["ex_gst_unknown"] == 1
-    assert repo.product_sales_summary(org.id)["total_revenue"] == 0
+    basis = repo.revenue_basis(org.id)
+    assert (basis["total"], basis["ex_gst_unknown"]) == ("0.00", 1)
+    assert repo.product_sales_summary(org.id) == {
+        "total_revenue": 0.0,
+        "total_qty": 1.0,
+        "invoiced_inc_gst": 115.0,
+    }
+    (product,) = repo.top_products(org.id)
+    assert (product["description"], product["total_revenue"], product["total_qty"]) == ("Wildflower Gin", 0.0, 1.0)
 
 
 def test_unknown_credit_does_not_reduce_product_revenue(db, org, shop):
     _invoice(db, org, shop["corner"], [("Wildflower Gin", 1, "100", "15")], inclusive=False)
-    _credit(db, org, shop["corner"], "Wildflower Gin", "20", "3")
-    note = db.query(XeroCreditNote).filter_by(org_id=org.id).one()
+    note = _credit(db, org, shop["corner"], "Wildflower Gin", "20", "3")
     note.raw_fields = {"line_amounts": {"l1": "20"}, "line_tax_amounts": {"l1": "3"}}
     db.flush()
     repo = XeroInvoiceRepository(db)
-    assert repo.revenue_basis(org.id)["ex_gst_unknown"] == 1
+    basis = repo.revenue_basis(org.id)
+    assert (basis["total"], basis["ex_gst_unknown"]) == ("100.00", 1)
     summary = repo.product_sales_summary(org.id)
     assert summary == {"total_revenue": 100.0, "total_qty": 1.0, "invoiced_inc_gst": 92.0}
+    (customer_product,) = repo.customer_product_breakdown(org.id)
+    assert (customer_product["contact_id"], customer_product["description"], customer_product["total_revenue"]) == (
+        _id(shop, "corner"),
+        "Wildflower Gin",
+        100.0,
+    )
+
+
+def test_invoice_without_subtotal_adds_product_revenue_when_tax_is_known(db, org, shop):
+    invoice = _invoice(db, org, shop["corner"], [("Wildflower Gin", 1, "100", "15")], inclusive=False)
+    invoice.sub_total = None
+    db.flush()
+    repo = XeroInvoiceRepository(db)
+
+    basis = repo.revenue_basis(org.id)
+    assert (basis["total"], basis["ex_gst_unknown"]) == ("100.00", 0)
+    assert repo.product_sales_summary(org.id)["total_revenue"] == 100.0
+
+
+def test_credit_without_subtotal_reduces_product_revenue_when_tax_is_known(db, org, shop):
+    _invoice(db, org, shop["corner"], [("Wildflower Gin", 1, "100", "15")], inclusive=False)
+    note = _credit(db, org, shop["corner"], "Wildflower Gin", "20", "3")
+    note.raw_fields = {key: value for key, value in note.raw_fields.items() if key != "sub_total"}
+    db.flush()
+    repo = XeroInvoiceRepository(db)
+
+    basis = repo.revenue_basis(org.id)
+    assert (basis["total"], basis["ex_gst_unknown"]) == ("80.00", 0)
+    assert repo.product_sales_summary(org.id)["total_revenue"] == 80.0
