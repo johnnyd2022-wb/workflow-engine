@@ -363,6 +363,45 @@ def test_ac4_a_colleagues_challenge_is_rejected(world):
     assert resp.status_code == 401
 
 
+def test_ac4_a_register_challenge_cannot_finish_a_sign_in(world):
+    """A challenge is bound to the ceremony it was issued for, not only to the person."""
+    auth, _, signed_in = enrol(world, "alice")
+    register_opts = signed_in.post("/api/core/passkeys/register/options", json={}).get_json()["options"]
+    with signed_in.session_transaction() as sess:
+        register_challenge = sess["passkey_register_challenge"]
+
+    c, _ = pending(world, "alice")
+    passkey_options(c)
+    with c.session_transaction() as sess:
+        sess["passkey_login_challenge"] = register_challenge
+    resp = c.post(
+        "/auth/passkey/verify",
+        json={"credential": auth.get(register_opts, credential=auth.credentials[0], rp_id=RP_ID)},
+    )
+    assert resp.status_code == 401
+    assert resp.get_json()["error"] == "That passkey request has expired. Please try again."  # no such challenge
+    with c.session_transaction() as sess:
+        assert "user_id" not in sess
+
+
+def test_ac4_a_sign_in_challenge_cannot_register_a_passkey(world, db):
+    _, _, signed_in = enrol(world, "alice")
+    c, _ = pending(world, "alice")
+    sign_in_opts = passkey_options(c)
+    with c.session_transaction() as sess:
+        sign_in_challenge = sess["passkey_login_challenge"]
+
+    register_opts = signed_in.post("/api/core/passkeys/register/options", json={}).get_json()["options"]
+    with signed_in.session_transaction() as sess:
+        sess["passkey_register_challenge"] = sign_in_challenge
+    second = SoftAuthenticator(origin=ORIGIN, rp_id=RP_ID)
+    credential = second.create({**register_opts, "challenge": sign_in_opts["challenge"]})
+    resp = signed_in.post("/api/core/passkeys/register", json={"credential": credential})
+    assert resp.status_code == 401
+    assert resp.get_json()["code"] == "challenge_invalid"
+    assert len(passkeys_of(db, world, "alice")) == 1
+
+
 def test_ac4_verify_without_a_pending_sign_in_is_refused(world):
     auth, _, _ = enrol(world, "alice")
     c = world["client"]()
@@ -523,14 +562,31 @@ def test_ac9_five_wrong_second_factors_of_either_kind_end_the_pending_sign_in(wo
 
 
 def test_ac9_passkey_routes_are_limited_on_the_pending_account():
+    from limits import parse_many
+
     from app.api.routes import auth_routes
+    from app.features.passkeys.routes import login_routes
 
     manager = auth_routes.limiter.limit_manager
-    for view in (".login_verify", ".login_options"):
+
+    def limits_of(view):
         registered = [name for name in manager._decorated_limits if name.endswith(view)]
         assert len(registered) == 1, registered
-        limits = manager.decorated_limits(registered[0])
+        return list(manager.decorated_limits(registered[0]))
+
+    rates = {}
+    for view in (".login_verify", ".login_options"):
+        limits = limits_of(view)
         assert {limit.key_func for limit in limits} == {auth_routes._pending_2fa_rate_limit_key}
+        rates[view] = {str(limit.limit) for limit in limits}
+
+    # CI relaxes the registered rates, so the strict values are pinned on the constants as well.
+    assert rates[".login_verify"] == {str(limit.limit) for limit in limits_of(".verify_two_factor")}
+    assert auth_routes.SECOND_FACTOR_RATE_LIMIT == "5 per minute;20 per hour"
+    assert login_routes.LOGIN_OPTIONS_RATE_LIMIT == "10 per minute"
+    if not auth_routes.USE_RELAXED_AUTH_RATE_LIMITS:
+        assert rates[".login_verify"] == {str(r) for r in parse_many(auth_routes.SECOND_FACTOR_RATE_LIMIT)}
+        assert rates[".login_options"] == {str(r) for r in parse_many(login_routes.LOGIN_OPTIONS_RATE_LIMIT)}
 
 
 # --- AC10 CSRF ---------------------------------------------------------------------------------------------
