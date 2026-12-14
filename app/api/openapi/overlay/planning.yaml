@@ -163,7 +163,7 @@ operations:
   planning_start_planning_batch:
     summary: Start planning batch
   planning_review_lot_links:
-    summary: Review finished lots without a recorded workflow output at one planning site
+    summary: Review finished lots and existing planning links at one site
     parameters:
       - name: site_id
         in: query
@@ -171,7 +171,7 @@ operations:
         schema: {type: string, format: uuid}
     errors: [400]
     response:
-      description: Producer-owned finished lots without an inventory output ID and published planning choices.
+      description: Producer-owned finished lots with existing planning links or available for linking, and published planning choices.
       schema:
         type: object
         additionalProperties: false
@@ -182,12 +182,13 @@ operations:
             items:
               type: object
               additionalProperties: false
-              required: [id, name, batch, received, quantity, unit, source_output_id]
+              required: [id, name, batch, received, quantity, unit, source_output_id, unlink_only]
               properties:
                 id: {type: string, format: uuid}
                 name: {type: string}
                 batch: {type: [string, "null"]}
                 received: {type: string, format: date}
+                unlink_only: {type: boolean, description: A depleted or subsequently classified lot can only be unlinked.}
                 quantity: {type: string}
                 unit: {type: string}
                 source_output_id: {type: [string, "null"], format: uuid}

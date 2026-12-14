@@ -8,6 +8,7 @@ import pytest
 from app.core.db.models.audit_log import AuditLog
 from app.core.db.models.inventory_item import InventoryItem
 from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
+from app.core.security.tenant_scope import unscoped
 from app.features.planning import lot_links, stock
 from app.features.planning.request_payloads import PlanningLotInput
 from tests.features.planning import test_demand_sources as sources
@@ -51,6 +52,11 @@ def test_review_keeps_site_hold_owner_and_readiness_rules(db, demand_world):
     lots[0].source_output_id = uuid4()
     db.flush()
     assert not supply(cellar)
+    stale = next(row for row in lot_links.review(db, org_id, cellar)["lots"] if row["id"] == str(lots[0].id))
+    assert stale["unlink_only"]
+    assert lot_links.set_link(
+        db, org_id, lots[0].id, PlanningLotInput(site_id=cellar.id, expected_output_id=output_id, source_output_id=None)
+    )
 
 
 def test_lot_review_scope_and_validation(db, demand_world):
@@ -68,7 +74,28 @@ def test_lot_review_scope_and_validation(db, demand_world):
     assert not lot_links.set_link(db, org_id, lot.id, data)
 
 
-def test_review_and_revoke_via_api(db, demand_clients):
+def test_explicit_org_scope_without_automatic_tenant_filter(db, demand_world):
+    # Repository predicates must protect both reads and writes even in background sessions.
+    own, output, _ = sources._setup(db, demand_world)
+    other, foreign_output, _ = sources._setup(db, demand_world, 1)
+    with unscoped():
+        lot = sources._stock(db, own, output, 4)
+        lot.source_output_id = None
+        db.flush()
+        foreign = PlanningLotInput(source_output_id=foreign_output, expected_output_id=None)
+        assert lot_links.review(db, other, None)["lots"] == []
+        assert not lot_links.set_link(db, other, lot.id, foreign)
+        with pytest.raises(ValueError, match="this business"):
+            lot_links.set_link(db, own, lot.id, foreign)
+        assert lot_links.set_link(db, own, lot.id, PlanningLotInput(source_output_id=output, expected_output_id=None))
+        assert not stock.on_hand(db, other, output, "bottles", None, None, today=TODAY)[0]
+        assert not lot_links.set_link(
+            db, other, lot.id, PlanningLotInput(expected_output_id=output, source_output_id=None)
+        )
+
+
+@pytest.mark.parametrize("depleted", [False, True])
+def test_review_and_revoke_via_api(db, demand_clients, depleted):
     client, org, output = demand_clients[0]
     other, _, foreign = demand_clients[1]
     auditor = demand_clients[2][0]
@@ -93,8 +120,20 @@ def test_review_and_revoke_via_api(db, demand_clients):
         assert client.post(link, json=body).status_code == 200
         assert client.post(link, json=body).status_code == 409
         assert client.get(path).get_json()["lots"][0]["source_output_id"] == str(output)
+        if depleted:
+            with allow_inventory_quantity_write(InventoryQuantityWriteReason.REPOSITORY_UPDATE):
+                db.get(InventoryItem, lot_id).quantity = 0
+                db.flush()
+            db.commit()
+            assert client.get(path).get_json()["lots"][0]["unlink_only"]
+            assert client.post(link, json={**body, "expected_output_id": str(output)}).status_code == 404
         assert client.post(link, json={"source_output_id": None, "expected_output_id": str(output)}).status_code == 200
-        assert client.get(path).get_json()["lots"][0]["source_output_id"] is None
+        lots = client.get(path).get_json()["lots"]
+        if depleted:
+            assert lots == []
+            assert client.post(link, json=body).status_code == 404
+        else:
+            assert lots[0]["source_output_id"] is None
         audits = db.query(AuditLog).filter_by(org_id=org, entity_id=lot_id, action="planning_lot_link_changed").all()
         assert len(audits) == 2 and all(row.user_id for row in audits)
     finally:

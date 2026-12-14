@@ -81,7 +81,8 @@ no output id, an expired lot of 400 and a lot of 300 flagged on hold. Stock on h
 In Planner → Keep in stock, a producer can review finished lots at the chosen site and link one
 to a published workflow output with compatible units. Linking the 500 bottles raises on-hand
 stock to **530**. Removing the link returns it to **30**. The producer chooses each lot and
-output explicitly. A recorded inventory output always takes precedence. Links apply only to
+output explicitly. A recorded inventory output always takes precedence. Existing links remain
+removable after depletion or subsequent classification. Neither condition allows a new link. Links apply only to
 planning and leave lineage, FIFO and costing unchanged. The normal availability filters apply.
 GET `/api/core/planner/lot-links` needs `production.view`. POST to that path plus the lot ID
 needs `production.record`, audits the old and new link, and rejects a stale selection with 409.

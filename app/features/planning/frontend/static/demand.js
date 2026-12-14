@@ -233,11 +233,19 @@
         var lots = linkForm.elements.lot;
         var outputs = linkForm.elements.output;
         var button = linkForm.querySelector('button');
+        // The value is always the full ID. Number repeated display labels in their stable list order.
+        function labelForChoice(label, seen) {
+          var count = (seen.get(label) || 0) + 1;
+          seen.set(label, count);
+          return count === 1 ? label : label + ' (' + count + ')';
+        }
+        var lotLabels = new Map();
         lots.replaceChildren(new Option('Choose a finished lot', ''));
         data.lots.forEach(function (lot) {
-          var details = [lot.name, amount(lot.quantity, lot.unit), lot.batch, lot.received, lot.id.slice(0, 8)];
+          var details = [lot.name, amount(lot.quantity, lot.unit), lot.batch, lot.received];
           if (lot.source_output_id) details.push('Linked');
-          lots.add(new Option(details.filter(Boolean).join(' · '), lot.id));
+          if (lot.unlink_only) details.push('Remove only');
+          lots.add(new Option(labelForChoice(details.filter(Boolean).join(' · '), lotLabels), lot.id));
         });
         function updateButton() {
           var current = lots.selectedIndex > 0 ? data.lots[lots.selectedIndex - 1].source_output_id : null;
@@ -246,13 +254,16 @@
         }
         function showOutput() {
           outputs.replaceChildren(new Option('No planning link', ''));
+          var selected = data.lots[lots.selectedIndex - 1];
+          var current = selected && selected.source_output_id;
+          var outputLabels = new Map();
           data.outputs.forEach(function (row) {
-            var label = row.process_name + ' · ' + row.name + ' (' + row.unit + ') · ' + row.id.slice(0, 8);
-            outputs.add(new Option(label, row.id));
+            if (selected && selected.unlink_only && row.id !== current) return;
+            var label = row.process_name + ' · ' + row.name + ' (' + row.unit + ')';
+            outputs.add(new Option(labelForChoice(label, outputLabels), row.id));
           });
-          var current = lots.selectedIndex > 0 ? data.lots[lots.selectedIndex - 1].source_output_id : null;
           if (current && !data.outputs.some(function (row) { return row.id === current; })) {
-            outputs.add(new Option('Unavailable output · ' + current.slice(0, 8), current));
+            outputs.add(new Option('Unavailable output', current));
           }
           outputs.value = current || '';
           outputs.disabled = !lots.value;

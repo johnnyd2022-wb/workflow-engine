@@ -1,5 +1,7 @@
 """Explicit, revocable links to plan against a legacy lot without rewriting its provenance."""
 
+from sqlalchemy import or_
+
 from app.core.db.models.inventory_item import InventoryItem, InventoryType
 from app.core.utils.unit_conversion import are_units_compatible
 from app.features.planning import batch_service, stock
@@ -11,9 +13,7 @@ def _lots(db, org_id, site):
         InventoryItem.org_id == org_id,
         stock._at_site(InventoryItem.site_id, site),
         InventoryItem.inventory_type == InventoryType.FINAL_PRODUCT.value,
-        InventoryItem.source_output_id.is_(None),
         InventoryItem.contract_customer_id.is_(None),
-        InventoryItem.quantity > 0,
     )
 
 
@@ -37,6 +37,13 @@ def review(db, org_id, site):
         _lots(db, org_id, site)
         .add_columns(PlanningLotLink.source_output_id)
         .outerjoin(PlanningLotLink, (PlanningLotLink.org_id == org_id) & (PlanningLotLink.lot_id == InventoryItem.id))
+        # Keep existing links removable even after depletion or a later inventory classification.
+        .filter(
+            or_(
+                PlanningLotLink.lot_id.isnot(None),
+                InventoryItem.source_output_id.is_(None) & (InventoryItem.quantity > 0),
+            )
+        )
         .order_by(InventoryItem.name, InventoryItem.created_at, InventoryItem.id)
     )
     lots = [
@@ -48,6 +55,7 @@ def review(db, org_id, site):
             "quantity": str(lot.quantity),
             "unit": lot.unit,
             "source_output_id": str(linked) if linked else None,
+            "unlink_only": lot.quantity <= 0 or lot.source_output_id is not None,
         }
         for lot, linked in rows
         if _eligible(lot)
@@ -60,6 +68,8 @@ def set_link(db, org_id, lot_id, data):
     site = batch_service.resolve_planning_site(db, org, data.site_id)
     lot = _lots(db, org_id, site).filter(InventoryItem.id == lot_id).with_for_update().populate_existing().first()
     if lot is None or not _eligible(lot):
+        return False
+    if data.source_output_id is not None and (lot.quantity <= 0 or lot.source_output_id is not None):
         return False
     link = db.query(PlanningLotLink).filter_by(org_id=org_id, lot_id=lot_id).populate_existing().first()
     current = link.source_output_id if link else None

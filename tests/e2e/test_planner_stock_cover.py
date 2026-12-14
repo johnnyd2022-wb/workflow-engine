@@ -10,6 +10,7 @@ from playwright.sync_api import expect
 from tests.e2e.test_planner_design import GIN, PINK, _demands
 from tests.e2e.test_workspace_overviews import _page
 from tests.e2e.test_workspace_overviews import workspace_user as _workspace_user
+from tests.uuid_text import visible_uuids
 
 workspace_user = _workspace_user
 
@@ -266,10 +267,12 @@ def test_review_links_one_finished_lot_by_id_and_can_remove_it(browser, app_url,
         "batch": "0923",
         "received": "2026-09-01",
         "source_output_id": None,
+        "unlink_only": False,
     }
+    other = {**lot, "id": "beefabcd-0000-4000-8000-000000000003"}
     outputs = [
         {"id": key, "process_name": workflow, "name": "Gin", "unit": "L"}
-        for key, workflow in ((GIN, "Original"), (PINK, "Pink"))
+        for key, workflow in ((GIN, "Original"), (PINK, "Original"))
     ]
     saved = []
 
@@ -277,10 +280,15 @@ def test_review_links_one_finished_lot_by_id_and_can_remove_it(browser, app_url,
         body = route.request.post_data_json
         saved.append(body)
         lot["source_output_id"] = body["source_output_id"]
+        if lot["source_output_id"]:
+            lot.update(quantity="0", unlink_only=True)
+            outputs.pop()  # the selected workflow output has since been retired
         route.fulfill(json={"lot_id": lot["id"], "source_output_id": lot["source_output_id"]})
 
     try:
-        page.route("**/api/core/planner/lot-links", lambda r: r.fulfill(json={"lots": [lot], "outputs": outputs}))
+        page.route(
+            "**/api/core/planner/lot-links", lambda r: r.fulfill(json={"lots": [lot, other], "outputs": outputs})
+        )
         page.route("**/api/core/planner/lot-links/" + lot["id"], save)
         page.goto("/core/planner")
         expect(page.locator("[data-planner-layout]")).to_have_attribute("aria-busy", "false")
@@ -289,11 +297,19 @@ def test_review_links_one_finished_lot_by_id_and_can_remove_it(browser, app_url,
         form.get_by_label("Finished lot").select_option(lot["id"])
         output = form.get_by_label("Workflow output")
         expect(output).to_have_value("")
+        expect(output.locator("option")).to_have_text(
+            ["No planning link", "Original · Gin (L)", "Original · Gin (L) (2)"]
+        )
+        labels = form.get_by_label("Finished lot").locator("option").all_text_contents()
+        assert len(set(labels)) == 3
+        assert not visible_uuids(form.evaluate("node => node.outerHTML"))
+        assert all(value[:8] not in form.text_content() for value in (lot["id"], other["id"], GIN, PINK))
         output.select_option(PINK)
         form.get_by_role("button", name="Save link").click()
         expect(form.get_by_label("Finished lot")).to_have_value("")
         form.get_by_label("Finished lot").select_option(lot["id"])
         expect(output).to_have_value(PINK)
+        expect(output.locator("option")).to_have_text(["No planning link", "Unavailable output"])
         output.select_option("")
         form.get_by_role("button", name="Remove link").click()
         expect(form.get_by_label("Finished lot")).to_have_value("")
