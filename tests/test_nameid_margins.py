@@ -235,7 +235,9 @@ def _service(db, mappings, rows):
     service.traceability_repo = SimpleNamespace(get_for_org=lambda _org_id: None)
     service.mapping_repo = SimpleNamespace(list_for_org=lambda _org_id: mappings)
     service.invoice_repo = SimpleNamespace(
-        top_products=lambda *_a, **_k: rows, customer_product_breakdown=lambda *_a, **_k: rows
+        top_products=lambda *_a, **_k: rows,
+        customer_product_breakdown=lambda *_a, **_k: rows,
+        revenue_basis=lambda *_a, **_k: {},
     )
     return service
 
