@@ -1563,9 +1563,13 @@ has `revenue = None` (shown as not tracked, never converted here). Shared across
 allocations by units.
 
 **Cost.** Per allocation: units × the lot's unit cost (`CostEngine.lot`), carrying its status.
-Units with no lot are costed at the product's average unit cost (the mean of its costed lots'
-unit costs, weighted by units) and flagged `estimated`; with no costed lot at all they are
-`unknown` and their cost is left out (and the row says so).
+Units with no lot use the product's quantity-weighted average of costed lots and are flagged
+`estimated`. The sale identifies its output but carries no reliable pack identity. If the output
+has multiple pack definitions across its finished lots, even depleted or unpriced ones, the
+average is unavailable. Counts and normalised sizes must agree (6 × 0.7 L matches 6 × 700 mL).
+A defined pack and a missing pack differ. Lots with no pack can still be averaged together.
+When the average is unavailable or there are no costed lots, unallocated units are `unknown`
+and the report leaves cost and margin blank. Allocated units retain their lot costs.
 
 **Duty.** From the excise module's `measure(session, org, [(lot, units)], sold_on)` per
 allocation: costing never computes rates. Unallocated units use any lot of that product as the

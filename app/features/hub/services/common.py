@@ -12,6 +12,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.features.hub.models import HubBlock, HubBusinessProfile, HubMember, HubNotification
+from app.features.hub.services.topics import hint
 
 
 class HubError(Exception):
@@ -160,6 +161,7 @@ def notify(db: Session, member: HubMember, kind: str, title: str, link: str | No
             org_id=member.org_id, member_id=member.id, actor_id=actor, kind=kind, title=title[:200], link=link
         )
     )
+    hint(db, member.id, "hub.notification")
 
 
 def iso(value) -> str | None:
