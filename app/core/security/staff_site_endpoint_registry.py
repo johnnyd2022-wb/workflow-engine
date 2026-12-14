@@ -332,6 +332,7 @@ ENDPOINT_COVERAGE = {
     ("crm.crm_pages.crm_tasks", "GET"): "blocked",
     ("crm.serve_crm_css", "GET"): "blocked",
     ("crm.serve_crm_js", "GET"): "blocked",
+    ("crm.xero_webhook.receive", "POST"): "blocked",
     ("go_live.create_opening_stock", "POST"): "blocked",
     ("go_live.set_opening_stock_product", "PUT"): "blocked",
     ("go_live.get_go_live", "GET"): "blocked",

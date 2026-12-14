@@ -204,8 +204,17 @@ generation. The UI's "Sync now" enqueues and shows "Syncing…", and every Xero 
 - ASSUMPTION: the rate limiter is in-process per Xero tenant (one worker process per environment);
   the daily budget resets on restart, which is conservative enough with 4,900 used as the cap.
 
+## Webhook trigger (XERO-WEBHOOKS)
+
+`POST /webhooks/xero` authenticates the exact request bytes with the Xero app's webhook key.
+A signed contact, invoice or credit note creation or update queues an incremental sync for
+each connected organisation matching the Xero tenant. Session cookies cannot select that
+organisation. Empty handshake deliveries, unsupported events and disconnected tenants queue
+nothing. The sync kill switch still applies. Delivery receipts and queue rows commit together,
+so failed requests can be retried. See `tests/test_xero_webhook.py` and `docs/xero-sync-worker.md`.
+
 ## Out of scope
-- Xero webhooks (wb XERO-WEBHOOKS), anything under `terraform/` or Cloudflare.
+- Applying Cloudflare Access changes. The founder enables the delivery path per environment.
 - Removing the "Sync now" button (the founder may do it later, template-only).
 - Changing what a sync pulls or the FIFO allocation logic.
 - Migrating `g.org_id` call sites.
