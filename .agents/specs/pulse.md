@@ -193,8 +193,13 @@ Load (manual, numbers in the MR): 5,000 concurrent SSE clients on one instance, 
   trust paths between the two services.
 - No third-party calls, no email, no webhooks.
 
+## Hub integration (PULSE-HUB)
+
+A Hub ticket provider grants the signed-in user's own active membership topic only after checking
+live eligibility in their organisation. The Hub stream uses content-free hints and retains the
+visibility-checked updates endpoint for every read and fallback poll. See producer-hub AC44.
+
 ## Out of scope
 
-- Wiring Hub to Pulse (`PULSE-HUB`, after !777).
 - Terraform/Cloudflare changes, production deployment, end-to-end encryption.
 - A shared replay store or a multi-instance bus (NATS/Redis).

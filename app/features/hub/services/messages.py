@@ -21,6 +21,7 @@ from app.features.hub.services.common import (
 )
 from app.features.hub.services.liveness import live_member_ids, pillar_on_for
 from app.features.hub.services.membership import Viewer
+from app.features.hub.services.topics import hint
 from app.observability import get_logger
 
 logger = get_logger(__name__)
@@ -191,9 +192,13 @@ def _visible_conversation(db: Session, viewer: Viewer, conversation_id) -> tuple
 def _advance_read_at(db: Session, conv: HubConversation, side: str, latest) -> None:
     read_at = HubConversation.low_last_read_at if side == "low" else HubConversation.high_last_read_at
     # A concurrent request may already have read a newer page.
-    db.query(HubConversation).filter(HubConversation.id == conv.id, or_(read_at.is_(None), read_at < latest)).update(
-        {read_at: latest}, synchronize_session=False
+    changed = (
+        db.query(HubConversation)
+        .filter(HubConversation.id == conv.id, or_(read_at.is_(None), read_at < latest))
+        .update({read_at: latest}, synchronize_session=False)
     )
+    if changed:
+        hint(db, conv.member_low_id if side == "low" else conv.member_high_id, "hub.message")
     db.commit()
 
 
@@ -247,6 +252,8 @@ def send(db: Session, viewer: Viewer, conversation_id, body: str) -> dict:
         f"/hub/messages/{conv.id}",
         actor=viewer.id,
     )
+    # A direct message still arrives when its recipient opts out of DM notifications.
+    hint(db, other_id, "hub.message")
     db.commit()
     logger.info("hub.message_sent", conversation_id=str(conv.id))
     return {"id": str(msg.id), "body": msg.body, "mine": True, "created_at": iso(msg.created_at)}

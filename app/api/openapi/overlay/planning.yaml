@@ -10,9 +10,12 @@ operations:
       available, the date it runs out, and how many batches to plan and by when. Each row carries a sentence
       Biz-E has already worked out (`sentence`), so use it rather than redoing the arithmetic. Soonest to run
       out first. `available` follows the planner's rules: stock on hold or expired is not counted, open orders
-      are taken off, and a blocked batch is not counted (`blocked`, `blocked_note`). `available` is a total; the
-      run-out date accounts for timing: each batch counts only from its ready date and each order is taken on its
-      due date, so a late batch does not hide an earlier stock-out. A product
+      are taken off, and a blocked batch is not counted (`blocked`, `blocked_note`). A lot still waiting for its
+      Ready Date is not stock today: `on_hand` is what is ready now and `resting` what is waiting (`resting_note`),
+      and a lot whose Ready Date wasn't recorded counts as ready now, with a reason in `unknowns`. `availability_rule` names
+      the stock rule used. `available` is a total; the
+      run-out date accounts for timing: each resting lot and each batch counts only from its ready date and each
+      order is taken on its due date, so a late batch does not hide an earlier stock-out. A product
       first sold inside the window is rated over the weeks since then (`rate_weeks`, `rate_note`). Needs sales
       connected to give a rate.
     parameters:
@@ -36,6 +39,14 @@ operations:
           sales_connected: {type: boolean, description: "False means there is no sales source, so rates are unknown."}
           seasonal: {type: boolean, description: "True when a full year of sales history exists."}
           site_id: {type: [string, "null"]}
+          availability_rule:
+            type: object
+            description: The stock rule the planner counted by (planning.usable), with what it counts.
+            additionalProperties: false
+            required: [id, description]
+            properties:
+              id: {type: string}
+              description: {type: string}
           sites:
             type: array
             items:
@@ -57,6 +68,9 @@ operations:
                 unit: {type: [string, "null"]}
                 rate_per_week: {type: [string, number, "null"]}
                 runs_out_on: {type: [string, "null"], description: "The date stock runs out, or null."}
+                on_hand: {type: [string, "null"], description: "Stock ready to use today."}
+                resting: {type: [string, "null"], description: "Stock made but waiting for its Ready Date; counts from that date."}
+                resting_note: {type: [string, "null"], description: "How much is resting and until when."}
                 summary: {type: string}
                 sentence: {type: string, description: "One sentence stating the cover, ready to quote."}
                 unknowns: {type: array, items: {type: string}, description: "Why a figure is missing."}

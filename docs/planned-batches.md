@@ -16,12 +16,15 @@ For each product (a workflow output) that sells, has a stock target, or has a pr
 - **Seasonal adjustment**: once a product has a year of its own sales, its rate is scaled by how
   last year's coming weeks sold against the weeks just before them (×0.25 to ×4).
 - **On hand**: lots made as this product at this site that aren't expired, on hold or under a
-  quality hold, less what an unfinished batch has already used. Lots with no workflow output,
-  such as bought-in, imported or legacy stock, are not counted yet.
+  quality hold, less what an unfinished batch has already used, and whose Ready Date has come.
+  Lots with no workflow output, such as bought-in, imported or legacy stock, are not counted yet.
+- **Resting**: lots still waiting for their Ready Date (for example a three-week wait after
+  bottling). They aren't stock today: each counts from its Ready Date, like a planned batch. A
+  lot whose Ready Date wasn't recorded counts as ready now (it can be used now), and the row says so.
 - **Planned / blocked / ordered**: output of batches that can go ahead, output of blocked batches
   (shown on its own, not counted as stock) and open manual orders.
-- **Runs out on**: the first day stock runs out, using each batch from its ready date and each
-  order on its due date.
+- **Runs out on**: the first day stock runs out, using each resting lot and each batch from its
+  ready date and each order on its due date.
 - **Suggestion**: with a weeks-of-cover target, the whole batches to plan and the date to plan them
   by. **Plan it** turns the suggestion into planned batches in one step.
 
@@ -30,7 +33,7 @@ Anything the planner can't work out stays blank and gives the reason. It never g
 ## Planning a demand
 
 Planning a demand nets it against stock on hand and batches already planned for other orders,
-earliest due first. It then rounds the shortfall up to whole batches and dates them back from the
+earliest due first. A resting lot only meets an order due on or after its Ready Date. It then rounds the shortfall up to whole batches and dates them back from the
 due date along the workflow's step timings. A contract customer's order is met only from that
 customer's stock. Each batch keeps a snapshot of its quantity, timing and workflow version, so a
 later settings change doesn't alter it.
@@ -57,5 +60,4 @@ twice.
 ## Not done yet
 
 - Lots with no workflow output aren't counted as stock (design review P4).
-- A lot resting before its Ready Date counts as stock today (wb PLANNING-LOT-READINESS).
 - Planned dates are not delivery promises, and planning never reserves finished stock.

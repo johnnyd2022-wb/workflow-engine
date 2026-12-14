@@ -203,9 +203,12 @@ def plan_production_demand(demand_id):
 
 
 def _plan_response(rows, changed, **extra):
-    body = {"batches": [batches.batch_dict(row) for row in rows], **extra}
+    from app.features.planning.stock import AVAILABILITY_RULE
+
+    # The stock it was netted against was counted by the planner's usable rule (X3).
+    body = {"batches": [batches.batch_dict(row) for row in rows], "availability_rule": AVAILABILITY_RULE, **extra}
     if not rows:
-        # Stock on hand and batches already planned meet it: nothing new to make.
+        # Stock on hand, resting lots ready by the due date and batches already planned meet it.
         body.update(covered=True, message="Covered by stock on hand")
     return jsonify(body), 201 if changed else 200
 

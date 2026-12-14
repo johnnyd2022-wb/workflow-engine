@@ -139,6 +139,7 @@
       main.appendChild(el('p', product.summary, 'planner-cover__sentence'));
       var facts = [];
       if (product.on_hand !== null) facts.push(amount(product.on_hand, product.unit) + ' on hand');
+      if (product.resting_note) facts.push(product.resting_note);  // waiting for its Ready Date
       if (Number(product.planned)) facts.push(amount(product.planned, product.unit) + ' planned');
       if (Number(product.ordered)) facts.push(amount(product.ordered, product.unit) + ' on order');
       if (product.rate_note) facts.push(product.rate_note);

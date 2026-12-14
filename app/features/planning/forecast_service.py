@@ -11,11 +11,14 @@ Per workflow output:
   weeks as it was already selling in, counted the same way (at least 2; clamped to x0.25..x4).
   The trailing rate is already at this season's level, so only the change ahead is applied.
   With less history there's no adjustment, and the row says so.
-- **Available**: stock on hand (stock.on_hand) + output of live batches that aren't blocked,
+- **On hand / resting**: lots counted by stock.on_hand (stock.AVAILABILITY_RULE): `on_hand`
+  is what is ready today, `resting` what is waiting for its Ready Date. A resting lot is
+  supply from that date, like a planned batch, not stock today.
+- **Available**: on hand + resting + output of live batches that aren't blocked,
   less open demand that isn't itself a forecast. A total, regardless of when each arrives or
   is due: the run-out date is what accounts for timing.
   Blocked batches are listed on their own and not counted as stock.
-- **Runs out on**: engine.days_until_out draws the daily rate from stock and each batch only
+- **Runs out on**: engine.days_until_out draws the daily rate from each lot and each batch only
   from its ready date (and each lot only until its expiry), and takes each open order whole on
   its due date. The first day nothing is left, even if a later batch restocks it.
 - **Suggestion** (only with a stock target): enough to keep `weeks_of_cover` after the batch
@@ -41,7 +44,7 @@ from app.features.planning.batch_models import PlanningWorkflowSetting
 from app.features.planning.demand_service import output_catalog
 from app.features.planning.engine import days_until_out
 from app.features.planning.models import PlanningDemand, PlanningStockTarget
-from app.features.planning.stock import on_hand, planned_output
+from app.features.planning.stock import AVAILABILITY_RULE, on_hand, planned_output
 
 DEFAULT_WINDOW_WEEKS = 12
 MIN_WINDOW_WEEKS, MAX_WINDOW_WEEKS = 4, 52
@@ -191,7 +194,10 @@ def cover_row(db, org_id, output, site, history: SalesHistory, *, today: date, w
     unknowns = []
     stock, stock_reasons = on_hand(db, org_id, output_id, unit, site, None, today=today)
     unknowns.extend(stock_reasons)
-    on_hand_qty = sum((row.quantity for row in stock), Decimal(0))
+    # A resting lot (Ready Date still ahead) is not stock today; it arrives on its ready date.
+    on_hand_qty = sum((row.quantity for row in stock if row.ready_date <= today), Decimal(0))
+    resting = [row for row in stock if row.ready_date > today]
+    resting_qty = sum((row.quantity for row in resting), Decimal(0))
     batches = planned_output(db, org_id, output_id, unit, site, None, today=today, blocked=False)
     planned_qty = sum((row.quantity for row in batches), Decimal(0))
     blocked = planned_output(db, org_id, output_id, unit, site, None, today=today, blocked=True)
@@ -208,7 +214,7 @@ def cover_row(db, org_id, output, site, history: SalesHistory, *, today: date, w
         .all()
     )
     ordered = sum((row.quantity for row in open_demand), Decimal(0))
-    available = on_hand_qty + planned_qty - ordered
+    available = on_hand_qty + resting_qty + planned_qty - ordered
     # Each open order takes its quantity on its due date (today if overdue); sales draw daily.
     orders = tuple(
         (row.due_date, Decimal(row.quantity))
@@ -277,6 +283,12 @@ def cover_row(db, org_id, output, site, history: SalesHistory, *, today: date, w
     blocked_note = None
     if blocked_qty > 0:
         blocked_note = f"{_amount(blocked_qty, unit)} in blocked batches aren't counted until they can start"
+    resting_note = None
+    if resting_qty > 0:
+        first, last = min(row.ready_date for row in resting), max(row.ready_date for row in resting)
+        when = f"until {_day(first, today)}" if first == last else f"until {_day(first, today)} or later"
+        resting_note = f"{_amount(resting_qty, unit)} resting {when}"
+    notes = "".join(f" {note}." for note in (resting_note, blocked_note) if note)
     return {
         "source_output_id": output["id"],
         "name": output["name"],
@@ -288,6 +300,8 @@ def cover_row(db, org_id, output, site, history: SalesHistory, *, today: date, w
         "rate_weeks": rate_weeks,
         "rate_note": rate_note,
         "on_hand": _num(on_hand_qty),
+        "resting": _num(resting_qty),
+        "resting_note": resting_note,
         "planned": _num(planned_qty),
         "blocked": _num(blocked_qty),
         "blocked_note": blocked_note,
@@ -299,7 +313,7 @@ def cover_row(db, org_id, output, site, history: SalesHistory, *, today: date, w
         "elapsed_days": elapsed_days,
         "suggestion": suggestion,
         "summary": summary,
-        "sentence": _sentence(output["name"], summary) + (f" {blocked_note}." if blocked_note else ""),
+        "sentence": _sentence(output["name"], summary) + notes,
         "unknowns": list(dict.fromkeys(unknowns)),
     }
 
@@ -365,6 +379,7 @@ def cover(db, org_id: UUID, site, *, today: date, weeks: int) -> dict:
         "window_weeks": weeks,
         "sales_connected": history.connected,
         "seasonal": history.has_year,
+        "availability_rule": AVAILABILITY_RULE,
         "products": rows,
         "unmapped_products": [
             {"product_name": name, "reason": reason} for name, reason in sorted(history.unmapped_products.items())
