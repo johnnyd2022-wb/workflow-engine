@@ -31,6 +31,7 @@
 {%- endmacro %}
 {% block content %}
 <div class="hub hub--shell" data-hub-root
+     data-hub-member="{{ hub_viewer.id }}"
      data-hub-page="{{ hub_page }}"
      data-hub-id="{{ hub_entity_id or '' }}"
      data-hub-pillars="{{ hub_pillars | tojson | forceescape }}"

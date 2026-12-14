@@ -315,6 +315,10 @@
     var timer;
     var request;
     var stopped = false;
+    var topic = 'user:' + root.dataset.hubMember;
+    var subscriptions = [];
+    var live = false;
+    var queued = false;
     var ready;
     var first = new Promise(function (resolve) { ready = resolve; });
     var activities = ['pointerdown', 'pointermove', 'keydown', 'scroll'];
@@ -324,11 +328,20 @@
     function schedule(delay) {
       clearTimeout(timer);
       if (stopped || !root.isConnected || document.hidden) return;
-      timer = setTimeout(refresh, delay === undefined ? (active() ? 5000 : 30000) : delay);
+      var interval = live ? 60000 : (active() ? 5000 : 30000);
+      timer = setTimeout(refresh, delay === undefined ? interval : delay);
+    }
+
+    // One cursor and timer, even when the same commit produces both kinds of hint.
+    function changed() {
+      if (document.hidden || stopped) return;
+      if (request) queued = true;
+      else schedule(0);
     }
 
     function refresh() {
       if (stopped || !root.isConnected || document.hidden || request) return;
+      queued = false;
       request = new AbortController();
       var signal = request.signal;
       var more = false;
@@ -345,7 +358,7 @@
         .finally(function () {
           request = null;
           if (!document.hidden) ready();
-          schedule(more ? 0 : undefined);
+          schedule(more || queued ? 0 : undefined);
         });
     }
 
@@ -355,7 +368,7 @@
         if (request) request.abort();
       } else {
         lastActivity = Date.now();
-        refresh();
+        changed();
       }
     }
 
@@ -368,6 +381,7 @@
     function stop(e) {
       if (e.target !== root) return;
       stopped = true;
+      subscriptions.forEach(function (off) { off(); });
       clearTimeout(timer);
       if (request) request.abort();
       document.removeEventListener('visibilitychange', visibility);
@@ -375,6 +389,19 @@
       ready();
     }
 
+    var pulse = window.Pulse;
+    if (root.dataset.hubMember && pulse && typeof pulse.on === 'function') {
+      subscriptions.push(pulse.on(topic, 'hub.message', changed));
+      subscriptions.push(pulse.on(topic, 'hub.notification', changed));
+      if (typeof pulse.onStatus === 'function') {
+        subscriptions.push(pulse.onStatus(function (status) {
+          var granted = status === 'live' && typeof pulse.granted === 'function' && pulse.granted().includes(topic);
+          if (live === granted) return;
+          live = granted;
+          changed();
+        }));
+      }
+    }
     document.addEventListener('visibilitychange', visibility);
     activities.forEach(function (name) { document.addEventListener(name, activity, { capture: true, passive: true }); });
     root.addEventListener('htmx:beforeCleanupElement', stop);
