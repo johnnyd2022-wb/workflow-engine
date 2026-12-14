@@ -74,8 +74,8 @@ HUB-GROUPS, HUB-EVENTS, HUB-STORIES, HUB-SAFETY.
   public page.
 - ASSUMPTION A8 (DMs): one-to-one conversations only. No group DMs, attachments or read receipts
   beyond "unread".
-- ASSUMPTION A9 (delivery): no real-time push. Pages fetch on load and poll unread counts every 60s
-  while visible. Notifications are in-app only; preferences choose which kinds are created. No email
+- A9 (delivery): a visible Hub page fetches updates on load, then refreshes on Pulse hints with
+  a timer for missed events or a disconnected stream (AC44). Notifications are in-app only; preferences choose which kinds are created. No email
   is sent (the brief forbids external comms, and there's no Hub email template yet).
 - ASSUMPTION A10 (checkout links): a checkout link must be `https://`, at most 500 characters, and is
   shown with `rel="noopener noreferrer nofollow"`. No payment is handled in Biz-e.
@@ -399,9 +399,14 @@ HUB-GROUPS, HUB-EVENTS, HUB-STORIES, HUB-SAFETY.
   Instagram has no web share URL for this flow. YouTube embeds also link to their source video.
   Private stories and offers never get these public sharing surfaces.
 - AC44: One `/api/hub/updates` poll per visible Hub page returns new messages from the viewer's
-  visible conversations and both unread counts from one indexed database statement. It runs
-  every five seconds while active, every thirty seconds while idle, and pauses when hidden.
-  A cursor with no changes returns an empty body. The open conversation appends its own messages
+  visible conversations and both unread counts from one indexed database statement. Without a live Pulse grant it runs
+  every five seconds while active and every thirty seconds while idle. A live grant for this
+  member changes that interval to sixty seconds. Both modes pause while hidden, refresh on
+  return and drain all pending pages. A cursor with no changes returns an empty message list.
+  Committed DM and notification changes issue content-free `hub.message` and `hub.notification`
+  hints to `user:<member_id>`. The page refetches updates through the same cursor after a
+  hint or resync. Only an existing live member in the caller's organisation gets that topic.
+  Disabling DM notifications leaves message delivery on. The open conversation appends its own messages
   and acknowledges the last one inserted. Blocks and pillar switches also apply to polling.
 - AC45: Members can opt into anonymous feed posts, group posts and comments with their current
   login. Offers, offer posts, DMs, events and stories always have a real sender.
