@@ -1438,3 +1438,24 @@ def test_audit_work_budget_caps_rows_loaded(world, db, monkeypatch):
     assert "too_large" not in execution_cost(db, org.id, execution.id)["warnings"]
     monkeypatch.setattr(engine, "MAX_WORK", 4)
     assert execution_cost(db, org.id, execution.id)["warnings"] == ["too_large"]
+
+
+def test_estimates_share_history_and_preserve_date_and_unit(world, db, monkeypatch):
+    from app.features.costing.engine import CostEngine
+
+    org, _ = world
+    for day, amount in [(5, 10), (15, 30)]:
+        source = lot(db, org.id, "Botanical", 1, "kg", purchase_date=date(2026, 1, day))
+        price(db, org.id, source.id, amount, 1)
+    targets = [lot(db, org.id, "Botanical", 1, "g", purchase_date=date(2026, 1, day)) for day in (1, 5, 10, 15, 20)]
+    engine = CostEngine(db, org.id)
+    seen = []
+    direct = engine._direct_cost
+
+    def counted(candidate):
+        seen.append(candidate.id)
+        return direct(candidate)
+
+    monkeypatch.setattr(engine, "_direct_cost", counted)
+    assert [D(engine.lot(item.id)["unit_cost"]) for item in targets] == [D("0.01")] * 3 + [D("0.03")] * 2
+    assert len(seen) == len(set(seen)) == 7
