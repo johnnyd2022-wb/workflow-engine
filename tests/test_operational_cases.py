@@ -1161,3 +1161,22 @@ def test_case_events_reject_unrepresentable_version(owner_client, owner_user, un
     response = owner_client.get(f"/api/core/cases/{case['id']}/events?before_version=2147483648")
     assert response.status_code == 400
     assert response.json["error_code"] == "invalid_pagination"
+
+
+def test_metadata_severity_constraint_accepts_only_critical(db):
+    """Exercise init-db's generated check independently of the hand-written migration."""
+    import sqlalchemy as sa
+
+    constraint = next(c for c in OperationalCase.__table__.constraints if c.name == "ck_operational_cases_severity")
+    probe = sa.Table(
+        "case_severity_probe",
+        sa.MetaData(),
+        sa.Column("severity", sa.String(20), nullable=False),
+        sa.CheckConstraint(constraint.sqltext),
+        prefixes=["TEMPORARY"],
+        postgresql_on_commit="DROP",
+    )
+    probe.create(db.connection())
+    db.execute(probe.insert().values(severity="critical"))
+    with pytest.raises(sa.exc.IntegrityError), db.begin_nested():
+        db.execute(probe.insert().values(severity="invalid"))
