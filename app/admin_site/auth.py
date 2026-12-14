@@ -1,4 +1,4 @@
-"""Admin sign-in: Google only, and only for the people on the allow-list.
+"""Admin sign-in: Google or an enrolled passkey, only for the people on the allow-list.
 
 The Google flow is the customer app's (authorization code, PKCE, a verified ID token:
 `app.features.google_sign_in.oidc`). What differs is what happens to the verified
@@ -38,7 +38,17 @@ admin_auth_bp = Blueprint("admin_auth", __name__)
 
 FLOW_SECONDS = 600
 PUBLIC_ENDPOINTS = frozenset(
-    {"admin_auth.sign_in", "admin_auth.start", "admin_auth.callback", "healthcheck", "static", "shared_style"}
+    {
+        "admin_keys.client",
+        "admin_keys.login",
+        "admin_keys.login_options",
+        "admin_auth.sign_in",
+        "admin_auth.start",
+        "admin_auth.callback",
+        "healthcheck",
+        "static",
+        "shared_style",
+    }
 )
 REJECTED = "That Google account can't use the biz-e admin site."
 
@@ -166,7 +176,19 @@ def callback():
             logger.warning("admin_sign_in_refused", email=str(claims.get("email"))[:255], ip=get_remote_address())
             _end_session()
             return render_template("admin/sign_in.html", error=REJECTED), 403
+        from app.features.passkeys.models.site_credentials import AdminPasskey
+
+        # If Google has reassigned this address or changed the subject's email,
+        # credentials for the former pairing must no longer authorise access.
+        if current_app.config.get("PASSKEYS_ENABLED"):
+            db = db_session()
+            db.query(AdminPasskey).filter(
+                ((AdminPasskey.email == email) & (AdminPasskey.subject != claims["sub"]))
+                | ((AdminPasskey.subject == claims["sub"]) & (AdminPasskey.email != email))
+            ).delete(synchronize_session=False)
+            db.commit()
         _start_session(email, claims["sub"])
+        session["admin_google_login"] = True
         logger.info("admin_signed_in", email=email, ip=get_remote_address())
         return redirect(url_for("admin.organisations"))
     except Exception as exc:

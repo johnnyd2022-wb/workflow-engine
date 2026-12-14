@@ -281,30 +281,37 @@ UI) where the browser supports it. A user-verified passkey is both factors, so t
   server. New dependency `webauthn==3.0.1` (BSD-3-Clause).
 
 ## Out of scope
-- Passkeys on the contract-manufacturing portal (`AUTH-PASSKEYS-PORTAL`) and on the staff admin site's own sign-in
-  (`AUTH-PASSKEYS-ADMIN-SITE`).
-- Passkey step-up inside the MCP OAuth flows (`AUTH-PASSKEYS-MCP`).
+- A separate MCP identity store or an extra step-up at consent.
 - Attestation verification and authenticator allow-lists (we request `none`).
 
-## Extending passkey sign-in to other identities
+## Staff and customer portal passkeys (!827)
 
-Implementation plan for AUTH-PASSKEYS-ADMIN-SITE, AUTH-PASSKEYS-PORTAL and AUTH-PASSKEYS-MCP.
-The staff and portal sign-in changes below are proposals. Only the app user flow is enabled today.
+`AUTH-PASSKEYS-ADMIN-SITE` and `AUTH-PASSKEYS-PORTAL` use discoverable passkeys
+with user verification required at both enrolment and sign-in. Both issue 120-second
+database challenges, with separate signed-session keys per realm and purpose.
+Registration binds to the current authenticated session. Every verification consumes
+the challenge once, including on rejection. Credential counters are updated under
+a row lock. Management requires the primary sign-in method within ten minutes.
 
-- Share the assertion verifier in `services/assertions.py`. Each site owns its challenge,
-  relying party, credential lookup and session. Consume a short-lived challenge once, including
-  on failure. Lock the credential while reading and updating its counter. Require user verification
-  for passwordless sign-in. Exercise each site's authentication through an isolated test client.
-- Staff admin uses an allow-listed Google identity without a tenant user row. Enrol after fresh
-  Google authentication. Keep credentials in a staff-only store tied to the verified Google subject
-  and enrolled address. Use the configured staff origin. Check the current allow-list at sign-in,
-  keep existing session time limits and revocation, and preserve Google recovery. Test removal
-  from the allow-list, credential revocation and rejection of customer app passkeys.
-- Contract manufacturing uses a PortalPrincipal. Enrol in a recently authenticated portal session.
-  Bind credentials to the organisation, customer and principal. Reuse the active-customer,
-  active-principal and lockout checks in portal_auth.authenticate, then issue only the existing
-  portal session and audit event. Revoke credentials alongside portal access. Test two customers
-  with the same email, disabled access, lockout, replay and the password fallback.
-- MCP OAuth redirects to the app login. Both passkey methods must restore the validated authorization
-  request with unchanged state and PKCE challenge. Display consent before issuing any grant or code.
-  See tests/mcp_oauth/test_passkey_consent.py. No separate MCP identity store is needed.
+- Staff enrol or remove credentials at `/passkeys` after Google sign-in. The exact
+  origin and RP ID come from the configured admin Google callback. Each key belongs
+  to a verified Google subject and email. A changed pairing at Google sign-in
+  deletes the old credentials. Passkey sign-in checks the current email allow-list
+  and issues only the existing admin session, including normal expiry and revocation.
+  Removing a staff member from the allow-list remains necessary on offboarding.
+  A passkey sign-in makes no call to Google to check current Workspace membership.
+- Customers manage passkeys on the portal home page after password sign-in or
+  invitation acceptance. Portal passkeys use the existing app RP configuration.
+  Sign-in requires the producer's customer link and an exact principal, customer
+  and organisation match. The portal applies its normal lockout, eligibility and
+  session rules, audits enrolment and removal, and deletes keys on access revocation.
+  Password sign-in remains available.
+- Migration `site_passkeys_001` adds `admin_passkeys` and `contract_portal_passkeys`.
+  Neither table is part of tenant data exports. Downgrading drops both credential
+  stores and requires re-enrolment.
+- Verification lives in `tests/test_site_passkeys.py` and `tests/e2e/test_passkeys.py`.
+  Chromium uses a virtual authenticator over TLS with the site's CSP enforced.
+
+`AUTH-PASSKEYS-MCP` uses the app sign-in redirect. Passwordless and second-factor
+passkeys restore the validated OAuth request with state and PKCE intact. Consent
+still precedes any grant or code. See `tests/mcp_oauth/test_passkey_consent.py`.

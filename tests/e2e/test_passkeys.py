@@ -74,6 +74,14 @@ def passkey_page(browser, passkey_url):
     )
     page = context.new_page()
     attach_probe(page)
+    _enable_virtual_authenticator(context, page)
+    try:
+        yield page
+    finally:
+        context.close()
+
+
+def _enable_virtual_authenticator(context, page):
     cdp = context.new_cdp_session(page)
     cdp.send("WebAuthn.enable")
     cdp.send(
@@ -89,10 +97,6 @@ def passkey_page(browser, passkey_url):
             }
         },
     )
-    try:
-        yield page
-    finally:
-        context.close()
 
 
 def _sign_in_with_password(page: Page, person: dict) -> None:
@@ -377,3 +381,93 @@ def test_the_sign_in_modal_fits_a_375px_phone(browser, passkey_url):
         assert overflow <= 0, f"the page scrolls sideways by {overflow}px"
     finally:
         context.close()
+
+
+def test_customer_portal_passkey_with_strict_csp(browser, passkey_url, person):
+    """Password enrolment and passkey login on a phone, including the portal-only CSRF session."""
+    from app.core.db import db_session
+    from app.core.security.auth_service import AuthService
+    from app.features.contract_manufacturing.models.orders import ContractCustomer
+    from app.features.contract_manufacturing.models.portal import PortalPrincipal
+    from tests.test_contract_portal import PASSWORD
+
+    db = db_session()
+    customer = ContractCustomer(org_id=person["org_id"], name="Passkey customer")
+    db.add(customer)
+    db.flush()
+    db.add(
+        PortalPrincipal(
+            org_id=customer.org_id,
+            customer_id=customer.id,
+            email=person["email"],
+            password_hash=AuthService.hash_password(PASSWORD),
+        )
+    )
+    customer_id = customer.id
+    db.commit()
+    context = browser.new_context(
+        base_url=passkey_url, ignore_https_errors=True, viewport={"width": 375, "height": 812}
+    )
+    try:
+        page = context.new_page()
+        _enable_virtual_authenticator(context, page)
+        page.goto(f"/portal/login?customer={customer_id}")
+        page.get_by_label("Email").fill(person["email"])
+        page.get_by_label("Password").fill(PASSWORD)
+        page.get_by_role("button", name="Sign in", exact=True).click()
+        page.locator("summary").click()
+        with page.expect_response("**/portal/api/passkeys/register") as registered:
+            page.get_by_role("button", name="Add a passkey").click()
+        assert registered.value.ok
+        page.get_by_role("button", name="Sign out").click()
+        page.get_by_role("button", name="Sign in with a passkey").click()
+        expect(page.get_by_role("heading", name="Your orders")).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+    finally:
+        context.close()
+
+
+def test_staff_passkey_with_strict_csp(browser, monkeypatch):
+    """Only the sign-in and passkey pages permit the nonce-bound client on the staff site."""
+    import ssl
+    import threading
+
+    from werkzeug.serving import make_server
+
+    from app.core.db import db_session
+    from app.features.passkeys.models.site_credentials import AdminPasskey
+    from tests.e2e.conftest import CERT_FILE, KEY_FILE, _free_port
+    from tests.test_admin_site import _app, _browser, _claims, _google_sign_in
+
+    port = _free_port()
+    url = f"https://localhost:{port}"
+    email = f"staff-{uuid.uuid4()}@example.org"
+    app = _app(allowed_emails=frozenset({email}), google_redirect_uri=url + "/auth/google/callback")
+    client = _browser(app)
+    assert _google_sign_in(client, _claims(email), monkeypatch).status_code == 302
+    app.config["WTF_CSRF_ENABLED"] = True
+    cookie = app.config["SESSION_COOKIE_NAME"]
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(str(CERT_FILE), str(KEY_FILE))
+    tls.maximum_version = ssl.TLSVersion.TLSv1_2
+    server = make_server("127.0.0.1", port, app, threaded=True, ssl_context=tls)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    context = browser.new_context(base_url=url, ignore_https_errors=True)
+    try:
+        context.add_cookies([{"name": cookie, "value": client.get_cookie(cookie).value, "url": url, "secure": True}])
+        page = context.new_page()
+        _enable_virtual_authenticator(context, page)
+        page.goto("/passkeys")
+        page.get_by_role("button", name="Add a passkey").click()
+        expect(page.get_by_role("button", name="Remove passkey 1")).to_be_visible()
+        page.get_by_role("button", name="Sign out").click()
+        page.get_by_role("button", name="Sign in with a passkey").click()
+        expect(page).to_have_url(url + "/organisations")
+    finally:
+        context.close()
+        server.shutdown()
+        thread.join(timeout=5)
+        db_session().query(AdminPasskey).filter(AdminPasskey.email == email).delete()
+        db_session().commit()
+        db_session.remove()

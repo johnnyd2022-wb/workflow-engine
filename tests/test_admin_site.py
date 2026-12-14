@@ -243,6 +243,9 @@ def test_every_route_but_the_public_ones_needs_an_admin(site):
     # And the public set is exactly what it is meant to be.
     assert {rule.endpoint for rule in app.url_map.iter_rules()} >= auth.PUBLIC_ENDPOINTS
     assert auth.PUBLIC_ENDPOINTS == {
+        "admin_keys.login",
+        "admin_keys.login_options",
+        "admin_keys.client",
         "admin_auth.sign_in",
         "admin_auth.start",
         "admin_auth.callback",

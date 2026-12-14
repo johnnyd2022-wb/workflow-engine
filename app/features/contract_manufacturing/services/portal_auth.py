@@ -17,6 +17,7 @@ from app.features.contract_manufacturing.services.orders import (
     object_body,
     text_value,
 )
+from app.features.passkeys.models.site_credentials import PortalPasskey
 
 SESSION_LIFETIME = timedelta(hours=12)
 SESSION_IDLE = timedelta(minutes=30)
@@ -170,31 +171,34 @@ def authenticate(db, data):
             else None
         )
         valid_password = AuthService.verify_password(password, principal.password_hash if principal else _DUMMY_HASH)
-        customer = (
-            db.query(ContractCustomer)
-            .filter_by(org_id=principal.org_id, id=principal.customer_id, is_active=True)
-            .first()
-            if principal
-            else None
-        )
-        if (
-            principal is None
-            or not principal.is_active
-            or customer is None
-            or not valid_password
-            or (principal.locked_until and principal.locked_until > now)
-        ):
-            if principal and principal.is_active:
-                principal.failed_attempts += 1
-                if principal.failed_attempts >= 5:
-                    principal.locked_until = now + timedelta(minutes=10)
-                # Preserve the account-level throttle even though the HTTP response fails.
-                db.commit()
-            raise OrderError("Unable to sign in with those details", 401)
-        principal.failed_attempts = 0
-        principal.locked_until = None
-        raw = new_session(db, principal)
-        audit(db, principal.org_id, "signed_in", principal)
+        return finish_authentication(db, principal, valid_password, now)
+
+
+def finish_authentication(db, principal, valid, now):
+    """Both credentials use the same eligibility checks, lockout and portal-only session."""
+    customer = (
+        db.query(ContractCustomer).filter_by(org_id=principal.org_id, id=principal.customer_id, is_active=True).first()
+        if principal
+        else None
+    )
+    if (
+        principal is None
+        or not principal.is_active
+        or customer is None
+        or not valid
+        or (principal.locked_until and principal.locked_until > now)
+    ):
+        if principal and principal.is_active:
+            principal.failed_attempts += 1
+            if principal.failed_attempts >= 5:
+                principal.locked_until = now + timedelta(minutes=10)
+            # Preserve the account-level throttle even though the HTTP response fails.
+            db.commit()
+        raise OrderError("Unable to sign in with those details", 401)
+    principal.failed_attempts = 0
+    principal.locked_until = None
+    raw = new_session(db, principal)
+    audit(db, principal.org_id, "signed_in", principal)
     return principal, raw
 
 
@@ -234,6 +238,9 @@ def revoke_access(db, org_id, customer_id, principal_id):
     if row is None:
         raise OrderError("Portal person not found", 404)
     row.is_active = False
+    db.query(PortalPasskey).filter_by(org_id=org_id, customer_id=row.customer_id, principal_id=row.id).delete(
+        synchronize_session=False
+    )
     now = datetime.now(UTC)
     db.query(PortalSession).filter_by(org_id=org_id, principal_id=row.id, revoked_at=None).update(
         {"revoked_at": now}, synchronize_session=False
