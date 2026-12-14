@@ -27,6 +27,7 @@ from app.features.costing.engine import (
     UNKNOWN,
     CostEngine,
     TooLargeError,
+    _pack_signature,
     worst,
 )
 
@@ -139,8 +140,14 @@ class _Costs:
         if key is None:
             return None, ZERO  # no output: no lots are its, and none are borrowed by name
         if key not in self._average:
+            lots = self._lots.get(key, [])
+            # SaleLine identifies the output and stock units, but has no pack identity. Even a
+            # depleted or unpriced lot can be the pack sold on an earlier unallocated invoice.
+            if len({_pack_signature(item) for item in lots}) > 1:
+                self._average[key] = (None, ZERO)
+                return self._average[key]
             total, units, total_overhead = ZERO, ZERO, ZERO
-            for item in self._lots.get(key, []):
+            for item in lots:
                 unit, status = self.lot(item)
                 if item.id in self._oversized:
                     # A lot we couldn't cost might be the dear one: no average beats a wrong one.
