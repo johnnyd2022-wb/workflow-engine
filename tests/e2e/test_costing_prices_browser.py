@@ -320,3 +320,36 @@ def test_the_smallest_quantity_is_not_shown_as_zero(costs_page):
     detail = _two_months(page, app_url, "1.000000", "2.000000", quantity="0.0001")
     detail.locator("summary").click()
     expect(detail.locator(".co-months")).to_contain_text("0.0001 kg")
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_average_is_distinct_from_latest_and_shows_partial_coverage(costs_page, width):
+    page, app_url = costs_page
+    page.set_viewport_size({"width": width, "height": 844})
+    _mock_costs(page, [])
+    product = {
+        "key": "output:gin",
+        "name": "Gin 700 ml",
+        "ready": True,
+        "unit": "bottles",
+        "unit_cost": "8.000000",
+        "unit_cost_status": "actual",
+        "materials_costed": 1,
+        "materials_total": 1,
+        "all_time": {
+            "unit_cost": "7.000000",
+            "unit": "bottles",
+            "status": "estimated",
+            "batches": 3,
+            "costed": 2,
+        },
+    }
+    page.route("**/api/core/costing/readiness", lambda route: route.fulfill(json={"products": [product]}))
+    page.goto(app_url + PAGE)
+    average = page.locator(".co-average")
+    expect(average).to_be_visible()
+    expect(average).to_contain_text("7.00")
+    expect(average).to_contain_text("(estimated)")
+    expect(average).to_contain_text("2 of 3 batches included")
+    expect(page.locator(".co-row__head").filter(has=average)).to_contain_text("Latest batch")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
