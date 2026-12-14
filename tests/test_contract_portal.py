@@ -1058,6 +1058,6 @@ def test_init_db_declares_the_approval_document_scope():
     document = PortalDocument.__table__
     target = next(f for f in PortalApproval.__table__.foreign_key_constraints if f.referred_table is document)
     assert any(
-        isinstance(c, UniqueConstraint) and list(c.columns) == [e.column for e in target.elements]
+        isinstance(c, UniqueConstraint) and set(c.columns.keys()) == {e.column.key for e in target.elements}
         for c in document.constraints
     )

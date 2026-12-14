@@ -1164,7 +1164,7 @@ def test_case_events_reject_unrepresentable_version(owner_client, owner_user, un
 
 
 def test_metadata_severity_constraint_accepts_only_critical(db):
-    """Exercise init-db's generated check independently of the hand-written migration."""
+    """Exercise the ORM check independently of the hand-written migration."""
     import sqlalchemy as sa
 
     constraint = next(c for c in OperationalCase.__table__.constraints if c.name == "ck_operational_cases_severity")
@@ -1178,5 +1178,6 @@ def test_metadata_severity_constraint_accepts_only_critical(db):
     )
     probe.create(db.connection())
     db.execute(probe.insert().values(severity="critical"))
-    with pytest.raises(sa.exc.IntegrityError), db.begin_nested():
+    with pytest.raises(sa.exc.IntegrityError) as error, db.begin_nested():
         db.execute(probe.insert().values(severity="invalid"))
+    assert error.value.orig.pgcode == "23514"
