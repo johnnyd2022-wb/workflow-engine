@@ -309,7 +309,7 @@
           : 'unavailable';
         if (avg.status === 'estimated') average += ' (estimated)';
         var coverage = avg.costed + ' of ' + avg.batches + (avg.batches === 1 ? ' batch' : ' batches') + ' included';
-        label.appendChild(el('span', 'co-average cost-muted', 'All-time average ' + average + ' · ' + coverage));
+        label.appendChild(el('span', 'co-average cost-muted', 'All-time average ' + average + ' · ' + coverage + ' · Weighted by units produced'));
       }
       button.appendChild(label);
       var perUnit = p.ready && p.unit_cost != null && window.BizECost

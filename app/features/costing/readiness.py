@@ -306,14 +306,25 @@ def _add_averages(db: Session, org_id: UUID, products: dict, engine: CostEngine)
         key = f"output:{flow.source_output_id}"
         if key in products:
             grouped[key][flow.execution_id].append(flow)
+    shared = True
     try:
         engine.prime({f.inventory_item_id for batches in grouped.values() for batch in batches.values() for f in batch})
-        for key, batches in grouped.items():
-            products[key]["all_time"] = _average(engine, batches)
     except TooLargeError:
-        # Keep readiness and latest figures available even for very deep histories.
-        for key in grouped:
-            products[key].setdefault("all_time", {"unavailable": True})
+        shared = False
+    for key, batches in grouped.items():
+        if shared:
+            try:
+                products[key]["all_time"] = _average(engine, batches)
+                continue
+            except TooLargeError:
+                shared = False
+        # Retry this and subsequent products independently, keeping bulk-loaded rows.
+        individual = engine.own_budget()
+        try:
+            individual.prime({f.inventory_item_id for batch in batches.values() for f in batch})
+            products[key]["all_time"] = _average(individual, batches)
+        except TooLargeError:
+            products[key]["all_time"] = {"unavailable": True}
 
 
 def _average(engine: CostEngine, batches: dict) -> dict:

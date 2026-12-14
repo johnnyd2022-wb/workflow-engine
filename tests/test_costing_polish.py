@@ -156,7 +156,8 @@ def test_a_cost_per_unit_built_on_an_estimated_price_says_so(world, db):  # noqa
     assert gin["all_time"]["status"] == "estimated"
 
 
-def test_costing_the_list_out_of_budget_leaves_figures_out_not_readiness(world, db, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("fail_latest", [True, False])
+def test_costing_the_list_out_of_budget_leaves_figures_out_not_readiness(world, db, monkeypatch, fail_latest):  # noqa: F811
     """Review r4: the cost-per-unit pass runs on its own engine; if loading it is over budget the
     list still answers (200) with the same readiness, just without figures."""
     from app.features.costing.engine import CostEngine, TooLargeError
@@ -179,7 +180,8 @@ def test_costing_the_list_out_of_budget_leaves_figures_out_not_readiness(world, 
         def too_big(ids):
             raise TooLargeError()
 
-        engine.prime = too_big
+        if (len(handed_out) == 1) == fail_latest:
+            engine.prime = too_big
         return engine
 
     monkeypatch.setattr(CostEngine, "own_budget", over_budget_for_figures)
@@ -187,9 +189,13 @@ def test_costing_the_list_out_of_budget_leaves_figures_out_not_readiness(world, 
     assert response.status_code == 200
     products = response.get_json()["products"]
     assert {p["key"]: p["ready"] for p in products} == before
-    assert all(p["unit_cost"] is None for p in products)
-    assert len(handed_out) == 2  # latest and all-time each have a separate budget
-    assert any(p["all_time"] == {"unavailable": True} for p in products)
+    gin = next(p for p in products if p["name"] == "Gin")
+    if fail_latest:
+        assert gin["unit_cost"] is None
+        assert gin["all_time"]["unit_cost"] is not None
+    else:
+        assert gin["unit_cost"] is not None
+        assert gin["all_time"] == {"unavailable": True}
 
 
 def test_a_spent_node_budget_never_drops_later_products_figures(world, db, monkeypatch):  # noqa: F811
@@ -214,6 +220,7 @@ def test_a_spent_node_budget_never_drops_later_products_figures(world, db, monke
     listed = {p["key"]: p for p in _products(client) if p["name"].startswith("Node Product")}
     assert len(listed) == 4
     for key, row in listed.items():
+        assert D(row["all_time"]["unit_cost"]) == 10
         own = client.get(f"/api/core/costing/readiness/{key}").get_json()
         assert row["unit_cost"] is not None and row["unit_cost"] == own.get("unit_cost"), (key, row, own)
 
@@ -287,3 +294,25 @@ def test_all_time_weighting_includes_depleted_batches_and_reports_coverage(world
     assert full["costed"] == full["batches"] == 2
     assert D(full["unit_cost"]) == 7
     assert full["status"] == "actual"
+
+
+def test_same_name_outputs_have_independent_average_histories(world, db):  # noqa: F811
+    from tests.costing_helpers import complete, flows, produced_lots, workflow
+
+    org, client = world
+    for amount in (5, 9):
+        material = lot(db, org.id, f"Spirit {amount}", 1, "L")
+        price(db, org.id, material.id, amount, 1)
+        execution, (step,) = workflow(db, org.id, [[{"name": "Gin", "unit": "bottles"}]])
+        complete(client, execution, step, [(material, 1, "L")], [{"name": "Gin", "quantity": 1, "unit": "bottles"}])
+        (product,) = produced_lots(db, org.id, step.id)
+        if amount == 5:
+            (output,) = flows(db, org.id, product.id, kind="produced")
+            output.kind = "reconciled_in"
+            db.commit()
+    assert sorted(D(p["all_time"]["unit_cost"]) for p in _products(client) if p["all_time"]) == [5, 9]
+    product.extra_data = {**(product.extra_data or {}), "library_stock": True}
+    db.commit()
+    assert [D(p["all_time"]["unit_cost"]) for p in _products(client) if p["all_time"] and p["all_time"]["batches"]] == [
+        5
+    ]

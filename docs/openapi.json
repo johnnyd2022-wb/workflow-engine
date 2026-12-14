@@ -8883,7 +8883,7 @@
     },
     "/api/core/costing/readiness": {
       "get": {
-        "description": "Each product with whether it is ready to cost (every declared material priced), how many of its materials are costed, and its unit cost where ready. Use it to see what is blocking a cost.",
+        "description": "Each product with whether it is ready to cost (every declared material priced), how many of its materials are costed, and its latest unit cost where ready. This list also includes the all-time average weighted by units originally produced, with batch coverage. The detail response omits this average.",
         "operationId": "costing_readiness_list",
         "parameters": [],
         "responses": {
