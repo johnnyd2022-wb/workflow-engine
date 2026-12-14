@@ -157,7 +157,7 @@ measurement or a decision before it counts as a defect.
       roll-forward in its posting period. Reconcile that timing difference before changing either
       report's treatment of closed months.
 - **A3. Sales analytics has no spec.** Gap. Write the contract with worked numbers before calling monthly sales, customer breakdown or contact analytics authoritative.
-    - Status: fixed in !814 (`.agents/specs/sales-analytics.md`: the revenue rule with worked numbers, date basis and timezone, AC→test map). Monthly, daily, Home and a customer's months follow it. Customer breakdown, customer and product rankings do not yet (still GST-inclusive, unconverted): known gaps wb DR-A3-CUSTOMER-REVENUE and DR-A3-TODAY-TZ.
+    - Status: fixed in !814 (`.agents/specs/sales-analytics.md`: the revenue rule with worked numbers, date basis and timezone, AC→test map). Monthly, daily, Home and a customer's months follow it. Customer breakdown, customer and product rankings, top products and a customer's months follow it too (DR-A3-CUSTOMER-REVENUE). Open: DR-A3-TODAY-TZ.
 
 ## Production planning findings
 
@@ -269,3 +269,40 @@ Then:
 - Can lots with different packs share a price estimate today? (X4)
 - Which catalogue fields carry text written outside the org? (S6)
 - How fast are margins and stock value at 10× current size? (L6)
+
+### DR-RISKS validation, 13 December 2026
+
+Checked revision `6739e2fa`. Counts refer to the local Whistlebird snapshot,
+queried read-only. The latest invoice date is 6 October 2026. Recheck live
+counts before planning a migration.
+
+- **P4 — confirmed.** All 88 finished lots lack an output ID, including all 38
+  with a positive balance. The equality filter in `planning/stock.py:on_hand`
+  excludes them before checking holds, expiry, ownership or Ready Date. The 38
+  are an upper bound on affected lots. Track explicit linkage in
+  `DR-P4-LEGACY-LOTS`. Matching by name alone risks conflating workflows.
+- **L4 — no lodged return to compare.** The snapshot contains zero excise
+  lodgements. AC45 passed on isolated PostgreSQL, verifying duty for a
+  matched sale against `excise.measure`. The reports can legitimately differ.
+  Margins group sales by sold date. The excise draft includes non-sale removals
+  and prior adjustments and excludes qualifying CCA transfers. Reconcile a
+  lodged period by movement type and date when available.
+- **S6 — already covered by !767.** The seven assistant overlays declare
+  `outside_text` on 28 operations. Nine carry Xero text. These include
+  supplier names, customer contact details, invoice numbers, references,
+  descriptions, item codes, provenance names and excise customer fields.
+  See `app/api/openapi/overlay/*.yaml` for exact paths and
+  `tests/openapi/test_outside_text.py` for coverage.
+- **L3 — founder input required.** Confirm GST registration for each pilot
+  before deciding whether the current ex-GST costing assumption needs changing.
+- **X4 — reproduced in margins.** Twelve same-name engine pack cases passed.
+  However, with equal balances of six-packs of 200 mL and 700 mL on one
+  output costing 4 and 10, an unallocated 700 mL sale returned 7.00 estimated.
+  `_averages` groups by output alone. See `DR-X4-MIXED-PACKS`.
+- **L6 — synthetic 10× probe.** Isolated PostgreSQL 16, 4,670 lots (900
+  positive), 180 September sales invoices with 210 unallocated lines. One
+  finished output, one explicit price, repeated names within each category,
+  no execution graph. Six direct `margins.report` calls took 1.66–1.82 s
+  (median 1.70 s). The first two `value_stock` calls took 10.75 and 10.62 s.
+  This stresses repeated price lookups. It scales snapshot counts only and
+  does not predict production latency. Profile in `DR-L6-STOCK-PERF`.

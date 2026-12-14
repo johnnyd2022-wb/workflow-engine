@@ -22,6 +22,15 @@ from app.utils.request_validation import query_int, query_text, read_json
 hub_api = Blueprint("hub_api", __name__, url_prefix="/api/hub")
 gate.install(hub_api)
 
+
+@hub_api.record_once
+def _register_topics(state):
+    from app.core.realtime import register_topic_provider
+    from app.features.hub.services.topics import hub_topics
+
+    register_topic_provider(hub_topics)
+
+
 LIMIT_POST = "30 per hour"
 LIMIT_COMMENT = "60 per hour"
 LIMIT_DM = "60 per hour"

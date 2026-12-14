@@ -457,3 +457,45 @@ def test_ac43_public_story_can_copy_and_call_native_share(two_members):
     assert editor.evaluate("window.storyCopied") == canonical
     editor.get_by_role("button", name="Share", exact=True).click()
     assert editor.evaluate("window.storyShared") == {"title": "A story worth sharing", "url": canonical}
+
+
+def test_ac44_pulse_hints_refresh_one_authorised_stream_and_unmount(two_members):
+    """Keep the real Pulse client, Hub APIs and page. Drive only the SSE transport and its ticket."""
+    sender, recipient = two_members
+    sender.goto("/hub/messages")
+    recipient.goto("/hub/messages")
+    member = _api(recipient, "GET", "/me")["id"]
+    topic = f"user:{member}"
+    conversation = _api(sender, "POST", "/conversations", {"member_id": member})
+    url = f"/hub/messages/{conversation['id']}"
+    recipient.route(
+        "**/api/realtime/ticket",
+        lambda route: route.fulfill(
+            json={"enabled": True, "topics": [topic], "url": "https://rt.example.test", "ticket": "test"}
+        ),
+    )
+    recipient.add_init_script("""
+        window.EventSource = class extends EventTarget {
+          constructor() {
+            super();
+            window.stream = this;
+            setTimeout(() => this.onopen(), 0);
+          }
+          close() { this.closed = true; }
+          hint(kind, topic) {
+            this.dispatchEvent(new MessageEvent(kind, {data: JSON.stringify({kind, topic, ids: []})}));
+          }
+        };
+    """)
+    recipient.goto(url)
+    expect(recipient.get_by_text("Say hello.", exact=True)).to_be_visible()
+    recipient.wait_for_function("window.Pulse.available()")
+    _api(sender, "POST", f"/conversations/{conversation['id']}/messages", {"body": "Arrived by hint"})
+    recipient.evaluate("topic => window.stream.hint('hub.message', topic)", topic)
+    expect(recipient.get_by_text("Arrived by hint", exact=True)).to_be_visible(timeout=3000)
+    expect(recipient.locator("[data-hub-unread-notifications]")).to_have_text("1")
+    _api(recipient, "POST", "/notifications/read", {})
+    recipient.evaluate("topic => window.stream.hint('hub.notification', topic)", topic)
+    expect(recipient.locator("[data-hub-unread-notifications]")).to_be_hidden(timeout=3000)
+    recipient.locator("[data-hub-root]").dispatch_event("htmx:beforeCleanupElement")
+    assert recipient.evaluate("window.stream.closed && window.Pulse.status() === 'idle'")

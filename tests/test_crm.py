@@ -75,6 +75,9 @@ def test_overview_sales_summaries_cover_all_authorised_sales(db, org):
                 invoice_type=invoice_type,
                 status=status,
                 date=date.today(),
+                # A zero-rated invoice: revenue is told ex GST from its sub-total (X1), never guessed.
+                sub_total=amount,
+                total_tax=0,
                 total=amount,
             )
             db.add(invoice)
@@ -151,7 +154,11 @@ def test_overview_sales_summaries_cover_all_authorised_sales(db, org):
 
         overview = CRMService(db).get_overview(org.id)
 
-        assert overview["product_sales_summary"] == {"total_qty": 9.0, "total_revenue": 540.0}
+        assert overview["product_sales_summary"] == {
+            "total_qty": 9.0,
+            "total_revenue": 540.0,
+            "invoiced_inc_gst": 540.0,
+        }
         assert overview["authorised_customer_count"] == 2
         assert {row["description"] for row in overview["top_products"]} == {"Wildflower Gin", "Tonic Water"}
     finally:
@@ -1509,6 +1516,8 @@ class TestCRMAnalyticsAPI:
                 invoice_type=invoice_type,
                 status=status,
                 date=date.today() - timedelta(days=days_ago),
+                sub_total=total,  # zero-rated: ex GST is told from the sub-total (X1)
+                total_tax=0,
                 total=total,
             )
         )
