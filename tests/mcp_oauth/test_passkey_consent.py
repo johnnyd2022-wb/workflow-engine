@@ -51,3 +51,26 @@ def test_mcp_passkey_returns_to_original_consent(world, db, monkeypatch, passwor
     assert world.client_row.client_name in consent.get_data(as_text=True)
     for model in (OAuthAuthorizationCode, OAuthGrant):
         assert db.query(model).filter_by(org_id=world.org.id).count() == 0
+
+    approval = {**params, "decision": "approve", "access_level": "read"}
+    world.enable(enabled=False)
+    assert browser.post("/oauth/authorize", data=approval).status_code == 403
+    world.enable(roles=["admin"])
+    assert browser.post("/oauth/authorize", data=approval).status_code == 403
+    world.enable()
+    denied = browser.post("/oauth/authorize", data={**approval, "access_level": "write"})
+    assert denied.status_code == 302
+    assert parse_qs(urlparse(denied.location).query)["error"] == ["invalid_request"]
+    for model in (OAuthAuthorizationCode, OAuthGrant):
+        assert db.query(model).filter_by(org_id=world.org.id).count() == 0
+
+    approved = browser.post("/oauth/authorize", data=approval)
+    assert approved.status_code == 302
+    callback = parse_qs(urlparse(approved.location).query)
+    assert callback["state"] == [params["state"]]
+    assert callback["code"]
+    grant = db.query(OAuthGrant).filter_by(org_id=world.org.id).one()
+    assert grant.scope == "bize.read"
+    assert grant.user_id == world.users["member"].id
+    code = db.query(OAuthAuthorizationCode).filter_by(org_id=world.org.id, grant_id=grant.id).one()
+    assert code.code_challenge == challenge

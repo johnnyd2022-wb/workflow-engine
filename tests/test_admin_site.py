@@ -10,6 +10,7 @@ from authlib.integrations.flask_client import OAuth
 from app.admin_site import auth
 from app.admin_site import operations as ops
 from app.admin_site.app_factory import create_admin_app
+from app.admin_site.identities import GENERATION_KEY
 from app.admin_site.settings import (
     DEFAULT_ALLOWED_EMAILS,
     IDLE_MINUTES,
@@ -18,6 +19,7 @@ from app.admin_site.settings import (
     load_settings,
     parse_allowed_emails,
 )
+from app.core.db import SessionLocal
 from app.core.db.models.audit_log import AuditLog
 from app.core.db.models.feature_subscription import FeatureSubscription
 from app.core.db.models.organisation import Organisation, OrganisationStatus
@@ -26,6 +28,7 @@ from app.core.db.models.user import User, UserRole
 from app.core.security.auth_service import AuthService
 from app.core.security.tenant_scope import unscoped
 from app.features.google_sign_in.service import validate_verified_claims
+from app.features.passkeys.models.site_credentials import AdminIdentity
 from app.features.session_revocation.services.session_ids import new_session_id
 from app.utils.config_loader import config
 
@@ -105,10 +108,19 @@ def _google_sign_in(browser, claims, monkeypatch):
 
 def _signed_in(browser, email=JOHNNY, **changes):
     now = time.time()
+    with SessionLocal() as db:
+        identity = db.get(AdminIdentity, email)
     with browser.session_transaction() as session:
         # A session id, as every real sign-in sets one: a session without one is from before
         # sign-out was recorded on the server, and ends (wb ADMIN-LOGOUT-REVOKE).
-        session.update(admin_email=email, admin_sub="sub", signed_in_at=now, last_seen_at=now, sid=new_session_id())
+        session.update(
+            admin_email=email,
+            admin_sub=identity.subject if identity else "sub",
+            signed_in_at=now,
+            last_seen_at=now,
+            sid=new_session_id(),
+            **{GENERATION_KEY: identity.session_generation if identity else 0},
+        )
         session.update(changes)
 
 

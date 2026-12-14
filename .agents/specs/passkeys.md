@@ -296,19 +296,23 @@ a row lock. Management requires the primary sign-in method within ten minutes.
 - Staff enrol or remove credentials at `/passkeys` after Google sign-in. The exact
   origin and RP ID come from the configured admin Google callback. Each key belongs
   to a verified Google subject and email. A changed pairing at Google sign-in
-  deletes the old credentials. Passkey sign-in checks the current email allow-list
-  and issues only the existing admin session, including normal expiry and revocation.
-  Removing a staff member from the allow-list remains necessary on offboarding.
-  A passkey sign-in makes no call to Google to check current Workspace membership.
+  deletes credentials and ends sessions for the former pairing. Passkey sign-in checks
+  the current email allow-list and issues an admin session with normal expiry and revocation.
+  For offboarding, remove the address from the allow-list and run
+  `workflow revoke-admin-credentials --email <staff-address>` to delete that address's
+  keys and end its sessions before reusing the address. A passkey sign-in makes no call
+  to Google to check current Workspace membership.
 - Customers manage passkeys on the portal home page after password sign-in or
   invitation acceptance. Portal passkeys use the existing app RP configuration.
   Sign-in requires the producer's customer link and an exact principal, customer
   and organisation match. The portal applies its normal lockout, eligibility and
   session rules, audits enrolment and removal, and deletes keys on access revocation.
   Password sign-in remains available.
-- Migration `site_passkeys_001` adds `admin_passkeys` and `contract_portal_passkeys`.
-  Neither table is part of tenant data exports. Downgrading drops both credential
-  stores and requires re-enrolment.
+- Removing a key on either site ends the identity's other sessions and keeps the
+  freshly authenticated session that performed the removal.
+- Migration `site_passkeys_001` adds `admin_identities`, `admin_passkeys` and
+  `contract_portal_passkeys`. Tenant data exports exclude all three tables.
+  Downgrading drops both credential stores and requires re-enrolment.
 - Verification lives in `tests/test_site_passkeys.py` and `tests/e2e/test_passkeys.py`.
   Chromium uses a virtual authenticator over TLS with the site's CSP enforced.
 

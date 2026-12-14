@@ -18,10 +18,12 @@ from app.features.contract_manufacturing.services.orders import OrderError
 from app.features.contract_manufacturing.services.portal_approvals import respond_approval
 from app.features.contract_manufacturing.services.portal_auth import (
     SESSION_LIFETIME,
+    SIGN_IN_FAILED,
     accept_invite,
     audit,
     authenticate,
     finish_authentication,
+    revoke_sessions,
     token_hash,
 )
 from app.features.contract_manufacturing.services.portal_messages import message_dto, send_customer_message
@@ -271,7 +273,7 @@ def key_login(db, rp, customer_id):
     parsed, challenge = keys.assertion(db, _KEY_REALM, str(customer_id))
     handle = parsed.response.user_handle
     if not handle.startswith(_HANDLE_PREFIX) or len(handle) != len(_HANDLE_PREFIX) + 16:
-        raise keys.RejectedError
+        raise OrderError(SIGN_IN_FAILED, 401)
     with unscoped():
         # As for password login, the globally unique customer ID comes from the
         # producer's link. No org exists in this request until the principal is found.
@@ -285,13 +287,15 @@ def key_login(db, rp, customer_id):
             .one_or_none()
         )
         if principal is None:
-            raise keys.RejectedError
+            raise OrderError(SIGN_IN_FAILED, 401)
         key = (
             _own_keys(db, principal)
             .filter(PortalPasskey.credential_id == parsed.raw_id)
             .with_for_update()
             .one_or_none()
         )
+        if key is None:
+            raise OrderError(SIGN_IN_FAILED, 401)
         valid = keys.verified(rp, key, _HANDLE_PREFIX + principal.id.bytes, parsed, challenge)
         principal, raw = finish_authentication(db, principal, valid, datetime.now(UTC))
         db.commit()
@@ -340,6 +344,7 @@ def key_remove(db, rp, key_id):
     owner = _locked_owner(db)
     if not _own_keys(db, owner).filter(PortalPasskey.id == key_id).delete(synchronize_session=False):
         raise OrderError("Passkey unavailable", 404)
+    revoke_sessions(db, owner, datetime.now(UTC), keep_session_id=g.portal_session.id)
     audit(db, owner.org_id, "passkey_removed", owner)
     db.commit()
     return jsonify(redirect="/portal")

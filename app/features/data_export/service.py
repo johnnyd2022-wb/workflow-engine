@@ -60,6 +60,7 @@ EXCLUDED_TABLES: dict[str, str] = {
 # shared/legacy tables that belong to no single business.
 ORG_TABLE = "organisations"
 NON_TENANT_TABLES: dict[str, str] = {
+    "admin_identities": "staff sign-in identities and session generations belong to no organisation",
     "admin_passkeys": "staff credentials belong to no organisation",
     "customers": "legacy table with no organisation; holds no business's records",
     "oauth_clients": "registered AI assistant apps, shared by every organisation; holds no business's records",

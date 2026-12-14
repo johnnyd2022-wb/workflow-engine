@@ -435,7 +435,7 @@ def test_staff_passkey_with_strict_csp(browser, monkeypatch):
     from werkzeug.serving import make_server
 
     from app.core.db import db_session
-    from app.features.passkeys.models.site_credentials import AdminPasskey
+    from app.features.passkeys.models.site_credentials import AdminIdentity, AdminPasskey
     from tests.e2e.conftest import CERT_FILE, KEY_FILE, _free_port
     from tests.test_admin_site import _app, _browser, _claims, _google_sign_in
 
@@ -469,5 +469,6 @@ def test_staff_passkey_with_strict_csp(browser, monkeypatch):
         server.shutdown()
         thread.join(timeout=5)
         db_session().query(AdminPasskey).filter(AdminPasskey.email == email).delete()
+        db_session().query(AdminIdentity).filter(AdminIdentity.email == email).delete()
         db_session().commit()
         db_session.remove()

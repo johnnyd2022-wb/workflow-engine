@@ -22,6 +22,7 @@ from app.features.passkeys.models.site_credentials import PortalPasskey
 SESSION_LIFETIME = timedelta(hours=12)
 SESSION_IDLE = timedelta(minutes=30)
 INVITE_LIFETIME = timedelta(hours=72)
+SIGN_IN_FAILED = "Unable to sign in with those details"
 _DUMMY_HASH = AuthService.hash_password(secrets.token_urlsafe(32))
 
 
@@ -138,9 +139,7 @@ def accept_invite(db, data):
         principal.failed_attempts = 0
         principal.locked_until = None
         db.flush()
-        db.query(PortalSession).filter_by(org_id=principal.org_id, principal_id=principal.id, revoked_at=None).update(
-            {"revoked_at": now}, synchronize_session=False
-        )
+        revoke_sessions(db, principal, now)
         invite.consumed_at = now
         audit(db, principal.org_id, "invite_accepted", invite)
         raw = new_session(db, principal)
@@ -194,7 +193,7 @@ def finish_authentication(db, principal, valid, now):
                 principal.locked_until = now + timedelta(minutes=10)
             # Preserve the account-level throttle even though the HTTP response fails.
             db.commit()
-        raise OrderError("Unable to sign in with those details", 401)
+        raise OrderError(SIGN_IN_FAILED, 401)
     principal.failed_attempts = 0
     principal.locked_until = None
     raw = new_session(db, principal)
@@ -227,6 +226,13 @@ def resolve_session(db, raw):
     return principal, customer, row
 
 
+def revoke_sessions(db, principal, now, *, keep_session_id=None):
+    sessions = db.query(PortalSession).filter_by(org_id=principal.org_id, principal_id=principal.id, revoked_at=None)
+    if keep_session_id is not None:
+        sessions = sessions.filter(PortalSession.id != keep_session_id)
+    sessions.update({"revoked_at": now}, synchronize_session=False)
+
+
 def revoke_access(db, org_id, customer_id, principal_id):
     ContractOrderService(db, org_id).customer(customer_id)
     row = (
@@ -242,9 +248,7 @@ def revoke_access(db, org_id, customer_id, principal_id):
         synchronize_session=False
     )
     now = datetime.now(UTC)
-    db.query(PortalSession).filter_by(org_id=org_id, principal_id=row.id, revoked_at=None).update(
-        {"revoked_at": now}, synchronize_session=False
-    )
+    revoke_sessions(db, row, now)
     db.query(PortalInvite).filter_by(
         org_id=org_id, customer_id=row.customer_id, email=row.email, consumed_at=None, revoked_at=None
     ).update({"revoked_at": now}, synchronize_session=False)

@@ -6,12 +6,14 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from click.testing import CliRunner
 
+from app.cli import cli
 from app.features.contract_manufacturing.models.orders import ContractCustomer
 from app.features.contract_manufacturing.models.portal import PortalSession
 from app.features.contract_manufacturing.portal_security import COOKIE_NAME
 from app.features.contract_manufacturing.services.portal_auth import revoke_access, token_hash
-from app.features.passkeys.models.site_credentials import AdminPasskey, PortalPasskey
+from app.features.passkeys.models.site_credentials import AdminIdentity, AdminPasskey, PortalPasskey
 from tests.passkey_authenticator import SoftAuthenticator
 from tests.test_admin_site import _app, _browser, _claims, _google_sign_in
 from tests.test_contract_portal import (  # noqa: F401
@@ -59,6 +61,7 @@ def staff_site(db, monkeypatch):
     finally:
         db.rollback()
         db.query(AdminPasskey).filter(AdminPasskey.email == email).delete()
+        db.query(AdminIdentity).filter(AdminIdentity.email == email).delete()
         db.commit()
 
 
@@ -80,7 +83,16 @@ def test_admin_registration_login_and_removal(staff_site, db, monkeypatch):
     assert client.post(f"/passkeys/remove/{key_id}").status_code == 403
     client.post("/sign-out")
     assert _google_sign_in(client, claims, monkeypatch).status_code == 302
+    other = _browser(app)
+    assert login(other, "/passkeys/login", device).status_code == 200
+    assert other.get("/organisations").status_code == 200
+    previous_cookie = _browser(app)
+    cookie_name = app.config["SESSION_COOKIE_NAME"]
+    previous_cookie.set_cookie(cookie_name, client.get_cookie(cookie_name).value)
     assert client.post(f"/passkeys/remove/{key_id}").status_code == 200
+    assert other.get("/organisations").status_code == 302
+    assert previous_cookie.get("/organisations").status_code == 302
+    assert client.get("/organisations").status_code == 200
     client.post("/sign-out")
     assert login(client, "/passkeys/login", device).status_code == 401
 
@@ -99,9 +111,32 @@ def test_admin_requires_allowed_subject_correct_origin_and_uv(staff_site, monkey
     assert login(client, "/passkeys/login", device).status_code == 401
     assert client.get("/organisations").status_code == 302
     app.extensions["admin_settings"] = settings
+    former = _browser(app)
+    assert login(former, "/passkeys/login", device).status_code == 200
     assert _google_sign_in(client, _claims(claims["email"]), monkeypatch).status_code == 302
+    assert former.get("/organisations").status_code == 302
+    assert client.get("/organisations").status_code == 200
     client.post("/sign-out")
     assert login(client, "/passkeys/login", device).status_code == 401
+
+
+def test_admin_offboarding_revokes_credentials_and_google_sessions(staff_site, monkeypatch):
+    app, client, device, claims = staff_site
+    enrol(client, "/passkeys/register", device)
+    passkey_browser = _browser(app)
+    assert login(passkey_browser, "/passkeys/login", device).status_code == 200
+
+    result = CliRunner().invoke(cli, ["revoke-admin-credentials", "--email", claims["email"].upper()])
+    assert result.exit_code == 0, result.output
+    assert "Removed 1 passkey(s)" in result.output
+
+    # A fresh Google sign-in after an address is restored must not revive old cookies or keys.
+    restored = _browser(app)
+    assert _google_sign_in(restored, claims, monkeypatch).status_code == 302
+    assert restored.get("/organisations").status_code == 200
+    assert client.get("/organisations").status_code == 302
+    assert passkey_browser.get("/organisations").status_code == 302
+    assert login(passkey_browser, "/passkeys/login", device).status_code == 401
 
 
 def test_admin_replay_and_stale_google(staff_site):
@@ -165,7 +200,12 @@ def test_portal_login_is_isolated_and_password_remains_available(portal_keys, db
     client.post("/portal/api/logout")
     body = {"customer_id": str(p.customer_id), "email": p.email, "password": PASSWORD}
     assert client.post("/portal/api/login", json=body).status_code == 200
+    other = _client(context)
+    assert login(other, path, device).status_code == 200
+    assert other.get("/portal/api/orders").status_code == 200
     assert client.post(f"{PORTAL}/remove/{key_id}", json={}).status_code == 200
+    assert other.get("/portal/api/orders").status_code == 401
+    assert client.get("/portal/api/orders").status_code == 200
     client.post("/portal/api/logout")
     assert login(client, path, device).status_code == 401
 
@@ -189,6 +229,33 @@ def test_portal_customer_boundary_and_revocation(portal_keys, db):
     assert login(outsider, path, device).status_code == 401
     assert client.get("/portal/api/orders").status_code == 401
     assert db.query(PortalPasskey).filter_by(org_id=p.org_id, principal_id=p.id).count() == 0
+
+
+def test_portal_login_challenge_is_bound_to_customer_link(portal_keys):
+    context, _, device, path = portal_keys
+    client = _client(context)
+    other_path = f"{PORTAL}/{context['customers'][1]['id']}/login"
+    opts = options(client, other_path)
+    assert client.post(path, json={"credential": device.get(opts)}).status_code == 401
+    assert client.get("/portal/api/orders").status_code == 401
+    assert login(client, path, device).status_code == 200
+
+
+def test_portal_registration_challenge_is_bound_to_password_session(portal_keys, db):
+    context, client, _, _ = portal_keys
+    principal = _principal(db, context)
+    path = PORTAL + "/register"
+    opts = options(client, path)
+    with client.session_transaction() as state:
+        pending = state["contract_portal_register"]
+    other = _client(context)
+    credentials = {"customer_id": str(principal.customer_id), "email": principal.email, "password": PASSWORD}
+    assert other.post("/portal/api/login", json=credentials).status_code == 200
+    with other.session_transaction() as state:
+        state["contract_portal_register"] = pending
+    new_device = SoftAuthenticator("https://test.biz-e.app", "test.biz-e.app")
+    assert other.post(path, json={"credential": new_device.create(opts)}).status_code == 401
+    enrol(other, path, new_device)
 
 
 def test_portal_inactive_locked_replay_and_uv(portal_keys, db):

@@ -9,12 +9,13 @@ from urllib.parse import urlsplit
 from flask import Blueprint, abort, current_app, g, jsonify, render_template, send_from_directory, session, url_for
 from flask_limiter.util import get_remote_address
 
-from app.admin_site.auth import _start_session, limiter, settings
+from app.admin_site.auth import _start_session, current_admin, limiter, settings
+from app.admin_site.identities import GENERATION_KEY, lock_identities, revoke_other_sessions, session_generation
 from app.core.db import db_session
 from app.features.passkeys import config
 from app.features.passkeys.models.site_credentials import AdminPasskey
 from app.features.passkeys.routes import site_ceremonies as keys
-from app.features.session_revocation.services.session_ids import SESSION_ID_KEY
+from app.features.session_revocation.services.session_ids import SESSION_ID_KEY, new_session_id
 from app.observability import get_logger
 
 bp = Blueprint("admin_keys", __name__, url_prefix="/passkeys")
@@ -82,6 +83,7 @@ def login_options(db, rp):
 @keys.ceremony
 def login(db, rp):
     parsed, challenge = keys.assertion(db, REALM)
+    lock_identities(db)
     key = db.query(AdminPasskey).filter(AdminPasskey.credential_id == parsed.raw_id).with_for_update().one_or_none()
     if (
         key is None
@@ -90,8 +92,11 @@ def login(db, rp):
     ):
         raise keys.RejectedError
     email, subject = key.email, key.subject
+    generation = session_generation(db, email, subject)
+    if generation is None:
+        raise keys.RejectedError
     db.commit()
-    _start_session(email, subject)
+    _start_session(email, subject, generation)
     logger.info("admin_signed_in", email=email, method="passkey", ip=get_remote_address())
     return jsonify(redirect=url_for("admin.organisations"))
 
@@ -114,6 +119,9 @@ def register(db, rp):
     if not _fresh_google():
         return jsonify(error="Sign in with Google again before adding a passkey."), 403
     fields = keys.registration(db, rp, REALM, session[SESSION_ID_KEY])
+    lock_identities(db)
+    if not current_admin():
+        raise keys.RejectedError
     key = AdminPasskey(subject=session["admin_sub"], email=g.admin_email, **fields)
     keys.save(db, key)
     db.commit()
@@ -133,8 +141,14 @@ def remove(db, rp, key_id):
         key_id = UUID(key_id)
     except ValueError:
         abort(404)
+    lock_identities(db)
+    if not current_admin():
+        raise keys.RejectedError
     if not _credentials(db).filter(AdminPasskey.id == key_id).delete(synchronize_session=False):
         abort(404)
+    generation = revoke_other_sessions(db, g.admin_email, session["admin_sub"])
     db.commit()
+    # A request with the old cookie may revoke its SID as it signs out.
+    session.update({GENERATION_KEY: generation, SESSION_ID_KEY: new_session_id()})
     logger.info("admin_passkey_removed", email=g.admin_email)
     return jsonify(redirect=url_for("admin_keys.manage"))
