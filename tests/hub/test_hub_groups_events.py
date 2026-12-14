@@ -114,3 +114,81 @@ def test_ac24_rsvps_capacity_order_and_cancel(hub):
     a.post(f"/api/hub/events/{later['id']}/cancel")
     assert b.put(f"/api/hub/events/{later['id']}/rsvp", json={"status": "going"}).status_code == 409
     assert any(n["kind"] == "event" for n in a.get("/api/hub/notifications").get_json()["notifications"])
+
+
+def _attended_event(hub, host, title, guests):
+    ev = _event(host, title=title).get_json()
+    for guest in guests:
+        going = hub.login(guest).put(f"/api/hub/events/{ev['id']}/rsvp", json={"status": "going"})
+        assert going.status_code == 200, going.get_json()
+    return ev
+
+
+def _sent_cancellations(hub, title):
+    """Who has a stored notice. The notifications API also hides blocked actors, so it can't show this."""
+    from app.features.hub.models import HubMember, HubNotification
+
+    names = {user.id: key for key, user in hub.users.items()}
+    hub.db.expire_all()
+    rows = (
+        hub.db.query(HubMember.user_id)
+        .join(HubNotification, HubNotification.member_id == HubMember.id)
+        .filter(HubNotification.title == f"{title} was cancelled", HubMember.user_id.in_(list(names)))
+        .all()
+    )
+    return sorted(names[user_id] for (user_id,) in rows)
+
+
+def test_cancel_tells_each_attendee_who_wants_to_hear_it(hub):
+    from app.features.hub.models import HubMember
+
+    host = hub.login("a_staff")
+    for key, name in (("b_extra", "Bo"), ("b_maybe", "May"), ("b_elsewhere", "Eli"), ("b_gone", "Gus")):
+        hub.users[key] = hub.add_user("b", name=name)
+    guests = ["b_staff", "b_extra", "b_admin", "a_sales", "a_admin", "a_staff"]  # the host goes too
+    ev = _attended_event(hub, host, "Harvest tasting", [*guests, "b_gone"])
+    maybe = hub.login("b_maybe").put(f"/api/hub/events/{ev['id']}/rsvp", json={"status": "maybe"})
+    assert maybe.status_code == 200, maybe.get_json()
+    _attended_event(hub, host, "Another night", ["b_elsewhere"])  # going, but not to the cancelled one
+    hub.db.query(HubMember).filter(HubMember.user_id == hub.users["b_gone"].id).update({"is_active": False})
+    hub.db.commit()
+    off = hub.login("a_sales").put("/api/hub/me/notification-preferences", json={"prefs": {"event": False}})
+    assert off.status_code == 200, off.get_json()
+    a_admin_id = hub.member(hub.login("a_admin"))["id"]
+    assert host.put(f"/api/hub/blocks/{a_admin_id}").status_code == 200  # the host blocked this guest
+    host_id = hub.member(host)["id"]
+    assert hub.login("b_admin").put(f"/api/hub/blocks/{host_id}").status_code == 200  # this guest blocked the host
+
+    assert host.post(f"/api/hub/events/{ev['id']}/cancel").status_code == 200
+
+    assert _sent_cancellations(hub, "Harvest tasting") == ["b_extra", "b_staff"]
+
+
+def test_cancel_reads_members_and_blocks_once_however_many_are_going(hub):
+    from sqlalchemy import event
+
+    from app.core.db import engine
+
+    host = hub.login("a_staff")
+    one = _attended_event(hub, host, "Small", ["b_staff"])
+    many = _attended_event(hub, host, "Big", ["b_staff", "b_admin", "a_sales", "a_admin"])
+
+    def lookups(event_id):
+        statements = []
+
+        def capture(conn, cursor, statement, parameters, context, executemany):
+            statements.append(" ".join(statement.split()))
+
+        event.listen(engine, "before_cursor_execute", capture)
+        try:
+            assert host.post(f"/api/hub/events/{event_id}/cancel").status_code == 200
+        finally:
+            event.remove(engine, "before_cursor_execute", capture)
+        return {
+            table: sum(1 for s in statements if s.startswith("SELECT") and table in s)
+            for table in ("FROM hub_members", "FROM hub_blocks")
+        }
+
+    small, big = lookups(one["id"]), lookups(many["id"])
+    assert all(small.values()), small  # the capture sees the reads it is counting
+    assert big == small

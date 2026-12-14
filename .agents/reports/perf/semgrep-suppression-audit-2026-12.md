@@ -129,7 +129,7 @@ All three semgrep jobs now use the pinned image `semgrep/semgrep:1.139.0`.
 
 1. `CostingEngine` falls back from the bulk path to `_info()` 183× on `get_stock_value`: find out why
    `prime()`'s execution block never runs (`pending` stays empty?), and fix it.
-2. `hub/services/events.py:163`: batch the `HubMember` load in `cancel()`.
+2. `hub/services/events.py:163`: batch the `HubMember` load in `cancel()`. → fixed by findings-sweep 2026-12-15 (the block check is batched too: `notify_many`).
 3. `contract_manufacturing/services/orders.py:244/283`: the `lock=True` order load needs loader options.
 4. Extend the sweep to the 9 unmeasured suppressed paths reachable over HTTP: the reconciliation match
    route, execution metadata, contract-order APIs, step reorder, `complete_step`, and the bulk-purchase,

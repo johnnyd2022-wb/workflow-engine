@@ -146,22 +146,36 @@ def cards_for(db: Session, member_ids) -> dict:
     return {mid: member_card(members.get(mid), businesses, mid in live) for mid in member_ids}
 
 
-def notify(db: Session, member: HubMember, kind: str, title: str, link: str | None = None, *, actor) -> None:
-    """Create an in-app notification unless the member switched this kind off (AC28), or the member
-    and the ``actor`` (the member whose action caused it) have blocked each other (AC29)."""
-    if member is None or not member.is_active:
-        return
-    if actor != member.id and is_blocked_between(db, actor, member.id):
-        return
-    prefs = member.notification_prefs or {}
-    if prefs.get(kind) is False:
-        return
+def _wants(member: HubMember | None, kind: str) -> bool:
+    """An active member who hasn't switched this kind of notification off (AC28)."""
+    return member is not None and member.is_active and (member.notification_prefs or {}).get(kind) is not False
+
+
+def _deliver(db: Session, member: HubMember, kind: str, title: str, link: str | None, actor) -> None:
     db.add(
         HubNotification(
             org_id=member.org_id, member_id=member.id, actor_id=actor, kind=kind, title=title[:200], link=link
         )
     )
     hint(db, member.id, "hub.notification")
+
+
+def notify(db: Session, member: HubMember, kind: str, title: str, link: str | None = None, *, actor) -> None:
+    """Create an in-app notification unless the member switched this kind off (AC28), or the member
+    and the ``actor`` (the member whose action caused it) have blocked each other (AC29)."""
+    if _wants(member, kind) and (actor == member.id or not is_blocked_between(db, actor, member.id)):
+        _deliver(db, member, kind, title, link, actor)
+
+
+def notify_many(db: Session, members, kind: str, title: str, link: str | None = None, *, actor) -> None:
+    """``notify`` for a fan-out, by the same rules, reading the actor's blocks once rather than per recipient."""
+    wanted = [member for member in members if _wants(member, kind)]
+    if not wanted:
+        return
+    hidden = blocked_ids(db, actor)
+    for member in wanted:
+        if member.id not in hidden:
+            _deliver(db, member, kind, title, link, actor)
 
 
 def iso(value) -> str | None:
