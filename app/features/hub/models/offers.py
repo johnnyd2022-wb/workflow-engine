@@ -17,8 +17,7 @@ def _in(column: str, values: tuple[str, ...]) -> str:
 
 
 class HubOffer(Base):
-    """An offer a business publishes to members. Every product field is typed by the producer:
-    nothing here links to or is read from inventory, processes or costs (spec A5)."""
+    """An offer a business publishes to members. A link is always scoped to the publishing org."""
 
     __tablename__ = "hub_offers"
     __table_args__ = (
@@ -38,6 +37,9 @@ class HubOffer(Base):
     title = Column(String(140), nullable=False)
     kind = Column(String(30), nullable=False)
     status = Column(String(20), nullable=False, default="draft")
+    product_output_id = Column(UUID(as_uuid=True), nullable=True)
+    stock_visibility = Column(String(10), nullable=True)
+    empty_action = Column(String(10), nullable=True)
     product_name = Column(String(140), nullable=False)
     product_details = Column(Text, nullable=True)
     pack_size = Column(String(80), nullable=True)

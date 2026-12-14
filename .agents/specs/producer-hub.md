@@ -14,8 +14,8 @@ to each other (member offers), build relationships (newsfeed, DMs, groups, event
 awareness of their brands (producer stories). It is reached from a new main tab, **Hub**, in the
 left sidebar rail and the phone tab bar. It is the first surface in the app where people from
 different organisations see each other's content, so its boundary is the riskiest part of the work:
-Hub has its own tables and never reads or shows another organisation's operational data
-(inventory, executions, recipes, costs, compliance, CRM, Xero).
+Hub owns its tables. The offer adapter reads the publishing business’s product photo and
+stock for linked offers only (A5). Buyers cannot query the producer’s operational records.
 
 Hub pages use a Hub-only port of the trial glass theme (frosted, translucent bars with buttons
 inside, pills, cards, aurora, dark mode), scoped under one root class, so nothing outside Hub
@@ -51,11 +51,13 @@ HUB-GROUPS, HUB-EVENTS, HUB-STORIES, HUB-SAFETY.
   only by CLI, `uv run workflow hub grant-admin --email …` / `revoke-admin`; there is no web route
   that grants it and no row exists by default. A platform admin manages groups, stories and
   moderation across Hub. They must still be an eligible member themselves.
-- ASSUMPTION A5 (offers and products): an offer holds only what the producer types into it (product
-  name, description, size, price, availability, terms). It does not link to inventory, processes or
-  costs in this MVP, so "only the fields the producer explicitly publishes" holds by construction.
-  Rejected: a product picker reading the org's inventory (a later phase can prefill from it, own org
-  only).
+- A5 (HUB-CORE-LINK). Manual offers remain available. A publisher with inventory access
+  may choose a terminal output from their own workflows. The publisher reviews the name
+  and description before saving. The current workflow photo and usable quantity are read
+  through the Hub adapter. Members see stock status by default (low at five units or fewer),
+  exact availability by opt-in, or no stock figure. At zero, ordering stops and the listing
+  shows sold out or paused until replenishment. Requests do not reserve stock. The Hub
+  response never exposes the seller's workflow, lot records, identifiers or costs to buyers.
 - ASSUMPTION A6 (departed members, revised after spec-critic G2): whether a member is *live* is
   evaluated in SQL on every read that shows or targets other members (directory, DM recipient,
   feed authors, order-request notifications): the member row is active and not suspended, and a
@@ -378,7 +380,7 @@ HUB-GROUPS, HUB-EVENTS, HUB-STORIES, HUB-SAFETY.
 - No email, webhooks, uploads or background jobs.
 
 ## Out of scope
-- Integrated checkout or payments; linking offers to inventory (A5).
+- Integrated checkout or payments.
 - Real-time delivery (websockets), push or email notifications (A9).
 - Group DMs, attachments, image uploads, avatars (initials only).
 - Public offer pages or search-engine exposure of anything but approved public stories.
