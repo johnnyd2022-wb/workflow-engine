@@ -583,6 +583,33 @@ operations:
       schema:
         $ref: '#/components/schemas/HubUnread'
       description: Mark all notifications read.
+  hub_api_offer_products:
+    summary: Choose a product from your own workflows
+    response:
+      description: Available to publishers with inventory access in the current organisation.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [products]
+        properties:
+          products:
+            type: array
+            items:
+              type: object
+              additionalProperties: false
+              required: [id, name, label, details]
+              properties:
+                id: {type: string, format: uuid}
+                name: {type: string}
+                label: {type: string}
+                details: {type: string}
+  hub_api_offer_image:
+    summary: View a member offer's current product image
+    response:
+      description: Photo of a linked product for a member allowed to see the offer.
+      media_type: image/webp
+      schema: {type: string, format: binary}
+    errors: [404]
   hub_api_list_offers:
     summary: Member offers
     response:
@@ -995,6 +1022,8 @@ schemas:
         - draft
         - live
         - scheduled
+        - sold_out
+        - paused
         - expired
         - withdrawn
         - removed
@@ -1007,9 +1036,13 @@ schemas:
       currency: *id003
       regular_price: *id005
       availability: *id005
+      image_url: {type: string}
+      product_output_id: {type: string, format: uuid, description: "Only for an authorised publisher editing their own offer."}
+      stock_visibility: {type: string, enum: [status, hidden, exact]}
+      empty_action: {type: string, enum: [sold_out, pause]}
       quantity_available:
         type:
-        - integer
+        - number
         - 'null'
       eligibility: *id003
       eligibility_note: *id005

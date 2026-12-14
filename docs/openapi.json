@@ -773,6 +773,13 @@
               "null"
             ]
           },
+          "empty_action": {
+            "enum": [
+              "sold_out",
+              "pause"
+            ],
+            "type": "string"
+          },
           "expires_at": {
             "format": "date-time",
             "type": [
@@ -782,6 +789,9 @@
           },
           "id": {
             "format": "uuid",
+            "type": "string"
+          },
+          "image_url": {
             "type": "string"
           },
           "kind": {
@@ -829,9 +839,14 @@
           "product_name": {
             "type": "string"
           },
+          "product_output_id": {
+            "description": "Only for an authorised publisher editing their own offer.",
+            "format": "uuid",
+            "type": "string"
+          },
           "quantity_available": {
             "type": [
-              "integer",
+              "number",
               "null"
             ]
           },
@@ -853,9 +868,19 @@
               "draft",
               "live",
               "scheduled",
+              "sold_out",
+              "paused",
               "expired",
               "withdrawn",
               "removed"
+            ],
+            "type": "string"
+          },
+          "stock_visibility": {
+            "enum": [
+              "status",
+              "hidden",
+              "exact"
             ],
             "type": "string"
           },
@@ -23942,6 +23967,80 @@
         }
       }
     },
+    "/api/hub/offer-products": {
+      "get": {
+        "operationId": "hub_api_offer_products",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "products": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "details": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "label",
+                          "details"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "products"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Available to publishers with inventory access in the current organisation."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Choose a product from your own workflows",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
     "/api/hub/offers": {
       "get": {
         "operationId": "hub_api_list_offers",
@@ -24138,6 +24237,59 @@
           }
         ],
         "summary": "Edit your offer",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/offers/{offer_id}/image": {
+      "get": {
+        "operationId": "hub_api_offer_image",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "offer_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/webp": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Photo of a linked product for a member allowed to see the offer."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "View a member offer's current product image",
         "tags": [
           "hub"
         ],
