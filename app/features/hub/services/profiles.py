@@ -294,6 +294,9 @@ def mark_read(db: Session, viewer: Viewer, notification_id=None) -> dict:
     query = db.query(HubNotification).filter(notification_visibility(viewer)).filter(HubNotification.read_at.is_(None))
     if notification_id is not None:
         query = query.filter(HubNotification.id == parse_id(notification_id))
-    query.update({HubNotification.read_at: utc_now()}, synchronize_session=False)
+    if query.update({HubNotification.read_at: utc_now()}, synchronize_session=False):
+        from app.features.hub.services.topics import hint
+
+        hint(db, viewer.id, "hub.notification")
     db.commit()
     return unread_counts(db, viewer)
