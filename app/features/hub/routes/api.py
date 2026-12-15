@@ -7,7 +7,7 @@ body (``payloads``). Pillar routes 404 when their switch is off.
 
 from __future__ import annotations
 
-from flask import Blueprint, jsonify
+from flask import Blueprint, Response, jsonify
 
 from app.api.routes.auth_routes import limiter
 from app.core.db import db_session
@@ -179,6 +179,26 @@ def mark_notification_read(notification_id):
 
 
 # --- offers -------------------------------------------------------------------------------------
+
+
+@hub_api.route("/offer-products", methods=["GET"])
+@requires_auth
+@pillar("offers")
+def offer_products():
+    """Choose a finished product for your own offer."""
+    return jsonify(products=offers.products(_db(), viewer()))
+
+
+@hub_api.route("/offers/<offer_id>/image", methods=["GET"])
+@requires_auth
+@pillar("offers")
+def offer_image(offer_id):
+    """Member-only image of a visible linked offer."""
+    return Response(
+        offers.image(_db(), viewer(), offer_id),
+        mimetype="image/webp",
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @hub_api.route("/offers", methods=["GET"])

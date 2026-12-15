@@ -13,7 +13,7 @@
   var REACTIONS = [['like', 'like', 'Like'], ['celebrate', 'celebrate', 'Celebrate'], ['insightful', 'insightful', 'Insightful']];
   var EVENT_KINDS = [['tasting', 'Tasting'], ['visit', 'Visit'], ['workshop', 'Workshop'], ['social', 'Social'], ['other', 'Other']];
   var GROUP_CATS = [['industry', 'Industry'], ['region', 'Region'], ['interest', 'Interest'], ['collaboration', 'Collaboration']];
-  var STATE_CHIP = { live: 'ok', scheduled: 'accent', expired: 'warn', withdrawn: 'bad', draft: '', removed: 'bad' };
+  var STATE_CHIP = { paused: 'warn', sold_out: 'warn', live: 'ok', scheduled: 'accent', expired: 'warn', withdrawn: 'bad', draft: '', removed: 'bad' };
 
   /* The page's title (and the back link before it) sits above the section bar, in [data-hub-title];
      everything after it goes in main. A page with no title of its own leaves the slot empty. */
@@ -284,13 +284,19 @@
 
   /* ================= offers ================= */
 
+  function offerImage(o) {
+    return o.image_url ? h('img', { src: o.image_url, alt: o.product_name, loading: 'lazy',
+      style: 'display:block;width:100%;height:180px;object-fit:contain;margin-bottom:12px' }) : null;
+  }
+
   function offerCard(o) {
     var price = h('div', { class: 'hub-price' }, h('b', null, Hub.money(o.price, o.currency)), o.regular_price ? h('s', null, Hub.money(o.regular_price, o.currency)) : null, o.pack_size ? h('span', { class: 'hub-cap' }, o.pack_size) : null);
-    return h('a', { class: 'hub-card hub-card--link', href: '/hub/offers/' + o.id, 'data-hub-offer': o.id },
+    return h('a', { class: 'hub-card hub-card--link', href: '/hub/offers/' + o.id, 'data-hub-offer': o.id }, offerImage(o),
       h('div', { class: 'hub-row hub-spread hub-row--wrap' }, chip(OFFER_KIND[o.kind] || o.kind, 'accent'), o.state !== 'live' ? chip(Hub.label(o.state), STATE_CHIP[o.state]) : null),
       h('h3', { class: 'hub-h3', style: 'margin-top:12px' }, o.title),
       h('p', { class: 'hub-cap', style: 'margin-top:4px' }, o.product_name + (o.business ? ' · ' + o.business.name : '')),
       price,
+      o.availability ? h('p', { class: 'hub-cap' }, o.availability) : null,
       o.expires_at ? h('p', { class: 'hub-cap', style: 'margin-top:8px' }, (o.state === 'expired' ? 'Ended ' : 'Ends ') + Hub.dateTime(o.expires_at)) : null);
   }
 
@@ -379,7 +385,7 @@
       var buttons = [];
       if (o.mine) {
         buttons.push({ label: 'Edit', href: '/hub/offers/' + o.id + '/edit' });
-        if (o.state === 'live' || o.state === 'scheduled') buttons.push({ label: 'Withdraw', run: function () { setStatus('withdrawn'); }, testid: 'hub-offer-withdraw' });
+        if (['live', 'scheduled', 'paused', 'sold_out'].includes(o.state)) buttons.push({ label: 'Withdraw', run: function () { setStatus('withdrawn'); }, testid: 'hub-offer-withdraw' });
         else if (o.state !== 'expired') buttons.push({ label: 'Make live', primary: true, run: function () { setStatus('live'); } });
       } else if (o.state === 'live') {
         if (o.order_mode === 'checkout_link' && o.checkout_url) buttons.push({ label: 'Buy from producer', primary: true, icon: 'link', href: Hub.safeHref(o.checkout_url) });
@@ -411,7 +417,7 @@
         ['Ordering', o.ordering_terms], ['Delivery', o.delivery_terms]].forEach(function (f) {
         if (f[1]) facts.appendChild(h('div', null, h('dt', null, f[0]), h('dd', null, f[1])));
       });
-      var card = h('article', { class: 'hub-card' },
+      var card = h('article', { class: 'hub-card' }, offerImage(o),
         h('div', { class: 'hub-row hub-row--wrap' }, chip(OFFER_KIND[o.kind] || o.kind, 'accent'), chip(Hub.label(o.state), STATE_CHIP[o.state]), h('span', { class: 'hub-grow' }),
           !o.mine ? Hub.menu([{ label: 'Report offer', run: function () { Hub.report(ctx.root, 'offer', o.id); } }]) : null),
         h('div', { class: 'hub-price' }, h('b', null, Hub.money(o.price, o.currency)), o.regular_price ? h('s', null, Hub.money(o.regular_price, o.currency)) : null, h('span', { class: 'hub-cap' }, 'member price')),
@@ -423,7 +429,10 @@
 
   P['offer-form'] = function (ctx) {
     var editing = ctx.id && ctx.id !== 'new';
-    return loadMe().then(function () { return editing ? Hub.api('GET', '/offers/' + ctx.id) : null; }).then(function (o) {
+    return loadMe().then(function () { return Promise.all([
+      editing ? Hub.api('GET', '/offers/' + ctx.id) : null, Hub.api('GET', '/offer-products')
+    ]); }).then(function (results) {
+      var o = results[0], products = results[1].products;
       o = o || { kind: 'member_price', currency: 'NZD', order_mode: 'order_request', eligibility: 'all_members' };
       var val = function (k) { return o[k] == null ? '' : String(o[k]); };
       var localDate = function (iso) { if (!iso) return ''; var d = new Date(iso); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
@@ -431,10 +440,20 @@
       var mode = Hub.select('order_mode', [['order_request', 'Members send an order request'], ['checkout_link', 'Members use my checkout link']], o.order_mode);
       checkout.hidden = o.order_mode !== 'checkout_link';
       mode.addEventListener('change', function () { checkout.hidden = mode.value !== 'checkout_link'; });
+      var options = [['', 'Enter manually']].concat(products.map(function (p) { return [p.id, p.label]; }));
+      if (o.product_output_id && !products.some(function (p) { return p.id === o.product_output_id; })) {
+        options.push([o.product_output_id, 'Product unavailable — choose another']);
+      }
+      var picker = Hub.select('product_output_id', options, val('product_output_id'));
+      var controls = h('div', { class: 'hub-form__row' },
+        Hub.field('Stock shown to members', Hub.select('stock_visibility', [['status', 'Stock status'], ['hidden', 'Hide quantity and status'], ['exact', 'Exact quantity']], o.stock_visibility || 'status'), 'Low stock means five units or fewer.'),
+        Hub.field('When stock runs out', Hub.select('empty_action', [['sold_out', 'Mark sold out'], ['pause', 'Pause until restocked']], o.empty_action || 'sold_out'), 'Ordering stops in every mode.'));
       var form = h('form', { class: 'hub-form hub-card', novalidate: true, 'data-testid': 'hub-offer-form' },
         h('div', { class: 'hub-form__row' }, Hub.field('Title', Hub.input('title', { maxlength: '140', required: true, value: val('title'), placeholder: 'e.g. 20% off our autumn gin for members' })), Hub.field('Kind of offer', Hub.select('kind', OFFER_KINDS, o.kind))),
+        options.length > 1 ? Hub.field('Core product', picker, 'Link the current workflow photo and live availability. Review the product text before publishing.') : null,
+        controls,
         h('div', { class: 'hub-form__row' }, Hub.field('Product', Hub.input('product_name', { maxlength: '140', required: true, value: val('product_name') })), Hub.field('Pack size', Hub.input('pack_size', { maxlength: '80', value: val('pack_size'), placeholder: 'e.g. 6 × 700 ml' }))),
-        Hub.field('About the product', Hub.textarea('product_details', { rows: '4', maxlength: '2000', value: val('product_details') }), 'Only what you write here is shown. Nothing comes from your records.'),
+        Hub.field('About the product', Hub.textarea('product_details', { rows: '4', maxlength: '2000', value: val('product_details') }), 'Members see the description you save here.'),
         h('div', { class: 'hub-form__row' }, Hub.field('Member price', Hub.input('price', { type: 'number', min: '0', step: '0.01', inputmode: 'decimal', required: true, value: val('price') })),
           Hub.field('Currency', Hub.select('currency', [['NZD', 'NZD'], ['AUD', 'AUD'], ['USD', 'USD'], ['GBP', 'GBP'], ['EUR', 'EUR']], o.currency))),
         h('div', { class: 'hub-form__row' }, Hub.field('Usual price (optional)', Hub.input('regular_price', { type: 'number', min: '0', step: '0.01', inputmode: 'decimal', value: val('regular_price') })),
@@ -448,6 +467,22 @@
         h('div', { class: 'hub-form__actions' }, h('a', { class: 'hub-btn', href: editing ? '/hub/offers/' + ctx.id : '/hub/offers' }, 'Cancel'),
           !editing ? h('button', { type: 'submit', class: 'hub-btn', 'data-draft': 'true' }, 'Save as draft') : null,
           h('button', { type: 'submit', class: 'hub-btn hub-btn--primary', 'data-testid': 'hub-offer-save' }, editing ? 'Save changes' : 'Publish to members')));
+      function showLink() {
+        controls.hidden = !picker.value;
+        ['availability', 'quantity_available'].forEach(function (key) {
+          form.elements[key].closest('label').hidden = !!picker.value;
+          if (picker.value) form.elements[key].value = '';
+        });
+      }
+      picker.addEventListener('change', function () {
+        var product = products.find(function (p) { return p.id === picker.value; });
+        if (product) {
+          form.elements.product_name.value = product.name;
+          form.elements.product_details.value = product.details;
+        }
+        showLink();
+      });
+      showLink();
       form.addEventListener('submit', function (e) {
         e.preventDefault();
         var d = Hub.formData(form);
@@ -458,6 +493,11 @@
           quantity_available: d.quantity_available === '' ? null : parseInt(d.quantity_available, 10), eligibility: d.eligibility_note ? 'note' : 'all_members',
           eligibility_note: d.eligibility_note || null, starts_at: iso(d.starts_at), expires_at: iso(d.expires_at), ordering_terms: d.ordering_terms || null,
           delivery_terms: d.delivery_terms || null, order_mode: d.order_mode, checkout_url: d.order_mode === 'checkout_link' ? (d.checkout_url || null) : null };
+        if (options.length > 1) {
+          payload.product_output_id = picker.value || null;
+          payload.stock_visibility = d.stock_visibility;
+          payload.empty_action = d.empty_action;
+        }
         if (!editing) payload.publish = !(e.submitter && e.submitter.getAttribute('data-draft'));
         Hub.submitting(form, true);
         (editing ? Hub.api('PATCH', '/offers/' + ctx.id, payload) : Hub.api('POST', '/offers', payload))
