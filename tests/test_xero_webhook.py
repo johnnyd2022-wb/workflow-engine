@@ -30,6 +30,7 @@ def receiver(monkeypatch):
     key = str(uuid4())
     monkeypatch.setenv(f"XERO_WEBHOOK_KEY_{config.environment.upper()}", key)
     # Exercise real throttling without depending on the deployed test Valkey.
+    monkeypatch.setattr(webhook.limiter, "enabled", True)
     monkeypatch.setattr("app.api.ratelimit_store.storage_uri", lambda cfg: "memory://")
     monkeypatch.delenv("BIZE_XERO_SYNC_ENABLED", raising=False)
     app = create_app()
