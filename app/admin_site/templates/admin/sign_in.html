@@ -13,7 +13,7 @@
 <body>
   <div class="admin-sign-in">
     <main id="page-content">
-      <section class="workspace-card">
+      <section class="workspace-card" data-key-site="admin">
         <h1>biz-e admin</h1>
         <p>For biz-e staff. Sign in with your Google account.</p>
         {% if error %}<p class="workspace-notice" role="alert">{{ error }}</p>{% endif %}
@@ -21,6 +21,11 @@
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <button type="submit" class="workspace-button workspace-button--primary workspace-button--block">Sign in with Google</button>
         </form>
+        {% if config.PASSKEYS_ENABLED %}
+          <button type="button" class="workspace-button workspace-button--block" data-key-action="login" hidden>Sign in with a passkey</button>
+          <p role="alert" data-key-error hidden></p>
+          <script nonce="{{ admin_script_nonce() }}" src="{{ url_for('admin_keys.client') }}"></script>
+        {% endif %}
       </section>
     </main>
   </div>

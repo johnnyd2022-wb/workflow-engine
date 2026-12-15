@@ -1048,3 +1048,16 @@ def test_portal_document_requires_one_file(portal_world):
     )
     assert response.status_code == 400
     assert "one document" in response.json["error"]
+
+
+def test_init_db_declares_the_approval_document_scope():
+    from sqlalchemy import UniqueConstraint
+
+    from app.features.contract_manufacturing.models.portal import PortalApproval, PortalDocument
+
+    document = PortalDocument.__table__
+    target = next(f for f in PortalApproval.__table__.foreign_key_constraints if f.referred_table is document)
+    assert any(
+        isinstance(c, UniqueConstraint) and set(c.columns.keys()) == {e.column.key for e in target.elements}
+        for c in document.constraints
+    )

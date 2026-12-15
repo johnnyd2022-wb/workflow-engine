@@ -20,5 +20,8 @@
 </main>
 <script src="{{ url_for('contract_portal.static', filename='portal.js') }}">
 </script>
+{% if passkeys_enabled and request.endpoint in ('contract_portal.home', 'contract_portal.login_page') %}
+<script nonce="{{ csp_nonce() }}" src="{{ url_for('passkey_login.static', filename='passkeys.js') }}"></script>
+{% endif %}
 </body>
 </html>

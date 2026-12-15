@@ -281,7 +281,41 @@ UI) where the browser supports it. A user-verified passkey is both factors, so t
   server. New dependency `webauthn==3.0.1` (BSD-3-Clause).
 
 ## Out of scope
-- Passkeys on the contract-manufacturing portal (`AUTH-PASSKEYS-PORTAL`) and on the staff admin site's own sign-in
-  (`AUTH-PASSKEYS-ADMIN-SITE`).
-- Passkey step-up inside the MCP OAuth flows (`AUTH-PASSKEYS-MCP`).
+- A separate MCP identity store or an extra step-up at consent.
 - Attestation verification and authenticator allow-lists (we request `none`).
+
+## Staff and customer portal passkeys (!827)
+
+`AUTH-PASSKEYS-ADMIN-SITE` and `AUTH-PASSKEYS-PORTAL` use discoverable passkeys
+with user verification required at both enrolment and sign-in. Both issue 120-second
+database challenges, with separate signed-session keys per realm and purpose.
+Registration binds to the current authenticated session. Every verification consumes
+the challenge once, including on rejection. Credential counters are updated under
+a row lock. Management requires the primary sign-in method within ten minutes.
+
+- Staff enrol or remove credentials at `/passkeys` after Google sign-in. The exact
+  origin and RP ID come from the configured admin Google callback. Each key belongs
+  to a verified Google subject and email. A changed pairing at Google sign-in
+  deletes credentials and ends sessions for the former pairing. Passkey sign-in checks
+  the current email allow-list and issues an admin session with normal expiry and revocation.
+  For offboarding, remove the address from the allow-list and run
+  `workflow revoke-admin-credentials --email <staff-address>` to delete that address's
+  keys and end its sessions before reusing the address. A passkey sign-in makes no call
+  to Google to check current Workspace membership.
+- Customers manage passkeys on the portal home page after password sign-in or
+  invitation acceptance. Portal passkeys use the existing app RP configuration.
+  Sign-in requires the producer's customer link and an exact principal, customer
+  and organisation match. The portal applies its normal lockout, eligibility and
+  session rules, audits enrolment and removal, and deletes keys on access revocation.
+  Password sign-in remains available.
+- Removing a key on either site ends the identity's other sessions and keeps the
+  freshly authenticated session that performed the removal.
+- Migration `site_passkeys_001` adds `admin_identities`, `admin_passkeys` and
+  `contract_portal_passkeys`. Tenant data exports exclude all three tables.
+  Downgrading drops both credential stores and requires re-enrolment.
+- Verification lives in `tests/test_site_passkeys.py` and `tests/e2e/test_passkeys.py`.
+  Chromium uses a virtual authenticator over TLS with the site's CSP enforced.
+
+`AUTH-PASSKEYS-MCP` uses the app sign-in redirect. Passwordless and second-factor
+passkeys restore the validated OAuth request with state and PKCE intact. Consent
+still precedes any grant or code. See `tests/mcp_oauth/test_passkey_consent.py`.

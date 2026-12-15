@@ -64,7 +64,7 @@ class OperationalCase(TenantScoped, Base):
         sa.ForeignKeyConstraint(["org_id", "owner_id"], ["users.org_id", "users.id"], name="fk_oc_owner_org"),
         sa.ForeignKeyConstraint(["org_id", "created_by"], ["users.org_id", "users.id"], name="fk_oc_creator_org"),
         sa.CheckConstraint(f"status IN {CaseStatus.ALL}", name="ck_operational_cases_status"),
-        sa.CheckConstraint(f"severity IN {CaseSeverity.ALL}", name="ck_operational_cases_severity"),
+        sa.CheckConstraint(sa.column("severity").in_(CaseSeverity.ALL), name="ck_operational_cases_severity"),
         sa.Index("ix_operational_cases_org_status_due", "org_id", "status", "due_at"),
         sa.Index(
             "ix_operational_cases_org_severity_updated",

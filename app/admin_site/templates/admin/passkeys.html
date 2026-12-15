@@ -1,0 +1,25 @@
+{% extends "admin/base.html" %}
+{% block title %}Staff passkeys{% endblock %}
+{% block content %}
+<section class="workspace-card" data-key-site="admin">
+  <h1>Staff passkeys</h1>
+  <p>Use a passkey to sign in to the admin site. You can always sign in with Google.</p>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  {% if fresh_google %}
+    <button class="workspace-button workspace-button--primary" type="button" data-key-action="register" hidden>Add a passkey</button>
+  {% else %}
+    <p>Sign out and sign in with Google to add or remove passkeys.</p>
+  {% endif %}
+  <p role="alert" data-key-error hidden></p>
+  {% for key in keys %}
+    <p>Passkey {{ loop.index }} · Added {{ key.created_at.strftime('%d %b %Y %H:%M UTC') }}
+    {% if key.last_used_at %} · Last used {{ key.last_used_at.strftime('%d %b %Y %H:%M UTC') }}{% endif %}
+    {% if fresh_google %}
+      <button class="workspace-button" type="button" data-key-action="remove" data-key-id="{{ key.id }}" hidden>Remove passkey {{ loop.index }}</button>
+    {% endif %}</p>
+  {% else %}
+    <p>No passkeys registered.</p>
+  {% endfor %}
+</section>
+<script nonce="{{ admin_script_nonce() }}" src="{{ url_for('admin_keys.client') }}"></script>
+{% endblock %}
