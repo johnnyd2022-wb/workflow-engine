@@ -9,6 +9,7 @@ Read-only.
 from __future__ import annotations
 
 from collections import defaultdict, deque
+from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -284,7 +285,86 @@ def _details(db: Session, org_id: UUID, keys=None) -> dict[str, dict]:
             "materials": materials,
         }
     _add_unit_costs(db, org_id, out, latest, engine)
+    if keys is None:
+        _add_averages(db, org_id, out, engine.own_budget())
     return out
+
+
+def _add_averages(db: Session, org_id: UUID, products: dict, engine: CostEngine) -> None:
+    """Cost original output allocations, independent of remaining stock and later lot additions."""
+    grouped = defaultdict(lambda: defaultdict(list))
+    flows = (
+        db.query(CostFlow)
+        .filter(
+            CostFlow.org_id == org_id,
+            CostFlow.kind.in_(("produced", "reconciled_in")),
+            CostFlow.source_output_id.isnot(None),
+        )
+        .order_by(CostFlow.created_at.desc(), CostFlow.id.desc())
+    )
+    for flow in flows:
+        key = f"output:{flow.source_output_id}"
+        if key in products:
+            grouped[key][flow.execution_id].append(flow)
+    shared = True
+    try:
+        engine.prime({f.inventory_item_id for batches in grouped.values() for batch in batches.values() for f in batch})
+    except TooLargeError:
+        shared = False
+    for key, batches in grouped.items():
+        if shared:
+            try:
+                products[key]["all_time"] = _average(engine, batches)
+                continue
+            except TooLargeError:
+                shared = False
+        # Retry this and subsequent products independently, keeping bulk-loaded rows.
+        individual = engine.own_budget()
+        try:
+            individual.prime({f.inventory_item_id for batch in batches.values() for f in batch})
+            products[key]["all_time"] = _average(individual, batches)
+        except TooLargeError:
+            products[key]["all_time"] = {"unavailable": True}
+
+
+def _average(engine: CostEngine, batches: dict) -> dict:
+    amount = quantity = Decimal(0)
+    unit = None
+    count = costed = 0
+    estimated = False
+    for execution_id, flows in batches.items():
+        info = engine._info(execution_id)
+        parts = []
+        for flow in flows:
+            lot = engine._get_lot(flow.inventory_item_id)
+            if lot is not None and (lot.extra_data or {}).get("library_stock"):
+                continue
+            if lot is not None and not unit:
+                unit = lot.unit
+            position = info.index.get(flow.execution_step_id) if info else None
+            allocation = None
+            if position is not None:
+                step = engine._solve(("step", execution_id, position))
+                allocation = step.alloc.get(flow.id)
+            parts.append((allocation, engine._quantity_in(flow, unit)))
+        if not parts:
+            continue
+        count += 1
+        # An incomplete split must never contribute just its priced fraction.
+        if any(a is None or a.status not in (ACTUAL, ESTIMATED) or not q for a, q in parts):
+            continue
+        costed += 1
+        for allocation, produced in parts:
+            amount += allocation.known
+            quantity += produced
+            estimated |= allocation.status == ESTIMATED
+    return {
+        "unit_cost": unit_str(amount / quantity) if quantity else None,
+        "unit": unit,
+        "batches": count,
+        "costed": costed,
+        "status": (ESTIMATED if estimated else ACTUAL) if quantity else None,
+    }
 
 
 def _add_unit_costs(db: Session, org_id: UUID, out: dict, latest: dict, loaded: CostEngine) -> None:
@@ -366,6 +446,7 @@ def list_products(db: Session, org_id: UUID) -> list[dict]:
             "ready": detail["ready"],
             "materials_total": len(detail["materials"]),
             "materials_costed": sum(1 for m in detail["materials"] if m["costed"]),
+            "all_time": detail.get("all_time"),
             "unit_cost": detail.get("unit_cost"),
             "unit": detail.get("unit"),
             "unit_cost_status": detail.get("unit_cost_status"),
