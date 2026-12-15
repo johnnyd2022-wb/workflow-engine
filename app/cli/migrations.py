@@ -69,18 +69,10 @@ def migrate(init, upgrade, downgrade, revision, message, autogenerate):
 
 
 @click.command()
-def init_db():
-    """Initialize database (create tables)"""
-    from app.core.db import engine
-    from app.core.db.models.models import Base
-
-    click.echo("Creating database tables...")
-    try:
-        Base.metadata.create_all(bind=engine)
-        click.echo("✅ Database tables created successfully")
-    except Exception as e:
-        click.echo(f"❌ Failed to create database tables: {e}", err=True)
-        sys.exit(1)
+@click.pass_context
+def init_db(ctx):
+    """Initialize an empty database using the complete Alembic migration history."""
+    ctx.invoke(upgrade_db)
 
 
 @click.command()

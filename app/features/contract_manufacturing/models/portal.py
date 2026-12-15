@@ -103,6 +103,7 @@ class PortalPublication(TenantScoped, Base):
 class PortalDocument(TenantScoped, Base):
     __tablename__ = "contract_portal_documents"
     __table_args__ = (
+        UniqueConstraint("org_id", "order_id", "customer_id", "id", name="uq_portal_document_order_scope"),
         ForeignKeyConstraint(
             ["org_id", "order_id", "customer_id"],
             ["contract_orders.org_id", "contract_orders.id", "contract_orders.customer_id"],
