@@ -1,6 +1,6 @@
 """GL-P01b: goods back from a customer, kept apart from the credit note (money) and duty."""
 
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
@@ -14,6 +14,7 @@ from app.core.db.models.lot_hold import LotHold
 from app.core.db.models.stock_location import StockLocation
 from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
 from app.core.services import lot_holds
+from app.features.crm import sales_calendar
 from app.features.crm.models.product_mapping import ProductMapping
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from app.features.crm.models.sales_return import SalesReturn
@@ -232,7 +233,10 @@ def test_a_credit_only_line_cannot_also_have_goods_back(db, org, credited):
 # --- routes, pending list, audit --------------------------------------------------------------------
 
 
-def test_route_records_a_return_and_the_line_leaves_the_pending_list_when_covered(db, org, credited, app_client):
+def test_route_records_a_return_and_the_line_leaves_the_pending_list_when_covered(
+    db, org, credited, app_client, monkeypatch
+):
+    monkeypatch.setattr(sales_calendar, "utc_now", lambda: datetime(2026, 10, 31, 11, 30, tzinfo=UTC))
     line_id = str(credited["line"].id)
     pending = app_client.get("/api/crm/returns/pending").get_json()["items"]
     assert [i["line_id"] for i in pending] == [line_id]
@@ -248,6 +252,7 @@ def test_route_records_a_return_and_the_line_leaves_the_pending_list_when_covere
     )
     assert first.status_code == 201, first.get_json()
     assert first.get_json()["return"]["resulting_lot_id"] == str(credited["lot"].id)
+    assert first.get_json()["return"]["received_on"] == TODAY.isoformat()
     assert [i["line_id"] for i in app_client.get("/api/crm/returns/pending").get_json()["items"]] == [line_id]
 
     second = app_client.post(
@@ -255,6 +260,7 @@ def test_route_records_a_return_and_the_line_leaves_the_pending_list_when_covere
     )
     assert second.status_code == 201
     assert second.get_json()["return"]["on_hold"] is True
+    assert second.get_json()["return"]["received_on"] == "2026-11-01"
     assert app_client.get("/api/crm/returns/pending").get_json()["items"] == []
     assert (
         app_client.post(
