@@ -346,6 +346,9 @@
       detail.appendChild(el('p', 'cost-muted', 'Loading…'));
       get(API + '/readiness/' + encodeURIComponent(p.key)).then(function (d) {
         detail.replaceChildren();
+        if (p.all_time && p.all_time.costed < p.all_time.batches) {
+          detail.appendChild(el('p', 'cost-muted', 'The average excludes batches with missing or incomplete costs, or units that can’t be converted to the product unit.'));
+        }
         if (!d.materials.length) {
           detail.appendChild(el('p', 'cost-muted', d.basis === 'latest_batch'
             ? 'Its latest batch recorded no materials going in.'

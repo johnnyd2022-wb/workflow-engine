@@ -345,11 +345,19 @@ def test_average_is_distinct_from_latest_and_shows_partial_coverage(costs_page, 
         },
     }
     page.route("**/api/core/costing/readiness", lambda route: route.fulfill(json={"products": [product]}))
+    page.route(
+        "**/api/core/costing/readiness/output%3Agin",
+        lambda route: route.fulfill(json={"basis": "latest_batch", "materials": []}),
+    )
     page.goto(app_url + PAGE)
     average = page.locator(".co-average")
     expect(average).to_be_visible()
     expect(average).to_contain_text("7.00")
     expect(average).to_contain_text("(estimated)")
     expect(average).to_contain_text("2 of 3 batches included")
-    expect(page.locator(".co-row__head").filter(has=average)).to_contain_text("Latest batch")
+    expect(average).to_contain_text("Weighted by units produced")
+    row = page.locator(".co-row__head").filter(has=average)
+    expect(row).to_contain_text("Latest batch")
+    row.click()
+    expect(page.get_by_text("The average excludes batches with missing or incomplete costs")).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
