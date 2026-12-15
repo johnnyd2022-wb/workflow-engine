@@ -336,15 +336,15 @@ def test_ac38_platform_defaults_follow_the_ini():
 
 
 def test_ac38_code_default_is_off():
-    from app.utils.config_loader import config
+    from configparser import ConfigParser
 
-    original = config.getboolean
-    try:
-        config.getboolean = lambda section, key, fallback=False: fallback  # an ini without the keys
-        assert config.hub_switch_default("hub") is False
-        assert config.hub_switch_default("offers") is False
-    finally:
-        config.getboolean = original
+    from app.utils.config_loader import Config
+
+    # Exercise a real empty ini without binding a method on the process-wide config instance.
+    empty = Config.__new__(Config)
+    empty.config = ConfigParser()
+    assert empty.hub_switch_default("hub") is False
+    assert empty.hub_switch_default("offers") is False
 
 
 def test_ac38_org_override_beats_platform_default_both_ways(hub, monkeypatch):

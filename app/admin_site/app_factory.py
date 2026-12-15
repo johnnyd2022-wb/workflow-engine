@@ -5,11 +5,11 @@ from __future__ import annotations
 import os
 from datetime import timedelta
 
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, g, jsonify, request, send_from_directory
 from flask_wtf.csrf import CSRFProtect
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from app.admin_site import documents
+from app.admin_site import documents, passkeys
 from app.admin_site.auth import admin_auth_bp, limiter, require_admin
 from app.admin_site.routes import admin_bp
 from app.admin_site.settings import SESSION_HOURS, load_settings
@@ -61,6 +61,9 @@ def create_admin_app(settings=None) -> Flask:
     register_google_client(app, settings.google_client_id, settings.google_client_secret, settings.google_redirect_uri)
 
     app.before_request(require_admin)
+    passkeys.configure(app, settings.google_redirect_uri)
+    app.jinja_env.globals["admin_script_nonce"] = passkeys.script_nonce
+    app.register_blueprint(passkeys.bp)
     app.register_blueprint(admin_auth_bp)
     app.register_blueprint(admin_bp)
 
@@ -76,7 +79,10 @@ def create_admin_app(settings=None) -> Flask:
 
     @app.after_request
     def secure_response(response):
-        response.headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
+        policy = CONTENT_SECURITY_POLICY
+        if "admin_script_nonce" in g:
+            policy += f"; script-src 'nonce-{g.admin_script_nonce}'; connect-src 'self'"
+        response.headers["Content-Security-Policy"] = policy
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         # same-origin, not no-referrer: CSRF protection on HTTPS checks that a form post

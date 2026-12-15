@@ -64,3 +64,46 @@ turn sync off, never on.
 
 The worker never runs migrations. A deploy that fails to start it never fails the deploy; the app keeps queueing,
 and the next start drains the queue.
+
+## Optional Xero webhooks
+
+Xero can request an incremental sync when an invoice, contact or credit note changes. The
+hourly schedule remains the fallback. The web app never fetches a URL from a notification.
+It checks the signature over the original request bytes, resolves connected Xero tenant IDs
+and queues work in each matching organisation. Identical deliveries share a receipt in
+`api_idempotency_keys` and different notifications can share a waiting sync. Receipts contain
+a SHA-256 digest and response status. No payload or signing key is stored in them.
+
+The worker prunes webhook receipts older than 35 days once a day while scheduling is enabled.
+This covers [Xero's 24-hour retry and 31-day replay windows](https://developer.xero.com/documentation/guides/webhooks/overview/).
+An older delivery repeated after cleanup can request another incremental sync. The route limits
+each client IP to 120 requests per minute before reading the body. A malformed tenant ID skips
+that event only. Check `xero_webhook.invalid_tenant` for the count and
+`xero_sync.receipt_prune_failed` for a missed cleanup.
+
+1. Check that CRM and the sync worker are enabled and the worker is healthy. Start with test.
+2. In the matching [Xero developer app](https://developer.xero.com/documentation/guides/webhooks/overview/)
+   select Contacts, Invoices and Credit Notes. Supply its webhook signing key to the web app
+   deploy as a masked environment variable. Use `XERO_WEBHOOK_KEY_TEST` for test,
+   `XERO_WEBHOOK_KEY` for production or `XERO_WEBHOOK_KEY_LOCAL` for local development.
+   Each environment has a separate Xero app and key. The OAuth client secret is unrelated.
+3. Deploy the web app. With the key absent the endpoint returns 404. Before enabling delivery,
+   the founder adds only the intended host and exact path below to `public_paths` in
+   `terraform/cloudflare/main.tf`, reviews the plan and applies it. Both hosts already have
+   tunnel routes. Keep the rest of the site behind Access.
+
+   | Environment | Public path | Xero delivery URL |
+   |---|---|---|
+   | Test | `test.biz-e.app/webhooks/xero` | `https://test.biz-e.app/webhooks/xero` |
+   | Production | `biz-e.app/webhooks/xero` | `https://biz-e.app/webhooks/xero` |
+
+4. Start Xero's intent-to-receive check. Signed empty batches return 200 without setting a
+   cookie, invalid signatures return 401, and the endpoint accepts at most 1 MiB. Check for
+   `xero_sync.enqueued` or `xero_sync.coalesced` with `triggered_by=webhook` after a test change.
+   Verify a credit note change separately. [Xero's webhook schema](https://github.com/XeroAPI/Xero-OpenAPI/blob/master/xero-webhooks.yaml)
+   specifies `CREDITNOTE` for this category. Confirm that the app offers it and that the test
+   delivery queues a sync. Database failures roll back both receipt and request and return 503
+   for retry.
+5. To stop deliveries, disable webhooks at Xero and remove the public path and key. The sync
+   kill switch alone acknowledges valid events without queueing them. After re-enabling sync,
+   use Sync now to catch up.

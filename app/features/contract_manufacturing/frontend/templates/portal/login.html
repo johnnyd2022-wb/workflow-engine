@@ -5,4 +5,11 @@
 <label>Password<input type="password" name="password" required autocomplete="current-password">
 </label>
 <button type="submit">Sign in</button>
-</form>{% else %}<p>Open the portal sign-in link provided by your producer.</p>{% endif %}<p>To create an account or restore access, ask your producer for an invitation.</p>{% endblock %}
+</form>
+{% if passkeys_enabled %}
+<p data-key-site="portal" data-key-customer="{{ customer_key }}">
+  <button type="button" data-key-action="login" hidden>Sign in with a passkey</button>
+  <span data-key-error role="alert" hidden></span>
+</p>
+{% endif %}
+{% else %}<p>Open the portal sign-in link provided by your producer.</p>{% endif %}<p>To create an account or restore access, ask your producer for an invitation.</p>{% endblock %}

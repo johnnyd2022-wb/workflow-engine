@@ -478,6 +478,7 @@ class XeroInvoiceRepository:
             LineRevenue,
             _tax_inclusive,
             credit_line_amounts,
+            document_revenue,
             invoice_line_amounts,
         )
 
@@ -496,6 +497,7 @@ class XeroInvoiceRepository:
             self.db.query(
                 XeroInvoice.id.label("document_id"),
                 XeroInvoice.sub_total,
+                XeroInvoice.total_tax,
                 XeroInvoice.total,
                 XeroInvoice.currency_code,
                 XeroContact.id.label("contact_id"),
@@ -528,10 +530,18 @@ class XeroInvoiceRepository:
         for row in q.all():
             by_invoice.setdefault(row.document_id, []).append(row)
         for rows in by_invoice.values():
-            inclusive = _tax_inclusive(rows[0], rows)  # the invoice's lines are all here: date is per invoice
+            invoice = rows[0]
+            known = document_revenue(invoice.sub_total, invoice.total, invoice.total_tax) is not None
+            inclusive = _tax_inclusive(invoice, rows)  # the invoice's lines are all here: date is per invoice
             for row in rows:
                 ex_gst, inc_gst = invoice_line_amounts(row, inclusive)
-                add(row, ex_gst=ex_gst, inc_gst=inc_gst, currency=row.currency_code, quantity=row.quantity)
+                add(
+                    row,
+                    ex_gst=ex_gst if known else None,
+                    inc_gst=inc_gst,
+                    currency=row.currency_code,
+                    quantity=row.quantity,
+                )
 
         note_contact = (XeroContact.org_id == XeroCreditNote.org_id) & (
             XeroContact.xero_contact_id == XeroCreditNote.xero_contact_id
@@ -572,6 +582,8 @@ class XeroInvoiceRepository:
         for row in q.all():
             by_note.setdefault(row.document_id, []).append(row)
         for rows in by_note.values():
+            raw = rows[0].raw_fields or {}
+            known = document_revenue(raw.get("sub_total"), rows[0].note_total, raw.get("total_tax")) is not None
             current = {row.line_key: row.line_amount for row in rows}
             for row in rows:
                 ex_gst, inc_gst = credit_line_amounts(
@@ -588,7 +600,7 @@ class XeroInvoiceRepository:
                     item_code=row.item_code,
                     description=row.description,
                 )
-                add(line, ex_gst=ex_gst, inc_gst=inc_gst, currency=row.currency, credit=True)
+                add(line, ex_gst=ex_gst if known else None, inc_gst=inc_gst, currency=row.currency, credit=True)
         return groups
 
     def home_revenue(
