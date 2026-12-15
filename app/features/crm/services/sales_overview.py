@@ -42,7 +42,7 @@ def _month_starts(today: date) -> tuple[date, date, date]:
         "xero_invoice_line_items",
         "xero_invoices",
     ),
-    version=3,  # rankings ex GST in the base currency, with ranking_revenue (DR-A3-CUSTOMER-REVENUE)
+    version=4,  # omit line revenue for documents with unknown ex-GST totals
     requires=("sales.view",),
 )
 def sales_overview_analytics(session, org_id: UUID, *, today: date) -> dict:
