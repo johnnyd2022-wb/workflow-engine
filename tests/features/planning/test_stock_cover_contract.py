@@ -1,7 +1,7 @@
 """Production planning contract (spec .agents/specs/production-planning.md, design review P5).
 
 Worked examples for the stock-cover rules the spec states and no other test pinned: which lots
-count as stock on hand (X3: the planner's own rule, P4 still open; hold flags; inputs recorded on
+count as stock on hand (X3: the planner's own rule, P4 reviewed links; hold flags; inputs recorded on
 an unfinished step), what counts as ordered, a product with no sales in the window, and the lower
 clamp on the seasonal factor.
 """
@@ -15,7 +15,8 @@ from sqlalchemy import text
 
 from app.core.db.models.execution_step import ExecutionStep
 from app.core.db.repositories.execution_repo import ExecutionRepository
-from app.features.planning import forecast_service
+from app.features.planning import forecast_service, lot_links
+from app.features.planning.request_payloads import PlanningLotInput
 from tests.features.planning import test_demand_sources as sources
 
 flask_app = sources.flask_app
@@ -43,6 +44,17 @@ def test_ac_p8_on_hand_counts_only_usable_lots_made_as_that_output(db, demand_wo
 
     assert row["on_hand"] == "30"
     assert row["runs_out_on"] == (TODAY + timedelta(days=21)).isoformat()  # 30 at 10 a week
+
+    # A deliberate, revocable link counts the same lot without inventing its provenance.
+    assert lot_links.set_link(
+        db, org_id, legacy.id, PlanningLotInput(source_output_id=output_id, expected_output_id=None)
+    )
+    assert sources._cover(db, org_id)["products"][0]["on_hand"] == "530"
+    assert legacy.source_output_id is None
+    assert lot_links.set_link(
+        db, org_id, legacy.id, PlanningLotInput(source_output_id=None, expected_output_id=output_id)
+    )
+    assert sources._cover(db, org_id)["products"][0]["on_hand"] == "30"
 
 
 def test_ac_p5_no_sales_in_the_window_is_a_zero_rate_with_no_run_out_date(db, demand_world, sales):

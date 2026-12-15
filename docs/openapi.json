@@ -14735,6 +14735,223 @@
         }
       }
     },
+    "/api/core/planner/lot-links": {
+      "get": {
+        "operationId": "planning_review_lot_links",
+        "parameters": [
+          {
+            "description": "Selected planning site, defaulting to the main site.",
+            "in": "query",
+            "name": "site_id",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "lots": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "batch": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "quantity": {
+                            "type": "string"
+                          },
+                          "received": {
+                            "format": "date",
+                            "type": "string"
+                          },
+                          "source_output_id": {
+                            "format": "uuid",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "unit": {
+                            "type": "string"
+                          },
+                          "unlink_only": {
+                            "description": "A depleted or subsequently classified lot can only be unlinked.",
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "batch",
+                          "received",
+                          "quantity",
+                          "unit",
+                          "source_output_id",
+                          "unlink_only"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "outputs": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "process_name": {
+                            "type": "string"
+                          },
+                          "unit": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "unit",
+                          "process_name"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "lots",
+                    "outputs"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Producer-owned finished lots with existing planning links or available for linking, and published planning choices."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Review finished lots and existing planning links at one site",
+        "tags": [
+          "planning"
+        ],
+        "x-bize": {
+          "domain": "planning",
+          "mcp": false,
+          "permission": "production.view",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/core/planner/lot-links/{lot_id}": {
+      "post": {
+        "description": "Supply the currently reviewed expected_output_id (null for an unlinked lot), the new source_output_id (null to unlink) and an optional site_id. Does not change inventory provenance.",
+        "operationId": "planning_save_lot_link",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "lot_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "lot_id": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "source_output_id": {
+                      "format": "uuid",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "lot_id",
+                    "source_output_id"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The lot and the reviewed planning output, or null after unlinking."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Set or remove a planning-only output link for one finished lot",
+        "tags": [
+          "planning"
+        ],
+        "x-bize": {
+          "domain": "planning",
+          "mcp": false,
+          "permission": "production.record",
+          "schema_status": "documented"
+        }
+      }
+    },
     "/api/core/planner/material-assessments": {
       "get": {
         "operationId": "planning_get_material_assessment",

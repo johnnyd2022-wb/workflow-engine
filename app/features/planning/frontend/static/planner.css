@@ -108,3 +108,8 @@ html[data-spa-theme="dark"] #page-content .planner-row__note { color: #fdb022; }
   .planner-figures > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 2px 16px; }
   .planner-figures dd { grid-row: 1 / span 2; grid-column: 2; align-self: center; font-size: 24px; }
 }
+
+.planner-links { margin-bottom: 14px; }
+.planner-links form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 12px; align-items: end; }
+.planner-links label, .planner-links select { min-width: 0; max-width: 100%; }
+.planner-links select { display: block; width: 100%; min-height: 40px; }
