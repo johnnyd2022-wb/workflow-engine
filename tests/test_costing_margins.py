@@ -224,6 +224,44 @@ def test_ac46_units_with_no_lot_use_the_products_average_and_are_estimated(world
     assert D(row["cost"]) == D("50")
 
 
+@pytest.mark.parametrize(
+    "other_pack",
+    [
+        {"count": 6, "size": "200", "size_unit": "ml"},
+        {"count": 12, "size": "700", "size_unit": "ml"},
+        {"count": 6},
+        None,
+    ],
+)
+def test_mixed_pack_cost_is_unknown_until_allocated(world, db, other_pack):
+    other = world["lot"]("other", unit_cost="4")
+    other.extra_data = {"pack": other_pack}
+    sold = world["lot"]("sold", unit_cost="10")
+    sold.extra_data = {"pack": {"count": 6, "size": "700", "size_unit": "ml"}}
+    db.commit()
+    invoice = world["sell"]([("Wildflower Gin 700ml", 1, "40", "0")])
+
+    row = _row(world)
+    assert row["lines"][0]["unbatched_status"] == row["cost_status"] == "unknown"
+    assert row["cost"] is None and row["margin"] is None
+    assert row["revenue"] == "40.00"
+
+    world["allocate"](invoice, "l1", sold, 1)
+    row = _row(world)
+    assert row["cost_status"] == "actual" and row["cost"] == "10.00"
+
+
+def test_equivalent_pack_sizes_keep_the_quantity_weighted_average(world, db):
+    small = world["lot"]("A", unit_cost="4", qty=25)
+    small.extra_data = {"pack": {"count": 6, "size": "0.7", "size_unit": "l"}}
+    large = world["lot"]("B", unit_cost="10", qty=75)
+    large.extra_data = {"pack": {"count": 6, "size": "700", "size_unit": "ml"}}
+    db.commit()
+    world["sell"]([("Wildflower Gin 700ml", 1, "40", "0")])
+    row = _row(world)
+    assert row["cost_status"] == "estimated" and row["cost"] == "8.50"
+
+
 def test_unallocated_product_average_and_duty_ignore_same_name_raw_material(world, db):
     from app.core.db.repositories.inventory_repo import InventoryRepository
 

@@ -530,10 +530,17 @@ function crmOverview() {
     widgetSubtitle(widget) {
       if (widget.type === 'sales_trend') return 'Invoice revenue by month, ex GST';
       if (widget.type === 'task_board') return '';
-      if (widget.type === 'top_products') return 'Grouped by mapped product; expand to see Xero items';
-      if (widget.type === 'top_customers') return 'By total invoiced revenue';
+      if (widget.type === 'top_products') return `Revenue ex GST by mapped product; expand to see Xero items${this.notConvertedNote()}`;
+      if (widget.type === 'top_customers') return `By invoice revenue, ex GST${this.notConvertedNote()}`;
       if (widget.kind === 'custom') return this.customWidgetSubtitle(widget);
       return '';
+    },
+
+    // Rankings add only base-currency revenue; say how many documents in other currencies they left out.
+    notConvertedNote() {
+      const count = Number(this.overview?.ranking_revenue?.not_converted || 0);
+      if (!count) return '';
+      return ` · ${count} ${count === 1 ? 'document' : 'documents'} in another currency not included`;
     },
 
     customWidgetSubtitle(widget) {
