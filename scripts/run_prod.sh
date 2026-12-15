@@ -99,7 +99,7 @@ APP_ARGS=("${SECRET_ENV[@]}" -e VALKEY_PASSWORD "${BE_CACHE_ARGS[@]}"
     -v workflow-engine-prod-evidence:/data/evidence
     -v workflow-engine-prod-process-docs:/data/process_docs
 )
-deploy_app
+deploy_app -e XERO_WEBHOOK_KEY
 
 # The standalone Xero sync worker (spec .agents/specs/xero_sync.md): same image and environment, its own container.
 # Optional, as be-cache is: a failed start never fails the deploy or rolls the app back. prod.ini ships

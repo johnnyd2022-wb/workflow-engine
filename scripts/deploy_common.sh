@@ -80,6 +80,7 @@ backup_database() (
 
 deploy_app() {
     set -euo pipefail
+    local -a web_only_args=("$@")
     : "${IMAGE:?}" "${CONTAINER:?}" "${NETWORK:?}" "${APP_PORT:?}" "${PUBLISH_ADDRESS:?}"
     candidate_created=0
     old_moved=0
@@ -117,7 +118,7 @@ deploy_app() {
         local name=$1
         shift
         docker run -d --name "$name" "$@" --network "$NETWORK" \
-            "${APP_ARGS[@]}" \
+            "${APP_ARGS[@]}" "${web_only_args[@]}" \
             "$IMAGE" >/dev/null
     }
 
