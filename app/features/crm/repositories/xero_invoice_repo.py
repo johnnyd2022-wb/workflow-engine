@@ -12,6 +12,7 @@ from app.core.utils.time import utc_now
 from app.features.crm.models.xero_credit_note import XeroCreditNote
 from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
+from app.features.crm.sales_calendar import sales_today
 
 # The line fields a sync writes; compared even when an incoming line omits one (stored value vs None).
 _LINE_KEYS = (
@@ -984,9 +985,7 @@ class XeroInvoiceRepository:
             .all()
         )
 
-        from datetime import date
-
-        today = date.today()
+        today = sales_today()
 
         results = []
         for row in rows:

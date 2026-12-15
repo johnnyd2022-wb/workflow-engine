@@ -42,6 +42,7 @@ from app.features.crm.routes.crm_payloads import (
     UpdateMappingInput,
     UpdateTaskInput,
 )
+from app.features.crm.sales_calendar import sales_today
 from app.features.crm.services.crm_service import CRMService
 from app.features.crm.services.xero_api_client import XeroInsufficientScopeError, _extract_exception_error_message
 from app.features.crm.services.xero_oauth_service import XeroTokenExpiredError
@@ -416,8 +417,6 @@ def list_returnable_sale_lines(xero_invoice_id: str):
 @idempotent_write("customer_return")
 def record_customer_return():
     """GL-P01b: record what physically came back. Only this moves stock; a credit note never does."""
-    from datetime import date
-
     from app.features.crm.services.sales_returns import (
         ReturnConflictError,
         ReturnError,
@@ -440,7 +439,8 @@ def record_customer_return():
             if ids[key] is None:
                 return jsonify({"error": missing}), 404
     try:
-        received_on = date.fromisoformat(str(data.get("received_on") or date.today().isoformat()))
+        raw_received_on = data.get("received_on")
+        received_on = date.fromisoformat(str(raw_received_on)) if raw_received_on else sales_today()
     except ValueError:
         return jsonify({"error": "Received date must be YYYY-MM-DD"}), 400
     session = db_session()
@@ -895,7 +895,7 @@ def excise_months():
     org_id = UUID(g.org_id)
     return jsonify(
         {
-            "months": sales_excise.months(db_session(), org_id),
+            "months": sales_excise.months(db_session(), org_id, today=sales_today()),
             "sources": sales_excise._sources(db_session(), org_id),
             "rates_source": sales_excise.rates_source(),
         }
@@ -909,11 +909,12 @@ def excise_month():
 
     if (denied := _excise_guard()) is not None:
         return denied
+    today = sales_today()
     try:
-        start = sales_excise.parse_month(request.args.get("month") or date.today().strftime("%Y-%m"))
+        start = sales_excise.parse_month(request.args.get("month") or today.strftime("%Y-%m"))
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
-    return jsonify({"report": sales_excise.month_report(db_session(), UUID(g.org_id), start)}), 200
+    return jsonify({"report": sales_excise.month_report(db_session(), UUID(g.org_id), start, today=today)}), 200
 
 
 # ------------------------------------------------------------------
@@ -977,7 +978,7 @@ def rankings():
 
     if period_n:
         n = min(3650, max(1, _integer_query("period_n", 12)))
-        today = date.today()
+        today = sales_today()
         # Inclusive "last n <unit>" window ending today.
         end_date = today + timedelta(days=1)
         if period_unit == "days":
@@ -1015,7 +1016,7 @@ def rankings():
                 ) from None
     elif months:
         m = min(36, max(1, _integer_query("months", 12)))
-        today = date.today()
+        today = sales_today()
         current_month_start = today.replace(day=1)
         y = current_month_start.year
         mm = current_month_start.month - (m - 1)
