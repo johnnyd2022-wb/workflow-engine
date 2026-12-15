@@ -27,6 +27,7 @@ from app.core.db.models.task_board_lane import TaskBoardLane  # noqa: F401 - reg
 from app.core.db.repositories.organisation_repo import OrganisationRepository
 from app.core.db.repositories.user_repo import UserRepository
 from app.core.security.auth_service import AuthService
+from app.features.crm import sales_calendar
 from app.features.crm.sales_calendar import sales_today
 from tests.product_outputs import output_for
 
@@ -1539,11 +1540,35 @@ class TestCRMAnalyticsAPI:
             )
         )
 
+    @pytest.fixture
+    def auckland_november_start(self, monkeypatch):
+        monkeypatch.setattr(sales_calendar, "utc_now", lambda: datetime(2026, 10, 31, 11, 30, tzinfo=UTC))
+        return date(2026, 11, 1)
+
+    def test_overview_archives_completed_tasks_by_auckland_day(self, db, org, auckland_november_start):
+        from sqlalchemy import text
+
+        from app.features.crm.models.crm_task import CRMTask
+        from app.features.crm.services.crm_service import CRMService
+
+        service = CRMService(db)
+        service.update_traceability_config(org.id, {"task_done_archive_days": 7})
+        cutoff = auckland_november_start - timedelta(days=7)
+        midnight = datetime.combine(cutoff, datetime.min.time(), sales_calendar.SALES_TZ).astimezone(UTC)
+        db.execute(text("SET LOCAL TIME ZONE 'UTC'"))
+        for title, completed_at in [("At cutoff", midnight), ("Before cutoff", midnight - timedelta(minutes=1))]:
+            db.add(CRMTask(org_id=org.id, title=title, status="completed", completed_at=completed_at))
+        db.flush()
+
+        overview = service.get_overview(org.id)
+
+        assert [task["title"] for task in overview["overview_tasks"]] == ["At cutoff"]
+        assert overview["tasks_by_status"]["completed"] == 2
+
     @pytest.mark.parametrize("month", [1, 7])
     def test_contact_day_uses_nz_midnight(self, db, org, monkeypatch, month):
         from sqlalchemy import text
 
-        from app.features.crm import sales_calendar
         from app.features.crm.models.crm_task import CRMTask
         from app.features.crm.repositories.xero_contact_repo import XeroContactRepository
         from app.features.crm.services.crm_service import _serialise_last_contact
@@ -1882,10 +1907,12 @@ class TestCRMAnalyticsAPI:
         assert [(r["total"], r["invoice_count"]) for r in bounded["rankings"]] == [(100.0, 1)]
         assert [(r["total"], r["invoice_count"]) for r in open_ended["rankings"]] == [(1000.0, 2)]
 
-    def test_rankings_relative_windows_keep_today_and_drop_old_sales(self, app_client, db, org):
+    def test_rankings_relative_windows_keep_today_and_drop_old_sales(
+        self, app_client, db, org, auckland_november_start
+    ):
         contact = self._customer(db, org, "Recent")
-        self._invoice(db, org, contact, sales_today(), [("Gin", 1, 50)])
-        self._invoice(db, org, contact, sales_today() - timedelta(days=400), [("Gin", 1, 900)])
+        self._invoice(db, org, contact, auckland_november_start, [("Gin", 1, 50)])
+        self._invoice(db, org, contact, date(2026, 10, 24), [("Gin", 1, 900)])
         db.commit()
 
         for params in ({"months": 1}, {"period_n": 7, "period_unit": "days"}, {"period_n": 1, "period_unit": "weeks"}):
@@ -2022,11 +2049,11 @@ class TestCRMAnalyticsAPI:
         ]
         assert set(body) == {"monthly_sales"}
 
-    def test_monthly_sales_distinguishes_open_and_ended_calendar_months(self, app_client, db, org):
-        from datetime import timedelta
-
-        today = sales_today()
-        prior_month = today.replace(day=1) - timedelta(days=1)
+    def test_monthly_sales_distinguishes_open_and_ended_calendar_months(
+        self, app_client, db, org, auckland_november_start
+    ):
+        today = auckland_november_start
+        prior_month = today - timedelta(days=1)
         mine = self._customer(db, org, "Mine")
         self._invoice(db, org, mine, today, [("Gin", 1, 100)])
         self._invoice(db, org, mine, prior_month, [("Gin", 1, 200)])
