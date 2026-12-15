@@ -20,6 +20,7 @@ orgs supported, F10 GST rounded per line.
 from __future__ import annotations
 
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -75,6 +76,17 @@ class InvoiceNotFoundError(InvoiceError):
 
 class InvoiceConflictError(InvoiceError):
     status = 409
+
+
+@contextmanager
+def _returns_conflict():
+    """A return recorded after this action's own check (another connection) is a 409, not a 500."""
+    from app.features.crm.services.sales_traceability_service import ReturnedSaleLineError
+
+    try:
+        yield
+    except ReturnedSaleLineError as exc:
+        raise InvoiceConflictError(str(exc)) from None
 
 
 def sale_key(row_id: UUID) -> str:
@@ -467,13 +479,15 @@ class BizeInvoiceService:
                         "A customer return is recorded against a line you changed. Its product and "
                         "quantity can't change, and it can't be removed."
                     )
-                for key in sorted(changed):
-                    existing = traceability._line_allocations(org_id, invoice.xero_invoice_id, key)
-                    traceability._reverse_allocations(existing, invoice=invoice)
+                with _returns_conflict():
+                    for key in sorted(changed):
+                        existing = traceability._line_allocations(org_id, invoice.xero_invoice_id, key)
+                        traceability._reverse_allocations(existing, invoice=invoice)
             self._write_lines(invoice, lines)
         if approved:
             # The date or lines may have changed: match the invoice again (an unchanged line stays as it is).
-            summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice)
+            with _returns_conflict():
+                summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice)
         invoice.updated_at = utc_now()
         self._emit(
             invoice,
@@ -598,7 +612,8 @@ class BizeInvoiceService:
         invoice.amount_due = Decimal("0")
         self.db.flush()
         # Reconcile sees a sale no longer active and puts its stock back on the batches it came from.
-        summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice)
+        with _returns_conflict():
+            summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice)
         self._emit(invoice, "crm_invoice.voided", actor_id, matching=summary)
         self.db.commit()
         return invoice

@@ -1347,6 +1347,7 @@ def confirm_matching_line():
 @requires_permission("inventory.adjust")
 def assign_matching_line():
     from app.features.crm.services import bize_invoices
+    from app.features.crm.services.sales_traceability_service import ReturnedSaleLineError
     from app.features.xero_sync.services.org_lock import take_org_transaction_lock
 
     data = read_json(AssignMatchingLineInput).model_dump(mode="json", exclude_unset=True)
@@ -1361,6 +1362,9 @@ def assign_matching_line():
             UUID(g.org_id), invoice_id, line_key, data.get("picks") or [], site_id=data.get("site_id")
         )
         db_session.commit()
+    except ReturnedSaleLineError as e:
+        db_session.rollback()
+        return jsonify({"error": str(e)}), 409
     except ValueError as e:
         db_session.rollback()
         return jsonify({"error": str(e)}), 400

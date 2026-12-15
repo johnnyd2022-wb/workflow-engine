@@ -6,6 +6,7 @@
 4. An Idempotency-Key replays only for the same invoice (or customer) it was first used on.
 5. An org that disconnected Xero issues invoices in Biz-E.
 7. A line or invoice too large to store is a 400 that names it, not a database error.
+Then the re-review (1b, 2b) at the end of the file.
 """
 
 from __future__ import annotations
@@ -260,3 +261,156 @@ def test_a_line_or_invoice_too_large_to_store_is_a_400_naming_it(db, shop):
     assert resp.status_code == 400, resp.get_json()
     assert "total" in resp.get_json()["error"]
     assert db.query(XeroInvoice).filter(XeroInvoice.org_id == shop.org_id).count() == 0
+
+
+# --- re-review !845 (review-845b, 2026-12-16) ----------------------------------------------------
+# 1b. The return guard holds at the reversal boundary itself, so batch reassignment, a return that
+#     commits after an action's own check, and a person's "re-run matching" can't put the returned
+#     units back a second time.
+# 2b. A receipt saved before keys were bound to their record still replays for an identical retry.
+
+
+def test_reassigning_a_returned_line_to_another_batch_is_refused_and_void_stays_refused(db, shop):
+    invoice = _approve(shop, _draft(shop, lines=[_line(shop, quantity=3)])["id"])
+    _return_one(db, shop, invoice)
+    assert _stock(db, shop) == [D("3"), D("20")]
+    allocations = _allocations(db, shop.org_id)
+
+    resp = _assign(shop, invoice, shop.lots[1])
+
+    assert resp.status_code == 409, resp.get_json()
+    assert "return" in resp.get_json()["error"]
+    assert _stock(db, shop) == [D("3"), D("20")], "the batch the return names keeps its sale"
+    assert _allocations(db, shop.org_id) == allocations
+    assert shop.client.post(f"/api/crm/invoices/{invoice['id']}/void").status_code == 409
+    assert _stock(db, shop) == [D("3"), D("20")]
+
+
+def test_a_return_that_lands_after_the_voids_own_check_still_stops_the_void(db, shop, monkeypatch):
+    """The two-connection race: the return commits after void's up-front look. The reversal itself
+    looks again (under the allocation row lock record_return also takes) and refuses."""
+    invoice = _approve(shop, _draft(shop, lines=[_line(shop, quantity=3)])["id"])
+    _return_one(db, shop, invoice)
+    monkeypatch.setattr(bize_invoices.BizeInvoiceService, "_returned_keys", lambda self, invoice: set())
+
+    resp = shop.client.post(f"/api/crm/invoices/{invoice['id']}/void")
+
+    assert resp.status_code == 409, resp.get_json()
+    assert _stock(db, shop) == [D("3"), D("20")]
+    db.expire_all()
+    assert db.get(XeroInvoice, UUID(invoice["id"])).status == "AUTHORISED", "rolled back whole"
+
+
+def test_void_waits_for_a_return_being_recorded_and_then_refuses(db, shop):
+    """record_return holds the allocation row while it writes; void must wait for it, then see it."""
+    import threading
+
+    from sqlalchemy.orm import Session
+
+    invoice = _approve(shop, _draft(shop, lines=[_line(shop, quantity=3)])["id"])
+    allocation_id = (
+        db.query(SalesFifoAllocation.id)
+        .filter(
+            SalesFifoAllocation.org_id == shop.org_id, SalesFifoAllocation.xero_invoice_id == invoice["xero_invoice_id"]
+        )
+        .scalar()
+    )
+    other = Session(bind=db.get_bind())
+    result = {}
+    try:
+        sales_returns.record_return(
+            other,
+            shop.org_id,
+            None,
+            condition="resaleable",
+            quantity="1",
+            received_on=date.today(),
+            allocation_id=allocation_id,
+        )  # not committed yet: the row lock is held
+
+        def void():
+            with shop.app.app_context():
+                result["resp"] = shop.client.post(f"/api/crm/invoices/{invoice['id']}/void")
+
+        worker = threading.Thread(target=void)
+        worker.start()
+        worker.join(1.0)
+        assert worker.is_alive(), "void must wait on the allocation row the return holds"
+        other.commit()
+        worker.join(15)
+    finally:
+        other.close()
+    assert result["resp"].status_code == 409, result["resp"].get_json()
+    assert _stock(db, shop) == [D("3"), D("20")], "returned once, not twice"
+
+
+def test_rerun_matching_keeps_a_returned_line_and_still_rematches_the_other_line(db, shop):
+    from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
+
+    invoice = _approve(shop, _draft(shop, lines=[_line(shop, quantity=1), _line(shop, quantity=1)])["id"])
+    assert _stock(db, shop) == [D("3"), D("20")]
+    _return_one(db, shop, invoice)  # against the first line
+    assert _stock(db, shop) == [D("4"), D("20")]
+    returned_key = f"bize:{invoice['line_items'][0]['id']}"
+    returned_before = [a for a in _allocations(db, shop.org_id) if a[1] == returned_key]
+    db.expire_all()
+    mapping = db.get(type(shop.mapping), shop.mapping.id)
+    mapping.units_per_line = 2  # each line now needs 2 units: neither earlier match fits
+    db.commit()
+
+    summary = SalesTraceabilityService(db).reconcile_org(shop.org_id)
+    db.commit()
+
+    assert summary.get("kept_for_return") == 1, summary
+    assert [a for a in _allocations(db, shop.org_id) if a[1] == returned_key] == returned_before
+    assert _stock(db, shop) == [D("3"), D("20")], "the other line gave 1 back and took 2; the returned one stood"
+
+
+def test_rerun_matching_after_a_later_go_live_keeps_a_returned_sale_and_finishes(db, shop):
+    from app.core.db.models.organisation import Organisation
+    from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
+
+    invoice = _approve(shop, _draft(shop, lines=[_line(shop, quantity=2)])["id"])
+    _return_one(db, shop, invoice)
+    assert _stock(db, shop) == [D("4"), D("20")]
+    allocations = _allocations(db, shop.org_id)
+    db.get(Organisation, shop.org_id).go_live_date = date(2100, 1, 1)  # every sale is now "before go-live"
+    db.commit()
+
+    summary = SalesTraceabilityService(db).reconcile_org(shop.org_id)
+    db.commit()
+
+    assert summary.get("kept_for_return") == 1, summary
+    assert _stock(db, shop) == [D("4"), D("20")], "not put back on top of the return"
+    assert _allocations(db, shop.org_id) == allocations
+
+
+def test_a_receipt_saved_before_keys_were_bound_to_their_record_still_replays(db, shop):
+    import hashlib
+
+    from app.core.db.models.api_idempotency_key import ApiIdempotencyKey
+
+    first = _draft(shop, lines=[_line(shop, quantity=1)])
+    second = _draft(shop, lines=[_line(shop, quantity=1)])
+    key = {"Idempotency-Key": f"approve-{uuid4()}"}
+    approved = _approve(shop, first["id"], **key)
+    # Rewrite the receipt as the code before this change stored it: a hash of the body alone.
+    receipt = db.query(ApiIdempotencyKey).filter(ApiIdempotencyKey.org_id == shop.org_id).one()
+    receipt.payload_hash = hashlib.sha256(b"").hexdigest()
+    db.commit()
+
+    replay = shop.client.post(f"/api/crm/invoices/{first['id']}/approve", headers=key)
+    assert replay.status_code == 200, replay.get_json()
+    assert replay.headers.get("Idempotent-Replay") == "true"
+    assert replay.get_json()["invoice"]["id"] == approved["id"]
+
+    reused = shop.client.post(f"/api/crm/invoices/{second['id']}/approve", headers=key)
+    assert reused.status_code == 409, "an old receipt never replays for a record its reply doesn't name"
+    db.expire_all()
+    assert db.get(XeroInvoice, UUID(second["id"])).status == "DRAFT"
+
+    receipt = db.query(ApiIdempotencyKey).filter(ApiIdempotencyKey.org_id == shop.org_id).one()
+    receipt.response_json = '{"deleted": true}'
+    db.commit()
+    unnamed = shop.client.post(f"/api/crm/invoices/{first['id']}/approve", headers=key)
+    assert unnamed.status_code == 409, "a reply that names no record can't prove which one it was for"
