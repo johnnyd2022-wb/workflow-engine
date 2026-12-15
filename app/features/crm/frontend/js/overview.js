@@ -63,6 +63,9 @@ function crmOverview() {
       viewMode: 'table',
     },
     widgetDraftPreview: [],
+    widgetDraftNote: '',
+    widgetDraftQuery: '',
+    rankingNotes: {},
     widgetDraftLoading: false,
     widgetDraftError: null,
     showTopNModal: false,
@@ -527,6 +530,17 @@ function crmOverview() {
       this.persistWidgetLayout();
     },
 
+    customerRevenueNote(widget) {
+      if (widget.type === 'top_customers') {
+        return CRMAPI.customerRevenueNote(this.overview?.ranking_revenue, false, this.obfuscateSalesFigures);
+      }
+      return widget.kind === 'custom' ? (this.rankingNotes[widget.id] || '') : '';
+    },
+
+    periodNote(entity, revenue) {
+      return entity === 'products' ? '' : CRMAPI.customerRevenueNote(revenue, true, this.obfuscateSalesFigures);
+    },
+
     widgetSubtitle(widget) {
       if (widget.type === 'sales_trend') return 'Invoice revenue by month, ex GST';
       if (widget.type === 'task_board') return '';
@@ -705,6 +719,7 @@ function crmOverview() {
     },
 
     removeWidget(widgetId) {
+      delete this.rankingNotes[widgetId];
       this.widgetLayout = this.widgetLayout.filter((w) => w.id !== widgetId);
       this.persistWidgetLayout();
     },
@@ -720,6 +735,8 @@ function crmOverview() {
         periodUnit: 'months',
         viewMode: 'table',
       };
+      this.widgetDraftNote = '';
+      this.widgetDraftQuery = '';
       this.widgetDraftPreview = [];
       this.widgetDraftError = null;
       this.showWidgetModal = true;
@@ -741,11 +758,22 @@ function crmOverview() {
       };
     },
 
+    draftQuery() {
+      return JSON.stringify([this.draftParams(), this.widgetDraft.metric]);
+    },
+
     async previewWidget() {
+      const query = this.draftQuery();
+      this.widgetDraftQuery = '';
+      this.widgetDraftPreview = [];
+      this.widgetDraftNote = '';
       this.widgetDraftLoading = true;
       this.widgetDraftError = null;
       try {
         const data = await CRMAPI.getRankings(this.draftParams());
+        if (query !== this.draftQuery()) return;
+        this.widgetDraftQuery = query;
+        this.widgetDraftNote = this.periodNote(this.widgetDraft.entity, data?.revenue);
         this.widgetDraftPreview = this.transformRows(this.widgetDraft, data?.rankings || []);
       } catch (e) {
         this.widgetDraftError = e.message || 'Failed to load preview.';
@@ -765,7 +793,8 @@ function crmOverview() {
 
     async createWidgetFromDraft() {
       if (!this.widgetDraft.title.trim()) return;
-      if (!this.widgetDraftPreview.length) await this.previewWidget();
+      if (this.widgetDraftQuery !== this.draftQuery()) await this.previewWidget();
+      if (this.widgetDraftQuery !== this.draftQuery()) return;
       const id = `custom-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const widget = {
         id,
@@ -778,6 +807,7 @@ function crmOverview() {
         config: { ...this.widgetDraft },
         rows: this.widgetDraftPreview.slice(),
       };
+      this.rankingNotes[id] = this.widgetDraftNote;
       this.widgetLayout.push(widget);
       this.persistWidgetLayout();
       this.closeWidgetModal();
@@ -796,8 +826,10 @@ function crmOverview() {
             period_n: w.config?.periodN || 6,
             period_unit: w.config?.periodUnit || 'months',
           });
+          this.rankingNotes[w.id] = this.periodNote(w.config?.entity, data?.revenue);
           w.rows = this.transformRows(w.config || {}, data?.rankings || []);
         } catch (_) {
+          delete this.rankingNotes[w.id];
           w.rows = [];
         }
       }));
