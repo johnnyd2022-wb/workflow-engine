@@ -153,8 +153,10 @@ code path, the bug surface this feature should avoid). Table names stay (a renam
   - Partial unique index `(org_id, invoice_number) WHERE source = 'bize' AND invoice_number IS NOT NULL`.
 - `xero_invoice_line_items`
   - add `product_mapping_id uuid NULL` with composite FK `(org_id, product_mapping_id)` →
-    `product_mappings(org_id, id)` ON DELETE RESTRICT (uses `uq_product_mappings_org_id`; a line
-    can never point at another tenant's mapping).
+    `product_mappings(org_id, id)`, ON DELETE NO ACTION (checked at statement end; uses
+    `uq_product_mappings_org_id`; a line can never point at another tenant's mapping). A mapping on a
+    line still can't be deleted (the API answers 409 "turn it off instead"), and deleting a whole org
+    cascades to both tables without tripping over the order, which RESTRICT would.
   - Biz-E lines set `xero_line_item_id = 'bize:' || id` so FIFO line keys are stable under reorder
     and edits (an edited line keeps its id).
   - Room for an optional `invoice_item_id` (decision 5), added with the invoice-items task.
@@ -182,7 +184,9 @@ mapping directly when set and active (one change; all 8 callers then agree). The
 org's active mappings, plus each final product (`/api/crm/final-products`) that has none yet;
 choosing one of those creates an `exact` mapping with `xero_description_pattern` = the product name
 and `units_per_line = 1`. Free-text lines (freight, samples fee) have no product and count in
-revenue only, like an unmapped Xero line. Never show UUIDs; labels that collide are disambiguated.
+revenue only, like an unmapped Xero line, but are **never matched by their text**: a Biz-E line
+(its key starts `bize:`, or a report row's `source` is `bize`) with no `product_mapping_id` is
+unmapped in stock matching, manual assignment and every report, whatever its description says. Never show UUIDs; labels that collide are disambiguated.
 
 ### Lifecycle (`source='bize'`, `invoice_type='ACCREC'`)
 - **DRAFT**: editable (contact, dates, reference, lines). No number, no stock, not in any report
@@ -202,6 +206,17 @@ revenue only, like an unmapped Xero line. Never show UUIDs; labels that collide 
   is running, try again in a moment".
 - A user's "re-run matching" (`/api/crm/matching/run`) includes Biz-E rows (G8) and takes the same
   lock. The Xero sync's own reconcile does not (decision 1).
+- Manual batch assignment (`/api/crm/matching/assign`) takes the same lock and only matches an
+  active sale (AUTHORISED or PAID): never a draft (whose delete would leave the stock taken) or a
+  void (cross-review !845).
+- **Customer returns** (cross-review !845): a return recorded against a sale line already put its
+  units back. So void refuses (409) an invoice with any return recorded against its lines, and an
+  edit refuses (409) to change the product or quantity of, or remove, a line with a return, or to
+  change the date of an invoice with one. Other lines still edit and re-match.
+- **Retries**: an `Idempotency-Key` replays only for the same route target (invoice or customer id)
+  and body; the same key sent for another invoice is 409, never the first invoice's answer.
+- **Sizes**: a line over 10^12 (with GST) or an invoice over 10^13 is a 400 naming the line or the
+  total, before anything is written (money columns are `Numeric(18,4)`).
 - **Settings gate** (G2): approve returns 409 "Set up invoice details first" until
   `sales_invoice_settings` exists with `legal_name` and an explicit `gst_registered`, and
   `gst_number` when registered. Drafts don't need it.
@@ -219,7 +234,7 @@ revenue only, like an unmapped Xero line. Never show UUIDs; labels that collide 
 ### Routes (all under the `crm` blueprint, `idempotent_write` on every POST/PATCH)
 | Route | Permission |
 |---|---|
-| `POST /api/crm/customers/<contact_id>/invoices` (Biz-E when the org has no Xero connection; Xero draft otherwise, unchanged) | sales.record |
+| `POST /api/crm/customers/<contact_id>/invoices` (Biz-E when the org has no live Xero connection, including one that disconnected: `is_connected = false`; Xero draft otherwise, unchanged) | sales.record |
 | `PATCH /api/crm/invoices/<id>` (draft or approved; paid/void 409) | sales.record |
 | `DELETE /api/crm/invoices/<id>` (draft only) | sales.record |
 | `POST /api/crm/invoices/<id>/approve` | sales.invoice.approve |
@@ -233,8 +248,9 @@ revenue only, like an unmapped Xero line. Never show UUIDs; labels that collide 
 Every route is added to the `access_policy.py` route table explicitly (not left to `crm.*`).
 
 ### Money and GST
-- Amounts are entered and stored **GST exclusive** (`line_amount` ex GST, `tax_amount` per line,
-  `sub_total`, `total_tax`, `total`). `sales_sources._tax_inclusive` then reads them as exclusive,
+- Amounts are entered and stored **GST exclusive** (`line_amount` and `sub_total` ex GST,
+  `tax_amount` per line, `total_tax`); `total` is **GST inclusive** (`sub_total + total_tax`), as
+  Xero's is. `sales_sources._tax_inclusive` then reads them as exclusive,
   so `_ex_gst`, `document_revenue`, margins and rankings work unchanged.
 - Each line has GST or not (decision 2): `gst: true` stores `tax_type GST15` (15%), `false` stores
   `NONE`. GST rounded per line to the cent, half-up, `total_tax = sum of line tax` (F10). An org with
@@ -336,8 +352,8 @@ total less earlier credits (400) (ASSUMPTION, G7).
   unchanged keys; downgrade refuses while any Biz-E invoice exists.
 
 ## External surfaces
-- Xero Accounting API `POST Invoices` (and later `CreditNotes`), only via the xero_sync worker,
-  opt-in, existing OAuth tokens.
+- None to Xero: a Biz-E invoice or credit note is never sent to Xero (decision 1), so this adds no
+  Xero API call. The existing Xero sync (read-only toward Biz-E rows) is unchanged.
 - File upload: org logo (PNG/JPEG only, ≤ 512 KB, content-sniffed, served with
   `Content-Type` from the stored mime and `X-Content-Type-Options: nosniff`).
 - PDF generation from user-entered text (escape everything passed to reportlab `Paragraph`).
