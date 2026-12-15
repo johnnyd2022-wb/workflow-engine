@@ -6,8 +6,9 @@ code: app/features/crm/services/sales_sources.py (RevenueTotal), app/features/cr
   app/features/crm/services/{crm_service,home_sales,sales_overview,sales_trend}.py, app/features/crm/routes/api_routes.py
 assumptions:
   - This spec describes the code on origin/main at e5f8cb82 (8 Dec 2026), plus DR-A3-CUSTOMER-REVENUE
-    (customer breakdown, rankings, top products and a customer's months moved onto the rule; G1 and G2
-    closed). Where a figure doesn't follow the revenue rule, it is a "Known gap" with its wb id.
+    (customer breakdown, rankings, top products and a customer's months moved onto the rule, closing G1 and G2)
+    and DR-A3-TODAY-TZ (Auckland sales dates and task contact days, closing G3 and G4).
+    Where a figure doesn't follow the revenue rule, it is a "Known gap" with its wb id.
   - Revenue is ex GST in the base currency (X1, decided in !738). Converting foreign currency is
     not done: foreign documents are counted, never added.
   - The source of truth is the local copy of Xero (`xero_invoices`, `xero_invoice_line_items`,
@@ -62,10 +63,9 @@ October: `total` **130.00** (100 + 50 − 20), `invoice_count` 4 (INV-1, INV-2, 
 (115 + 57.50 + 500 + 230 − 23 − 57.50). The tests pin each row on its own (AC table).
 
 **Timezone and month edges.** An invoice dated 31 Oct is October revenue and one dated 1 Nov is
-November revenue, whether the server runs in UTC or NZ time. What can differ is **today**, and so
-which month is "this month". Each figure takes today from the server's `date.today()`. Production
-runs in NZ time, so today is the NZ date there. A UTC host is still on the previous day until
-12:00 or 13:00 NZ (Known gap G3).
+November revenue, whether the server runs in UTC or NZ time. Sales windows, monthly completion and contact age
+use the Pacific/Auckland calendar. Task timestamps are converted to that timezone before taking
+their date. Invoice dates stay as recorded.
 
 ### Figures that follow the rule
 
@@ -161,8 +161,6 @@ None of these may be called authoritative until fixed.
 
 | Gap | What the code does | wb |
 | --- | --- | --- |
-| **G3 "Today" on a non-NZ host** | Home works out its own day in NZ time (`_APP_TZ`), but `get_dashboard_overview`, monthly `period_complete` and contact `days_since_contact` use the process's `date.today()`. On a UTC host before 12:00/13:00 NZ on the 1st, Home's month revenue is last month's while its daily chart is this month's. Production runs in NZ time, so production is unaffected | DR-A3-TODAY-TZ |
-| **G4 Task day in the database timezone** | A task's contact day is `date(completed_at or created_at)` in the database session's timezone (UTC), so a task done at 08:00 NZ counts as the previous day | DR-A3-TODAY-TZ |
 | **G5 Monthly sales skips empty months** | A month with no documents has no row, so `months=12` can reach back more than 12 calendar months | none: display choice, recorded here |
 | **Foreign currency** | Never converted: a business that invoices abroad sees that revenue only as a count | L2 in the design review (deferred) |
 

@@ -179,7 +179,8 @@ operations:
     summary: Which products can be costed yet
     description: >-
       Each product with whether it is ready to cost (every declared material priced), how many of its
-      materials are costed, and its unit cost where ready. Use it to see what is blocking a cost.
+      materials are costed, and its latest unit cost where ready. This list also includes the all-time
+      average weighted by units originally produced, with batch coverage. The detail response omits this average.
     response:
       description: One row per product.
       schema:
@@ -192,7 +193,7 @@ operations:
             items:
               type: object
               additionalProperties: false
-              required: [key, name, ready, materials_total, materials_costed, unit_cost, unit, unit_cost_status]
+              required: [key, name, ready, materials_total, materials_costed, unit_cost, unit, unit_cost_status, all_time]
               properties:
                 key: {type: string, description: "The product key to pass to the readiness detail operation."}
                 name: {type: string}
@@ -202,9 +203,27 @@ operations:
                 unit_cost: {type: [string, "null"]}
                 unit: {type: [string, "null"]}
                 unit_cost_status: {type: [string, "null"]}
+                all_time:
+                  description: Weighted by original production quantity. Null without production history.
+                  oneOf:
+                    - {type: "null"}
+                    - type: object
+                      additionalProperties: false
+                      required: [unavailable]
+                      properties:
+                        unavailable: {const: true}
+                    - type: object
+                      additionalProperties: false
+                      required: [unit_cost, unit, batches, costed, status]
+                      properties:
+                        unit_cost: {type: [string, "null"]}
+                        unit: {type: [string, "null"]}
+                        batches: {type: integer, minimum: 0}
+                        costed: {type: integer, minimum: 0}
+                        status: {enum: [actual, estimated, null]}
       example:
         products:
-          - {key: dry-gin, name: Dry Gin, ready: false, materials_total: 5, materials_costed: 3, unit_cost: null, unit: bottle, unit_cost_status: null}
+          - {key: dry-gin, name: Dry Gin, ready: false, materials_total: 5, materials_costed: 3, unit_cost: null, unit: bottle, unit_cost_status: null, all_time: null}
     x-bize:
       kind: calculation
       mcp: true

@@ -1,7 +1,7 @@
 # Pulse, the platform's real-time service. Build from the repo root:
 #   docker build -f services/pulse/Dockerfile -t pulse services/pulse
 # Configuration is environment only; see services/pulse/README.md.
-FROM golang:1.27.4-bookworm AS build
+FROM golang:1.27.5-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download && go mod verify

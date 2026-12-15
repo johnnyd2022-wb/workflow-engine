@@ -193,7 +193,7 @@ cache_graph:
 # rule "Real time (Pulse)"); the browser side is pulse_e2e, because relevant_tests skips e2e.
 pulse_go:
   stage: test
-  image: golang:1.27.4-bookworm
+  image: golang:1.27.5-bookworm
   services:
     - name: postgres:16
       alias: postgres

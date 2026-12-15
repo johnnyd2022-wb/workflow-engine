@@ -61,6 +61,7 @@ html[data-spa-theme="dark"] #page-content .cost-error { color: #f97066; }
 #page-content .co-row__head:hover { background: var(--ui-surface-subtle); }
 #page-content .co-row__head:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: -2px; }
 #page-content .co-row__name { font-weight: 600; overflow-wrap: anywhere; }
+#page-content .co-row__name .co-average { display: block; font-weight: 400; margin: 4px 0 0; }
 #page-content .co-row__chevron { width: 8px; height: 8px; border-right: 2px solid var(--ui-text-muted); border-bottom: 2px solid var(--ui-text-muted);
   transform: rotate(45deg); justify-self: center; transition: transform .15s; }
 #page-content .co-row__head[aria-expanded="true"] .co-row__chevron { transform: rotate(-135deg); }

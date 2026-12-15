@@ -16,3 +16,9 @@ class PlanningDemandInput(JsonInput):
     quantity: Decimal = Field(gt=0, le=MAX_QUANTITY, decimal_places=4)
     due_date: date
     priority: int = Field(default=0, ge=0, le=100)
+
+
+class PlanningLotInput(JsonInput):
+    source_output_id: UUID | None
+    expected_output_id: UUID | None
+    site_id: UUID | None = None

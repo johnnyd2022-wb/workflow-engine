@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.db.column_values import assign_changed
 from app.core.utils.time import utc_now
 from app.features.crm.models.xero_contact import XeroContact
+from app.features.crm.sales_calendar import SALES_TZ, sales_today
 
 
 class XeroContactRepository:
@@ -125,12 +126,11 @@ class XeroContactRepository:
         dates in the future are not contact. Returns ``{contact_id: {"date", "source"}}`` for the
         customers that have any.
         """
-        from datetime import date
 
         from app.features.crm.models.crm_task import CRMTask
         from app.features.crm.models.xero_invoice import XeroInvoice
 
-        today = date.today()
+        today = sales_today()
         sales = self.db.query(XeroInvoice.contact_id, func.max(XeroInvoice.date)).filter(
             XeroInvoice.org_id == org_id,
             XeroInvoice.contact_id.isnot(None),
@@ -140,7 +140,7 @@ class XeroContactRepository:
         )
         from app.features.crm.repositories.crm_task_repo import visible_task_filter
 
-        task_day = func.date(func.coalesce(CRMTask.completed_at, CRMTask.created_at))
+        task_day = func.date(func.timezone(SALES_TZ.key, func.coalesce(CRMTask.completed_at, CRMTask.created_at)))
         tasks = self.db.query(CRMTask.contact_id, func.max(task_day)).filter(
             CRMTask.org_id == org_id,
             CRMTask.contact_id.isnot(None),
