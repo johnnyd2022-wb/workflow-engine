@@ -1,10 +1,20 @@
 """Only the producer chooses which stock signals are public to members."""
 
 import ast
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from app.core.db.models.execution_step import ExecutionStep
 from app.core.db.models.step import Step
+from app.core.db.repositories.execution_repo import ExecutionRepository
 from app.core.db.repositories.product_image_repo import ProductImageRepository
+from app.core.security.tenant_scope import tenant_scope
+from app.features.contract_manufacturing.models.orders import ContractCustomer
+from app.features.hub import core_bridge
+from app.features.hub.services.membership import Viewer
 from tests.costing_helpers import lot
 from tests.hub.conftest import offer_payload
 from tests.product_outputs import declare_output
@@ -65,8 +75,6 @@ def test_core_does_not_import_hub():
 
 
 def test_publisher_without_inventory_access(hub, monkeypatch):
-    from app.features.hub.services.membership import Viewer
-
     a = hub.login("a_staff")
     output = declare_output(hub.db, hub.orgs["a"].id, "Bottles")
     hub.db.commit()
@@ -80,17 +88,11 @@ def test_publisher_without_inventory_access(hub, monkeypatch):
     assert a.post("/api/hub/offers", json=body).status_code == 403
     assert a.patch(path, json={"title": "New title"}).status_code == 200
     assert a.patch(path, json={"stock_visibility": "exact"}).status_code == 403
+    assert a.patch(path, json={"product_output_id": None}).status_code == 200
+    assert a.patch(path, json={"product_output_id": str(output)}).status_code == 403
 
 
 def test_usable_stock_at_nz_midnight(hub, monkeypatch):
-    from datetime import UTC, date, datetime, timedelta
-
-    import pytest
-    import sqlalchemy as sa
-
-    from app.features.contract_manufacturing.models.orders import ContractCustomer
-    from app.features.hub import core_bridge
-
     db, org = hub.db, hub.orgs["a"].id
     a, b = hub.login("a_staff"), hub.login("b_staff")
     output = declare_output(db, org, "Bottles")
@@ -100,33 +102,53 @@ def test_usable_stock_at_nz_midnight(hub, monkeypatch):
     def bottles(name):
         return lot(db, org, name, 17, "bottles", inventory_type="final_product", source_output_id=output)
 
-    customer = ContractCustomer(org_id=org, name="Client")
-    db.add(customer)
-    db.flush()
-    # Customer-owned lots must be raw materials (ck_inventory_customer_raw).
-    probe = bottles("Producer stock")
-    table = probe.__table__
-    with (
-        pytest.raises(sa.exc.InternalError, match="Recorded stock title and receipt proof are immutable") as error,
-        db.begin_nested(),
-    ):
-        db.execute(
-            table.update().where(table.c.org_id == org, table.c.id == probe.id).values(contract_customer_id=customer.id)
-        )
-    assert error.value.orig.pgcode == "P0001"
-    probe.extra_data = {"library_stock": True}
     bottles("Expired").expiry_date = date(2026, 1, 1)
-    future = bottles("Not ready").id
+    bottles("Not ready").extra_data = {"ready_date_actual": (now + timedelta(hours=1)).isoformat()}
     usable = bottles("Available")
     usable.expiry_date = date(2026, 1, 2)
-    usable_id = usable.id
+    bottles("Library stock").extra_data = {"library_stock": True}
+    process_id = db.query(Step.process_id).filter_by(org_id=org).scalar()
+    execution = ExecutionRepository(db).create_execution(org, process_id, commit=False)
+    pending = db.query(ExecutionStep).filter_by(org_id=org, execution_id=execution.id).one()
+    pending.actual_inputs = [{"inventory_item_id": str(usable.id), "quantity": "3", "unit": "bottles"}]
     db.commit()
-
-    def dates(db, org_id, lots):
-        return {r.id: (now + timedelta(days=1) if r.id == future else None, True) for r in lots}
-
-    monkeypatch.setattr(core_bridge, "_ready_dates", dates)
-    monkeypatch.setattr(core_bridge, "_pending_inputs", lambda *_: {str(usable_id): [(3, "bottles")]})
     body = offer_payload(product_output_id=str(output), product_name="Bottles", stock_visibility="exact")
     path = "/api/hub/offers/" + a.post("/api/hub/offers", json=body).get_json()["id"]
+
+    now -= timedelta(seconds=1)
+    assert b.get(path).get_json()["quantity_available"] == 31
+    now += timedelta(seconds=1)
     assert b.get(path).get_json()["quantity_available"] == 14
+    now += timedelta(hours=1)
+    assert b.get(path).get_json()["quantity_available"] == 31
+
+
+def test_stock_query_excludes_customer_owned_lots(hub):
+    db, org = hub.db, hub.orgs["a"].id
+    output = declare_output(db, org, "Bottles")
+    customer = ContractCustomer(org_id=org, name="Client")
+    db.add(customer)
+    producer_stock = lot(
+        db, org, "Producer stock", 17, "bottles", inventory_type="final_product", source_output_id=output
+    )
+    customer_stock = lot(
+        db, org, "Customer stock", 30, "bottles", inventory_type="final_product", source_output_id=output
+    )
+    db.commit()
+
+    # The persistent table enforces raw-only customer stock. Use a transaction-local
+    # copy to exercise the adapter's independent ownership filter on a finished lot.
+    with Session(db.get_bind()) as stock_db, tenant_scope(org):
+        stock_db.execute(
+            text(
+                "CREATE TEMP TABLE inventory_items ON COMMIT DROP AS "
+                "SELECT * FROM public.inventory_items WHERE org_id = :org AND id IN (:producer, :customer)"
+            ),
+            {"org": org, "producer": producer_stock.id, "customer": customer_stock.id},
+        )
+        stock_db.execute(
+            text("UPDATE pg_temp.inventory_items SET contract_customer_id = :owner WHERE id = :lot"),
+            {"owner": customer.id, "lot": customer_stock.id},
+        )
+        products = core_bridge._products(stock_db, org)
+        assert core_bridge._available(stock_db, org, products)[output] == 17

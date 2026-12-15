@@ -4,7 +4,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "hub_product_001"
-down_revision = "site_passkeys_001"
+down_revision = "planning_lot_links_001"
 branch_labels = None
 depends_on = None
 
