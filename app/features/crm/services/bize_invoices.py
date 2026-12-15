@@ -150,6 +150,9 @@ class _Line:
     unit_amount: Decimal
     tax_type: str
     product_mapping_id: UUID | None
+    # The invoice item it was picked from (decision 5), and that item's code, kept on the line.
+    invoice_item_id: UUID | None = None
+    item_code: str | None = None
 
 
 def line_amounts(quantity: Decimal, unit_amount: Decimal, tax_type: str) -> tuple[Decimal, Decimal]:
@@ -209,17 +212,69 @@ class BizeInvoiceService:
 
     # parsing lines
 
-    def _parse_lines(self, org_id: UUID, rows: Any) -> list[_Line]:
+    def _items(self, org_id: UUID, rows: list, invoice: XeroInvoice | None) -> dict[int, Any]:
+        """The invoice item each line names (``invoice_item_id``), by line index. Only this org's
+        items; an archived one only on a line that already had it (an edit keeps it, a new line
+        can't pick it)."""
+        from app.features.crm.models.sales_invoice_item import SalesInvoiceItem
+
+        wanted = {
+            idx: _uuid(row.get("invoice_item_id"), f"line_items[{idx}].invoice_item_id")
+            for idx, row in enumerate(rows)
+            if isinstance(row, dict)
+        }
+        wanted = {idx: item_id for idx, item_id in wanted.items() if item_id is not None}
+        if not wanted:
+            return {}
+        found = {
+            item.id: item
+            for item in self.db.query(SalesInvoiceItem).filter(
+                SalesInvoiceItem.org_id == org_id, SalesInvoiceItem.id.in_(set(wanted.values()))
+            )
+        }
+        kept: dict[UUID, UUID | None] = {}
+        if invoice is not None:
+            kept = {row.id: row.invoice_item_id for row in self.lines(org_id, invoice.id)}
+        out = {}
+        for idx, item_id in wanted.items():
+            item = found.get(item_id)
+            if item is None:
+                # Another org's item, or one deleted: never say which.
+                logger.warning("access_denied", org_id=str(org_id), ref_kind="invoice_item_id", ref_id=str(item_id))
+                raise InvoiceError(f"line_items[{idx}]: item not found")
+            if item.archived_at is not None:
+                line_id = _uuid(rows[idx].get("id"), f"line_items[{idx}].id")
+                if line_id is None or kept.get(line_id) != item.id:
+                    raise InvoiceError(f"line_items[{idx}]: the item {item.code} is archived")
+            out[idx] = item
+        return out
+
+    def _parse_lines(self, org_id: UUID, rows: Any, invoice: XeroInvoice | None = None) -> list[_Line]:
+        """Validate the lines sent. A line naming an invoice item (``invoice_item_id``) takes from it
+        whatever it leaves blank: description, unit price, GST and product (decision 5)."""
         if not isinstance(rows, list) or not rows:
             raise InvoiceError("At least one line item is required")
         if len(rows) > MAX_LINES:
             raise InvoiceError(f"An invoice can have at most {MAX_LINES} lines")
         registered = self._gst_registered(org_id)
-        wanted_ids = set()
-        parsed: list[tuple[dict, UUID | None]] = []
         for idx, row in enumerate(rows):
             if not isinstance(row, dict):
                 raise InvoiceError(f"line_items[{idx}] must be an object")
+        items = self._items(org_id, rows, invoice)
+        wanted_ids = set()
+        parsed: list[tuple[dict, UUID | None]] = []
+        for idx, row in enumerate(rows):
+            item = items.get(idx)
+            if item is not None:
+                row = {**row}
+                if row.get("description") in (None, ""):
+                    row["description"] = item.description
+                if row.get("unit_amount") in (None, ""):
+                    row["unit_amount"] = str(item.unit_price)
+                if row.get("gst") is None:
+                    row["gst"] = bool(item.gst)
+                if row.get("product_mapping_id") in (None, ""):
+                    row["product_mapping_id"] = str(item.product_mapping_id) if item.product_mapping_id else None
             mapping_id = _uuid(row.get("product_mapping_id"), f"line_items[{idx}].product_mapping_id")
             _uuid(row.get("id"), f"line_items[{idx}].id")
             if mapping_id is not None:
@@ -247,6 +302,11 @@ class BizeInvoiceService:
                     logger.warning(
                         "access_denied", org_id=str(org_id), ref_kind="product_mapping_id", ref_id=str(mapping_id)
                     )
+                    if idx in items and items[idx].product_mapping_id == mapping_id:
+                        raise InvoiceError(
+                            f"line_items[{idx}]: the product of item {items[idx].code} is turned off. "
+                            "Choose another product for the line or the item."
+                        )
                     raise InvoiceError(f"line_items[{idx}]: product not found")
             description = _text(row.get("description"), f"line_items[{idx}].description", 4000)
             if description is None and mapping is not None:
@@ -272,6 +332,8 @@ class BizeInvoiceService:
                     unit_amount,
                     tax_type,
                     mapping_id,
+                    items[idx].id if idx in items else None,
+                    items[idx].code if idx in items else None,
                 )
             )
         return out
@@ -298,6 +360,8 @@ class BizeInvoiceService:
             amount, tax = line_amounts(line.quantity, line.unit_amount, line.tax_type)
             values = {
                 "product_mapping_id": line.product_mapping_id,
+                "invoice_item_id": line.invoice_item_id,
+                "item_code": line.item_code,
                 "description": line.description,
                 "quantity": line.quantity,
                 "unit_amount": line.unit_amount,
@@ -442,7 +506,7 @@ class BizeInvoiceService:
             raise InvoiceError("due_date can't be before invoice_date")
         summary: dict = {}
         if "line_items" in data:
-            lines = self._parse_lines(org_id, data.get("line_items"))
+            lines = self._parse_lines(org_id, data.get("line_items"), invoice)
             if approved:
                 traceability = SalesTraceabilityService(self.db)
                 for key in sorted(self._changed_keys(invoice, lines)):

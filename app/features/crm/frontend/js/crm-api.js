@@ -214,6 +214,11 @@ window.CRMAPI = (function () {
   async function createProductMappings(data)  { return request('/product-mappings/bulk', { method: 'POST', body: data }); }
   async function updateProductMapping(id, data){ return request(`/product-mappings/${id}`, { method: 'PUT', body: data }); }
   async function deleteProductMapping(id)     { return request(`/product-mappings/${id}`, { method: 'DELETE' }); }
+  // Invoice items (Sales settings): code, description, unit price, GST, optional product.
+  async function getInvoiceItems(includeArchived = false) { return request(`/invoice-items${includeArchived ? '?include_archived=1' : ''}`); }
+  async function createInvoiceItem(data)      { return request('/invoice-items', { method: 'POST', body: data }); }
+  async function updateInvoiceItem(id, data)  { return request(`/invoice-items/${id}`, { method: 'PATCH', body: data }); }
+  async function deleteInvoiceItem(id)        { return request(`/invoice-items/${id}`, { method: 'DELETE' }); }
 
   return {
     request, csrfToken, navigate,
@@ -223,5 +228,6 @@ window.CRMAPI = (function () {
     getTasks, createTask, updateTask, deleteTask, getTaskLanes, createTaskLane, updateTaskLane, reorderTaskLanes, deleteTaskLane, assignTaskLane,
     customerRevenueNote, getMonthlySales, getCustomerBreakdown, getProductSalesByStore, getRankings, getChurnRisk, getCustomerContact, getOverview, getPendingReturns, recordCreditNoteLineNoReturn, recordCustomerReturn, getReturnPlaces, getCustomerReturns, getReturnableSaleLines, getTraceabilityConfig, updateTraceabilityConfig, getOrgUsers,
     getProductMappings, getFinalProducts, createProductMapping, createProductMappings, updateProductMapping, deleteProductMapping,
+    getInvoiceItems, createInvoiceItem, updateInvoiceItem, deleteInvoiceItem,
   };
 })();

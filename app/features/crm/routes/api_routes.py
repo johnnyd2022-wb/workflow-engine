@@ -726,6 +726,72 @@ def update_invoice_settings():
     return _bize_invoice_call(lambda svc: {"settings": serialise_settings(svc.update_settings(org_id, data))})
 
 
+# --- invoice items (spec sales_without_xero, decision 5, SALES-NX-ITEMS) ---------------------------
+
+
+def _invoice_item_call(action, status: int = 200):
+    """Run one invoice-item action; its InvoiceError becomes the answer (404/409/400), rolled back."""
+    from app.features.crm.services.bize_invoices import InvoiceError
+    from app.features.crm.services.invoice_items import InvoiceItemService
+
+    session = db_session()
+    try:
+        body = action(InvoiceItemService(session))
+    except InvoiceError as exc:
+        session.rollback()
+        return jsonify({"error": exc.message}), exc.status
+    except Exception:
+        session.rollback()
+        raise
+    return jsonify(body), status
+
+
+@api_bp.route("/api/crm/invoice-items", methods=["GET"])
+@requires_auth
+def list_invoice_items():
+    """The org's invoice items, by code. ``?include_archived=1`` adds the archived ones."""
+    include_archived = request.args.get("include_archived", "").lower() in {"1", "true", "yes"}
+    org_id = UUID(g.org_id)
+    return _invoice_item_call(lambda svc: {"items": svc.list(org_id, include_archived=include_archived)})
+
+
+@api_bp.route("/api/crm/invoice-items", methods=["POST"])
+@requires_auth
+@idempotent_write("crm_invoice_item_create")
+def create_invoice_item():
+    data = read_json(ServicePayload).model_dump()
+    org_id = UUID(g.org_id)
+    return _invoice_item_call(lambda svc: {"item": svc.serialise(svc.create(org_id, data, _actor()))}, 201)
+
+
+@api_bp.route("/api/crm/invoice-items/<item_id>", methods=["PATCH"])
+@requires_auth
+@idempotent_write("crm_invoice_item_update")
+def update_invoice_item(item_id: str):
+    item_uuid = _uuid_or_none(item_id)
+    if item_uuid is None:
+        return jsonify({"error": "Item not found"}), 404
+    data = read_json(ServicePayload).model_dump()
+    org_id = UUID(g.org_id)
+    return _invoice_item_call(lambda svc: {"item": svc.serialise(svc.update(org_id, item_uuid, data, _actor()))})
+
+
+@api_bp.route("/api/crm/invoice-items/<item_id>", methods=["DELETE"])
+@requires_auth
+def delete_invoice_item(item_id: str):
+    """Delete an item no invoice has; an item on an invoice is archived instead (``archived: true``)."""
+    item_uuid = _uuid_or_none(item_id)
+    if item_uuid is None:
+        return jsonify({"error": "Item not found"}), 404
+    org_id = UUID(g.org_id)
+
+    def action(svc):
+        item, archived = svc.delete(org_id, item_uuid, _actor())
+        return {"deleted": not archived, "archived": archived, "item": svc.serialise(item) if item else None}
+
+    return _invoice_item_call(action)
+
+
 @api_bp.route("/api/crm/invoices/<invoice_id>/pdf", methods=["GET"])
 @requires_auth
 def get_invoice_pdf(invoice_id: str):
@@ -1477,7 +1543,7 @@ def delete_mapping(mapping_id: str):
         ok = _crm_service().delete_mapping(mapping_uuid, org_id)
     except MappingInUseError:
         db_session.rollback()
-        return jsonify({"error": "This product is on invoices issued in Biz-E. Turn it off instead."}), 409
+        return jsonify({"error": "This product is on Biz-E invoices or invoice items. Turn it off instead."}), 409
     if not ok:
         return jsonify({"error": "Mapping not found"}), 404
     return jsonify({"ok": True}), 200
