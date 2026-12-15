@@ -37,6 +37,7 @@ from app.features.crm.models.xero_credit_note import XeroCreditNote
 from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
 from app.features.crm.models.sales_return import SalesReturn
 from app.features.crm.models.sales_invoice import SalesInvoiceSettings  # noqa: F401
+from app.features.crm.models.sales_invoice_routing import SalesInvoiceRouting  # noqa: F401
 from app.features.recalls.models import Recall, RecallContact
 from app.features.crm.models.xero_sync_job import XeroSyncJob
 from app.features.xero_sync.models import XeroSyncHeartbeat, XeroSyncRequest  # noqa: F401

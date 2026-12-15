@@ -566,15 +566,27 @@ def get_org_line_item_descriptions():
 @requires_auth
 @idempotent_write("crm_invoice_create")
 def create_customer_invoice(contact_id: str):
-    from app.features.crm.services.bize_invoices import issues_in_bize
+    """Create a draft invoice where the org issues invoices (founder decision 9): Biz-E or Xero.
+
+    Send ``destination`` (from ``GET /api/crm/invoice-destination``) so a change since the page opened
+    is refused (409 ``invoice_destination_changed``), not issued somewhere unexpected."""
+    from app.features.crm.services import invoice_routing
 
     org_id = UUID(g.org_id)
     contact_uuid = _uuid_or_none(contact_id)
     if contact_uuid is None:
         return jsonify({"error": "Customer not found"}), 404
     data = read_json(ServicePayload).model_dump()
-    if issues_in_bize(db_session(), org_id):
-        # No Xero connection: the invoice is issued in Biz-E (spec sales_without_xero; F5 pending).
+    expected = data.pop("destination", None)
+    try:
+        destination = invoice_routing.check_create(
+            db_session(), org_id, contact_uuid, expected, can_manage=_can_manage_sales()
+        )
+    except invoice_routing.DestinationError as exc:
+        db_session().rollback()
+        return jsonify(exc.body()), exc.status
+    if destination == invoice_routing.BIZE:
+        # Issued in Biz-E: no Xero connection, or the org chose Biz-E (decision 9).
         return _bize_invoice_call(
             lambda svc: _bize_invoice_body(svc.create_draft(org_id, contact_uuid, data, _actor())), 201
         )
@@ -724,6 +736,52 @@ def update_invoice_settings():
     data = read_json(ServicePayload).model_dump()
     org_id = UUID(g.org_id)
     return _bize_invoice_call(lambda svc: {"settings": serialise_settings(svc.update_settings(org_id, data))})
+
+
+def _can_manage_sales() -> bool:
+    from app.core.security.access_policy import has_permission
+
+    return has_permission(getattr(g, "current_user", None), "sales.manage")
+
+
+@api_bp.route("/api/crm/invoice-destination", methods=["GET"])
+@requires_auth
+def get_invoice_destination():
+    """Where new invoices are issued (Xero or Biz-E), why, and the choices. With ``customer_id``,
+    also whether that customer must be linked to a Xero contact first (founder decision 9)."""
+    from app.features.crm.services import invoice_routing
+
+    org_id = UUID(g.org_id)
+    contact_uuid = None
+    raw = (request.args.get("customer_id") or "").strip()
+    if raw:
+        contact_uuid = _uuid_or_none(raw)
+        if contact_uuid is None:
+            return jsonify({"error": "Customer not found"}), 404
+    state = invoice_routing.describe(db_session(), org_id, contact_id=contact_uuid, can_manage=_can_manage_sales())
+    if contact_uuid is not None and state.get("customer") is None:
+        return jsonify({"error": "Customer not found"}), 404
+    return jsonify({"destination": state}), 200
+
+
+@api_bp.route("/api/crm/invoice-destination", methods=["PUT"])
+@requires_auth
+def update_invoice_destination():
+    """Choose where new invoices are issued: ``{"issue_invoices_in": "xero" | "bize" | null}`` (null is
+    the default). Needs sales.manage. Existing invoices are never changed."""
+    from app.features.crm.services import invoice_routing
+
+    data = read_json(ServicePayload).model_dump()
+    if "issue_invoices_in" not in data:
+        return jsonify({"error": "issue_invoices_in is required"}), 400
+    org_id = UUID(g.org_id)
+    session = db_session()
+    try:
+        invoice_routing.set_preference(session, org_id, data.get("issue_invoices_in"), _actor())
+    except invoice_routing.DestinationError as exc:
+        session.rollback()
+        return jsonify(exc.body()), exc.status
+    return jsonify({"destination": invoice_routing.describe(session, org_id, can_manage=True)}), 200
 
 
 @api_bp.route("/api/crm/invoices/<invoice_id>/pdf", methods=["GET"])

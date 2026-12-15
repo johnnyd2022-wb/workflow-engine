@@ -19312,6 +19312,7 @@
         }
       },
       "post": {
+        "description": "Send ``destination`` (from ``GET /api/crm/invoice-destination``) so a change since the page opened\nis refused (409 ``invoice_destination_changed``), not issued somewhere unexpected.",
         "operationId": "crm_crm_api_create_customer_invoice",
         "parameters": [
           {
@@ -19661,6 +19662,397 @@
         }
       }
     },
+    "/api/crm/invoice-destination": {
+      "get": {
+        "description": "Whether \"New invoice\" creates a Xero draft or a Biz-E invoice, and why (founder decision 9). The org's choice applies; with none, Xero while Xero is connected and Biz-E otherwise. Expired Xero credentials keep Xero as the destination and set xero_reconnect_required. With customer_id, also whether that customer exists only in Biz-E and so must be linked to a Xero contact before a Xero invoice.",
+        "operationId": "crm_crm_api_get_invoice_destination",
+        "parameters": [
+          {
+            "description": "A customer of this organisation; adds the customer block.",
+            "in": "query",
+            "name": "customer_id",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "destination": {
+                    "can_change": true,
+                    "choices": [
+                      "xero",
+                      "bize"
+                    ],
+                    "default": "xero",
+                    "issue_invoices_in": "xero",
+                    "open_bize_drafts": 0,
+                    "preference": null,
+                    "reason": "default_connected",
+                    "xero_connected": true,
+                    "xero_reconnect_required": false
+                  }
+                },
+                "schema": {
+                  "properties": {
+                    "destination": {
+                      "properties": {
+                        "can_change": {
+                          "description": "The caller holds sales.manage.",
+                          "type": "boolean"
+                        },
+                        "choices": {
+                          "items": {
+                            "enum": [
+                              "xero",
+                              "bize"
+                            ],
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "customer": {
+                          "properties": {
+                            "actions": {
+                              "items": {
+                                "additionalProperties": true,
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "code": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            "link_required": {
+                              "type": "boolean"
+                            },
+                            "message": {
+                              "type": "string"
+                            }
+                          },
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "default": {
+                          "enum": [
+                            "xero",
+                            "bize"
+                          ],
+                          "type": "string"
+                        },
+                        "issue_invoices_in": {
+                          "description": "Where the next invoice is issued.",
+                          "enum": [
+                            "xero",
+                            "bize"
+                          ],
+                          "type": "string"
+                        },
+                        "open_bize_drafts": {
+                          "description": "Biz-E drafts already started; they stay in Biz-E.",
+                          "type": "integer"
+                        },
+                        "preference": {
+                          "description": "The org's choice; null is the default.",
+                          "enum": [
+                            "xero",
+                            "bize",
+                            null
+                          ],
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "reason": {
+                          "enum": [
+                            "preference",
+                            "default_connected",
+                            "xero_not_connected"
+                          ],
+                          "type": "string"
+                        },
+                        "xero_connected": {
+                          "type": "boolean"
+                        },
+                        "xero_reconnect_required": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "issue_invoices_in",
+                        "preference",
+                        "default",
+                        "reason",
+                        "xero_connected",
+                        "choices",
+                        "can_change"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "destination"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The destination state."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "See where new invoices are issued",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.view",
+          "schema_status": "documented"
+        }
+      },
+      "put": {
+        "description": "Set issue_invoices_in to xero, bize, or null for the default. Needs sales.manage. Xero can only be chosen while Xero is connected (409 xero_not_connected). Only new invoices are affected; no existing invoice changes.",
+        "operationId": "crm_crm_api_update_invoice_destination",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "destination": {
+                      "properties": {
+                        "can_change": {
+                          "description": "The caller holds sales.manage.",
+                          "type": "boolean"
+                        },
+                        "choices": {
+                          "items": {
+                            "enum": [
+                              "xero",
+                              "bize"
+                            ],
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "customer": {
+                          "properties": {
+                            "actions": {
+                              "items": {
+                                "additionalProperties": true,
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "code": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            "link_required": {
+                              "type": "boolean"
+                            },
+                            "message": {
+                              "type": "string"
+                            }
+                          },
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "default": {
+                          "enum": [
+                            "xero",
+                            "bize"
+                          ],
+                          "type": "string"
+                        },
+                        "issue_invoices_in": {
+                          "description": "Where the next invoice is issued.",
+                          "enum": [
+                            "xero",
+                            "bize"
+                          ],
+                          "type": "string"
+                        },
+                        "open_bize_drafts": {
+                          "description": "Biz-E drafts already started; they stay in Biz-E.",
+                          "type": "integer"
+                        },
+                        "preference": {
+                          "description": "The org's choice; null is the default.",
+                          "enum": [
+                            "xero",
+                            "bize",
+                            null
+                          ],
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "reason": {
+                          "enum": [
+                            "preference",
+                            "default_connected",
+                            "xero_not_connected"
+                          ],
+                          "type": "string"
+                        },
+                        "xero_connected": {
+                          "type": "boolean"
+                        },
+                        "xero_reconnect_required": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "issue_invoices_in",
+                        "preference",
+                        "default",
+                        "reason",
+                        "xero_connected",
+                        "choices",
+                        "can_change"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "destination"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The destination state after the change."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Choose where new invoices are issued",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.manage",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/crm/invoice-settings": {
+      "get": {
+        "operationId": "crm_crm_api_get_invoice_settings",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request succeeded. The response body is not described yet."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.view",
+          "schema_status": "skeleton"
+        }
+      },
+      "put": {
+        "operationId": "crm_crm_api_update_invoice_settings",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request succeeded. The response body is not described yet."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.manage",
+          "schema_status": "skeleton"
+        }
+      }
+    },
     "/api/crm/invoices": {
       "get": {
         "description": "The organisation's Xero invoices with their line items, newest first, optionally only this month's or only those still outstanding. Money here is Xero's, in its currency, as numbers. To find which stock a sale took, use the to-sale trace on a lot. Only for organisations with sales (Xero) connected.",
@@ -19928,6 +20320,213 @@
         }
       }
     },
+    "/api/crm/invoices/{invoice_id}": {
+      "delete": {
+        "operationId": "crm_crm_api_delete_invoice",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "invoice_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request succeeded. The response body is not described yet."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.record",
+          "schema_status": "skeleton"
+        }
+      },
+      "get": {
+        "operationId": "crm_crm_api_get_invoice",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "invoice_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request succeeded. The response body is not described yet."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.view",
+          "schema_status": "skeleton"
+        }
+      },
+      "patch": {
+        "operationId": "crm_crm_api_update_invoice",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "invoice_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request succeeded. The response body is not described yet."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.record",
+          "schema_status": "skeleton"
+        }
+      }
+    },
+    "/api/crm/invoices/{invoice_id}/approve": {
+      "post": {
+        "description": "Needs sales.invoice.approve (founder decision 7).",
+        "operationId": "crm_crm_api_approve_invoice",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "invoice_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request succeeded. The response body is not described yet."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Number the draft and take its stock.",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.invoice.approve",
+          "schema_status": "skeleton"
+        }
+      }
+    },
+    "/api/crm/invoices/{invoice_id}/mark-paid": {
+      "post": {
+        "operationId": "crm_crm_api_mark_invoice_paid",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "invoice_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request succeeded. The response body is not described yet."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Founder decision 4: paid is marked by hand, confirmed, and the invoice is read-only after.",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.record",
+          "schema_status": "skeleton"
+        }
+      }
+    },
     "/api/crm/invoices/{invoice_id}/pdf": {
       "get": {
         "operationId": "crm_crm_api_get_invoice_pdf",
@@ -20050,6 +20649,48 @@
           "feature": "crm",
           "mcp": false,
           "permission": "sales.view",
+          "schema_status": "skeleton"
+        }
+      }
+    },
+    "/api/crm/invoices/{invoice_id}/void": {
+      "post": {
+        "operationId": "crm_crm_api_void_invoice",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "invoice_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request succeeded. The response body is not described yet."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.record",
           "schema_status": "skeleton"
         }
       }

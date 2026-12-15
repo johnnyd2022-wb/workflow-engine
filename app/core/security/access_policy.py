@@ -484,6 +484,9 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("crm.crm_api.mark_invoice_paid", None, "sales.record"),
     ("crm.crm_api.get_invoice_settings", _READ, "sales.view"),
     ("crm.crm_api.update_invoice_settings", None, "sales.manage"),
+    # Where new invoices are issued (founder decision 9, SALES-NX-ROUTING): changing it needs manage.
+    ("crm.crm_api.get_invoice_destination", _READ, "sales.view"),
+    ("crm.crm_api.update_invoice_destination", None, "sales.manage"),
     ("tastings.*", _READ, "sales.view"),
     ("tastings.*", None, "sales.record"),
     ("crm.*", _READ, "sales.view"),

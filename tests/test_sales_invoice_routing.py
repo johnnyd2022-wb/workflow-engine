@@ -1,0 +1,412 @@
+"""Where new invoices are issued: Xero or Biz-E (founder decision 9, SALES-NX-ROUTING).
+
+Every request goes through the real routes and access policy. Xero is never called: building a Xero
+API client fails the test (``xero_calls``), and the Xero-draft path is a recording stand-in for
+``CRMService.create_customer_invoice`` that answers like Xero would, or fails like an expired
+connection or an outage.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from uuid import uuid4
+
+import pytest
+import requests
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+
+from app.core.db.models.entity_event import EntityEvent
+from app.core.db.models.user import UserRole
+from app.core.utils.time import utc_now
+from app.features.crm.models.sales_invoice_routing import SalesInvoiceRouting
+from app.features.crm.models.xero_contact import XeroContact
+from app.features.crm.models.xero_invoice import XeroInvoice
+from app.features.crm.models.xero_oauth_token import XeroOAuthToken
+from app.features.crm.models.xero_tenant import XeroTenant
+from app.features.crm.services import bize_invoices, invoice_routing
+from app.features.crm.services.crm_service import CRMService
+from app.features.crm.services.xero_oauth_service import XeroTokenExpiredError
+from tests import test_sales_bize_invoices as invoices
+from tests.costing_helpers import user_client
+from tests.factories import OrganisationFactory
+from tests.test_compliant_routes import flask_app  # noqa: F401 -- fixture re-export
+from tests.test_sales_bize_invoices import _drop_org, _line
+
+db = invoices.db
+shop = invoices.shop
+xero_calls = invoices.xero_calls
+
+SETTING = "/api/crm/invoice-destination"
+
+
+@pytest.fixture
+def xero_drafts(monkeypatch):
+    """The Xero-draft path, recorded. ``fail`` makes the next call raise that exception."""
+    state = {"calls": [], "fail": None}
+
+    def create(self, contact_id, org_id, data):
+        state["calls"].append((contact_id, org_id, dict(data)))
+        if state["fail"] is not None:
+            raise state["fail"]
+        return {"id": str(uuid4()), "source": "xero", "status": "DRAFT"}
+
+    monkeypatch.setattr(CRMService, "create_customer_invoice", create)
+    return state
+
+
+def _connect(db, shop, *, token_valid=True):
+    tenant_id = str(uuid4())
+    tenant = XeroTenant(
+        org_id=shop.org_id, xero_tenant_id=tenant_id, xero_tenant_name="Whistle Xero", is_connected=True
+    )
+    db.add(tenant)
+    db.add(
+        XeroOAuthToken(
+            org_id=shop.org_id,
+            xero_tenant_id=tenant_id,
+            access_token_encrypted="x",
+            refresh_token_encrypted="y",
+            expires_at=utc_now() + timedelta(minutes=30),
+            is_valid=token_valid,
+        )
+    )
+    db.commit()
+    return tenant
+
+
+def _xero_customer(db, shop, name="Xero Store"):
+    contact = XeroContact(org_id=shop.org_id, source="xero", name=name, xero_contact_id=str(uuid4()))
+    db.add(contact)
+    db.commit()
+    return contact
+
+
+def _create(shop, contact, client=None, headers=None, **fields):
+    body = {"invoice_date": utc_now().date().isoformat(), "line_items": [_line(shop, quantity=1)], **fields}
+    return (client or shop.client).post(f"/api/crm/customers/{contact.id}/invoices", json=body, headers=headers)
+
+
+def _state(shop, client=None, **params):
+    resp = (client or shop.client).get(SETTING, query_string=params)
+    assert resp.status_code == 200, resp.get_json()
+    return resp.get_json()["destination"]
+
+
+def _choose(shop, value, client=None):
+    return (client or shop.client).put(SETTING, json={"issue_invoices_in": value})
+
+
+def _invoice_rows(db, org_id):
+    db.expire_all()
+    return sorted(
+        (str(i.id), i.source, i.status, i.invoice_number, str(i.total), i.updated_at)
+        for i in db.query(XeroInvoice).filter(XeroInvoice.org_id == org_id)
+    )
+
+
+def _bize_count(db, org_id):
+    db.expire_all()
+    return db.query(XeroInvoice).filter(XeroInvoice.org_id == org_id, XeroInvoice.source == "bize").count()
+
+
+# --- defaults --------------------------------------------------------------------------------------
+
+
+def test_no_xero_issues_in_biz_e_and_xero_cannot_be_chosen(db, shop, xero_calls, xero_drafts):
+    state = _state(shop)
+    assert (state["issue_invoices_in"], state["preference"], state["reason"]) == ("bize", None, "xero_not_connected")
+    assert state["choices"] == ["bize"]
+
+    resp = _choose(shop, "xero")
+    assert resp.status_code == 409, resp.get_json()
+    assert resp.get_json()["code"] == "xero_not_connected"
+    assert db.query(SalesInvoiceRouting).filter(SalesInvoiceRouting.org_id == shop.org_id).count() == 0
+
+    assert _create(shop, shop.contact).get_json()["invoice"]["source"] == "bize"
+    assert xero_drafts["calls"] == [] and xero_calls == []
+
+
+def test_connected_defaults_to_xero_drafts(db, shop, xero_calls, xero_drafts):
+    _connect(db, shop)
+    customer = _xero_customer(db, shop)
+    state = _state(shop)
+    assert (state["issue_invoices_in"], state["preference"], state["reason"]) == ("xero", None, "default_connected")
+    assert state["choices"] == ["xero", "bize"]
+    assert not state["xero_reconnect_required"]
+
+    resp = _create(shop, customer, destination="xero")
+    assert resp.status_code == 201, resp.get_json()
+    assert len(xero_drafts["calls"]) == 1
+    assert "destination" not in xero_drafts["calls"][0][2], "the routing field is not passed on to Xero"
+    assert _bize_count(db, shop.org_id) == 0
+
+
+# --- choosing Biz-E with Xero connected -----------------------------------------------------------
+
+
+def test_choosing_biz_e_with_xero_connected_issues_biz_e_invoices_and_never_calls_xero(
+    db, shop, xero_calls, xero_drafts
+):
+    _connect(db, shop)
+    customer = _xero_customer(db, shop)
+    resp = _choose(shop, "bize")
+    assert resp.status_code == 200, resp.get_json()
+    state = resp.get_json()["destination"]
+    assert (state["issue_invoices_in"], state["preference"], state["reason"]) == ("bize", "bize", "preference")
+    assert bize_invoices.issues_in_bize(db, shop.org_id)
+
+    for contact in (customer, shop.contact):  # a Xero customer and a Biz-E-only one
+        resp = _create(shop, contact, destination="bize")
+        assert resp.status_code == 201, resp.get_json()
+        assert resp.get_json()["invoice"]["source"] == "bize"
+    assert xero_drafts["calls"] == [] and xero_calls == []
+
+    # Back to the default: the next one is a Xero draft again.
+    assert _choose(shop, None).get_json()["destination"]["issue_invoices_in"] == "xero"
+    assert _create(shop, customer).status_code == 201
+    assert len(xero_drafts["calls"]) == 1
+
+
+def test_choosing_is_recorded_once_with_who_and_from_what(db, shop):
+    _connect(db, shop)
+    assert _choose(shop, "bize").status_code == 200
+    assert _choose(shop, "bize").status_code == 200, "choosing the same again is fine"
+    db.expire_all()
+    row = db.query(SalesInvoiceRouting).filter(SalesInvoiceRouting.org_id == shop.org_id).one()
+    assert row.issue_invoices_in == "bize" and row.updated_by is not None
+    events = (
+        db.query(EntityEvent)
+        .filter(EntityEvent.org_id == shop.org_id, EntityEvent.event_type == "crm_invoice_destination.changed")
+        .all()
+    )
+    assert len(events) == 1
+    assert events[0].payload == {"issue_invoices_in": "bize", "previous": None}
+
+
+def test_a_bad_choice_is_a_400_and_the_database_refuses_one_too(db, shop):
+    _connect(db, shop)
+    for bad in ("myob", "Xero", 1, True, ["bize"]):
+        assert _choose(shop, bad).status_code == 400, bad
+    assert shop.client.put(SETTING, json={}).status_code == 400
+    db.add(SalesInvoiceRouting(org_id=shop.org_id, issue_invoices_in="myob"))
+    with pytest.raises(IntegrityError):
+        db.commit()
+    db.rollback()
+
+
+# --- disconnect, expiry, outage -------------------------------------------------------------------
+
+
+def test_a_deliberate_disconnect_issues_in_biz_e_and_keeps_a_chosen_xero_for_reconnect(
+    db, shop, xero_calls, xero_drafts
+):
+    tenant = _connect(db, shop)
+    customer = _xero_customer(db, shop)
+    assert _choose(shop, "xero").status_code == 200
+
+    tenant.is_connected = False
+    tenant.disconnected_at = utc_now()
+    db.commit()
+    state = _state(shop)
+    assert (state["issue_invoices_in"], state["preference"], state["reason"]) == ("bize", "xero", "xero_not_connected")
+    resp = _create(shop, customer, destination="bize")
+    assert resp.status_code == 201 and resp.get_json()["invoice"]["source"] == "bize"
+    assert xero_drafts["calls"] == []
+
+    tenant.is_connected = True
+    db.commit()
+    assert _state(shop)["issue_invoices_in"] == "xero", "the chosen Xero applies again on reconnect"
+    assert _create(shop, customer, destination="xero").status_code == 201
+    assert len(xero_drafts["calls"]) == 1
+
+
+@pytest.mark.parametrize(
+    "failure, status",
+    [
+        (XeroTokenExpiredError("Xero refresh token rejected — reconnect required."), 401),
+        (requests.ConnectionError("xero is down"), 502),
+    ],
+    ids=["expired-credentials", "outage"],
+)
+def test_expired_credentials_or_an_outage_never_quietly_issue_in_biz_e(
+    db, shop, xero_calls, xero_drafts, failure, status
+):
+    _connect(db, shop, token_valid=not isinstance(failure, XeroTokenExpiredError))
+    customer = _xero_customer(db, shop)
+    state = _state(shop)
+    assert state["issue_invoices_in"] == "xero"
+    assert state["xero_reconnect_required"] is isinstance(failure, XeroTokenExpiredError)
+    assert not bize_invoices.issues_in_bize(db, shop.org_id)
+
+    xero_drafts["fail"] = failure
+    resp = _create(shop, customer, destination="xero")
+    assert resp.status_code == status, resp.get_json()
+    if status == 401:
+        assert resp.get_json()["code"] == "reconnect_required"
+    assert len(xero_drafts["calls"]) == 1, "the write went to Xero"
+    assert _bize_count(db, shop.org_id) == 0, "and was not issued in Biz-E instead"
+
+
+# --- recheck on submit, retries, drafts already started ------------------------------------------
+
+
+def test_a_submit_for_a_destination_that_changed_is_refused_and_writes_nothing(db, shop, xero_calls, xero_drafts):
+    _connect(db, shop)
+    customer = _xero_customer(db, shop)
+    key = {"Idempotency-Key": f"create-{uuid4()}"}
+    page_showed = _state(shop)["issue_invoices_in"]
+    assert page_showed == "xero"
+
+    assert _choose(shop, "bize").status_code == 200  # someone else switches meanwhile
+    resp = _create(shop, customer, headers=key, destination=page_showed)
+    assert resp.status_code == 409, resp.get_json()
+    body = resp.get_json()
+    assert body["code"] == "invoice_destination_changed"
+    assert body["destination"]["issue_invoices_in"] == "bize"
+    assert xero_drafts["calls"] == [] and _bize_count(db, shop.org_id) == 0
+
+    # Rechecked and sent again with the same key: issued where the page now says.
+    resp = _create(shop, customer, headers=key, destination="bize")
+    assert resp.status_code == 201, resp.get_json()
+    assert resp.get_json()["invoice"]["source"] == "bize"
+
+    resp = _create(shop, customer, destination="elsewhere")
+    assert resp.status_code == 400
+
+
+def test_a_retry_replays_its_first_answer_after_a_switch(db, shop, xero_calls, xero_drafts):
+    _connect(db, shop)
+    customer = _xero_customer(db, shop)
+    assert _choose(shop, "bize").status_code == 200
+    key = {"Idempotency-Key": f"create-{uuid4()}"}
+    first = _create(shop, customer, headers=key)
+    assert first.status_code == 201
+
+    assert _choose(shop, "xero").status_code == 200
+    again = _create(shop, customer, headers=key)
+    assert again.status_code == 201
+    assert again.get_json() == first.get_json(), "the receipt replays the Biz-E invoice"
+    assert xero_drafts["calls"] == [] and _bize_count(db, shop.org_id) == 1
+
+
+def test_switching_changes_no_invoice_and_biz_e_drafts_carry_on_in_biz_e(db, shop, xero_calls, xero_drafts):
+    started = invoices._draft(shop, lines=[_line(shop, quantity=1)])
+    approved = invoices._draft(shop, lines=[_line(shop, quantity=2)])
+    assert shop.client.post(f"/api/crm/invoices/{approved['id']}/approve").status_code == 200
+    before = _invoice_rows(db, shop.org_id)
+
+    # Connect Xero (the default flips to Xero), then choose both ways.
+    _connect(db, shop)
+    assert _state(shop)["open_bize_drafts"] == 1
+    for value in ("bize", "xero", None):
+        assert _choose(shop, value).status_code == 200
+        assert _invoice_rows(db, shop.org_id) == before, f"choosing {value!r} changed an invoice"
+    assert _state(shop)["issue_invoices_in"] == "xero"
+
+    # The Biz-E draft and the approved Biz-E invoice stay editable in Biz-E (decision 3).
+    resp = shop.client.patch(f"/api/crm/invoices/{started['id']}", json={"reference": "after the switch"})
+    assert resp.status_code == 200, resp.get_json()
+    assert shop.client.post(f"/api/crm/invoices/{started['id']}/approve").status_code == 200
+    resp = shop.client.patch(f"/api/crm/invoices/{approved['id']}", json={"reference": "edited"})
+    assert resp.status_code == 200, resp.get_json()
+    assert xero_drafts["calls"] == [] and xero_calls == []
+
+
+# --- customers only in Biz-E while invoices go to Xero --------------------------------------------
+
+
+def test_a_biz_e_only_customer_needs_linking_before_a_xero_invoice(db, shop, xero_calls, xero_drafts):
+    _connect(db, shop)
+    customer = _xero_customer(db, shop)
+
+    state = _state(shop, customer_id=str(shop.contact.id))
+    assert state["customer"]["link_required"] is True
+    assert state["customer"]["code"] == "customer_link_required"
+    actions = {a["action"]: a for a in state["customer"]["actions"]}
+    assert actions["link_xero_contact"]["available"] is False, "linking arrives with SALES-NX-IDENTITY"
+    assert actions["issue_in_bize"]["available"] is True, "an admin can switch to Biz-E"
+    assert _state(shop, customer_id=str(customer.id))["customer"]["link_required"] is False
+
+    resp = _create(shop, shop.contact, destination="xero")
+    assert resp.status_code == 409, resp.get_json()
+    assert resp.get_json()["code"] == "customer_link_required"
+    assert xero_drafts["calls"] == [] and _bize_count(db, shop.org_id) == 0
+    db.expire_all()
+    assert db.get(XeroContact, shop.contact.id).xero_contact_id is None, "no Xero contact was made"
+
+    # Someone who can't change the setting is told so.
+    recorder = user_client(db, shop.app, shop.org, permissions=["sales.view", "sales.record"])
+    state = _state(shop, client=recorder, customer_id=str(shop.contact.id))
+    assert {a["action"]: a["available"] for a in state["customer"]["actions"]}["issue_in_bize"] is False
+    assert state["can_change"] is False
+
+    # Issuing in Biz-E clears it: the same customer can be invoiced there.
+    assert _choose(shop, "bize").status_code == 200
+    assert _state(shop, customer_id=str(shop.contact.id))["customer"]["link_required"] is False
+    assert _create(shop, shop.contact, destination="bize").status_code == 201
+
+
+# --- access and tenancy ---------------------------------------------------------------------------
+
+
+def test_reading_needs_sales_view_and_choosing_needs_sales_manage(db, shop, flask_app):  # noqa: F811
+    _connect(db, shop)
+    viewer = user_client(db, flask_app, shop.org, permissions=["sales.view"])
+    assert viewer.get(SETTING).status_code == 200
+    assert _choose(shop, "bize", client=viewer).status_code == 403
+    recorder = user_client(db, flask_app, shop.org, permissions=["sales.view", "sales.record"])
+    assert _choose(shop, "bize", client=recorder).status_code == 403
+    seller = user_client(db, flask_app, shop.org, role=UserRole.SALES)
+    assert _choose(shop, "bize", client=seller).status_code == 403
+    nobody = user_client(db, flask_app, shop.org, permissions=["production.view"])
+    assert nobody.get(SETTING).status_code == 403
+    manager = user_client(db, flask_app, shop.org, permissions=["sales.view", "sales.manage"])
+    assert _choose(shop, "bize", client=manager).status_code == 200
+    assert _state(shop)["issue_invoices_in"] == "bize"
+
+
+def test_one_orgs_choice_and_customers_stay_its_own(db, shop, flask_app, xero_calls, xero_drafts):  # noqa: F811
+    _connect(db, shop)
+    assert _choose(shop, "bize").status_code == 200
+    other = OrganisationFactory()
+    db.commit()
+    other_id = other.id
+    try:
+        db.add(XeroTenant(org_id=other_id, xero_tenant_id=str(uuid4()), is_connected=True))
+        foreign = XeroContact(org_id=other_id, source="bize", name="Their Store")
+        db.add(foreign)
+        db.commit()
+        other_client = user_client(db, flask_app, other)
+        resp = other_client.get(SETTING)
+        assert resp.get_json()["destination"]["issue_invoices_in"] == "xero", "the other org keeps its default"
+        assert invoice_routing.effective_destination(db, other_id) == "xero"
+
+        # A customer id from another org is not found, and never invoiced.
+        assert shop.client.get(SETTING, query_string={"customer_id": str(foreign.id)}).status_code == 404
+        assert shop.client.get(SETTING, query_string={"customer_id": "not-a-uuid"}).status_code == 404
+        resp = _create(shop, foreign, destination="bize")
+        assert resp.status_code == 404, resp.get_json()
+        assert db.query(XeroInvoice).filter(XeroInvoice.contact_id == foreign.id).count() == 0
+    finally:
+        _drop_org(db, other_id)
+
+
+# --- migration -----------------------------------------------------------------------------------
+
+
+def test_the_downgrade_refuses_to_forget_a_choice(db, shop):
+    import importlib
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    migration = importlib.import_module("app.core.db.migrations.versions.sales_nx_routing_001")
+    _connect(db, shop)
+    assert _choose(shop, "bize").status_code == 200
+    connection = db.connection()
+    with Operations.context(MigrationContext.configure(connection)):
+        with pytest.raises(RuntimeError, match="chose where their invoices are issued"):
+            migration.downgrade()
+    db.rollback()
+    assert db.execute(text("SELECT to_regclass('sales_invoice_routing')")).scalar() is not None
