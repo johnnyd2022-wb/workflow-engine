@@ -651,10 +651,13 @@ def test_a_product_on_a_biz_e_line_cannot_be_deleted_and_matching_uses_the_line_
     assert SalesTraceabilityService._find_mapping(unpicked, [other], True) is other
 
 
-def test_xero_only_invoice_actions_refuse_a_biz_e_invoice_without_calling_xero(shop, xero_calls):
+def test_pdf_and_view_of_a_biz_e_invoice_are_made_in_biz_e_without_calling_xero(shop, xero_calls):
+    # SALES-NX-PRINT: Biz-E draws the PDF and serves the print page; Xero is never asked.
     invoice = _draft(shop)
-    assert shop.client.get(f"/api/crm/invoices/{invoice['id']}/pdf").status_code == 400
-    assert shop.client.get(f"/api/crm/invoices/{invoice['id']}/view-url").status_code == 400
+    pdf = shop.client.get(f"/api/crm/invoices/{invoice['id']}/pdf")
+    assert pdf.status_code == 200 and pdf.data[:5] == b"%PDF-"
+    view = shop.client.get(f"/api/crm/invoices/{invoice['id']}/view-url")
+    assert view.status_code == 200 and view.get_json()["view_url"] == f"/crm/invoices/{invoice['id']}/print"
     assert xero_calls == []
 
 

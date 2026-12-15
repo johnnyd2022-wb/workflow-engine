@@ -130,6 +130,27 @@ window.CRMAPI = (function () {
     return `/api/crm/invoices/${encodeURIComponent(invoiceId)}/pdf${qs}`;
   }
 
+  // ── Invoice details (who Biz-E invoices are from) ─────────────
+  async function getInvoiceSettings() { return request('/invoice-settings'); }
+  async function updateInvoiceSettings(data) { return request('/invoice-settings', { method: 'PUT', body: data }); }
+  // The logo goes as multipart, so the browser sets the Content-Type (with its boundary).
+  async function uploadInvoiceLogo(file) {
+    const form = new FormData();
+    form.append('logo', file);
+    const res = await fetch('/api/crm/invoice-settings/logo', {
+      method: 'PUT', headers: { 'X-CSRFToken': csrfToken() }, body: form, credentials: 'same-origin',
+    });
+    let body = null;
+    try { body = await res.json(); } catch (_) {}
+    if (!res.ok) {
+      const err = new Error((body && (body.error || body.message)) || `HTTP ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
+    return body;
+  }
+  async function deleteInvoiceLogo() { return request('/invoice-settings/logo', { method: 'DELETE' }); }
+
   // ── Notes ─────────────────────────────────────────────────────
   async function createNote(contactId, content) {
     return request(`/customers/${contactId}/notes`, { method: 'POST', body: { content } });
@@ -219,6 +240,7 @@ window.CRMAPI = (function () {
     request, csrfToken, navigate,
     getXeroStatus, getXeroAuthUrl, triggerSync, disconnectXero,
     getCustomers, getCustomer, createCustomer, importCustomers, updateCustomer, setCustomerXeroSync, retryCustomerXeroSync, getContactSyncSettings, updateContactSyncSettings, getCustomerInvoices, getOrgInvoices, getCustomerLineItemOptions, getOrgLineItemOptions, getCustomerLineItemPricing, getCustomerInvoiceDefaults, getCustomerAnalytics, createCustomerInvoice, getInvoiceViewUrl, invoicePdfUrl,
+    getInvoiceSettings, updateInvoiceSettings, uploadInvoiceLogo, deleteInvoiceLogo,
     createNote, updateNote, deleteNote,
     getTasks, createTask, updateTask, deleteTask, getTaskLanes, createTaskLane, updateTaskLane, reorderTaskLanes, deleteTaskLane, assignTaskLane,
     customerRevenueNote, getMonthlySales, getCustomerBreakdown, getProductSalesByStore, getRankings, getChurnRisk, getCustomerContact, getOverview, getPendingReturns, recordCreditNoteLineNoReturn, recordCustomerReturn, getReturnPlaces, getCustomerReturns, getReturnableSaleLines, getTraceabilityConfig, updateTraceabilityConfig, getOrgUsers,

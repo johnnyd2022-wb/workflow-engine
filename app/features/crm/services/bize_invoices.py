@@ -700,6 +700,68 @@ class BizeInvoiceService:
         return settings
 
 
+# --- logo (SALES-NX-PRINT, AC15) ---------------------------------------------------------------
+
+LOGO_MAX_BYTES = 512 * 1024
+# What the bytes must start with: the file's name and declared type are never trusted.
+_LOGO_SIGNATURES: tuple[tuple[bytes, str], ...] = (
+    (b"\x89PNG\r\n\x1a\n", "image/png"),
+    (b"\xff\xd8\xff", "image/jpeg"),
+)
+LOGO_MAX_PIXELS = 4000  # a side; keeps a decompression bomb out of the PDF renderer
+
+
+class LogoTooLargeError(InvoiceError):
+    status = 413
+
+
+def sniff_logo(content: bytes) -> str:
+    """The logo's real type, from its bytes: PNG or JPEG that actually decodes, else 400."""
+    if len(content) > LOGO_MAX_BYTES:
+        raise LogoTooLargeError("The logo must be 512 KB or smaller")
+    if not content:
+        raise InvoiceError("Choose a PNG or JPEG file for the logo")
+    for signature, mime in _LOGO_SIGNATURES:
+        if content.startswith(signature):
+            from io import BytesIO
+
+            from PIL import Image, UnidentifiedImageError
+
+            try:
+                # verify() reads the whole file: a damaged image is refused here, not in the PDF.
+                with Image.open(BytesIO(content)) as image:
+                    width, height = image.size
+                    image.verify()
+            except (UnidentifiedImageError, OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+                break
+            if not (0 < width <= LOGO_MAX_PIXELS and 0 < height <= LOGO_MAX_PIXELS):
+                raise InvoiceError(f"The logo must be at most {LOGO_MAX_PIXELS} pixels on each side")
+            return mime
+    raise InvoiceError("The logo must be a PNG or JPEG image")
+
+
+def set_logo(db: Session, org_id: UUID, content: bytes) -> SalesInvoiceSettings:
+    mime = sniff_logo(content)
+    service = BizeInvoiceService(db)
+    settings = service.settings(org_id, lock=True)
+    if settings is None:
+        settings = SalesInvoiceSettings(org_id=org_id)
+        db.add(settings)
+    settings.logo, settings.logo_mime = content, mime
+    settings.updated_at = utc_now()
+    db.commit()
+    return settings
+
+
+def clear_logo(db: Session, org_id: UUID) -> SalesInvoiceSettings | None:
+    settings = BizeInvoiceService(db).settings(org_id, lock=True)
+    if settings is not None and settings.logo is not None:
+        settings.logo, settings.logo_mime = None, None
+        settings.updated_at = utc_now()
+    db.commit()
+    return settings
+
+
 def serialise_settings(settings: SalesInvoiceSettings | None) -> dict:
     from app.features.crm.models.sales_invoice import DEFAULT_NUMBER_PREFIX, FIRST_NUMBER
 

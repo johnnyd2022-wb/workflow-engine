@@ -572,7 +572,8 @@ class CRMService:
             self._log_access_denied(org_id=org_id, ref_kind="invoice_id", ref_id=invoice_id)
             raise ValueError("Invoice not found")
         if inv.source == "bize":
-            # Printed in Biz-E (SALES-NX-PRINT); never sent to Xero, which has never seen it.
+            # The route draws a Biz-E invoice's PDF itself (SALES-NX-PRINT) and never comes here with
+            # one; Xero has never seen it, so never ask Xero.
             raise ValueError("This invoice was issued in Biz-E and isn't in Xero.")
         if not inv.xero_invoice_id:
             raise ValueError("Invoice is missing Xero invoice id")
@@ -599,7 +600,8 @@ class CRMService:
             self._log_access_denied(org_id=org_id, ref_kind="invoice_id", ref_id=invoice_id)
             raise ValueError("Invoice not found")
         if inv.source == "bize":
-            raise ValueError("This invoice was issued in Biz-E and isn't in Xero.")
+            # Issued in Biz-E: its own print page (SALES-NX-PRINT). Xero has never seen it.
+            return f"/crm/invoices/{inv.id}/print"
         if not inv.xero_invoice_id:
             raise ValueError("Invoice is missing Xero invoice id")
         status = (inv.status or "").strip().upper()
