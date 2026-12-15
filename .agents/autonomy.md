@@ -10,6 +10,29 @@ nothing reviewable and burned the session; an agent that opens a bad MR has prod
 something the human can read, reject, and close in ten seconds. Prefer the second failure
 mode.
 
+## Every merge request
+
+Once eligible, work through verification, push and cross-review without waiting for
+a product decision. Make a reversible assumption within scope. Lead the MR with
+**FOUNDER REVIEW REQUIRED** for changes to financial calculations, business rules,
+regulatory interpretation, access, removed features, material deviations from the
+exemplar or unresolved decisions. Show current and proposed behaviour, impact,
+options, recommendation and evidence. Otherwise use **No additional founder decisions**.
+Johnny approves every MR. Leave unresolved risks visible in a draft and on WB.
+
+Use `.gitlab/merge_request_templates/Default.md` even with a custom CLI description.
+Embed at least six real screenshots per affected page or flow. Pair target and final
+revisions at mobile 390×844, laptop 1280×800 and desktop 1440×900. Match synthetic
+data, role, state and theme. For a new page show the prior entry point. For non-UI
+changes capture the affected rendered output or unchanged consumer flow and explain
+what the images demonstrate. Never fabricate a baseline. Inspect the uploaded pairs
+in the stored MR and refresh them after fixes.
+
+On WB design work, keep iterating until the brief, security, performance and required
+tests pass. Claude reviews Codex and Codex reviews Claude, up to two independent
+rounds per MR. Record unresolved items on WB for Johnny. Reviews do not grant
+approval. The joint exemplar and fixture tasks remain reserved for Johnny and Codex.
+
 ## What this authorises
 
 Run these without asking, in any skill, including on a schedule with nobody watching:
