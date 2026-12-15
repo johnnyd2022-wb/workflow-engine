@@ -3,6 +3,7 @@
 import json
 import re
 from datetime import date, timedelta
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from playwright.sync_api import expect
@@ -572,12 +573,15 @@ def test_unmatched_revenue_respects_masking_and_preview_selection(browser, app_u
             "**/api/crm/overview",
             lambda route: route.fulfill(json={**OVERVIEW, "ranking_revenue": {"without_customer": {"total": "0.00"}}}),
         )
-        page.route(
-            "**/api/crm/analytics/rankings*",
-            lambda route: route.fulfill(
-                json={"rankings": [{"description": "Gin"}], "revenue": {"without_customer": {"total": "25.30"}}}
-            ),
-        )
+
+        def fulfill_rankings(route):
+            query = parse_qs(urlsplit(route.request.url).query)
+            rankings = (
+                [{"description": "Gin"}] if query.get("entity") == ["products"] else [{"contact_name": "Harbour Wines"}]
+            )
+            route.fulfill(json={"rankings": rankings, "revenue": {"without_customer": {"total": "25.30"}}})
+
+        page.route("**/api/crm/analytics/rankings*", fulfill_rankings)
         _ready(page)
         expect(page.locator('[data-widget-type="top_customers"] .sales-customer-note')).not_to_be_visible()
         page.get_by_role("button", name="Add widget", exact=True).click()
@@ -586,12 +590,12 @@ def test_unmatched_revenue_respects_masking_and_preview_selection(browser, app_u
         panel = page.locator(".crm-lane-sheet", has=preview)
         note = panel.locator(".sales-customer-note")
         expect(note).to_be_visible()
+        expect(panel.locator("tbody")).to_contain_text("Harbour Wines")
         expect(note).to_contain_text("*****")
         expect(note).not_to_contain_text("25.30")
         panel.locator("select").first.select_option("products")
         expect(note).not_to_be_visible()
-        with page.expect_response("**/analytics/rankings*"):
-            preview.click()
+        preview.click()
         expect(panel.locator("tbody")).to_contain_text("Gin")
         expect(note).not_to_be_visible()
     finally:
