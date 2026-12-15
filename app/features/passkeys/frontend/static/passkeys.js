@@ -152,6 +152,50 @@
     return post('/api/core/passkeys/register', payload, csrf);
   }
 
+  // The staff and portal realms have independent credentials and session issuers.
+  function wireSiteKeys(panel) {
+    var admin = panel.dataset.keySite === 'admin';
+    var base = admin ? '/passkeys/' : '/portal/api/passkeys/';
+    var csrf = admin ? panel.querySelector('[name="csrf_token"]').value :
+      document.querySelector('meta[name="csrf-token"]').content;
+    var error = panel.querySelector('[data-key-error]');
+    var buttons = panel.querySelectorAll('[data-key-action]');
+    buttons.forEach(function (button) {
+      var action = button.dataset.keyAction;
+      if (!supported() && action !== 'remove') return;
+      button.hidden = false;
+      button.addEventListener('click', async function () {
+        error.hidden = true;
+        if (action === 'remove' && !window.confirm('Remove this passkey?')) return;
+        buttons.forEach(function (item) { item.disabled = true; });
+        try {
+          var path = base;
+          if (!admin && action === 'login') path += encodeURIComponent(panel.dataset.keyCustomer) + '/';
+          var body = {};
+          if (action === 'remove') {
+            path += 'remove/' + encodeURIComponent(button.dataset.keyId);
+          } else {
+            path += action === 'login' ? 'login' : 'register';
+            var start = await post(path + '/options', {}, csrf);
+            var cred = action === 'register'
+              ? await navigator.credentials.create({ publicKey: creationOptions(start.options) })
+              : await navigator.credentials.get({ publicKey: requestOptions(start.options) });
+            body.credential = credentialJSON(cred);
+          }
+          var result = await post(path, body, csrf);
+          if (!result.redirect) throw new Error('No redirect');
+          window.location.assign(result.redirect);
+        } catch (err) {
+          error.textContent = friendlyError(err);
+          error.hidden = false;
+          buttons.forEach(function (item) { item.disabled = false; });
+        }
+      });
+    });
+  }
+
+  document.querySelectorAll('[data-key-site]').forEach(wireSiteKeys);
+
   window.BizePasskeys = {
     supported: supported,
     conditionalAvailable: conditionalAvailable,
