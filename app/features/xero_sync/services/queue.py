@@ -21,6 +21,7 @@ from app.observability import get_logger
 logger = get_logger(__name__)
 
 WORKER_ALIVE_WITHIN = timedelta(minutes=2)
+WEBHOOK_RECEIPT_PREFIX = "xero-webhook:"
 
 # What the page says about a run that didn't finish. Never the exception text: it can carry SQL or Xero data.
 ERROR_MESSAGES = {

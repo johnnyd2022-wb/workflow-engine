@@ -25,12 +25,14 @@ from uuid import UUID, uuid4
 from sqlalchemy import delete
 from sqlalchemy.dialects.postgresql import insert
 
+from app.core.db.models.api_idempotency_key import ApiIdempotencyKey
 from app.core.security.tenant_scope import unscoped
 from app.core.utils.time import utc_now
 from app.features.xero_sync.models.heartbeat import XeroSyncHeartbeat
 from app.features.xero_sync.models.sync_request import XeroSyncRequest
 from app.features.xero_sync.repositories.sync_request_repo import XeroSyncRequestRepository
 from app.features.xero_sync.services import metrics, runner, topics
+from app.features.xero_sync.services.queue import WEBHOOK_RECEIPT_PREFIX
 from app.features.xero_sync.services.settings import XeroSyncSettings, xero_sync_settings
 from app.observability import get_logger
 
@@ -66,6 +68,7 @@ class XeroSyncWorker:
         self.hostname = socket.gethostname()[:255]
         self._stop = threading.Event()
         self._last_schedule = float("-inf")
+        self._last_receipt_prune = float("-inf")
         self._abandoned: set[UUID] = set()
         self._stale_logged: dict[str, float] = {}
 
@@ -163,10 +166,31 @@ class XeroSyncWorker:
 
     # --- scheduler ------------------------------------------------------------------------------
 
+    def prune_webhook_receipts(self) -> None:
+        """Keep 35 days. Xero retries for 24 hours and can replay events for 31 days."""
+        db = self.session_factory()
+        try:
+            with unscoped():  # All orgs, including disconnected ones. Only receipts made by this webhook.
+                db.execute(
+                    delete(ApiIdempotencyKey).where(
+                        ApiIdempotencyKey.key == WEBHOOK_RECEIPT_PREFIX + ApiIdempotencyKey.payload_hash,
+                        ApiIdempotencyKey.created_at < utc_now() - timedelta(days=35),
+                    )
+                )
+                db.commit()
+        finally:
+            db.close()
+
     def schedule_due(self) -> list[UUID]:
         """Queue an incremental sync for each connected org that is due. Returns the orgs queued."""
         from app.features.crm.models.xero_tenant import XeroTenant
 
+        if time.monotonic() - self._last_receipt_prune >= 86400:
+            self._last_receipt_prune = time.monotonic()
+            try:
+                self.prune_webhook_receipts()
+            except Exception:
+                logger.exception("xero_sync.receipt_prune_failed")
         settings = self.settings
         interval = timedelta(minutes=settings.interval_minutes)
         db = self.session_factory()

@@ -5,4 +5,28 @@
 </h3>
 <p>{{ order.producer_name }} · {{ order.status|capitalize }} · Due {{ order.due_date }}</p>
 <p>{{ order.progress.stage_label or 'Progress not shared yet' }}</p>
-</article>{% endfor %}{% if not state.found %}<p>No shared {{ category|lower }} yet.</p>{% endif %}</section>{% endfor %}{% endblock %}
+</article>{% endfor %}{% if not state.found %}<p>No shared {{ category|lower }} yet.</p>{% endif %}</section>{% endfor %}{% if passkeys_enabled %}
+<section data-key-site="portal">
+<details>
+<summary>Portal passkeys</summary>
+<p>A passkey signs you in to this customer's orders. You can still use your password.</p>
+{% if fresh_password %}
+<button type="button" data-key-action="register" hidden>Add a passkey</button>
+{% else %}
+<p>Sign out and sign in with your portal password to add or remove passkeys.</p>
+{% endif %}
+<p role="alert" data-key-error hidden></p>
+{% for key in portal_keys %}
+<p>Passkey {{ loop.index }} · Added {{ key.created_at.strftime('%d %b %Y %H:%M UTC') }}
+{% if key.last_used_at %} · Last used {{ key.last_used_at.strftime('%d %b %Y %H:%M UTC') }}{% endif %}
+{% if fresh_password %}
+<button type="button" data-key-action="remove" data-key-id="{{ key.id }}" hidden>Remove passkey {{ loop.index }}</button>
+{% endif %}
+</p>
+{% else %}
+<p>No passkeys registered.</p>
+{% endfor %}
+</details>
+</section>
+{% endif %}
+{% endblock %}

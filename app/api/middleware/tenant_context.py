@@ -40,6 +40,7 @@ PUBLIC_ENDPOINTS = {
     "legal.privacy",
     "ingest_faro_telemetry",
     "ingest_posthog_telemetry",
+    "crm.xero_webhook.receive",  # HMAC-authenticated, no browser identity
     "static",
     # Public MCP 8.2b: the OAuth endpoints an assistant calls with no session at all. They never
     # load a session user (a cookie must not put a different organisation's scope on a token
