@@ -481,19 +481,29 @@ class CostEngine:
             self._in_flow_cache[flow.inventory_item_id].append(flow)
         fresh_entries = {i for i in chunk if not self._entry_cache[i]}
         if fresh_entries:
-            for entry in self.db.query(LotCostEntry).filter(
-                LotCostEntry.org_id == self.org_id,
-                LotCostEntry.inventory_item_id.in_(fresh_entries),
-                LotCostEntry.is_active.is_(True),
-            ):
+            entries = (
+                self.db.query(LotCostEntry)
+                .filter(
+                    LotCostEntry.org_id == self.org_id,
+                    LotCostEntry.inventory_item_id.in_(fresh_entries),
+                    LotCostEntry.is_active.is_(True),
+                )
+                .all()
+            )
+            for entry in entries:
                 self._entry_cache[entry.inventory_item_id].append(entry)
         fresh_allocs = {i for i in chunk if not self._allocation_cache[i]}
         if fresh_allocs:
-            for alloc in self.db.query(PurchaseAllocation).filter(
-                PurchaseAllocation.org_id == self.org_id,
-                PurchaseAllocation.inventory_item_id.in_(fresh_allocs),
-                PurchaseAllocation.status.in_(("active", "orphaned")),
-            ):
+            allocations = (
+                self.db.query(PurchaseAllocation)
+                .filter(
+                    PurchaseAllocation.org_id == self.org_id,
+                    PurchaseAllocation.inventory_item_id.in_(fresh_allocs),
+                    PurchaseAllocation.status.in_(("active", "orphaned")),
+                )
+                .all()
+            )
+            for alloc in allocations:
                 self._allocation_cache[alloc.inventory_item_id].append(alloc)
         if self.include_overheads:
             self._load_freight(a for item_id in chunk for a in self._allocation_cache[item_id])
