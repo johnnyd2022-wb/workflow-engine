@@ -21,6 +21,7 @@ and at the payload boundary.
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date
@@ -226,6 +227,7 @@ class CostEngine:
         self._memo: dict[tuple, object] = {}
         self._active: set[tuple] = set()  # entered, not finished: met again = cycle
         self._direct_memo: dict[UUID, LotCost] = {}
+        self._price_history: dict[tuple, list[tuple[date, InventoryItem, Decimal]]] = {}
         self._materials: dict[str, list[InventoryItem]] | None = None
         self._charged: set[tuple] = set()
         self._work = 0
@@ -454,10 +456,62 @@ class CostEngine:
         """Fetch one bounded batch of tenant-scoped records keyed by their IDs."""
         return self.db.query(model).filter(model.org_id == self.org_id, model.id.in_(item_ids)).all()
 
+    def _prime_inputs(self, chunk):
+        """Load a chunk of lot prices without following upstream executions."""
+        from app.features.costing.models import PurchaseAllocation
+
+        flows = (
+            self.db.query(CostFlow)
+            .filter(
+                CostFlow.org_id == self.org_id,
+                CostFlow.inventory_item_id.in_(chunk),
+                CostFlow.direction == "in",
+            )
+            .order_by(CostFlow.created_at, CostFlow.id)
+            .all()
+        )
+        self._spend(len(flows))
+        # Marked as loaded only now the work budget has held, so a prime that runs out of
+        # budget never leaves a lot looking loaded with no flows, entries or allocations.
+        for item_id in chunk:
+            self._in_flow_cache[item_id] = []
+            self._entry_cache.setdefault(item_id, [])
+            self._allocation_cache.setdefault(item_id, [])
+        for flow in flows:
+            self._in_flow_cache[flow.inventory_item_id].append(flow)
+        fresh_entries = {i for i in chunk if not self._entry_cache[i]}
+        if fresh_entries:
+            entries = (
+                self.db.query(LotCostEntry)
+                .filter(
+                    LotCostEntry.org_id == self.org_id,
+                    LotCostEntry.inventory_item_id.in_(fresh_entries),
+                    LotCostEntry.is_active.is_(True),
+                )
+                .all()
+            )
+            for entry in entries:
+                self._entry_cache[entry.inventory_item_id].append(entry)
+        fresh_allocs = {i for i in chunk if not self._allocation_cache[i]}
+        if fresh_allocs:
+            allocations = (
+                self.db.query(PurchaseAllocation)
+                .filter(
+                    PurchaseAllocation.org_id == self.org_id,
+                    PurchaseAllocation.inventory_item_id.in_(fresh_allocs),
+                    PurchaseAllocation.status.in_(("active", "orphaned")),
+                )
+                .all()
+            )
+            for alloc in allocations:
+                self._allocation_cache[alloc.inventory_item_id].append(alloc)
+        if self.include_overheads:
+            self._load_freight(a for item_id in chunk for a in self._allocation_cache[item_id])
+        return flows
+
     def prime(self, item_ids) -> None:
         """Bulk-load lots and cost inputs, plus execution graphs reachable from those lots."""
         from app.core.db.models.site_transfer import SiteStockReceipt, SiteStockTransfer
-        from app.features.costing.models import PurchaseAllocation
 
         frontier = list(item_ids)
         while frontier:
@@ -514,48 +568,9 @@ class CostEngine:
                         if source.id not in self._in_flow_cache:
                             frontier.append(source.id)
 
-                flows = (
-                    # nosemgrep: sqlalchemy-query-in-for-loop — bulk load, one query per 1,000-lot chunk.
-                    self.db.query(CostFlow)
-                    .filter(
-                        CostFlow.org_id == self.org_id,
-                        CostFlow.inventory_item_id.in_(chunk),
-                        CostFlow.direction == "in",
-                    )
-                    .order_by(CostFlow.created_at, CostFlow.id)
-                    .all()
-                )
-                self._spend(len(flows))
-                # Marked as loaded only now the work budget has held, so a prime that runs out of
-                # budget never leaves a lot looking loaded with no flows, entries or allocations.
-                for item_id in chunk:
-                    self._in_flow_cache[item_id] = []
-                    self._entry_cache.setdefault(item_id, [])
-                    self._allocation_cache.setdefault(item_id, [])
-                for flow in flows:
-                    self._in_flow_cache[flow.inventory_item_id].append(flow)
+                for flow in self._prime_inputs(chunk):
                     if flow.execution_id is not None and flow.kind in ("produced", "reconciled_in"):
                         pending.add(flow.execution_id)
-                fresh_entries = {i for i in chunk if not self._entry_cache[i]}
-                if fresh_entries:
-                    # nosemgrep: sqlalchemy-query-in-for-loop — bulk load, one query per 1,000-lot chunk.
-                    for entry in self.db.query(LotCostEntry).filter(
-                        LotCostEntry.org_id == self.org_id,
-                        LotCostEntry.inventory_item_id.in_(fresh_entries),
-                        LotCostEntry.is_active.is_(True),
-                    ):
-                        self._entry_cache[entry.inventory_item_id].append(entry)
-                fresh_allocs = {i for i in chunk if not self._allocation_cache[i]}
-                if fresh_allocs:
-                    # nosemgrep: sqlalchemy-query-in-for-loop — bulk load, one query per 1,000-lot chunk.
-                    for alloc in self.db.query(PurchaseAllocation).filter(
-                        PurchaseAllocation.org_id == self.org_id,
-                        PurchaseAllocation.inventory_item_id.in_(fresh_allocs),
-                        PurchaseAllocation.status.in_(("active", "orphaned")),
-                    ):
-                        self._allocation_cache[alloc.inventory_item_id].append(alloc)
-                if self.include_overheads:
-                    self._load_freight(a for item_id in chunk for a in self._allocation_cache[item_id])
 
             execution_ids = [execution_id for execution_id in pending if execution_id not in self._exec_info]
             if self.include_overheads:
@@ -928,28 +943,39 @@ class CostEngine:
         return self._direct_memo[lot.id]
 
     def _estimate(self, item: InventoryItem) -> tuple[InventoryItem, Decimal] | None:
-        target = _lot_date(item)
-        pack = _pack_signature(item)
-        candidates = []
-        for other in self._material_index().get(normalise(item.name), []):
-            if other.id == item.id:
-                continue
-            self._charge(("lot", other.id))
-            if _pack_signature(other) != pack or not self._is_direct(other):
-                continue
-            factor = self._unit_factor(item.unit, other.unit)
-            if factor is None:
-                continue
-            cost = self._direct_cost(other)
-            if cost.status != ACTUAL or cost.unit_known is None:
-                continue
-            candidates.append((other, cost.unit_known * factor))
-        if not candidates:
+        # Only called for an unpriced lot, which cannot itself be a direct price source.
+        # Keep histories local to this engine so a fresh valuation sees price edits.
+        name, pack = normalise(item.name), _pack_signature(item)
+        key = (name, pack, item.unit)
+        if key not in self._price_history:
+            eligible = []
+            for other in self._material_index().get(name, []):
+                self._charge(("lot", other.id))
+                if other.transfer_receipt_id or other.source_execution_step_id or _pack_signature(other) != pack:
+                    continue
+                factor = self._unit_factor(item.unit, other.unit)
+                if factor is not None:
+                    eligible.append((other, factor))
+            # Depleted lots can supply historical prices. Load their inputs in the same
+            # bounded chunks as held stock instead of querying each lot individually.
+            missing = [other.id for other, _ in eligible if other.id not in self._in_flow_cache]
+            for start in range(0, len(missing), 1000):
+                self._prime_inputs(missing[start : start + 1000])
+            history = []
+            for other, factor in eligible:
+                if self._is_direct(other):
+                    cost = self._direct_cost(other)
+                    if cost.status == ACTUAL and cost.unit_known is not None:
+                        history.append((_lot_date(other), other, cost.unit_known * factor))
+            history.sort(key=lambda row: (row[0], row[1].created_at, str(row[1].id)))
+            self._price_history[key] = history
+        history = self._price_history[key]
+        if not history:
             return None
-        before = [c for c in candidates if _lot_date(c[0]) <= target]
-        if before:
-            return max(before, key=lambda c: (_lot_date(c[0]), c[0].created_at, str(c[0].id)))
-        return min(candidates, key=lambda c: (_lot_date(c[0]), c[0].created_at, str(c[0].id)))
+        # Latest on/before the target, or the earliest future price if none predates it.
+        end = bisect_right(history, _lot_date(item), key=lambda row: row[0])
+        _, source, unit_cost = history[max(0, end - 1)]
+        return source, unit_cost
 
     # --- batch steps --------------------------------------------------------------------------
 
