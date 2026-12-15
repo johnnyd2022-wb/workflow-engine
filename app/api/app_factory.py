@@ -661,6 +661,7 @@ def create_app():
                 "ingest_faro_telemetry",
                 "ingest_posthog_telemetry",
                 "csp_report",
+                "crm.xero_webhook.receive",  # Xero signs the raw body. No session is used.
                 # Public MCP 8.2b: an assistant calls these with no cookie and no session, so there
                 # is nothing for a forged cross-site request to ride on. The consent form
                 # (oauth.authorize_decision) is NOT here: it is an ordinary CSRF-protected form.

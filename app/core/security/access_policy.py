@@ -232,6 +232,7 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("ingest_faro_telemetry", None, PUBLIC),
     ("ingest_posthog_telemetry", None, PUBLIC),
     ("csp_report", None, PUBLIC),
+    ("crm.xero_webhook.receive", frozenset({"POST"}), PUBLIC),
     # --- assistants (public MCP 8.2b): OAuth endpoints and the settings / connected-apps API.
     # authorize is SIGNED_IN, yet a signed-out visitor reaches it: this hook only judges signed-in
     # users, and the route itself sends the visitor to sign in and back.
