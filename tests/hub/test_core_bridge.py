@@ -12,6 +12,7 @@ from app.core.db.models.step import Step
 from app.core.db.repositories.execution_repo import ExecutionRepository
 from app.core.db.repositories.product_image_repo import ProductImageRepository
 from app.core.security.tenant_scope import tenant_scope
+from app.core.services.lot_holds import place_hold, release_hold
 from app.features.contract_manufacturing.models.orders import ContractCustomer
 from app.features.hub import core_bridge
 from app.features.hub.services.membership import Viewer
@@ -152,3 +153,28 @@ def test_stock_query_excludes_customer_owned_lots(hub):
         )
         products = core_bridge._products(stock_db, org)
         assert core_bridge._available(stock_db, org, products)[output] == 17
+
+
+def test_formal_lot_hold_removes_stock_until_released(hub):
+    db, org = hub.db, hub.orgs["a"].id
+    a, b = hub.login("a_staff"), hub.login("b_staff")
+    output = declare_output(db, org, "Bottles")
+    stock = lot(db, org, "Held lot", 17, "bottles", inventory_type="final_product", source_output_id=output)
+    db.commit()
+    body = offer_payload(product_output_id=str(output), product_name="Bottles", stock_visibility="exact")
+    path = "/api/hub/offers/" + a.post("/api/hub/offers", json=body).get_json()["id"]
+    assert b.get(path).get_json()["quantity_available"] == 17
+
+    with tenant_scope(org):
+        (hold,) = place_hold(db, org, stock.id, "Failed ABV retest", None)
+        db.commit()
+    assert not (db.get(type(stock), stock.id).extra_data or {}).get("on_hold")
+    assert b.get(path).get_json()["state"] == "sold_out"
+    assert b.post(path + "/order-requests", json={"quantity": 1}).status_code == 409
+
+    with tenant_scope(org):
+        release_hold(db, org, hold.id, "Retested and passed", None)
+        db.commit()
+    shown = b.get(path).get_json()
+    assert shown["state"] != "sold_out"
+    assert shown["quantity_available"] == 17
