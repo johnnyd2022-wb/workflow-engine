@@ -68,3 +68,33 @@ def test_wider_layouts_are_not_held_to_the_mobile_rule(browser, tmp_path, viewpo
         assert ui_shots.shot(page, tmp_path, "wide").exists()
     finally:
         page.close()
+
+
+def test_mr_pairs_validate_before_upload(tmp_path):
+    from PIL import Image
+
+    files = []
+    for label, viewport in (("mobile", ui_shots.PHONE), ("laptop", ui_shots.LAPTOP), ("desktop", ui_shots.DESKTOP)):
+        for state in ("before", "after"):
+            path = tmp_path / f"{label}-{state}.png"
+            Image.new("RGB", (viewport["width"], viewport["height"])).save(path)
+            files.append(path)
+    assert ui_shots.mr_pairs(files) == files
+    with pytest.raises(ValueError, match="six"):
+        ui_shots.mr_pairs(files[:-1])
+    with pytest.raises(ValueError, match="distinct"):
+        ui_shots.mr_pairs([files[0], files[0], *files[2:]])
+    with pytest.raises(ValueError, match="390"):
+        ui_shots.mr_pairs(files[::-1])
+    files[-1].write_bytes(b"corrupt")
+    with pytest.raises(OSError):
+        ui_shots.mr_pairs(files)
+
+
+def test_mr_table_matches_default_template():
+    template = (Path(__file__).resolve().parents[2] / ".gitlab/merge_request_templates/Default.md").read_text()
+    assert ui_shots.mr_table(["REPLACE"] * 6) in template
+    urls = [f"/uploads/{i}/shot.png" for i in range(6)]
+    table = ui_shots.mr_table(urls)
+    for i, layout in enumerate(("Mobile", "Laptop", "Desktop")):
+        assert f"![{layout} before]({urls[2 * i]}) | ![{layout} after]({urls[2 * i + 1]})" in table

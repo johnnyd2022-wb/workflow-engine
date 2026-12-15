@@ -3526,12 +3526,50 @@ def cmd_shoot(args) -> int:
 # ── Uploading to the merge request ──────────────────────────────────────────────────────
 
 
+MR_VIEWPORTS = (("Mobile", PHONE), ("Laptop", LAPTOP), ("Desktop", DESKTOP))
+
+
+def mr_pairs(files) -> list[Path]:
+    """Check the complete set before sending any file. Use CSS-pixel viewport captures."""
+    from PIL import Image
+
+    paths = [Path(name) for name in files]
+    if len(paths) != 6:
+        raise ValueError("Expected six screenshots, before and after for mobile, laptop and desktop")
+    if len({path.resolve() for path in paths}) != len(paths):
+        raise ValueError("Use distinct screenshot files for each capture")
+    for i, path in enumerate(paths):
+        label, viewport = MR_VIEWPORTS[i // 2]
+        width, height = viewport["width"], viewport["height"]
+        with Image.open(path) as image:
+            if image.size != (width, height) or image.format != "PNG":
+                raise ValueError(f"{path.name}: expected {label} {width}×{height} PNG")
+            image.load()
+    return paths
+
+
+def mr_table(urls: list[str]) -> str:
+    lines = ["| Viewport | Before | After |", "| --- | --- | --- |"]
+    for i, (label, viewport) in enumerate(MR_VIEWPORTS):
+        size = f"{viewport['width']}×{viewport['height']}"
+        lines.append(f"| {label} {size} | ![{label} before]({urls[2 * i]}) | ![{label} after]({urls[2 * i + 1]}) |")
+    return "\n".join(lines)
+
+
 def cmd_upload(args) -> int:
     """Upload images to this project's GitLab uploads and print the markdown to paste into an MR."""
 
     def glab(*argv):
         return subprocess.run(["glab", *argv], capture_output=True, text=True, cwd=REPO).stdout.strip()
 
+    files = args.files
+    if args.pairs:
+        try:
+            files = mr_pairs(files)
+        except (ValueError, OSError) as error:
+            say(error)
+            return 2
+    urls = []
     token = glab("config", "get", "token", "--host", "gitlab.com")
     remote = subprocess.run(
         ["git", "remote", "get-url", "origin"], capture_output=True, text=True, cwd=REPO
@@ -3542,7 +3580,7 @@ def cmd_upload(args) -> int:
         return 2
     endpoint = f"https://gitlab.com/api/v4/projects/{urllib.parse.quote(match.group(1), safe='')}/uploads"
     status = 0
-    for name in args.files:
+    for name in files:
         path = Path(name)
         boundary = uuid.uuid4().hex
         body = (
@@ -3561,10 +3599,16 @@ def cmd_upload(args) -> int:
         )
         try:
             with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310 -- fixed https host
-                say(json.load(response)["markdown"])
+                uploaded = json.load(response)
+                if args.pairs:
+                    urls.append(uploaded["url"])
+                else:
+                    say(uploaded["markdown"])
         except Exception as error:
             status = 1
             say("FAILED", path.name, repr(error)[:200])
+    if args.pairs and status == 0:
+        print(mr_table(urls))
     return status
 
 
@@ -3582,6 +3626,11 @@ def main() -> int:
     shoot.add_argument("--allow-console-errors", action="store_true")
     shoot.set_defaults(run=cmd_shoot)
     upload = sub.add_parser("upload", help="upload images for a merge request description")
+    upload.add_argument(
+        "--pairs",
+        action="store_true",
+        help="Validate six viewport PNGs and print the MR table. Pass before then after for mobile, laptop and desktop.",
+    )
     upload.add_argument("files", nargs="+")
     upload.set_defaults(run=cmd_upload)
     sub.add_parser("purge", help="delete the throwaway org").set_defaults(run=cmd_purge)
