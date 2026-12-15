@@ -8883,7 +8883,7 @@
     },
     "/api/core/costing/readiness": {
       "get": {
-        "description": "Each product with whether it is ready to cost (every declared material priced), how many of its materials are costed, and its unit cost where ready. Use it to see what is blocking a cost.",
+        "description": "Each product with whether it is ready to cost (every declared material priced), how many of its materials are costed, and its latest unit cost where ready. This list also includes the all-time average weighted by units originally produced, with batch coverage. The detail response omits this average.",
         "operationId": "costing_readiness_list",
         "parameters": [],
         "responses": {
@@ -8893,6 +8893,7 @@
                 "example": {
                   "products": [
                     {
+                      "all_time": null,
                       "key": "dry-gin",
                       "materials_costed": 3,
                       "materials_total": 5,
@@ -8911,6 +8912,66 @@
                       "items": {
                         "additionalProperties": false,
                         "properties": {
+                          "all_time": {
+                            "description": "Weighted by original production quantity. Null without production history.",
+                            "oneOf": [
+                              {
+                                "type": "null"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "unavailable": {
+                                    "const": true
+                                  }
+                                },
+                                "required": [
+                                  "unavailable"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "batches": {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "costed": {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "status": {
+                                    "enum": [
+                                      "actual",
+                                      "estimated",
+                                      null
+                                    ]
+                                  },
+                                  "unit": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "unit_cost": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "unit_cost",
+                                  "unit",
+                                  "batches",
+                                  "costed",
+                                  "status"
+                                ],
+                                "type": "object"
+                              }
+                            ]
+                          },
                           "key": {
                             "description": "The product key to pass to the readiness detail operation.",
                             "type": "string"
@@ -8954,7 +9015,8 @@
                           "materials_costed",
                           "unit_cost",
                           "unit",
-                          "unit_cost_status"
+                          "unit_cost_status",
+                          "all_time"
                         ],
                         "type": "object"
                       },

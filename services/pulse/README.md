@@ -82,7 +82,7 @@ the app's CSP `connect-src` gains exactly Pulse's origin.
 Go isn't a system package here. Install it user-locally, then put it on your PATH:
 
 ```bash
-curl -sSL https://go.dev/dl/go1.27.4.linux-amd64.tar.gz | tar -xz -C ~/.local   # check the sha256 on go.dev/dl
+curl -sSL https://go.dev/dl/go1.27.5.linux-amd64.tar.gz | tar -xz -C ~/.local   # check the sha256 on go.dev/dl
 export PATH=$HOME/.local/go/bin:$HOME/go/bin:$PATH
 go install honnef.co/go/tools/cmd/staticcheck@2026.2.2
 go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
