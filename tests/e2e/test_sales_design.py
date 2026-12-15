@@ -85,6 +85,7 @@ def test_analytics_product_card_uses_shared_sections_and_custom_top_filter(brows
         )
         card = page.get_by_role("region", name="Products by customer and store")
         expect(card.locator(".sales-customer-note")).to_contain_text("A$15.15")
+        expect(card.locator(".sales-customer-note")).to_contain_text("(this period)")
         rows = card.get_by_role("region", name="Top customers by units")
         expect(card.locator(".sales-analytics__product-filters")).to_be_visible()
         expect(card.locator(".sales-analytics__product-section")).to_have_count(2)
@@ -542,6 +543,9 @@ def test_revenue_without_customer_is_outside_the_rankings(browser, app_url, work
         capture(breakdown, "breakdown")
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
         assert "$235.40" in overview_text and "no matching customer" in overview_text
+        assert "(all time)" in overview_text
+        assert "(this period)" in custom_text and "net credits" in custom_text
+        expect(breakdown).to_contain_text("(all time)")
         assert "-$25.30" in custom_text and "$235.40" not in custom_text
         expect(breakdown).to_contain_text("$235.40")
         expect(breakdown).to_contain_text("no matching customer")
@@ -570,7 +574,9 @@ def test_unmatched_revenue_respects_masking_and_preview_selection(browser, app_u
         )
         page.route(
             "**/api/crm/analytics/rankings*",
-            lambda route: route.fulfill(json={"rankings": [], "revenue": {"without_customer": {"total": "25.30"}}}),
+            lambda route: route.fulfill(
+                json={"rankings": [{"description": "Gin"}], "revenue": {"without_customer": {"total": "25.30"}}}
+            ),
         )
         _ready(page)
         expect(page.locator('[data-widget-type="top_customers"] .sales-customer-note')).not_to_be_visible()
@@ -586,6 +592,48 @@ def test_unmatched_revenue_respects_masking_and_preview_selection(browser, app_u
         expect(note).not_to_be_visible()
         with page.expect_response("**/analytics/rankings*"):
             preview.click()
+        expect(panel.locator("tbody")).to_contain_text("Gin")
         expect(note).not_to_be_visible()
+    finally:
+        context.close()
+
+
+def test_unmatched_revenue_uses_last_selected_period(browser, app_url, workspace_user):
+    context, page = _page(browser, app_url, workspace_user, 1440)
+    try:
+        excluded = {"total": "0.00", "not_converted": 1, "ex_gst_unknown": 1}
+        page.route(
+            "**/api/crm/overview",
+            lambda route: route.fulfill(json={**OVERVIEW, "ranking_revenue": {"without_customer": excluded}}),
+        )
+        pending = []
+        page.route("**/api/crm/analytics/rankings*", lambda route: pending.append(route))
+        _ready(page)
+        expect(page.locator('[data-widget-type="top_customers"] .sales-customer-note')).to_contain_text(
+            "2 documents omitted"
+        )
+        page.get_by_role("button", name="Add widget", exact=True).click()
+        preview = page.get_by_role("button", name="Preview", exact=True)
+        panel = page.locator(".crm-lane-sheet", has=preview)
+        panel.get_by_placeholder("e.g. Top 5 stockists this month").fill("Recent sales")
+        with page.expect_request("**/analytics/rankings*"):
+            preview.click()
+        panel.get_by_placeholder("Time amount").fill("2")
+        with page.expect_request("**/analytics/rankings*"):
+            preview.click()
+
+        def response(amount):
+            return {"rankings": [], "revenue": {"without_customer": {"total": amount}}}
+
+        pending[1].fulfill(json=response("22.00"))
+        note = panel.locator(".sales-customer-note")
+        expect(note).to_contain_text("$22.00")
+        pending[0].fulfill(json=response("66.00"))
+        page.wait_for_load_state("networkidle")
+        expect(note).to_contain_text("$22.00")
+        panel.get_by_placeholder("Time amount").fill("3")
+        page.route("**/api/crm/analytics/rankings*", lambda route: route.fulfill(json=response("33.00")))
+        panel.get_by_role("button", name="Add Widget", exact=True).click()
+        expect(page.locator('[data-widget-type="custom"] .sales-customer-note')).to_contain_text("$33.00")
     finally:
         context.close()

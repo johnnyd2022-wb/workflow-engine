@@ -161,13 +161,20 @@ window.CRMAPI = (function () {
   function customerRevenueNote(revenue, period = false, masked = false) {
     const unmatched = revenue?.without_customer;
     const total = Number(unmatched?.total);
-    if (!Number.isFinite(total) || total === 0) return '';
+    if (!Number.isFinite(total)) return '';
+    const missing = Number(unmatched.not_converted || 0) + Number(unmatched.ex_gst_unknown || 0);
+    const scope = period ? 'this period' : 'all time';
+    const omitted = missing > 0
+      ? `No matching customer for ${missing} ${missing === 1 ? 'document' : 'documents'} omitted from totals (${scope}).`
+      : '';
+    if (total === 0) return omitted;
     const currency = unmatched.currency || revenue.currency || 'NZD';
     const amount = masked ? '*****' : new Intl.NumberFormat('en-NZ', {
       style: 'currency', currency, minimumFractionDigits: 2, maximumFractionDigits: 2,
     }).format(total);
-    const scope = period ? 'this period' : 'all time';
-    return `Rankings exclude ${amount} ex GST in sales with no matching customer (${scope}).`;
+    const kind = masked ? 'sales and credits' : total < 0 ? 'net credits' : 'sales';
+    const note = `Rankings exclude ${amount} ex GST in ${kind} with no matching customer (${scope}).`;
+    return omitted ? `${note} ${omitted}` : note;
   }
 
   async function getMonthlySales(months = 12) { return request(`/analytics/monthly-sales?months=${months}`); }
