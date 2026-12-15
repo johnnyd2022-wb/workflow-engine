@@ -52,6 +52,7 @@ def two_members(browser, browser_context_args, fresh_user):
         page.on("pageerror", lambda e, errors=errors: errors.append(str(e)))
         login_through_ui(page, u["email"], u["password"])
         page.hub_errors = errors
+        page.hub_org_id = u["org_id"]
         pages.append(page)
     yield pages
     for page in pages:
@@ -85,6 +86,31 @@ def test_hub_tab_and_offer_order_request(two_members):
 
     a.goto("/hub/offers?tab=received")
     expect(a.locator(".hub-card", has_text="Qty 3")).to_be_visible()
+
+
+def test_publisher_links_stock_and_buyer_sees_only_the_chosen_availability(two_members, db):
+    from uuid import UUID
+
+    from tests.costing_helpers import lot
+    from tests.product_outputs import declare_output
+
+    seller, buyer = two_members
+    org_id = UUID(seller.hub_org_id)
+    output = declare_output(db, org_id, "Ridge Gin 700ml")
+    lot(db, org_id, "Back room", 3, "bottles", inventory_type="final_product", source_output_id=output)
+    db.commit()
+    seller.set_viewport_size({"width": 390, "height": 844})
+    seller.goto("/hub/offers/new")
+    seller.locator("select[name=product_output_id]").select_option(str(output))
+    expect(seller.locator("input[name=product_name]")).to_have_value("Ridge Gin 700ml")
+    expect(seller.locator("input[name=quantity_available]")).to_be_hidden()
+    seller.locator("input[name=title]").fill("Members special")
+    seller.locator("input[name=price]").fill("35")
+    seller.locator("[data-testid=hub-offer-save]").click()
+    expect(seller.locator("h1")).to_have_text("Members special")
+    buyer.goto(seller.url)
+    expect(buyer.locator(".hub-facts")).to_contain_text("Low stock")
+    expect(buyer.locator(".hub-facts")).not_to_contain_text("3 bottles")
 
 
 def test_post_comment_and_markup_renders_as_text(two_members):

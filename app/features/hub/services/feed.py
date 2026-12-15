@@ -131,7 +131,11 @@ def serialize_posts(db: Session, viewer: Viewer, posts: list) -> list[dict]:
     offers = {}
     offer_ids = {p.offer_id for p in posts if p.offer_id}
     if offer_ids and viewer.pillar("offers"):
+        from app.features.hub import core_bridge
         from app.features.hub.services.offers import state_of
+
+        linked = db.query(HubOffer).filter(HubOffer.id.in_(offer_ids)).all()
+        live = core_bridge.listings(db, linked)
 
         offers = {
             o.id: {
@@ -139,9 +143,9 @@ def serialize_posts(db: Session, viewer: Viewer, posts: list) -> list[dict]:
                 "title": o.title,
                 "price": str(o.price),
                 "currency": o.currency,
-                "state": state_of(o),
+                "state": state_of(o, listing=live.get(o.id)),
             }
-            for o in db.query(HubOffer).filter(HubOffer.id.in_(offer_ids)).all()
+            for o in linked
         }
     groups = {}
     group_ids = {p.group_id for p in posts if p.group_id}

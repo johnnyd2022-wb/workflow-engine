@@ -652,6 +652,8 @@ ENDPOINT_COVERAGE = {
     ("hub_api.mark_conversation_read", "PUT"): "blocked",
     ("hub_api.mark_notification_read", "POST"): "blocked",
     ("hub_api.mark_notifications_read", "POST"): "blocked",
+    ("hub_api.offer_image", "GET"): "blocked",
+    ("hub_api.offer_products", "GET"): "blocked",
     ("hub_api.publish_story", "POST"): "blocked",
     ("hub_api.reopen_story", "POST"): "blocked",
     ("hub_api.request_story_approval", "POST"): "blocked",
