@@ -1188,6 +1188,7 @@ html:not([data-spa-theme="dark"]) .crm-badge--medium { color: #b45309; }
 }
 
 .crm-widget-card__body { min-width: 0; }
+#page-content .crm-root .workspace-caption.sales-customer-note { margin: 0 0 12px; overflow-wrap: anywhere; text-wrap: pretty; }
 
 /* ── Back link ──────────────────────────────────────────────── */
 .crm-back {
