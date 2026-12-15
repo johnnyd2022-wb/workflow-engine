@@ -239,6 +239,10 @@ class SalesTraceabilityService:
         )
         if invoice is None:
             raise ValueError("Invoice not found")
+        if not _is_active_sale(invoice):
+            # A draft, void or deleted sale has no stock to take: a batch picked for it would stay
+            # consumed when the draft is deleted (cross-review !845).
+            raise ValueError("Only an approved sale can be matched to batches")
         lines = (
             self.db.query(XeroInvoiceLineItem)
             .filter(XeroInvoiceLineItem.org_id == org_id, XeroInvoiceLineItem.invoice_id == invoice.id)
@@ -756,10 +760,13 @@ class SalesTraceabilityService:
         strict: bool,
     ) -> ProductMapping | None:
         # A Biz-E line names its product (spec sales_without_xero): that mapping, while it is
-        # active, and never a text rule. A line whose product was turned off waits unmatched.
+        # active, and never a text rule. A line whose product was turned off waits unmatched, and a
+        # free-text Biz-E line (no product) is revenue only: never matched by its words.
         picked = getattr(line, "product_mapping_id", None)
         if picked is not None:
             return next((mapping for mapping in mappings if str(mapping.id) == str(picked)), None)
+        if _is_bize_line(line):
+            return None
         values = [str(value).strip() for value in (line.description, line.item_code) if str(value or "").strip()]
         exact_matches = []
         contains_matches = []
@@ -784,6 +791,20 @@ class SalesTraceabilityService:
         if exact_matches:
             return exact_matches[0] if len(exact_matches) == 1 else None
         return contains_matches[0] if len(contains_matches) == 1 else None
+
+
+def _is_active_sale(invoice: XeroInvoice) -> bool:
+    return (invoice.invoice_type or "").upper() == _SALE_INVOICE_TYPE and (
+        invoice.status or ""
+    ).upper() in _SALE_STATUSES
+
+
+def _is_bize_line(line) -> bool:
+    """A line of an invoice issued in Biz-E: its source says so (report rows carry it), or its
+    permanent key does ('bize:<line id>', set when the line is made and never changed)."""
+    if getattr(line, "source", None) == "bize":
+        return True
+    return str(getattr(line, "xero_line_item_id", None) or "").startswith("bize:")
 
 
 def _product_ref(match: ProductMapping | None) -> dict:

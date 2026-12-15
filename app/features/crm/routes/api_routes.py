@@ -1346,7 +1346,15 @@ def confirm_matching_line():
 @requires_auth
 @requires_permission("inventory.adjust")
 def assign_matching_line():
+    from app.features.crm.services import bize_invoices
+    from app.features.xero_sync.services.org_lock import take_org_transaction_lock
+
     data = read_json(AssignMatchingLineInput).model_dump(mode="json", exclude_unset=True)
+    # Under the org's sync lock, as approving, editing and voiding a Biz-E invoice and a sync's own
+    # matching are: the sale can't be voided, edited or re-matched while its batches are chosen.
+    if not take_org_transaction_lock(db_session(), UUID(g.org_id), bize_invoices.SYNC_LOCK_WAIT_MS):
+        db_session.rollback()
+        return jsonify({"error": "A sync is running, try again in a moment"}), 409
     try:
         invoice_id, line_key = _line_ref(data)
         created = _traceability().assign_line(

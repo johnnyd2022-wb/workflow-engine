@@ -1,0 +1,262 @@
+"""Regressions from the !845 cross-review (Codex, 2026-12-15): each test is the reviewer's repro.
+
+1. A void or a stock-changing edit never puts back stock a customer return already put back.
+2. Manual batch assignment only takes stock for an active sale, under the org's sync lock.
+3. A Biz-E line with no product is revenue only: never matched to stock or a product by its text.
+4. An Idempotency-Key replays only for the same invoice (or customer) it was first used on.
+5. An org that disconnected Xero issues invoices in Biz-E.
+7. A line or invoice too large to store is a 400 that names it, not a database error.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal
+from uuid import UUID, uuid4
+
+from sqlalchemy import text
+
+from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
+from app.features.crm.models.xero_invoice import XeroInvoice
+from app.features.crm.models.xero_tenant import XeroTenant
+from app.features.crm.services import bize_invoices, sales_returns
+from tests import test_sales_bize_invoices as invoices
+from tests.test_compliant_routes import flask_app  # noqa: F401 -- fixture re-export
+from tests.test_sales_bize_invoices import _allocations, _draft, _line, _stock
+
+D = Decimal
+db = invoices.db
+shop = invoices.shop
+xero_calls = invoices.xero_calls
+
+
+def _approve(shop, invoice_id, **headers):
+    resp = shop.client.post(f"/api/crm/invoices/{invoice_id}/approve", headers=headers or None)
+    assert resp.status_code == 200, resp.get_json()
+    return resp.get_json()["invoice"]
+
+
+def _return_one(db, shop, invoice):
+    """A customer brings one unit of the invoice's first line back, resaleable, into its own batch."""
+    allocation = (
+        db.query(SalesFifoAllocation)
+        .filter(
+            SalesFifoAllocation.org_id == shop.org_id, SalesFifoAllocation.xero_invoice_id == invoice["xero_invoice_id"]
+        )
+        .order_by(SalesFifoAllocation.created_at.asc())
+        .first()
+    )
+    sales_returns.record_return(
+        db,
+        shop.org_id,
+        None,
+        condition="resaleable",
+        quantity="1",
+        received_on=date.today(),
+        allocation_id=allocation.id,
+    )
+    db.commit()
+
+
+# --- 1. returns -----------------------------------------------------------------------------------
+
+
+def test_voiding_a_sale_with_a_customer_return_is_refused_and_puts_nothing_back_twice(db, shop):
+    invoice = _approve(shop, _draft(shop, lines=[_line(shop, quantity=3)])["id"])
+    assert _stock(db, shop) == [D("2"), D("20")]
+    _return_one(db, shop, invoice)
+    assert _stock(db, shop) == [D("3"), D("20")]
+    allocations = _allocations(db, shop.org_id)
+
+    resp = shop.client.post(f"/api/crm/invoices/{invoice['id']}/void")
+
+    assert resp.status_code == 409, resp.get_json()
+    assert "return" in resp.get_json()["error"]
+    assert _stock(db, shop) == [D("3"), D("20")], "the returned unit is back once, not twice"
+    assert _allocations(db, shop.org_id) == allocations, "the return keeps the sale line it came from"
+    db.expire_all()
+    assert db.get(XeroInvoice, UUID(invoice["id"])).status == "AUTHORISED"
+
+
+def test_an_edit_cannot_rematch_a_line_with_a_customer_return_but_other_lines_still_change(db, shop):
+    invoice = _approve(
+        shop, _draft(shop, lines=[_line(shop, quantity=3), _line(shop, quantity=1, description="Gift")])["id"]
+    )
+    assert _stock(db, shop) == [D("1"), D("20")]
+    _return_one(db, shop, invoice)
+    assert _stock(db, shop) == [D("2"), D("20")]
+    returned, other = invoice["line_items"]
+
+    def patch(lines):
+        return shop.client.patch(f"/api/crm/invoices/{invoice['id']}", json={"line_items": lines})
+
+    keep_returned = {"id": returned["id"], **_line(shop, quantity=3)}
+    for lines in (
+        [{"id": returned["id"], **_line(shop, quantity=2)}, {"id": other["id"], **_line(shop, quantity=1)}],
+        [{"id": other["id"], **_line(shop, quantity=1)}],  # removing it
+    ):
+        resp = patch(lines)
+        assert resp.status_code == 409, resp.get_json()
+        assert _stock(db, shop) == [D("2"), D("20")], "nothing put back on top of the return"
+    resp = shop.client.patch(f"/api/crm/invoices/{invoice['id']}", json={"invoice_date": "2020-01-01"})
+    assert resp.status_code == 409, "a new date can re-match every line"
+
+    resp = patch([keep_returned, {"id": other["id"], **_line(shop, quantity=2)}])
+    assert resp.status_code == 200, resp.get_json()
+    assert _stock(db, shop) == [D("1"), D("20")], "the line without a return took one more"
+
+
+# --- 2. manual assignment -------------------------------------------------------------------------
+
+
+def _assign(shop, invoice, lot, quantity=3):
+    return shop.client.post(
+        "/api/crm/matching/assign",
+        json={
+            "invoice_id": invoice["xero_invoice_id"],
+            "line_key": f"bize:{invoice['line_items'][0]['id']}",
+            "picks": [{"inventory_item_id": str(lot.id), "quantity": quantity}],
+        },
+    )
+
+
+def test_a_draft_cannot_be_assigned_batches_so_deleting_it_leaves_no_stock_behind(db, shop):
+    draft = _draft(shop, lines=[_line(shop, quantity=3)])
+
+    resp = _assign(shop, draft, shop.lots[0])
+
+    assert resp.status_code == 400, resp.get_json()
+    assert _stock(db, shop) == [D("5"), D("20")]
+    assert shop.client.delete(f"/api/crm/invoices/{draft['id']}").status_code == 200
+    assert _allocations(db, shop.org_id) == []
+    assert _stock(db, shop) == [D("5"), D("20")]
+
+
+def test_a_voided_invoice_cannot_be_assigned_batches(db, shop):
+    invoice = _approve(shop, _draft(shop, lines=[_line(shop, quantity=3)])["id"])
+    assert shop.client.post(f"/api/crm/invoices/{invoice['id']}/void").status_code == 200
+    assert _stock(db, shop) == [D("5"), D("20")]
+
+    resp = _assign(shop, invoice, shop.lots[1])
+
+    assert resp.status_code == 400, resp.get_json()
+    assert _stock(db, shop) == [D("5"), D("20")]
+    assert _allocations(db, shop.org_id) == []
+
+
+def test_assigning_batches_waits_for_the_orgs_sync_lock(db, shop, monkeypatch):
+    from app.features.xero_sync.services.org_lock import _LOCK_NAMESPACE, org_lock_key
+
+    invoice = _approve(shop, _draft(shop, lines=[_line(shop, quantity=3)])["id"])
+    before = (_stock(db, shop), _allocations(db, shop.org_id))
+    monkeypatch.setattr(bize_invoices, "SYNC_LOCK_WAIT_MS", 200)
+    params = {"ns": _LOCK_NAMESPACE, "key": org_lock_key(shop.org_id)}
+    with db.get_bind().connect() as sync:
+        assert sync.execute(text("SELECT pg_try_advisory_lock(:ns, :key)"), params).scalar()
+        try:
+            resp = _assign(shop, invoice, shop.lots[1])
+        finally:
+            sync.execute(text("SELECT pg_advisory_unlock(:ns, :key)"), params)
+            sync.commit()
+    assert resp.status_code == 409, resp.get_json()
+    assert (_stock(db, shop), _allocations(db, shop.org_id)) == before
+
+    resp = _assign(shop, invoice, shop.lots[1])
+    assert resp.status_code == 200, resp.get_json()
+    assert _stock(db, shop) == [D("5"), D("17")], "the earlier FIFO match is put back, batch 2 taken"
+
+
+# --- 3. free-text lines ---------------------------------------------------------------------------
+
+
+def test_a_free_text_biz_e_line_never_takes_stock_or_counts_as_a_product(db, shop):
+    from app.features.crm.services.crm_service import CRMService
+    from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
+
+    text_line = {"description": shop.mapping.xero_description_pattern, "quantity": 3, "unit_amount": "10.00"}
+    invoice = _approve(shop, _draft(shop, lines=[text_line])["id"])
+
+    assert _stock(db, shop) == [D("5"), D("20")], "a line with no product is revenue only"
+    assert _allocations(db, shop.org_id) == []
+    SalesTraceabilityService(db).reconcile_org(shop.org_id)  # a person's "re-run matching"
+    db.commit()
+    assert _stock(db, shop) == [D("5"), D("20")]
+    resp = _assign(shop, invoice, shop.lots[0])
+    assert resp.status_code == 400, "no batch can be picked for a line with no product"
+    assert _stock(db, shop) == [D("5"), D("20")]
+
+    ranked, unmapped, _count = CRMService(db)._top_mapped_products(shop.org_id, limit=None)
+    assert ranked == []
+    assert [row["description"] for row in unmapped] == [shop.mapping.xero_description_pattern]
+    by_store = CRMService(db).product_sales_by_store(shop.org_id, date(2000, 1, 1), date(2100, 1, 1))
+    assert by_store["unmapped_line_revenue"] == 30.0
+
+
+# --- 4. idempotency -------------------------------------------------------------------------------
+
+
+def test_an_idempotency_key_replays_only_for_the_invoice_it_was_used_on(db, shop):
+    first = _draft(shop, lines=[_line(shop, quantity=1)])
+    second = _draft(shop, lines=[_line(shop, quantity=1)])
+    key = {"Idempotency-Key": f"approve-{uuid4()}"}
+
+    approved = _approve(shop, first["id"], **key)
+    replay = shop.client.post(f"/api/crm/invoices/{first['id']}/approve", headers=key)
+    assert replay.status_code == 200 and replay.headers.get("Idempotent-Replay") == "true"
+    assert replay.get_json()["invoice"]["id"] == approved["id"]
+
+    reused = shop.client.post(f"/api/crm/invoices/{second['id']}/approve", headers=key)
+    assert reused.status_code == 409, reused.get_json()
+    assert reused.headers.get("Idempotent-Replay") is None
+    db.expire_all()
+    assert db.get(XeroInvoice, UUID(second["id"])).status == "DRAFT"
+    assert _approve(shop, second["id"], **{"Idempotency-Key": f"approve-{uuid4()}"})["invoice_number"] == "BZ-0002"
+
+
+def test_an_idempotency_key_on_create_is_bound_to_the_customer(db, shop):
+    from app.features.crm.models.xero_contact import XeroContact
+
+    other = XeroContact(org_id=shop.org_id, source="bize", name="Other Store")
+    db.add(other)
+    db.commit()
+    body = {"invoice_date": date.today().isoformat(), "line_items": [_line(shop, quantity=1)]}
+    key = {"Idempotency-Key": f"create-{uuid4()}"}
+    first = shop.client.post(f"/api/crm/customers/{shop.contact.id}/invoices", json=body, headers=key)
+    assert first.status_code == 201
+    reused = shop.client.post(f"/api/crm/customers/{other.id}/invoices", json=body, headers=key)
+    assert reused.status_code == 409, reused.get_json()
+    assert db.query(XeroInvoice).filter(XeroInvoice.contact_id == other.id).count() == 0
+
+
+# --- 5. a disconnected Xero -----------------------------------------------------------------------
+
+
+def test_an_org_that_disconnected_xero_issues_invoices_in_biz_e(db, shop, xero_calls):
+    tenant = XeroTenant(org_id=shop.org_id, xero_tenant_id=str(uuid4()), xero_tenant_name="Old", is_connected=True)
+    db.add(tenant)
+    db.commit()
+    assert not bize_invoices.issues_in_bize(db, shop.org_id), "connected: today's Xero-draft flow"
+
+    tenant.is_connected = False
+    db.commit()
+    assert bize_invoices.issues_in_bize(db, shop.org_id)
+    invoice = _draft(shop, lines=[_line(shop, quantity=1)])
+    assert invoice["source"] == "bize"
+    assert xero_calls == []
+
+
+# --- 7. sizes -------------------------------------------------------------------------------------
+
+
+def test_a_line_or_invoice_too_large_to_store_is_a_400_naming_it(db, shop):
+    url = f"/api/crm/customers/{shop.contact.id}/invoices"
+    huge = _line(shop, quantity=1_000_000_000, unit_amount="1000000000")
+    resp = shop.client.post(url, json={"line_items": [huge]})
+    assert resp.status_code == 400, resp.get_json()
+    assert "line_items[0]" in resp.get_json()["error"]
+
+    big = _line(shop, quantity=800, unit_amount="1000000000")  # 9.2e11 with GST: fits, 200 of them do not
+    resp = shop.client.post(url, json={"line_items": [big] * 200})
+    assert resp.status_code == 400, resp.get_json()
+    assert "total" in resp.get_json()["error"]
+    assert db.query(XeroInvoice).filter(XeroInvoice.org_id == shop.org_id).count() == 0

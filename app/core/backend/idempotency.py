@@ -11,7 +11,8 @@ How it holds:
 2. the view runs; a 2xx response is stored on the row, anything else releases the key so a
    corrected retry can run;
 3. a retry with a stored response gets it back (``Idempotent-Replay: true``); one that finds the
-   key still pending gets a 409 to try again; the same key with a different body is a 409.
+   key still pending gets a 409 to try again; the same key with a different body, or for a different
+   record (the route's own arguments, e.g. ``/invoices/<id>/approve``), is a 409.
 
 Requests without the header behave exactly as before.
 """
@@ -48,6 +49,17 @@ def _answer(row, payload_hash):
     return response
 
 
+def _payload_hash(route_args: dict) -> str:
+    """The body, bound to the record the route acts on. Without it the same key sent to approve
+    another invoice would replay the first invoice's answer and leave the second untouched. A route
+    with no arguments hashes exactly as before."""
+    body = request.get_data()
+    if not route_args:
+        return hashlib.sha256(body).hexdigest()
+    target = "&".join(f"{name}={route_args[name]}" for name in sorted(route_args))
+    return hashlib.sha256(target.encode() + b"\0" + body).hexdigest()
+
+
 def idempotent_write(scope: str):
     def decorate(view):
         @wraps(view)
@@ -60,7 +72,7 @@ def idempotent_write(scope: str):
             org_id = g.current_org_id
             who = getattr(getattr(g, "current_user", None), "id", "")
             key = scope + ":" + hashlib.sha256(f"{who}:{client_key}".encode()).hexdigest()
-            payload_hash = hashlib.sha256(request.get_data()).hexdigest()
+            payload_hash = _payload_hash(kwargs)
 
             existing = _row(org_id, key)
             if existing is not None:

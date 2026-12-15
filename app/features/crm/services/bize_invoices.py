@@ -52,7 +52,11 @@ NO_GST = "NONE"
 TAX_RATES: dict[str, Decimal] = {GST: Decimal("0.15"), NO_GST: Decimal("0")}
 CENT = Decimal("0.01")
 MAX_LINES = 200
-MAX_AMOUNT = Decimal("1000000000")  # fits Numeric(18, 4) with room for totals
+MAX_AMOUNT = Decimal("1000000000")  # one quantity or unit price
+# Money columns are Numeric(18, 4): under 10^14. A line (with its GST) and the invoice total stay
+# well inside it, so a valid entry never reaches the database as an overflow.
+MAX_LINE_TOTAL = Decimal("1000000000000")  # 10^12
+MAX_INVOICE_TOTAL = Decimal("10000000000000")  # 10^13
 # How long approve/edit/void wait for a running Xero sync before answering 409 (spec G1).
 SYNC_LOCK_WAIT_MS = 5000
 
@@ -80,12 +84,13 @@ def sale_key(row_id: UUID) -> str:
 def issues_in_bize(db: Session, org_id: UUID) -> bool:
     """Whether "New invoice" makes a Biz-E invoice for this org.
 
-    An org with no Xero connection issues in Biz-E. An org with Xero keeps today's Xero-draft flow:
-    the founder decisions of 2026-12-16 don't change it, and Biz-E invoices are never sent to Xero.
+    An org with no live Xero connection issues in Biz-E. An org connected to Xero keeps today's
+    Xero-draft flow: the founder decisions of 2026-12-16 don't change it, and Biz-E invoices are never
+    sent to Xero. A disconnected org keeps its tenant row (``is_connected = false``) and issues in Biz-E.
     """
-    from app.features.crm.models.xero_tenant import XeroTenant
+    from app.features.crm.repositories.xero_tenant_repo import XeroTenantRepository
 
-    return db.query(XeroTenant.id).filter(XeroTenant.org_id == org_id).first() is None
+    return XeroTenantRepository(db).get_connected(org_id) is None
 
 
 # --- parsing ----------------------------------------------------------------------------------
@@ -264,6 +269,10 @@ class BizeInvoiceService:
                 raise InvoiceError(f"line_items[{idx}].gst must be true or false")
             # F3: an org that isn't GST registered charges no GST on any line.
             tax_type = GST if gst and registered is not False else NO_GST
+            # Checked with GST at 15% whatever the line says: approving may not change it, and a
+            # line must fit either way.
+            if sum(line_amounts(quantity, unit_amount, GST)) > MAX_LINE_TOTAL:
+                raise InvoiceError(f"line_items[{idx}]: quantity times unit price is too large")
             out.append(
                 _Line(
                     _uuid(row.get("id"), f"line_items[{idx}].id"),
@@ -274,6 +283,8 @@ class BizeInvoiceService:
                     mapping_id,
                 )
             )
+        if sum((sum(line_amounts(ln.quantity, ln.unit_amount, GST)) for ln in out), Decimal("0")) > MAX_INVOICE_TOTAL:
+            raise InvoiceError("The invoice total is too large")
         return out
 
     def _write_lines(self, invoice: XeroInvoice, lines: list[_Line]) -> set[str]:
@@ -430,6 +441,7 @@ class BizeInvoiceService:
             if new_contact is None:
                 raise InvoiceError("contact_id is required")
             invoice.contact_id = self._contact(org_id, new_contact).id
+        original_date = invoice.date
         if "invoice_date" in data:
             invoice.date = _date(data.get("invoice_date"), "invoice_date") or invoice.date
         if "due_date" in data:
@@ -441,11 +453,21 @@ class BizeInvoiceService:
         if invoice.due_date is not None and invoice.date is not None and invoice.due_date < invoice.date:
             raise InvoiceError("due_date can't be before invoice_date")
         summary: dict = {}
+        returned = self._returned_keys(invoice) if approved else set()
+        if returned and "invoice_date" in data and invoice.date != original_date:
+            # A new date can re-match every line (go-live), putting back stock a return already put back.
+            raise InvoiceConflictError("Customer returns are recorded against this invoice, so its date can't change")
         if "line_items" in data:
             lines = self._parse_lines(org_id, data.get("line_items"))
             if approved:
                 traceability = SalesTraceabilityService(self.db)
-                for key in sorted(self._changed_keys(invoice, lines)):
+                changed = self._changed_keys(invoice, lines)
+                if changed & returned:
+                    raise InvoiceConflictError(
+                        "A customer return is recorded against a line you changed. Its product and "
+                        "quantity can't change, and it can't be removed."
+                    )
+                for key in sorted(changed):
                     existing = traceability._line_allocations(org_id, invoice.xero_invoice_id, key)
                     traceability._reverse_allocations(existing, invoice=invoice)
             self._write_lines(invoice, lines)
@@ -476,6 +498,27 @@ class BizeInvoiceService:
             ):
                 changed.add(row.xero_line_item_id)
         return changed
+
+    def _returned_keys(self, invoice: XeroInvoice) -> set[str]:
+        """Keys of the invoice's lines that a customer return was recorded against. The return put
+        its units back already: reversing that line's sale would put them back a second time."""
+        from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
+        from app.features.crm.models.sales_return import SalesReturn
+
+        rows = (
+            self.db.query(SalesFifoAllocation.xero_line_key)
+            .join(
+                SalesReturn,
+                (SalesReturn.org_id == SalesFifoAllocation.org_id)
+                & (SalesReturn.allocation_id == SalesFifoAllocation.id),
+            )
+            .filter(
+                SalesFifoAllocation.org_id == invoice.org_id,
+                SalesFifoAllocation.xero_invoice_id == invoice.xero_invoice_id,
+            )
+            .distinct()
+        )
+        return {key for (key,) in rows}
 
     def delete_draft(self, org_id: UUID, invoice_id: UUID, actor_id: UUID | None) -> None:
         invoice = self._invoice(org_id, invoice_id, lock=True)
@@ -547,6 +590,9 @@ class BizeInvoiceService:
             raise InvoiceConflictError("A draft isn't issued yet. Delete it instead.")
         if invoice.status != "AUTHORISED" or Decimal(str(invoice.amount_paid or 0)) != 0:
             raise InvoiceConflictError("A paid invoice can't be voided. Issue a credit note instead.")
+        if self._returned_keys(invoice):
+            # Voiding puts every sold unit back on its batch; the returned ones are back already.
+            raise InvoiceConflictError("Customer returns are recorded against this invoice, so it can't be voided")
         invoice.status = "VOIDED"
         invoice.voided_at = utc_now()
         invoice.amount_due = Decimal("0")
