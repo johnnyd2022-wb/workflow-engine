@@ -3,7 +3,7 @@
 Written before the implementation. Each test names the acceptance criterion it proves.
 """
 
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import pytest
@@ -1459,3 +1459,55 @@ def test_estimates_share_history_and_preserve_date_and_unit(world, db, monkeypat
     monkeypatch.setattr(engine, "_direct_cost", counted)
     assert [D(engine.lot(item.id)["unit_cost"]) for item in targets] == [D("0.01")] * 3 + [D("0.03")] * 2
     assert len(seen) == len(set(seen)) == 7
+
+
+def test_estimate_history_distinguishes_material_pack_and_target_unit(world, db):
+    from app.features.costing.engine import CostEngine
+
+    org, _ = world
+    purchase_date = date(2026, 1, 5)
+    pack = {"pack": {"count": 6}}
+    botanical = lot(db, org.id, "Botanical", 1, "kg", purchase_date=purchase_date)
+    packed = lot(db, org.id, "Botanical", 1, "kg", purchase_date=purchase_date, extra_data=pack)
+    citrus = lot(db, org.id, "Citrus", 1, "kg", purchase_date=purchase_date)
+    for source, amount in [(botanical, 10), (packed, 30), (citrus, 40)]:
+        price(db, org.id, source.id, amount, 1)
+
+    targets = [
+        lot(db, org.id, "Botanical", 1, "g", purchase_date=purchase_date),
+        lot(db, org.id, "Botanical", 1, "kg", purchase_date=purchase_date),
+        lot(db, org.id, "Botanical", 1, "kg", purchase_date=purchase_date, extra_data=pack),
+        lot(db, org.id, "Citrus", 1, "kg", purchase_date=purchase_date),
+    ]
+    engine = CostEngine(db, org.id)
+    results = [engine.lot(target.id) for target in targets]
+    assert [(D(result["unit_cost"]), result["estimate_from"]["inventory_item_id"]) for result in results] == [
+        (D("0.01"), str(botanical.id)),
+        (D("10"), str(botanical.id)),
+        (D("30"), str(packed.id)),
+        (D("40"), str(citrus.id)),
+    ]
+
+
+def test_estimate_history_breaks_same_date_ties_by_creation_time_then_id(world, db, monkeypatch):
+    from app.features.costing.engine import CostEngine
+
+    org, _ = world
+    purchase_date = date(2026, 1, 5)
+    lower_id, winner, older = sorted(
+        [lot(db, org.id, "Botanical", 1, "kg", purchase_date=purchase_date) for _ in range(3)],
+        key=lambda item: item.id,
+    )
+    lower_id.created_at = winner.created_at = datetime(2026, 1, 6, tzinfo=UTC)
+    older.created_at = datetime(2026, 1, 5, tzinfo=UTC)
+    for source, amount in [(lower_id, 10), (winner, 20), (older, 30)]:
+        price(db, org.id, source.id, amount, 1)
+    target = lot(db, org.id, "Botanical", 1, "kg", purchase_date=purchase_date)
+
+    engine = CostEngine(db, org.id)
+    # Database order is unspecified. Put the winner first so a stable date-only sort
+    # cannot accidentally select it, and either missing tie-break picks the wrong lot.
+    monkeypatch.setattr(engine, "_material_index", lambda: {"botanical": [winner, older, lower_id, target]})
+    result = engine.lot(target.id)
+    assert result["estimate_from"]["inventory_item_id"] == str(winner.id)
+    assert D(result["unit_cost"]) == D("20")
