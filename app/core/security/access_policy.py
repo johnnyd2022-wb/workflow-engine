@@ -43,13 +43,22 @@ PERMISSIONS: dict[str, str] = {
     "inventory.adjust": "Receive, edit, adjust and remove stock; manage suppliers",
     "sales.view": "See customers, invoices and revenue",
     # GL-S01 (founder, 2026-10-26): with FIFO matching, a sale always takes its stock off once the
-    # invoice is authorised. Biz-E creates invoices as drafts only and never authorises them
-    # (CRM-INVOICE-UX, founder 2026-12-08): that is done in Xero, and the next sync applies it.
-    # Choosing the batch by hand or re-running matching moves stock on purpose and also needs
-    # inventory.adjust.
+    # invoice is authorised. With Xero, Biz-E creates drafts only (CRM-INVOICE-UX, founder 2026-12-08):
+    # they are authorised in Xero and the next sync applies them. Invoices issued in Biz-E (spec
+    # sales_without_xero) are approved here, under sales.invoice.approve below. Choosing the batch by
+    # hand or re-running matching moves stock on purpose and also needs inventory.adjust.
     "sales.record": (
         "Add customers, notes and tasks; edit customer details; create draft invoices "
-        "(with FIFO matching, an invoice authorised in Xero takes its stock off the oldest batches)"
+        "(with FIFO matching, an invoice authorised in Xero takes its stock off the oldest batches); "
+        "edit Biz-E invoices until paid, mark them paid and void them (editing an approved one "
+        "re-matches its stock)"
+    ),
+    # Founder decision 7 (2026-12-16): approving a Biz-E invoice is its own permission. Granted to
+    # Admin, Staff and Sales for now (FOUNDER REVIEW REQUIRED on the MR); custom roles that hold
+    # sales.record get it by migration sales_nx_invoices_002.
+    "sales.invoice.approve": (
+        "Approve invoices issued in Biz-E: numbers them and, with FIFO matching, takes their stock off "
+        "the oldest batches"
     ),
     # SALES-PERM (2026-11-06, follows GL-S01): connecting Xero and syncing only bring in sales
     # Xero already holds, and a sync applies authorised ones to stock (GL-S01). Changing the
@@ -107,7 +116,8 @@ ROLE_PERMISSIONS: dict[UserRole, frozenset[str]] = {
         }
     )
     | HUB_PERMISSIONS,
-    UserRole.SALES: frozenset({"sales.view", "sales.record", "inventory.view"}) | HUB_PERMISSIONS,
+    UserRole.SALES: frozenset({"sales.view", "sales.record", "sales.invoice.approve", "inventory.view"})
+    | HUB_PERMISSIONS,
     # Founder, 2026-11-28: Auditors are external and time-limited, so they get no Hub at all.
     UserRole.AUDITOR: frozenset({"production.view", "inventory.view", "sales.view", "compliance.view"}),
 }
@@ -463,6 +473,17 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("crm.crm_api.record_credit_note_line_no_return", None, "sales.record"),
     ("crm.crm_api.list_customer_returns", _READ, "sales.view"),
     ("crm.crm_api.record_customer_return", None, "sales.record"),  # GL-P01b: moves stock back
+    # Invoices issued in Biz-E (spec sales_without_xero, founder decisions 2026-12-16). Listed one by
+    # one, not left to crm.*: approving, editing an approved invoice and voiding move stock (GL-S01).
+    ("crm.crm_api.get_invoice", _READ, "sales.view"),
+    ("crm.crm_api.create_customer_invoice", None, "sales.record"),
+    ("crm.crm_api.update_invoice", None, "sales.record"),
+    ("crm.crm_api.delete_invoice", None, "sales.record"),
+    ("crm.crm_api.approve_invoice", None, "sales.invoice.approve"),  # founder decision 7
+    ("crm.crm_api.void_invoice", None, "sales.record"),
+    ("crm.crm_api.mark_invoice_paid", None, "sales.record"),
+    ("crm.crm_api.get_invoice_settings", _READ, "sales.view"),
+    ("crm.crm_api.update_invoice_settings", None, "sales.manage"),
     ("tastings.*", _READ, "sales.view"),
     ("tastings.*", None, "sales.record"),
     ("crm.*", _READ, "sales.view"),

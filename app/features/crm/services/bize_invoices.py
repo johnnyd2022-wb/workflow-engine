@@ -1,0 +1,701 @@
+"""Invoices issued in Biz-E (spec .agents/specs/sales_without_xero.md, SALES-NX-INVOICES).
+
+A Biz-E invoice is a ``xero_invoices`` row with ``source = 'bize'`` and the permanent sale key
+``'bize:<id>'``, so every Sales report, FIFO match, return and recall reads it exactly as it reads an
+invoice synced from Xero. This module is its lifecycle (founder decisions, 2026-12-16):
+
+    DRAFT --approve--> AUTHORISED --mark paid (confirmed)--> PAID (read-only)
+      |   (edit)          |   (edit: re-runs stock matching)
+    delete              void (unpaid) --> VOIDED
+
+Approving numbers the invoice and takes its stock through the same
+``SalesTraceabilityService._reconcile_invoice`` a synced Xero invoice goes through. Biz-E invoices are
+never sent to Xero, and nothing here ever builds a Xero API client (decision 1). Paid is marked by
+hand: Biz-E is not accounting software (decision 4). Each line has GST (15%) or none (decision 2).
+
+Still assumptions: F2 numbering (prefix, padding, start: see ``models/sales_invoice.py``), F3 non-GST
+orgs supported, F10 GST rounded per line.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from datetime import date, timedelta
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+from app.core.backend.event_writer import EventWriter
+from app.core.utils.time import utc_now
+from app.features.crm.models.product_mapping import ProductMapping
+from app.features.crm.models.sales_invoice import SalesInvoiceSettings, format_invoice_number
+from app.features.crm.models.xero_contact import XeroContact
+from app.features.crm.models.xero_invoice import XeroInvoice
+from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
+from app.features.crm.sales_calendar import sales_today
+from app.observability import get_logger, start_span
+
+logger = get_logger(__name__)
+
+SOURCE = "bize"
+KEY_PREFIX = "bize:"
+INVOICE_TYPE = "ACCREC"
+
+# Each line adds GST at 15% or has none (decision 2). Entered and stored exclusive; tax per line,
+# rounded half-up to the cent (F10).
+GST = "GST15"
+NO_GST = "NONE"
+TAX_RATES: dict[str, Decimal] = {GST: Decimal("0.15"), NO_GST: Decimal("0")}
+CENT = Decimal("0.01")
+MAX_LINES = 200
+MAX_AMOUNT = Decimal("1000000000")  # fits Numeric(18, 4) with room for totals
+# How long approve/edit/void wait for a running Xero sync before answering 409 (spec G1).
+SYNC_LOCK_WAIT_MS = 5000
+
+
+class InvoiceError(Exception):
+    status = 400
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
+
+
+class InvoiceNotFoundError(InvoiceError):
+    status = 404
+
+
+class InvoiceConflictError(InvoiceError):
+    status = 409
+
+
+def sale_key(row_id: UUID) -> str:
+    return f"{KEY_PREFIX}{row_id}"
+
+
+def issues_in_bize(db: Session, org_id: UUID) -> bool:
+    """Whether "New invoice" makes a Biz-E invoice for this org.
+
+    An org with no Xero connection issues in Biz-E. An org with Xero keeps today's Xero-draft flow:
+    the founder decisions of 2026-12-16 don't change it, and Biz-E invoices are never sent to Xero.
+    """
+    from app.features.crm.models.xero_tenant import XeroTenant
+
+    return db.query(XeroTenant.id).filter(XeroTenant.org_id == org_id).first() is None
+
+
+# --- parsing ----------------------------------------------------------------------------------
+
+
+def _decimal(raw: Any, field: str, *, places: int) -> Decimal:
+    if isinstance(raw, bool) or raw is None or raw == "":
+        raise InvoiceError(f"{field} is required")
+    try:
+        value = Decimal(str(raw).strip())
+    except (InvalidOperation, ValueError):
+        raise InvoiceError(f"{field} must be a number") from None
+    if not value.is_finite():
+        raise InvoiceError(f"{field} must be a number")
+    if value != value.quantize(Decimal(1).scaleb(-places)):
+        raise InvoiceError(f"{field} can have at most {places} decimal places")
+    if abs(value) > MAX_AMOUNT:
+        raise InvoiceError(f"{field} is too large")
+    return value
+
+
+def _date(raw: Any, field: str) -> date | None:
+    if raw in (None, ""):
+        return None
+    if isinstance(raw, date):
+        return raw
+    try:
+        return date.fromisoformat(str(raw))
+    except ValueError:
+        raise InvoiceError(f"{field} must be YYYY-MM-DD") from None
+
+
+def _text(raw: Any, field: str, limit: int) -> str | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise InvoiceError(f"{field} must be text")
+    value = raw.strip()
+    if len(value) > limit:
+        raise InvoiceError(f"{field} must be at most {limit} characters")
+    return value or None
+
+
+def _uuid(raw: Any, field: str) -> UUID | None:
+    if raw in (None, ""):
+        return None
+    try:
+        return UUID(str(raw))
+    except ValueError:
+        raise InvoiceError(f"{field} is not a valid id") from None
+
+
+def money(value: Decimal) -> Decimal:
+    return value.quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+@dataclass
+class _Line:
+    id: UUID | None  # an existing line of this invoice, kept (its stock match keys on it); None = new
+    description: str
+    quantity: Decimal
+    unit_amount: Decimal
+    tax_type: str
+    product_mapping_id: UUID | None
+
+
+def line_amounts(quantity: Decimal, unit_amount: Decimal, tax_type: str) -> tuple[Decimal, Decimal]:
+    """``(line amount ex GST, GST)`` of one line, each rounded half-up to the cent."""
+    amount = money(quantity * unit_amount)
+    return amount, money(amount * TAX_RATES[tax_type])
+
+
+# --- the service ------------------------------------------------------------------------------
+
+
+class BizeInvoiceService:
+    def __init__(self, db: Session):
+        self.db = db
+
+    # lookups
+
+    def _invoice(self, org_id: UUID, invoice_id: UUID, *, lock: bool = False) -> XeroInvoice:
+        query = self.db.query(XeroInvoice).filter(XeroInvoice.org_id == org_id, XeroInvoice.id == invoice_id)
+        if lock:
+            # populate_existing: a row read earlier in this session must come back as it is now.
+            query = query.with_for_update().populate_existing()
+        invoice = query.one_or_none()
+        if invoice is None:
+            logger.warning("access_denied", org_id=str(org_id), ref_kind="invoice_id", ref_id=str(invoice_id))
+            raise InvoiceNotFoundError("Invoice not found")
+        if invoice.source != SOURCE:
+            raise InvoiceConflictError("This invoice is managed in Xero. Change it there.")
+        return invoice
+
+    def _contact(self, org_id: UUID, contact_id: UUID) -> XeroContact:
+        contact = (
+            self.db.query(XeroContact).filter(XeroContact.org_id == org_id, XeroContact.id == contact_id).one_or_none()
+        )
+        if contact is None:
+            logger.warning("access_denied", org_id=str(org_id), ref_kind="contact_id", ref_id=str(contact_id))
+            raise InvoiceNotFoundError("Customer not found")
+        return contact
+
+    def settings(self, org_id: UUID, *, lock: bool = False) -> SalesInvoiceSettings | None:
+        query = self.db.query(SalesInvoiceSettings).filter(SalesInvoiceSettings.org_id == org_id)
+        if lock:
+            query = query.with_for_update().populate_existing()
+        return query.one_or_none()
+
+    def lines(self, org_id: UUID, invoice_id: UUID) -> list[XeroInvoiceLineItem]:
+        return (
+            self.db.query(XeroInvoiceLineItem)
+            .filter(XeroInvoiceLineItem.org_id == org_id, XeroInvoiceLineItem.invoice_id == invoice_id)
+            .order_by(XeroInvoiceLineItem.created_at.asc(), XeroInvoiceLineItem.id.asc())
+            .all()
+        )
+
+    def _gst_registered(self, org_id: UUID) -> bool | None:
+        settings = self.settings(org_id)
+        return None if settings is None else settings.gst_registered
+
+    # parsing lines
+
+    def _parse_lines(self, org_id: UUID, rows: Any) -> list[_Line]:
+        if not isinstance(rows, list) or not rows:
+            raise InvoiceError("At least one line item is required")
+        if len(rows) > MAX_LINES:
+            raise InvoiceError(f"An invoice can have at most {MAX_LINES} lines")
+        registered = self._gst_registered(org_id)
+        wanted_ids = set()
+        parsed: list[tuple[dict, UUID | None]] = []
+        for idx, row in enumerate(rows):
+            if not isinstance(row, dict):
+                raise InvoiceError(f"line_items[{idx}] must be an object")
+            mapping_id = _uuid(row.get("product_mapping_id"), f"line_items[{idx}].product_mapping_id")
+            _uuid(row.get("id"), f"line_items[{idx}].id")
+            if mapping_id is not None:
+                wanted_ids.add(mapping_id)
+            parsed.append((row, mapping_id))
+        mappings = {}
+        if wanted_ids:
+            mappings = {
+                m.id: m
+                for m in self.db.query(ProductMapping)
+                .filter(
+                    ProductMapping.org_id == org_id,
+                    ProductMapping.id.in_(wanted_ids),
+                    ProductMapping.is_active.is_(True),
+                )
+                .all()
+            }
+        out: list[_Line] = []
+        for idx, (row, mapping_id) in enumerate(parsed):
+            mapping = None
+            if mapping_id is not None:
+                mapping = mappings.get(mapping_id)
+                if mapping is None:
+                    # Another org's mapping, a deleted one, or one turned off: never say which.
+                    logger.warning(
+                        "access_denied", org_id=str(org_id), ref_kind="product_mapping_id", ref_id=str(mapping_id)
+                    )
+                    raise InvoiceError(f"line_items[{idx}]: product not found")
+            description = _text(row.get("description"), f"line_items[{idx}].description", 4000)
+            if description is None and mapping is not None:
+                description = mapping.biz_e_product_name
+            if description is None:
+                raise InvoiceError(f"line_items[{idx}].description is required")
+            quantity = _decimal(row.get("quantity"), f"line_items[{idx}].quantity", places=4)
+            if quantity <= 0:
+                raise InvoiceError(f"line_items[{idx}].quantity must be > 0")
+            unit_amount = _decimal(row.get("unit_amount"), f"line_items[{idx}].unit_amount", places=4)
+            if unit_amount < 0:
+                raise InvoiceError(f"line_items[{idx}].unit_amount can't be negative")
+            gst = row.get("gst", True)
+            if not isinstance(gst, bool):
+                raise InvoiceError(f"line_items[{idx}].gst must be true or false")
+            # F3: an org that isn't GST registered charges no GST on any line.
+            tax_type = GST if gst and registered is not False else NO_GST
+            out.append(
+                _Line(
+                    _uuid(row.get("id"), f"line_items[{idx}].id"),
+                    description,
+                    quantity,
+                    unit_amount,
+                    tax_type,
+                    mapping_id,
+                )
+            )
+        return out
+
+    def _write_lines(self, invoice: XeroInvoice, lines: list[_Line]) -> set[str]:
+        """Make the invoice's lines exactly ``lines``. A line sent with its ``id`` is updated in place,
+        so its stock-match key ('bize:<line id>') survives the edit; one without is new; a stored line
+        not sent is removed. Returns the keys of lines removed, or whose product or quantity changed:
+        the ones whose stock must be matched again."""
+        stored = {row.id: row for row in self.lines(invoice.org_id, invoice.id)}
+        kept_ids = {line.id for line in lines if line.id is not None}
+        unknown = kept_ids - set(stored)
+        if unknown:
+            raise InvoiceError("A line sent with an id isn't on this invoice")
+        if len(kept_ids) != sum(1 for line in lines if line.id is not None):
+            raise InvoiceError("The same line was sent twice")
+        rematch: set[str] = set()
+        for row_id, row in stored.items():
+            if row_id not in kept_ids:
+                rematch.add(row.xero_line_item_id)
+                self.db.delete(row)
+        base = utc_now()
+        for position, line in enumerate(lines):
+            amount, tax = line_amounts(line.quantity, line.unit_amount, line.tax_type)
+            values = {
+                "product_mapping_id": line.product_mapping_id,
+                "description": line.description,
+                "quantity": line.quantity,
+                "unit_amount": line.unit_amount,
+                "line_amount": amount,
+                "tax_type": line.tax_type,
+                "tax_amount": tax,
+                # Matching and printing read lines in created_at order: keep the order entered.
+                "created_at": base + timedelta(microseconds=position),
+            }
+            if line.id is not None:
+                row = stored[line.id]
+                if row.product_mapping_id != line.product_mapping_id or Decimal(str(row.quantity)) != line.quantity:
+                    rematch.add(row.xero_line_item_id)
+                for key, value in values.items():
+                    setattr(row, key, value)
+                continue
+            row_id = uuid.uuid4()
+            self.db.add(
+                XeroInvoiceLineItem(
+                    id=row_id,
+                    org_id=invoice.org_id,
+                    invoice_id=invoice.id,
+                    xero_line_item_id=sale_key(row_id),
+                    **values,
+                )
+            )
+        self.db.flush()
+        self._set_totals(invoice)
+        return rematch
+
+    def _set_totals(self, invoice: XeroInvoice) -> None:
+        rows = self.lines(invoice.org_id, invoice.id)
+        sub_total = sum((Decimal(str(r.line_amount)) for r in rows), Decimal("0"))
+        total_tax = sum((Decimal(str(r.tax_amount)) for r in rows), Decimal("0"))
+        invoice.sub_total = money(sub_total)
+        invoice.total_tax = money(total_tax)
+        invoice.total = money(sub_total + total_tax)
+        paid = Decimal(str(invoice.amount_paid or 0))
+        invoice.amount_paid = paid
+        invoice.amount_due = money(invoice.total - paid)
+
+    def _default_due_date(self, org_id: UUID, contact: XeroContact | None, invoice_date: date) -> date | None:
+        from app.features.crm.services.crm_service import _suggest_due_date_from_terms
+
+        due = _suggest_due_date_from_terms(invoice_date, contact.payment_terms) if contact else None
+        if due is None:
+            settings = self.settings(org_id)
+            if settings is not None and settings.default_due_days is not None:
+                due = invoice_date + timedelta(days=int(settings.default_due_days))
+        return due
+
+    def _emit(self, invoice: XeroInvoice, event_type: str, actor_id: UUID | None, **extra) -> None:
+        EventWriter(self.db, invoice.org_id).emit(
+            event_type=event_type,
+            entity_type="crm_invoice",
+            entity_id=invoice.id,
+            payload={
+                "source": SOURCE,
+                "xero_invoice_id": invoice.xero_invoice_id,
+                "invoice_number": invoice.invoice_number,
+                "status": invoice.status,
+                "contact_id": str(invoice.contact_id) if invoice.contact_id else None,
+                "total": str(invoice.total) if invoice.total is not None else None,
+                **extra,
+            },
+            actor_id=actor_id,
+        )
+
+    def _take_sync_lock(self, org_id: UUID) -> None:
+        from app.features.xero_sync.services.org_lock import take_org_transaction_lock
+
+        if not take_org_transaction_lock(self.db, org_id, SYNC_LOCK_WAIT_MS):
+            raise InvoiceConflictError("A sync is running, try again in a moment")
+
+    # lifecycle
+
+    def create_draft(self, org_id: UUID, contact_id: UUID, data: dict, actor_id: UUID | None) -> XeroInvoice:
+        with start_span("crm.bize_invoice.create", attributes={"org_id": str(org_id)}):
+            contact = self._contact(org_id, contact_id)
+            if str(data.get("invoice_status") or "DRAFT").strip().upper() != "DRAFT":
+                raise InvoiceError("Invoices are created as drafts. Approve the draft once it is checked.")
+            invoice_date = _date(data.get("invoice_date"), "invoice_date") or sales_today()
+            due_date = _date(data.get("due_date"), "due_date") or self._default_due_date(org_id, contact, invoice_date)
+            if due_date is not None and due_date < invoice_date:
+                raise InvoiceError("due_date can't be before invoice_date")
+            lines = self._parse_lines(org_id, data.get("line_items"))
+            from app.features.crm.services.sales_sources import base_currency
+
+            row_id = uuid.uuid4()
+            invoice = XeroInvoice(
+                id=row_id,
+                org_id=org_id,
+                source=SOURCE,
+                xero_invoice_id=sale_key(row_id),
+                xero_tenant_id=None,
+                contact_id=contact.id,
+                xero_contact_id=None,
+                invoice_type=INVOICE_TYPE,
+                status="DRAFT",
+                reference=_text(data.get("reference"), "reference", 255),
+                currency_code=base_currency(self.db, org_id),
+                date=invoice_date,
+                due_date=due_date,
+                amount_paid=Decimal("0"),
+            )
+            self.db.add(invoice)
+            self.db.flush()
+            self._write_lines(invoice, lines)
+            self._emit(invoice, "crm_invoice.created", actor_id, line_item_count=len(lines))
+            self.db.commit()
+            return invoice
+
+    def update(self, org_id: UUID, invoice_id: UUID, data: dict, actor_id: UUID | None) -> tuple[XeroInvoice, dict]:
+        """Edit a draft or an approved invoice; a paid or void one is read-only (decision 3). On an
+        approved invoice the lines whose product or quantity changed, and lines removed, give their
+        stock back and are matched again, under the org's sync lock as approving is."""
+        from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
+
+        self._invoice(org_id, invoice_id)
+        approved = self._invoice(org_id, invoice_id).status == "AUTHORISED"
+        if approved:
+            self._take_sync_lock(org_id)
+        invoice = self._invoice(org_id, invoice_id, lock=True)
+        if invoice.status not in {"DRAFT", "AUTHORISED"}:
+            raise InvoiceConflictError("A paid or void invoice can't be edited")
+        if (invoice.status == "AUTHORISED") != approved:
+            raise InvoiceConflictError("This invoice changed while you were editing it. Reload it and try again.")
+        if "contact_id" in data:
+            new_contact = _uuid(data.get("contact_id"), "contact_id")
+            if new_contact is None:
+                raise InvoiceError("contact_id is required")
+            invoice.contact_id = self._contact(org_id, new_contact).id
+        if "invoice_date" in data:
+            invoice.date = _date(data.get("invoice_date"), "invoice_date") or invoice.date
+        if "due_date" in data:
+            invoice.due_date = _date(data.get("due_date"), "due_date")
+            if approved and invoice.due_date is None:
+                raise InvoiceError("An approved invoice needs a due date")
+        if "reference" in data:
+            invoice.reference = _text(data.get("reference"), "reference", 255)
+        if invoice.due_date is not None and invoice.date is not None and invoice.due_date < invoice.date:
+            raise InvoiceError("due_date can't be before invoice_date")
+        summary: dict = {}
+        if "line_items" in data:
+            lines = self._parse_lines(org_id, data.get("line_items"))
+            if approved:
+                traceability = SalesTraceabilityService(self.db)
+                for key in sorted(self._changed_keys(invoice, lines)):
+                    existing = traceability._line_allocations(org_id, invoice.xero_invoice_id, key)
+                    traceability._reverse_allocations(existing, invoice=invoice)
+            self._write_lines(invoice, lines)
+        if approved:
+            # The date or lines may have changed: match the invoice again (an unchanged line stays as it is).
+            summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice)
+        invoice.updated_at = utc_now()
+        self._emit(
+            invoice,
+            "crm_invoice.updated",
+            actor_id,
+            fields=sorted(k for k in data if isinstance(k, str)),
+            **({"matching": summary} if approved else {}),
+        )
+        self.db.commit()
+        return invoice, summary
+
+    def _changed_keys(self, invoice: XeroInvoice, lines: list[_Line]) -> set[str]:
+        """Keys of stored lines that ``lines`` removes or changes the product or quantity of."""
+        sent = {line.id: line for line in lines if line.id is not None}
+        changed = set()
+        for row in self.lines(invoice.org_id, invoice.id):
+            line = sent.get(row.id)
+            if (
+                line is None
+                or row.product_mapping_id != line.product_mapping_id
+                or Decimal(str(row.quantity)) != line.quantity
+            ):
+                changed.add(row.xero_line_item_id)
+        return changed
+
+    def delete_draft(self, org_id: UUID, invoice_id: UUID, actor_id: UUID | None) -> None:
+        invoice = self._invoice(org_id, invoice_id, lock=True)
+        if invoice.status != "DRAFT":
+            raise InvoiceConflictError("Only a draft can be deleted. Void an approved invoice instead.")
+        self._emit(invoice, "crm_invoice.deleted", actor_id)
+        self.db.delete(invoice)
+        self.db.commit()
+
+    def approve(self, org_id: UUID, invoice_id: UUID, actor_id: UUID | None) -> tuple[XeroInvoice, dict]:
+        """Number the draft, fix its totals and take its stock, in one transaction (stored as AUTHORISED,
+        the status every Sales report counts)."""
+        from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
+
+        with start_span("crm.bize_invoice.approve", attributes={"org_id": str(org_id)}):
+            # Look first without locking, so another org's id or a Xero invoice answers 404/409
+            # without waiting on this org's sync.
+            self._invoice(org_id, invoice_id)
+            self._take_sync_lock(org_id)
+            invoice = self._invoice(org_id, invoice_id, lock=True)
+            if invoice.status != "DRAFT":
+                raise InvoiceConflictError("This invoice is already approved")
+            settings = self.settings(org_id, lock=True)
+            if (
+                settings is None
+                or not (settings.legal_name or "").strip()
+                or settings.gst_registered is None
+                or (settings.gst_registered and not (settings.gst_number or "").strip())
+            ):
+                raise InvoiceConflictError("Set up invoice details first")
+            lines = self.lines(org_id, invoice.id)
+            if not lines:
+                raise InvoiceError("At least one line item is required")
+            if invoice.date is None:
+                raise InvoiceError("invoice_date is required")
+            if invoice.due_date is None:
+                raise InvoiceError("Set a due date before approving")
+            # Freeze totals against the settings as they are now (F3: no GST unless registered).
+            for line in lines:
+                if not settings.gst_registered:
+                    line.tax_type = NO_GST
+                amount, tax = line_amounts(
+                    Decimal(str(line.quantity)), Decimal(str(line.unit_amount)), line.tax_type or NO_GST
+                )
+                line.line_amount, line.tax_amount = amount, tax
+            self.db.flush()
+            invoice.amount_paid = Decimal("0")
+            self._set_totals(invoice)
+            invoice.invoice_number = format_invoice_number(settings.number_prefix, settings.next_number)
+            settings.next_number = settings.next_number + 1
+            invoice.status = "AUTHORISED"
+            invoice.authorised_at = utc_now()
+            invoice.authorised_by = actor_id
+            self.db.flush()
+            summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice)
+            self._emit(invoice, "crm_invoice.approved", actor_id, matching=summary)
+            self.db.commit()
+            return invoice, summary
+
+    def void(self, org_id: UUID, invoice_id: UUID, actor_id: UUID | None) -> XeroInvoice:
+        from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
+
+        self._invoice(org_id, invoice_id)
+        self._take_sync_lock(org_id)
+        invoice = self._invoice(org_id, invoice_id, lock=True)
+        if invoice.status == "VOIDED":
+            raise InvoiceConflictError("This invoice is already void")
+        if invoice.status == "DRAFT":
+            raise InvoiceConflictError("A draft isn't issued yet. Delete it instead.")
+        if invoice.status != "AUTHORISED" or Decimal(str(invoice.amount_paid or 0)) != 0:
+            raise InvoiceConflictError("A paid invoice can't be voided. Issue a credit note instead.")
+        invoice.status = "VOIDED"
+        invoice.voided_at = utc_now()
+        invoice.amount_due = Decimal("0")
+        self.db.flush()
+        # Reconcile sees a sale no longer active and puts its stock back on the batches it came from.
+        summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice)
+        self._emit(invoice, "crm_invoice.voided", actor_id, matching=summary)
+        self.db.commit()
+        return invoice
+
+    def mark_paid(self, org_id: UUID, invoice_id: UUID, data: dict, actor_id: UUID | None) -> XeroInvoice:
+        """Mark an approved invoice paid in full, by hand (decision 4: no bank feeds; Biz-E is not
+        accounting software). The caller must confirm; after this the invoice is read-only."""
+        if data.get("confirm") is not True:
+            raise InvoiceError("Confirm that this invoice has been paid in full")
+        paid_on = _date(data.get("paid_on"), "paid_on") or sales_today()
+        invoice = self._invoice(org_id, invoice_id, lock=True)
+        if invoice.status == "PAID":
+            raise InvoiceConflictError("This invoice is already marked paid")
+        if invoice.status != "AUTHORISED":
+            raise InvoiceConflictError("Only an approved invoice can be marked paid")
+        if invoice.date is not None and paid_on < invoice.date:
+            raise InvoiceError("paid_on can't be before the invoice date")
+        invoice.status = "PAID"
+        invoice.amount_paid = money(Decimal(str(invoice.total)))
+        invoice.amount_due = Decimal("0")
+        invoice.fully_paid_on_date = paid_on
+        invoice.paid_marked_at = utc_now()
+        invoice.paid_marked_by = actor_id
+        self._emit(invoice, "crm_invoice.marked_paid", actor_id, paid_on=paid_on.isoformat())
+        self.db.commit()
+        return invoice
+
+    # settings
+
+    def update_settings(self, org_id: UUID, data: dict) -> SalesInvoiceSettings:
+        settings = self.settings(org_id, lock=True)
+        if settings is None:
+            settings = SalesInvoiceSettings(org_id=org_id)
+            self.db.add(settings)
+        for field, limit in (
+            ("legal_name", 255),
+            ("trading_name", 255),
+            ("address", 2000),
+            ("email", 255),
+            ("phone", 50),
+            ("payment_instructions", 2000),
+            ("footer_note", 2000),
+        ):
+            if field in data:
+                setattr(settings, field, _text(data.get(field), field, limit))
+        if "gst_registered" in data:
+            value = data.get("gst_registered")
+            if not isinstance(value, bool):
+                raise InvoiceError("gst_registered must be true or false")
+            settings.gst_registered = value
+        if "gst_number" in data:
+            raw = _text(data.get("gst_number"), "gst_number", 20)
+            digits = "".join(ch for ch in raw or "" if ch.isdigit())
+            if raw and (len(digits) not in (8, 9) or any(ch not in "0123456789- " for ch in raw)):
+                raise InvoiceError("gst_number must be an 8 or 9 digit GST number")
+            settings.gst_number = raw
+        if "default_due_days" in data:
+            raw = data.get("default_due_days")
+            if raw in (None, ""):
+                settings.default_due_days = None
+            elif isinstance(raw, bool) or not isinstance(raw, int) or not 0 <= raw <= 365:
+                raise InvoiceError("default_due_days must be a whole number from 0 to 365")
+            else:
+                settings.default_due_days = raw
+        numbering = {k for k in ("number_prefix", "next_number") if k in data}
+        if numbering:
+            issued = (
+                self.db.query(func.count(XeroInvoice.id))
+                .filter(
+                    XeroInvoice.org_id == org_id,
+                    XeroInvoice.source == SOURCE,
+                    XeroInvoice.invoice_number.isnot(None),
+                )
+                .scalar()
+            )
+            changing = ("number_prefix" in data and data.get("number_prefix") != settings.number_prefix) or (
+                "next_number" in data and data.get("next_number") != settings.next_number
+            )
+            if issued and changing:
+                raise InvoiceConflictError("Numbering can't change once an invoice has been approved")
+            if "number_prefix" in data:
+                prefix = data.get("number_prefix")
+                if (
+                    not isinstance(prefix, str)
+                    or len(prefix) > 10
+                    or not all(ch.isalnum() or ch in "-/_" for ch in prefix)
+                ):
+                    raise InvoiceError("number_prefix must be up to 10 letters, digits, '-', '/' or '_'")
+                settings.number_prefix = prefix
+            if "next_number" in data:
+                start = data.get("next_number")
+                if isinstance(start, bool) or not isinstance(start, int) or not 1 <= start <= 99_999_999:
+                    raise InvoiceError("next_number must be a whole number from 1")
+                settings.next_number = start
+        if settings.gst_registered and not settings.gst_number:
+            raise InvoiceError("A GST registered business needs its GST number")
+        settings.updated_at = utc_now()
+        self.db.commit()
+        return settings
+
+
+def serialise_settings(settings: SalesInvoiceSettings | None) -> dict:
+    from app.features.crm.models.sales_invoice import DEFAULT_NUMBER_PREFIX, FIRST_NUMBER
+
+    if settings is None:
+        return {
+            "configured": False,
+            "legal_name": None,
+            "trading_name": None,
+            "gst_registered": None,
+            "gst_number": None,
+            "address": None,
+            "email": None,
+            "phone": None,
+            "payment_instructions": None,
+            "footer_note": None,
+            "number_prefix": DEFAULT_NUMBER_PREFIX,
+            "next_number": FIRST_NUMBER,
+            "next_invoice_number": format_invoice_number(DEFAULT_NUMBER_PREFIX, FIRST_NUMBER),
+            "default_due_days": None,
+            "has_logo": False,
+            "ready_to_approve": False,
+        }
+    ready = bool(
+        (settings.legal_name or "").strip()
+        and settings.gst_registered is not None
+        and (not settings.gst_registered or (settings.gst_number or "").strip())
+    )
+    return {
+        "configured": True,
+        "legal_name": settings.legal_name,
+        "trading_name": settings.trading_name,
+        "gst_registered": settings.gst_registered,
+        "gst_number": settings.gst_number,
+        "address": settings.address,
+        "email": settings.email,
+        "phone": settings.phone,
+        "payment_instructions": settings.payment_instructions,
+        "footer_note": settings.footer_note,
+        "number_prefix": settings.number_prefix,
+        "next_number": settings.next_number,
+        "next_invoice_number": format_invoice_number(settings.number_prefix, settings.next_number),
+        "default_due_days": settings.default_due_days,
+        "has_logo": settings.logo is not None,
+        "ready_to_approve": ready,
+    }

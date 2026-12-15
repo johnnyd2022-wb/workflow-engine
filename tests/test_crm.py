@@ -244,6 +244,7 @@ def org(db):
     org_repo = OrganisationRepository(db)
     o = org_repo.create_org(f"CRM Test Org {uuid4()}")
     db.commit()
+    org_id = o.id  # read now: a request that rolled back can leave ``o`` detached and expired
     yield o
     from app.core.db.models.process import Process
     from app.core.db.models.step import Step
@@ -251,8 +252,8 @@ def org(db):
     db.rollback()
     # Products declared by tests (tests/product_outputs.output_for) are workflows of this org.
     for model in (Step, Process):
-        db.query(model).filter(model.org_id == o.id).delete(synchronize_session=False)
-    db.query(Organisation).filter(Organisation.id == o.id).delete(synchronize_session=False)
+        db.query(model).filter(model.org_id == org_id).delete(synchronize_session=False)
+    db.query(Organisation).filter(Organisation.id == org_id).delete(synchronize_session=False)
     db.commit()
 
 
@@ -2438,6 +2439,7 @@ class TestXeroFailuresOnInvoiceRoutes:
     def test_xero_refusing_an_invoice_create_is_a_400_in_xeros_words(self, app_client, db, org, monkeypatch):
         from app.features.crm.services import xero_api_client as xero_api_client_module
 
+        _connect_xero(db, org.id)  # an org with no Xero connection issues its invoices in Biz-E instead
         contact = _xero_customer(db, org.id)
 
         def refuse(self, **kwargs):
@@ -2453,26 +2455,28 @@ class TestXeroFailuresOnInvoiceRoutes:
         assert resp.status_code == 400
         assert "Account code '999' is not a valid code" in json.loads(resp.data)["error"]
 
-    def test_there_is_no_route_to_authorise_an_invoice(self, app_client, db, org, monkeypatch):
-        """Founder, 2026-12-08: Biz-E never authorises invoices; they are approved in Xero. The
-        authorise route was removed for now (review-later RL-INVOICE-AUTHORISE), not hidden, so a
-        draft cannot be approved from here by any client."""
+    def test_a_xero_invoice_cannot_be_approved_from_biz_e(self, app_client, db, org, monkeypatch):
+        """Founder, 2026-12-08: Biz-E never authorises a Xero invoice; it is approved in Xero. The
+        approve route that exists now is for invoices issued in Biz-E only (sales_without_xero,
+        founder decisions 2026-12-16): on a Xero draft, even for an admin with sales.invoice.approve,
+        it refuses, and the draft stays a draft."""
         from app.features.crm.models.xero_invoice import XeroInvoice
 
         _connect_xero(db, org.id)
         invoice = _draft_invoice(db, org.id, _xero_customer(db, org.id))
 
-        resp = app_client.post(f"/api/crm/invoices/{invoice.id}/authorise")
+        resp = app_client.post(f"/api/crm/invoices/{invoice.id}/approve")
 
-        assert resp.status_code in (404, 405)
+        assert resp.status_code == 409
+        assert "managed in Xero" in resp.get_json()["error"]
+        db.expire_all()
         assert db.query(XeroInvoice.status).filter(XeroInvoice.id == invoice.id).scalar() == "DRAFT"
-        rules = {rule.rule for rule in app_client.application.url_map.iter_rules()}
-        assert not any(rule.endswith("/authorise") and "/api/crm/" in rule for rule in rules)
 
     def test_an_expired_xero_connection_on_invoice_create_asks_for_a_reconnect(self, app_client, db, org, monkeypatch):
         from app.features.crm.services import xero_api_client as xero_api_client_module
         from app.features.crm.services.xero_oauth_service import XeroTokenExpiredError
 
+        _connect_xero(db, org.id)
         contact = _xero_customer(db, org.id)
 
         def expired(self, **kwargs):
@@ -2493,6 +2497,7 @@ class TestXeroFailuresOnInvoiceRoutes:
     def test_the_api_refuses_to_create_an_authorised_invoice_with_a_400(self, app_client, db, org, monkeypatch):
         from app.features.crm.services import xero_api_client as xero_api_client_module
 
+        _connect_xero(db, org.id)
         contact = _xero_customer(db, org.id)
         calls = []
         monkeypatch.setattr(xero_api_client_module.XeroAPIClient, "create_invoice", lambda self, **kw: calls.append(kw))

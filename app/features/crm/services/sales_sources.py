@@ -1,7 +1,8 @@
 """Sales lines from accounting software, in one shape whatever the source.
 
 Reports that need "what was sold" (Sales -> Excise) read ``sale_lines()`` and never touch
-a provider's tables. Xero is the only source today. To add another (MYOB, Hnry, ...),
+a provider's tables. Sources today: Xero (synced invoices) and Biz-E (invoices issued in Biz-E,
+spec sales_without_xero). Both live in ``xero_invoices``, told apart by ``source``. To add another (MYOB, Hnry, ...),
 write a class with ``name``, ``connected()`` and ``lines()`` that returns ``SaleLine``s
 already mapped to Biz-E products in stock units, then add it to ``SALES_SOURCES``.
 """
@@ -78,6 +79,8 @@ class XeroSalesSource:
 
     name = "xero"
     label = "Xero"
+    # The ``xero_invoices.source`` this source reads.
+    invoice_source = "xero"
 
     def connected(self, session: Session, org_id: UUID) -> bool:
         from app.features.crm.models.xero_invoice import XeroInvoice
@@ -85,7 +88,10 @@ class XeroSalesSource:
 
         return (
             session.query(XeroTenant.id).filter(XeroTenant.org_id == org_id).first() is not None
-            or session.query(XeroInvoice.id).filter(XeroInvoice.org_id == org_id).first() is not None
+            or session.query(XeroInvoice.id)
+            .filter(XeroInvoice.org_id == org_id, XeroInvoice.source == self.invoice_source)
+            .first()
+            is not None
         )
 
     def _sales(self, session: Session, org_id: UUID):
@@ -94,6 +100,7 @@ class XeroSalesSource:
 
         return session.query(XeroInvoice).filter(
             XeroInvoice.org_id == org_id,
+            XeroInvoice.source == self.invoice_source,
             XeroInvoice.invoice_type == _SALE_INVOICE_TYPE,
             XeroInvoice.status.in_(sorted(_SALE_STATUSES)),
             XeroInvoice.date.isnot(None),
@@ -209,6 +216,29 @@ class XeroSalesSource:
                     )
                 )
         return out, unmapped
+
+
+class BizeSalesSource(XeroSalesSource):
+    """Authorised and paid invoices issued in Biz-E (spec sales_without_xero). Same rows and matching
+    as Xero's, its own label, so the excise page never calls a Biz-E sale "Xero"."""
+
+    name = "bize"
+    label = "Biz-E"
+    invoice_source = "bize"
+
+    def connected(self, session: Session, org_id: UUID) -> bool:
+        from app.features.crm.models.xero_invoice import XeroInvoice
+
+        return (
+            session.query(XeroInvoice.id)
+            .filter(
+                XeroInvoice.org_id == org_id,
+                XeroInvoice.source == self.invoice_source,
+                XeroInvoice.authorised_at.isnot(None),
+            )
+            .first()
+            is not None
+        )
 
 
 def _tax_inclusive(invoice, lines) -> bool | None:
@@ -392,7 +422,7 @@ def money_float(value: Decimal) -> float:
     return float(value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
-SALES_SOURCES: dict[str, SalesSource] = {"xero": XeroSalesSource()}
+SALES_SOURCES: dict[str, SalesSource] = {"xero": XeroSalesSource(), "bize": BizeSalesSource()}
 
 
 def connected_sources(session: Session, org_id: UUID) -> list[SalesSource]:

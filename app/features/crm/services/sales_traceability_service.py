@@ -34,22 +34,25 @@ class SalesTraceabilityService:
         self.inventory = InventoryRepository(db)
         self.config_repo = SalesTraceabilityConfigRepository(db)
 
-    def reconcile_org(self, org_id: UUID, *, sync_job_id: UUID | None = None) -> dict[str, int]:
+    def reconcile_org(
+        self, org_id: UUID, *, sync_job_id: UUID | None = None, source: str | None = None
+    ) -> dict[str, int]:
         """Backfill and incrementally maintain FIFO allocations for all synced sales.
 
         Reconciliation intentionally examines the local invoice snapshot, rather than
         only records returned by this Xero request. Adding a product mapping after an
         initial sync therefore becomes effective on the next ordinary sync, without a
         special historical-import path.
+
+        ``source`` limits it to one kind of invoice: the Xero sync passes ``"xero"`` so it never
+        touches a Biz-E invoice's stock (founder decision 1). A user's "re-run matching" passes None.
         """
-        invoices = (
-            self.db.query(XeroInvoice)
-            .filter(XeroInvoice.org_id == org_id)
-            .order_by(XeroInvoice.date.asc().nulls_last(), XeroInvoice.created_at.asc())
-            .all()
-        )
+        query = self.db.query(XeroInvoice).filter(XeroInvoice.org_id == org_id)
+        if source is not None:
+            query = query.filter(XeroInvoice.source == source)
+        invoices = query.order_by(XeroInvoice.date.asc().nulls_last(), XeroInvoice.created_at.asc()).all()
         summary = defaultdict(int)
-        confirmed = self._confirm_due_reviews(org_id)
+        confirmed = self._confirm_due_reviews(org_id, source=source)
         if confirmed:
             summary["auto_confirmed"] += confirmed
         for invoice in invoices:
@@ -206,17 +209,22 @@ class SalesTraceabilityService:
         except (TypeError, ValueError):
             return 7
 
-    def _confirm_due_reviews(self, org_id: UUID) -> int:
+    def _confirm_due_reviews(self, org_id: UUID, *, source: str | None = None) -> int:
         """Hybrid matches nobody changed within the review window confirm themselves."""
-        due = (
-            self.db.query(SalesFifoAllocation)
-            .filter(
-                SalesFifoAllocation.org_id == org_id,
-                SalesFifoAllocation.status == "pending_review",
-                SalesFifoAllocation.review_due_at <= _now(),
-            )
-            .all()
+        query = self.db.query(SalesFifoAllocation).filter(
+            SalesFifoAllocation.org_id == org_id,
+            SalesFifoAllocation.status == "pending_review",
+            SalesFifoAllocation.review_due_at <= _now(),
         )
+        if source is not None:
+            query = query.filter(
+                SalesFifoAllocation.xero_invoice_id.in_(
+                    self.db.query(XeroInvoice.xero_invoice_id).filter(
+                        XeroInvoice.org_id == org_id, XeroInvoice.source == source
+                    )
+                )
+            )
+        due = query.all()
         for allocation in due:
             allocation.status = "confirmed"
         if due:
@@ -747,6 +755,11 @@ class SalesTraceabilityService:
         mappings: list[ProductMapping],
         strict: bool,
     ) -> ProductMapping | None:
+        # A Biz-E line names its product (spec sales_without_xero): that mapping, while it is
+        # active, and never a text rule. A line whose product was turned off waits unmatched.
+        picked = getattr(line, "product_mapping_id", None)
+        if picked is not None:
+            return next((mapping for mapping in mappings if str(mapping.id) == str(picked)), None)
         values = [str(value).strip() for value in (line.description, line.item_code) if str(value or "").strip()]
         exact_matches = []
         contains_matches = []
