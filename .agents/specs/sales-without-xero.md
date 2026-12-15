@@ -1,12 +1,44 @@
 # SPEC: sales_without_xero
-status: approved-unattended (founder review required on the F-questions below before SALES-NX-INVOICES merges)
-name: Sales without Xero (native Biz-E invoices, print, optional Xero push)
+status: approved-unattended, revised by the founder decisions of 2026-12-16 (below); FOUNDER REVIEW REQUIRED on the approve-permission role grants (decision 7) before SALES-NX-INVOICES merges
+name: Sales without Xero (native Biz-E invoices, invoice items, print; never pushed to Xero)
 slug: sales_without_xero
 blueprint: app/features/crm/ (extends the existing Sales blueprint; no new blueprint)
 url_prefix: /crm, /api/crm (existing)
 
 wb: SALES-NX-SPEC (this spec). Build tasks: SALES-NX-INVOICES, SALES-NX-INVOICE-UI, SALES-NX-PRINT,
-SALES-NX-CREDITS, SALES-NX-XERO-PUSH, SALES-NX-E2E. Founder ask 2026-12-16.
+SALES-NX-CREDITS, SALES-NX-E2E (SALES-NX-XERO-PUSH dropped, decision 1). Founder ask 2026-12-16.
+
+## Founder decisions (Johnny, 2026-12-16): these override everything below
+
+Source: `wb doc SALES-NX-SPEC decisions`. The sections below are updated to match; where an older
+line still disagrees, this list wins.
+
+1. **No Xero push.** Biz-E invoices live only in Biz-E and are never sent to Xero. Reports aggregate
+   Biz-E and Xero invoices. Every invoice (and credit note) row carries `source` = `'xero'` or
+   `'bize'`; existing rows backfill to `'xero'`. The Xero sync only ever inserts, updates, deletes or
+   re-matches `source='xero'` rows: never a Biz-E invoice, including `mark_missing_as_deleted` and the
+   sync's own `reconcile_org`. Pinned by tests over full, incremental and webhook-triggered syncs and
+   the missing-invoice cleanup that go red if the filter is removed. Xero sync is otherwise unchanged.
+   F4, F5, F6, F9 are moot; SALES-NX-XERO-PUSH is dropped.
+2. **Invoice document**, close to a Xero invoice: the issuing business's logo at the top; its name and
+   address top right; the customer's billing details top left. Lines: description, quantity, unit
+   price, line amount. Each line has GST (adds 15%) or no GST. Subtotal, GST, Total (GST incl). Match
+   the fields of a real Xero invoice from the Whistlebird org in the local test data (SALES-NX-PRINT).
+3. **Editing**: an invoice can be edited until it is marked paid (not void-and-reissue; F8 answered).
+   Edits to an approved invoice re-run stock matching.
+4. **Paid** is marked by hand in the UI (no bank feeds; Biz-E is not accounting software), with a
+   confirmation. After that the invoice is read-only. No partial payments.
+5. **Invoice items** (Sales settings page): item code, description, unit price, GST yes/no, optional
+   link to a Biz-E product (for stock and reports). New invoices pick lines from these items;
+   free-text lines are allowed. (Own task; the invoice line keeps room for an optional item link.)
+6. **New invoice**: a searchable customer picker over existing Biz-E customers, plus an inline
+   "create new customer" (SALES-NX-INVOICE-UI).
+7. **Approving** an invoice needs a NEW permission, `sales.invoice.approve`, granted for now to the
+   logical roles: Admin, Staff (member) and Sales, and to custom roles that hold `sales.record`
+   (migration). Not Production, Compliance or Auditor. FOUNDER REVIEW REQUIRED on these grants in the
+   SALES-NX-INVOICES MR. (F7 answered.)
+8. Unanswered, assumptions stand: numbering `BZ-0001`, gapless, assigned at approve (F2); non-GST orgs
+   supported (F3); GST rounded per line (F10).
 
 ## Sizing verdict (read this first)
 
@@ -24,16 +56,16 @@ We are close on the **read** side and missing the **write** side.
   directly, joined on the string `xero_invoice_id`. If native invoices are **rows in those same
   tables** (a `source` column, as contacts already have), every one of those readers sees them with
   no change. That is the main reason for the data-model choice below, and why the build is small.
-- What is genuinely missing: (1) creating/authorising/voiding/paying an invoice without Xero
+- What is genuinely missing: (1) creating/approving/voiding/marking paid an invoice without Xero
   (today `POST /api/crm/customers/<id>/invoices` returns **400 "Customer is missing Xero contact
   id"** for a Biz-E customer, `crm_service.py:470`, and only ever creates a Xero draft);
   (2) a Biz-E invoice document (PDF/print is proxied from Xero, `crm_service.py:563`); (3) org
   invoice identity (no GST number, address, logo or bank details anywhere in the schema);
-  (4) Xero-only copy and a dead sync line on several pages; (5) pushing to Xero later without a
-  duplicate on the next pull; (6) a money credit note without Xero (the *stock* side of returns
+  (4) Xero-only copy and a dead sync line on several pages; (5) keeping the Xero sync off Biz-E
+  rows when an org has both (decision 1); (6) a money credit note without Xero (the *stock* side of returns
   already works without one).
 
-Estimate: one backend MR (M), one UI MR (S–M), one print MR (S–M), push (M), credits (S–M).
+Estimate: one backend MR (M), one UI MR (S–M), one print MR (S–M), invoice items (S), credits (S–M). No push (decision 1).
 `SALES-NX-PAGES` is folded into `SALES-NX-INVOICE-UI` (it is copy-level, and one UI MR means one
 founder approval round instead of two).
 
@@ -82,23 +114,22 @@ queue, stand-alone returns (`POST /api/crm/returns` with no credit note), config
 
 ## Description
 
-An org that does not use Xero can run Sales fully in Biz-E: add customers, create, authorise,
+An org that does not use Xero can run Sales fully in Biz-E: add customers, create, approve, edit,
 void and mark paid its own invoices, print them as a Biz-E-branded document, and have every Sales
 report (overview, rankings, analytics, excise, FIFO/batch matching, recall, margins, returns,
 forecast, home figures) count them exactly as they count Xero invoices. All data stays in Biz-E.
-If the org later connects Xero, it may opt in to pushing authorised Biz-E invoices to Xero; the
-pushed invoice is never pulled back as a second sale.
+Biz-E invoices are never sent to Xero (decision 1). An org that also has Xero sees both kinds in its
+reports; the Xero sync never touches a Biz-E invoice.
 
 ## Users & permissions
-- roles: unchanged role sets. `sales.view`: see invoices, print/download. `sales.record`: create and
-  edit drafts, authorise, void, record payment, issue credit notes (authorising takes stock, as an
-  invoice authorised in Xero does today; GL-S01). `sales.manage`: invoice settings (identity,
-  numbering, branding), Xero push opt-in, retry push.
+- `sales.view`: see invoices, print/download. `sales.record`: create and edit invoices (until paid),
+  void an unpaid one, mark paid, issue credit notes. `sales.invoice.approve` (new, decision 7):
+  approve a draft, which numbers it and takes its stock (GL-S01). `sales.manage`: invoice settings
+  (identity, numbering, branding) and invoice items.
+- `sales.invoice.approve` granted to Admin, Staff and Sales in code, and to custom roles holding
+  `sales.record` by migration. FOUNDER REVIEW REQUIRED.
 - tenant_scoped: yes. Every new row carries `org_id` (TenantScoped); every lookup filters by
-  `g.org_id`; another org's invoice id returns 404 (via `_log_access_denied`, as today).
-- ASSUMPTION: authorise needs `sales.record` only, not `inventory.adjust` (rejected: also requiring
-  `inventory.adjust`, because authorising in Xero has never needed it and the stock effect is the
-  same FIFO path). Founder question F7.
+  `g.org_id`; another org's invoice id returns 404 (logged as `access_denied`).
 
 ## Data model
 
@@ -111,30 +142,29 @@ code path, the bug surface this feature should avoid). Table names stay (a renam
   - add `source varchar(10) NOT NULL DEFAULT 'xero'` (`'xero' | 'bize'`); existing rows backfill to
     `'xero'` by the server default.
   - `xero_invoice_id` stays NOT NULL and remains **the internal sale key**. A Biz-E invoice gets
-    `'bize:' || id` at creation and it **never changes**, including after a push. All allocations,
+    `'bize:' || id` at creation and it **never changes**, including after edits. All allocations,
     returns, CCA departures, tastings links and sourcemap links key on it.
   - `xero_tenant_id` becomes nullable; CHECK `ck_xero_invoices_tenant_unless_bize`:
     `source = 'bize' OR xero_tenant_id IS NOT NULL`. CHECK `source IN ('xero','bize')`.
-  - add `pushed_xero_invoice_id varchar(100) NULL`, `xero_push_status varchar(20) NULL`
-    (`synced | failed`), `xero_push_error text NULL`, `xero_pushed_at timestamptz NULL` (same
-    names/semantics as contacts). Partial unique index on `(org_id, pushed_xero_invoice_id)`
-    WHERE NOT NULL.
-  - add `authorised_at timestamptz NULL`, `authorised_by uuid NULL FK users SET NULL`,
-    `voided_at timestamptz NULL`.
+  - No push columns (decision 1).
+  - add `authorised_at timestamptz NULL`, `authorised_by uuid NULL FK users SET NULL` (approval),
+    `voided_at timestamptz NULL`, `paid_marked_at timestamptz NULL`, `paid_marked_by uuid NULL FK
+    users SET NULL` (decision 4).
   - Partial unique index `(org_id, invoice_number) WHERE source = 'bize' AND invoice_number IS NOT NULL`.
 - `xero_invoice_line_items`
   - add `product_mapping_id uuid NULL` with composite FK `(org_id, product_mapping_id)` →
     `product_mappings(org_id, id)` ON DELETE RESTRICT (uses `uq_product_mappings_org_id`; a line
     can never point at another tenant's mapping).
-  - Biz-E lines set `xero_line_item_id = 'bize:' || id` so FIFO line keys are stable under reorder.
+  - Biz-E lines set `xero_line_item_id = 'bize:' || id` so FIFO line keys are stable under reorder
+    and edits (an edited line keeps its id).
+  - Room for an optional `invoice_item_id` (decision 5), added with the invoice-items task.
 - `sales_invoice_settings` (new, one row per org, unique `org_id`): `legal_name`, `trading_name`,
   `gst_registered bool`, `gst_number`, `address text`, `email`, `phone`, `payment_instructions text`,
   `footer_note text`, `number_prefix varchar(10) default 'BZ-'`, `next_number int default 1`,
   `default_due_days int null`, `logo bytea null`, `logo_mime varchar(20) null`, timestamps.
   (`product_images` already stores image bytes in Postgres the same way.)
 - `xero_credit_notes` / `xero_credit_note_lines` (SALES-NX-CREDITS only): same pattern: `source`,
-  nullable `xero_tenant_id` with CHECK, `'bize:' || id` key, pushed-id columns; lines gain
-  `product_mapping_id`.
+  nullable `xero_tenant_id` with CHECK, `'bize:' || id` key; lines gain `product_mapping_id`. No push.
 - `crm_sales_fifo_allocations`, `sales_returns`, `cca_departures`: **no change** (they key on the
   string sale key).
 - destructive: no. All additive; a NOT NULL → NULL relax with a CHECK that existing rows satisfy.
@@ -157,46 +187,48 @@ revenue only, like an unmapped Xero line. Never show UUIDs; labels that collide 
 ### Lifecycle (`source='bize'`, `invoice_type='ACCREC'`)
 - **DRAFT**: editable (contact, dates, reference, lines). No number, no stock, not in any report
   (reports already count only `AUTHORISED|PAID`).
-- **Authorise** (DRAFT → AUTHORISED): in one transaction: lock the settings row (`SELECT … FOR
-  UPDATE`), assign `prefix + zero-padded next_number`, increment; compute and freeze totals; set
-  `authorised_at/by`; call `SalesTraceabilityService._reconcile_invoice(org_id, invoice)` (the same
-  FIFO/manual/hybrid, go-live, presold and tasting logic Xero lines get); commit. Insufficient stock
-  does not block authorising: the line lands in the matching queue exactly as a Xero line does.
-- **Concurrency** (ASSUMPTION, spec-critic G1): authorise, void and reconcile of a Biz-E invoice run
-  under the same per-org advisory lock the xero_sync runner holds (`xero_sync/services/runner.py`),
-  taken as a transaction lock, plus `SELECT … FOR UPDATE` on the invoice row. If a sync holds it for
-  more than 5 s the request returns 409 "A sync is running, try again in a moment" (rejected: no
-  lock, because sync's `reconcile_org` and authorise could both see "no allocation" and consume twice).
-- `reconcile_org` and `/api/crm/matching/run` include Biz-E rows on purpose (G8): a mapping edit or a
-  stock correction re-runs matching for Biz-E lines exactly as for Xero lines.
-- **Settings gate** (ASSUMPTION, G2): authorise returns 409 "Set up invoice details first" until
-  `sales_invoice_settings` exists with `legal_name` and an explicit `gst_registered` (no default; the
-  settings form makes the user choose), and `gst_number` when registered. Drafts don't need it.
-- **Due date** (ASSUMPTION, G6): default from the customer's `payment_terms`, else
-  `default_due_days`, else empty; required before authorise.
-- **Authorised invoices are not editable.** Fix by void and re-issue (ASSUMPTION; F8).
-- **Record payment**: amount + date; `amount_paid += amount`, `amount_due = total - amount_paid`;
-  status PAID with `fully_paid_on_date` when `amount_due == 0`. Overpayment refused. Undo the last
-  payment allowed while not pushed.
-- **Void** (AUTHORISED with `amount_paid == 0` → VOIDED): reconcile then reverses its allocations
-  (existing path, `sales_traceability_service.py:72`). A paid invoice can't be voided; issue a
-  credit note.
-- Idempotency: create/authorise/void/pay go through `idempotent_write` (`ApiIdempotencyKey`), so a
-  double click never authorises twice or consumes stock twice.
-- Every transition emits an `EntityEvent` (`crm_invoice.created|authorised|voided|payment_recorded`).
+- **Approve** (DRAFT -> stored status AUTHORISED; `sales.invoice.approve`): in one transaction: lock
+  the settings row (`SELECT ... FOR UPDATE`), assign `prefix + zero-padded next_number`, increment;
+  compute totals; set `authorised_at/by`; call `SalesTraceabilityService._reconcile_invoice(org_id,
+  invoice)` (the same FIFO/manual/hybrid, go-live, presold and tasting logic Xero lines get); commit.
+  Insufficient stock does not block approving: the line lands in the matching queue as a Xero line does.
+- **Edit after approve** (decision 3): allowed until paid, same fields as a draft. Lines are sent with
+  their `id` to keep them; a line whose product or quantity changed, or that was removed, gives its
+  stock back and is matched again; a price-only change leaves its match alone. Totals and
+  `amount_due` are recomputed. The number never changes.
+- **Concurrency** (spec-critic G1): approve, edit-after-approve and void of a Biz-E invoice run under
+  the per-org advisory lock the xero_sync runner holds, taken as a transaction lock, plus `SELECT ...
+  FOR UPDATE` on the invoice row. If a sync holds it for more than 5 s the request returns 409 "A sync
+  is running, try again in a moment".
+- A user's "re-run matching" (`/api/crm/matching/run`) includes Biz-E rows (G8) and takes the same
+  lock. The Xero sync's own reconcile does not (decision 1).
+- **Settings gate** (G2): approve returns 409 "Set up invoice details first" until
+  `sales_invoice_settings` exists with `legal_name` and an explicit `gst_registered`, and
+  `gst_number` when registered. Drafts don't need it.
+- **Due date** (G6): default from the customer's `payment_terms`, else `default_due_days`, else
+  empty; required before approve.
+- **Mark paid** (decision 4): AUTHORISED -> PAID, with `"confirm": true` in the request (the UI asks
+  first). Sets `amount_paid = total`, `amount_due = 0`, `fully_paid_on_date`, `paid_marked_at/by`.
+  A paid invoice is read-only: no edit, void, delete, or second mark-paid (409).
+- **Void** (AUTHORISED, unpaid -> VOIDED): reconcile reverses its allocations. A paid invoice can't be
+  voided; issue a credit note.
+- **Delete**: drafts only (no number was used).
+- Idempotency: create/edit/approve/void/mark-paid go through `idempotent_write` (`ApiIdempotencyKey`).
+- Every transition emits an `EntityEvent` (`crm_invoice.created|updated|approved|voided|marked_paid|deleted`).
 
-### Routes (all under the `crm` blueprint, `idempotent_write` on every POST)
+### Routes (all under the `crm` blueprint, `idempotent_write` on every POST/PATCH)
 | Route | Permission |
 |---|---|
-| `POST /api/crm/customers/<contact_id>/invoices` (Biz-E when the org issues in Biz-E, F5; Xero draft otherwise, unchanged) | sales.record |
-| `PATCH /api/crm/invoices/<id>` (draft only, else 409) | sales.record |
-| `DELETE /api/crm/invoices/<id>` (draft only; no number was used) | sales.record |
-| `POST /api/crm/invoices/<id>/authorise`, `/void`, `/payments`, `DELETE /payments/last` | sales.record |
-| `GET /api/crm/invoices/<id>` (existing serialiser + `source`, push fields) | sales.view |
+| `POST /api/crm/customers/<contact_id>/invoices` (Biz-E when the org has no Xero connection; Xero draft otherwise, unchanged) | sales.record |
+| `PATCH /api/crm/invoices/<id>` (draft or approved; paid/void 409) | sales.record |
+| `DELETE /api/crm/invoices/<id>` (draft only) | sales.record |
+| `POST /api/crm/invoices/<id>/approve` | sales.invoice.approve |
+| `POST /api/crm/invoices/<id>/void`, `/mark-paid` | sales.record |
+| `GET /api/crm/invoices/<id>` (existing serialiser + `source`, lifecycle fields) | sales.view |
 | `GET /crm/invoices/<id>/print`, `GET /api/crm/invoices/<id>/pdf` | sales.view |
 | `GET/PUT /api/crm/invoice-settings`, `PUT/DELETE /api/crm/invoice-settings/logo` | view / sales.manage |
-| `POST /api/crm/invoices/<id>/xero-push/retry` | sales.manage |
-| `POST /api/crm/invoices/<id>/credit-notes` (+ authorise/void as above) | sales.record |
+| invoice items CRUD (decision 5) | view / sales.manage |
+| `POST /api/crm/invoices/<id>/credit-notes` (+ approve/void as above) | sales.record |
 
 Every route is added to the `access_policy.py` route table explicitly (not left to `crm.*`).
 
@@ -204,9 +236,9 @@ Every route is added to the `access_policy.py` route table explicitly (not left 
 - Amounts are entered and stored **GST exclusive** (`line_amount` ex GST, `tax_amount` per line,
   `sub_total`, `total_tax`, `total`). `sales_sources._tax_inclusive` then reads them as exclusive,
   so `_ex_gst`, `document_revenue`, margins and rankings work unchanged.
-- Tax per line: `tax_type` one of `GST15` (15%), `ZERO` (zero-rated, e.g. export), `EXEMPT`/`NONE`;
-  GST rounded per line to the cent, half-up, `total_tax = Σ line tax` (ASSUMPTION: matches Xero's
-  default; F10). An org with `gst_registered = false` gets no GST lines at all.
+- Each line has GST or not (decision 2): `gst: true` stores `tax_type GST15` (15%), `false` stores
+  `NONE`. GST rounded per line to the cent, half-up, `total_tax = sum of line tax` (F10). An org with
+  `gst_registered = false` gets no GST on any line (F3).
 - Currency: the org base currency only (`sales_sources.base_currency`); multi-currency is out of scope.
 
 ### Sales sources
@@ -215,47 +247,29 @@ for `source = 'bize'`, sharing the line-building code. `connected()` for Biz-E =
 authorised Biz-E invoice. (Without the split, Biz-E invoices would appear under the label "Xero" on
 the excise page.)
 
-### Xero sync guards (land in SALES-NX-INVOICES, before any push exists)
-- `XeroInvoiceRepository.mark_missing_as_deleted` (`xero_invoice_repo.py:110`) adds
-  `source = 'xero'`. Otherwise a full sync could mark a pushed Biz-E invoice DELETED and reconcile
-  would put its stock back.
-- `XeroSyncService._sync_invoices` (`xero_sync_service.py:454`): before `upsert_invoice`, look up
-  `(org_id, pushed_xero_invoice_id = InvoiceID)`. When found, update **only** `status` (PAID/VOIDED),
-  `amount_paid`, `amount_due`, `fully_paid_on_date`, `xero_updated_at`, and never the lines,
-  contact, number or totals. Never insert a second row.
-- Same two guards for credit notes when SALES-NX-CREDITS lands.
+### Xero sync guards (decision 1; land in SALES-NX-INVOICES)
+- `XeroInvoiceRepository.upsert_invoice` finds only `source='xero'` rows, so a sync never reads or
+  overwrites a Biz-E invoice.
+- `XeroInvoiceRepository.mark_missing_as_deleted` adds `source = 'xero'`.
+- The sync's `reconcile_org` runs with `source='xero'` (its due-review auto-confirm too), so a sync
+  never moves stock for a Biz-E invoice.
+- The webhook only queues a sync; the worker runs the same guarded paths.
+- Same guards for credit notes when SALES-NX-CREDITS lands.
 
 ### Print and PDF (SALES-NX-PRINT)
 - `GET /crm/invoices/<id>/print`: print-friendly HTML (browser print, A4). `GET
   /api/crm/invoices/<id>/pdf`: for `source='bize'` render locally with reportlab (already a
   dependency, used by `compliant/licensing_pack_pdf.py`); for `source='xero'` keep proxying Xero.
   Drafts print with a "DRAFT" mark and no number.
-- Content: org logo, legal/trading name, address, GST number, document title (F1), number, date, due
-  date, customer name and address (and the buyer identifier required by F1), reference, lines
-  (description, qty, unit price ex GST, GST, amount), subtotal, GST, total, amount paid/due, payment
-  instructions, footer.
+- Layout (decision 2), close to a Xero invoice: logo at the top; the business's name and address top
+  right; the customer's billing details top left; lines with description, quantity, unit price, line
+  amount; Subtotal, GST, Total (GST incl). Match the field set of a real Xero invoice from the
+  Whistlebird org in the local test data (`whistlebird_test`). Also: GST number and document title
+  (F1), number, date, due date, reference, payment instructions, footer.
 - `view-url` for a Biz-E invoice returns the print URL.
 
-### Xero push (SALES-NX-XERO-PUSH, opt-in, `sales.manage`)
-- Org setting `push_invoices_to_xero` (default off). When on and Xero is connected with
-  the invoice write scope today's draft-create flow already needs, each authorised Biz-E invoice is queued (the xero_sync
-  worker, never a request handler) and sent with `create_invoices`:
-  `Type=ACCREC`, `Status` per F4, `Contact` = the customer's Xero ContactID (push the Biz-E contact
-  first through the existing contact push), `InvoiceNumber` = the Biz-E number, `Reference`,
-  `Date`, `DueDate`, `LineAmountTypes=Exclusive`, `CurrencyCode`, lines: `Description`,
-  `Quantity`, `UnitAmount`, `TaxType` (`GST15`→`OUTPUT2`, `ZERO`→`ZERORATEDOUTPUT`,
-  `EXEMPT`/`NONE`→`NONE`; NZ codes confirmed against the tenant's tax rates at push time),
-  `AccountCode` from a Sales setting (default revenue account), `ItemCode` only when the mapping
-  pattern is a real Xero item code.
-- Idempotency: Xero idempotency key = `bize-invoice-<invoice uuid>` (stable across retries and
-  restarts, unlike today's per-call uuid4 in `xero_api_client.py:538`). Store
-  `pushed_xero_invoice_id` from the response in the same transaction that marks `synced`. A
-  failure sets `failed` + reason, shown on the invoice with "Try again".
-- A push never touches stock (it was consumed at authorise). Pulled-back fields follow the sync
-  guards above. Invoices authorised before the setting was switched on are not pushed unless the
-  user picks "Send earlier invoices" (ASSUMPTION; F5).
-- Xero rejecting a duplicate `InvoiceNumber` is shown as a push failure, never retried with a
-  different number.
+### Xero push: dropped (decision 1)
+Biz-E invoices are never sent to Xero. SALES-NX-XERO-PUSH is dropped; F4, F5, F6 and F9 are moot.
 
 ### Credit notes (SALES-NX-CREDITS)
 Biz-E credit note against an authorised/paid Biz-E invoice: lines (product + qty, or amount-only
@@ -267,34 +281,39 @@ lists each product line in `credit_note_returns.pending` so the user records the
 total less earlier credits (400) (ASSUMPTION, G7).
 
 ## Acceptance criteria
-- AC1: With `crm_enabled` on and no `xero_tenants` row, a `sales.record` user creates a draft
-  invoice for a `source='bize'` customer (201), edits it, and authorises it; the invoice gets
+- AC1: With `crm_enabled` on and no `xero_tenants` row, a user creates a draft
+  invoice for a `source='bize'` customer (201), edits it, and approves it; the invoice gets
   number `<prefix><n>`, status AUTHORISED, and `xero_invoice_id = 'bize:<id>'`. No Xero API client is
   built at any point (the test fake records zero calls).
-- AC2: Authorising a Biz-E invoice with a line for a product mapped to a workflow output consumes
+- AC2: Approving a Biz-E invoice with a line for a product mapped to a workflow output consumes
   stock from the oldest batch through `consume_final_product_fifo` and writes
-  `crm_sales_fifo_allocations` rows keyed on `('bize:<id>', 'bize:<line id>')`; a second authorise
+  `crm_sales_fifo_allocations` rows keyed on `('bize:<id>', 'bize:<line id>')`; a second approve
   request with the same idempotency key consumes nothing more.
 - AC3: After AC2, `/api/crm/overview`, `/api/crm/analytics/rankings`,
   `/api/crm/analytics/monthly-sales`, `sales_sources.sale_lines()` (excise, margins, forecast) and
   the recall lookup for that batch each include the invoice, with revenue equal to its ex-GST
   sub-total; a DRAFT or VOIDED Biz-E invoice is in none of them.
-- AC4: Voiding an unpaid authorised Biz-E invoice reverses its allocations and returns the stock to
+- AC4: Voiding an unpaid approved Biz-E invoice reverses its allocations and returns the stock to
   the same batches; voiding a paid one returns 409.
-- AC5: Recording payments moves `amount_due` to 0 and status to PAID with `fully_paid_on_date`;
-  overpayment returns 400.
-- AC6: Two concurrent authorises in one org never get the same number; Biz-E numbers are unique per
+- AC5: Mark paid without `confirm: true` is 400; with it, status PAID, `amount_due` 0,
+  `fully_paid_on_date` set; afterwards edit, void, delete and a second mark-paid are 409 and no stock
+  moves (decision 4).
+- AC5a: Editing an approved invoice (decision 3): a price-only change keeps its allocations; more
+  quantity on a line gives its stock back and takes the new amount oldest-first under the same line
+  key; removing a line returns its stock.
+- AC6: Two concurrent approvals in one org never get the same number; Biz-E numbers are unique per
   org (DB constraint), and a number is never reused after a void.
-- AC7: GST: a line of qty 3 × 10.00 at GST15 stores `line_amount 30.00`, `tax_amount 4.50`; invoice
-  `sub_total 30.00`, `total_tax 4.50`, `total 34.50`; an org with `gst_registered=false` produces
-  `total_tax 0`.
+- AC7: GST: a line of qty 3 × 10.00 with GST stores `line_amount 30.00`, `tax_amount 4.50`; invoice
+  `sub_total 30.00`, `total_tax 4.50`, `total 34.50`; a line with `gst: false` adds no GST; an org
+  with `gst_registered=false` produces `total_tax 0`.
 - AC8: `GET /api/crm/invoices/<id>/pdf` for a Biz-E invoice returns a PDF generated in Biz-E,
   containing the org name, GST number, invoice number, customer, every line and the totals; for a
   Xero invoice it still proxies Xero. `/crm/invoices/<id>/print` renders the same content as HTML.
-- AC9: Tenant isolation: a user of org B gets 404 for org A's Biz-E invoice on view, edit, authorise,
-  void, pay, print and pdf, and cannot put org A's product mapping on an org B line (404/400, FK).
-- AC10: Permissions: a `sales.view`-only user can view/print but gets 403 on create, authorise,
-  void, pay; invoice settings and push opt-in need `sales.manage`.
+- AC9: Tenant isolation: a user of org B gets 404 for org A's Biz-E invoice on view, edit, approve,
+  void, mark paid, print and pdf, and cannot put org A's product mapping on an org B line (404/400, FK).
+- AC10: Permissions: a `sales.view`-only user can view/print but gets 403 on create, edit, approve,
+  void, mark paid; a `sales.record`-only role can edit but gets 403 on approve; the Sales role can
+  approve; invoice settings need `sales.manage`.
 - AC11: For an org with no Xero tenant, the customer page shows no Xero sync line, "New invoice"
   creates a Biz-E invoice, and none of the audit's Xero-only strings render on
   `/crm`, `/crm/customers/<id>`, `/crm/analytics`, `/crm/excise`; with a tenant, they still do.
@@ -303,14 +322,13 @@ total less earlier credits (400) (ASSUMPTION, G7).
   `data-xero-sync` element or the strings "synced from Xero" / "Sync Xero" / "Connect Xero and sync".
 - AC15: Logo upload accepts PNG/JPEG ≤ 512 KB whose bytes sniff as that type; a renamed SVG/HTML file,
   a file over the limit, or a non-`sales.manage` user is refused (400/413/403) and nothing is stored.
-- AC16: Authorise returns 409 while invoice settings are incomplete (G2) and 409 while another
+- AC16: Approve returns 409 while invoice settings are incomplete (G2) and 409 while another
   transaction holds the org's sync lock beyond the wait (G1); in both cases no number is consumed
   and no stock moves.
-- AC12: Xero push: with push on, an authorised Biz-E invoice is sent once with `InvoiceNumber`,
-  contact, lines, tax types and `LineAmountTypes=Exclusive` as mapped above; `pushed_xero_invoice_id`
-  is stored; a retry after a timeout reuses the idempotency key; the following full and incremental
-  sync update its paid status but create no second `xero_invoices` row, mark nothing DELETED, and
-  leave its allocations unchanged.
+- AC12: Sync guards (decision 1): with a Biz-E invoice approved, a full sync, an incremental sync and
+  a webhook-triggered worker sync leave it, its lines, its allocations and its stock unchanged, add no
+  row, and the missing-invoice cleanup never marks it DELETED; each test goes red when its
+  `source='xero'` filter is removed.
 - AC13: A Biz-E credit note against a Biz-E invoice reduces period revenue by its ex-GST amount and
   its product lines appear in pending returns; recording the return puts stock back through the
   existing returns path.
@@ -328,47 +346,38 @@ total less earlier credits (400) (ASSUMPTION, G7).
 ## Out of scope
 - Emailing invoices, online payment links, card/bank-feed payment matching, reminders/statements.
 - Multi-currency Biz-E invoices; quotes, sales orders, recurring invoices.
-- Pulling payments made in Xero into anything but the pushed invoice's status fields.
+- Sending Biz-E invoices to Xero in any form (decision 1); partial payments (decision 4).
 - Renaming the `xero_*` tables; MYOB/Hnry sources; `sales.revenue` permission split.
 - The GL-UX-SALES redesign (the UI MR is clean and simple, not final).
 
-## Founder questions (FOUNDER REVIEW REQUIRED; build uses the ASSUMPTION until answered)
+## Founder questions
+Answered 2026-12-16 (see Founder decisions): F4, F5, F6, F9 moot (no push); F7 (new
+`sales.invoice.approve` permission); F8 (edit until paid). Open, assumptions stand:
 - F1 NZ tax invoice content. My understanding (verify with IRD/accountant, not legal advice): since
-  1 April 2023 a GST-registered supplier must give "taxable supply information" rather than a
-  document titled "Tax invoice"; ≤ $200 incl GST needs none, $200–$1,000 needs supplier name and
-  GST number, date, description, total incl GST (or GST stated); > $1,000 also needs the buyer's
-  name and an identifier (address, phone, email, NZBN, etc.), quantity, and the GST amount.
-  ASSUMPTION: always print everything in the > $1,000 set and title the document "Tax invoice"
-  for GST-registered orgs, "Invoice" otherwise. Confirm wording and title.
-- F2 Numbering. ASSUMPTION: per-org prefix `BZ-` (editable by `sales.manage`, only while no
-  Biz-E invoice is authorised), 4-digit zero pad, assigned at authorise, gapless, voids keep their
-  number; credit notes `CN-`. Is that what you want, and should a new org be able to start at a
-  chosen number (to continue an old book)?
-- F3 Non-GST-registered orgs: supported (no GST lines, "Invoice")? ASSUMPTION: yes.
-- F4 Pushed invoice status in Xero. The 2026-12-08 rule is "Biz-E only creates Xero drafts". A
-  Biz-E-authorised invoice has already taken stock and been numbered, so a Xero draft could be
-  edited and drift. ASSUMPTION: push as AUTHORISED. Confirm, or push as DRAFT and accept drift.
-- F5 Org with Xero connected: who issues invoices? ASSUMPTION: an org setting "Issue invoices in:
-  Xero (default when connected) | Biz-E". With Xero, "New invoice" keeps today's Xero-draft flow;
-  with Biz-E, invoices are native and optionally pushed. Earlier invoices are pushed only on request.
-- F6 Payments after push. ASSUMPTION: once pushed, payments are recorded in Xero only (Biz-E's pay
-  button is hidden; Xero's paid status comes back on sync). Partial payments are allowed in Biz-E.
-- F7 Authorise permission: `sales.record` alone (ASSUMPTION) or also `inventory.adjust`?
-- F8 Editing after authorise: void and re-issue only (ASSUMPTION), or allow edits that re-run
-  matching?
-- F9 Default revenue account code and tax-type mapping for the push (ASSUMPTION: a Sales setting,
-  default `200` Sales, NZ `OUTPUT2`/`ZERORATEDOUTPUT`/`NONE`).
-- F10 GST rounding per line (ASSUMPTION, matches Xero) vs on the invoice total.
+  1 April 2023 a GST-registered supplier must give "taxable supply information"; > $1,000 also needs
+  the buyer's name and an identifier, quantity, and the GST amount. ASSUMPTION: always print the
+  > $1,000 set, title "Tax invoice" for GST-registered orgs, "Invoice" otherwise.
+- F2 Numbering. ASSUMPTION: per-org prefix `BZ-` (editable by `sales.manage` only while no Biz-E
+  invoice is approved), 4-digit zero pad, assigned at approve, gapless, voids keep their number;
+  credit notes `CN-`. A new org may set its starting number.
+- F3 Non-GST-registered orgs supported (no GST lines, "Invoice"). ASSUMPTION: yes.
+- F10 GST rounded per line (ASSUMPTION, matches Xero).
+- NEW (decision 7): confirm the `sales.invoice.approve` grants (Admin, Staff, Sales, custom roles
+  with `sales.record`). FOUNDER REVIEW REQUIRED.
 
 ## Build tasks (refined on wb)
 1. SALES-NX-INVOICES (backend, M): migration (+ migration-safety), `source` model changes, numbering,
-   lifecycle API, `_find_mapping` direct-mapping change, `BizeSalesSource`, sync guards, events,
-   idempotency. AC1–AC7, AC9, AC10, AC14, AC16. Depends: this spec.
-2. SALES-NX-INVOICE-UI (UI, S–M; absorbs SALES-NX-PAGES): native invoice form/list/actions, product
-   picker, all audit copy fixes and the conditional sync line. AC11, AC11a. Depends: INVOICES.
-3. SALES-NX-PRINT (S–M): `sales_invoice_settings` (+ logo upload), print view, local PDF. AC8, AC15.
-   Depends: INVOICES.
-4. SALES-NX-XERO-PUSH (M): AC12. Depends: INVOICES; F4–F6, F9 answered.
+   lifecycle API (approve, edit-until-paid, mark paid, void), `sales.invoice.approve`,
+   `_find_mapping` direct-mapping change, `BizeSalesSource`, sync guards, events, idempotency.
+   AC1–AC7, AC5a, AC9, AC10, AC12, AC14, AC16. Depends: this spec.
+2. SALES-NX-INVOICE-UI (UI, S–M; absorbs SALES-NX-PAGES): native invoice form/list/actions,
+   customer picker with inline "new customer" (decision 6), line picker from invoice items, mark-paid
+   confirmation, all audit copy fixes and the conditional sync line. AC11, AC11a. Depends: INVOICES.
+3. Invoice items (S): Sales settings page and API for items (code, description, unit price, GST
+   yes/no, optional Biz-E product), line link `invoice_item_id` (decision 5). Depends: INVOICES.
+4. SALES-NX-PRINT (S–M): `sales_invoice_settings` logo upload, print view, local PDF, layout per
+   decision 2. AC8, AC15. Depends: INVOICES.
 5. SALES-NX-CREDITS (S–M): AC13. Depends: INVOICES.
-6. SALES-NX-E2E: Playwright journey over AC1–AC4, AC8, AC11, then AC12 with the Xero fake. Depends:
-   INVOICE-UI, PRINT (push leg after XERO-PUSH).
+6. SALES-NX-E2E: Playwright journey over AC1–AC5, AC8, AC11. Depends: INVOICE-UI, PRINT.
+(SALES-NX-XERO-PUSH: dropped, decision 1.)
+
