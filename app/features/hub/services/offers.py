@@ -145,10 +145,14 @@ def products(db, viewer):
     return core_bridge.choices(db, viewer.org_id) if viewer.can("inventory.view") else []
 
 
-def _check_link(db, viewer, values):
+def _check_link(db, viewer, values, existing=None):
     output = values.get("product_output_id")
     if output:
-        if not viewer.can("inventory.view"):
+        publication_changed = existing is None or any(
+            values.get(key) != getattr(existing, key)
+            for key in ("product_output_id", "stock_visibility", "empty_action")
+        )
+        if publication_changed and not viewer.can("inventory.view"):
             raise ForbiddenError("Inventory access is required to link stock.")
         core_bridge.validate(db, viewer.org_id, output)
         values["quantity_available"] = values["availability"] = None
@@ -176,7 +180,7 @@ def update(db: Session, viewer: Viewer, offer_id, values: dict) -> dict:
     _require_publisher(viewer)
     offer = _own(db, viewer, offer_id)
     merged = {k: getattr(offer, k) for k in EDITABLE} | {k: v for k, v in values.items() if k in EDITABLE}
-    _check_link(db, viewer, merged)
+    _check_link(db, viewer, merged, existing=offer)
     _check(merged)
     for key in EDITABLE:
         setattr(offer, key, merged.get(key))

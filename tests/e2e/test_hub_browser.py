@@ -52,7 +52,7 @@ def two_members(browser, browser_context_args, fresh_user):
         page.on("pageerror", lambda e, errors=errors: errors.append(str(e)))
         login_through_ui(page, u["email"], u["password"])
         page.hub_errors = errors
-        page.hub_email = u["email"]
+        page.hub_org_id = u["org_id"]
         pages.append(page)
     yield pages
     for page in pages:
@@ -89,12 +89,13 @@ def test_hub_tab_and_offer_order_request(two_members):
 
 
 def test_publisher_links_stock_and_buyer_sees_only_the_chosen_availability(two_members, db):
-    from app.core.db.models.user import User
+    from uuid import UUID
+
     from tests.costing_helpers import lot
     from tests.product_outputs import declare_output
 
     seller, buyer = two_members
-    org_id = db.query(User.org_id).filter_by(email=seller.hub_email).scalar()
+    org_id = UUID(seller.hub_org_id)
     output = declare_output(db, org_id, "Ridge Gin 700ml")
     lot(db, org_id, "Back room", 3, "bottles", inventory_type="final_product", source_output_id=output)
     db.commit()

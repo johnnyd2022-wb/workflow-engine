@@ -62,3 +62,71 @@ def test_core_does_not_import_hub():
                     assert "hub" not in {a.name for a in node.names}, path
             if isinstance(node, ast.Import):
                 assert not any(a.name.startswith("app.features.hub") for a in node.names), path
+
+
+def test_publisher_without_inventory_access(hub, monkeypatch):
+    from app.features.hub.services.membership import Viewer
+
+    a = hub.login("a_staff")
+    output = declare_output(hub.db, hub.orgs["a"].id, "Bottles")
+    hub.db.commit()
+    body = offer_payload(product_output_id=str(output), product_name="Bottles", stock_visibility="hidden")
+    path = "/api/hub/offers/" + a.post("/api/hub/offers", json=body).get_json()["id"]
+    can = Viewer.can
+    monkeypatch.setattr(
+        Viewer, "can", lambda self, permission: permission != "inventory.view" and can(self, permission)
+    )
+    assert a.get("/api/hub/offer-products").get_json()["products"] == []
+    assert a.post("/api/hub/offers", json=body).status_code == 403
+    assert a.patch(path, json={"title": "New title"}).status_code == 200
+    assert a.patch(path, json={"stock_visibility": "exact"}).status_code == 403
+
+
+def test_usable_stock_at_nz_midnight(hub, monkeypatch):
+    from datetime import UTC, date, datetime, timedelta
+
+    import pytest
+    import sqlalchemy as sa
+
+    from app.features.contract_manufacturing.models.orders import ContractCustomer
+    from app.features.hub import core_bridge
+
+    db, org = hub.db, hub.orgs["a"].id
+    a, b = hub.login("a_staff"), hub.login("b_staff")
+    output = declare_output(db, org, "Bottles")
+    now = datetime(2026, 1, 1, 11, tzinfo=UTC)
+    monkeypatch.setattr(core_bridge, "utc_now", lambda: now)
+
+    def bottles(name):
+        return lot(db, org, name, 17, "bottles", inventory_type="final_product", source_output_id=output)
+
+    customer = ContractCustomer(org_id=org, name="Client")
+    db.add(customer)
+    db.flush()
+    # Customer-owned lots must be raw materials (ck_inventory_customer_raw).
+    probe = bottles("Producer stock")
+    table = probe.__table__
+    with (
+        pytest.raises(sa.exc.InternalError, match="Recorded stock title and receipt proof are immutable") as error,
+        db.begin_nested(),
+    ):
+        db.execute(
+            table.update().where(table.c.org_id == org, table.c.id == probe.id).values(contract_customer_id=customer.id)
+        )
+    assert error.value.orig.pgcode == "P0001"
+    probe.extra_data = {"library_stock": True}
+    bottles("Expired").expiry_date = date(2026, 1, 1)
+    future = bottles("Not ready").id
+    usable = bottles("Available")
+    usable.expiry_date = date(2026, 1, 2)
+    usable_id = usable.id
+    db.commit()
+
+    def dates(db, org_id, lots):
+        return {r.id: (now + timedelta(days=1) if r.id == future else None, True) for r in lots}
+
+    monkeypatch.setattr(core_bridge, "_ready_dates", dates)
+    monkeypatch.setattr(core_bridge, "_pending_inputs", lambda *_: {str(usable_id): [(3, "bottles")]})
+    body = offer_payload(product_output_id=str(output), product_name="Bottles", stock_visibility="exact")
+    path = "/api/hub/offers/" + a.post("/api/hub/offers", json=body).get_json()["id"]
+    assert b.get(path).get_json()["quantity_available"] == 14

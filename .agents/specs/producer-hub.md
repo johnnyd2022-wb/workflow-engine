@@ -424,3 +424,12 @@ HUB-GROUPS, HUB-EVENTS, HUB-STORIES, HUB-SAFETY.
 - AC49: The `anonymous` rollout switch follows the master Hub switch and supports the normal
   organisation override. It defaults on in local and test and off in production. A disabled
   switch prevents new anonymous writing without changing the visibility of existing authors.
+
+### Stock availability dependencies
+
+The Hub adapter in `core_bridge.py` reuses Planning’s private read helpers
+`_held`, `_ready_dates` and `_pending_inputs` so published quantities follow
+the same availability rules. Keep this dependency inside the adapter and run
+the bridge tests when changing Planning. Product discovery walks workflows
+once per producer per listing request. Measure offers and feed latency with
+multiple producers before wider rollout.
