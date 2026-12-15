@@ -11,7 +11,7 @@ from app.core.security.permissions import requires_auth, requires_org_scope
 from app.core.utils.unit_conversion import is_count_unit
 from app.features.planning import batch_service as batches
 from app.features.planning import demand_service as service
-from app.features.planning.request_payloads import PlanningDemandInput
+from app.features.planning.request_payloads import PlanningDemandInput, PlanningLotInput
 from app.utils.request_validation import InvalidInputError, query_text, read_json, read_service_json
 
 planning_bp = Blueprint(
@@ -233,6 +233,48 @@ def sync_planning_demand():
 
 def _site_arg(value):
     return batches.resolve_planning_site(db_session, g.current_org, value or None)
+
+
+@planning_bp.get("/api/core/planner/lot-links")
+@requires_auth
+@requires_org_scope
+def review_lot_links():
+    from app.features.planning import lot_links
+
+    try:
+        site = _site_arg(query_text("site_id", max_length=38))
+        return jsonify(lot_links.review(db_session, _org_id(), site))
+    except ValueError as exc:
+        return _planning_error(exc)
+
+
+@planning_bp.post("/api/core/planner/lot-links/<uuid:lot_id>")
+@requires_auth
+@requires_org_scope
+def save_lot_link(lot_id):
+    from app.features.planning import lot_links
+
+    try:
+        data = read_json(PlanningLotInput)
+        if not lot_links.set_link(db_session, _org_id(), lot_id, data):
+            db_session.rollback()
+            return jsonify({"error": "Finished lot not found at this site"}), 404
+        db_session.add(
+            AuditLog(
+                org_id=_org_id(),
+                user_id=g.current_user.id,
+                action="planning_lot_link_changed",
+                entity="inventory_item",
+                entity_id=lot_id,
+                meta_data=data.model_dump(mode="json"),
+            )
+        )
+        db_session.commit()
+        return jsonify(
+            {"lot_id": str(lot_id), "source_output_id": str(data.source_output_id) if data.source_output_id else None}
+        )
+    except ValueError as exc:
+        return _planning_error(exc)
 
 
 @planning_bp.get("/api/core/planner/cover")

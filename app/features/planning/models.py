@@ -86,3 +86,21 @@ class PlanningStockTarget(TenantScoped, Base):
     weeks_of_cover = Column(Numeric(6, 2), nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)
+
+
+class PlanningLotLink(TenantScoped, Base):
+    """A planner's explicit classification of a finished lot without recorded output identity."""
+
+    __tablename__ = "planning_lot_links"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["org_id", "lot_id"],
+            ["inventory_items.org_id", "inventory_items.id"],
+            name="fk_planning_lot_org",
+            ondelete="CASCADE",
+        ),
+        Index("ix_planning_lot_output", "org_id", "source_output_id"),
+    )
+
+    lot_id = Column(UUID(as_uuid=True), primary_key=True)
+    source_output_id = Column(UUID(as_uuid=True), nullable=False)
