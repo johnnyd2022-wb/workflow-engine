@@ -193,15 +193,23 @@ def totals_of(lines) -> dict:
 class _Pricer:
     """Unit costs and batch pools from one engine, so a snapshot prices every lot once."""
 
-    def __init__(self, db: Session, org_id: UUID, item_ids=()):
+    def __init__(self, db: Session, org_id: UUID, item_ids=(), execution_ids=()):
+        """``execution_ids``: batches whose pools will be read. Priming reaches a batch only through a lot
+        it produced, so a batch in progress has to be named to be loaded in bulk."""
         self.db, self.org_id = db, org_id
         self.engine = CostEngine(db, org_id)
         ids = set(item_ids)
+        batches = set(execution_ids)
         if ids:
             try:
                 self.engine.prime(ids)
             except TooLargeError:
                 self.engine = CostEngine(db, org_id)  # price lot by lot; an over-budget lot reads unknown
+        if batches:
+            try:
+                self.engine.prime_executions(batches)
+            except TooLargeError:
+                pass  # keep the primed lots; a batch left unloaded is read one at a time, and an over-budget one reads partial
         self._lots: dict[UUID, tuple[Decimal | None, str]] = {}
 
     def lot(self, item_id: UUID) -> tuple[Decimal | None, str]:
@@ -370,7 +378,7 @@ def value_stock(db: Session, org_id: UUID, cutoff_at: datetime | None = None, *,
     quantities, basis = _quantities_as_of(db, org_id, cutoff_at, items)
     held = [item for item in items.values() if quantities.get(item.id, ZERO) > 0]
     executions = _in_progress(db, org_id, cutoff_at)
-    pricer = _Pricer(db, org_id, {i.id for i in held} | set(extra_ids))
+    pricer = _Pricer(db, org_id, {i.id for i in held} | set(extra_ids), {e.id for e in executions})
     lines: list[Line] = []
     for item in sorted(held, key=lambda i: (i.name.casefold(), str(i.id))):
         lines.append(

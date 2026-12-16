@@ -475,3 +475,73 @@ def test_ac147_costs_page_offers_the_snapshot_button_only_to_managers(world, db,
     viewer = user_client(db, flask_app, org, permissions=["costs.view", "inventory.view"])
     page = viewer.get("/core/costing/costs").get_data(as_text=True)
     assert "data-stock-now" in page and "data-stock-snapshot" not in page
+
+
+# --- batches in progress are loaded in bulk (findings-sweep f9a39f51) -----------------------------
+
+
+def test_batches_in_progress_are_read_in_bulk_not_one_query_pair_each(world, db):
+    """``value_stock`` priced each running batch with ``engine._info()``: two queries per batch. The
+    bulk load in ``CostingEngine.prime`` only covered batches that had produced a primed lot, so the
+    pool of a batch that has consumed and not yet produced was never primed (the sweep saw 183 reads
+    on the 10x tenant, and the bulk path never ran)."""
+    from app.features.costing.stock_value import value_stock
+    from tests.sql_profile_helpers import count_queries
+
+    org, client = world
+    juniper = lot(db, org.id, "Juniper", 100, "kg")
+    price(db, org.id, juniper.id, 500, 100)  # $5 a kg
+
+    def start_batch():
+        execution, (macerate, _bottle) = workflow(db, org.id, [[], [{"name": "Gin", "unit": "bottles"}]])
+        complete(client, execution, macerate, [(juniper, 1, "kg")], [])  # $5 consumed, nothing out yet
+
+    def read():
+        db.expire_all()
+        with count_queries() as counted:
+            valuation = value_stock(db, org.id)
+        return valuation, counted
+
+    def per_batch_reads(counted):
+        """Statements that load one batch's steps or flows by its own id: the N+1."""
+        return {
+            text: calls
+            for text, calls in counted.repeats().items()
+            if ("execution_steps" in text or "cost_flows" in text) and "execution_id =" in text
+        }
+
+    for _ in range(2):
+        start_batch()
+    read()  # warm-up: one-time statements must not count against the first measured read
+    _few_valuation, few = read()
+    for _ in range(4):
+        start_batch()
+    many_valuation, many = read()
+
+    pools = [line for line in many_valuation.lines if line.kind == "in_production"]
+    assert len(pools) == 6
+    assert all(line.value == D("5") for line in pools)
+    assert per_batch_reads(many) == {}
+    assert many.count == few.count, "the number of statements must not grow with the number of batches"
+
+
+def test_an_over_budget_batch_load_keeps_the_primed_lots(world, db, monkeypatch):
+    """Running out of budget while loading batches must not throw away the lots already primed: the old
+    handler replaced the whole engine, so every lot was then priced one query at a time."""
+    from app.features.costing import engine as engine_module
+    from app.features.costing.stock_value import _Pricer
+
+    org, client = world
+    juniper = lot(db, org.id, "Juniper", 100, "kg")
+    price(db, org.id, juniper.id, 500, 100)
+    execution, (macerate, _bottle) = workflow(db, org.id, [[], [{"name": "Gin", "unit": "bottles"}]])
+    complete(client, execution, macerate, [(juniper, 1, "kg")], [])
+
+    def over_budget(self, execution_ids):
+        raise engine_module.TooLargeError()
+
+    monkeypatch.setattr(engine_module.CostEngine, "prime_executions", over_budget)
+    pricer = _Pricer(db, org.id, {juniper.id}, {execution.id})
+
+    assert juniper.id in pricer.engine._in_flow_cache
+    assert pricer.pool(execution.id, None)[0] == D("5")  # still priced, read one batch at a time
