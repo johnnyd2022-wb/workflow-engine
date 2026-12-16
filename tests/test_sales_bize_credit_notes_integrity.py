@@ -307,6 +307,80 @@ def test_a_credited_case_comes_back_as_its_units(db, shop):  # noqa: F811
     assert more.status_code == 400, more.get_json()
 
 
+def _two_cases_sold_one_credited(db, shop):  # noqa: F811
+    """Two cases of three sold (six bottles), one case credited: three bottles may come back."""
+    mapping = db.get(ProductMapping, shop.mapping.id)
+    mapping.units_per_line = 3
+    db.commit()
+    invoice = _sold(shop, quantity=2, unit_amount="30.00")
+    _approve(shop, _credit(shop, invoice, lines=[_credit_line(shop, quantity=1, unit_amount="30.00")]))
+    [pending] = _pending(shop)
+    assert pending["units"] == "3"
+    return mapping, pending["line_id"]
+
+
+def _set_pack_size(db, mapping, size):  # noqa: F811
+    mapping.units_per_line = size
+    db.commit()
+
+
+def _bring_back(shop, line_id, quantity):  # noqa: F811
+    return shop.client.post(
+        "/api/crm/returns", json={"credit_note_line_id": line_id, "condition": "resaleable", "quantity": quantity}
+    )
+
+
+def test_a_bigger_pack_size_set_after_the_credit_does_not_let_more_come_back(db, shop):  # noqa: F811
+    mapping, line_id = _two_cases_sold_one_credited(db, shop)
+    _set_pack_size(db, mapping, 4)
+
+    [pending] = _pending(shop)
+    assert pending["units"] == "3", "the credit was for a case of three, whatever a case is now"
+    four = _bring_back(shop, line_id, 4)
+    assert four.status_code == 400, four.get_json()
+    assert "Only 3 more" in four.get_json()["error"]
+    three = _bring_back(shop, line_id, 3)
+    assert three.status_code == 201, three.get_json()
+    assert _pending(shop) == []
+    assert _bring_back(shop, line_id, 1).status_code == 400
+
+
+def test_a_smaller_pack_size_set_after_the_credit_keeps_the_rest_pending(db, shop):  # noqa: F811
+    mapping, line_id = _two_cases_sold_one_credited(db, shop)
+    _set_pack_size(db, mapping, 1)
+
+    one = _bring_back(shop, line_id, 1)
+    assert one.status_code == 201, one.get_json()
+    [pending] = _pending(shop)
+    assert (pending["units"], pending["returned"]) == ("3", "1.0000"), "two bottles of the case are still to come"
+    rest = _bring_back(shop, line_id, 2)
+    assert rest.status_code == 201, rest.get_json()
+    assert _pending(shop) == []
+
+
+def test_a_xero_resync_keeps_the_pack_size_a_line_was_credited_at(db, shop):  # noqa: F811
+    from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
+    from app.features.crm.repositories.xero_credit_note_repo import XeroCreditNoteRepository
+
+    mapping, line_id = _two_cases_sold_one_credited(db, shop)
+    line = db.get(XeroCreditNoteLine, UUID(line_id))
+    values = {
+        "line_key": line.line_key,
+        "quantity": line.quantity,
+        "product_mapping_id": mapping.id,
+    }
+    repo = XeroCreditNoteRepository(db)
+    repo.upsert_lines(shop.org_id, line.credit_note_id, [{**values, "units_per_line": 4}])
+    assert line.units_per_line == 3, "same product, so the pack size it was credited at stands"
+    repo.upsert_lines(
+        shop.org_id, line.credit_note_id, [{**values, "product_mapping_id": None, "units_per_line": None}]
+    )
+    assert line.units_per_line is None
+    repo.upsert_lines(shop.org_id, line.credit_note_id, [{**values, "units_per_line": 4}])
+    assert line.units_per_line == 4, "mapped afresh, it takes the pack size as it is now"
+    db.rollback()
+
+
 # --- the wrong product (major 5) ----------------------------------------------------------------
 
 

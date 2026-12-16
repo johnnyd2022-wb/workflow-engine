@@ -77,9 +77,19 @@ class XeroCreditNoteRepository:
                 )
                 self.db.add(line)
                 changed = True
-            elif assign_changed(line, {**{k: v for k, v in values.items() if k != "line_key"}, "is_current": True}):
-                line.updated_at = utc_now()
-                changed = True
+            else:
+                updates = {k: v for k, v in values.items() if k != "line_key"}
+                if (
+                    "units_per_line" in updates
+                    and line.units_per_line is not None
+                    and updates.get("product_mapping_id") == line.product_mapping_id
+                ):
+                    # Still the same product: the pack size it was credited at stands, whatever the
+                    # mapping says now, so a later pack-size edit can't change what comes back.
+                    del updates["units_per_line"]
+                if assign_changed(line, {**updates, "is_current": True}):
+                    line.updated_at = utc_now()
+                    changed = True
         # Keep a removed line and any user's no-return decision as durable history.
         for line in existing:
             if line.line_key not in seen and line.is_current:
@@ -193,9 +203,10 @@ class XeroCreditNoteRepository:
                 XeroCreditNote.status.in_(["AUTHORISED", "PAID"]),
                 # GL-P01b: a line stays pending until what came back covers what was credited, in
                 # stock units: a credited case of three is pending until three bottles are back.
+                # The line's own pack size, fixed when it was mapped: never the mapping's as edited since.
                 func.coalesce(returned, 0)
                 < func.coalesce(func.abs(XeroCreditNoteLine.quantity), 1)
-                * func.coalesce(ProductMapping.units_per_line, 1),
+                * func.coalesce(XeroCreditNoteLine.units_per_line, ProductMapping.units_per_line, 1),
             )
         )
         total = query.with_entities(func.count(XeroCreditNoteLine.id)).scalar() or 0

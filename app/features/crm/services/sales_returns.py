@@ -117,6 +117,15 @@ def units_per_line(mapping: ProductMapping | None) -> Decimal:
     return Decimal(int(getattr(mapping, "units_per_line", None) or 1))
 
 
+def credited_units_per_line(line: XeroCreditNoteLine, mapping: ProductMapping | None) -> Decimal:
+    """Stock units in one credited unit of this credit line: the pack size recorded on the line when
+    it was mapped (!852 review), so a later edit to the mapping's pack size never changes how much an
+    existing credit can have back. Only a line from before that snapshot reads the mapping."""
+    if line.units_per_line is not None:
+        return Decimal(int(line.units_per_line))
+    return units_per_line(mapping)
+
+
 def _sale_line_for(session: Session, org_id: UUID, note: XeroCreditNote, mapping: ProductMapping, qty: Decimal):
     """The FIFO sale line on a credited invoice that this return most likely came from.
 
@@ -502,7 +511,9 @@ def record_return(
         if line.no_return_at is not None:
             raise ReturnConflictError("This line was recorded as credit only: no more goods are expected")
         # Credited by the document unit (a case), returned by the stock unit (its bottles).
-        credited = abs(_stored(line.quantity)) * units_per_line(mapping) if line.quantity is not None else None
+        credited = (
+            abs(_stored(line.quantity)) * credited_units_per_line(line, mapping) if line.quantity is not None else None
+        )
         already = _returned_on_line(session, org_id, line.id)
         if credited is not None and already + qty > credited:
             raise ReturnError(f"Only {(credited - already).normalize():f} more can be returned against this credit")

@@ -43,12 +43,15 @@ def pending(session: Session, org_id: UUID, *, page: int = 1, page_size: int = 2
     }
     from decimal import Decimal
 
-    from app.features.crm.services.sales_returns import units_per_line
+    from app.features.crm.services.sales_returns import credited_units_per_line
 
     items = []
     for line, note, mapping in rows:
-        # What comes back is counted in stock units: a credited case of three is three bottles.
-        units = abs(Decimal(str(line.quantity if line.quantity is not None else 1))) * units_per_line(mapping)
+        # What comes back is counted in stock units: a credited case of three is three bottles, at the
+        # pack size the line was credited at.
+        units = abs(Decimal(str(line.quantity if line.quantity is not None else 1))) * credited_units_per_line(
+            line, mapping
+        )
         items.append(
             {
                 "credit_note_id": str(note.id),

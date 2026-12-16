@@ -37,6 +37,7 @@ from sqlalchemy.orm import Session
 
 from app.core.backend.event_writer import EventWriter
 from app.core.utils.time import utc_now
+from app.features.crm.models.product_mapping import ProductMapping
 from app.features.crm.models.sales_invoice import SalesInvoiceSettings, format_invoice_number
 from app.features.crm.models.xero_credit_note import XeroCreditNote
 from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
@@ -537,6 +538,22 @@ class BizeCreditNoteService:
                     Decimal(str(row.quantity)), Decimal(str(row.unit_amount)), row.tax_type or NO_GST
                 )
                 row.line_amount, row.tax_amount = amount, tax
+            # Fix each line's pack size now, as approving fixes its GST: from here on a credited case
+            # comes back as this many units, whatever the mapping's pack size is edited to later.
+            mapping_ids = {r.product_mapping_id for r in rows if r.product_mapping_id is not None}
+            pack_sizes = (
+                dict(
+                    self.db.query(ProductMapping.id, ProductMapping.units_per_line)
+                    .filter(ProductMapping.org_id == org_id, ProductMapping.id.in_(mapping_ids))
+                    .all()
+                )
+                if mapping_ids
+                else {}
+            )
+            for row in rows:
+                row.units_per_line = (
+                    int(pack_sizes.get(row.product_mapping_id) or 1) if row.product_mapping_id is not None else None
+                )
             self.db.flush()
             self._set_totals(note)
             lines = [
