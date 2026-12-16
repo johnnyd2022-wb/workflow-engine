@@ -435,9 +435,9 @@ operations:
     description: The PNG or JPEG printed at the top of this organisation's Biz-E invoices, served as the type its bytes were checked as.
     errors: [404]
     response:
-      media_type: image/png
-      description: The logo image (image/png or image/jpeg).
-      schema: {type: string, contentMediaType: image/png}
+      media_type: image/*
+      description: The logo, served as image/png or image/jpeg (whichever its bytes were checked as), never cached.
+      schema: {type: string, format: binary}
     x-bize:
       kind: record
   crm_crm_api_upload_invoice_logo:
