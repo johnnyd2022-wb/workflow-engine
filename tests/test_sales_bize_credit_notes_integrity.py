@@ -1,0 +1,412 @@
+"""Biz-E credit notes against what can change around them (!852 review, SALES-NX-CREDITS).
+
+* a credit note and the goods returned against it never disagree, however void and return interleave;
+* the sale line a unit came back from is counted once, whether the return names the sale or the credit;
+* approving a draft checks it against the invoice as it is now, not as it was when drafted;
+* a multipack is credited by the case but comes back by the unit;
+* an explicit sale line must be the credited product;
+* a line's GST choice survives the org's GST setting changing while the note is a draft.
+
+Two-connection tests hold one transaction open on a real PostgreSQL connection while another runs.
+"""
+
+from __future__ import annotations
+
+import threading
+from datetime import timedelta
+from decimal import Decimal
+from types import SimpleNamespace
+from uuid import UUID
+
+import pytest
+
+from app.core.db import db_session
+from app.core.db.models.inventory_item import InventoryItem
+from app.core.db.repositories.inventory_repo import InventoryRepository
+from app.features.crm.models.product_mapping import ProductMapping
+from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
+from app.features.crm.models.sales_invoice import SalesInvoiceSettings
+from app.features.crm.models.sales_return import SalesReturn
+from app.features.crm.models.xero_contact import XeroContact
+from app.features.crm.models.xero_credit_note import XeroCreditNote
+from app.features.crm.sales_calendar import sales_today
+from app.features.crm.services.bize_credit_notes import BizeCreditNoteService
+from app.features.crm.services.sales_returns import record_return
+from tests.product_outputs import link_product
+from tests.test_compliant_routes import flask_app  # noqa: F401 -- fixture re-export
+from tests.test_sales_bize_credit_notes import (  # noqa: F401 -- fixture re-exports
+    _approve,
+    _credit,
+    _credit_line,
+    _pending,
+    _sold,
+    db,
+    shop,
+    xero_calls,
+)
+from tests.test_sales_bize_invoices import _draft, _line, _stock
+
+D = Decimal
+WAIT = 1.5  # long enough for an unblocked statement to finish; a blocked one is still waiting
+
+
+@pytest.fixture(autouse=True)
+def _clear_holds(db, shop):  # noqa: F811
+    """A damaged return puts its lot on hold; the hold goes before the org's lots do."""
+    yield
+    from app.core.db.models.lot_hold import LotHold
+
+    db.rollback()
+    db.query(SalesReturn).filter(SalesReturn.org_id == shop.org_id).delete(synchronize_session=False)
+    db.query(LotHold).filter(LotHold.org_id == shop.org_id).delete(synchronize_session=False)
+    db.commit()
+
+
+def _returns(db, shop):  # noqa: F811
+    db.expire_all()
+    return db.query(SalesReturn).filter(SalesReturn.org_id == shop.org_id).all()
+
+
+def _allocation_ids(db, shop, invoice) -> list[UUID]:  # noqa: F811
+    db.expire_all()
+    return [
+        a.id
+        for a in db.query(SalesFifoAllocation)
+        .filter(
+            SalesFifoAllocation.org_id == shop.org_id,
+            SalesFifoAllocation.xero_invoice_id == invoice["xero_invoice_id"],
+        )
+        .order_by(SalesFifoAllocation.created_at, SalesFifoAllocation.id)
+    ]
+
+
+def _in_worker(shop, work, outcome: list, *, release: threading.Event | None = None):  # noqa: F811
+    """Run ``work(session)`` on its own connection. With ``release``, hold the transaction open (its
+    locks and uncommitted rows in place) until it is set, then commit."""
+
+    def run():
+        with shop.app.app_context():
+            session = db_session()
+            try:
+                if release is not None:
+                    real_commit = session.commit
+
+                    def held_commit():
+                        session.flush()
+                        outcome.append("holding")
+                        release.wait(30)
+                        real_commit()
+
+                    session.commit = held_commit
+                value = work(session)
+                session.commit()
+                outcome.append(("ok", value))
+            except Exception as exc:  # noqa: BLE001 - asserted by the caller
+                session.rollback()
+                outcome.append(("error", type(exc).__name__, getattr(exc, "message", None) or str(exc)))
+            finally:
+                session.close()
+                db_session.remove()
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    return thread
+
+
+def _wait_for(outcome: list, item, timeout=30):
+    for _ in range(int(timeout / 0.05)):
+        if item in outcome:
+            return
+        threading.Event().wait(0.05)
+    raise AssertionError(f"never reached {item!r}: {outcome!r}")
+
+
+def _return(shop, condition="resaleable", quantity=1, **ids):  # noqa: F811
+    def work(session):
+        ret = record_return(
+            session,
+            shop.org_id,
+            None,
+            condition=condition,
+            quantity=quantity,
+            received_on=sales_today(),
+            **ids,
+        )
+        return ret.id
+
+    return work
+
+
+# --- void and return (blocker 1) ----------------------------------------------------------------
+
+
+def test_a_return_held_open_makes_the_void_wait_and_then_refuse(db, shop):  # noqa: F811
+    invoice = _sold(shop, quantity=1)
+    note = _approve(shop, _credit(shop, invoice))
+    line_id = UUID(_pending(shop)[0]["line_id"])
+
+    first, second = [], []
+    release = threading.Event()
+    returning = _in_worker(shop, _return(shop, credit_note_line_id=line_id), first, release=release)
+    _wait_for(first, "holding")
+
+    voiding = _in_worker(
+        shop, lambda s: BizeCreditNoteService(s).void(shop.org_id, UUID(note["id"]), None).status, second
+    )
+    voiding.join(WAIT)
+    assert second == [], "the void went ahead while a return against the credit was uncommitted"
+    release.set()
+    returning.join(30)
+    voiding.join(30)
+
+    assert first[-1][0] == "ok", first
+    assert second == [
+        (
+            "error",
+            "InvoiceConflictError",
+            "Customer returns are recorded against this credit note, so it can't be voided",
+        )
+    ]
+    db.expire_all()
+    assert db.get(XeroCreditNote, UUID(note["id"])).status == "AUTHORISED"
+    assert len(_returns(db, shop)) == 1
+
+
+def test_a_void_held_open_makes_the_return_wait_and_then_refuse(db, shop):  # noqa: F811
+    invoice = _sold(shop, quantity=1)
+    note = _approve(shop, _credit(shop, invoice))
+    line_id = UUID(_pending(shop)[0]["line_id"])
+
+    first, second = [], []
+    release = threading.Event()
+    voiding = _in_worker(
+        shop,
+        lambda s: BizeCreditNoteService(s).void(shop.org_id, UUID(note["id"]), None).status,
+        first,
+        release=release,
+    )
+    _wait_for(first, "holding")
+
+    returning = _in_worker(shop, _return(shop, credit_note_line_id=line_id), second)
+    returning.join(WAIT)
+    assert second == [], "the return went ahead while the credit's void was uncommitted"
+    release.set()
+    voiding.join(30)
+    returning.join(30)
+
+    assert first[-1] == ("ok", "VOIDED"), first
+    assert second and second[0][0] == "error" and second[0][1] == "LookupError", second
+    assert _returns(db, shop) == []
+    assert _stock(db, shop) == [D("4"), D("20")], "nothing came back against a void credit"
+
+
+# --- one sold unit, two returns (blocker 2) -----------------------------------------------------
+
+
+def test_a_credit_return_waits_for_an_invoice_return_on_the_same_sale_line(db, shop):  # noqa: F811
+    invoice = _sold(shop, quantity=1)
+    _approve(shop, _credit(shop, invoice))
+    line_id = UUID(_pending(shop)[0]["line_id"])
+    [allocation_id] = _allocation_ids(db, shop, invoice)
+
+    first, second = [], []
+    release = threading.Event()
+    by_sale = _in_worker(shop, _return(shop, "damaged", allocation_id=allocation_id), first, release=release)
+    _wait_for(first, "holding")
+
+    by_credit = _in_worker(shop, _return(shop, "damaged", credit_note_line_id=line_id), second)
+    by_credit.join(WAIT)
+    assert second == [], "the credit's return read the sale line while another return held it"
+    release.set()
+    by_sale.join(30)
+    by_credit.join(30)
+
+    assert first[-1][0] == "ok", first
+    assert second == [("error", "ReturnError", "Everything sold on the credited invoice has already come back")]
+    assert len(_returns(db, shop)) == 1, "one sold unit came back twice"
+
+
+# --- approving a stale draft (major 3) ----------------------------------------------------------
+
+
+def test_approving_refuses_a_draft_whose_product_left_the_invoice(db, shop):  # noqa: F811
+    invoice = _sold(shop, quantity=3)
+    draft = _credit(shop, invoice)
+    edit = shop.client.patch(
+        f"/api/crm/invoices/{invoice['id']}",
+        json={"line_items": [{"description": "Consulting", "quantity": 3, "unit_amount": "10.00"}]},
+    )
+    assert edit.status_code == 200, edit.get_json()
+
+    error = _approve(shop, draft, status=409)["error"]
+    assert "changed since this credit note was drafted" in error and "isn't on the invoice" in error
+    db.expire_all()
+    assert db.query(SalesInvoiceSettings).filter_by(org_id=shop.org_id).one().next_credit_note_number == 1
+
+
+def test_approving_refuses_a_draft_for_the_invoices_former_customer_until_it_is_saved_again(db, shop):  # noqa: F811
+    invoice = _sold(shop, quantity=3)
+    draft = _credit(shop, invoice)
+    other = XeroContact(org_id=shop.org_id, source="bize", name="Other Store")
+    db.add(other)
+    db.commit()
+    edit = shop.client.patch(f"/api/crm/invoices/{invoice['id']}", json={"contact_id": str(other.id)})
+    assert edit.status_code == 200, edit.get_json()
+
+    error = _approve(shop, draft, status=409)["error"]
+    assert "changed since this credit note was drafted" in error and "customer" in error
+
+    saved = shop.client.patch(f"/api/crm/credit-notes/{draft['id']}", json={})
+    assert saved.status_code == 200, saved.get_json()
+    assert saved.get_json()["credit_note"]["contact_id"] == str(other.id)
+    assert _approve(shop, draft)["contact_id"] == str(other.id)
+
+
+def test_approving_refuses_a_draft_dated_before_its_invoice_now_is(db, shop):  # noqa: F811
+    today = sales_today()
+    invoice = _sold(shop, quantity=3, invoice_date=(today - timedelta(days=10)).isoformat())
+    draft = _credit(shop, invoice, date=(today - timedelta(days=5)).isoformat())
+    edit = shop.client.patch(
+        f"/api/crm/invoices/{invoice['id']}", json={"invoice_date": (today - timedelta(days=2)).isoformat()}
+    )
+    assert edit.status_code == 200, edit.get_json()
+
+    error = _approve(shop, draft, status=409)["error"]
+    assert "changed since this credit note was drafted" in error and "dated before" in error
+
+
+# --- multipacks (major 4) -----------------------------------------------------------------------
+
+
+def test_a_credited_case_comes_back_as_its_units(db, shop):  # noqa: F811
+    mapping = db.get(ProductMapping, shop.mapping.id)
+    mapping.units_per_line = 3
+    db.commit()
+    invoice = _sold(shop, quantity=1, unit_amount="30.00")  # one case of three
+    assert _stock(db, shop) == [D("2"), D("20")]
+    _approve(shop, _credit(shop, invoice, lines=[_credit_line(shop, quantity=1, unit_amount="30.00")]))
+
+    [pending] = _pending(shop)
+    assert (pending["quantity"], pending["units"], pending["returned"]) == ("1.0000", "3", "0")
+
+    one = shop.client.post(
+        "/api/crm/returns", json={"credit_note_line_id": pending["line_id"], "condition": "resaleable", "quantity": 1}
+    )
+    assert one.status_code == 201, one.get_json()
+    assert len(_pending(shop)) == 1, "two bottles of the case are still to come back"
+
+    rest = shop.client.post(
+        "/api/crm/returns", json={"credit_note_line_id": pending["line_id"], "condition": "resaleable", "quantity": 2}
+    )
+    assert rest.status_code == 201, rest.get_json()
+    assert _stock(db, shop) == [D("5"), D("20")]
+    assert _pending(shop) == []
+    more = shop.client.post(
+        "/api/crm/returns", json={"credit_note_line_id": pending["line_id"], "condition": "resaleable", "quantity": 1}
+    )
+    assert more.status_code == 400, more.get_json()
+
+
+# --- the wrong product (major 5) ----------------------------------------------------------------
+
+
+@pytest.fixture
+def tonic(db, shop):  # noqa: F811
+    """A second product with its own batch, sold alongside the gin."""
+    name = "Test Tonic 1L"
+    lot = InventoryRepository(db).create_inventory_item(
+        shop.org_id,
+        name=name,
+        quantity="10",
+        unit="units",
+        inventory_type="final_product",
+        extra_data={"batch_number": 7},
+    )
+    mapping = ProductMapping(
+        org_id=shop.org_id,
+        biz_e_product_name=name,
+        biz_e_source_output_id=link_product(db, shop.org_id, name),
+        xero_description_pattern="TT1 (never in Xero)",
+        match_type="exact",
+    )
+    db.add(mapping)
+    db.commit()
+    return SimpleNamespace(lot_id=lot.id, mapping_id=mapping.id)
+
+
+def test_an_explicit_sale_line_must_be_the_credited_product(db, shop, tonic):  # noqa: F811
+    invoice = _draft(
+        shop,
+        lines=[
+            _line(shop, quantity=1),
+            {"product_mapping_id": str(tonic.mapping_id), "quantity": 1, "unit_amount": "5.00"},
+        ],
+    )
+    invoice = shop.client.post(f"/api/crm/invoices/{invoice['id']}/approve").get_json()["invoice"]
+    _approve(shop, _credit(shop, invoice))  # credits the gin
+    gin_line = _pending(shop)[0]["line_id"]
+    db.expire_all()
+    tonic_sale = (
+        db.query(SalesFifoAllocation)
+        .filter(SalesFifoAllocation.org_id == shop.org_id, SalesFifoAllocation.inventory_item_id == tonic.lot_id)
+        .one()
+    )
+
+    resp = shop.client.post(
+        "/api/crm/returns",
+        json={
+            "credit_note_line_id": gin_line,
+            "allocation_id": str(tonic_sale.id),
+            "condition": "resaleable",
+            "quantity": 1,
+        },
+    )
+    assert resp.status_code == 400, resp.get_json()
+    assert "isn't the credited product" in resp.get_json()["error"]
+    db.expire_all()
+    assert D(str(db.get(InventoryItem, tonic.lot_id).quantity)) == D("9")
+    assert _stock(db, shop) == [D("4"), D("20")]
+    assert len(_pending(shop)) == 1 and _pending(shop)[0]["returned"] == "0"
+
+    # The gin's own sale line is accepted.
+    [gin_sale] = [a for a in _allocation_ids(db, shop, invoice) if a != tonic_sale.id]
+    ok = shop.client.post(
+        "/api/crm/returns",
+        json={
+            "credit_note_line_id": gin_line,
+            "allocation_id": str(gin_sale),
+            "condition": "resaleable",
+            "quantity": 1,
+        },
+    )
+    assert ok.status_code == 201, ok.get_json()
+    assert _stock(db, shop) == [D("5"), D("20")]
+
+
+# --- GST choice (major 6) -----------------------------------------------------------------------
+
+
+def _set_gst(db, shop, registered: bool):  # noqa: F811
+    settings = db.query(SalesInvoiceSettings).filter(SalesInvoiceSettings.org_id == shop.org_id).one()
+    settings.gst_registered, settings.gst_number = registered, ("123-456-789" if registered else None)
+    db.commit()
+
+
+def test_a_gst_choice_made_while_unregistered_is_kept_when_approved_registered(db, shop):  # noqa: F811
+    invoice = _sold(shop, quantity=3)  # taxable: 34.50
+    _set_gst(db, shop, False)
+    draft = _credit(shop, invoice, lines=[{"description": "Refund", "quantity": 1, "unit_amount": "10", "gst": True}])
+    assert (draft["total_tax"], draft["total"]) == (0.0, 10.0), "no GST while the org isn't registered"
+    _set_gst(db, shop, True)
+
+    note = _approve(shop, draft)
+    assert (note["total_tax"], note["total"], note["line_items"][0]["tax_type"]) == (1.5, 11.5, "GST15")
+
+
+def test_a_no_gst_choice_stays_without_gst(db, shop):  # noqa: F811
+    invoice = _sold(shop, quantity=3)
+    _set_gst(db, shop, False)
+    draft = _credit(shop, invoice, lines=[{"description": "Refund", "quantity": 1, "unit_amount": "10", "gst": False}])
+    _set_gst(db, shop, True)
+    note = _approve(shop, draft)
+    assert (note["total_tax"], note["total"]) == (0.0, 10.0)

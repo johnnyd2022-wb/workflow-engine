@@ -97,6 +97,26 @@ def _returned_on_allocation(session: Session, org_id: UUID, allocation_id: UUID)
     return _stored(total)
 
 
+def _same_product(session: Session, org_id: UUID, mapping: ProductMapping):
+    """Sale lines of the credited product by identity (wb NAMEID-FIFO): the lines this mapping made,
+    or lines whose batch was made from the mapping's workflow output. Never by product name."""
+    same_product = SalesFifoAllocation.product_mapping_id == mapping.id
+    if mapping.biz_e_source_output_id is not None:
+        same_product = same_product | SalesFifoAllocation.inventory_item_id.in_(
+            session.query(InventoryItem.id).filter(
+                InventoryItem.org_id == org_id,
+                InventoryItem.source_output_id == mapping.biz_e_source_output_id,
+            )
+        )
+    return same_product
+
+
+def units_per_line(mapping: ProductMapping | None) -> Decimal:
+    """Stock units in one document unit of the product (a case of 3 is 3): what the sale took from
+    stock for each unit invoiced, and so what comes back for each unit credited."""
+    return Decimal(int(getattr(mapping, "units_per_line", None) or 1))
+
+
 def _sale_line_for(session: Session, org_id: UUID, note: XeroCreditNote, mapping: ProductMapping, qty: Decimal):
     """The FIFO sale line on a credited invoice that this return most likely came from.
 
@@ -106,16 +126,11 @@ def _sale_line_for(session: Session, org_id: UUID, note: XeroCreditNote, mapping
     invoice_ids = [str(i) for i in (note.allocated_invoice_ids or [])]
     if not invoice_ids:
         return None
-    # The credited product by identity (wb NAMEID-FIFO): the sale line this mapping made, or a
-    # line whose batch was made from the mapping's workflow output. Never by product name.
-    same_product = SalesFifoAllocation.product_mapping_id == mapping.id
-    if mapping.biz_e_source_output_id is not None:
-        same_product = same_product | SalesFifoAllocation.inventory_item_id.in_(
-            session.query(InventoryItem.id).filter(
-                InventoryItem.org_id == org_id,
-                InventoryItem.source_output_id == mapping.biz_e_source_output_id,
-            )
-        )
+    same_product = _same_product(session, org_id, mapping)
+    # Locked in id order, the order a Xero sync locks the sale lines it will undo in before it
+    # moves any stock (wb XERO-VOID-AFTER-RETURN): a void either waits for this return and nets it off, or
+    # has already removed the line, which the lock then skips. What came back is counted after
+    # the lock, so a return committed meanwhile is seen.
     candidates = (
         session.query(SalesFifoAllocation)
         .filter(
@@ -124,9 +139,12 @@ def _sale_line_for(session: Session, org_id: UUID, note: XeroCreditNote, mapping
             SalesFifoAllocation.tasting_allocation_id.is_(None),
             same_product,
         )
-        .order_by(SalesFifoAllocation.created_at.desc(), SalesFifoAllocation.id)
+        .order_by(SalesFifoAllocation.id)
+        .with_for_update(of=SalesFifoAllocation)
         .all()
     )
+    candidates.sort(key=lambda a: a.id)
+    candidates.sort(key=lambda a: a.created_at, reverse=True)
     most = Decimal(0)
     for allocation in candidates:
         left = _stored(allocation.quantity) - _returned_on_allocation(session, org_id, allocation.id)
@@ -417,6 +435,15 @@ def record_return(
     credit_note = None
     source_output_id = None
     chosen = _chosen_contact(session, org_id, contact_id)
+    # One lock order for every return and every Xero sync: the credited line, then sale lines by
+    # id, then the batch. Two returns naming the same credit (one also naming its sale line) can't
+    # then hold each other's next lock. A Biz-E credit's void takes the same line locks before it
+    # commits, so the read of the credit's status below, a statement after this lock, sees a void
+    # that this return waited for.
+    if credit_note_line_id is not None:
+        session.query(XeroCreditNoteLine.id).filter(
+            XeroCreditNoteLine.org_id == org_id, XeroCreditNoteLine.id == credit_note_line_id
+        ).with_for_update().all()
     if allocation_id is not None:
         allocation = (
             session.query(SalesFifoAllocation)
@@ -425,6 +452,7 @@ def record_return(
                 SalesFifoAllocation.id == allocation_id,
                 SalesFifoAllocation.tasting_allocation_id.is_(None),
             )
+            # The one sale line, then its batch: the lock order a Xero sync keeps too.
             .with_for_update()
             .one_or_none()
         )
@@ -462,9 +490,19 @@ def record_return(
         credit_note = note_row
         if allocation is not None and allocation.xero_invoice_id not in (credit_note.allocated_invoice_ids or []):
             raise ReturnError("This credit note is not allocated to that invoice")
+        if (
+            allocation is not None
+            and session.query(SalesFifoAllocation.id)
+            .filter(SalesFifoAllocation.id == allocation.id, _same_product(session, org_id, mapping))
+            .first()
+            is None
+        ):
+            # The same identity rule as an inferred sale line: never put back another product.
+            raise ReturnError("That sale line isn't the credited product")
         if line.no_return_at is not None:
             raise ReturnConflictError("This line was recorded as credit only: no more goods are expected")
-        credited = abs(_stored(line.quantity)) if line.quantity is not None else None
+        # Credited by the document unit (a case), returned by the stock unit (its bottles).
+        credited = abs(_stored(line.quantity)) * units_per_line(mapping) if line.quantity is not None else None
         already = _returned_on_line(session, org_id, line.id)
         if credited is not None and already + qty > credited:
             raise ReturnError(f"Only {(credited - already).normalize():f} more can be returned against this credit")

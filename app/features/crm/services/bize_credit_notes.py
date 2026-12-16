@@ -115,6 +115,10 @@ class _CreditLine:
     unit_amount: Decimal
     tax_type: str
     product_mapping_id: UUID | None
+    gst: bool = False  # what was chosen; ``tax_type`` is what the org's GST registration allows
+
+
+GST_CHOICES = "gst_chosen"  # raw_fields key: {line_key: bool}, the GST each line was asked for
 
 
 class BizeCreditNoteService:
@@ -252,7 +256,7 @@ class BizeCreditNoteService:
             tax_type = GST if gst and registered is not False else NO_GST  # F3
             if sum(line_amounts(quantity, unit_amount, GST)) > MAX_LINE_TOTAL:
                 raise InvoiceError(f"line_items[{idx}]: quantity times unit price is too large")
-            out.append(_CreditLine(description, quantity, unit_amount, tax_type, mapping_id))
+            out.append(_CreditLine(description, quantity, unit_amount, tax_type, mapping_id, gst))
         if sum((sum(line_amounts(ln.quantity, ln.unit_amount, GST)) for ln in out), Decimal("0")) > MAX_INVOICE_TOTAL:
             raise InvoiceError("The credit note total is too large")
         return out
@@ -315,9 +319,11 @@ class BizeCreditNoteService:
             XeroCreditNoteLine.org_id == note.org_id, XeroCreditNoteLine.credit_note_id == note.id
         ).delete(synchronize_session=False)
         base = utc_now()
+        chosen: dict[str, bool] = {}
         for position, line in enumerate(lines):
             amount, tax = line_amounts(line.quantity, line.unit_amount, line.tax_type)
             row_id = uuid.uuid4()
+            chosen[f"{KEY_PREFIX}{row_id}"] = line.gst
             self.db.add(
                 XeroCreditNoteLine(
                     id=row_id,
@@ -337,6 +343,9 @@ class BizeCreditNoteService:
                 )
             )
         self.db.flush()
+        # The choice is kept apart from the tax worked out now: approving re-applies it to the GST
+        # registration as it is then, so a choice made while unregistered isn't lost (!852 review).
+        note.raw_fields = {**(note.raw_fields or {}), GST_CHOICES: chosen}
         self._set_totals(note)
 
     def _set_totals(self, note: XeroCreditNote) -> None:
@@ -354,6 +363,7 @@ class BizeCreditNoteService:
             "line_amounts": {r.line_key: str(money(Decimal(str(r.line_amount)))) for r in rows},
             "line_tax_amounts": {r.line_key: str(money(Decimal(str(r.tax_amount)))) for r in rows},
             "updated_date_utc": None,
+            GST_CHOICES: (note.raw_fields or {}).get(GST_CHOICES) or {},
         }
 
     def _set_status(self, note: XeroCreditNote, status: str) -> None:
@@ -378,6 +388,32 @@ class BizeCreditNoteService:
             },
             actor_id=actor_id,
         )
+
+    def _sync_customer(self, note: XeroCreditNote, invoice: XeroInvoice) -> None:
+        """A credit note is for its invoice's customer, as the invoice names it now."""
+        from app.features.crm.models.xero_contact import XeroContact
+
+        contact = (
+            self.db.query(XeroContact)
+            .filter(XeroContact.org_id == note.org_id, XeroContact.id == invoice.contact_id)
+            .one_or_none()
+            if invoice.contact_id
+            else None
+        )
+        note.contact_id = invoice.contact_id
+        note.contact = contact.name if contact is not None else None  # display only
+
+    def _stale(self, note: XeroCreditNote, invoice: XeroInvoice, rows: list[XeroCreditNoteLine]) -> list[str]:
+        """How the invoice changed since the draft was saved, in ways that would make it wrong."""
+        reasons = []
+        if note.contact_id != invoice.contact_id:
+            reasons.append("the invoice is now for another customer")
+        if invoice.date is not None and note.date is not None and note.date < invoice.date:
+            reasons.append("the credit note is dated before the invoice")
+        products = self._invoice_products(invoice)
+        if any(r.product_mapping_id is not None and r.product_mapping_id not in products for r in rows):
+            reasons.append("a credited product isn't on the invoice any more")
+        return reasons
 
     def _apply_fields(self, note: XeroCreditNote, invoice: XeroInvoice, data: dict) -> None:
         if "date" in data or note.date is None:
@@ -435,6 +471,7 @@ class BizeCreditNoteService:
             raise InvoiceConflictError("Only a draft credit note can be edited. Void it and issue a new one.")
         invoice = self._invoice(org_id, note.invoice_id)
         self._creditable(invoice)
+        self._sync_customer(note, invoice)
         self._apply_fields(note, invoice, data)
         if "line_items" in data:
             lines = self._parse_lines(invoice, data.get("line_items"))
@@ -479,10 +516,23 @@ class BizeCreditNoteService:
             rows = self.lines(org_id, note.id)
             if not rows:
                 raise InvoiceError("At least one line item is required")
-            # Freeze totals against the settings as they are now (F3: no GST unless registered).
+            # The invoice may have been edited since the draft was saved (decision 3): checked here,
+            # under the invoice lock and before a number is used, against the invoice as it is now.
+            stale = self._stale(note, invoice, rows)
+            if stale:
+                raise InvoiceConflictError(
+                    "The invoice has changed since this credit note was drafted: "
+                    + "; ".join(stale)
+                    + ". Edit the draft and save it again, then approve."
+                )
+            # Freeze totals against the settings as they are now (F3: no GST unless registered),
+            # applying each line's own GST choice, which a change of registration never erased.
+            chosen = (note.raw_fields or {}).get(GST_CHOICES) or {}
             for row in rows:
-                if not settings.gst_registered:
-                    row.tax_type = NO_GST
+                wanted = chosen.get(row.line_key)
+                if wanted is None:
+                    wanted = (row.tax_type or NO_GST) != NO_GST
+                row.tax_type = GST if wanted and settings.gst_registered else NO_GST
                 amount, tax = line_amounts(
                     Decimal(str(row.quantity)), Decimal(str(row.unit_amount)), row.tax_type or NO_GST
                 )
@@ -524,6 +574,12 @@ class BizeCreditNoteService:
         if invoice.status == "PAID":
             # Decision 4: a paid invoice is settled and read-only; voiding its credit would reopen it.
             raise InvoiceConflictError("The invoice is marked paid, so its credit notes can't be voided")
+        # Every return against this credit takes its line's lock first (sales_returns.record_return).
+        # Taking them all here waits for a return in flight, and the count below (a new statement)
+        # then sees it; a return that comes after waits for this void and then finds the credit void.
+        self.db.query(XeroCreditNoteLine.id).filter(
+            XeroCreditNoteLine.org_id == org_id, XeroCreditNoteLine.credit_note_id == note.id
+        ).order_by(XeroCreditNoteLine.id).with_for_update().all()
         returned = (
             self.db.query(SalesReturn.id)
             .join(

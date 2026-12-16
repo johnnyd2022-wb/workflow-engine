@@ -41,8 +41,14 @@ def pending(session: Session, org_id: UUID, *, page: int = 1, page_size: int = 2
         note.id: pending_customer_choices(session, org_id, note)
         for note in {note.id: note for _line, note, _mapping in rows}.values()
     }
+    from decimal import Decimal
+
+    from app.features.crm.services.sales_returns import units_per_line
+
     items = []
     for line, note, mapping in rows:
+        # What comes back is counted in stock units: a credited case of three is three bottles.
+        units = abs(Decimal(str(line.quantity if line.quantity is not None else 1))) * units_per_line(mapping)
         items.append(
             {
                 "credit_note_id": str(note.id),
@@ -56,6 +62,7 @@ def pending(session: Session, org_id: UUID, *, page: int = 1, page_size: int = 2
                 "item_code": line.item_code,
                 "description": line.description,
                 "quantity": str(line.quantity) if line.quantity is not None else None,
+                "units": format(units.normalize(), "f"),
                 "line_amount": str(line.line_amount) if line.line_amount is not None else None,
                 "product_name": mapping.biz_e_product_name,
                 "returned": str(returned.get(line.id) or 0),

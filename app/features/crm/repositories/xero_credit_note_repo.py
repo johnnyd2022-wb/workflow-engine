@@ -191,8 +191,11 @@ class XeroCreditNoteRepository:
                 XeroCreditNoteLine.product_mapping_id.isnot(None),
                 XeroCreditNoteLine.no_return_at.is_(None),
                 XeroCreditNote.status.in_(["AUTHORISED", "PAID"]),
-                # GL-P01b: a line stays pending until what came back covers what was credited.
-                func.coalesce(returned, 0) < func.coalesce(func.abs(XeroCreditNoteLine.quantity), 1),
+                # GL-P01b: a line stays pending until what came back covers what was credited, in
+                # stock units: a credited case of three is pending until three bottles are back.
+                func.coalesce(returned, 0)
+                < func.coalesce(func.abs(XeroCreditNoteLine.quantity), 1)
+                * func.coalesce(ProductMapping.units_per_line, 1),
             )
         )
         total = query.with_entities(func.count(XeroCreditNoteLine.id)).scalar() or 0
