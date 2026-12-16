@@ -19718,7 +19718,7 @@
         }
       },
       "post": {
-        "description": "Send ``destination`` (from ``GET /api/crm/invoice-destination``) so a change since the page opened\nis refused (409 ``invoice_destination_changed``), not issued somewhere unexpected.\n\nA keyed Xero create whose outcome is unknown (Xero unreachable, the reply lost) holds its\n``Idempotency-Key`` to Xero: a retry of it goes to Xero again with the same Xero idempotency key,\nwhatever the destination is now, so Xero returns the draft it may already have made. It is never\nissued in Biz-E instead, and the key can't be reused for a different body.",
+        "description": "Send ``destination`` (from ``GET /api/crm/invoice-destination``) so a change since the page opened\nis refused (409 ``invoice_destination_changed``), not issued somewhere unexpected.\n\nA keyed Xero create whose outcome is unknown (Xero unreachable, the reply lost) holds its\n``Idempotency-Key`` to Xero: a retry of it goes to Xero again with the same Xero idempotency key,\nwhatever the destination is now, so Xero returns the draft it may already have made. It is never\nissued in Biz-E instead, and the key can't be reused for a different body. Only a definite refusal\n(our checks, or a Xero 4xx other than 408/409/425/429) releases the key; a Xero 5xx is a 502 to\nretry, never a 400 to correct. The invoice sheet sends one key per opened sheet.",
         "operationId": "crm_crm_api_create_customer_invoice",
         "parameters": [
           {

@@ -1,5 +1,6 @@
 """CRM JSON API routes — customers, invoices, notes, tasks, analytics, product mappings."""
 
+import json
 from datetime import date, timedelta
 from io import BytesIO
 from uuid import UUID
@@ -44,7 +45,11 @@ from app.features.crm.routes.crm_payloads import (
 )
 from app.features.crm.sales_calendar import sales_today
 from app.features.crm.services.crm_service import CRMService
-from app.features.crm.services.xero_api_client import XeroInsufficientScopeError, _extract_exception_error_message
+from app.features.crm.services.xero_api_client import (
+    XeroInsufficientScopeError,
+    _extract_exception_error_message,
+    _extract_status_code,
+)
 from app.features.crm.services.xero_oauth_service import XeroTokenExpiredError
 from app.observability import get_logger
 from app.utils.request_validation import InvalidInputError, query_text, read_json
@@ -187,11 +192,28 @@ def _xero_failure(exc: Exception, action: str):
     if not isinstance(exc, _XERO_CALL_ERRORS):
         raise exc
     refused = _extract_exception_error_message(exc)
+    if refused and (_extract_status_code(exc) or 0) >= 500:
+        # A 5xx that carries Xero's words is still Xero failing, not Xero refusing the request: the
+        # caller can try again, and must not read it as something to correct.
+        logger.warning("crm_xero_call_failed", action=action, org_id=g.org_id, error=refused)
+        return jsonify({"error": f"Xero had a problem ({refused}). Try again in a moment."}), 502
     if refused:
         logger.warning("crm_xero_call_refused", action=action, org_id=g.org_id, error=refused)
         return jsonify({"error": f"Xero refused this: {refused}"}), 400
     logger.exception("crm_xero_call_failed", action=action, org_id=g.org_id)
     return jsonify({"error": "Xero could not be reached. Try again in a moment."}), 502
+
+
+def _xero_definitely_refused(exc: Exception) -> bool:
+    """True only when a failed Xero create provably made nothing: our own checks (or Xero's per-invoice
+    validation errors) refused it, or Xero answered with a definite 4xx. A 5xx, a timeout, a dropped
+    connection, a 408/409/429 or anything unrecognised leaves the outcome unknown."""
+    if isinstance(exc, (json.JSONDecodeError, UnicodeError, requests.RequestException)):
+        return False  # ValueErrors too, but raised reading a reply that may describe a draft Xero made
+    if isinstance(exc, (ValueError, XeroTokenExpiredError, XeroInsufficientScopeError)):
+        return True
+    code = _extract_status_code(exc) if isinstance(exc, OpenApiException) else None
+    return code is not None and 400 <= code < 500 and code not in (408, 409, 425, 429)
 
 
 def _contact_sync():
@@ -574,7 +596,9 @@ def create_customer_invoice(contact_id: str):
     A keyed Xero create whose outcome is unknown (Xero unreachable, the reply lost) holds its
     ``Idempotency-Key`` to Xero: a retry of it goes to Xero again with the same Xero idempotency key,
     whatever the destination is now, so Xero returns the draft it may already have made. It is never
-    issued in Biz-E instead, and the key can't be reused for a different body."""
+    issued in Biz-E instead, and the key can't be reused for a different body. Only a definite refusal
+    (our checks, or a Xero 4xx other than 408/409/425/429) releases the key; a Xero 5xx is a 502 to
+    retry, never a 400 to correct. The invoice sheet sends one key per opened sheet."""
     from app.core.backend.idempotency import held_context, hold_receipt, receipt_token, release_hold
     from app.features.crm.services import invoice_routing
 
@@ -615,11 +639,12 @@ def create_customer_invoice(contact_id: str):
     try:
         invoice = _crm_service().create_customer_invoice(contact_uuid, org_id, data, request_token=receipt_token())
     except Exception as e:  # noqa: BLE001 - every Xero failure gets an answer the page can show
-        response = _xero_failure(e, "create_invoice")  # an unexpected error re-raises, still held
-        if response[1] == 400:
+        if _xero_definitely_refused(e):
             # Refused by our checks or by Xero itself: nothing was made, so the key is released.
             release_hold()
-        return response
+        # Anything else (a 5xx, a timeout, a lost reply, an unexpected error, which re-raises) leaves
+        # the key held to Xero, and the answer says to try again.
+        return _xero_failure(e, "create_invoice")
     return jsonify({"invoice": invoice}), 201
 
 

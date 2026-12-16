@@ -8,8 +8,10 @@ connection or an outage.
 
 from __future__ import annotations
 
+import json
 import threading
 from datetime import timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -17,6 +19,7 @@ import requests
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
+from xero_python.exceptions import ApiException
 
 from app.core.db.models.entity_event import EntityEvent
 from app.core.db.models.user import UserRole
@@ -416,6 +419,74 @@ def test_a_create_xero_refused_releases_its_key(db, shop, xero_calls, xero_draft
     assert _choose(shop, "bize").status_code == 200
     resp = _create(shop, customer, headers=key, destination="bize")
     assert resp.status_code == 201 and resp.get_json()["invoice"]["source"] == "bize"
+
+
+def _xero_http_error(status: int, body: dict | None = None) -> ApiException:
+    """What xero_python raises for a non-2xx reply, with Xero's JSON error body when it sent one."""
+    data = json.dumps(body).encode() if body is not None else b""
+    return ApiException(http_resp=SimpleNamespace(status=status, reason="", data=data, getheaders=dict))
+
+
+_XERO_JSON_ERROR = {"Type": "Server", "Message": "An error occurred in Xero. Check the API Status page"}
+
+
+@pytest.mark.parametrize("status", [500, 502, 503, 504])
+def test_a_xero_5xx_with_a_json_body_stays_held_and_never_becomes_a_biz_e_draft(
+    db, shop, xero_calls, xero_drafts, status
+):
+    """A 5xx is Xero failing, whatever its body says: the draft may exist. It is a retryable error
+    (not a 400 to correct), and the key stays held to Xero, so after a switch to Biz-E the identical
+    request goes back to Xero with the same Xero idempotency key instead of making a second draft."""
+    _connect(db, shop)
+    customer = _xero_customer(db, shop)
+    key = {"Idempotency-Key": f"create-{uuid4()}"}
+    xero_drafts["fail"] = _xero_http_error(status, _XERO_JSON_ERROR)
+    first = _create(shop, customer, headers=key)
+    assert first.status_code == 502, first.get_json()
+
+    assert _choose(shop, "bize").status_code == 200
+    xero_drafts["fail"] = None
+    again = _create(shop, customer, headers=key)
+    assert again.status_code == 201, again.get_json()
+    assert again.get_json()["invoice"]["source"] == "xero"
+    assert _bize_count(db, shop.org_id) == 0, "no second draft in Biz-E"
+    first_token, retry_token = xero_drafts["tokens"]
+    assert first_token and retry_token == first_token
+
+
+@pytest.mark.parametrize("status", [400, 404, 422])
+def test_a_definite_xero_4xx_refusal_releases_its_key(db, shop, xero_calls, xero_drafts, status):
+    _connect(db, shop)
+    customer = _xero_customer(db, shop)
+    key = {"Idempotency-Key": f"create-{uuid4()}"}
+    xero_drafts["fail"] = _xero_http_error(status, {"Message": "A validation exception occurred"})
+    assert _create(shop, customer, headers=key).status_code == 400
+    assert _choose(shop, "bize").status_code == 200
+    resp = _create(shop, customer, headers=key, destination="bize")
+    assert resp.status_code == 201 and resp.get_json()["invoice"]["source"] == "bize"
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        _xero_http_error(408),
+        _xero_http_error(409, {"Message": "A request with this idempotency key is in progress"}),
+        _xero_http_error(429),
+        _xero_http_error(502, _XERO_JSON_ERROR),
+        _xero_http_error(503),
+        requests.Timeout("read timed out"),
+        requests.exceptions.JSONDecodeError("Expecting value", "<html>", 0),
+        json.JSONDecodeError("Expecting value", "", 0),
+        RuntimeError("Xero API call failed after max retries"),
+    ],
+    ids=["408", "409", "429", "502-json", "503", "timeout", "requests-json", "json", "retries-exhausted"],
+)
+def test_only_a_definite_refusal_counts_as_nothing_made(exc):
+    from app.features.crm.routes.api_routes import _xero_definitely_refused
+
+    assert _xero_definitely_refused(exc) is False
+    assert _xero_definitely_refused(ValueError("line_items[0].quantity must be > 0")) is True
+    assert _xero_definitely_refused(_xero_http_error(400, {"Message": "A validation exception"})) is True
 
 
 def test_switching_changes_no_invoice_and_biz_e_drafts_carry_on_in_biz_e(db, shop, xero_calls, xero_drafts):

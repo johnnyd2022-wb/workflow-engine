@@ -119,8 +119,9 @@ window.CRMAPI = (function () {
     const qs = new URLSearchParams(params).toString();
     return request(`/customers/${contactId}/analytics${qs ? '?' + qs : ''}`);
   }
-  async function createCustomerInvoice(contactId, data) {
-    return request(`/customers/${contactId}/invoices`, { method: 'POST', body: data });
+  async function createCustomerInvoice(contactId, data, idempotencyKey) {
+    const headers = idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {};
+    return request(`/customers/${contactId}/invoices`, { method: 'POST', body: data, headers });
   }
   async function getInvoiceViewUrl(invoiceId) {
     return request(`/invoices/${invoiceId}/view-url`);
