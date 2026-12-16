@@ -358,6 +358,111 @@ def test_a_smaller_pack_size_set_after_the_credit_keeps_the_rest_pending(db, sho
     assert _pending(shop) == []
 
 
+def _two_cases_sold_then_pack_size_changed(db, shop, size):  # noqa: F811
+    """Two cases of three sold; the pack size is then edited to ``size`` BEFORE one case is credited
+    and approved. The credit is for a case as that invoice sold it: three bottles (!852 re-check)."""
+    from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
+
+    mapping = db.get(ProductMapping, shop.mapping.id)
+    mapping.units_per_line = 3
+    db.commit()
+    invoice = _sold(shop, quantity=2, unit_amount="30.00")
+    [sale_line] = db.query(XeroInvoiceLineItem).filter(XeroInvoiceLineItem.invoice_id == UUID(invoice["id"])).all()
+    assert sale_line.units_per_line == 3, "the invoice line records its pack size when the invoice is approved"
+    _set_pack_size(db, mapping, size)
+    _approve(shop, _credit(shop, invoice, lines=[_credit_line(shop, quantity=1, unit_amount="30.00")]))
+    [pending] = _pending(shop)
+    assert pending["units"] == "3", "a credited case is the case the invoice sold, whatever a case is now"
+    return pending["line_id"]
+
+
+def _stock_total(db, shop):  # noqa: F811
+    return sum(_stock(db, shop), D("0"))
+
+
+def test_a_bigger_pack_size_set_between_sale_and_credit_brings_back_only_the_case_sold(db, shop):  # noqa: F811
+    line_id = _two_cases_sold_then_pack_size_changed(db, shop, 4)
+    before = _stock_total(db, shop)
+
+    four = _bring_back(shop, line_id, 4)
+    assert four.status_code == 400, four.get_json()
+    assert "Only 3 more" in four.get_json()["error"]
+    three = _bring_back(shop, line_id, 3)
+    assert three.status_code == 201, three.get_json()
+    assert _stock_total(db, shop) == before + 3, "three bottles restocked, not four"
+    assert _pending(shop) == []
+    assert _bring_back(shop, line_id, 1).status_code == 400
+
+
+def test_a_smaller_pack_size_set_between_sale_and_credit_keeps_the_rest_pending(db, shop):  # noqa: F811
+    line_id = _two_cases_sold_then_pack_size_changed(db, shop, 1)
+
+    one = _bring_back(shop, line_id, 1)
+    assert one.status_code == 201, one.get_json()
+    [pending] = _pending(shop)
+    assert (pending["units"], pending["returned"]) == ("3", "1.0000"), "two bottles of the case are still due"
+    rest = _bring_back(shop, line_id, 2)
+    assert rest.status_code == 201, rest.get_json()
+    assert _pending(shop) == []
+
+
+def test_a_draft_invoice_line_records_no_pack_size_until_approved(db, shop):  # noqa: F811
+    from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
+
+    mapping = db.get(ProductMapping, shop.mapping.id)
+    mapping.units_per_line = 3
+    db.commit()
+    draft = _draft(shop, lines=[_line(shop, quantity=1)])
+    [row] = db.query(XeroInvoiceLineItem).filter(XeroInvoiceLineItem.invoice_id == UUID(draft["id"])).all()
+    assert row.units_per_line is None
+    _set_pack_size(db, mapping, 6)
+    assert shop.client.post(f"/api/crm/invoices/{draft['id']}/approve").status_code == 200
+    db.expire_all()
+    assert db.get(XeroInvoiceLineItem, row.id).units_per_line == 6, "fixed at approve, as it is then"
+
+
+def test_an_approved_line_keeps_its_pack_size_unless_its_sale_is_matched_again(db, shop):  # noqa: F811
+    from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
+
+    mapping = db.get(ProductMapping, shop.mapping.id)
+    mapping.units_per_line = 3
+    db.commit()
+    invoice = _sold(shop, quantity=1, unit_amount="30.00")
+    [row] = db.query(XeroInvoiceLineItem).filter(XeroInvoiceLineItem.invoice_id == UUID(invoice["id"])).all()
+    _set_pack_size(db, mapping, 2)
+
+    def edit(**changes):
+        line = {"id": str(row.id), **_line(shop, quantity=1, unit_amount="30.00"), **changes}
+        resp = shop.client.patch(f"/api/crm/invoices/{invoice['id']}", json={"line_items": [line]})
+        assert resp.status_code == 200, resp.get_json()
+        db.expire_all()
+        return db.get(XeroInvoiceLineItem, row.id).units_per_line
+
+    assert edit(unit_amount="31.00") == 3, "a price edit takes no stock again, so the case stays a case of three"
+    assert edit(quantity=2) == 2, "a quantity edit matches the sale again, at the pack size as it is now"
+
+
+def test_a_product_sold_at_two_pack_sizes_on_one_invoice_is_not_credited_by_guess(db, shop):  # noqa: F811
+    from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
+
+    mapping = db.get(ProductMapping, shop.mapping.id)
+    mapping.units_per_line = 3
+    db.commit()
+    invoice = _sold(shop, quantity=1, unit_amount="30.00")
+    [row] = db.query(XeroInvoiceLineItem).filter(XeroInvoiceLineItem.invoice_id == UUID(invoice["id"])).all()
+    _set_pack_size(db, mapping, 2)
+    lines = [
+        {"id": str(row.id), **_line(shop, quantity=1, unit_amount="30.00")},
+        _line(shop, quantity=1, unit_amount="20.00"),  # added after the edit: a case of two
+    ]
+    edit = shop.client.patch(f"/api/crm/invoices/{invoice['id']}", json={"line_items": lines})
+    assert edit.status_code == 200, edit.get_json()
+    draft = _credit(shop, invoice, lines=[_credit_line(shop, quantity=1, unit_amount="20.00")])
+    refused = _approve(shop, draft, status=409)
+    assert "packs of 2 and 3" in refused["error"]
+    assert _pending(shop) == []
+
+
 def test_a_xero_resync_keeps_the_pack_size_a_line_was_credited_at(db, shop):  # noqa: F811
     from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
     from app.features.crm.repositories.xero_credit_note_repo import XeroCreditNoteRepository

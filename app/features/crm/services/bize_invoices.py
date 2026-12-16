@@ -324,6 +324,7 @@ class BizeInvoiceService:
                 rematch.add(row.xero_line_item_id)
                 self.db.delete(row)
         base = utc_now()
+        resized: list[XeroInvoiceLineItem] = []  # lines whose sale is matched again: pack size as it is now
         for position, line in enumerate(lines):
             amount, tax = line_amounts(line.quantity, line.unit_amount, line.tax_type)
             values = {
@@ -341,22 +342,51 @@ class BizeInvoiceService:
                 row = stored[line.id]
                 if row.product_mapping_id != line.product_mapping_id or Decimal(str(row.quantity)) != line.quantity:
                     rematch.add(row.xero_line_item_id)
+                    resized.append(row)
+                elif row.units_per_line is None:
+                    resized.append(row)
                 for key, value in values.items():
                     setattr(row, key, value)
                 continue
             row_id = uuid.uuid4()
-            self.db.add(
-                XeroInvoiceLineItem(
-                    id=row_id,
-                    org_id=invoice.org_id,
-                    invoice_id=invoice.id,
-                    xero_line_item_id=sale_key(row_id),
-                    **values,
-                )
+            row = XeroInvoiceLineItem(
+                id=row_id,
+                org_id=invoice.org_id,
+                invoice_id=invoice.id,
+                xero_line_item_id=sale_key(row_id),
+                **values,
             )
+            self.db.add(row)
+            resized.append(row)
         self.db.flush()
+        # A draft's pack sizes are fixed when it is approved. On an approved invoice a line keeps the
+        # pack size it was sold at; only a line whose sale is matched again (new, or its product or
+        # quantity changed) takes the mapping's pack size as it is now, as that matching does.
+        if invoice.status == "DRAFT":
+            for row in self.lines(invoice.org_id, invoice.id):
+                row.units_per_line = None
+        else:
+            self._record_pack_sizes(invoice.org_id, resized)
         self._set_totals(invoice)
         return rematch
+
+    def _record_pack_sizes(self, org_id: UUID, rows: list[XeroInvoiceLineItem]) -> None:
+        """Fix each line's pack size from its product mapping as it is now (None when unmapped). A
+        credit of the line inherits this, so it brings back a case as this sale sold it (!852 review)."""
+        mapping_ids = {r.product_mapping_id for r in rows if r.product_mapping_id is not None}
+        sizes = (
+            dict(
+                self.db.query(ProductMapping.id, ProductMapping.units_per_line)
+                .filter(ProductMapping.org_id == org_id, ProductMapping.id.in_(mapping_ids))
+                .all()
+            )
+            if mapping_ids
+            else {}
+        )
+        for row in rows:
+            row.units_per_line = (
+                int(sizes.get(row.product_mapping_id) or 1) if row.product_mapping_id is not None else None
+            )
 
     def _set_totals(self, invoice: XeroInvoice) -> None:
         rows = self.lines(invoice.org_id, invoice.id)
@@ -622,6 +652,9 @@ class BizeInvoiceService:
                     Decimal(str(line.quantity)), Decimal(str(line.unit_amount)), line.tax_type or NO_GST
                 )
                 line.line_amount, line.tax_amount = amount, tax
+            # Fix each line's pack size now, in the same transaction as the matching below takes its
+            # stock: a credit of the line brings back a case as this sale sold it (!852 review).
+            self._record_pack_sizes(org_id, lines)
             self.db.flush()
             invoice.amount_paid = Decimal("0")
             self._set_totals(invoice)

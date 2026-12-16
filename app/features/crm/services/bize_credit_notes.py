@@ -212,6 +212,41 @@ class BizeCreditNoteService:
                 out[row.product_mapping_id] = (qty, row.description or "", row.tax_type or NO_GST)
         return out
 
+    def _sold_pack_sizes(self, invoice: XeroInvoice) -> dict[UUID, int]:
+        """The pack size each product on the invoice was sold at: what its invoice lines recorded when
+        the invoice was approved. A product sold at two pack sizes on one invoice can't be credited by
+        the case, so approving refuses until its lines agree; a line from before sizes were recorded
+        falls back to the mapping's."""
+        rows = (
+            self.db.query(XeroInvoiceLineItem.product_mapping_id, XeroInvoiceLineItem.units_per_line, ProductMapping)
+            .join(
+                ProductMapping,
+                (ProductMapping.org_id == XeroInvoiceLineItem.org_id)
+                & (ProductMapping.id == XeroInvoiceLineItem.product_mapping_id),
+            )
+            .filter(
+                XeroInvoiceLineItem.org_id == invoice.org_id,
+                XeroInvoiceLineItem.invoice_id == invoice.id,
+                XeroInvoiceLineItem.product_mapping_id.isnot(None),
+            )
+            .all()
+        )
+        sizes: dict[UUID, set[int]] = {}
+        names: dict[UUID, str] = {}
+        for mapping_id, size, mapping in rows:
+            sizes.setdefault(mapping_id, set()).add(int(size if size is not None else (mapping.units_per_line or 1)))
+            names[mapping_id] = mapping.biz_e_product_name
+        out: dict[UUID, int] = {}
+        for mapping_id, found in sizes.items():
+            if len(found) > 1:
+                packs = " and ".join(str(n) for n in sorted(found))
+                raise InvoiceConflictError(
+                    f"{names[mapping_id]} is sold on this invoice in packs of {packs}, so a credit can't say "
+                    "how many units come back. Credit it after its invoice lines share one pack size."
+                )
+            out[mapping_id] = found.pop()
+        return out
+
     def _parse_lines(self, invoice: XeroInvoice, rows: Any) -> list[_CreditLine]:
         if not isinstance(rows, list) or not rows:
             raise InvoiceError("At least one line item is required")
@@ -538,22 +573,13 @@ class BizeCreditNoteService:
                     Decimal(str(row.quantity)), Decimal(str(row.unit_amount)), row.tax_type or NO_GST
                 )
                 row.line_amount, row.tax_amount = amount, tax
-            # Fix each line's pack size now, as approving fixes its GST: from here on a credited case
-            # comes back as this many units, whatever the mapping's pack size is edited to later.
-            mapping_ids = {r.product_mapping_id for r in rows if r.product_mapping_id is not None}
-            pack_sizes = (
-                dict(
-                    self.db.query(ProductMapping.id, ProductMapping.units_per_line)
-                    .filter(ProductMapping.org_id == org_id, ProductMapping.id.in_(mapping_ids))
-                    .all()
-                )
-                if mapping_ids
-                else {}
-            )
+            # A credited case is a case as the invoice sold it: each line takes the pack size the
+            # invoice line it credits recorded when the invoice was approved (!852 review), never the
+            # mapping's as it is now, so a pack size edited between the sale and this credit can't
+            # change how many units come back, or when the credit stops being pending.
+            sold_sizes = self._sold_pack_sizes(invoice)
             for row in rows:
-                row.units_per_line = (
-                    int(pack_sizes.get(row.product_mapping_id) or 1) if row.product_mapping_id is not None else None
-                )
+                row.units_per_line = sold_sizes[row.product_mapping_id] if row.product_mapping_id is not None else None
             self.db.flush()
             self._set_totals(note)
             lines = [

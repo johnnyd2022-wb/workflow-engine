@@ -223,6 +223,8 @@ class XeroInvoiceRepository:
         return (
             self.db.query(XeroInvoiceLineItem)
             .filter(XeroInvoiceLineItem.invoice_id == invoice_id, XeroInvoiceLineItem.org_id == org_id)
+            # Lines in the order entered: without this an update to a line can reorder them on screen.
+            .order_by(XeroInvoiceLineItem.created_at.asc(), XeroInvoiceLineItem.id.asc())
             .all()
         )
 
