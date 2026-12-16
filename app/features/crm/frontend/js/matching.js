@@ -70,6 +70,7 @@ function crmMatching() {
       if (line.reason === 'invalid_quantity') return 'Invoice line has no valid positive quantity';
       if (line.reason === 'awaiting_assignment') return 'Waiting for a batch choice';
       if (line.reason === 'needs_product') return line.message || 'Pick which product this mapping sells';
+      if (line.reason === 'returned_conflict') return line.message || 'Some of this sale came back before Xero changed it';
       if (line.reason === 'awaiting_replay') return 'Stock is available; matching needs to be re-run';
       if (line.reason === 'allocation_mismatch') return `Needs ${line.quantity || '—'}; ${line.available} allocated to batches`;
       return `Needs ${line.quantity || '—'}; ${line.available} available`;
@@ -83,9 +84,16 @@ function crmMatching() {
       } catch (e) { this.error = e.message; }
     },
 
-    // Pick again for a line that already has batches: the whole quantity it took.
+    // Pick again for a line that already has batches: the whole quantity it took, less any units
+    // the customer sent back (those stay on their batches).
     repick(line) {
-      return this.openPicker({ ...line, quantity: line.batches.reduce((s, b) => s + Number(b.quantity), 0) });
+      const took = line.batches.reduce((s, b) => s + Number(b.quantity), 0);
+      return this.openPicker({ ...line, quantity: took - Number(line.returned || 0) });
+    },
+
+    // A line some of which came back before it changed: batches for the units not returned.
+    pickRest(line) {
+      return this.openPicker({ ...line, quantity: line.to_pick, batches: [] });
     },
 
     async openPicker(line) {
@@ -96,7 +104,7 @@ function crmMatching() {
           return;
         }
         const data = await CRMAPI.request('/matching/candidates?source_output_id=' + encodeURIComponent(line.source_output_id));
-        const needed = Number(line.quantity || (line.batches || []).reduce((s, b) => s + Number(b.quantity), 0));
+        const needed = Number(line.quantity ?? (line.batches || []).reduce((s, b) => s + Number(b.quantity), 0));
         let left = needed;
         const batches = (data.batches || []).map(b => {
           const take = Math.max(0, Math.min(Number(b.available), left));

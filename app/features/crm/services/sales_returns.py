@@ -452,8 +452,12 @@ def record_return(
                 SalesFifoAllocation.id == allocation_id,
                 SalesFifoAllocation.tasting_allocation_id.is_(None),
             )
-            # The one sale line, then its batch: the lock order a Xero sync keeps too.
+            # The one sale line, then its batch: the lock order a Xero sync keeps too. Read afresh
+            # once locked (wb XERO-EDIT-AFTER-RETURN): a sale line this session loaded earlier may
+            # have been changed by a Xero edit committed while this waited, and its old quantity
+            # would let more come back than the customer still holds.
             .with_for_update()
+            .populate_existing()
             .one_or_none()
         )
         if allocation is None:

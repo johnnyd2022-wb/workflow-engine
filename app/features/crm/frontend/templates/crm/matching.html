@@ -128,8 +128,9 @@
           {% if can_pick %}
           <button class="crm-btn crm-btn--primary crm-btn--sm" x-show="line.reason === 'awaiting_replay' || line.reason === 'allocation_mismatch'" @click="runNow()">Re-run matching</button>
           <button class="crm-btn crm-btn--primary crm-btn--sm" x-show="line.reason === 'awaiting_assignment'" @click="openPicker(line)">Choose batch</button>
+          <button class="crm-btn crm-btn--primary crm-btn--sm" x-show="line.reason === 'returned_conflict' &amp;&amp; line.conflict === 'pick_batches'" @click="pickRest(line)">Choose batch</button>
           {% endif %}
-          <a class="crm-btn crm-btn--primary crm-btn--sm" x-show="line.reason !== 'awaiting_replay' &amp;&amp; line.reason !== 'allocation_mismatch' &amp;&amp; line.reason !== 'awaiting_assignment' &amp;&amp; line.reason !== 'needs_product'" :href="fixLink(line)" x-text="fixLabel(line)"></a>
+          <a class="crm-btn crm-btn--primary crm-btn--sm" x-show="line.reason !== 'awaiting_replay' &amp;&amp; line.reason !== 'allocation_mismatch' &amp;&amp; line.reason !== 'awaiting_assignment' &amp;&amp; line.reason !== 'needs_product' &amp;&amp; line.reason !== 'returned_conflict'" :href="fixLink(line)" x-text="fixLabel(line)"></a>
         </div>
       </div>
     </template>

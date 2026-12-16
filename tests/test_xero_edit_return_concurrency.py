@@ -6,11 +6,14 @@ return still open when the edit runs is waited for and counted, so its units are
 back a second time nor left off the sale line they came from.
 """
 
+import threading
 from datetime import date
 from decimal import Decimal
 
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
+from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from app.features.crm.services import sales_returns
+from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 from app.features.crm.services.xero_sync_service import XeroSyncService
 from tests import test_crm as crm_fixtures
 from tests.test_crm_contact_sync import _connect
@@ -65,3 +68,60 @@ def test_a_return_open_while_a_sync_edits_the_line_is_counted_once(db, org, monk
         Decimal("0"),
     )
     assert left == Decimal("5")
+
+
+def test_a_return_waiting_behind_an_edit_reads_the_edited_sale_line(db, org, monkeypatch):
+    """Codex on !853: 10 made, 6 sold, 2 back. A return on another connection has already loaded the
+    sale line (6 sold) when an edit down to 3 takes it. The edit keeps the line's id, so once the
+    edit commits the return gets the lock on the same row: it must count from the 3 now sold (1
+    left to return), not the 6 it read before, or it takes back 2 and the batch reaches 11."""
+    _connect(db, org.id)
+    (lot_id,) = _batches(db, org.id, 10)
+    _sync(db, org.id, monkeypatch, _sale("xi-race-edit-down", "AUTHORISED", 6))
+    (allocation,) = db.query(SalesFifoAllocation).filter(SalesFifoAllocation.org_id == org.id).all()
+    sales_returns.record_return(
+        db,
+        org.id,
+        None,
+        condition="resaleable",
+        quantity="2",
+        received_on=date(2026, 12, 2),
+        allocation_id=allocation.id,
+    )
+    db.commit()
+    assert _qty(db, lot_id) == Decimal("6")
+
+    loaded, go = threading.Event(), threading.Event()
+
+    def return_two_more(session):
+        # Held, as a caller that looked at the sale line first would (the identity map is weak).
+        seen = session.get(SalesFifoAllocation, allocation.id)
+        assert Decimal(str(seen.quantity)) == Decimal("6")
+        loaded.set()
+        go.wait(WAIT)
+        return sales_returns.record_return(
+            session,
+            org.id,
+            None,
+            condition="resaleable",
+            quantity="2",
+            received_on=date(2026, 12, 3),
+            allocation_id=seen.id,
+        )
+
+    returning, outcome = _in_thread(return_two_more)
+    assert loaded.wait(WAIT)
+
+    # The edit to 3, held open on this connection: it keeps the 2 returned, puts back 4, takes 1.
+    db.query(XeroInvoiceLineItem).filter(XeroInvoiceLineItem.org_id == org.id).update({"quantity": Decimal("3")})
+    SalesTraceabilityService(db).reconcile_org(org.id)
+    go.set()
+    _until_blocked_or_done(returning)
+    assert returning.is_alive(), "the return must wait for the edit holding its sale line"
+    db.commit()
+    returning.join(WAIT)
+    assert not returning.is_alive()
+
+    assert isinstance(outcome.get("error"), sales_returns.ReturnError), outcome
+    assert "Only 1 more" in str(outcome["error"])
+    assert _qty(db, lot_id) == Decimal("9")
