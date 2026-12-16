@@ -186,12 +186,16 @@ rules:
       - pattern: |
           const $A = await $EXPR1;
           const $B = await $EXPR2;
+      # The second call must NOT reuse $EXPR2: in the positive pattern $EXPR2 is the whole call
+      # (`api.get(x)`), in these it would be only the callee (`api.get`), the two bindings
+      # disagree, and the exclusion silently never applied. A fresh $FN has no binding to
+      # clash with. `..., $A, ...` covers the result in any argument position.
       - pattern-not: |
           const $A = await $EXPR1;
-          const $B = await $EXPR2($A, ...);
+          const $B = await $FN(..., $A, ...);
       - pattern-not: |
           const $A = await $EXPR1;
-          const $B = await $EXPR2($A.$FIELD, ...);
+          const $B = await $FN(..., $A.$FIELD, ...);
       # `const data = await response.json()` — $B calls a method ON $A (not passing $A as an
       # arg), which is exactly as dependent as the two cases above but wasn't covered by
       # either. This was the fetch()-then-.json()/.text() pattern flagging as "independent"
