@@ -463,6 +463,81 @@ def test_a_product_sold_at_two_pack_sizes_on_one_invoice_is_not_credited_by_gues
     assert _pending(shop) == []
 
 
+def _two_cases_sold_then_shrunk(db, shop):  # noqa: F811
+    """Two cases of three sold (six bottles out), then the pack size is set to one bottle a case."""
+    from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
+
+    mapping = db.get(ProductMapping, shop.mapping.id)
+    mapping.units_per_line = 3
+    db.commit()
+    before = _stock_total(db, shop)
+    invoice = _sold(shop, quantity=2, unit_amount="30.00")
+    assert _stock_total(db, shop) == before - 6
+    [row] = db.query(XeroInvoiceLineItem).filter(XeroInvoiceLineItem.invoice_id == UUID(invoice["id"])).all()
+    _set_pack_size(db, mapping, 1)
+    return invoice, row.id, before - 6
+
+
+def _allocated_units(db, shop, invoice):  # noqa: F811
+    db.expire_all()
+    rows = db.query(SalesFifoAllocation).filter(
+        SalesFifoAllocation.org_id == shop.org_id, SalesFifoAllocation.xero_invoice_id == invoice["xero_invoice_id"]
+    )
+    return sum((D(str(a.quantity)) for a in rows), D("0"))
+
+
+def test_a_price_only_edit_after_a_pack_size_change_keeps_the_sale_as_sold(db, shop):  # noqa: F811
+    """!852 re-check: a price edit re-matched the sale at the new pack size, putting four of the six
+    bottles back in stock, and a one-case credit then refused the three bottles it was owed."""
+    invoice, row_id, after_sale = _two_cases_sold_then_shrunk(db, shop)
+
+    line = {"id": str(row_id), **_line(shop, quantity=2, unit_amount="32.00")}
+    edit = shop.client.patch(f"/api/crm/invoices/{invoice['id']}", json={"line_items": [line]})
+    assert edit.status_code == 200, edit.get_json()
+    assert _stock_total(db, shop) == after_sale, "a price edit puts no bottles back"
+    assert _allocated_units(db, shop, invoice) == 6
+
+    _approve(shop, _credit(shop, invoice, lines=[_credit_line(shop, quantity=1, unit_amount="32.00")]))
+    [pending] = _pending(shop)
+    assert pending["units"] == "3"
+    back = _bring_back(shop, pending["line_id"], 3)
+    assert back.status_code == 201, back.get_json()
+    assert _stock_total(db, shop) == after_sale + 3
+    assert _pending(shop) == []
+
+
+def test_re_running_matching_after_a_pack_size_change_keeps_a_biz_e_sale_at_its_recorded_size(db, shop):  # noqa: F811
+    from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
+
+    invoice, _row_id, after_sale = _two_cases_sold_then_shrunk(db, shop)
+    SalesTraceabilityService(db).reconcile_org(shop.org_id)
+    db.commit()
+    assert _allocated_units(db, shop, invoice) == 6, "replay matches the case the invoice sold"
+    assert _stock_total(db, shop) == after_sale
+
+
+def test_a_money_only_credit_is_allowed_on_an_invoice_with_a_product_at_two_pack_sizes(db, shop):  # noqa: F811
+    """The two-pack-size refusal is for a credit that returns that product; a price adjustment with
+    no stock coming back needs no pack size (!852 re-check)."""
+    from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
+
+    mapping = db.get(ProductMapping, shop.mapping.id)
+    mapping.units_per_line = 3
+    db.commit()
+    invoice = _sold(shop, quantity=1, unit_amount="30.00")
+    [row] = db.query(XeroInvoiceLineItem).filter(XeroInvoiceLineItem.invoice_id == UUID(invoice["id"])).all()
+    _set_pack_size(db, mapping, 2)
+    lines = [
+        {"id": str(row.id), **_line(shop, quantity=1, unit_amount="30.00")},
+        _line(shop, quantity=1, unit_amount="20.00"),
+    ]
+    assert shop.client.patch(f"/api/crm/invoices/{invoice['id']}", json={"line_items": lines}).status_code == 200
+    adjustment = {"description": "Price adjustment", "quantity": 1, "unit_amount": "5.00"}
+    approved = _approve(shop, _credit(shop, invoice, lines=[adjustment]))
+    assert approved["status"] == "AUTHORISED"
+    assert _pending(shop) == [], "nothing comes back on a money-only credit"
+
+
 def test_a_xero_resync_keeps_the_pack_size_a_line_was_credited_at(db, shop):  # noqa: F811
     from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
     from app.features.crm.repositories.xero_credit_note_repo import XeroCreditNoteRepository

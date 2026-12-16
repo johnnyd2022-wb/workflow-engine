@@ -212,11 +212,14 @@ class BizeCreditNoteService:
                 out[row.product_mapping_id] = (qty, row.description or "", row.tax_type or NO_GST)
         return out
 
-    def _sold_pack_sizes(self, invoice: XeroInvoice) -> dict[UUID, int]:
-        """The pack size each product on the invoice was sold at: what its invoice lines recorded when
-        the invoice was approved. A product sold at two pack sizes on one invoice can't be credited by
-        the case, so approving refuses until its lines agree; a line from before sizes were recorded
-        falls back to the mapping's."""
+    def _sold_pack_sizes(self, invoice: XeroInvoice, credited: set[UUID]) -> dict[UUID, int]:
+        """The pack size each credited product was sold at: what its invoice lines recorded when the
+        invoice was approved. A credited product sold at two pack sizes on one invoice can't be credited
+        by the case, so approving refuses until its lines agree; a line from before sizes were recorded
+        falls back to the mapping's. Only ``credited`` products are looked at: a money-only adjustment,
+        or a product the credit doesn't return, never needs a pack size (!852 review)."""
+        if not credited:
+            return {}
         rows = (
             self.db.query(XeroInvoiceLineItem.product_mapping_id, XeroInvoiceLineItem.units_per_line, ProductMapping)
             .join(
@@ -227,7 +230,7 @@ class BizeCreditNoteService:
             .filter(
                 XeroInvoiceLineItem.org_id == invoice.org_id,
                 XeroInvoiceLineItem.invoice_id == invoice.id,
-                XeroInvoiceLineItem.product_mapping_id.isnot(None),
+                XeroInvoiceLineItem.product_mapping_id.in_(credited),
             )
             .all()
         )
@@ -577,7 +580,9 @@ class BizeCreditNoteService:
             # invoice line it credits recorded when the invoice was approved (!852 review), never the
             # mapping's as it is now, so a pack size edited between the sale and this credit can't
             # change how many units come back, or when the credit stops being pending.
-            sold_sizes = self._sold_pack_sizes(invoice)
+            sold_sizes = self._sold_pack_sizes(
+                invoice, {r.product_mapping_id for r in rows if r.product_mapping_id is not None}
+            )
             for row in rows:
                 row.units_per_line = sold_sizes[row.product_mapping_id] if row.product_mapping_id is not None else None
             self.db.flush()

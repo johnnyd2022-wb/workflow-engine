@@ -356,6 +356,12 @@ def test_rerun_matching_keeps_a_returned_line_and_still_rematches_the_other_line
     db.expire_all()
     mapping = db.get(type(shop.mapping), shop.mapping.id)
     mapping.units_per_line = 2  # each line now needs 2 units: neither earlier match fits
+    # A Biz-E line is matched at the pack size it recorded (!852 re-check): record 2 on both lines too,
+    # so neither line's batches answer it and a rerun would re-match both but for the return.
+    from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
+
+    for line in db.query(XeroInvoiceLineItem).filter(XeroInvoiceLineItem.invoice_id == UUID(invoice["id"])):
+        line.units_per_line = 2
     db.commit()
 
     summary = SalesTraceabilityService(db).reconcile_org(shop.org_id)

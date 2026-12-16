@@ -82,8 +82,16 @@ class SalesTraceabilityService:
         return dict(summary)
 
     def _reconcile_invoice(
-        self, org_id: UUID, invoice: XeroInvoice, *, sync_job_id: UUID | None = None
+        self,
+        org_id: UUID,
+        invoice: XeroInvoice,
+        *,
+        sync_job_id: UUID | None = None,
+        keep: frozenset[str] = frozenset(),
     ) -> dict[str, int]:
+        """Match the invoice's lines to batches. A line in ``keep`` that already has batches keeps
+        them untouched: a Biz-E edit passes the lines it didn't change, so a price-only edit never
+        re-matches stock (!852 review)."""
         line_items = (
             self.db.query(XeroInvoiceLineItem)
             .filter(XeroInvoiceLineItem.org_id == org_id, XeroInvoiceLineItem.invoice_id == invoice.id)
@@ -130,6 +138,9 @@ class SalesTraceabilityService:
             line_key = (line.xero_line_item_id or f"position:{index + 1}").strip()
             match = self._find_mapping(line, mappings, strict)
             existing = self._line_allocations(org_id, invoice.xero_invoice_id, line_key)
+            if existing and line_key in keep:
+                summary["already_allocated"] += 1
+                continue
             if any(a.tasting_allocation_id for a in existing):
                 # Sold at a tasting or event: recorded against that outing's stock, which left
                 # the warehouse when it was taken out. Never re-matched to warehouse stock.
@@ -147,7 +158,7 @@ class SalesTraceabilityService:
                     summary["invalid_quantity"] += 1
                 continue
             # Plan 1.2: a "Case of 6" line takes 6 stock units per quantity.
-            quantity = quantity * int(getattr(match, "units_per_line", None) or 1)
+            quantity = quantity * _units_per_line(invoice, line, match)
             if match.biz_e_source_output_id is None:
                 # NAMEID-FIFO: a mapping that names a product but not its workflow output can't
                 # say whose stock to take. Never guess by name: the line waits in review (reason
@@ -292,7 +303,7 @@ class SalesTraceabilityService:
         quantity = _positive_quantity(line.quantity)
         if quantity is None:
             raise ValueError("This line has no quantity")
-        return invoice, line, match, quantity * int(getattr(match, "units_per_line", None) or 1)
+        return invoice, line, match, quantity * _units_per_line(invoice, line, match)
 
     def confirm_line(self, org_id: UUID, invoice_id: str, line_key: str) -> int:
         allocations = self._line_allocations(org_id, invoice_id, line_key)
@@ -514,7 +525,11 @@ class SalesTraceabilityService:
                 if existing is not None:
                     # Removing a mapping does not undo historical allocations, but an
                     # allocation for only part of an otherwise valid line is a gap.
-                    if match is None or quantity is None or existing == quantity * int(match.units_per_line or 1):
+                    if (
+                        match is None
+                        or quantity is None
+                        or existing == quantity * _units_per_line(invoice, line, match)
+                    ):
                         continue
                     rows.append(
                         {
@@ -525,7 +540,7 @@ class SalesTraceabilityService:
                             "description": line.description,
                             "item_code": line.item_code,
                             "product_name": match.biz_e_product_name,
-                            "quantity": f"{(quantity * int(match.units_per_line or 1)).normalize():f}",
+                            "quantity": f"{(quantity * _units_per_line(invoice, line, match)).normalize():f}",
                             "available": f"{existing.normalize():f}",
                             "reason": "allocation_mismatch",
                         }
@@ -557,11 +572,11 @@ class SalesTraceabilityService:
                 available = Decimal("0")
                 if match is not None and match.biz_e_source_output_id is None:
                     product_name = match.biz_e_product_name
-                    needed = quantity * int(match.units_per_line or 1)
+                    needed = quantity * _units_per_line(invoice, line, match)
                     reason = "needs_product"
                 elif match is not None:
                     product_name = match.biz_e_product_name
-                    needed = quantity * int(match.units_per_line or 1)
+                    needed = quantity * _units_per_line(invoice, line, match)
                     stock_key = match.biz_e_source_output_id
                     if stock_key not in stock_cache:
                         available = Decimal("0")
@@ -652,7 +667,7 @@ class SalesTraceabilityService:
                         "description": line.description,
                         "product_name": match.biz_e_product_name,
                         **_product_ref(match),
-                        "quantity": f"{(quantity * int(match.units_per_line or 1)).normalize():f}",
+                        "quantity": f"{(quantity * _units_per_line(inv, line, match)).normalize():f}",
                     }
                 )
                 if len(out) >= limit:
@@ -910,6 +925,16 @@ def _is_presold(db, org_id: UUID, item_id: UUID, invoice_date: date | None) -> b
     item = _own_row(db, InventoryItem, org_id, item_id)
     made = _made_on(db, item) if item is not None else None
     return made is not None and made > invoice_date
+
+
+def _units_per_line(invoice: XeroInvoice, line: XeroInvoiceLineItem, match: ProductMapping) -> int:
+    """Stock units one quantity of ``line`` takes. A Biz-E invoice line records its pack size when
+    the invoice is approved (and again only when an edit matches its sale afresh), so its stock is
+    matched at that size, never at a mapping edited since (!852 review). A Xero line records none
+    and takes the mapping's."""
+    if invoice.source == "bize" and getattr(line, "units_per_line", None) is not None:
+        return int(line.units_per_line)
+    return int(getattr(match, "units_per_line", None) or 1)
 
 
 def _positive_quantity(raw: Any) -> Decimal | None:

@@ -56,6 +56,10 @@ def approved(db, shop, monkeypatch):
     row = db.get(XeroInvoice, UUID(invoice["id"]))
     row.xero_tenant_id = TENANT  # trap: only the source filter now keeps the cleanup off this row
     shop.mapping.units_per_line = 2  # trap: a re-match would take twice the stock
+    # A Biz-E line is matched at the pack size it recorded (!852 re-check), not the mapping's: record 2
+    # too, so the line's batches no longer answer it and any re-match really does take twice the stock.
+    for line in db.query(XeroInvoiceLineItem).filter(XeroInvoiceLineItem.invoice_id == row.id):
+        line.units_per_line = 2
     db.commit()
     remote = SimpleNamespace(invoices=[_remote(row.xero_invoice_id)])
     for name, value in (("get_all_contacts", []), ("fetch_all_credit_notes", [])):

@@ -515,6 +515,11 @@ class BizeInvoiceService:
         if returned and "invoice_date" in data and invoice.date != original_date:
             # A new date can re-match every line (go-live), putting back stock a return already put back.
             raise InvoiceConflictError("Customer returns are recorded against this invoice, so its date can't change")
+        # Lines the edit leaves alone keep the batches their sale took: a price-only edit must never
+        # re-match stock (!852 review). A new date can move the invoice across go-live, so it matches all.
+        untouched: frozenset[str] = frozenset()
+        if approved and not ("invoice_date" in data and invoice.date != original_date):
+            untouched = frozenset(row.xero_line_item_id for row in self.lines(org_id, invoice.id))
         if "line_items" in data:
             lines = self._parse_lines(org_id, data.get("line_items"), invoice)
             if credited and self._lines_differ(invoice, lines):
@@ -522,6 +527,7 @@ class BizeInvoiceService:
             if approved:
                 traceability = SalesTraceabilityService(self.db)
                 changed = self._changed_keys(invoice, lines)
+                untouched = untouched - changed
                 if changed & returned:
                     raise InvoiceConflictError(
                         "A customer return is recorded against a line you changed. Its product and "
@@ -535,7 +541,7 @@ class BizeInvoiceService:
         if approved:
             # The date or lines may have changed: match the invoice again (an unchanged line stays as it is).
             with _returns_conflict():
-                summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice)
+                summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice, keep=untouched)
         invoice.updated_at = utc_now()
         self._emit(
             invoice,
