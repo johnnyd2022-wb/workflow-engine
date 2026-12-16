@@ -497,6 +497,74 @@ def test_an_invoice_approved_before_gst_was_kept_still_shows_the_gst_it_charged(
         assert "Tax invoice" in text and "20.48" in text and "Total GST 15%" in text
 
 
+def _edit_gin_price(shop, issued, unit_amount, **gin):
+    """PATCH the approved invoice's lines by their saved ids, changing only the gin's price."""
+    gin_line, freight = issued["line_items"]
+    resp = shop.client.patch(
+        f"/api/crm/invoices/{issued['id']}",
+        json={
+            "line_items": [
+                {
+                    **_line(shop, quantity=3, unit_amount=unit_amount, description="Wildflower Gin 700ml"),
+                    "id": gin_line["id"],
+                    **gin,
+                },
+                {"id": freight["id"], "description": "Freight", "quantity": 1, "unit_amount": "12.00"},
+            ]
+        },
+    )
+    assert resp.status_code == 200, resp.get_json()
+    return resp.get_json()["invoice"]
+
+
+def test_editing_an_issued_invoice_after_deregistering_keeps_the_gst_it_was_issued_with(db, shop):
+    settings = _set_up(db, shop)
+    issued = _approved(shop)
+    assert (issued["sub_total"], issued["total_tax"], issued["total"]) == pytest.approx((148.50, 20.48, 168.98))
+    settings.gst_registered, settings.gst_number = False, None
+    db.commit()
+
+    # A price-only edit (no gst field) still charges GST on the gin, as the invoice was issued.
+    edited = _edit_gin_price(shop, issued, "46.00")
+    assert (edited["sub_total"], edited["total_tax"], edited["total"]) == pytest.approx((150.00, 20.70, 170.70))
+    for text in _both(shop, issued["id"]):
+        for expected in ("Tax invoice", "GST: 123-456-789", "Total GST 15%", "20.70", "170.70", "15%"):
+            assert expected in text, expected
+        assert "150.00" in text
+
+
+def test_editing_an_issued_invoice_after_registering_adds_no_gst_and_prints_no_new_number(db, shop):
+    settings = _set_up(db, shop, gst_registered=False, gst_number=None)
+    issued = _approved(shop)
+    assert issued["total_tax"] == 0
+    settings.gst_registered, settings.gst_number = True, "987-654-321"
+    db.commit()
+
+    # Asking for GST on a line of an invoice issued unregistered charges none.
+    edited = _edit_gin_price(shop, issued, "46.00", gst=True)
+    assert (edited["sub_total"], edited["total_tax"], edited["total"]) == pytest.approx((150.00, 0, 150.00))
+    for text in _both(shop, issued["id"]):
+        assert "Tax invoice" not in text and "GST" not in text and "987-654-321" not in text
+        assert "150.00" in text
+
+
+def test_editing_an_invoice_approved_before_gst_was_kept_fixes_the_gst_it_charged(db, shop):
+    settings = _set_up(db, shop)
+    issued = _approved(shop)
+    row = db.get(XeroInvoice, UUID(issued["id"]))
+    row.issuer_gst_registered = row.issuer_gst_number = None  # as approved before this revision
+    settings.gst_registered = False
+    db.commit()
+
+    edited = _edit_gin_price(shop, issued, "46.00")
+    assert edited["total_tax"] == pytest.approx(20.70)
+    db.expire_all()
+    row = db.get(XeroInvoice, UUID(issued["id"]))
+    assert row.issuer_gst_registered is True
+    for text in _both(shop, issued["id"]):
+        assert "Tax invoice" in text and "20.70" in text and "Total GST 15%" in text
+
+
 def test_a_four_place_unit_price_prints_as_saved_and_reconciles(db, shop):
     _set_up(db, shop)
     invoice = _draft(shop, lines=[_line(shop, quantity=1000, unit_amount="0.0125", description="Label")])

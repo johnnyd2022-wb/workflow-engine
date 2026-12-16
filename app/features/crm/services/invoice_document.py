@@ -27,7 +27,7 @@ from app.features.crm.models.sales_invoice import SalesInvoiceSettings
 from app.features.crm.models.xero_contact import XeroContact
 from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
-from app.features.crm.services.bize_invoices import GST, SOURCE, InvoiceNotFoundError
+from app.features.crm.services.bize_invoices import GST, SOURCE, InvoiceNotFoundError, issued_gst_registration
 from app.observability import get_logger
 
 logger = get_logger(__name__)
@@ -178,18 +178,13 @@ def build_invoice_document(db: Session, org_id: UUID, invoice_id: UUID) -> Invoi
 
     status = (invoice.status or "DRAFT").upper()
     # An issued invoice prints the GST registration and number it was approved under, never the
-    # settings as they are now (review-nx !847 #1). A draft, or an invoice approved before those were
-    # kept, reads the settings; either way GST the invoice actually charged is always shown.
-    if status != "DRAFT" and invoice.issuer_gst_registered is not None:
-        registered = bool(invoice.issuer_gst_registered)
-        gst_number = invoice.issuer_gst_number if registered else None
+    # settings as they are now (review-nx !847 #1); editing it reads the same snapshot, so the lines
+    # and the print can't disagree. A draft reads the settings.
+    if status != "DRAFT":
+        registered, gst_number = issued_gst_registration(invoice, lines, settings)
     else:
         registered = bool(settings and settings.gst_registered)
         gst_number = (settings.gst_number or None) if registered else None
-    charged_gst = bool(Decimal(str(invoice.total_tax or 0))) or any(line.tax_type == GST for line in lines)
-    if status != "DRAFT" and charged_gst and not registered:
-        registered = True
-        gst_number = gst_number or ((settings.gst_number or None) if settings else None)
     org_name = None
     if settings is None or not ((settings.trading_name or "").strip() or (settings.legal_name or "").strip()):
         org = db.query(Organisation).filter(Organisation.id == org_id).one_or_none()
