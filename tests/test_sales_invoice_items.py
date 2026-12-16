@@ -454,7 +454,9 @@ def test_create_and_edit_replay_with_an_idempotency_key(db, store):
 # --- the migration --------------------------------------------------------------------------------
 
 
-def test_migration_adds_the_table_and_line_link_and_downgrade_refuses_while_a_line_names_an_item(db, monkeypatch):
+def test_migration_adds_the_table_and_line_link_and_downgrade_refuses_while_a_line_or_the_catalog_has_items(
+    db, monkeypatch
+):
     migration = importlib.import_module("app.core.db.migrations.versions.sales_nx_items_001")
     schema = "nxitems_" + uuid4().hex
     with db.get_bind().connect() as connection:
@@ -495,6 +497,15 @@ def test_migration_adds_the_table_and_line_link_and_downgrade_refuses_while_a_li
             with pytest.raises(RuntimeError, match="picked from invoice items"):
                 migration.downgrade()
             connection.execute(text("UPDATE xero_invoice_line_items SET invoice_item_id = NULL"))
+            # No line names an item now, but the catalog is still saved settings (cross-review !846 #3):
+            # an unused item, and an archived one alone, each still refuse the drop.
+            with pytest.raises(RuntimeError, match="1 invoice item"), connection.begin_nested():
+                migration.downgrade()
+            connection.execute(text("UPDATE sales_invoice_items SET archived_at = now()"))
+            with pytest.raises(RuntimeError, match="archived ones included"), connection.begin_nested():
+                migration.downgrade()
+            assert connection.execute(text("SELECT count(*) FROM sales_invoice_items")).scalar() == 1
+            connection.execute(text("DELETE FROM sales_invoice_items"))
             migration.downgrade()
             tables = connection.execute(
                 text("SELECT count(*) FROM information_schema.tables WHERE table_schema = :s AND table_name = :t"),
@@ -504,3 +515,142 @@ def test_migration_adds_the_table_and_line_link_and_downgrade_refuses_while_a_li
             assert connection.execute(text("SELECT count(*) FROM xero_invoice_line_items")).scalar() == 1
         finally:
             transaction.rollback()
+
+
+# --- cross-review !846 (Codex, 2026-12-15) --------------------------------------------------------
+# 1. A kept line still naming the item it was saved with fills its blanks from its own saved row,
+#    never from the item as it is now: editing or archiving the item rewrites no invoice.
+# 2. Deleting an item waits for an invoice save that picked it, so the save never hits a
+#    foreign-key error and the delete archives instead.
+# 3. Downgrade refuses while any item is saved (in the migration test above).
+
+
+def test_an_edit_that_keeps_a_line_keeps_its_saved_price_gst_text_code_and_product(db, store):
+    gin = _item(store, product={"product_mapping_id": str(store.mapping.id)})
+    invoice = _invoice(store, [{"invoice_item_id": gin["id"], "quantity": 1}]).get_json()["invoice"]
+    invoice = store.client.post(f"/api/crm/invoices/{invoice['id']}/approve").get_json()["invoice"]
+    assert _stock(db, store) == [D("4"), D("20")]
+    other = _item(store, code="OTHER", description="Other gin", unit_price="1.00")
+    resp = store.client.patch(
+        f"{ITEMS}/{gin['id']}",
+        json={
+            "code": "NEW",
+            "description": "Changed",
+            "unit_price": "99.00",
+            "gst": False,
+            "product": None,
+        },
+    )
+    assert resp.status_code == 200, resp.get_json()
+    assert store.client.patch(f"{ITEMS}/{gin['id']}", json={"archived": True}).status_code == 200
+
+    line = invoice["line_items"][0]
+    resp = store.client.patch(
+        f"/api/crm/invoices/{invoice['id']}",
+        json={"line_items": [{"id": line["id"], "invoice_item_id": gin["id"], "quantity": 2}]},
+    )
+
+    assert resp.status_code == 200, resp.get_json()
+    saved = resp.get_json()["invoice"]["line_items"][0]
+    assert (
+        saved["invoice_item_id"],
+        saved["item_code"],
+        saved["description"],
+        saved["unit_amount"],
+        saved["tax_type"],
+        saved["product_mapping_id"],
+    ) == (gin["id"], "WG700", "Wildflower Gin 700ml bottle", 45.0, "GST15", str(store.mapping.id))
+    assert _stock(db, store) == [D("3"), D("20")], "the quantity edit takes one more of the same product"
+
+    # Switching the kept line to another item is an item change: that item fills the blanks.
+    resp = store.client.patch(
+        f"/api/crm/invoices/{invoice['id']}",
+        json={"line_items": [{"id": line["id"], "invoice_item_id": other["id"], "quantity": 2}]},
+    )
+    assert resp.status_code == 200, resp.get_json()
+    switched = resp.get_json()["invoice"]["line_items"][0]
+    assert (switched["item_code"], switched["description"], switched["unit_amount"]) == ("OTHER", "Other gin", 1.0)
+
+
+def test_linking_a_product_to_an_item_never_maps_a_saved_free_line_or_takes_its_stock(db, store):
+    """Codex probe: a price-only round trip of a line picked from an unmapped item, after the item
+    gains a code change and a product, keeps the line unmapped and takes no stock."""
+    item = _item(store, gst=False)
+    invoice = _invoice(store, [{"invoice_item_id": item["id"], "quantity": 2}]).get_json()["invoice"]
+    invoice = store.client.post(f"/api/crm/invoices/{invoice['id']}/approve").get_json()["invoice"]
+    before = _stock(db, store)
+    resp = store.client.patch(
+        f"{ITEMS}/{item['id']}",
+        json={"code": "NEW", "gst": True, "product": {"product_mapping_id": str(store.mapping.id)}},
+    )
+    assert resp.status_code == 200, resp.get_json()
+
+    rows = invoice["line_items"]
+    assert rows[0]["product_mapping_id"] is None
+    rows[0]["unit_amount"] = 20
+    resp = store.client.patch(f"/api/crm/invoices/{invoice['id']}", json={"line_items": rows})
+
+    assert resp.status_code == 200, resp.get_json()
+    line = resp.get_json()["invoice"]["line_items"][0]
+    assert (line["product_mapping_id"], line["item_code"], line["tax_type"]) == (None, "WG700", "NONE")
+    assert _stock(db, store) == before
+    assert _allocations(db, store.org_id) == []
+
+
+def test_deleting_an_item_waits_for_an_invoice_save_that_picked_it(db, store, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.orm import Session
+
+    from app.features.crm.services.bize_invoices import BizeInvoiceService
+    from app.features.crm.services.invoice_items import InvoiceItemService
+
+    gin = _item(store)
+    db.commit()
+    engine = db.get_bind()
+    seen = {}
+    original = BizeInvoiceService._items
+
+    def items_then_delete(self, *args, **kwargs):
+        found = original(self, *args, **kwargs)
+        # A second connection deletes the item between the save's item read and its line insert.
+        with Session(bind=engine) as other:
+            other.execute(text("SET LOCAL lock_timeout = '300ms'"))
+            try:
+                InvoiceItemService(other).delete(store.org_id, UUID(gin["id"]), None)
+                seen["delete"] = "deleted"
+            except OperationalError:
+                other.rollback()
+                seen["delete"] = "waited"
+        return found
+
+    monkeypatch.setattr(BizeInvoiceService, "_items", items_then_delete)
+    resp = _invoice(store, [{"invoice_item_id": gin["id"], "quantity": 1}])
+    monkeypatch.undo()
+
+    assert seen["delete"] == "waited", "the save's FOR SHARE read holds the delete off until it commits"
+    assert resp.status_code == 201, resp.get_json()
+    # Once the save is in, the same delete sees the line and archives the item instead.
+    resp = store.client.delete(f"{ITEMS}/{gin['id']}")
+    assert resp.status_code == 200 and resp.get_json()["archived"] is True
+    db.expire_all()
+    assert db.get(SalesInvoiceItem, UUID(gin["id"])) is not None
+
+
+def test_a_code_taken_after_the_check_is_a_409_and_a_huge_price_a_400(db, store, monkeypatch):
+    """Codex probes: the duplicate-code pre-check can be stale by the time the row is written."""
+    from app.features.crm.services.invoice_items import InvoiceItemService
+
+    _item(store)
+    other = _item(store, code="OTHER")
+    monkeypatch.setattr(InvoiceItemService, "_code_taken", lambda *a, **kw: False)
+    resp = store.client.post(ITEMS, json={"code": "wg700", "unit_price": "10", "description": "Test"})
+    assert resp.status_code == 409 and "wg700" in resp.get_json()["error"]
+    resp = store.client.patch(f"{ITEMS}/{other['id']}", json={"code": "WG700"})
+    assert resp.status_code == 409 and "WG700" in resp.get_json()["error"]
+    monkeypatch.undo()
+
+    resp = store.client.post(
+        ITEMS, json={"code": "BIG", "unit_price": "100000000000000000000000000000", "description": "Test"}
+    )
+    assert resp.status_code == 400 and resp.get_json()["error"] == "unit_price is too large"
+    assert sorted(i["code"] for i in store.client.get(ITEMS).get_json()["items"]) == ["OTHER", "WG700"]

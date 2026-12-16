@@ -243,9 +243,14 @@ class InvoiceItemService:
             actor_id=actor_id,
         )
 
-    def _commit_code(self, code: str) -> None:
+    def _commit_code(self, code: str, *, flush: bool = False) -> None:
+        """Commit (or only flush), turning the code's unique index into a 409. The up-front
+        ``_code_taken`` check can be stale: another request may take the code before this writes."""
         try:
-            self.db.commit()
+            if flush:
+                self.db.flush()
+            else:
+                self.db.commit()
         except IntegrityError as exc:
             self.db.rollback()
             if "uq_sales_invoice_items_org_code" in str(exc.orig):
@@ -285,7 +290,7 @@ class InvoiceItemService:
                 created_by=actor_id,
             )
             self.db.add(item)
-            self.db.flush()
+            self._commit_code(code, flush=True)
             self._emit(item, "crm_invoice_item.created", actor_id)
             self._commit_code(code)
             return item
@@ -339,7 +344,7 @@ class InvoiceItemService:
                 item.archived_at = None
                 event = "crm_invoice_item.restored"
         item.updated_at = utc_now()
-        self.db.flush()
+        self._commit_code(item.code, flush=True)
         self._emit(item, event, actor_id, fields=changed)
         self._commit_code(item.code)
         return item

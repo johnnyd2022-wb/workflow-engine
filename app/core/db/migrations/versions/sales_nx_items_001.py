@@ -85,6 +85,14 @@ def downgrade():
             f"{used} invoice line(s) were picked from invoice items. Clear invoice_item_id on them before "
             "downgrading sales_nx_items_001."
         )
+    # A catalog saved before its first invoice (archived items too) is settings someone typed in:
+    # dropping the table would lose it for good, and upgrading again brings back an empty one.
+    saved = conn.execute(sa.text("SELECT count(*) FROM sales_invoice_items")).scalar()
+    if saved:
+        raise RuntimeError(
+            f"{saved} invoice item(s) are saved in Sales settings, archived ones included. Export and "
+            "delete them before downgrading sales_nx_items_001."
+        )
     op.drop_index("ix_xero_invoice_line_items_invoice_item_id", table_name="xero_invoice_line_items")
     op.drop_constraint("fk_xero_invoice_line_org_invoice_item", "xero_invoice_line_items", type_="foreignkey")
     op.drop_column("xero_invoice_line_items", "invoice_item_id")
