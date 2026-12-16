@@ -116,6 +116,10 @@ def _sale_line_for(session: Session, org_id: UUID, note: XeroCreditNote, mapping
                 InventoryItem.source_output_id == mapping.biz_e_source_output_id,
             )
         )
+    # Locked in id order, the order a Xero sync locks every sale line in before it moves any
+    # stock (wb XERO-VOID-AFTER-RETURN): a void either waits for this return and nets it off, or
+    # has already removed the line, which the lock then skips. What came back is counted after
+    # the lock, so a return committed meanwhile is seen.
     candidates = (
         session.query(SalesFifoAllocation)
         .filter(
@@ -124,9 +128,12 @@ def _sale_line_for(session: Session, org_id: UUID, note: XeroCreditNote, mapping
             SalesFifoAllocation.tasting_allocation_id.is_(None),
             same_product,
         )
-        .order_by(SalesFifoAllocation.created_at.desc(), SalesFifoAllocation.id)
+        .order_by(SalesFifoAllocation.id)
+        .with_for_update(of=SalesFifoAllocation)
         .all()
     )
+    candidates.sort(key=lambda a: a.id)
+    candidates.sort(key=lambda a: a.created_at, reverse=True)
     most = Decimal(0)
     for allocation in candidates:
         left = _stored(allocation.quantity) - _returned_on_allocation(session, org_id, allocation.id)
@@ -412,6 +419,13 @@ def record_return(
     credit_note = None
     source_output_id = None
     chosen = _chosen_contact(session, org_id, contact_id)
+    # One lock order for every return and every Xero sync: the credited line, then sale lines by
+    # id, then the batch. Two returns naming the same credit (one also naming its sale line) can't
+    # then hold each other's next lock.
+    if credit_note_line_id is not None:
+        session.query(XeroCreditNoteLine.id).filter(
+            XeroCreditNoteLine.org_id == org_id, XeroCreditNoteLine.id == credit_note_line_id
+        ).with_for_update().all()
     if allocation_id is not None:
         allocation = (
             session.query(SalesFifoAllocation)
@@ -420,6 +434,7 @@ def record_return(
                 SalesFifoAllocation.id == allocation_id,
                 SalesFifoAllocation.tasting_allocation_id.is_(None),
             )
+            # The one sale line, then its batch: the lock order a Xero sync keeps too.
             .with_for_update()
             .one_or_none()
         )

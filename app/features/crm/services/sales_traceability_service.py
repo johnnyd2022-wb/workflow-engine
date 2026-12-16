@@ -49,6 +49,7 @@ class SalesTraceabilityService:
             .order_by(XeroInvoice.date.asc().nulls_last(), XeroInvoice.created_at.asc())
             .all()
         )
+        self._lock_sale_lines(org_id)
         summary = defaultdict(int)
         confirmed = self._confirm_due_reviews(org_id)
         if confirmed:
@@ -57,6 +58,23 @@ class SalesTraceabilityService:
             for key, value in self._reconcile_invoice(org_id, invoice, sync_job_id=sync_job_id).items():
                 summary[key] += value
         return dict(summary)
+
+    def _lock_sale_lines(self, org_id: UUID) -> None:
+        """Lock every sale line of the org, in id order, before any stock moves (wb XERO-VOID-AFTER-RETURN).
+
+        One lock order for everything that touches sale lines and batches: sale lines by id,
+        then batches. A return locks its sale line(s) by id, then the batch; reconciliation
+        reverses many invoices in one transaction, so it takes all its sale lines first. Locked
+        per invoice instead, a void holding a batch could wait on another invoice's line that a
+        return holds while that return waits on the batch: a deadlock.
+        """
+        (
+            self.db.query(SalesFifoAllocation.id)
+            .filter(SalesFifoAllocation.org_id == org_id)
+            .order_by(SalesFifoAllocation.id)
+            .with_for_update()
+            .all()
+        )
 
     def _reconcile_invoice(
         self, org_id: UUID, invoice: XeroInvoice, *, sync_job_id: UUID | None = None
@@ -687,15 +705,17 @@ class SalesTraceabilityService:
         invoice: XeroInvoice | None = None,
         sync_job_id: UUID | None = None,
     ) -> int:
-        # Locked, as record_return locks the sale line it returns against: a return being recorded
-        # either commits before the count below, or finds the line gone after.
+        # Locked (already, by reconcile_org's _lock_sale_lines), as record_return locks the sale
+        # line it returns against: a return being recorded either commits before the count below,
+        # or finds the line gone after. Taken in id order, then sorted for the reversal.
         allocations = (
             self.db.query(SalesFifoAllocation)
             .filter(SalesFifoAllocation.org_id == org_id, SalesFifoAllocation.xero_invoice_id == invoice_id)
-            .order_by(SalesFifoAllocation.created_at.desc(), SalesFifoAllocation.id.desc())
+            .order_by(SalesFifoAllocation.id)
             .with_for_update()
             .all()
         )
+        allocations.sort(key=lambda a: (a.created_at, a.id), reverse=True)
         return self._reverse_allocations(
             allocations,
             invoice=invoice,
