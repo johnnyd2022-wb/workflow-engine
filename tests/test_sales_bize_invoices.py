@@ -61,8 +61,10 @@ def db():
 def _drop_org(db, org_id):
     db.rollback()
     from app.core.db.models.api_idempotency_key import ApiIdempotencyKey
+    from app.features.crm.models.sales_return import SalesReturn
 
     db.query(ApiIdempotencyKey).filter(ApiIdempotencyKey.org_id == org_id).delete(synchronize_session=False)
+    db.query(SalesReturn).filter(SalesReturn.org_id == org_id).delete(synchronize_session=False)
     db.query(SalesFifoAllocation).filter(SalesFifoAllocation.org_id == org_id).delete(synchronize_session=False)
     db.query(InventoryMovement).filter(InventoryMovement.org_id == org_id).delete(synchronize_session=False)
     db.query(EntityEvent).filter(EntityEvent.org_id == org_id).delete(synchronize_session=False)

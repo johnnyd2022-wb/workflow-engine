@@ -26,6 +26,16 @@ _SALE_INVOICE_TYPE = "ACCREC"
 _SALE_STATUSES = {"AUTHORISED", "PAID"}
 
 
+class ReturnedSaleLineError(ValueError):
+    """A Biz-E sale line has a customer return recorded against its batches. The return put its
+    units back already: reversing the line's sale would put them back a second time."""
+
+    def __init__(self):
+        super().__init__(
+            "A customer return is recorded against this sale line, so the batches it came from can't change"
+        )
+
+
 class SalesTraceabilityService:
     """Keep local Xero sales and labelled inventory in a durable, reversible agreement."""
 
@@ -56,7 +66,18 @@ class SalesTraceabilityService:
         if confirmed:
             summary["auto_confirmed"] += confirmed
         for invoice in invoices:
-            for key, value in self._reconcile_invoice(org_id, invoice, sync_job_id=sync_job_id).items():
+            if invoice.source != "bize":
+                result = self._reconcile_invoice(org_id, invoice, sync_job_id=sync_job_id)
+            else:
+                # A Biz-E sale with a customer return can't be put back (ReturnedSaleLineError): it
+                # keeps its batches, and the rest of the run goes on.
+                try:
+                    with self.db.begin_nested():
+                        result = self._reconcile_invoice(org_id, invoice, sync_job_id=sync_job_id)
+                except ReturnedSaleLineError:
+                    summary["kept_for_return"] += 1
+                    continue
+            for key, value in result.items():
                 summary[key] += value
         return dict(summary)
 
@@ -136,6 +157,10 @@ class SalesTraceabilityService:
                 continue
             if self._matches_existing(existing, match, quantity):
                 summary["already_allocated"] += 1
+                continue
+            if existing and invoice.source == "bize" and self._returned_allocation_ids(existing):
+                # A customer return already put some of this line back; its batches stand.
+                summary["kept_for_return"] += 1
                 continue
             if strategy == "manual":
                 # Plan 1.1: the owner picks the batch for each line (see assign_line).
@@ -239,6 +264,10 @@ class SalesTraceabilityService:
         )
         if invoice is None:
             raise ValueError("Invoice not found")
+        if not _is_active_sale(invoice):
+            # A draft, void or deleted sale has no stock to take: a batch picked for it would stay
+            # consumed when the draft is deleted (cross-review !845).
+            raise ValueError("Only an approved or paid sale can be matched to batches")
         lines = (
             self.db.query(XeroInvoiceLineItem)
             .filter(XeroInvoiceLineItem.org_id == org_id, XeroInvoiceLineItem.invoice_id == invoice.id)
@@ -722,6 +751,16 @@ class SalesTraceabilityService:
                 )
                 .first()
             )
+        if allocations and invoice is not None and invoice.source == "bize":
+            # The boundary every Biz-E path reaches (batch reassignment, edit, void, re-matching):
+            # lock the rows first, so a return being recorded (record_return locks the same row)
+            # either commits before this looks, or finds the allocation gone after.
+            ids = sorted(a.id for a in allocations)
+            self.db.query(SalesFifoAllocation.id).filter(
+                SalesFifoAllocation.org_id == allocations[0].org_id, SalesFifoAllocation.id.in_(ids)
+            ).order_by(SalesFifoAllocation.id).with_for_update().all()
+            if self._returned_allocation_ids(allocations):
+                raise ReturnedSaleLineError()
         if invoice is not None and contact is None and invoice.contact_id:
             contact = (
                 self.db.query(XeroContact)
@@ -749,6 +788,21 @@ class SalesTraceabilityService:
         self.db.flush()
         return len(allocations)
 
+    def _returned_allocation_ids(self, allocations: list[SalesFifoAllocation]) -> set[UUID]:
+        from app.features.crm.models.sales_return import SalesReturn
+
+        if not allocations:
+            return set()
+        rows = (
+            self.db.query(SalesReturn.allocation_id)
+            .filter(
+                SalesReturn.org_id == allocations[0].org_id,
+                SalesReturn.allocation_id.in_([a.id for a in allocations]),
+            )
+            .distinct()
+        )
+        return {allocation_id for (allocation_id,) in rows}
+
     @staticmethod
     def _find_mapping(
         line: XeroInvoiceLineItem,
@@ -756,10 +810,13 @@ class SalesTraceabilityService:
         strict: bool,
     ) -> ProductMapping | None:
         # A Biz-E line names its product (spec sales_without_xero): that mapping, while it is
-        # active, and never a text rule. A line whose product was turned off waits unmatched.
+        # active, and never a text rule. A line whose product was turned off waits unmatched, and a
+        # free-text Biz-E line (no product) is revenue only: never matched by its words.
         picked = getattr(line, "product_mapping_id", None)
         if picked is not None:
             return next((mapping for mapping in mappings if str(mapping.id) == str(picked)), None)
+        if _is_bize_line(line):
+            return None
         values = [str(value).strip() for value in (line.description, line.item_code) if str(value or "").strip()]
         exact_matches = []
         contains_matches = []
@@ -784,6 +841,20 @@ class SalesTraceabilityService:
         if exact_matches:
             return exact_matches[0] if len(exact_matches) == 1 else None
         return contains_matches[0] if len(contains_matches) == 1 else None
+
+
+def _is_active_sale(invoice: XeroInvoice) -> bool:
+    return (invoice.invoice_type or "").upper() == _SALE_INVOICE_TYPE and (
+        invoice.status or ""
+    ).upper() in _SALE_STATUSES
+
+
+def _is_bize_line(line) -> bool:
+    """A line of an invoice issued in Biz-E: its source says so (report rows carry it), or its
+    permanent key does ('bize:<line id>', set when the line is made and never changed)."""
+    if getattr(line, "source", None) == "bize":
+        return True
+    return str(getattr(line, "xero_line_item_id", None) or "").startswith("bize:")
 
 
 def _product_ref(match: ProductMapping | None) -> dict:

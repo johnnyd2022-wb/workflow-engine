@@ -214,3 +214,29 @@ def test_a_users_rerun_of_matching_does_include_biz_e_invoices(db, shop, approve
     SalesTraceabilityService(db).reconcile_org(shop.org_id)
     db.commit()
     assert _stock(db, shop) == [Decimal("0"), Decimal("19")], "re-matched at 2 a line: 6 units, oldest first"
+
+
+def test_a_sync_never_confirms_a_biz_e_lines_overdue_review(db, shop, approved):
+    """Hybrid review (plan 1.1): a sync auto-confirms overdue pending matches, but only Xero's. A Biz-E
+    line waiting for review stays waiting for a person, however long overdue (cross-review !845)."""
+    from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
+
+    def statuses():
+        db.expire_all()
+        return {
+            a.status
+            for a in db.query(SalesFifoAllocation).filter(
+                SalesFifoAllocation.org_id == shop.org_id, SalesFifoAllocation.xero_invoice_id == approved.key
+            )
+        }
+
+    for allocation in db.query(SalesFifoAllocation).filter(SalesFifoAllocation.org_id == shop.org_id):
+        allocation.status = "pending_review"
+        allocation.review_due_at = datetime.now(UTC) - timedelta(days=30)
+    db.commit()
+    assert statuses() == {"pending_review"}
+
+    XeroSyncService(db).incremental_sync(shop.org_id, triggered_by="test")
+    assert statuses() == {"pending_review"}, "the sync confirmed a Biz-E line's review"
+    XeroSyncService(db).full_sync(shop.org_id, triggered_by="test")
+    assert statuses() == {"pending_review"}

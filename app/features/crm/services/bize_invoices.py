@@ -20,6 +20,7 @@ orgs supported, F10 GST rounded per line.
 from __future__ import annotations
 
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -52,7 +53,11 @@ NO_GST = "NONE"
 TAX_RATES: dict[str, Decimal] = {GST: Decimal("0.15"), NO_GST: Decimal("0")}
 CENT = Decimal("0.01")
 MAX_LINES = 200
-MAX_AMOUNT = Decimal("1000000000")  # fits Numeric(18, 4) with room for totals
+MAX_AMOUNT = Decimal("1000000000")  # one quantity or unit price
+# Money columns are Numeric(18, 4): under 10^14. A line (with its GST) and the invoice total stay
+# well inside it, so a valid entry never reaches the database as an overflow.
+MAX_LINE_TOTAL = Decimal("1000000000000")  # 10^12
+MAX_INVOICE_TOTAL = Decimal("10000000000000")  # 10^13
 # How long approve/edit/void wait for a running Xero sync before answering 409 (spec G1).
 SYNC_LOCK_WAIT_MS = 5000
 
@@ -73,6 +78,17 @@ class InvoiceConflictError(InvoiceError):
     status = 409
 
 
+@contextmanager
+def _returns_conflict():
+    """A return recorded after this action's own check (another connection) is a 409, not a 500."""
+    from app.features.crm.services.sales_traceability_service import ReturnedSaleLineError
+
+    try:
+        yield
+    except ReturnedSaleLineError as exc:
+        raise InvoiceConflictError(str(exc)) from None
+
+
 def sale_key(row_id: UUID) -> str:
     return f"{KEY_PREFIX}{row_id}"
 
@@ -80,12 +96,13 @@ def sale_key(row_id: UUID) -> str:
 def issues_in_bize(db: Session, org_id: UUID) -> bool:
     """Whether "New invoice" makes a Biz-E invoice for this org.
 
-    An org with no Xero connection issues in Biz-E. An org with Xero keeps today's Xero-draft flow:
-    the founder decisions of 2026-12-16 don't change it, and Biz-E invoices are never sent to Xero.
+    An org with no live Xero connection issues in Biz-E. An org connected to Xero keeps today's
+    Xero-draft flow: the founder decisions of 2026-12-16 don't change it, and Biz-E invoices are never
+    sent to Xero. A disconnected org keeps its tenant row (``is_connected = false``) and issues in Biz-E.
     """
-    from app.features.crm.models.xero_tenant import XeroTenant
+    from app.features.crm.repositories.xero_tenant_repo import XeroTenantRepository
 
-    return db.query(XeroTenant.id).filter(XeroTenant.org_id == org_id).first() is None
+    return XeroTenantRepository(db).get_connected(org_id) is None
 
 
 # --- parsing ----------------------------------------------------------------------------------
@@ -100,10 +117,11 @@ def _decimal(raw: Any, field: str, *, places: int) -> Decimal:
         raise InvoiceError(f"{field} must be a number") from None
     if not value.is_finite():
         raise InvoiceError(f"{field} must be a number")
-    if value != value.quantize(Decimal(1).scaleb(-places)):
-        raise InvoiceError(f"{field} can have at most {places} decimal places")
+    # Size first: quantize raises InvalidOperation (a 500) once the digits pass the context's 28.
     if abs(value) > MAX_AMOUNT:
         raise InvoiceError(f"{field} is too large")
+    if value != value.quantize(Decimal(1).scaleb(-places)):
+        raise InvoiceError(f"{field} can have at most {places} decimal places")
     return value
 
 
@@ -212,10 +230,12 @@ class BizeInvoiceService:
 
     # parsing lines
 
-    def _items(self, org_id: UUID, rows: list, invoice: XeroInvoice | None) -> dict[int, Any]:
+    def _items(self, org_id: UUID, rows: list, saved: dict[UUID, XeroInvoiceLineItem]) -> dict[int, Any]:
         """The invoice item each line names (``invoice_item_id``), by line index. Only this org's
         items; an archived one only on a line that already had it (an edit keeps it, a new line
-        can't pick it)."""
+        can't pick it). The items are read FOR SHARE until the save commits, so deleting or
+        archiving one (FOR UPDATE) waits for it: the delete then sees the new line and archives,
+        or, if it went first, the line gets "item not found", never a foreign-key error."""
         from app.features.crm.models.sales_invoice_item import SalesInvoiceItem
 
         wanted = {
@@ -228,13 +248,11 @@ class BizeInvoiceService:
             return {}
         found = {
             item.id: item
-            for item in self.db.query(SalesInvoiceItem).filter(
-                SalesInvoiceItem.org_id == org_id, SalesInvoiceItem.id.in_(set(wanted.values()))
-            )
+            for item in self.db.query(SalesInvoiceItem)
+            .filter(SalesInvoiceItem.org_id == org_id, SalesInvoiceItem.id.in_(set(wanted.values())))
+            .with_for_update(read=True)
         }
-        kept: dict[UUID, UUID | None] = {}
-        if invoice is not None:
-            kept = {row.id: row.invoice_item_id for row in self.lines(org_id, invoice.id)}
+        kept = {line_id: row.invoice_item_id for line_id, row in saved.items()}
         out = {}
         for idx, item_id in wanted.items():
             item = found.get(item_id)
@@ -251,7 +269,11 @@ class BizeInvoiceService:
 
     def _parse_lines(self, org_id: UUID, rows: Any, invoice: XeroInvoice | None = None) -> list[_Line]:
         """Validate the lines sent. A line naming an invoice item (``invoice_item_id``) takes from it
-        whatever it leaves blank: description, unit price, GST and product (decision 5)."""
+        whatever it leaves blank: description, unit price, GST and product (decision 5). On an edit
+        (``invoice``), a kept line (its ``id``) still naming the item it was saved with takes those
+        blanks, and its code, from its saved row instead: the catalog fills only a new line or an
+        item change, so editing the item never rewrites a line already on an invoice. A kept line
+        that leaves ``gst`` out keeps the GST it was saved with."""
         if not isinstance(rows, list) or not rows:
             raise InvoiceError("At least one line item is required")
         if len(rows) > MAX_LINES:
@@ -260,23 +282,39 @@ class BizeInvoiceService:
         for idx, row in enumerate(rows):
             if not isinstance(row, dict):
                 raise InvoiceError(f"line_items[{idx}] must be an object")
-        items = self._items(org_id, rows, invoice)
+        saved = {row.id: row for row in self.lines(org_id, invoice.id)} if invoice is not None else {}
+        items = self._items(org_id, rows, saved)
         wanted_ids = set()
         parsed: list[tuple[dict, UUID | None]] = []
+        codes: dict[int, str | None] = {}
         for idx, row in enumerate(rows):
             item = items.get(idx)
+            prior = saved.get(_uuid(row.get("id"), f"line_items[{idx}].id"))
             if item is not None:
+                if prior is not None and prior.invoice_item_id == item.id:
+                    # The snapshot the line was written with (cross-review !846 #1).
+                    defaults = {
+                        "description": prior.description,
+                        "unit_amount": None if prior.unit_amount is None else str(prior.unit_amount),
+                        "gst": prior.tax_type != NO_GST,
+                        "product_mapping_id": str(prior.product_mapping_id) if prior.product_mapping_id else None,
+                    }
+                    codes[idx] = prior.item_code
+                else:
+                    defaults = {
+                        "description": item.description,
+                        "unit_amount": str(item.unit_price),
+                        "gst": bool(item.gst),
+                        "product_mapping_id": str(item.product_mapping_id) if item.product_mapping_id else None,
+                    }
+                    codes[idx] = item.code
                 row = {**row}
-                if row.get("description") in (None, ""):
-                    row["description"] = item.description
-                if row.get("unit_amount") in (None, ""):
-                    row["unit_amount"] = str(item.unit_price)
-                if row.get("gst") is None:
-                    row["gst"] = bool(item.gst)
-                if row.get("product_mapping_id") in (None, ""):
-                    row["product_mapping_id"] = str(item.product_mapping_id) if item.product_mapping_id else None
+                for key, value in defaults.items():
+                    if row.get(key) in (None, ""):
+                        row[key] = value
+            elif prior is not None and row.get("gst") is None:
+                row = {**row, "gst": prior.tax_type != NO_GST}
             mapping_id = _uuid(row.get("product_mapping_id"), f"line_items[{idx}].product_mapping_id")
-            _uuid(row.get("id"), f"line_items[{idx}].id")
             if mapping_id is not None:
                 wanted_ids.add(mapping_id)
             parsed.append((row, mapping_id))
@@ -324,6 +362,10 @@ class BizeInvoiceService:
                 raise InvoiceError(f"line_items[{idx}].gst must be true or false")
             # F3: an org that isn't GST registered charges no GST on any line.
             tax_type = GST if gst and registered is not False else NO_GST
+            # Checked with GST at 15% whatever the line says: approving may not change it, and a
+            # line must fit either way.
+            if sum(line_amounts(quantity, unit_amount, GST)) > MAX_LINE_TOTAL:
+                raise InvoiceError(f"line_items[{idx}]: quantity times unit price is too large")
             out.append(
                 _Line(
                     _uuid(row.get("id"), f"line_items[{idx}].id"),
@@ -333,9 +375,11 @@ class BizeInvoiceService:
                     tax_type,
                     mapping_id,
                     items[idx].id if idx in items else None,
-                    items[idx].code if idx in items else None,
+                    codes.get(idx),
                 )
             )
+        if sum((sum(line_amounts(ln.quantity, ln.unit_amount, GST)) for ln in out), Decimal("0")) > MAX_INVOICE_TOTAL:
+            raise InvoiceError("The invoice total is too large")
         return out
 
     def _write_lines(self, invoice: XeroInvoice, lines: list[_Line]) -> set[str]:
@@ -494,6 +538,7 @@ class BizeInvoiceService:
             if new_contact is None:
                 raise InvoiceError("contact_id is required")
             invoice.contact_id = self._contact(org_id, new_contact).id
+        original_date = invoice.date
         if "invoice_date" in data:
             invoice.date = _date(data.get("invoice_date"), "invoice_date") or invoice.date
         if "due_date" in data:
@@ -505,17 +550,29 @@ class BizeInvoiceService:
         if invoice.due_date is not None and invoice.date is not None and invoice.due_date < invoice.date:
             raise InvoiceError("due_date can't be before invoice_date")
         summary: dict = {}
+        returned = self._returned_keys(invoice) if approved else set()
+        if returned and "invoice_date" in data and invoice.date != original_date:
+            # A new date can re-match every line (go-live), putting back stock a return already put back.
+            raise InvoiceConflictError("Customer returns are recorded against this invoice, so its date can't change")
         if "line_items" in data:
             lines = self._parse_lines(org_id, data.get("line_items"), invoice)
             if approved:
                 traceability = SalesTraceabilityService(self.db)
-                for key in sorted(self._changed_keys(invoice, lines)):
-                    existing = traceability._line_allocations(org_id, invoice.xero_invoice_id, key)
-                    traceability._reverse_allocations(existing, invoice=invoice)
+                changed = self._changed_keys(invoice, lines)
+                if changed & returned:
+                    raise InvoiceConflictError(
+                        "A customer return is recorded against a line you changed. Its product and "
+                        "quantity can't change, and it can't be removed."
+                    )
+                with _returns_conflict():
+                    for key in sorted(changed):
+                        existing = traceability._line_allocations(org_id, invoice.xero_invoice_id, key)
+                        traceability._reverse_allocations(existing, invoice=invoice)
             self._write_lines(invoice, lines)
         if approved:
             # The date or lines may have changed: match the invoice again (an unchanged line stays as it is).
-            summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice)
+            with _returns_conflict():
+                summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice)
         invoice.updated_at = utc_now()
         self._emit(
             invoice,
@@ -540,6 +597,27 @@ class BizeInvoiceService:
             ):
                 changed.add(row.xero_line_item_id)
         return changed
+
+    def _returned_keys(self, invoice: XeroInvoice) -> set[str]:
+        """Keys of the invoice's lines that a customer return was recorded against. The return put
+        its units back already: reversing that line's sale would put them back a second time."""
+        from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
+        from app.features.crm.models.sales_return import SalesReturn
+
+        rows = (
+            self.db.query(SalesFifoAllocation.xero_line_key)
+            .join(
+                SalesReturn,
+                (SalesReturn.org_id == SalesFifoAllocation.org_id)
+                & (SalesReturn.allocation_id == SalesFifoAllocation.id),
+            )
+            .filter(
+                SalesFifoAllocation.org_id == invoice.org_id,
+                SalesFifoAllocation.xero_invoice_id == invoice.xero_invoice_id,
+            )
+            .distinct()
+        )
+        return {key for (key,) in rows}
 
     def delete_draft(self, org_id: UUID, invoice_id: UUID, actor_id: UUID | None) -> None:
         invoice = self._invoice(org_id, invoice_id, lock=True)
@@ -611,12 +689,16 @@ class BizeInvoiceService:
             raise InvoiceConflictError("A draft isn't issued yet. Delete it instead.")
         if invoice.status != "AUTHORISED" or Decimal(str(invoice.amount_paid or 0)) != 0:
             raise InvoiceConflictError("A paid invoice can't be voided. Issue a credit note instead.")
+        if self._returned_keys(invoice):
+            # Voiding puts every sold unit back on its batch; the returned ones are back already.
+            raise InvoiceConflictError("Customer returns are recorded against this invoice, so it can't be voided")
         invoice.status = "VOIDED"
         invoice.voided_at = utc_now()
         invoice.amount_due = Decimal("0")
         self.db.flush()
         # Reconcile sees a sale no longer active and puts its stock back on the batches it came from.
-        summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice)
+        with _returns_conflict():
+            summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice)
         self._emit(invoice, "crm_invoice.voided", actor_id, matching=summary)
         self.db.commit()
         return invoice
