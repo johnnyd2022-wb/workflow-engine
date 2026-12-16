@@ -325,7 +325,6 @@ operations:
           invoice: {$ref: "#/components/schemas/BizeInvoice"}
     x-bize:
       kind: record
-      concepts: [sales.xero_invoices]
   crm_crm_api_update_invoice:
     summary: Edit a Biz-E invoice
     description: >-
@@ -346,7 +345,6 @@ operations:
           matching: {$ref: "#/components/schemas/MatchingSummary"}
     x-bize:
       kind: record
-      concepts: [sales.fifo_matching]
   crm_crm_api_delete_invoice:
     summary: Delete a Biz-E draft invoice
     description: Delete a Biz-E invoice that is still a draft. An approved invoice is voided instead (409).
@@ -377,7 +375,6 @@ operations:
           matching: {$ref: "#/components/schemas/MatchingSummary"}
     x-bize:
       kind: record
-      concepts: [sales.fifo_matching]
   crm_crm_api_void_invoice:
     summary: Void a Biz-E invoice
     description: >-
@@ -393,7 +390,6 @@ operations:
           invoice: {$ref: "#/components/schemas/BizeInvoice"}
     x-bize:
       kind: record
-      concepts: [sales.fifo_matching]
   crm_crm_api_mark_invoice_paid:
     summary: Mark a Biz-E invoice paid
     description: >-
