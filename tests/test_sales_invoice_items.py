@@ -517,6 +517,82 @@ def test_migration_adds_the_table_and_line_link_and_downgrade_refuses_while_a_li
             transaction.rollback()
 
 
+def test_an_item_saved_while_the_downgrade_runs_waits_and_is_never_dropped(db, monkeypatch):
+    """review-nx !846: the empty-catalog check and the DROP were separate moments, so an item
+    committed between them went with the table. A second connection now saves in that gap: it has
+    to wait on the downgrade's lock instead of committing a row the drop then erases."""
+    from sqlalchemy.exc import OperationalError
+
+    migration = importlib.import_module("app.core.db.migrations.versions.sales_nx_items_001")
+    schema = "nxitems_" + uuid4().hex
+    engine = db.get_bind()
+    ids = {"org": uuid4(), "item": uuid4()}
+    with engine.begin() as setup:  # committed, so the second connection can see the schema
+        setup.execute(text(f'CREATE SCHEMA "{schema}"'))
+        setup.execute(text(f'SET LOCAL search_path TO "{schema}"'))
+        for ddl in (
+            "CREATE TABLE organisations(id uuid PRIMARY KEY)",
+            "CREATE TABLE users(id uuid PRIMARY KEY)",
+            "CREATE TABLE product_mappings(id uuid PRIMARY KEY, org_id uuid NOT NULL, UNIQUE(org_id, id))",
+            "CREATE TABLE xero_invoice_line_items(id uuid PRIMARY KEY, org_id uuid NOT NULL, invoice_id uuid)",
+        ):
+            setup.execute(text(ddl))
+        setup.execute(text("INSERT INTO organisations VALUES (:org)"), ids)
+        monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(setup)))
+        migration.upgrade()
+
+    seen = {}
+
+    def save_an_item():
+        with engine.connect() as other, other.begin():
+            other.execute(text(f'SET LOCAL search_path TO "{schema}"'))
+            other.execute(text("SET LOCAL lock_timeout = '300ms'"))
+            try:
+                other.execute(
+                    text(
+                        "INSERT INTO sales_invoice_items(id, org_id, code, description, unit_price, created_at,"
+                        " updated_at) VALUES (:item, :org, 'WG700', 'Gin', 45, now(), now())"
+                    ),
+                    ids,
+                )
+                seen["save"] = "committed"
+            except OperationalError:
+                seen["save"] = "waited"
+                raise
+
+    class SaveAfterTheCatalogCount:
+        """The migration's connection, with a concurrent save fired right after the catalog count."""
+
+        def __init__(self, conn):
+            self._conn = conn
+
+        def execute(self, statement, *args, **kwargs):
+            result = self._conn.execute(statement, *args, **kwargs)
+            if "count(*) FROM sales_invoice_items" in str(statement):
+                try:
+                    save_an_item()
+                except OperationalError:
+                    pass
+            return result
+
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+
+    try:
+        with engine.connect() as connection:
+            transaction = connection.begin()
+            connection.execute(text(f'SET LOCAL search_path TO "{schema}"'))
+            operations = Operations(MigrationContext.configure(connection))
+            monkeypatch.setattr(operations, "get_bind", lambda: SaveAfterTheCatalogCount(connection))
+            monkeypatch.setattr(migration, "op", operations)
+            migration.downgrade()
+            transaction.commit()
+        assert seen["save"] == "waited", "a save in the gap committed, and the drop then erased it"
+    finally:
+        with engine.begin() as cleanup:
+            cleanup.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+
+
 # --- cross-review !846 (Codex, 2026-12-15) --------------------------------------------------------
 # 1. A kept line still naming the item it was saved with fills its blanks from its own saved row,
 #    never from the item as it is now: editing or archiving the item rewrites no invoice.

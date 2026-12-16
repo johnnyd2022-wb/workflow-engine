@@ -5,8 +5,9 @@ New ``sales_invoice_items``: per org, an item code (unique, case ignored), descr
 ``product_mappings`` row). Invoice lines gain an optional ``invoice_item_id`` (composite FK, so a
 line can only name its own org's item; NO ACTION, so an item on a line is archived, never deleted).
 
-Additive only. Downgrade refuses while any invoice line names an item: dropping the column would
-silently forget which item each line was picked from.
+Additive only. Downgrade refuses while any invoice line names an item (dropping the column would
+silently forget which item each line was picked from) or any item is saved, archived ones included.
+It locks both tables before checking, so nothing can be saved between the checks and the drop.
 
 Revision ID: sales_nx_items_001
 Revises: sales_nx_invoices_002
@@ -26,18 +27,14 @@ def upgrade():
     op.create_table(
         "sales_invoice_items",
         sa.Column("id", UUID(as_uuid=True), primary_key=True),
-        sa.Column(
-            "org_id", UUID(as_uuid=True), sa.ForeignKey("organisations.id", ondelete="CASCADE"), nullable=False
-        ),
+        sa.Column("org_id", UUID(as_uuid=True), sa.ForeignKey("organisations.id", ondelete="CASCADE"), nullable=False),
         sa.Column("code", sa.String(30), nullable=False),
         sa.Column("description", sa.Text(), nullable=False),
         sa.Column("unit_price", sa.Numeric(18, 4), nullable=False),
         sa.Column("gst", sa.Boolean(), nullable=False, server_default=sa.text("true")),
         sa.Column("product_mapping_id", UUID(as_uuid=True), nullable=True),
         sa.Column("archived_at", sa.TIMESTAMP(timezone=True), nullable=True),
-        sa.Column(
-            "created_by", UUID(as_uuid=True), sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True
-        ),
+        sa.Column("created_by", UUID(as_uuid=True), sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True),
         sa.Column("created_at", sa.TIMESTAMP(timezone=True), nullable=False),
         sa.Column("updated_at", sa.TIMESTAMP(timezone=True), nullable=False),
         sa.UniqueConstraint("org_id", "id", name="uq_sales_invoice_items_org_id"),
@@ -77,6 +74,13 @@ def upgrade():
 
 def downgrade():
     conn = op.get_bind()
+    # Both guards below are only true while nothing can write: an item saved, or a line pointed at
+    # one, between a count and the DROP would be dropped with the table. Take the locks the DDL takes
+    # anyway before counting, so a save started now waits and then fails on the missing table instead
+    # of committing into it; the locks last until the migration's transaction ends. A busy app makes
+    # the downgrade fail fast rather than queue every request behind it.
+    conn.execute(sa.text("SET LOCAL lock_timeout = '10s'"))
+    conn.execute(sa.text("LOCK TABLE sales_invoice_items, xero_invoice_line_items IN ACCESS EXCLUSIVE MODE"))
     used = conn.execute(
         sa.text("SELECT count(*) FROM xero_invoice_line_items WHERE invoice_item_id IS NOT NULL")
     ).scalar()
