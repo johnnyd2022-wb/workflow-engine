@@ -385,35 +385,50 @@ def test_rerun_matching_after_a_later_go_live_keeps_a_returned_sale_and_finishes
     assert _allocations(db, shop.org_id) == allocations
 
 
-def test_a_receipt_saved_before_keys_were_bound_to_their_record_still_replays(db, shop):
+def test_a_body_only_receipt_never_replays_on_an_invoice_route(db, shop):
+    """Invoice routes shipped with target-bound receipts, so a body-only one there can't be a
+    pre-deploy receipt: it is never trusted, for the same invoice or another. (The pre-deploy
+    replay path is pinned on a real deployed route in test_costing_overheads.)"""
     import hashlib
 
+    from app.core.backend.idempotency import LEGACY_BODY_ONLY_SCOPES
     from app.core.db.models.api_idempotency_key import ApiIdempotencyKey
 
+    assert not {s for s in LEGACY_BODY_ONLY_SCOPES if s.startswith("crm_invoice")}
     first = _draft(shop, lines=[_line(shop, quantity=1)])
     second = _draft(shop, lines=[_line(shop, quantity=1)])
     key = {"Idempotency-Key": f"approve-{uuid4()}"}
-    approved = _approve(shop, first["id"], **key)
-    # Rewrite the receipt as the code before this change stored it: a hash of the body alone.
+    _approve(shop, first["id"], **key)
     receipt = db.query(ApiIdempotencyKey).filter(ApiIdempotencyKey.org_id == shop.org_id).one()
     receipt.payload_hash = hashlib.sha256(b"").hexdigest()
     db.commit()
 
-    replay = shop.client.post(f"/api/crm/invoices/{first['id']}/approve", headers=key)
-    assert replay.status_code == 200, replay.get_json()
-    assert replay.headers.get("Idempotent-Replay") == "true"
-    assert replay.get_json()["invoice"]["id"] == approved["id"]
-
-    reused = shop.client.post(f"/api/crm/invoices/{second['id']}/approve", headers=key)
-    assert reused.status_code == 409, "an old receipt never replays for a record its reply doesn't name"
+    for invoice in (first, second):
+        resp = shop.client.post(f"/api/crm/invoices/{invoice['id']}/approve", headers=key)
+        assert resp.status_code == 409, resp.get_json()
     db.expire_all()
     assert db.get(XeroInvoice, UUID(second["id"])).status == "DRAFT"
 
-    receipt = db.query(ApiIdempotencyKey).filter(ApiIdempotencyKey.org_id == shop.org_id).one()
-    receipt.response_json = '{"deleted": true}'
-    db.commit()
-    unnamed = shop.client.post(f"/api/crm/invoices/{first['id']}/approve", headers=key)
-    assert unnamed.status_code == 409, "a reply that names no record can't prove which one it was for"
+
+def test_every_legacy_scope_names_a_deployed_route_that_takes_a_record():
+    """The legacy list may only name scopes that exist and act on a record; a typo would silently
+    drop a deployed route's retries back to 409."""
+    from app.core.backend.idempotency import LEGACY_BODY_ONLY_SCOPES
+
+    source = "\n".join(
+        open(path).read() for path in ("app/features/costing/routes.py", "app/features/compliant/routes/api_routes.py")
+    )
+    for scope in LEGACY_BODY_ONLY_SCOPES:
+        if scope.startswith("costing_purchase_") and scope.split("_", 2)[2] in (
+            "not-stock",
+            "skip",
+            "reopen",
+            "review",
+            "freight",
+        ):
+            assert f'"{scope.split("_", 2)[2]}"' in source, scope
+            continue
+        assert f'idempotent_write("{scope}")' in source, scope
 
 
 # --- Codex probes on !845 (wb doc SALES-NX-SPEC invoice_probes, 2026-12-16) ----------------------
