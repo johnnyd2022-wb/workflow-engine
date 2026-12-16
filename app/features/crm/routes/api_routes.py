@@ -800,7 +800,7 @@ def update_credit_note(credit_note_id: str):
         return jsonify({"error": "Credit note not found"}), 404
     data = read_json(ServicePayload).model_dump()
     org_id = UUID(g.org_id)
-    return _credit_note_call(lambda svc: _credit_note_body(svc.update(org_id, note_uuid, data, _actor())))
+    return _credit_note_call(lambda svc: _credit_note_body(svc.update_draft(org_id, note_uuid, data, _actor())))
 
 
 @api_bp.route("/api/crm/credit-notes/<credit_note_id>", methods=["DELETE"])

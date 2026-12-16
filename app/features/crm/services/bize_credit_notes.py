@@ -429,7 +429,7 @@ class BizeCreditNoteService:
             self.db.commit()
             return note
 
-    def update(self, org_id: UUID, note_id: UUID, data: dict, actor_id: UUID | None) -> XeroCreditNote:
+    def update_draft(self, org_id: UUID, note_id: UUID, data: dict, actor_id: UUID | None) -> XeroCreditNote:
         note = self._note(org_id, note_id, lock=True)
         if note.status != "DRAFT":
             raise InvoiceConflictError("Only a draft credit note can be edited. Void it and issue a new one.")

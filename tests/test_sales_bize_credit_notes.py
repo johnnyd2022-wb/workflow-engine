@@ -527,7 +527,7 @@ def test_another_org_gets_404_for_every_credit_note_action(db, shop, flask_app):
         service = BizeCreditNoteService(db)
         for call in (
             lambda: service.create_draft(other.id, UUID(invoice["id"]), {"line_items": [_credit_line(shop)]}, None),
-            lambda: service.update(other.id, UUID(note["id"]), {"reference": "x"}, None),
+            lambda: service.update_draft(other.id, UUID(note["id"]), {"reference": "x"}, None),
             lambda: service.approve(other.id, UUID(note["id"]), None),
             lambda: service.void(other.id, UUID(note["id"]), None),
             lambda: service.delete_draft(other.id, UUID(note["id"]), None),
