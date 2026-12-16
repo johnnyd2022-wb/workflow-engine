@@ -102,6 +102,17 @@ def _money(value) -> str:
     return f"{amount:,.2f}"
 
 
+UNIT_PLACES = Decimal("0.0001")  # the API stores unit prices to 4 places
+
+
+def _unit_price(value) -> str:
+    """A unit price as it was saved: at least 2 places, up to the 4 the invoice API accepts, so
+    1,000 x 0.0125 prints as 0.0125 and reconciles to its 12.50 line amount."""
+    amount = Decimal(str(value or 0)).quantize(UNIT_PLACES, rounding=ROUND_HALF_UP)
+    places = max(2, -amount.normalize().as_tuple().exponent) if amount else 2
+    return f"{amount:,.{places}f}"
+
+
 def money_with_symbol(value: str, currency: str) -> str:
     return f"${value}" if currency in DOLLAR_CURRENCIES else f"{currency} {value}"
 
@@ -165,7 +176,20 @@ def build_invoice_document(db: Session, org_id: UUID, invoice_id: UUID) -> Invoi
         .all()
     )
 
-    registered = bool(settings and settings.gst_registered)
+    status = (invoice.status or "DRAFT").upper()
+    # An issued invoice prints the GST registration and number it was approved under, never the
+    # settings as they are now (review-nx !847 #1). A draft, or an invoice approved before those were
+    # kept, reads the settings; either way GST the invoice actually charged is always shown.
+    if status != "DRAFT" and invoice.issuer_gst_registered is not None:
+        registered = bool(invoice.issuer_gst_registered)
+        gst_number = invoice.issuer_gst_number if registered else None
+    else:
+        registered = bool(settings and settings.gst_registered)
+        gst_number = (settings.gst_number or None) if registered else None
+    charged_gst = bool(Decimal(str(invoice.total_tax or 0))) or any(line.tax_type == GST for line in lines)
+    if status != "DRAFT" and charged_gst and not registered:
+        registered = True
+        gst_number = gst_number or ((settings.gst_number or None) if settings else None)
     org_name = None
     if settings is None or not ((settings.trading_name or "").strip() or (settings.legal_name or "").strip()):
         org = db.query(Organisation).filter(Organisation.id == org_id).one_or_none()
@@ -174,7 +198,6 @@ def build_invoice_document(db: Session, org_id: UUID, invoice_id: UUID) -> Invoi
     trading = (settings.trading_name or "").strip() if settings else ""
     business_name = trading or legal or org_name or ""
     currency = (invoice.currency_code or "NZD").upper()
-    status = (invoice.status or "DRAFT").upper()
     total = invoice.total or 0
     paid = Decimal(str(invoice.amount_paid or 0))
     due = invoice.amount_due if status != "DRAFT" and invoice.amount_due is not None else total
@@ -192,7 +215,7 @@ def build_invoice_document(db: Session, org_id: UUID, invoice_id: UUID) -> Invoi
         business_address=_text_lines(settings.address if settings else None),
         business_email=(settings.email if settings else None) or None,
         business_phone=(settings.phone if settings else None) or None,
-        gst_number=(settings.gst_number or None) if registered else None,
+        gst_number=gst_number,
         has_logo=bool(settings and settings.logo),
         customer_name=(contact.name if contact else None) or "",
         customer_address=customer_address_lines(contact),
@@ -203,7 +226,7 @@ def build_invoice_document(db: Session, org_id: UUID, invoice_id: UUID) -> Invoi
                 description=line.description or "",
                 item_code=line.item_code or None,
                 quantity=_quantity(line.quantity),
-                unit_price=_money(line.unit_amount),
+                unit_price=_unit_price(line.unit_amount),
                 gst="15%" if line.tax_type == GST else "No GST",
                 amount=_money(line.line_amount),
             )

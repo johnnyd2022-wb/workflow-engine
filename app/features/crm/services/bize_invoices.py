@@ -593,6 +593,10 @@ class BizeInvoiceService:
             invoice.status = "AUTHORISED"
             invoice.authorised_at = utc_now()
             invoice.authorised_by = actor_id
+            invoice.issuer_gst_registered = bool(settings.gst_registered)
+            invoice.issuer_gst_number = (
+                ((settings.gst_number or "").strip() or None) if settings.gst_registered else None
+            )
             self.db.flush()
             summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice)
             self._emit(invoice, "crm_invoice.approved", actor_id, matching=summary)
@@ -750,14 +754,18 @@ def sniff_logo(content: bytes) -> str:
             from PIL import Image, UnidentifiedImageError
 
             try:
-                # verify() reads the whole file: a damaged image is refused here, not in the PDF.
+                # verify() checks the structure (a PNG's chunks and checksums) but not every JPEG
+                # scan, so a JPEG cut short passes it. Decode the pixels too, once the size is known
+                # to be in bounds: a damaged image is refused here, not when a PDF draws it.
                 with Image.open(BytesIO(content)) as image:
                     width, height = image.size
                     image.verify()
+                if not (0 < width <= LOGO_MAX_PIXELS and 0 < height <= LOGO_MAX_PIXELS):
+                    raise InvoiceError(f"The logo must be at most {LOGO_MAX_PIXELS} pixels on each side")
+                with Image.open(BytesIO(content)) as image:
+                    image.load()
             except (UnidentifiedImageError, OSError, SyntaxError, ValueError, Image.DecompressionBombError):
                 break
-            if not (0 < width <= LOGO_MAX_PIXELS and 0 < height <= LOGO_MAX_PIXELS):
-                raise InvoiceError(f"The logo must be at most {LOGO_MAX_PIXELS} pixels on each side")
             return mime
     raise InvoiceError("The logo must be a PNG or JPEG image")
 

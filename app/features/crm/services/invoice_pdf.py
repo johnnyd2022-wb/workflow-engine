@@ -13,6 +13,7 @@ from html import escape
 from io import BytesIO
 from pathlib import Path
 
+from PIL import Image as PILImage
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_RIGHT
 from reportlab.lib.pagesizes import A4
@@ -76,6 +77,11 @@ def _logo(logo: bytes | None):
     if not logo:
         return Spacer(1, 1)
     try:
+        # reportlab decodes the image only when it draws the page, past this try. Decode it here
+        # first, so a logo saved before uploads were fully decoded (a truncated JPEG) is skipped
+        # instead of failing the whole download.
+        with PILImage.open(BytesIO(logo)) as decoded:
+            decoded.load()
         image = Image(BytesIO(logo))
         scale = min(LOGO_MAX_W / image.imageWidth, LOGO_MAX_H / image.imageHeight, 1)
         image.drawWidth, image.drawHeight = image.imageWidth * scale, image.imageHeight * scale
@@ -147,7 +153,7 @@ def render_invoice_pdf(doc: InvoiceDocument, logo: bytes | None = None) -> bytes
             row.append(_p(line.gst, _RIGHT))
         row.append(_p(line.amount, _RIGHT))
         rows.append(row)
-    table = Table(rows, colWidths=[width * w for w in widths], repeatRows=1)
+    table = Table(rows, colWidths=[width * w for w in widths], repeatRows=1, splitInRow=1)
     table.setStyle(
         TableStyle(
             [

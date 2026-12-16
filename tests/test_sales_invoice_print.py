@@ -445,3 +445,112 @@ def test_sales_settings_hides_invoice_details_from_a_xero_org_that_never_set_the
         db.query(Tenant).filter(Tenant.org_id == org.id).delete(synchronize_session=False)
         db.commit()
         _drop_org(db, org.id)
+
+
+# --- review-nx !847 (Codex, 2026-12-16) -----------------------------------------------------------
+# 1. A reprint keeps the GST registration and number the invoice was approved under.
+# 2. A unit price prints at the precision it was saved with (up to 4 places).
+# 3. A line too tall for one page splits across pages instead of failing the PDF.
+# 4. A JPEG cut short is refused on upload, and one already saved never stops a PDF.
+
+
+def _both(shop, invoice_id) -> tuple[str, str]:
+    pdf = shop.client.get(f"/api/crm/invoices/{invoice_id}/pdf")
+    assert pdf.status_code == 200, pdf.data[:300]
+    page = shop.client.get(f"/crm/invoices/{invoice_id}/print")
+    assert page.status_code == 200
+    return _pdf_text(pdf.data), _visible_text(page.get_data(as_text=True))
+
+
+def test_a_reprint_keeps_the_gst_and_gst_number_it_was_issued_with(db, shop):
+    settings = _set_up(db, shop)
+    issued = _approved(shop)
+    assert issued["total_tax"] == pytest.approx(20.48)
+
+    # De-registering afterwards rewrites no issued invoice.
+    settings.gst_registered, settings.gst_number = False, None
+    db.commit()
+    for text in _both(shop, issued["id"]):
+        for expected in ("Tax invoice", "GST: 123-456-789", "Total GST 15%", "20.48", "168.98", "15%"):
+            assert expected in text, expected
+
+    # And an invoice issued while not registered stays a plain invoice after registering.
+    plain = _approved(shop)
+    assert plain["total_tax"] == 0
+    settings.gst_registered, settings.gst_number = True, "987-654-321"
+    db.commit()
+    for text in _both(shop, plain["id"]):
+        assert "Tax invoice" not in text and "GST" not in text
+        assert "148.50" in text
+    # The earlier invoice still shows the number it was issued under, not the new one.
+    assert all("123-456-789" in text and "987-654-321" not in text for text in _both(shop, issued["id"]))
+
+
+def test_an_invoice_approved_before_gst_was_kept_still_shows_the_gst_it_charged(db, shop):
+    settings = _set_up(db, shop)
+    issued = _approved(shop)
+    row = db.get(XeroInvoice, UUID(issued["id"]))
+    row.issuer_gst_registered = row.issuer_gst_number = None  # as approved before this revision
+    settings.gst_registered = False
+    db.commit()
+    for text in _both(shop, issued["id"]):
+        assert "Tax invoice" in text and "20.48" in text and "Total GST 15%" in text
+
+
+def test_a_four_place_unit_price_prints_as_saved_and_reconciles(db, shop):
+    _set_up(db, shop)
+    invoice = _draft(shop, lines=[_line(shop, quantity=1000, unit_amount="0.0125", description="Label")])
+    resp = shop.client.post(f"/api/crm/invoices/{invoice['id']}/approve")
+    assert resp.status_code == 200, resp.get_json()
+    for text in _both(shop, invoice["id"]):
+        assert "0.0125" in text and "12.50" in text
+        assert not re.search(r"\b0\.01\b", text), "the price is never rounded to 2 places"
+    # Whole-cent prices still print with 2 places, never 4.
+    for text in _both(shop, _approved(shop)["id"]):
+        assert "45.50" in text and "45.5000" not in text
+
+
+def test_a_line_taller_than_a_page_splits_across_pages_and_keeps_every_word(db, shop):
+    _set_up(db, shop)
+    words = [f"word{i:04d}" for i in range(420)]
+    description = " ".join(words)
+    assert 3700 < len(description) <= 4000
+    invoice = _draft(shop, lines=[_line(shop, quantity=1, unit_amount="10", description=description)])
+    assert shop.client.post(f"/api/crm/invoices/{invoice['id']}/approve").status_code == 200
+
+    resp = shop.client.get(f"/api/crm/invoices/{invoice['id']}/pdf")
+    assert resp.status_code == 200, resp.data[:300]
+    pdf = PdfReader(BytesIO(resp.data))
+    assert len(pdf.pages) >= 2
+    text = _pdf_text(resp.data)
+    assert [w for w in words if w not in text] == []
+
+
+def _truncated_jpeg() -> bytes:
+    """A real JPEG with its final part missing: Pillow's verify() passes it, decoding it fails."""
+    out = BytesIO()
+    Image.effect_noise((240, 80), 64).convert("RGB").save(out, format="JPEG", quality=95)
+    data = out.getvalue()
+    return data[: len(data) * 2 // 3]
+
+
+def test_a_truncated_jpeg_logo_is_refused_and_a_saved_one_never_stops_the_pdf(db, shop):
+    settings = _set_up(db, shop)
+    jpeg = _truncated_jpeg()
+    with Image.open(BytesIO(jpeg)) as image:
+        image.verify()  # the trap: the structural check alone accepts it
+
+    resp = shop.client.put("/api/crm/invoice-settings/logo", data={"logo": (BytesIO(jpeg), "l.jpg")})
+    assert resp.status_code == 400, resp.get_json()
+    assert tuple(_stored_logo(db, shop)) == (None, None)
+
+    # One saved before uploads were fully decoded: the PDF still downloads, without the logo.
+    settings = db.query(SalesInvoiceSettings).filter(SalesInvoiceSettings.org_id == shop.org_id).one()
+    settings.logo, settings.logo_mime = jpeg, "image/jpeg"
+    db.commit()
+    invoice = _approved(shop)
+    resp = shop.client.get(f"/api/crm/invoices/{invoice['id']}/pdf")
+    assert resp.status_code == 200, resp.data[:300]
+    pdf = PdfReader(BytesIO(resp.data))
+    assert not pdf.pages[0].images
+    assert "BZ-" in _pdf_text(resp.data)
