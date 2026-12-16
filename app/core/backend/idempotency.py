@@ -20,6 +20,7 @@ Requests without the header behave exactly as before.
 from __future__ import annotations
 
 import hashlib
+import json
 from functools import wraps
 
 from flask import Response, g, jsonify, make_response, request
@@ -39,8 +40,35 @@ def _row(org_id, key):
     )
 
 
-def _answer(row, payload_hash):
-    if row.payload_hash != payload_hash:
+def _scalars(value):
+    if isinstance(value, dict):
+        for item in value.values():
+            yield from _scalars(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _scalars(item)
+    elif value is not None and not isinstance(value, bool):
+        yield str(value)
+
+
+def _legacy_receipt_names_target(row, route_args: dict) -> bool:
+    """A receipt saved before keys were bound to their record hashed the body alone, so its own hash
+    can't say which record it was for. Replay it only when the response it stored names every one of
+    the route's arguments as a value (a costing lot reply carries its ``inventory_item_id``); a reply
+    that doesn't, or a key now sent for another record, stays a 409."""
+    if not route_args or row.http_status == PENDING:
+        return False
+    if row.payload_hash != hashlib.sha256(request.get_data()).hexdigest():
+        return False
+    try:
+        named = set(_scalars(json.loads(row.response_json)))
+    except ValueError:
+        return False
+    return all(str(value) in named for value in route_args.values())
+
+
+def _answer(row, payload_hash, route_args=None):
+    if row.payload_hash != payload_hash and not _legacy_receipt_names_target(row, route_args or {}):
         return jsonify({"error": "This Idempotency-Key was already used for a different request"}), 409
     if row.http_status == PENDING:
         return jsonify({"error": "That save is still in progress; try again in a moment"}), 409
@@ -76,7 +104,7 @@ def idempotent_write(scope: str):
 
             existing = _row(org_id, key)
             if existing is not None:
-                return _answer(existing, payload_hash)
+                return _answer(existing, payload_hash, kwargs)
             db_session.add(
                 ApiIdempotencyKey(
                     org_id=org_id, key=key, payload_hash=payload_hash, response_json="{}", http_status=PENDING
@@ -86,7 +114,7 @@ def idempotent_write(scope: str):
                 db_session.commit()
             except IntegrityError:  # a parallel retry claimed it first
                 db_session.rollback()
-                return _answer(_row(org_id, key), payload_hash)
+                return _answer(_row(org_id, key), payload_hash, kwargs)
 
             try:
                 response = make_response(view(*args, **kwargs))

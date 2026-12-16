@@ -20,6 +20,7 @@ orgs supported, F10 GST rounded per line.
 from __future__ import annotations
 
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -77,6 +78,17 @@ class InvoiceConflictError(InvoiceError):
     status = 409
 
 
+@contextmanager
+def _returns_conflict():
+    """A return recorded after this action's own check (another connection) is a 409, not a 500."""
+    from app.features.crm.services.sales_traceability_service import ReturnedSaleLineError
+
+    try:
+        yield
+    except ReturnedSaleLineError as exc:
+        raise InvoiceConflictError(str(exc)) from None
+
+
 def sale_key(row_id: UUID) -> str:
     return f"{KEY_PREFIX}{row_id}"
 
@@ -105,10 +117,11 @@ def _decimal(raw: Any, field: str, *, places: int) -> Decimal:
         raise InvoiceError(f"{field} must be a number") from None
     if not value.is_finite():
         raise InvoiceError(f"{field} must be a number")
-    if value != value.quantize(Decimal(1).scaleb(-places)):
-        raise InvoiceError(f"{field} can have at most {places} decimal places")
+    # Size first: quantize raises InvalidOperation (a 500) once the digits pass the context's 28.
     if abs(value) > MAX_AMOUNT:
         raise InvoiceError(f"{field} is too large")
+    if value != value.quantize(Decimal(1).scaleb(-places)):
+        raise InvoiceError(f"{field} can have at most {places} decimal places")
     return value
 
 
@@ -214,12 +227,15 @@ class BizeInvoiceService:
 
     # parsing lines
 
-    def _parse_lines(self, org_id: UUID, rows: Any) -> list[_Line]:
+    def _parse_lines(self, org_id: UUID, rows: Any, invoice: XeroInvoice | None = None) -> list[_Line]:
+        """Validate the lines sent. On an edit (``invoice``), a kept line (its ``id``) that leaves
+        ``gst`` out keeps the GST it was saved with, so a price-only round trip never adds GST."""
         if not isinstance(rows, list) or not rows:
             raise InvoiceError("At least one line item is required")
         if len(rows) > MAX_LINES:
             raise InvoiceError(f"An invoice can have at most {MAX_LINES} lines")
         registered = self._gst_registered(org_id)
+        saved_tax = {row.id: row.tax_type for row in self.lines(org_id, invoice.id)} if invoice is not None else {}
         wanted_ids = set()
         parsed: list[tuple[dict, UUID | None]] = []
         for idx, row in enumerate(rows):
@@ -264,7 +280,10 @@ class BizeInvoiceService:
             unit_amount = _decimal(row.get("unit_amount"), f"line_items[{idx}].unit_amount", places=4)
             if unit_amount < 0:
                 raise InvoiceError(f"line_items[{idx}].unit_amount can't be negative")
-            gst = row.get("gst", True)
+            gst = row.get("gst")
+            if gst is None:
+                line_id = _uuid(row.get("id"), f"line_items[{idx}].id")
+                gst = saved_tax[line_id] != NO_GST if line_id in saved_tax else True
             if not isinstance(gst, bool):
                 raise InvoiceError(f"line_items[{idx}].gst must be true or false")
             # F3: an org that isn't GST registered charges no GST on any line.
@@ -458,7 +477,7 @@ class BizeInvoiceService:
             # A new date can re-match every line (go-live), putting back stock a return already put back.
             raise InvoiceConflictError("Customer returns are recorded against this invoice, so its date can't change")
         if "line_items" in data:
-            lines = self._parse_lines(org_id, data.get("line_items"))
+            lines = self._parse_lines(org_id, data.get("line_items"), invoice)
             if approved:
                 traceability = SalesTraceabilityService(self.db)
                 changed = self._changed_keys(invoice, lines)
@@ -467,13 +486,15 @@ class BizeInvoiceService:
                         "A customer return is recorded against a line you changed. Its product and "
                         "quantity can't change, and it can't be removed."
                     )
-                for key in sorted(changed):
-                    existing = traceability._line_allocations(org_id, invoice.xero_invoice_id, key)
-                    traceability._reverse_allocations(existing, invoice=invoice)
+                with _returns_conflict():
+                    for key in sorted(changed):
+                        existing = traceability._line_allocations(org_id, invoice.xero_invoice_id, key)
+                        traceability._reverse_allocations(existing, invoice=invoice)
             self._write_lines(invoice, lines)
         if approved:
             # The date or lines may have changed: match the invoice again (an unchanged line stays as it is).
-            summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice)
+            with _returns_conflict():
+                summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice)
         invoice.updated_at = utc_now()
         self._emit(
             invoice,
@@ -598,7 +619,8 @@ class BizeInvoiceService:
         invoice.amount_due = Decimal("0")
         self.db.flush()
         # Reconcile sees a sale no longer active and puts its stock back on the batches it came from.
-        summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice)
+        with _returns_conflict():
+            summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice)
         self._emit(invoice, "crm_invoice.voided", actor_id, matching=summary)
         self.db.commit()
         return invoice
