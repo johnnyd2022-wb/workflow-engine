@@ -5,17 +5,25 @@ window.CRMAPI = (function () {
     return document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
   }
 
+  function requestBody(body) {
+    if (body == null) return undefined;
+    if (typeof body === 'string' || body instanceof FormData) return body;
+    return JSON.stringify(body);
+  }
+
   async function request(endpoint, options = {}) {
     const method = (options.method || 'GET').toUpperCase();
     const mutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
-    const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+    // A FormData body (a file upload) lets the browser set the multipart Content-Type and boundary.
+    const multipart = options.body instanceof FormData;
+    const headers = { ...(multipart ? {} : { 'Content-Type': 'application/json' }), ...(options.headers || {}) };
     if (mutating) headers['X-CSRFToken'] = csrfToken();
 
     const res = await fetch(`/api/crm${endpoint}`, {
       ...options,
       method,
       headers,
-      body: options.body != null ? (typeof options.body === 'string' ? options.body : JSON.stringify(options.body)) : undefined,
+      body: requestBody(options.body),
     });
 
     if (!res.ok) {
@@ -133,21 +141,11 @@ window.CRMAPI = (function () {
   // ── Invoice details (who Biz-E invoices are from) ─────────────
   async function getInvoiceSettings() { return request('/invoice-settings'); }
   async function updateInvoiceSettings(data) { return request('/invoice-settings', { method: 'PUT', body: data }); }
-  // The logo goes as multipart, so the browser sets the Content-Type (with its boundary).
+  // The logo goes as multipart: request() leaves the Content-Type to the browser for FormData.
   async function uploadInvoiceLogo(file) {
     const form = new FormData();
     form.append('logo', file);
-    const res = await fetch('/api/crm/invoice-settings/logo', {
-      method: 'PUT', headers: { 'X-CSRFToken': csrfToken() }, body: form, credentials: 'same-origin',
-    });
-    let body = null;
-    try { body = await res.json(); } catch (_) {}
-    if (!res.ok) {
-      const err = new Error((body && (body.error || body.message)) || `HTTP ${res.status}`);
-      err.status = res.status;
-      throw err;
-    }
-    return body;
+    return request('/invoice-settings/logo', { method: 'PUT', body: form });
   }
   async function deleteInvoiceLogo() { return request('/invoice-settings/logo', { method: 'DELETE' }); }
 
