@@ -326,6 +326,21 @@ class SalesTraceabilityService:
             if not self._holds(existing):
                 summary["deferred"] += 1
                 continue
+            # Units a customer already sent back on this line (wb XERO-EDIT-AFTER-RETURN). That
+            # return moved them already, and its record points at the sale line it came off, so
+            # an edit keeps them there: only the rest of the line is put back and taken again.
+            # Counted after reconcile_org locked the line, so a return committed meanwhile is seen.
+            returned = self._returned_by_allocation(org_id, existing)
+            kept = sum(
+                (min(r, parse_stored_quantity_to_decimal(a.quantity)) for a in existing if (r := returned.get(a.id))),
+                Decimal("0"),
+            )
+            if kept and (strategy == "manual" or quantity < kept or not self._same_product(existing, match)):
+                # Xero and the returns disagree (fewer sold than came back, or another product
+                # now), or the owner would have to pick batches for only part of a line. The
+                # line keeps its batches and its returns until someone looks: nothing moves.
+                summary["returned_needs_review"] += 1
+                continue
             if strategy == "manual":
                 # Plan 1.1: the owner picks the batch for each line (see assign_line).
                 # A line already assigned keeps its batches unless its quantity changed.
@@ -334,19 +349,32 @@ class SalesTraceabilityService:
                 summary["awaiting_assignment"] += 1
                 continue
             if existing:
-                self._reverse_allocations(existing, invoice=invoice, contact=contact, sync_job_id=sync_job_id)
+                self._reverse_allocations(
+                    existing,
+                    invoice=invoice,
+                    contact=contact,
+                    sync_job_id=sync_job_id,
+                    returned=returned,
+                    keep_returned=True,
+                )
+            if quantity == kept:
+                # Every unit the line still sells already came back on the sale lines kept.
+                self.db.flush()
+                summary["allocated"] += 1
+                continue
             reference = _line_reference(invoice.xero_invoice_id, line_key)
             try:
                 consumed = self.inventory.consume_final_product_fifo(
                     org_id,
                     match.biz_e_source_output_id,
-                    quantity,
+                    quantity - kept,
                     reference=reference,
                     label=match.biz_e_product_name,
                     sale_context={
                         "product_name": match.biz_e_product_name,
                         "action": "sale",
-                        "quantity_sold": str(quantity),
+                        "quantity_sold": str(quantity - kept),
+                        **({"quantity_already_returned": str(kept)} if kept else {}),
                         "invoice_number": invoice.invoice_number or invoice.xero_invoice_id,
                         "customer_name": contact.name if contact else "Unknown customer",
                         "item_code": line.item_code,
@@ -362,7 +390,17 @@ class SalesTraceabilityService:
                 summary["fractional_quantity" if "whole numbers" in str(exc) else "insufficient_stock"] += 1
                 continue
             review = strategy == "hybrid" and (match.match_type or "exact") != "exact"
-            created = [self._new_allocation(org_id, invoice, line_key, match, row) for row in consumed]
+            # A batch the line kept returned units on takes the new units on that same sale line
+            # (one sale line per batch per invoice line), so its returns still count against it.
+            kept_on = {a.inventory_item_id: a for a in existing if returned.get(a.id)}
+            created = []
+            for row in consumed:
+                held = kept_on.get(UUID(row["inventory_item_id"]))
+                if held is None:
+                    created.append(self._new_allocation(org_id, invoice, line_key, match, row))
+                    continue
+                held.quantity = parse_stored_quantity_to_decimal(held.quantity) + Decimal(row["quantity_consumed"])
+                created.append(held)
             presold = any(a.presold for a in created)
             for allocation in created:
                 if strategy == "hybrid" and (review or presold):
@@ -866,9 +904,16 @@ class SalesTraceabilityService:
         mapping at another output re-matches the line; renaming a product does not. A lot with
         no output id (stock from before outputs were linked) can't be told apart, so a match
         already made on it stands rather than being undone on a guess."""
-        if not existing or any(a.product_mapping_id != mapping.id for a in existing):
+        if not existing:
             return False
         if sum((parse_stored_quantity_to_decimal(row.quantity) for row in existing), Decimal("0")) != quantity:
+            return False
+        return self._same_product(existing, mapping)
+
+    def _same_product(self, existing: list[SalesFifoAllocation], mapping: ProductMapping) -> bool:
+        """These sale lines were made under this mapping, from its workflow output (or from a lot
+        with no output id, which can't be told apart)."""
+        if any(a.product_mapping_id != mapping.id for a in existing):
             return False
         lot_ids = {a.inventory_item_id for a in existing}
         outputs = {
@@ -934,7 +979,12 @@ class SalesTraceabilityService:
         contact: XeroContact | None = None,
         sync_job_id: UUID | None = None,
         returned: dict[UUID, Decimal] | None = None,
+        keep_returned: bool = False,
     ) -> int:
+        """Undo these sale lines, putting back only what the customer still holds (``returned``
+        counts what came back on each). ``keep_returned`` keeps a sale line with returns, cut to
+        the units that came back, so its returns still point at it (an edited line); otherwise
+        it goes (a void)."""
         # A sale made at a tasting or event took nothing from the warehouse; there is nothing
         # to put back, and its record stays.
         allocations = [a for a in allocations if a.tasting_allocation_id is None]
@@ -955,10 +1005,14 @@ class SalesTraceabilityService:
             )
         for allocation in allocations:
             # Only what the customer still has comes back: units already returned moved then.
-            came_back = (returned or {}).get(allocation.id, Decimal("0"))
-            restore = parse_stored_quantity_to_decimal(allocation.quantity) - came_back
+            sold = parse_stored_quantity_to_decimal(allocation.quantity)
+            came_back = min((returned or {}).get(allocation.id, Decimal("0")), sold)
+            restore = sold - came_back
+            if keep_returned and came_back > 0:
+                allocation.quantity = came_back
             if restore <= 0:
-                self.db.delete(allocation)
+                if not (keep_returned and came_back > 0):
+                    self.db.delete(allocation)
                 continue
             self.inventory.reverse_final_product_fifo_consumption(
                 allocation.org_id,
@@ -968,7 +1022,7 @@ class SalesTraceabilityService:
                 sale_context={
                     "product_name": allocation.product_name,
                     "action": "reversal",
-                    "quantity_sold": str(allocation.quantity),
+                    "quantity_sold": str(sold),
                     **({"quantity_already_returned": str(came_back)} if came_back else {}),
                     "invoice_number": (invoice.invoice_number or invoice.xero_invoice_id) if invoice else "",
                     "customer_name": contact.name if contact else "Unknown customer",
@@ -977,7 +1031,8 @@ class SalesTraceabilityService:
                 correlation_id=sync_job_id,
                 commit=False,
             )
-            self.db.delete(allocation)
+            if not (keep_returned and came_back > 0):
+                self.db.delete(allocation)
         self.db.flush()
         return len(allocations)
 
