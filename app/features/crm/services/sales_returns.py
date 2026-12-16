@@ -116,8 +116,8 @@ def _sale_line_for(session: Session, org_id: UUID, note: XeroCreditNote, mapping
                 InventoryItem.source_output_id == mapping.biz_e_source_output_id,
             )
         )
-    # Locked in id order, the order a Xero sync locks every sale line in before it moves any
-    # stock (wb XERO-VOID-AFTER-RETURN): a void either waits for this return and nets it off, or
+    # Locked in id order, the order a Xero sync locks the sale lines it will undo in before it
+    # moves any stock (wb XERO-VOID-AFTER-RETURN): a void either waits for this return and nets it off, or
     # has already removed the line, which the lock then skips. What came back is counted after
     # the lock, so a return committed meanwhile is seen.
     candidates = (

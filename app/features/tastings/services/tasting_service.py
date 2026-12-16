@@ -711,6 +711,9 @@ def _link_invoice_lines(db, org_id, event, lines, sources, links):
     from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 
     sales = SalesTraceabilityService(db)
+    # Every linked line's sale lines, by id, before any batch moves: the order a Xero sync, a
+    # return and a reassignment keep (wb XERO-VOID-AFTER-RETURN), so none waits on another.
+    sales.lock_invoice_lines(org_id, [(invoice_id, line_key) for _, invoice_id, line_key in links])
     totals = {}
     for allocation_id, invoice_id, line_key in links:
         line = lines.get(allocation_id)

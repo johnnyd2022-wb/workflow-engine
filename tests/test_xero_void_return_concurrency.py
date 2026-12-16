@@ -1,10 +1,11 @@
 """wb XERO-VOID-AFTER-RETURN, two connections: a return recorded while a Xero sync voids the sale.
 
 Every path that touches sale lines and batches takes its locks in one order: the credited line,
-then sale lines by id, then batches. A sync takes all the org's sale lines before it moves any
+then sale lines by id, then batches. A sync takes the sale lines it will undo before it moves any
 stock, so a return either finishes first (and the void nets it off) or waits and finds the sale
-line gone. Each test here goes red without that order: the first counts returned units twice,
-the second deadlocks.
+line gone. A batch reassignment takes its line's sale lines first too. Each test here goes red
+without that order: the first counts returned units twice, the second and third deadlock. The
+last guards the other side: sale lines a sync leaves alone are not locked at all.
 """
 
 import threading
@@ -14,7 +15,8 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
+from sqlalchemy.exc import OperationalError
 
 from app.core.db import SessionLocal, engine
 from app.core.db.models.entity_event import EntityEvent
@@ -22,6 +24,7 @@ from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.inventory_movement import InventoryMovement
 from app.core.db.models.inventory_wastage import InventoryWastage
 from app.core.db.models.lot_hold import LotHold
+from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.features.crm.models.product_mapping import ProductMapping
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from app.features.crm.models.sales_return import SalesReturn
@@ -246,3 +249,109 @@ def test_a_return_on_one_invoice_cannot_deadlock_a_sync_voiding_two_invoices_fro
     assert _qty(db, lot_id) == Decimal("10")
     assert db.query(SalesFifoAllocation).filter(SalesFifoAllocation.org_id == org.id).count() == 0
     assert db.query(SalesReturn).filter(SalesReturn.org_id == org.id).count() == 0
+
+
+@pytest.mark.parametrize("voided", [("xi-move-b",), ("xi-move-a", "xi-move-b")], ids=["other-sale", "both-sales"])
+def test_reassigning_a_sale_to_its_batch_cannot_deadlock_a_sync_voiding_sales_from_it(db, org, monkeypatch, voided):
+    """Codex's repro on !851 (1f209547): two approved invoices sold from one batch. The owner
+    reassigns A's batch and is paused once its reversal holds the batch row, before A's sale line
+    is deleted. An incremental sync then voids B. Locking every sale line of the org up front, the
+    sync held A's line and waited for the batch while the reassignment waited on A's line:
+    Postgres aborted one. Now the reassignment holds A's line before the batch, and the sync locks
+    only B's. When the sync voids A as well, it waits on A's line; the reassignment commits a new
+    sale line the sync never locked, so that void is left for the next sync rather than locked
+    after a batch."""
+    _connect(db, org.id)
+    (lot_id,) = _batches(db, org.id, 10)
+    _fake_xero(monkeypatch, [_sale("xi-move-a", "AUTHORISED", 3), _sale("xi-move-b", "AUTHORISED", 3)])
+    result = XeroSyncService(db).full_sync(org.id, triggered_by="test")
+    assert not result.errors, result.errors
+    assert _qty(db, lot_id) == Decimal("4")
+    db.commit()
+
+    paused = threading.Event()
+    go_on = threading.Event()
+    marker = threading.local()
+    reverse = InventoryRepository.reverse_final_product_fifo_consumption
+
+    def pausing(self, *args, **kw):
+        moved = reverse(self, *args, **kw)
+        if getattr(marker, "reassigning", False) and not paused.is_set():
+            paused.set()  # the batch row is now held by the reassignment
+            go_on.wait(WAIT)
+        return moved
+
+    monkeypatch.setattr(InventoryRepository, "reverse_final_product_fifo_consumption", pausing)
+
+    def reassign(session):
+        marker.reassigning = True
+        return SalesTraceabilityService(session).assign_line(
+            org.id, "xi-move-a", "xi-move-a-line", [{"inventory_item_id": str(lot_id), "quantity": "3"}]
+        )
+
+    reassigning, reassigned = _in_thread(reassign)
+    assert paused.wait(WAIT)
+
+    _fake_xero(monkeypatch, [_sale(invoice_id, "VOIDED", 3) for invoice_id in voided])
+    sync, synced = _in_thread(lambda s: XeroSyncService(s).incremental_sync(org.id, triggered_by="test"))
+    _until_blocked_or_done(sync)
+    go_on.set()
+    reassigning.join(WAIT)
+    sync.join(WAIT)
+    assert not reassigning.is_alive() and not sync.is_alive()
+
+    assert "error" not in reassigned, reassigned
+    assert "error" not in synced, synced
+    assert not synced["value"].errors, synced["value"].errors
+    assert _qty(db, lot_id) == Decimal("7")  # A still holds 3; B's 3 came back
+    left = db.query(SalesFifoAllocation).filter(SalesFifoAllocation.org_id == org.id).all()
+    assert [(a.xero_invoice_id, a.quantity) for a in left] == [("xi-move-a", 3)]
+    if "xi-move-a" in voided:
+        # The next sync voids A's new sale line too: every unit is back.
+        SalesTraceabilityService(db).reconcile_org(org.id)
+        db.commit()
+        assert _qty(db, lot_id) == Decimal("10")
+        assert db.query(SalesFifoAllocation).filter(SalesFifoAllocation.org_id == org.id).count() == 0
+
+
+def test_a_sync_locks_only_the_sale_lines_it_changes(db, org, monkeypatch):
+    """Review on !851: an hourly sync reconciles the whole invoice history, and locking every sale
+    line held up unrelated returns for seconds on a large org. While a sync that voids one invoice
+    is still open, the other invoices' sale lines can be locked by anyone; the voided one can't."""
+    _connect(db, org.id)
+    (lot_id,) = _batches(db, org.id, 30)
+    kept = [f"xi-kept-{n}" for n in range(20)]
+    _fake_xero(monkeypatch, [_sale(i, "AUTHORISED", 1) for i in [*kept, "xi-gone"]])
+    result = XeroSyncService(db).full_sync(org.id, triggered_by="test")
+    assert not result.errors, result.errors
+    assert _qty(db, lot_id) == Decimal("9")
+    gone = (
+        db.query(SalesFifoAllocation.id)
+        .filter(SalesFifoAllocation.org_id == org.id, SalesFifoAllocation.xero_invoice_id == "xi-gone")
+        .scalar()
+    )
+    db.commit()
+
+    db.query(XeroInvoice).filter(
+        XeroInvoice.org_id == org.id, XeroInvoice.xero_invoice_id == "xi-gone"
+    ).one().status = "VOIDED"
+    db.flush()
+    summary = SalesTraceabilityService(db).reconcile_org(org.id)  # left open: its locks are held
+    assert summary.get("reversed") == 1
+    assert "deferred" not in summary
+
+    table = SalesFifoAllocation.__table__
+    others = select(table.c.id).where(table.c.org_id == org.id, table.c.xero_invoice_id != "xi-gone")
+    voided = select(table.c.id).where(table.c.id == gone)
+
+    def lock_now(statement) -> int:
+        with engine.connect() as conn:
+            try:
+                return len(conn.execute(statement.with_for_update(nowait=True)).all())
+            finally:
+                conn.rollback()
+
+    assert lock_now(others) == len(kept)
+    with pytest.raises(OperationalError, match="could not obtain lock"):
+        lock_now(voided)
+    db.rollback()
