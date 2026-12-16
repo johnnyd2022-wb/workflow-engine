@@ -34,6 +34,19 @@ class SaleLinesChangedError(ValueError):
 _LOCK_ATTEMPTS = 3
 
 
+def require_held(allocations, held: set[UUID]) -> None:
+    """Refuse to move stock for a sale line this writer didn't lock first.
+
+    A writer reads the rows it will undo after its lock returns. Another writer can commit a new
+    sale line in between (the first one on a line that had none, so the lock set was empty and
+    stable). Undoing that row would take its batch before its sale line, the order every other
+    writer avoids, and can deadlock (wb XERO-VOID-AFTER-RETURN). Nothing has moved yet, so the
+    caller rolls back and the person tries again.
+    """
+    if any(a.id not in held for a in allocations):
+        raise SaleLinesChangedError("This sale changed while it was being saved. Try again.")
+
+
 def lock_sale_lines_stably(service: SalesTraceabilityService, org_id: UUID, current) -> set[UUID]:
     """Lock the sale lines ``current()`` names, in id order, and make sure they are all of them.
 
@@ -832,15 +845,17 @@ class SalesTraceabilityService:
         self, org_id: UUID, invoice_id: str, line_key: str, *, lock: bool = False
     ) -> list[SalesFifoAllocation]:
         """The line's sale lines, oldest first. ``lock`` takes them ``FOR UPDATE`` in id order, as
-        a writer must before it moves stock (sale lines by id, then batches)."""
+        a writer must before it moves stock (sale lines by id, then batches), and refuses with
+        ``SaleLinesChangedError`` if the rows read afterwards include one it didn't lock."""
         query = self.db.query(SalesFifoAllocation).filter(
             SalesFifoAllocation.org_id == org_id,
             SalesFifoAllocation.xero_invoice_id == invoice_id,
             SalesFifoAllocation.xero_line_key == line_key,
         )
-        if lock:
-            self.lock_invoice_lines(org_id, [(invoice_id, line_key)])
+        held = self.lock_invoice_lines(org_id, [(invoice_id, line_key)]) if lock else None
         rows = query.populate_existing().all()
+        if held is not None:
+            require_held(rows, held)
         return sorted(rows, key=lambda a: (a.created_at, a.id))
 
     def _matches_existing(

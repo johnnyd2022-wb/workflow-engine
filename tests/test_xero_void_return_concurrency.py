@@ -397,3 +397,93 @@ def test_two_reassignments_of_one_line_at_once_leave_it_on_one_set_of_batches(db
     left = db.query(SalesFifoAllocation).filter(SalesFifoAllocation.org_id == org.id).all()
     assert [(a.xero_invoice_id, a.quantity) for a in left] == [("xi-twice", 3)]
     assert _qty(db, lot_id) == Decimal("7")
+
+
+def test_assigning_a_line_first_allocated_while_it_locks_refuses_rather_than_deadlock(db, org, monkeypatch):
+    """Codex's repro on !851 (6d8fa8cd): the line starts with no sale lines. Assignment B locks
+    the empty set, then assignment A commits the line's first sale line. B's final read picked
+    up A's row, which B never locked, and reversed it, taking the batch first. A resaleable return
+    against A's row locked it and waited for the batch; B's delete waited for the return:
+    PostgreSQL aborted one (40P01). B now sees a row it doesn't hold and refuses (retryable, no
+    stock touched), so the return goes through."""
+    from app.features.crm.services.sales_traceability_service import SaleLinesChangedError
+
+    _connect(db, org.id)
+    (lot_id,) = _batches(db, org.id, 10)
+    _fake_xero(monkeypatch, [_sale("xi-first", "AUTHORISED", 3)])
+    result = XeroSyncService(db).full_sync(org.id, triggered_by="test")
+    assert not result.errors, result.errors
+    service = SalesTraceabilityService(db)
+    service._reverse_allocations(service._line_allocations(org.id, "xi-first", "xi-first-line", lock=True))
+    db.commit()
+    assert _qty(db, lot_id) == Decimal("10")
+    assert db.query(SalesFifoAllocation).filter(SalesFifoAllocation.org_id == org.id).count() == 0
+
+    marker = threading.local()
+    b_locked, go_b = threading.Event(), threading.Event()
+    b_holds_batch, b_delete = threading.Event(), threading.Event()
+    lock_lines = SalesTraceabilityService.lock_invoice_lines
+    reverse = InventoryRepository.reverse_final_product_fifo_consumption
+
+    def pausing_lock(self, *args, **kw):
+        held = lock_lines(self, *args, **kw)
+        if getattr(marker, "b", False) and not b_locked.is_set():
+            assert held == set()  # nothing to lock yet
+            b_locked.set()
+            go_b.wait(WAIT)
+        return held
+
+    def pausing_reverse(self, *args, **kw):
+        moved = reverse(self, *args, **kw)
+        if getattr(marker, "b", False):
+            b_holds_batch.set()  # the batch row is now held by B
+            b_delete.wait(WAIT)
+        return moved
+
+    monkeypatch.setattr(SalesTraceabilityService, "lock_invoice_lines", pausing_lock)
+    monkeypatch.setattr(InventoryRepository, "reverse_final_product_fifo_consumption", pausing_reverse)
+    picks = [{"inventory_item_id": str(lot_id), "quantity": "3"}]
+
+    def assign_b(session):
+        marker.b = True
+        return SalesTraceabilityService(session).assign_line(org.id, "xi-first", "xi-first-line", picks)
+
+    b, b_done = _in_thread(assign_b)
+    assert b_locked.wait(WAIT)
+    a, a_done = _in_thread(
+        lambda s: SalesTraceabilityService(s).assign_line(org.id, "xi-first", "xi-first-line", picks)
+    )
+    a.join(WAIT)
+    assert not a.is_alive() and "error" not in a_done, a_done
+    db.expire_all()
+    (a_row,) = db.query(SalesFifoAllocation.id).filter(SalesFifoAllocation.org_id == org.id).all()
+    db.commit()
+
+    go_b.set()
+    deadline = time.monotonic() + WAIT
+    while b.is_alive() and not b_holds_batch.is_set() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    returning, returned = _in_thread(
+        lambda s: sales_returns.record_return(
+            s,
+            org.id,
+            None,
+            condition="resaleable",
+            quantity="1",
+            received_on=date(2026, 10, 21),
+            allocation_id=a_row[0],
+        )
+    )
+    _until_blocked_or_done(returning)
+    b_delete.set()
+    b.join(WAIT)
+    returning.join(WAIT)
+    assert not b.is_alive() and not returning.is_alive()
+
+    assert not b_holds_batch.is_set(), ("B moved stock on a sale line it never locked", b_done, returned)
+    assert isinstance(b_done.get("error"), SaleLinesChangedError), b_done
+    assert "error" not in returned, returned
+    db.expire_all()
+    assert _qty(db, lot_id) == Decimal("8")  # A took 3, one came back resaleable
+    left = db.query(SalesFifoAllocation).filter(SalesFifoAllocation.org_id == org.id).all()
+    assert [a.id for a in left] == [a_row[0]]
