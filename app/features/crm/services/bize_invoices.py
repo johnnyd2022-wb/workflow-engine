@@ -367,7 +367,11 @@ class BizeInvoiceService:
         invoice.total = money(sub_total + total_tax)
         paid = Decimal(str(invoice.amount_paid or 0))
         invoice.amount_paid = paid
-        invoice.amount_due = money(invoice.total - paid)
+        # Approved credit notes come off what is owed (SALES-NX-CREDITS); a draft invoice has none.
+        from app.features.crm.services.bize_credit_notes import credited_total
+
+        credited = credited_total(self.db, invoice.org_id, invoice.id) if invoice.status != "DRAFT" else Decimal("0")
+        invoice.amount_due = money(max(invoice.total - paid - credited, Decimal("0")))
 
     def _default_due_date(self, org_id: UUID, contact: XeroContact | None, invoice_date: date) -> date | None:
         from app.features.crm.services.crm_service import _suggest_due_date_from_terms
@@ -455,10 +459,13 @@ class BizeInvoiceService:
             raise InvoiceConflictError("A paid or void invoice can't be edited")
         if (invoice.status == "AUTHORISED") != approved:
             raise InvoiceConflictError("This invoice changed while you were editing it. Reload it and try again.")
+        credited = approved and self._has_active_credit(invoice)
         if "contact_id" in data:
             new_contact = _uuid(data.get("contact_id"), "contact_id")
             if new_contact is None:
                 raise InvoiceError("contact_id is required")
+            if credited and new_contact != invoice.contact_id:
+                raise InvoiceConflictError(self.CREDITED)
             invoice.contact_id = self._contact(org_id, new_contact).id
         original_date = invoice.date
         if "invoice_date" in data:
@@ -471,6 +478,8 @@ class BizeInvoiceService:
             invoice.reference = _text(data.get("reference"), "reference", 255)
         if invoice.due_date is not None and invoice.date is not None and invoice.due_date < invoice.date:
             raise InvoiceError("due_date can't be before invoice_date")
+        if credited and "invoice_date" in data and invoice.date != original_date:
+            raise InvoiceConflictError(self.CREDITED)
         summary: dict = {}
         returned = self._returned_keys(invoice) if approved else set()
         if returned and "invoice_date" in data and invoice.date != original_date:
@@ -478,6 +487,8 @@ class BizeInvoiceService:
             raise InvoiceConflictError("Customer returns are recorded against this invoice, so its date can't change")
         if "line_items" in data:
             lines = self._parse_lines(org_id, data.get("line_items"), invoice)
+            if credited and self._lines_differ(invoice, lines):
+                raise InvoiceConflictError(self.CREDITED)
             if approved:
                 traceability = SalesTraceabilityService(self.db)
                 changed = self._changed_keys(invoice, lines)
@@ -505,6 +516,32 @@ class BizeInvoiceService:
         )
         self.db.commit()
         return invoice, summary
+
+    # An approved credit note is measured against the invoice as it was credited: its customer, date,
+    # lines and total. Reference and due date still edit (decision 3); the rest waits for the credit
+    # note to be voided (SALES-NX-CREDITS).
+    CREDITED = (
+        "A credit note is approved against this invoice, so its customer, date and lines can't change. "
+        "Void the credit note first."
+    )
+
+    def _has_active_credit(self, invoice: XeroInvoice) -> bool:
+        from app.features.crm.services.bize_credit_notes import has_active_credit
+
+        return has_active_credit(self.db, invoice.org_id, invoice.id)
+
+    def _lines_differ(self, invoice: XeroInvoice, lines: list[_Line]) -> bool:
+        """Whether ``lines`` adds, removes or changes the product, quantity, price or GST of any line."""
+        stored = {row.id: row for row in self.lines(invoice.org_id, invoice.id)}
+        if any(line.id is None for line in lines) or {line.id for line in lines} != set(stored):
+            return True
+        return any(
+            stored[line.id].product_mapping_id != line.product_mapping_id
+            or Decimal(str(stored[line.id].quantity)) != line.quantity
+            or Decimal(str(stored[line.id].unit_amount)) != line.unit_amount
+            or (stored[line.id].tax_type or NO_GST) != line.tax_type
+            for line in lines
+        )
 
     def _changed_keys(self, invoice: XeroInvoice, lines: list[_Line]) -> set[str]:
         """Keys of stored lines that ``lines`` removes or changes the product or quantity of."""
@@ -611,6 +648,9 @@ class BizeInvoiceService:
             raise InvoiceConflictError("A draft isn't issued yet. Delete it instead.")
         if invoice.status != "AUTHORISED" or Decimal(str(invoice.amount_paid or 0)) != 0:
             raise InvoiceConflictError("A paid invoice can't be voided. Issue a credit note instead.")
+        if self._has_active_credit(invoice):
+            # A credit note counts against this sale: voiding it too would take the credit off twice.
+            raise InvoiceConflictError("A credit note is approved against this invoice. Void the credit note first.")
         if self._returned_keys(invoice):
             # Voiding puts every sold unit back on its batch; the returned ones are back already.
             raise InvoiceConflictError("Customer returns are recorded against this invoice, so it can't be voided")
@@ -638,8 +678,12 @@ class BizeInvoiceService:
             raise InvoiceConflictError("Only an approved invoice can be marked paid")
         if invoice.date is not None and paid_on < invoice.date:
             raise InvoiceError("paid_on can't be before the invoice date")
+        from app.features.crm.services.bize_credit_notes import credited_total
+
         invoice.status = "PAID"
-        invoice.amount_paid = money(Decimal(str(invoice.total)))
+        # Paid in full: the total less what approved credit notes took off it (SALES-NX-CREDITS).
+        credited = credited_total(self.db, org_id, invoice.id)
+        invoice.amount_paid = money(max(Decimal(str(invoice.total)) - credited, Decimal("0")))
         invoice.amount_due = Decimal("0")
         invoice.fully_paid_on_date = paid_on
         invoice.paid_marked_at = utc_now()
@@ -715,15 +759,49 @@ class BizeInvoiceService:
                 if isinstance(start, bool) or not isinstance(start, int) or not 1 <= start <= 99_999_999:
                     raise InvoiceError("next_number must be a whole number from 1")
                 settings.next_number = start
+        self._update_credit_note_numbering(org_id, settings, data)
         if settings.gst_registered and not settings.gst_number:
             raise InvoiceError("A GST registered business needs its GST number")
         settings.updated_at = utc_now()
         self.db.commit()
         return settings
 
+    def _update_credit_note_numbering(self, org_id: UUID, settings: SalesInvoiceSettings, data: dict) -> None:
+        """Credit notes number from their own sequence (F2: ``CN-``), locked as invoices' is once one
+        is approved."""
+        if not {"credit_note_prefix", "next_credit_note_number"} & set(data):
+            return
+        from app.features.crm.models.xero_credit_note import XeroCreditNote
+
+        issued = (
+            self.db.query(func.count(XeroCreditNote.id))
+            .filter(
+                XeroCreditNote.org_id == org_id,
+                XeroCreditNote.source == SOURCE,
+                XeroCreditNote.number.isnot(None),
+            )
+            .scalar()
+        )
+        changing = ("credit_note_prefix" in data and data.get("credit_note_prefix") != settings.credit_note_prefix) or (
+            "next_credit_note_number" in data
+            and data.get("next_credit_note_number") != settings.next_credit_note_number
+        )
+        if issued and changing:
+            raise InvoiceConflictError("Credit note numbering can't change once a credit note has been approved")
+        if "credit_note_prefix" in data:
+            prefix = data.get("credit_note_prefix")
+            if not isinstance(prefix, str) or len(prefix) > 10 or not all(ch.isalnum() or ch in "-/_" for ch in prefix):
+                raise InvoiceError("credit_note_prefix must be up to 10 letters, digits, '-', '/' or '_'")
+            settings.credit_note_prefix = prefix
+        if "next_credit_note_number" in data:
+            start = data.get("next_credit_note_number")
+            if isinstance(start, bool) or not isinstance(start, int) or not 1 <= start <= 99_999_999:
+                raise InvoiceError("next_credit_note_number must be a whole number from 1")
+            settings.next_credit_note_number = start
+
 
 def serialise_settings(settings: SalesInvoiceSettings | None) -> dict:
-    from app.features.crm.models.sales_invoice import DEFAULT_NUMBER_PREFIX, FIRST_NUMBER
+    from app.features.crm.models.sales_invoice import DEFAULT_CREDIT_NOTE_PREFIX, DEFAULT_NUMBER_PREFIX, FIRST_NUMBER
 
     if settings is None:
         return {
@@ -740,6 +818,9 @@ def serialise_settings(settings: SalesInvoiceSettings | None) -> dict:
             "number_prefix": DEFAULT_NUMBER_PREFIX,
             "next_number": FIRST_NUMBER,
             "next_invoice_number": format_invoice_number(DEFAULT_NUMBER_PREFIX, FIRST_NUMBER),
+            "credit_note_prefix": DEFAULT_CREDIT_NOTE_PREFIX,
+            "next_credit_note_number": FIRST_NUMBER,
+            "next_credit_note": format_invoice_number(DEFAULT_CREDIT_NOTE_PREFIX, FIRST_NUMBER),
             "default_due_days": None,
             "has_logo": False,
             "ready_to_approve": False,
@@ -763,6 +844,9 @@ def serialise_settings(settings: SalesInvoiceSettings | None) -> dict:
         "number_prefix": settings.number_prefix,
         "next_number": settings.next_number,
         "next_invoice_number": format_invoice_number(settings.number_prefix, settings.next_number),
+        "credit_note_prefix": settings.credit_note_prefix,
+        "next_credit_note_number": settings.next_credit_note_number,
+        "next_credit_note": format_invoice_number(settings.credit_note_prefix, settings.next_credit_note_number),
         "default_due_days": settings.default_due_days,
         "has_logo": settings.logo is not None,
         "ready_to_approve": ready,

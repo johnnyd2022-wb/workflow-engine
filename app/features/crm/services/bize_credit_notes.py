@@ -1,0 +1,586 @@
+"""Credit notes issued in Biz-E against Biz-E invoices (spec .agents/specs/sales_without_xero.md,
+"Credit notes", SALES-NX-CREDITS, AC13).
+
+A Biz-E credit note is a ``xero_credit_notes`` row with ``source = 'bize'`` and the permanent key
+``'bize:<id>'``, so it reaches every Sales figure through the path a Xero credit note already takes:
+
+* money: ``raw_fields`` carries the same ``sub_total`` / ``total_tax`` / per-line snapshot the Xero sync
+  stores, so ``RevenueTotal`` and ``LineRevenue`` take its ex-GST amount off the period it is dated in;
+* goods: each line naming a product is listed by ``credit_note_returns.pending`` and the physical return
+  is recorded through ``sales_returns.record_return``, which alone moves stock, once per unit (a credit
+  note never moves stock itself; docs/returns-and-credits.md). ``allocated_invoice_ids`` holds the
+  credited invoice's sale key, so the return goes back onto the batch that invoice line was sold from.
+
+Lifecycle::
+
+    DRAFT --approve--> AUTHORISED --void--> VOIDED
+      |  (edit)
+    delete
+
+Approving numbers it from its own gapless sequence (``CN-0001``, F2) and needs
+``sales.invoice.approve``, as approving an invoice does (decision 7). The credit allowed on an invoice
+is its total less the credit notes already approved against it (G7, 400). Biz-E credit notes are never
+sent to Xero, and the Xero sync never reads or writes them (decision 1).
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from datetime import date, timedelta
+from decimal import Decimal
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+from app.core.backend.event_writer import EventWriter
+from app.core.utils.time import utc_now
+from app.features.crm.models.sales_invoice import SalesInvoiceSettings, format_invoice_number
+from app.features.crm.models.xero_credit_note import XeroCreditNote
+from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
+from app.features.crm.models.xero_invoice import XeroInvoice
+from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
+from app.features.crm.sales_calendar import sales_today
+from app.features.crm.services.bize_invoices import (
+    GST,
+    KEY_PREFIX,
+    MAX_INVOICE_TOTAL,
+    MAX_LINE_TOTAL,
+    MAX_LINES,
+    NO_GST,
+    SOURCE,
+    InvoiceConflictError,
+    InvoiceError,
+    InvoiceNotFoundError,
+    _date,
+    _decimal,
+    _text,
+    _uuid,
+    line_amounts,
+    money,
+)
+from app.observability import get_logger, start_span
+
+logger = get_logger(__name__)
+
+ACTIVE = ("AUTHORISED", "PAID")  # the statuses every Sales figure counts, as for Xero's notes
+CREDIT_TYPE = "ACCRECCREDIT"  # Xero's type for a sales credit note; kept in raw_fields as the sync does
+
+
+def credited_total(db: Session, org_id: UUID, invoice_id: UUID) -> Decimal:
+    """GST-inclusive total of the approved Biz-E credit notes against one invoice."""
+    total = (
+        db.query(func.coalesce(func.sum(XeroCreditNote.total), 0))
+        .filter(
+            XeroCreditNote.org_id == org_id,
+            XeroCreditNote.source == SOURCE,
+            XeroCreditNote.invoice_id == invoice_id,
+            XeroCreditNote.status.in_(ACTIVE),
+        )
+        .scalar()
+    )
+    return money(Decimal(str(total or 0)))
+
+
+def has_active_credit(db: Session, org_id: UUID, invoice_id: UUID) -> bool:
+    return (
+        db.query(XeroCreditNote.id)
+        .filter(
+            XeroCreditNote.org_id == org_id,
+            XeroCreditNote.source == SOURCE,
+            XeroCreditNote.invoice_id == invoice_id,
+            XeroCreditNote.status.in_(ACTIVE),
+        )
+        .first()
+        is not None
+    )
+
+
+def refresh_amount_due(db: Session, invoice: XeroInvoice) -> None:
+    """An approved, unpaid invoice is owed its total less what was paid and credited. A paid one is
+    settled (decision 4): a credit on it is a refund made outside Biz-E, and it stays at nothing due."""
+    if invoice.status != "AUTHORISED":
+        return
+    paid = Decimal(str(invoice.amount_paid or 0))
+    due = Decimal(str(invoice.total or 0)) - paid - credited_total(db, invoice.org_id, invoice.id)
+    invoice.amount_due = money(max(due, Decimal("0")))
+
+
+@dataclass
+class _CreditLine:
+    description: str
+    quantity: Decimal
+    unit_amount: Decimal
+    tax_type: str
+    product_mapping_id: UUID | None
+
+
+class BizeCreditNoteService:
+    def __init__(self, db: Session):
+        self.db = db
+
+    # lookups
+
+    def _invoice(self, org_id: UUID, invoice_id: UUID, *, lock: bool = False) -> XeroInvoice:
+        query = self.db.query(XeroInvoice).filter(XeroInvoice.org_id == org_id, XeroInvoice.id == invoice_id)
+        if lock:
+            query = query.with_for_update().populate_existing()
+        invoice = query.one_or_none()
+        if invoice is None:
+            logger.warning("access_denied", org_id=str(org_id), ref_kind="invoice_id", ref_id=str(invoice_id))
+            raise InvoiceNotFoundError("Invoice not found")
+        if invoice.source != SOURCE:
+            raise InvoiceConflictError("This invoice is managed in Xero. Credit it there.")
+        return invoice
+
+    def _note(self, org_id: UUID, note_id: UUID, *, lock: bool = False) -> XeroCreditNote:
+        query = self.db.query(XeroCreditNote).filter(XeroCreditNote.org_id == org_id, XeroCreditNote.id == note_id)
+        if lock:
+            query = query.with_for_update().populate_existing()
+        note = query.one_or_none()
+        if note is None:
+            logger.warning("access_denied", org_id=str(org_id), ref_kind="credit_note_id", ref_id=str(note_id))
+            raise InvoiceNotFoundError("Credit note not found")
+        if note.source != SOURCE:
+            raise InvoiceConflictError("This credit note is managed in Xero. Change it there.")
+        return note
+
+    def lines(self, org_id: UUID, note_id: UUID) -> list[XeroCreditNoteLine]:
+        return (
+            self.db.query(XeroCreditNoteLine)
+            .filter(
+                XeroCreditNoteLine.org_id == org_id,
+                XeroCreditNoteLine.credit_note_id == note_id,
+                XeroCreditNoteLine.is_current.is_(True),
+            )
+            .order_by(XeroCreditNoteLine.created_at.asc(), XeroCreditNoteLine.id.asc())
+            .all()
+        )
+
+    def for_invoice(self, org_id: UUID, invoice_id: UUID) -> list[XeroCreditNote]:
+        self._invoice(org_id, invoice_id)
+        return (
+            self.db.query(XeroCreditNote)
+            .filter(
+                XeroCreditNote.org_id == org_id,
+                XeroCreditNote.source == SOURCE,
+                XeroCreditNote.invoice_id == invoice_id,
+            )
+            .order_by(XeroCreditNote.created_at.asc(), XeroCreditNote.id.asc())
+            .all()
+        )
+
+    def _settings(self, org_id: UUID, *, lock: bool = False) -> SalesInvoiceSettings | None:
+        query = self.db.query(SalesInvoiceSettings).filter(SalesInvoiceSettings.org_id == org_id)
+        if lock:
+            query = query.with_for_update().populate_existing()
+        return query.one_or_none()
+
+    @staticmethod
+    def _creditable(invoice: XeroInvoice) -> None:
+        if invoice.status not in ACTIVE:
+            raise InvoiceConflictError("Only an approved or paid invoice can be credited")
+
+    # parsing
+
+    def _invoice_products(self, invoice: XeroInvoice) -> dict[UUID, tuple[Decimal, str, str]]:
+        """Each product on the invoice: ``(quantity sold, its description, its GST)``."""
+        out: dict[UUID, tuple[Decimal, str, str]] = {}
+        rows = (
+            self.db.query(XeroInvoiceLineItem)
+            .filter(
+                XeroInvoiceLineItem.org_id == invoice.org_id,
+                XeroInvoiceLineItem.invoice_id == invoice.id,
+                XeroInvoiceLineItem.product_mapping_id.isnot(None),
+            )
+            .order_by(XeroInvoiceLineItem.created_at.asc(), XeroInvoiceLineItem.id.asc())
+            .all()
+        )
+        for row in rows:
+            qty = Decimal(str(row.quantity or 0))
+            if row.product_mapping_id in out:
+                sold, description, tax_type = out[row.product_mapping_id]
+                out[row.product_mapping_id] = (sold + qty, description, tax_type)
+            else:
+                out[row.product_mapping_id] = (qty, row.description or "", row.tax_type or NO_GST)
+        return out
+
+    def _parse_lines(self, invoice: XeroInvoice, rows: Any) -> list[_CreditLine]:
+        if not isinstance(rows, list) or not rows:
+            raise InvoiceError("At least one line item is required")
+        if len(rows) > MAX_LINES:
+            raise InvoiceError(f"A credit note can have at most {MAX_LINES} lines")
+        settings = self._settings(invoice.org_id)
+        registered = None if settings is None else settings.gst_registered
+        products = self._invoice_products(invoice)
+        out: list[_CreditLine] = []
+        for idx, row in enumerate(rows):
+            if not isinstance(row, dict):
+                raise InvoiceError(f"line_items[{idx}] must be an object")
+            mapping_id = _uuid(row.get("product_mapping_id"), f"line_items[{idx}].product_mapping_id")
+            product = None
+            if mapping_id is not None:
+                product = products.get(mapping_id)
+                if product is None:
+                    # Another org's product, or one this invoice didn't sell: never say which.
+                    logger.warning(
+                        "access_denied",
+                        org_id=str(invoice.org_id),
+                        ref_kind="product_mapping_id",
+                        ref_id=str(mapping_id),
+                    )
+                    raise InvoiceError(f"line_items[{idx}]: that product isn't on the invoice")
+            description = _text(row.get("description"), f"line_items[{idx}].description", 4000)
+            if description is None and product is not None:
+                description = product[1]
+            if description is None:
+                raise InvoiceError(f"line_items[{idx}].description is required")
+            quantity = _decimal(row.get("quantity"), f"line_items[{idx}].quantity", places=4)
+            if quantity <= 0:
+                raise InvoiceError(f"line_items[{idx}].quantity must be > 0")
+            unit_amount = _decimal(row.get("unit_amount"), f"line_items[{idx}].unit_amount", places=4)
+            if unit_amount < 0:
+                raise InvoiceError(f"line_items[{idx}].unit_amount can't be negative")
+            gst = row.get("gst")
+            if gst is None:
+                # A product credits at the GST it was sold at; any other line has GST (decision 2).
+                gst = product[2] != NO_GST if product is not None else True
+            if not isinstance(gst, bool):
+                raise InvoiceError(f"line_items[{idx}].gst must be true or false")
+            tax_type = GST if gst and registered is not False else NO_GST  # F3
+            if sum(line_amounts(quantity, unit_amount, GST)) > MAX_LINE_TOTAL:
+                raise InvoiceError(f"line_items[{idx}]: quantity times unit price is too large")
+            out.append(_CreditLine(description, quantity, unit_amount, tax_type, mapping_id))
+        if sum((sum(line_amounts(ln.quantity, ln.unit_amount, GST)) for ln in out), Decimal("0")) > MAX_INVOICE_TOTAL:
+            raise InvoiceError("The credit note total is too large")
+        return out
+
+    # the limits (G7)
+
+    def _check_limits(self, invoice: XeroInvoice, lines: list[_CreditLine], total: Decimal):
+        """Credit on an invoice can't pass its total less the approved credits already against it, and a
+        product can't be credited for more units than the invoice sold of it (counting earlier credits):
+        each credited unit is a return the user may record, and it can only come back once. Only a
+        draft is checked, and a draft never counts among the earlier credits."""
+        earlier = credited_total(self.db, invoice.org_id, invoice.id)
+        left = money(Decimal(str(invoice.total or 0)) - earlier)
+        if total <= 0:
+            raise InvoiceError("A credit note must credit more than nothing")
+        if total > left:
+            raise InvoiceError(
+                f"Credit can't exceed the invoice total less earlier credits: {max(left, Decimal('0')):.2f} is left"
+            )
+        wanted: dict[UUID, Decimal] = {}
+        for line in lines:
+            if line.product_mapping_id is not None:
+                wanted[line.product_mapping_id] = wanted.get(line.product_mapping_id, Decimal("0")) + line.quantity
+        if not wanted:
+            return
+        credited = dict(
+            self.db.query(XeroCreditNoteLine.product_mapping_id, func.sum(XeroCreditNoteLine.quantity))
+            .join(
+                XeroCreditNote,
+                (XeroCreditNote.org_id == XeroCreditNoteLine.org_id)
+                & (XeroCreditNote.id == XeroCreditNoteLine.credit_note_id),
+            )
+            .filter(
+                XeroCreditNote.org_id == invoice.org_id,
+                XeroCreditNote.source == SOURCE,
+                XeroCreditNote.invoice_id == invoice.id,
+                XeroCreditNote.status.in_(ACTIVE),
+                XeroCreditNoteLine.is_current.is_(True),
+                XeroCreditNoteLine.product_mapping_id.in_(list(wanted)),
+            )
+            .group_by(XeroCreditNoteLine.product_mapping_id)
+            .all()
+        )
+        products = self._invoice_products(invoice)
+        for mapping_id, qty in wanted.items():
+            sold, description, _tax = products[mapping_id]
+            before = Decimal(str(credited.get(mapping_id) or 0))
+            if before + qty > sold:
+                raise InvoiceError(
+                    f"{description}: only {format(max(sold - before, Decimal('0')).normalize(), 'f')} more can "
+                    "be credited (the invoice sold "
+                    f"{format(sold.normalize(), 'f')})"
+                )
+
+    # writing
+
+    def _write_lines(self, note: XeroCreditNote, lines: list[_CreditLine]) -> None:
+        """Make the draft's lines exactly ``lines`` (a draft has no returns, so lines are replaced)."""
+        self.db.query(XeroCreditNoteLine).filter(
+            XeroCreditNoteLine.org_id == note.org_id, XeroCreditNoteLine.credit_note_id == note.id
+        ).delete(synchronize_session=False)
+        base = utc_now()
+        for position, line in enumerate(lines):
+            amount, tax = line_amounts(line.quantity, line.unit_amount, line.tax_type)
+            row_id = uuid.uuid4()
+            self.db.add(
+                XeroCreditNoteLine(
+                    id=row_id,
+                    org_id=note.org_id,
+                    credit_note_id=note.id,
+                    line_key=f"{KEY_PREFIX}{row_id}",
+                    description=line.description,
+                    quantity=line.quantity,
+                    unit_amount=line.unit_amount,
+                    line_amount=amount,
+                    tax_type=line.tax_type,
+                    tax_amount=tax,
+                    product_mapping_id=line.product_mapping_id,
+                    is_current=True,
+                    # Lines are read back in created_at order: keep the order entered.
+                    created_at=base + timedelta(microseconds=position),
+                )
+            )
+        self.db.flush()
+        self._set_totals(note)
+
+    def _set_totals(self, note: XeroCreditNote) -> None:
+        """Totals, and the same ``raw_fields`` snapshot the Xero sync stores, so every revenue reader
+        takes this note's ex-GST amount off exactly as it does a Xero note's."""
+        rows = self.lines(note.org_id, note.id)
+        sub_total = money(sum((Decimal(str(r.line_amount)) for r in rows), Decimal("0")))
+        total_tax = money(sum((Decimal(str(r.tax_amount)) for r in rows), Decimal("0")))
+        note.total = money(sub_total + total_tax)
+        note.raw_fields = {
+            "type": CREDIT_TYPE,
+            "status": note.status,
+            "sub_total": str(sub_total),
+            "total_tax": str(total_tax),
+            "line_amounts": {r.line_key: str(money(Decimal(str(r.line_amount)))) for r in rows},
+            "line_tax_amounts": {r.line_key: str(money(Decimal(str(r.tax_amount)))) for r in rows},
+            "updated_date_utc": None,
+        }
+
+    def _set_status(self, note: XeroCreditNote, status: str) -> None:
+        note.status = status
+        note.raw_fields = {**(note.raw_fields or {}), "status": status}
+        note.updated_at = utc_now()
+
+    def _emit(self, note: XeroCreditNote, event_type: str, actor_id: UUID | None, **extra) -> None:
+        EventWriter(self.db, note.org_id).emit(
+            event_type=event_type,
+            entity_type="crm_credit_note",
+            entity_id=note.id,
+            payload={
+                "source": SOURCE,
+                "xero_credit_note_id": note.xero_credit_note_id,
+                "number": note.number,
+                "status": note.status,
+                "invoice_id": str(note.invoice_id) if note.invoice_id else None,
+                "contact_id": str(note.contact_id) if note.contact_id else None,
+                "total": str(note.total) if note.total is not None else None,
+                **extra,
+            },
+            actor_id=actor_id,
+        )
+
+    def _apply_fields(self, note: XeroCreditNote, invoice: XeroInvoice, data: dict) -> None:
+        if "date" in data or note.date is None:
+            note.date = _date(data.get("date"), "date") or note.date or sales_today()
+        if invoice.date is not None and note.date < invoice.date:
+            raise InvoiceError("A credit note can't be dated before the invoice it credits")
+        if "reference" in data:
+            note.reference = _text(data.get("reference"), "reference", 255)
+
+    # lifecycle
+
+    def create_draft(self, org_id: UUID, invoice_id: UUID, data: dict, actor_id: UUID | None) -> XeroCreditNote:
+        with start_span("crm.bize_credit_note.create", attributes={"org_id": str(org_id)}):
+            invoice = self._invoice(org_id, invoice_id)
+            self._creditable(invoice)
+            lines = self._parse_lines(invoice, data.get("line_items"))
+            row_id = uuid.uuid4()
+            from app.features.crm.models.xero_contact import XeroContact
+
+            contact = (
+                self.db.query(XeroContact)
+                .filter(XeroContact.org_id == org_id, XeroContact.id == invoice.contact_id)
+                .one_or_none()
+                if invoice.contact_id
+                else None
+            )
+            note = XeroCreditNote(
+                id=row_id,
+                org_id=org_id,
+                source=SOURCE,
+                xero_credit_note_id=f"{KEY_PREFIX}{row_id}",
+                xero_tenant_id=None,
+                contact_id=invoice.contact_id,
+                contact=contact.name if contact is not None else None,  # display only
+                invoice_id=invoice.id,
+                # The credited sale, by its key: customer returns find the sale line through it.
+                allocated_invoice_ids=[invoice.xero_invoice_id],
+                status="DRAFT",
+                currency=invoice.currency_code or "NZD",
+                total=Decimal("0"),
+                raw_fields={},
+            )
+            self._apply_fields(note, invoice, data)
+            self.db.add(note)
+            self.db.flush()
+            self._write_lines(note, lines)
+            self._check_limits(invoice, lines, money(Decimal(str(note.total))))
+            self._emit(note, "crm_credit_note.created", actor_id, line_item_count=len(lines))
+            self.db.commit()
+            return note
+
+    def update(self, org_id: UUID, note_id: UUID, data: dict, actor_id: UUID | None) -> XeroCreditNote:
+        note = self._note(org_id, note_id, lock=True)
+        if note.status != "DRAFT":
+            raise InvoiceConflictError("Only a draft credit note can be edited. Void it and issue a new one.")
+        invoice = self._invoice(org_id, note.invoice_id)
+        self._creditable(invoice)
+        self._apply_fields(note, invoice, data)
+        if "line_items" in data:
+            lines = self._parse_lines(invoice, data.get("line_items"))
+            self._write_lines(note, lines)
+            self._check_limits(invoice, lines, money(Decimal(str(note.total))))
+        note.updated_at = utc_now()
+        self._emit(note, "crm_credit_note.updated", actor_id, fields=sorted(k for k in data if isinstance(k, str)))
+        self.db.commit()
+        return note
+
+    def delete_draft(self, org_id: UUID, note_id: UUID, actor_id: UUID | None) -> None:
+        note = self._note(org_id, note_id, lock=True)
+        if note.status != "DRAFT":
+            raise InvoiceConflictError("Only a draft credit note can be deleted. Void an approved one instead.")
+        self._emit(note, "crm_credit_note.deleted", actor_id)
+        self.db.query(XeroCreditNoteLine).filter(
+            XeroCreditNoteLine.org_id == org_id, XeroCreditNoteLine.credit_note_id == note.id
+        ).delete(synchronize_session=False)
+        self.db.delete(note)
+        self.db.commit()
+
+    def approve(self, org_id: UUID, note_id: UUID, actor_id: UUID | None) -> XeroCreditNote:
+        """Number the draft from the credit-note sequence and make it count, in one transaction. The
+        invoice row is locked first (as an invoice edit or void locks it), so two approvals can't both
+        fit under the invoice's limit, and an invoice edit can't slip between."""
+        with start_span("crm.bize_credit_note.approve", attributes={"org_id": str(org_id)}):
+            # Look first without locking, so another org's id answers 404 without waiting.
+            unlocked = self._note(org_id, note_id)
+            invoice = self._invoice(org_id, unlocked.invoice_id, lock=True)
+            note = self._note(org_id, note_id, lock=True)
+            if note.status != "DRAFT":
+                raise InvoiceConflictError("This credit note is already approved")
+            self._creditable(invoice)
+            settings = self._settings(org_id, lock=True)
+            if (
+                settings is None
+                or not (settings.legal_name or "").strip()
+                or settings.gst_registered is None
+                or (settings.gst_registered and not (settings.gst_number or "").strip())
+            ):
+                raise InvoiceConflictError("Set up invoice details first")
+            rows = self.lines(org_id, note.id)
+            if not rows:
+                raise InvoiceError("At least one line item is required")
+            # Freeze totals against the settings as they are now (F3: no GST unless registered).
+            for row in rows:
+                if not settings.gst_registered:
+                    row.tax_type = NO_GST
+                amount, tax = line_amounts(
+                    Decimal(str(row.quantity)), Decimal(str(row.unit_amount)), row.tax_type or NO_GST
+                )
+                row.line_amount, row.tax_amount = amount, tax
+            self.db.flush()
+            self._set_totals(note)
+            lines = [
+                _CreditLine(
+                    r.description or "",
+                    Decimal(str(r.quantity)),
+                    Decimal(str(r.unit_amount)),
+                    r.tax_type or NO_GST,
+                    r.product_mapping_id,
+                )
+                for r in rows
+            ]
+            self._check_limits(invoice, lines, money(Decimal(str(note.total))))
+            note.number = format_invoice_number(settings.credit_note_prefix, settings.next_credit_note_number)
+            settings.next_credit_note_number = settings.next_credit_note_number + 1
+            self._set_status(note, "AUTHORISED")
+            note.authorised_at = utc_now()
+            note.authorised_by = actor_id
+            self.db.flush()
+            refresh_amount_due(self.db, invoice)
+            self._emit(note, "crm_credit_note.approved", actor_id, invoice_number=invoice.invoice_number)
+            self.db.commit()
+            return note
+
+    def void(self, org_id: UUID, note_id: UUID, actor_id: UUID | None) -> XeroCreditNote:
+        from app.features.crm.models.sales_return import SalesReturn
+
+        unlocked = self._note(org_id, note_id)
+        invoice = self._invoice(org_id, unlocked.invoice_id, lock=True)
+        note = self._note(org_id, note_id, lock=True)
+        if note.status == "VOIDED":
+            raise InvoiceConflictError("This credit note is already void")
+        if note.status == "DRAFT":
+            raise InvoiceConflictError("A draft isn't issued yet. Delete it instead.")
+        if invoice.status == "PAID":
+            # Decision 4: a paid invoice is settled and read-only; voiding its credit would reopen it.
+            raise InvoiceConflictError("The invoice is marked paid, so its credit notes can't be voided")
+        returned = (
+            self.db.query(SalesReturn.id)
+            .join(
+                XeroCreditNoteLine,
+                (XeroCreditNoteLine.org_id == SalesReturn.org_id)
+                & (XeroCreditNoteLine.id == SalesReturn.credit_note_line_id),
+            )
+            .filter(SalesReturn.org_id == org_id, XeroCreditNoteLine.credit_note_id == note.id)
+            .first()
+        )
+        if returned is not None:
+            # The goods came back against this credit: voiding it would leave a return with no credit.
+            raise InvoiceConflictError("Customer returns are recorded against this credit note, so it can't be voided")
+        self._set_status(note, "VOIDED")
+        note.voided_at = utc_now()
+        self.db.flush()
+        refresh_amount_due(self.db, invoice)
+        self._emit(note, "crm_credit_note.voided", actor_id)
+        self.db.commit()
+        return note
+
+
+def serialise_credit_note(db: Session, note: XeroCreditNote) -> dict:
+    rows = BizeCreditNoteService(db).lines(note.org_id, note.id)
+    raw = note.raw_fields or {}
+
+    def num(value):
+        return float(value) if value is not None else None
+
+    return {
+        "id": str(note.id),
+        "source": note.source,
+        "xero_credit_note_id": note.xero_credit_note_id,
+        "number": note.number,
+        "status": note.status,
+        "date": note.date.isoformat() if isinstance(note.date, date) else None,
+        "reference": note.reference,
+        "invoice_id": str(note.invoice_id) if note.invoice_id else None,
+        "contact_id": str(note.contact_id) if note.contact_id else None,
+        "contact": note.contact,
+        "currency": note.currency,
+        "sub_total": num(raw.get("sub_total")),
+        "total_tax": num(raw.get("total_tax")),
+        "total": num(note.total),
+        "authorised_at": note.authorised_at.isoformat() if note.authorised_at else None,
+        "voided_at": note.voided_at.isoformat() if note.voided_at else None,
+        "line_items": [
+            {
+                "id": str(r.id),
+                "description": r.description,
+                "quantity": num(r.quantity),
+                "unit_amount": num(r.unit_amount),
+                "line_amount": num(r.line_amount),
+                "tax_type": r.tax_type,
+                "tax_amount": num(r.tax_amount),
+                "product_mapping_id": str(r.product_mapping_id) if r.product_mapping_id else None,
+            }
+            for r in rows
+        ],
+    }

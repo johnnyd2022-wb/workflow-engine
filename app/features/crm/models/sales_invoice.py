@@ -28,6 +28,7 @@ from app.core.utils.time import utc_now
 DEFAULT_NUMBER_PREFIX = "BZ-"
 NUMBER_PADDING = 4
 FIRST_NUMBER = 1
+DEFAULT_CREDIT_NOTE_PREFIX = "CN-"  # F2: credit notes have their own sequence
 
 
 def format_invoice_number(prefix: str, number: int) -> str:
@@ -41,6 +42,7 @@ class SalesInvoiceSettings(TenantScoped, Base):
     __table_args__ = (
         UniqueConstraint("org_id", name="uq_sales_invoice_settings_org"),
         CheckConstraint("next_number >= 1", name="ck_sales_invoice_settings_next_number"),
+        CheckConstraint("next_credit_note_number >= 1", name="ck_sales_invoice_settings_next_credit_note_number"),
         CheckConstraint(
             "default_due_days IS NULL OR default_due_days BETWEEN 0 AND 365",
             name="ck_sales_invoice_settings_due_days",
@@ -62,6 +64,10 @@ class SalesInvoiceSettings(TenantScoped, Base):
         String(10), nullable=False, default=DEFAULT_NUMBER_PREFIX, server_default=DEFAULT_NUMBER_PREFIX
     )
     next_number = Column(Integer, nullable=False, default=FIRST_NUMBER, server_default=str(FIRST_NUMBER))
+    credit_note_prefix = Column(
+        String(10), nullable=False, default=DEFAULT_CREDIT_NOTE_PREFIX, server_default=DEFAULT_CREDIT_NOTE_PREFIX
+    )
+    next_credit_note_number = Column(Integer, nullable=False, default=FIRST_NUMBER, server_default=str(FIRST_NUMBER))
     default_due_days = Column(Integer, nullable=True)
     logo = Column(LargeBinary, nullable=True)
     logo_mime = Column(String(20), nullable=True)

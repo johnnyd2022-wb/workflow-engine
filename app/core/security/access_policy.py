@@ -51,14 +51,14 @@ PERMISSIONS: dict[str, str] = {
         "Add customers, notes and tasks; edit customer details; create draft invoices "
         "(with FIFO matching, an invoice authorised in Xero takes its stock off the oldest batches); "
         "edit Biz-E invoices until paid, mark them paid and void them (editing an approved one "
-        "re-matches its stock)"
+        "re-matches its stock); draft and void Biz-E credit notes"
     ),
     # Founder decision 7 (2026-12-16): approving a Biz-E invoice is its own permission. Granted to
     # Admin, Staff and Sales for now (FOUNDER REVIEW REQUIRED on the MR); custom roles that hold
     # sales.record get it by migration sales_nx_invoices_002.
     "sales.invoice.approve": (
         "Approve invoices issued in Biz-E: numbers them and, with FIFO matching, takes their stock off "
-        "the oldest batches"
+        "the oldest batches; approve Biz-E credit notes against them"
     ),
     # SALES-PERM (2026-11-06, follows GL-S01): connecting Xero and syncing only bring in sales
     # Xero already holds, and a sync applies authorised ones to stock (GL-S01). Changing the
@@ -484,6 +484,15 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("crm.crm_api.mark_invoice_paid", None, "sales.record"),
     ("crm.crm_api.get_invoice_settings", _READ, "sales.view"),
     ("crm.crm_api.update_invoice_settings", None, "sales.manage"),
+    # Credit notes issued in Biz-E (SALES-NX-CREDITS): drafted, edited and voided as invoices are;
+    # approving one is sales.invoice.approve, as approving an invoice is (decision 7).
+    ("crm.crm_api.list_invoice_credit_notes", _READ, "sales.view"),
+    ("crm.crm_api.get_credit_note", _READ, "sales.view"),
+    ("crm.crm_api.create_invoice_credit_note", None, "sales.record"),
+    ("crm.crm_api.update_credit_note", None, "sales.record"),
+    ("crm.crm_api.delete_credit_note", None, "sales.record"),
+    ("crm.crm_api.approve_credit_note", None, "sales.invoice.approve"),
+    ("crm.crm_api.void_credit_note", None, "sales.record"),
     ("tastings.*", _READ, "sales.view"),
     ("tastings.*", None, "sales.record"),
     ("crm.*", _READ, "sales.view"),

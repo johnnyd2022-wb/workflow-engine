@@ -1,4 +1,4 @@
-"""Tenant-scoped Xero credit note upserts and return-decision queries."""
+"""Tenant-scoped credit note upserts (Xero sync) and return-decision queries (Xero and Biz-E notes)."""
 
 import uuid
 from datetime import date
@@ -13,6 +13,9 @@ from app.features.crm.models.product_mapping import ProductMapping
 from app.features.crm.models.xero_credit_note import XeroCreditNote
 from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
 
+# The only credit notes a Xero sync may read or write (founder decision 1, 2026-12-16).
+XERO = "xero"
+
 
 class XeroCreditNoteRepository:
     def __init__(self, db: Session):
@@ -25,10 +28,13 @@ class XeroCreditNoteRepository:
         xero_credit_note_id: str,
         **fields,
     ) -> XeroCreditNote:
+        # The Xero sync's write path: it only ever reads or updates a credit note that came from Xero
+        # (founder decision 1). A Biz-E note is never found here, so it is never overwritten.
         note = (
             self.db.query(XeroCreditNote)
             .filter(
                 XeroCreditNote.org_id == org_id,
+                XeroCreditNote.source == XERO,
                 XeroCreditNote.xero_credit_note_id == xero_credit_note_id,
             )
             .first()
@@ -90,6 +96,7 @@ class XeroCreditNoteRepository:
             self.db.query(XeroCreditNote.id, XeroCreditNote.xero_credit_note_id)
             .filter(
                 XeroCreditNote.org_id == org_id,
+                XeroCreditNote.source == XERO,
                 XeroCreditNote.xero_tenant_id == xero_tenant_id,
                 ~XeroCreditNote.raw_fields.has_key("line_tax_amounts"),
             )
@@ -105,6 +112,7 @@ class XeroCreditNoteRepository:
             self.db.query(XeroCreditNote)
             .filter(
                 XeroCreditNote.org_id == org_id,
+                XeroCreditNote.source == XERO,
                 XeroCreditNote.id == note_id,
                 ~XeroCreditNote.raw_fields.has_key("line_tax_amounts"),
             )
@@ -119,6 +127,7 @@ class XeroCreditNoteRepository:
             self.db.query(XeroCreditNote)
             .filter(
                 XeroCreditNote.org_id == org_id,
+                XeroCreditNote.source == XERO,
                 XeroCreditNote.id.in_(note_ids),
                 ~XeroCreditNote.raw_fields.has_key("line_tax_amounts"),
             )
@@ -131,8 +140,12 @@ class XeroCreditNoteRepository:
         return len(notes)
 
     def mark_missing_as_deleted(self, org_id: UUID, xero_tenant_id: str, seen_ids: set[str]) -> int:
+        """During a full sync, mark this tenant's credit notes Xero no longer lists as DELETED. Only
+        notes that came from Xero: a Biz-E credit note is never marked DELETED by a sync, or its credit
+        would drop out of revenue and its pending returns (founder decision 1)."""
         query = self.db.query(XeroCreditNote).filter(
             XeroCreditNote.org_id == org_id,
+            XeroCreditNote.source == XERO,
             XeroCreditNote.xero_tenant_id == xero_tenant_id,
             XeroCreditNote.status.in_(["DRAFT", "SUBMITTED", "AUTHORISED", "PAID"]),
         )

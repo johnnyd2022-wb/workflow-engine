@@ -46,6 +46,9 @@ class XeroCreditNoteLine(TenantScoped, Base):
     quantity = Column(Numeric(18, 4), nullable=True)
     unit_amount = Column(Numeric(18, 4), nullable=True)
     line_amount = Column(Numeric(18, 4), nullable=True)
+    # Biz-E lines only (a Xero line's tax is in its note's ``raw_fields``): GST15 or NONE, and its GST.
+    tax_type = Column(String(20), nullable=True)
+    tax_amount = Column(Numeric(18, 4), nullable=True)
     product_mapping_id = Column(UUID(as_uuid=True), nullable=True)
     is_current = Column(Boolean, nullable=False, default=True, server_default="true")
     no_return_note = Column(Text, nullable=True)
