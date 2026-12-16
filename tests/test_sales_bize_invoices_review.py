@@ -385,32 +385,84 @@ def test_rerun_matching_after_a_later_go_live_keeps_a_returned_sale_and_finishes
     assert _allocations(db, shop.org_id) == allocations
 
 
-def test_a_receipt_saved_before_keys_were_bound_to_their_record_still_replays(db, shop):
+def test_a_body_only_receipt_never_replays_on_an_invoice_route(db, shop):
+    """Invoice routes shipped with target-bound receipts, so a body-only one there can't be a
+    pre-deploy receipt: it is never trusted, for the same invoice or another. (The pre-deploy
+    replay path is pinned on a real deployed route in test_costing_overheads.)"""
     import hashlib
 
+    from app.core.backend.idempotency import LEGACY_BODY_ONLY_SCOPES
     from app.core.db.models.api_idempotency_key import ApiIdempotencyKey
 
+    assert not {s for s in LEGACY_BODY_ONLY_SCOPES if s.startswith("crm_invoice")}
     first = _draft(shop, lines=[_line(shop, quantity=1)])
     second = _draft(shop, lines=[_line(shop, quantity=1)])
     key = {"Idempotency-Key": f"approve-{uuid4()}"}
-    approved = _approve(shop, first["id"], **key)
-    # Rewrite the receipt as the code before this change stored it: a hash of the body alone.
+    _approve(shop, first["id"], **key)
     receipt = db.query(ApiIdempotencyKey).filter(ApiIdempotencyKey.org_id == shop.org_id).one()
     receipt.payload_hash = hashlib.sha256(b"").hexdigest()
     db.commit()
 
-    replay = shop.client.post(f"/api/crm/invoices/{first['id']}/approve", headers=key)
-    assert replay.status_code == 200, replay.get_json()
-    assert replay.headers.get("Idempotent-Replay") == "true"
-    assert replay.get_json()["invoice"]["id"] == approved["id"]
-
-    reused = shop.client.post(f"/api/crm/invoices/{second['id']}/approve", headers=key)
-    assert reused.status_code == 409, "an old receipt never replays for a record its reply doesn't name"
+    for invoice in (first, second):
+        resp = shop.client.post(f"/api/crm/invoices/{invoice['id']}/approve", headers=key)
+        assert resp.status_code == 409, resp.get_json()
     db.expire_all()
     assert db.get(XeroInvoice, UUID(second["id"])).status == "DRAFT"
 
-    receipt = db.query(ApiIdempotencyKey).filter(ApiIdempotencyKey.org_id == shop.org_id).one()
-    receipt.response_json = '{"deleted": true}'
-    db.commit()
-    unnamed = shop.client.post(f"/api/crm/invoices/{first['id']}/approve", headers=key)
-    assert unnamed.status_code == 409, "a reply that names no record can't prove which one it was for"
+
+def test_every_legacy_scope_names_a_deployed_route_that_takes_a_record():
+    """The legacy list may only name scopes that exist and act on a record; a typo would silently
+    drop a deployed route's retries back to 409."""
+    from app.core.backend.idempotency import LEGACY_BODY_ONLY_SCOPES
+
+    source = "\n".join(
+        open(path).read() for path in ("app/features/costing/routes.py", "app/features/compliant/routes/api_routes.py")
+    )
+    for scope in LEGACY_BODY_ONLY_SCOPES:
+        if scope.startswith("costing_purchase_") and scope.split("_", 2)[2] in (
+            "not-stock",
+            "skip",
+            "reopen",
+            "review",
+            "freight",
+        ):
+            assert f'"{scope.split("_", 2)[2]}"' in source, scope
+            continue
+        assert f'idempotent_write("{scope}")' in source, scope
+
+
+# --- Codex probes on !845 (wb doc SALES-NX-SPEC invoice_probes, 2026-12-16) ----------------------
+# 7b. A number too long for Decimal's 28-digit context is a 400, not an InvalidOperation 500.
+# 8.  A price-only round trip of a saved line that leaves `gst` out keeps the GST it was saved with.
+
+
+def test_a_number_with_more_digits_than_decimal_holds_is_a_400(db, shop):
+    url = f"/api/crm/customers/{shop.contact.id}/invoices"
+    for field in ("unit_amount", "quantity"):
+        line = _line(shop, **{field: "100000000000000000000000000000"})
+        resp = shop.client.post(url, json={"line_items": [line]})
+        assert resp.status_code == 400, (field, resp.status_code)
+        assert f"line_items[0].{field} is too large" == resp.get_json()["error"]
+    assert db.query(XeroInvoice).filter(XeroInvoice.org_id == shop.org_id).count() == 0
+
+
+def test_a_price_only_round_trip_keeps_a_no_gst_line_free_of_gst(db, shop):
+    invoice = _approve(shop, _draft(shop, lines=[_line(shop, gst=False)])["id"])
+    assert invoice["total_tax"] == 0
+    rows = invoice["line_items"]
+    assert "gst" not in rows[0]
+    rows[0]["unit_amount"] = 20
+
+    resp = shop.client.patch(f"/api/crm/invoices/{invoice['id']}", json={"line_items": rows})
+
+    assert resp.status_code == 200, resp.get_json()
+    saved = resp.get_json()["invoice"]
+    assert saved["line_items"][0]["tax_type"] == bize_invoices.NO_GST
+    assert saved["total_tax"] == 0
+    assert saved["sub_total"] == 60.0
+    # A new line that leaves gst out still adds GST (the create default is unchanged).
+    rows = saved["line_items"] + [_line(shop, quantity=1, unit_amount="10.00")]
+    resp = shop.client.patch(f"/api/crm/invoices/{invoice['id']}", json={"line_items": rows})
+    assert resp.status_code == 200, resp.get_json()
+    taxes = [line["tax_type"] for line in resp.get_json()["invoice"]["line_items"]]
+    assert taxes == [bize_invoices.NO_GST, bize_invoices.GST]

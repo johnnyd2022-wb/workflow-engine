@@ -20,7 +20,6 @@ Requests without the header behave exactly as before.
 from __future__ import annotations
 
 import hashlib
-import json
 from functools import wraps
 
 from flask import Response, g, jsonify, make_response, request
@@ -40,35 +39,46 @@ def _row(org_id, key):
     )
 
 
-def _scalars(value):
-    if isinstance(value, dict):
-        for item in value.values():
-            yield from _scalars(item)
-    elif isinstance(value, list):
-        for item in value:
-            yield from _scalars(item)
-    elif value is not None and not isinstance(value, bool):
-        yield str(value)
+# Scopes whose routes took a record argument before receipts were bound to it. A receipt saved there
+# by the old code hashed the body alone; a client that saved before the deploy and retries after it
+# must still get its stored answer back (overhead-rate and rule deletes reply ``{"deleted": true}``,
+# which names no record, so nothing in the row can say which record it was for). New receipts on
+# these scopes are bound like any other, so only rows written before the deploy take this path, and
+# that set only shrinks. A scope added later must never join this list: none of its receipts can be
+# body-only, and a body-only match there could replay one record's answer for another.
+LEGACY_BODY_ONLY_SCOPES = frozenset(
+    {
+        "costing_lot_cost_put",
+        "costing_lot_cost_delete",
+        "costing_overhead_rate_update",
+        "costing_overhead_rate_delete",
+        "costing_purchase_record",
+        "costing_purchase_link",
+        "costing_purchase_refund",
+        "costing_purchase_not-stock",
+        "costing_purchase_skip",
+        "costing_purchase_reopen",
+        "costing_purchase_review",
+        "costing_purchase_freight",
+        "costing_purchase_remember",
+        "costing_rule_update",
+        "costing_rule_delete",
+        "costing_stock_close",
+        "np3_log",
+    }
+)
 
 
-def _legacy_receipt_names_target(row, route_args: dict) -> bool:
-    """A receipt saved before keys were bound to their record hashed the body alone, so its own hash
-    can't say which record it was for. Replay it only when the response it stored names every one of
-    the route's arguments as a value (a costing lot reply carries its ``inventory_item_id``); a reply
-    that doesn't, or a key now sent for another record, stays a 409."""
-    if not route_args or row.http_status == PENDING:
+def _legacy_receipt(row, scope: str, route_args: dict) -> bool:
+    """A receipt the pre-binding code saved for this scope: its hash is the body's alone. It keeps
+    the contract it was saved under, so an identical retry replays it."""
+    if not route_args or scope not in LEGACY_BODY_ONLY_SCOPES:
         return False
-    if row.payload_hash != hashlib.sha256(request.get_data()).hexdigest():
-        return False
-    try:
-        named = set(_scalars(json.loads(row.response_json)))
-    except ValueError:
-        return False
-    return all(str(value) in named for value in route_args.values())
+    return row.payload_hash == hashlib.sha256(request.get_data()).hexdigest()
 
 
-def _answer(row, payload_hash, route_args=None):
-    if row.payload_hash != payload_hash and not _legacy_receipt_names_target(row, route_args or {}):
+def _answer(row, payload_hash, scope, route_args):
+    if row.payload_hash != payload_hash and not _legacy_receipt(row, scope, route_args):
         return jsonify({"error": "This Idempotency-Key was already used for a different request"}), 409
     if row.http_status == PENDING:
         return jsonify({"error": "That save is still in progress; try again in a moment"}), 409
@@ -104,7 +114,7 @@ def idempotent_write(scope: str):
 
             existing = _row(org_id, key)
             if existing is not None:
-                return _answer(existing, payload_hash, kwargs)
+                return _answer(existing, payload_hash, scope, kwargs)
             db_session.add(
                 ApiIdempotencyKey(
                     org_id=org_id, key=key, payload_hash=payload_hash, response_json="{}", http_status=PENDING
@@ -114,7 +124,7 @@ def idempotent_write(scope: str):
                 db_session.commit()
             except IntegrityError:  # a parallel retry claimed it first
                 db_session.rollback()
-                return _answer(_row(org_id, key), payload_hash, kwargs)
+                return _answer(_row(org_id, key), payload_hash, scope, kwargs)
 
             try:
                 response = make_response(view(*args, **kwargs))

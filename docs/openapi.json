@@ -46,6 +46,306 @@
       }
     },
     "schemas": {
+      "BizeInvoice": {
+        "description": "One sales invoice with its line items. A Biz-E invoice (source bize) is issued here and never sent to Xero; its status is DRAFT, AUTHORISED (approved and numbered), PAID (marked by hand, then read-only) or VOIDED. Money is GST exclusive per line; totals are numbers in the invoice's currency.",
+        "properties": {
+          "amount_due": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "amount_paid": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "authorised_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "contact_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "currency_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "due_date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fully_paid_on_date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "invoice_number": {
+            "description": "Given at approval, such as BZ-0001; null on a draft.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "invoice_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_synced_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "line_items": {
+            "items": {
+              "properties": {
+                "account_code": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "description": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "discount_rate": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "item_code": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "line_amount": {
+                  "description": "Ex GST.",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "product_mapping_id": {
+                  "description": "The Biz-E product the line sells; null for free text.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "quantity": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "tax_amount": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "tax_type": {
+                  "description": "On a Biz-E line GST15 adds 15% GST and NONE adds none; a Xero line keeps Xero's tax type.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "tracking": {
+                  "type": [
+                    "array",
+                    "object",
+                    "null"
+                  ]
+                },
+                "unit_amount": {
+                  "description": "Ex GST.",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "paid_marked_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reference": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "enum": [
+              "xero",
+              "bize"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "DRAFT",
+              "SUBMITTED",
+              "AUTHORISED",
+              "PAID",
+              "VOIDED",
+              "DELETED"
+            ],
+            "type": "string"
+          },
+          "sub_total": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "total": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "total_tax": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "voided_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "xero_invoice_id": {
+            "description": "Null for a Biz-E invoice.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "source",
+          "line_items"
+        ],
+        "type": "object"
+      },
+      "BizeInvoiceWrite": {
+        "description": "A draft invoice to create, or the fields of one to change. Omitted fields keep their value on an edit.",
+        "properties": {
+          "contact_id": {
+            "description": "Edit only: move the invoice to another customer.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "due_date": {
+            "description": "Default from the customer's or the organisation's terms.",
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "invoice_date": {
+            "description": "Default today.",
+            "format": "date",
+            "type": "string"
+          },
+          "line_items": {
+            "items": {
+              "properties": {
+                "description": {
+                  "maxLength": 4000,
+                  "type": "string"
+                },
+                "gst": {
+                  "description": "true adds 15% GST; false adds none. Left out, a kept line keeps its GST and a new line adds GST.",
+                  "type": "boolean"
+                },
+                "id": {
+                  "description": "Edit only: the saved line this row keeps.",
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "product_mapping_id": {
+                  "description": "The product whose stock the line takes; omit for a free-text line.",
+                  "format": "uuid",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "quantity": {
+                  "type": [
+                    "number",
+                    "string"
+                  ]
+                },
+                "unit_amount": {
+                  "description": "Ex GST, up to 4 decimal places.",
+                  "type": [
+                    "number",
+                    "string"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "reference": {
+            "maxLength": 255,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "CostStatus": {
         "description": "How far a cost can be trusted. `actual`: every input priced from a real purchase or entry. `estimated`: priced from the last known price or an average. `partial`: some inputs are unpriced. `unknown`: nothing could be priced. A cost that is not known is null beside this status, never 0.",
         "enum": [
@@ -1601,6 +1901,100 @@
         ],
         "type": "object"
       },
+      "InvoiceSettings": {
+        "description": "How this organisation's Biz-E invoices look and are numbered.",
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "default_due_days": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "footer_note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gst_number": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gst_registered": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "has_logo": {
+            "type": "boolean"
+          },
+          "legal_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "next_invoice_number": {
+            "description": "The number the next approved invoice gets, such as BZ-0001.",
+            "type": "string"
+          },
+          "next_number": {
+            "type": "integer"
+          },
+          "number_prefix": {
+            "type": "string"
+          },
+          "payment_instructions": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ready_to_approve": {
+            "description": "A legal name and a GST answer (and number when registered) are set.",
+            "type": "boolean"
+          },
+          "trading_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "configured",
+          "number_prefix",
+          "next_number",
+          "next_invoice_number",
+          "has_logo",
+          "ready_to_approve"
+        ],
+        "type": "object"
+      },
       "LotCost": {
         "additionalProperties": true,
         "properties": {
@@ -1776,6 +2170,18 @@
           "reason",
           "open"
         ],
+        "type": "object"
+      },
+      "MatchingSummary": {
+        "additionalProperties": {
+          "type": [
+            "integer",
+            "number",
+            "array",
+            "object"
+          ]
+        },
+        "description": "What stock matching did when the invoice was approved or edited (counts by outcome; empty for a draft).",
         "type": "object"
       },
       "MonthlySales": {
@@ -19991,11 +20397,27 @@
     },
     "/api/crm/invoice-settings": {
       "get": {
+        "description": "The business details, GST registration and numbering printed on this organisation's Biz-E invoices.",
         "operationId": "crm_crm_api_get_invoice_settings",
         "parameters": [],
         "responses": {
           "200": {
-            "description": "The request succeeded. The response body is not described yet."
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "settings": {
+                      "$ref": "#/components/schemas/InvoiceSettings"
+                    }
+                  },
+                  "required": [
+                    "settings"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The settings; configured is false until they are first saved."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -20009,30 +20431,139 @@
             "sessionCookie": []
           }
         ],
-        "summary": "",
+        "summary": "Get invoice settings",
         "tags": [
           "sales"
         ],
         "x-bize": {
           "domain": "sales",
           "feature": "crm",
+          "kind": "record",
           "mcp": false,
           "permission": "sales.view",
-          "schema_status": "skeleton"
+          "schema_status": "documented"
         }
       },
       "put": {
+        "description": "Change the business details printed on Biz-E invoices. The number prefix and next number can't change once an invoice has been approved (409).",
         "operationId": "crm_crm_api_update_invoice_settings",
         "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "address": {
+                    "maxLength": 2000,
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "default_due_days": {
+                    "maximum": 365,
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "email": {
+                    "maxLength": 255,
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "footer_note": {
+                    "maxLength": 2000,
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "gst_number": {
+                    "description": "8 or 9 digits.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "gst_registered": {
+                    "type": "boolean"
+                  },
+                  "legal_name": {
+                    "maxLength": 255,
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "next_number": {
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "number_prefix": {
+                    "type": "string"
+                  },
+                  "payment_instructions": {
+                    "maxLength": 2000,
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "phone": {
+                    "maxLength": 50,
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "trading_name": {
+                    "maxLength": 255,
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
-            "description": "The request succeeded. The response body is not described yet."
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "settings": {
+                      "$ref": "#/components/schemas/InvoiceSettings"
+                    }
+                  },
+                  "required": [
+                    "settings"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The saved settings."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         },
         "security": [
@@ -20040,16 +20571,17 @@
             "sessionCookie": []
           }
         ],
-        "summary": "",
+        "summary": "Update invoice settings",
         "tags": [
           "sales"
         ],
         "x-bize": {
           "domain": "sales",
           "feature": "crm",
+          "kind": "record",
           "mcp": false,
           "permission": "sales.manage",
-          "schema_status": "skeleton"
+          "schema_status": "documented"
         }
       }
     },
@@ -20322,6 +20854,7 @@
     },
     "/api/crm/invoices/{invoice_id}": {
       "delete": {
+        "description": "Delete a Biz-E invoice that is still a draft. An approved invoice is voided instead (409).",
         "operationId": "crm_crm_api_delete_invoice",
         "parameters": [
           {
@@ -20335,13 +20868,35 @@
         ],
         "responses": {
           "200": {
-            "description": "The request succeeded. The response body is not described yet."
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "ok": {
+                      "const": true,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The draft is gone."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         },
         "security": [
@@ -20349,19 +20904,21 @@
             "sessionCookie": []
           }
         ],
-        "summary": "",
+        "summary": "Delete a Biz-E draft invoice",
         "tags": [
           "sales"
         ],
         "x-bize": {
           "domain": "sales",
           "feature": "crm",
+          "kind": "record",
           "mcp": false,
           "permission": "sales.record",
-          "schema_status": "skeleton"
+          "schema_status": "documented"
         }
       },
       "get": {
+        "description": "One invoice in this organisation, Xero-synced or issued in Biz-E, with its line items.",
         "operationId": "crm_crm_api_get_invoice",
         "parameters": [
           {
@@ -20375,13 +20932,31 @@
         ],
         "responses": {
           "200": {
-            "description": "The request succeeded. The response body is not described yet."
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "invoice": {
+                      "$ref": "#/components/schemas/BizeInvoice"
+                    }
+                  },
+                  "required": [
+                    "invoice"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The invoice."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         },
         "security": [
@@ -20389,19 +20964,21 @@
             "sessionCookie": []
           }
         ],
-        "summary": "",
+        "summary": "Get a sales invoice",
         "tags": [
           "sales"
         ],
         "x-bize": {
           "domain": "sales",
           "feature": "crm",
+          "kind": "record",
           "mcp": false,
           "permission": "sales.view",
-          "schema_status": "skeleton"
+          "schema_status": "documented"
         }
       },
       "patch": {
+        "description": "Change a Biz-E invoice until it is marked paid (founder decision 3). Editing an approved invoice re-runs stock matching for the lines whose product, quantity or date changed. A line with a stock return can't be removed or re-matched (409). Send an Idempotency-Key header.",
         "operationId": "crm_crm_api_update_invoice",
         "parameters": [
           {
@@ -20413,15 +20990,53 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BizeInvoiceWrite"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
-            "description": "The request succeeded. The response body is not described yet."
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "invoice": {
+                      "$ref": "#/components/schemas/BizeInvoice"
+                    },
+                    "matching": {
+                      "$ref": "#/components/schemas/MatchingSummary"
+                    }
+                  },
+                  "required": [
+                    "invoice",
+                    "matching"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The saved invoice, and what matching did when it was approved."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         },
         "security": [
@@ -20429,22 +21044,23 @@
             "sessionCookie": []
           }
         ],
-        "summary": "",
+        "summary": "Edit a Biz-E invoice",
         "tags": [
           "sales"
         ],
         "x-bize": {
           "domain": "sales",
           "feature": "crm",
+          "kind": "record",
           "mcp": false,
           "permission": "sales.record",
-          "schema_status": "skeleton"
+          "schema_status": "documented"
         }
       }
     },
     "/api/crm/invoices/{invoice_id}/approve": {
       "post": {
-        "description": "Needs sales.invoice.approve (founder decision 7).",
+        "description": "Give the draft the next gapless number and take its stock (FIFO matching), as approving does in Xero. Needs the sales.invoice.approve permission and invoice settings ready to approve (409 otherwise). Send an Idempotency-Key header.",
         "operationId": "crm_crm_api_approve_invoice",
         "parameters": [
           {
@@ -20458,13 +21074,41 @@
         ],
         "responses": {
           "200": {
-            "description": "The request succeeded. The response body is not described yet."
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "invoice": {
+                      "$ref": "#/components/schemas/BizeInvoice"
+                    },
+                    "matching": {
+                      "$ref": "#/components/schemas/MatchingSummary"
+                    }
+                  },
+                  "required": [
+                    "invoice",
+                    "matching"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The approved invoice, and what stock matching did."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         },
         "security": [
@@ -20472,21 +21116,23 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Number the draft and take its stock.",
+        "summary": "Approve a Biz-E invoice",
         "tags": [
           "sales"
         ],
         "x-bize": {
           "domain": "sales",
           "feature": "crm",
+          "kind": "record",
           "mcp": false,
           "permission": "sales.invoice.approve",
-          "schema_status": "skeleton"
+          "schema_status": "documented"
         }
       }
     },
     "/api/crm/invoices/{invoice_id}/mark-paid": {
       "post": {
+        "description": "Record that an approved Biz-E invoice was paid (founder decision 4: by hand, no bank feed). Needs confirm true; after this the invoice is read-only. Send an Idempotency-Key header.",
         "operationId": "crm_crm_api_mark_invoice_paid",
         "parameters": [
           {
@@ -20498,15 +21144,63 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "confirm": {
+                    "const": true,
+                    "type": "boolean"
+                  },
+                  "paid_on": {
+                    "description": "Default today.",
+                    "format": "date",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "confirm"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
-            "description": "The request succeeded. The response body is not described yet."
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "invoice": {
+                      "$ref": "#/components/schemas/BizeInvoice"
+                    }
+                  },
+                  "required": [
+                    "invoice"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The paid invoice."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         },
         "security": [
@@ -20514,16 +21208,17 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Founder decision 4: paid is marked by hand, confirmed, and the invoice is read-only after.",
+        "summary": "Mark a Biz-E invoice paid",
         "tags": [
           "sales"
         ],
         "x-bize": {
           "domain": "sales",
           "feature": "crm",
+          "kind": "record",
           "mcp": false,
           "permission": "sales.record",
-          "schema_status": "skeleton"
+          "schema_status": "documented"
         }
       }
     },
@@ -20655,6 +21350,7 @@
     },
     "/api/crm/invoices/{invoice_id}/void": {
       "post": {
+        "description": "Void an approved, unpaid Biz-E invoice and put back the stock it took. An invoice with a stock return can't be voided (409). Send an Idempotency-Key header.",
         "operationId": "crm_crm_api_void_invoice",
         "parameters": [
           {
@@ -20668,13 +21364,34 @@
         ],
         "responses": {
           "200": {
-            "description": "The request succeeded. The response body is not described yet."
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "invoice": {
+                      "$ref": "#/components/schemas/BizeInvoice"
+                    }
+                  },
+                  "required": [
+                    "invoice"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The voided invoice."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         },
         "security": [
@@ -20682,16 +21399,17 @@
             "sessionCookie": []
           }
         ],
-        "summary": "",
+        "summary": "Void a Biz-E invoice",
         "tags": [
           "sales"
         ],
         "x-bize": {
           "domain": "sales",
           "feature": "crm",
+          "kind": "record",
           "mcp": false,
           "permission": "sales.record",
-          "schema_status": "skeleton"
+          "schema_status": "documented"
         }
       }
     },

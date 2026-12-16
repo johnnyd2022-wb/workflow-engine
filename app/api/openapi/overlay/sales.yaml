@@ -70,6 +70,96 @@ schemas:
             tax_type: {type: [string, "null"]}
             discount_rate: {type: [number, "null"]}
             tracking: {type: [array, object, "null"], additionalProperties: true}
+  BizeInvoice:
+    type: object
+    description: >-
+      One sales invoice with its line items. A Biz-E invoice (source bize) is issued here and never sent to
+      Xero; its status is DRAFT, AUTHORISED (approved and numbered), PAID (marked by hand, then read-only) or
+      VOIDED. Money is GST exclusive per line; totals are numbers in the invoice's currency.
+    required: [id, status, source, line_items]
+    properties:
+      id: {type: string, format: uuid}
+      xero_invoice_id: {type: [string, "null"], description: "Null for a Biz-E invoice."}
+      invoice_number: {type: [string, "null"], description: "Given at approval, such as BZ-0001; null on a draft."}
+      reference: {type: [string, "null"]}
+      status: {type: string, enum: [DRAFT, SUBMITTED, AUTHORISED, PAID, VOIDED, DELETED]}
+      invoice_type: {type: [string, "null"]}
+      total: {type: [number, "null"]}
+      sub_total: {type: [number, "null"]}
+      total_tax: {type: [number, "null"]}
+      amount_due: {type: [number, "null"]}
+      amount_paid: {type: [number, "null"]}
+      currency_code: {type: [string, "null"]}
+      date: {type: [string, "null"]}
+      due_date: {type: [string, "null"]}
+      fully_paid_on_date: {type: [string, "null"]}
+      contact_id: {type: [string, "null"]}
+      last_synced_at: {type: [string, "null"]}
+      source: {type: string, enum: [xero, bize]}
+      authorised_at: {type: [string, "null"]}
+      voided_at: {type: [string, "null"]}
+      paid_marked_at: {type: [string, "null"]}
+      line_items:
+        type: array
+        items:
+          type: object
+          properties:
+            id: {type: string, format: uuid}
+            description: {type: [string, "null"]}
+            item_code: {type: [string, "null"]}
+            quantity: {type: [number, "null"]}
+            unit_amount: {type: [number, "null"], description: "Ex GST."}
+            line_amount: {type: [number, "null"], description: "Ex GST."}
+            account_code: {type: [string, "null"]}
+            tax_type: {type: [string, "null"], description: "On a Biz-E line GST15 adds 15% GST and NONE adds none; a Xero line keeps Xero's tax type."}
+            tax_amount: {type: [number, "null"]}
+            product_mapping_id: {type: [string, "null"], description: "The Biz-E product the line sells; null for free text."}
+            discount_rate: {type: [number, "null"]}
+            tracking: {type: [array, object, "null"]}
+  BizeInvoiceWrite:
+    type: object
+    description: A draft invoice to create, or the fields of one to change. Omitted fields keep their value on an edit.
+    properties:
+      contact_id: {type: string, format: uuid, description: "Edit only: move the invoice to another customer."}
+      invoice_date: {type: string, format: date, description: "Default today."}
+      due_date: {type: [string, "null"], format: date, description: "Default from the customer's or the organisation's terms."}
+      reference: {type: [string, "null"], maxLength: 255}
+      line_items:
+        type: array
+        items:
+          type: object
+          properties:
+            id: {type: string, format: uuid, description: "Edit only: the saved line this row keeps."}
+            description: {type: string, maxLength: 4000}
+            quantity: {type: [number, string]}
+            unit_amount: {type: [number, string], description: "Ex GST, up to 4 decimal places."}
+            gst: {type: boolean, description: "true adds 15% GST; false adds none. Left out, a kept line keeps its GST and a new line adds GST."}
+            product_mapping_id: {type: [string, "null"], format: uuid, description: "The product whose stock the line takes; omit for a free-text line."}
+  MatchingSummary:
+    type: object
+    description: What stock matching did when the invoice was approved or edited (counts by outcome; empty for a draft).
+    additionalProperties: {type: [integer, number, array, object]}
+  InvoiceSettings:
+    type: object
+    description: How this organisation's Biz-E invoices look and are numbered.
+    required: [configured, number_prefix, next_number, next_invoice_number, has_logo, ready_to_approve]
+    properties:
+      configured: {type: boolean}
+      legal_name: {type: [string, "null"]}
+      trading_name: {type: [string, "null"]}
+      gst_registered: {type: [boolean, "null"]}
+      gst_number: {type: [string, "null"]}
+      address: {type: [string, "null"]}
+      email: {type: [string, "null"]}
+      phone: {type: [string, "null"]}
+      payment_instructions: {type: [string, "null"]}
+      footer_note: {type: [string, "null"]}
+      number_prefix: {type: string}
+      next_number: {type: integer}
+      next_invoice_number: {type: string, description: "The number the next approved invoice gets, such as BZ-0001."}
+      default_due_days: {type: [integer, "null"]}
+      has_logo: {type: boolean}
+      ready_to_approve: {type: boolean, description: "A legal name and a GST answer (and number when registered) are set."}
 operations:
   crm_crm_api_get_org_invoices:
     summary: List sales invoices
@@ -242,6 +332,151 @@ operations:
     response:
       description: The destination state after the change.
       schema: *invoice_destination
+  crm_crm_api_get_invoice:
+    summary: Get a sales invoice
+    description: One invoice in this organisation, Xero-synced or issued in Biz-E, with its line items.
+    errors: [404]
+    response:
+      description: The invoice.
+      schema:
+        type: object
+        required: [invoice]
+        properties:
+          invoice: {$ref: "#/components/schemas/BizeInvoice"}
+    x-bize:
+      kind: record
+  crm_crm_api_update_invoice:
+    summary: Edit a Biz-E invoice
+    description: >-
+      Change a Biz-E invoice until it is marked paid (founder decision 3). Editing an approved invoice re-runs
+      stock matching for the lines whose product, quantity or date changed. A line with a stock return can't
+      be removed or re-matched (409). Send an Idempotency-Key header.
+    request_body:
+      required: true
+      schema: {$ref: "#/components/schemas/BizeInvoiceWrite"}
+    errors: [400, 404, 409]
+    response:
+      description: The saved invoice, and what matching did when it was approved.
+      schema:
+        type: object
+        required: [invoice, matching]
+        properties:
+          invoice: {$ref: "#/components/schemas/BizeInvoice"}
+          matching: {$ref: "#/components/schemas/MatchingSummary"}
+    x-bize:
+      kind: record
+  crm_crm_api_delete_invoice:
+    summary: Delete a Biz-E draft invoice
+    description: Delete a Biz-E invoice that is still a draft. An approved invoice is voided instead (409).
+    errors: [404, 409]
+    response:
+      description: The draft is gone.
+      schema:
+        type: object
+        required: [ok]
+        properties:
+          ok: {type: boolean, const: true}
+    x-bize:
+      kind: record
+  crm_crm_api_approve_invoice:
+    summary: Approve a Biz-E invoice
+    description: >-
+      Give the draft the next gapless number and take its stock (FIFO matching), as approving does in Xero.
+      Needs the sales.invoice.approve permission and invoice settings ready to approve (409 otherwise). Send
+      an Idempotency-Key header.
+    errors: [400, 404, 409]
+    response:
+      description: The approved invoice, and what stock matching did.
+      schema:
+        type: object
+        required: [invoice, matching]
+        properties:
+          invoice: {$ref: "#/components/schemas/BizeInvoice"}
+          matching: {$ref: "#/components/schemas/MatchingSummary"}
+    x-bize:
+      kind: record
+  crm_crm_api_void_invoice:
+    summary: Void a Biz-E invoice
+    description: >-
+      Void an approved, unpaid Biz-E invoice and put back the stock it took. An invoice with a stock return
+      can't be voided (409). Send an Idempotency-Key header.
+    errors: [404, 409]
+    response:
+      description: The voided invoice.
+      schema:
+        type: object
+        required: [invoice]
+        properties:
+          invoice: {$ref: "#/components/schemas/BizeInvoice"}
+    x-bize:
+      kind: record
+  crm_crm_api_mark_invoice_paid:
+    summary: Mark a Biz-E invoice paid
+    description: >-
+      Record that an approved Biz-E invoice was paid (founder decision 4: by hand, no bank feed). Needs
+      confirm true; after this the invoice is read-only. Send an Idempotency-Key header.
+    request_body:
+      required: true
+      schema:
+        type: object
+        required: [confirm]
+        properties:
+          confirm: {type: boolean, const: true}
+          paid_on: {type: string, format: date, description: "Default today."}
+    errors: [400, 404, 409]
+    response:
+      description: The paid invoice.
+      schema:
+        type: object
+        required: [invoice]
+        properties:
+          invoice: {$ref: "#/components/schemas/BizeInvoice"}
+    x-bize:
+      kind: record
+  crm_crm_api_get_invoice_settings:
+    summary: Get invoice settings
+    description: The business details, GST registration and numbering printed on this organisation's Biz-E invoices.
+    response:
+      description: The settings; configured is false until they are first saved.
+      schema:
+        type: object
+        required: [settings]
+        properties:
+          settings: {$ref: "#/components/schemas/InvoiceSettings"}
+    x-bize:
+      kind: record
+  crm_crm_api_update_invoice_settings:
+    summary: Update invoice settings
+    description: >-
+      Change the business details printed on Biz-E invoices. The number prefix and next number can't change
+      once an invoice has been approved (409).
+    request_body:
+      required: true
+      schema:
+        type: object
+        properties:
+          legal_name: {type: [string, "null"], maxLength: 255}
+          trading_name: {type: [string, "null"], maxLength: 255}
+          gst_registered: {type: boolean}
+          gst_number: {type: [string, "null"], description: "8 or 9 digits."}
+          address: {type: [string, "null"], maxLength: 2000}
+          email: {type: [string, "null"], maxLength: 255}
+          phone: {type: [string, "null"], maxLength: 50}
+          payment_instructions: {type: [string, "null"], maxLength: 2000}
+          footer_note: {type: [string, "null"], maxLength: 2000}
+          default_due_days: {type: [integer, "null"], minimum: 0, maximum: 365}
+          number_prefix: {type: string}
+          next_number: {type: integer, minimum: 1}
+    errors: [400, 409]
+    response:
+      description: The saved settings.
+      schema:
+        type: object
+        required: [settings]
+        properties:
+          settings: {$ref: "#/components/schemas/InvoiceSettings"}
+    x-bize:
+      kind: record
   # ---- skeleton summaries: generated starting points, replace as a route is documented ----
   crm_crm_api_assign_matching_line:
     summary: Assign matching line

@@ -267,7 +267,7 @@ class SalesTraceabilityService:
         if not _is_active_sale(invoice):
             # A draft, void or deleted sale has no stock to take: a batch picked for it would stay
             # consumed when the draft is deleted (cross-review !845).
-            raise ValueError("Only an approved sale can be matched to batches")
+            raise ValueError("Only an approved or paid sale can be matched to batches")
         lines = (
             self.db.query(XeroInvoiceLineItem)
             .filter(XeroInvoiceLineItem.org_id == org_id, XeroInvoiceLineItem.invoice_id == invoice.id)
