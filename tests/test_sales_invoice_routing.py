@@ -92,6 +92,8 @@ def _xero_customer(db, shop, name="Xero Store"):
 
 def _create(shop, contact, client=None, headers=None, **fields):
     body = {"invoice_date": utc_now().date().isoformat(), "line_items": [_line(shop, quantity=1)], **fields}
+    # A fresh key per call unless the test passes its own (the route requires one).
+    headers = {"Idempotency-Key": str(uuid4())} if headers is None else headers
     return (client or shop.client).post(f"/api/crm/customers/{contact.id}/invoices", json=body, headers=headers)
 
 
@@ -407,6 +409,55 @@ def test_an_unknown_xero_outcome_is_not_reissued_in_biz_e_after_a_disconnect(db,
     resp = _create(shop, customer, headers=key)
     assert resp.status_code == 201 and resp.get_json()["invoice"]["source"] == "xero"
     assert _bize_count(db, shop.org_id) == 0
+
+
+# --- the Idempotency-Key is required on create (!848 review, note 4504113618) -------------------
+
+
+@pytest.mark.parametrize("connected", [False, True], ids=["issues-in-biz-e", "issues-in-xero"])
+def test_a_create_without_an_idempotency_key_is_refused_before_any_routing(
+    db, shop, xero_calls, xero_drafts, connected
+):
+    if connected:
+        _connect(db, shop)
+    customer = _xero_customer(db, shop) if connected else shop.contact
+    before = _invoice_rows(db, shop.org_id)
+    routing_rows = db.query(SalesInvoiceRouting).filter(SalesInvoiceRouting.org_id == shop.org_id).count()
+    for headers in ({}, {"Idempotency-Key": ""}):
+        resp = _create(shop, customer, headers=headers)
+        assert resp.status_code == 400, resp.get_json()
+        assert resp.get_json()["code"] == "idempotency_key_required"
+        assert "Idempotency-Key" in resp.get_json()["error"]
+    assert xero_drafts["calls"] == [], "nothing was sent to Xero"
+    assert _invoice_rows(db, shop.org_id) == before, "and nothing was issued in Biz-E"
+    db.expire_all()
+    assert db.query(SalesInvoiceRouting).filter(SalesInvoiceRouting.org_id == shop.org_id).count() == routing_rows
+
+
+def test_a_keyless_retry_after_xero_made_the_invoice_cannot_make_a_biz_e_draft(db, shop, xero_calls, xero_drafts):
+    """Codex's case: Xero recorded the invoice and answered 502, the org switched to Biz-E, and a
+    retry came without a key. That retry used to be issued in Biz-E as a second invoice; now it is
+    refused, and the keyed retry goes back to Xero with the same Xero idempotency key."""
+    _connect(db, shop)
+    customer = _xero_customer(db, shop)
+    key = {"Idempotency-Key": f"create-{uuid4()}"}
+    xero_drafts["fail"] = _xero_http_error(502, _XERO_JSON_ERROR)
+    assert _create(shop, customer, headers=key).status_code == 502
+    assert _choose(shop, "bize").status_code == 200
+    xero_drafts["fail"] = None
+
+    keyless = _create(shop, customer, headers={})
+    assert keyless.status_code == 400, keyless.get_json()
+    assert keyless.get_json()["code"] == "idempotency_key_required"
+    assert _bize_count(db, shop.org_id) == 0, "no Biz-E draft beside the one Xero made"
+    assert len(xero_drafts["calls"]) == 1
+
+    again = _create(shop, customer, headers=key)
+    assert again.status_code == 201, again.get_json()
+    assert again.get_json()["invoice"]["source"] == "xero"
+    assert _bize_count(db, shop.org_id) == 0
+    first_token, retry_token = xero_drafts["tokens"]
+    assert first_token and retry_token == first_token
 
 
 def test_a_create_xero_refused_releases_its_key(db, shop, xero_calls, xero_drafts):

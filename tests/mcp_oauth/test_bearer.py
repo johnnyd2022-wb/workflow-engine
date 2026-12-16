@@ -137,6 +137,28 @@ def test_ac12_the_denial_comes_before_the_route_runs(world):
     assert world.db.query(type(world.item)).filter_by(org_id=world.org.id).count() == before
 
 
+def test_ac12_an_assistant_token_cannot_create_an_invoice_with_or_without_a_key(world):
+    """The MCP tools never create invoices: a read token is refused on the create route before the
+    Idempotency-Key check or any routing runs, and a retry with the same key is refused the same way."""
+    from app.features.crm.models.xero_contact import XeroContact
+    from app.features.crm.models.xero_invoice import XeroInvoice
+
+    contact = XeroContact(org_id=world.org.id, source="bize", name="Assistant Test Customer")
+    world.db.add(contact)
+    world.db.commit()
+    _g, access, _r = _token_for(world, "admin")
+    body = {"line_items": [{"description": "x", "quantity": 1, "unit_amount": "1"}]}
+    key = {"Idempotency-Key": "assistant-retry-1"}
+    for headers in ({}, key, key):
+        resp = world.anon().post(
+            f"/api/crm/customers/{contact.id}/invoices", json=body, headers={**bearer(access), **headers}
+        )
+        assert resp.status_code == 403, resp.get_json()
+        assert resp.get_json()["error"] == "insufficient_scope"
+    world.db.expire_all()
+    assert world.db.query(XeroInvoice).filter(XeroInvoice.org_id == world.org.id).count() == 0
+
+
 @pytest.mark.parametrize("method", ["PUT", "PATCH", "DELETE", "POST"])
 def test_ac12_every_write_method_on_a_stock_item_is_refused(world, method):
     _g, access, _r = _token_for(world, "admin")

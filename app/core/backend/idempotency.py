@@ -20,7 +20,9 @@ How it holds:
    same ``receipt_token()`` for that system's own idempotency key) rather than routing it anywhere
    new. A different body under the key stays a 409. The hold lifts only when a retry succeeds.
 
-Requests without the header behave exactly as before.
+Requests without the header behave exactly as before, except on a route marked ``required=True``:
+there a request without one is refused (400 ``idempotency_key_required``) before the view runs, because
+a keyless retry of a write that may have landed elsewhere can't be told apart from a new request.
 """
 
 from __future__ import annotations
@@ -143,12 +145,30 @@ def _settle_failure(org_id, key) -> None:
     db_session.commit()
 
 
-def idempotent_write(scope: str):
+IDEMPOTENCY_KEY_REQUIRED = "idempotency_key_required"
+
+
+def idempotent_write(scope: str, *, required: bool = False):
+    """Make a write route retry-safe under an ``Idempotency-Key`` header (see the module docstring).
+
+    ``required``: refuse a request without the header (400 ``idempotency_key_required``) before the view
+    runs, for a write whose keyless retry could repeat it somewhere else (a Xero create)."""
+
     def decorate(view):
         @wraps(view)
         def wrapped(*args, **kwargs):
             client_key = request.headers.get("Idempotency-Key")
             if not client_key:
+                if required:
+                    return jsonify(
+                        {
+                            "error": (
+                                "Send an Idempotency-Key header: a unique value for this request, "
+                                "and the same value on every retry of it."
+                            ),
+                            "code": IDEMPOTENCY_KEY_REQUIRED,
+                        }
+                    ), 400
                 return view(*args, **kwargs)
             if not 1 <= len(client_key) <= 128:
                 return jsonify({"error": "Idempotency-Key must be 1-128 characters"}), 400

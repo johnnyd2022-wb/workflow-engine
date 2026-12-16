@@ -586,7 +586,7 @@ def get_org_line_item_descriptions():
 
 @api_bp.route("/api/crm/customers/<contact_id>/invoices", methods=["POST"])
 @requires_auth
-@idempotent_write("crm_invoice_create")
+@idempotent_write("crm_invoice_create", required=True)
 def create_customer_invoice(contact_id: str):
     """Create a draft invoice where the org issues invoices (founder decision 9): Biz-E or Xero.
 
@@ -598,7 +598,11 @@ def create_customer_invoice(contact_id: str):
     whatever the destination is now, so Xero returns the draft it may already have made. It is never
     issued in Biz-E instead, and the key can't be reused for a different body. Only a definite refusal
     (our checks, or a Xero 4xx other than 408/409/425/429) releases the key; a Xero 5xx is a 502 to
-    retry, never a 400 to correct. The invoice sheet sends one key per opened sheet."""
+    retry, never a 400 to correct. The invoice sheet sends one key per opened sheet.
+
+    The ``Idempotency-Key`` header is required (400 ``idempotency_key_required`` without it, before any
+    routing): a keyless retry after a lost Xero reply can't be recognised as a retry, so it could be
+    issued in Biz-E as a second invoice (!848 review, note 4504113618)."""
     from app.core.backend.idempotency import held_context, hold_receipt, receipt_token, release_hold
     from app.features.crm.services import invoice_routing
 
