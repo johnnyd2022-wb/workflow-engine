@@ -8,6 +8,7 @@ from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.db.models.inventory_item import InventoryItem
@@ -686,13 +687,38 @@ class SalesTraceabilityService:
         invoice: XeroInvoice | None = None,
         sync_job_id: UUID | None = None,
     ) -> int:
+        # Locked, as record_return locks the sale line it returns against: a return being recorded
+        # either commits before the count below, or finds the line gone after.
         allocations = (
             self.db.query(SalesFifoAllocation)
             .filter(SalesFifoAllocation.org_id == org_id, SalesFifoAllocation.xero_invoice_id == invoice_id)
             .order_by(SalesFifoAllocation.created_at.desc(), SalesFifoAllocation.id.desc())
+            .with_for_update()
             .all()
         )
-        return self._reverse_allocations(allocations, invoice=invoice, sync_job_id=sync_job_id)
+        return self._reverse_allocations(
+            allocations,
+            invoice=invoice,
+            sync_job_id=sync_job_id,
+            returned=self._returned_by_allocation(org_id, allocations),
+        )
+
+    def _returned_by_allocation(self, org_id: UUID, allocations: list[SalesFifoAllocation]) -> dict[UUID, Decimal]:
+        """Units a customer already sent back against each sale line (wb XERO-VOID-AFTER-RETURN).
+
+        Whatever its condition, a return already moved those units (back into the batch, into a
+        held lot, or onto the wastage register), so undoing the sale must not put them back again.
+        """
+        from app.features.crm.models.sales_return import SalesReturn
+
+        if not allocations:
+            return {}
+        rows = (
+            self.db.query(SalesReturn.allocation_id, func.sum(SalesReturn.quantity))
+            .filter(SalesReturn.org_id == org_id, SalesReturn.allocation_id.in_([a.id for a in allocations]))
+            .group_by(SalesReturn.allocation_id)
+        )
+        return {allocation_id: parse_stored_quantity_to_decimal(total) for allocation_id, total in rows}
 
     def _reverse_allocations(
         self,
@@ -701,6 +727,7 @@ class SalesTraceabilityService:
         invoice: XeroInvoice | None = None,
         contact: XeroContact | None = None,
         sync_job_id: UUID | None = None,
+        returned: dict[UUID, Decimal] | None = None,
     ) -> int:
         # A sale made at a tasting or event took nothing from the warehouse; there is nothing
         # to put back, and its record stays.
@@ -721,15 +748,22 @@ class SalesTraceabilityService:
                 .first()
             )
         for allocation in allocations:
+            # Only what the customer still has comes back: units already returned moved then.
+            came_back = (returned or {}).get(allocation.id, Decimal("0"))
+            restore = parse_stored_quantity_to_decimal(allocation.quantity) - came_back
+            if restore <= 0:
+                self.db.delete(allocation)
+                continue
             self.inventory.reverse_final_product_fifo_consumption(
                 allocation.org_id,
                 allocation.inventory_item_id,
-                allocation.quantity,
+                restore,
                 reference=_line_reference(allocation.xero_invoice_id, allocation.xero_line_key),
                 sale_context={
                     "product_name": allocation.product_name,
                     "action": "reversal",
                     "quantity_sold": str(allocation.quantity),
+                    **({"quantity_already_returned": str(came_back)} if came_back else {}),
                     "invoice_number": (invoice.invoice_number or invoice.xero_invoice_id) if invoice else "",
                     "customer_name": contact.name if contact else "Unknown customer",
                     "sync_job_id": str(sync_job_id) if sync_job_id else None,
