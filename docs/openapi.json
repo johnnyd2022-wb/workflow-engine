@@ -20641,9 +20641,6 @@
           "sales"
         ],
         "x-bize": {
-          "concepts": [
-            "sales.xero_invoices"
-          ],
           "domain": "sales",
           "feature": "crm",
           "kind": "record",
@@ -20724,9 +20721,6 @@
           "sales"
         ],
         "x-bize": {
-          "concepts": [
-            "sales.fifo_matching"
-          ],
           "domain": "sales",
           "feature": "crm",
           "kind": "record",
@@ -20799,9 +20793,6 @@
           "sales"
         ],
         "x-bize": {
-          "concepts": [
-            "sales.fifo_matching"
-          ],
           "domain": "sales",
           "feature": "crm",
           "kind": "record",
@@ -21085,9 +21076,6 @@
           "sales"
         ],
         "x-bize": {
-          "concepts": [
-            "sales.fifo_matching"
-          ],
           "domain": "sales",
           "feature": "crm",
           "kind": "record",
