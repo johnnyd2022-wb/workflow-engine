@@ -20313,14 +20313,14 @@
         "responses": {
           "200": {
             "content": {
-              "image/png": {
+              "image/*": {
                 "schema": {
-                  "contentMediaType": "image/png",
+                  "format": "binary",
                   "type": "string"
                 }
               }
             },
-            "description": "The logo image (image/png or image/jpeg)."
+            "description": "The logo, served as image/png or image/jpeg (whichever its bytes were checked as), never cached."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
