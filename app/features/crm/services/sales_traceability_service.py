@@ -87,17 +87,23 @@ class SalesTraceabilityService:
         invoice: XeroInvoice,
         *,
         sync_job_id: UUID | None = None,
-        keep: frozenset[str] = frozenset(),
+        only: frozenset[str] | None = None,
     ) -> dict[str, int]:
-        """Match the invoice's lines to batches. A line in ``keep`` that already has batches keeps
-        them untouched: a Biz-E edit passes the lines it didn't change, so a price-only edit never
-        re-matches stock (!852 review)."""
+        """Match the invoice's lines to batches. With ``only``, just those lines are matched, reversed
+        or counted, and every other line's stock stays exactly as it is: a Biz-E edit passes the lines
+        whose product or quantity it changed, so an edit never moves another line's stock, whatever
+        changed around the sale since (go-live, free stock, pack size) (!852 review)."""
         line_items = (
             self.db.query(XeroInvoiceLineItem)
             .filter(XeroInvoiceLineItem.org_id == org_id, XeroInvoiceLineItem.invoice_id == invoice.id)
             .order_by(XeroInvoiceLineItem.created_at.asc(), XeroInvoiceLineItem.id.asc())
             .all()
         )
+        keys = [(line.xero_line_item_id or f"position:{index + 1}").strip() for index, line in enumerate(line_items)]
+        if only is not None:
+            picked = [(key, line) for key, line in zip(keys, line_items, strict=True) if key in only]
+            keys = [key for key, _line in picked]
+            line_items = [line for _key, line in picked]
         active_sale = (invoice.invoice_type or "").upper() == _SALE_INVOICE_TYPE and (
             invoice.status or ""
         ).upper() in _SALE_STATUSES
@@ -112,7 +118,13 @@ class SalesTraceabilityService:
         # made before the go-live date was set is undone.
         go_live = self._go_live_date(org_id)
         if go_live is not None and invoice.date is not None and invoice.date < go_live:
-            restored = self._reverse_invoice_allocations(org_id, invoice.xero_invoice_id)
+            if only is None:
+                restored = self._reverse_invoice_allocations(org_id, invoice.xero_invoice_id)
+            else:
+                restored = sum(
+                    self._reverse_allocations(self._line_allocations(org_id, invoice.xero_invoice_id, key))
+                    for key in keys
+                )
             summary = {"before_go_live": len(line_items)}
             if restored:
                 summary["reversed"] = restored
@@ -134,13 +146,9 @@ class SalesTraceabilityService:
             else None
         )
         summary = defaultdict(int)
-        for index, line in enumerate(line_items):
-            line_key = (line.xero_line_item_id or f"position:{index + 1}").strip()
+        for line_key, line in zip(keys, line_items, strict=True):
             match = self._find_mapping(line, mappings, strict)
             existing = self._line_allocations(org_id, invoice.xero_invoice_id, line_key)
-            if existing and line_key in keep:
-                summary["already_allocated"] += 1
-                continue
             if any(a.tasting_allocation_id for a in existing):
                 # Sold at a tasting or event: recorded against that outing's stock, which left
                 # the warehouse when it was taken out. Never re-matched to warehouse stock.

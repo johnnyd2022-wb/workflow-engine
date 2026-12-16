@@ -506,6 +506,79 @@ def test_a_price_only_edit_after_a_pack_size_change_keeps_the_sale_as_sold(db, s
     assert _pending(shop) == []
 
 
+def _price_only(shop, invoice, row_id, quantity, unit_amount):  # noqa: F811
+    line = {"id": str(row_id), **_line(shop, quantity=quantity, unit_amount=unit_amount)}
+    edit = shop.client.patch(f"/api/crm/invoices/{invoice['id']}", json={"line_items": [line], "reference": "PO 7"})
+    assert edit.status_code == 200, edit.get_json()
+    return edit.get_json()
+
+
+def _only_line_id(db, invoice):  # noqa: F811
+    from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
+
+    [row] = db.query(XeroInvoiceLineItem).filter(XeroInvoiceLineItem.invoice_id == UUID(invoice["id"])).all()
+    return row.id
+
+
+def test_a_price_only_edit_after_go_live_moves_past_the_sale_puts_nothing_back(db, shop):  # noqa: F811
+    """!852 Codex re-check (a): with go-live set after the invoice date, a price edit reversed the
+    whole sale and restored six bottles. An edit that changes no product or quantity moves no stock."""
+    invoice, row_id, after_sale = _two_cases_sold_then_shrunk(db, shop)
+    go_live = (sales_today() + timedelta(days=1)).isoformat()
+    assert shop.client.put("/api/core/go-live", json={"go_live_date": go_live}).status_code == 200
+    assert _stock_total(db, shop) == after_sale, "setting go-live alone moves nothing"
+
+    _price_only(shop, invoice, row_id, quantity=2, unit_amount="32.00")
+    assert _stock_total(db, shop) == after_sale, "a price edit puts no bottles back"
+    assert _allocated_units(db, shop, invoice) == 6
+
+
+def test_a_price_only_edit_of_an_unmatched_sale_takes_no_stock(db, shop):  # noqa: F811
+    """!852 Codex re-check (b): a sale left unmatched for want of stock was matched by a later price
+    edit once stock was free again, taking six bottles. Only a product or quantity change re-matches."""
+    start = _stock_total(db, shop)
+    first = _sold(shop, quantity=20, unit_amount="10.00")
+    second = _sold(shop, quantity=6, unit_amount="10.00")
+    assert _allocated_units(db, shop, second) == 0, "not enough stock left to match it"
+    assert shop.client.post(f"/api/crm/invoices/{first['id']}/void").status_code == 200
+    assert _stock_total(db, shop) == start
+
+    _price_only(shop, second, _only_line_id(db, second), quantity=6, unit_amount="11.00")
+    assert _stock_total(db, shop) == start, "a price edit takes no bottles"
+    assert _allocated_units(db, shop, second) == 0
+
+
+def test_a_quantity_edit_after_go_live_moves_past_the_sale_leaves_the_other_lines_sold(db, shop):  # noqa: F811
+    """Only the line whose quantity changed is matched again; the line left alone keeps its batches
+    even though go-live now falls after the invoice date."""
+    from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
+
+    start = _stock_total(db, shop)
+    invoice = _draft(shop, lines=[_line(shop, quantity=2), _line(shop, quantity=3)])
+    assert shop.client.post(f"/api/crm/invoices/{invoice['id']}/approve").status_code == 200
+    assert _stock_total(db, shop) == start - 5
+    rows = (
+        db.query(XeroInvoiceLineItem)
+        .filter(XeroInvoiceLineItem.invoice_id == UUID(invoice["id"]))
+        .order_by(XeroInvoiceLineItem.created_at, XeroInvoiceLineItem.id)
+        .all()
+    )
+    go_live = (sales_today() + timedelta(days=1)).isoformat()
+    assert shop.client.put("/api/core/go-live", json={"go_live_date": go_live}).status_code == 200
+
+    lines = [{"id": str(rows[0].id), **_line(shop, quantity=2)}, {"id": str(rows[1].id), **_line(shop, quantity=1)}]
+    edit = shop.client.patch(f"/api/crm/invoices/{invoice['id']}", json={"line_items": lines})
+    assert edit.status_code == 200, edit.get_json()
+    db.expire_all()
+    kept = db.query(SalesFifoAllocation).filter(
+        SalesFifoAllocation.org_id == shop.org_id,
+        SalesFifoAllocation.xero_invoice_id == invoice["xero_invoice_id"],
+        SalesFifoAllocation.xero_line_key == rows[0].xero_line_item_id,
+    )
+    assert sum((D(str(a.quantity)) for a in kept), D("0")) == 2, "the untouched line keeps its two bottles"
+    assert _stock_total(db, shop) == start - 2, "the changed line, now before go-live, gives its three back"
+
+
 def test_re_running_matching_after_a_pack_size_change_keeps_a_biz_e_sale_at_its_recorded_size(db, shop):  # noqa: F811
     from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 
