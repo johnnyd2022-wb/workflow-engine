@@ -8,7 +8,7 @@ from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.core.db.models.inventory_item import InventoryItem
@@ -484,9 +484,11 @@ class SalesTraceabilityService:
         return len({(a.xero_invoice_id, a.xero_line_key) for a in due})
 
     def _line_and_match(self, org_id: UUID, invoice_id: str, line_key: str):
+        # populate_existing: a second read after locking must see an edit committed meanwhile.
         invoice = (
             self.db.query(XeroInvoice)
             .filter(XeroInvoice.org_id == org_id, XeroInvoice.xero_invoice_id == invoice_id)
+            .populate_existing()
             .one_or_none()
         )
         if invoice is None:
@@ -495,6 +497,7 @@ class SalesTraceabilityService:
             self.db.query(XeroInvoiceLineItem)
             .filter(XeroInvoiceLineItem.org_id == org_id, XeroInvoiceLineItem.invoice_id == invoice.id)
             .order_by(XeroInvoiceLineItem.created_at.asc(), XeroInvoiceLineItem.id.asc())
+            .populate_existing()
             .all()
         )
         line = next(
@@ -546,6 +549,17 @@ class SalesTraceabilityService:
         # Its sale lines first, by id, then batches: the order a Xero sync and a return keep, so a
         # reassignment can't hold a batch while it waits on a sale line a sync has locked.
         existing = self._line_allocations(org_id, invoice_id, line_key, lock=True)
+        # The owner chose for the quantity read above; a Xero edit that held these sale lines while
+        # this waited may have changed it. Read the line again now it can't change, and refuse
+        # (retryably) rather than save picks made for another quantity.
+        try:
+            _invoice, _line, fresh, fresh_needed = self._line_and_match(org_id, invoice_id, line_key)
+        except ValueError as error:
+            raise SaleLinesChangedError(f"This sale changed in Xero meanwhile: {error}") from None
+        if fresh.id != match.id or fresh_needed != needed:
+            raise SaleLinesChangedError(
+                "This sale changed in Xero while you were choosing batches. Reload and choose again"
+            )
         if any(a.tasting_allocation_id for a in existing):
             raise ValueError("This line was sold at a tasting or event; its bottles came from that outing's stock")
         # Units a customer already sent back on this line, counted only now the line is locked (wb
@@ -598,18 +612,44 @@ class SalesTraceabilityService:
         self.db.flush()
         return created
 
-    def lot_candidates(self, org_id: UUID, source_output_id: UUID, site_id: UUID | None = None) -> list[dict]:
+    def lot_candidates(
+        self,
+        org_id: UUID,
+        source_output_id: UUID,
+        site_id: UUID | None = None,
+        *,
+        invoice_id: str | None = None,
+        line_key: str | None = None,
+    ) -> list[dict]:
         """Batches made from workflow output ``source_output_id`` in stock, oldest first, for the
-        owner to pick from. By identity, never by name (wb NAMEID-FIFO)."""
+        owner to pick from. By identity, never by name (wb NAMEID-FIFO).
+
+        For one sale line (``invoice_id`` + ``line_key``), a batch also offers the units that line
+        holds and the customer hasn't returned: choosing its batches frees them first
+        (``assign_line``), so a batch the line used up is still a choice."""
         from app.core.db.site_operations import resolve_site
 
         selected_site = resolve_site(self.db, org_id, site_id)
+        freed: dict[UUID, Decimal] = defaultdict(Decimal)
+        if invoice_id and line_key:
+            existing = [
+                a for a in self._line_allocations(org_id, invoice_id, line_key) if a.tasting_allocation_id is None
+            ]
+            returned = self._returned_by_allocation(org_id, existing)
+            for a in existing:
+                sold = parse_stored_quantity_to_decimal(a.quantity)
+                left = sold - min(returned.get(a.id, Decimal("0")), sold)
+                if left > 0:
+                    freed[a.inventory_item_id] += left
+        in_stock = InventoryItem.quantity > 0
+        if freed:
+            in_stock = or_(in_stock, InventoryItem.id.in_(list(freed)))
         items = self.db.query(InventoryItem).filter(
             InventoryItem.org_id == org_id,
             InventoryItem.source_output_id == source_output_id,
             InventoryItem.inventory_type == "final_product",
             producer_stock_predicate(),
-            InventoryItem.quantity > 0,
+            in_stock,
             InventoryItem.id.not_in(held_lot_ids_subquery(org_id)),
         )
         if selected_site is not None:
@@ -622,7 +662,7 @@ class SalesTraceabilityService:
                 {
                     "inventory_item_id": str(i.id),
                     "batch": i.supplier_batch_number or (i.extra_data or {}).get("batch_number"),
-                    "available": f"{Decimal(str(i.quantity)).normalize():f}",
+                    "available": f"{(Decimal(str(i.quantity)) + freed.get(i.id, Decimal('0'))).normalize():f}",
                     "unit": i.unit,
                     "made_on": made.isoformat() if made else None,
                 }

@@ -376,3 +376,61 @@ def test_a_held_manual_edit_is_finished_by_choosing_batches_for_the_rest(db, org
 
         _sync(db, org.id, monkeypatch, _xero_sale("VOIDED", 7))
         assert _qty(db, lot_id) == Decimal("10")
+
+
+def _candidates(db, org_id, *, line: bool = True) -> dict:
+    """The /matching/candidates handler's service call, for this sale's line or (``line=False``) bare."""
+    db.expire_all()
+    output_id = db.query(ProductMapping.biz_e_source_output_id).filter(ProductMapping.org_id == org_id).scalar()
+    kwargs = {"invoice_id": INVOICE_ID, "line_key": f"{INVOICE_ID}-line"} if line else {}
+    return {
+        b["inventory_item_id"]: b["available"]
+        for b in SalesTraceabilityService(db).lot_candidates(org_id, output_id, **kwargs)
+    }
+
+
+def test_choose_batch_offers_the_batch_the_sale_already_holds_though_none_is_on_hand(db, org, monkeypatch):
+    """Codex on !853: manual matching, 6 made and all 6 sold, 2 back broken and written off, then the
+    sale edited to 5. Choose batch asks for 3, but the batch has nothing on hand: the 4 the customer
+    still holds come back to it when the batches are chosen, so the picker must offer those 4."""
+    _connect(db, org.id)
+    (lot_id,) = _batches(db, org.id, 6)
+    _sync(db, org.id, monkeypatch, _xero_sale("AUTHORISED", 6))
+    (allocation,) = _line(db, org.id)
+    _return(db, org.id, allocation.id, "destroyed", "2")
+    assert _qty(db, lot_id) == Decimal("0")
+
+    with _matching(db, org.id, matching_strategy="manual"):
+        _sync(db, org.id, monkeypatch, _xero_sale("AUTHORISED", 5))
+        (row,) = _unmatched(db, org.id)
+        assert (row["conflict"], row["to_pick"]) == ("pick_batches", "3")
+
+        assert _candidates(db, org.id, line=False) == {}  # nothing on the shelf for any other sale
+        assert _candidates(db, org.id) == {str(lot_id): "4"}
+
+        _assign(db, org.id, [(lot_id, 3)])
+        assert _qty(db, lot_id) == Decimal("1")
+        assert _sold(db, org.id) == Decimal("5")
+        assert _unmatched(db, org.id) == []
+        assert _accounted(db, org.id) == Decimal("6")
+
+
+def test_change_batch_offers_the_batch_a_review_used_up(db, org, monkeypatch):
+    """Codex on !853: a hybrid match up for review took the last 6 of its batch. Change batch must
+    still offer that batch (the 6 are freed when the owner re-picks), not an empty picker."""
+    _connect(db, org.id)
+    (lot_id,) = _batches(db, org.id, 6)
+    db.query(ProductMapping).filter(ProductMapping.org_id == org.id).update({"match_type": "contains"})
+    db.commit()
+
+    with _matching(db, org.id, matching_strategy="hybrid", strict_mapping=False):
+        _sync(db, org.id, monkeypatch, _xero_sale("AUTHORISED", 6))
+        assert {a.status for a in _line(db, org.id)} == {"pending_review"}
+        assert _qty(db, lot_id) == Decimal("0")
+
+        assert _candidates(db, org.id, line=False) == {}
+        assert _candidates(db, org.id) == {str(lot_id): "6"}
+
+        _assign(db, org.id, [(lot_id, 6)])
+        assert _qty(db, lot_id) == Decimal("0")
+        assert {a.status for a in _line(db, org.id)} == {"confirmed"}

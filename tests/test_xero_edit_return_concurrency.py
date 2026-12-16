@@ -13,7 +13,7 @@ from decimal import Decimal
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from app.features.crm.services import sales_returns
-from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
+from app.features.crm.services.sales_traceability_service import SaleLinesChangedError, SalesTraceabilityService
 from app.features.crm.services.xero_sync_service import XeroSyncService
 from tests import test_crm as crm_fixtures
 from tests.test_crm_contact_sync import _connect
@@ -125,3 +125,55 @@ def test_a_return_waiting_behind_an_edit_reads_the_edited_sale_line(db, org, mon
     assert isinstance(outcome.get("error"), sales_returns.ReturnError), outcome
     assert "Only 1 more" in str(outcome["error"])
     assert _qty(db, lot_id) == Decimal("9")
+
+
+def test_an_assignment_waiting_behind_a_xero_edit_refuses_the_quantity_it_read_before(db, org, monkeypatch):
+    """Codex on !853: manual matching, 6 sold and 2 back, held at an edit to 7, so Choose batch asks for
+    5. A further edit to 3 is applied on one connection while the assignment for 5 waits on the
+    other. Once the edit commits the assignment must not go on with the 7 it read before the lock
+    (leaving 7 sold on a line of 3): it refuses as retryable and moves nothing."""
+    from tests.test_xero_edit_after_return import _matching
+
+    _connect(db, org.id)
+    (lot_id,) = _batches(db, org.id, 10)
+    _sync(db, org.id, monkeypatch, _sale("xi-race-assign", "AUTHORISED", 6))
+    (allocation,) = db.query(SalesFifoAllocation).filter(SalesFifoAllocation.org_id == org.id).all()
+    sales_returns.record_return(
+        db,
+        org.id,
+        None,
+        condition="resaleable",
+        quantity="2",
+        received_on=date(2026, 12, 2),
+        allocation_id=allocation.id,
+    )
+    db.commit()
+
+    with _matching(db, org.id, matching_strategy="manual"):
+        _sync(db, org.id, monkeypatch, _sale("xi-race-assign", "AUTHORISED", 7))
+        assert _qty(db, lot_id) == Decimal("6")
+
+        # The edit to 3, held open on this connection (it holds the line's sale lines)...
+        db.query(XeroInvoiceLineItem).filter(XeroInvoiceLineItem.org_id == org.id).update({"quantity": Decimal("3")})
+        SalesTraceabilityService(db).reconcile_org(org.id)
+
+        # ...while the owner's pick of 5, made against the 7, waits on the other.
+        assigning, outcome = _in_thread(
+            lambda s: SalesTraceabilityService(s).assign_line(
+                org.id,
+                "xi-race-assign",
+                "xi-race-assign-line",
+                [{"inventory_item_id": str(lot_id), "quantity": "5"}],
+            )
+        )
+        _until_blocked_or_done(assigning)
+        assert assigning.is_alive(), "the assignment must wait for the edit holding the sale line"
+        db.commit()
+        assigning.join(WAIT)
+        assert not assigning.is_alive()
+
+        assert isinstance(outcome.get("error"), SaleLinesChangedError), outcome
+        db.expire_all()
+        lines = db.query(SalesFifoAllocation).filter(SalesFifoAllocation.org_id == org.id).all()
+        assert sum((Decimal(str(a.quantity)) for a in lines), Decimal("0")) == Decimal("6")
+        assert _qty(db, lot_id) == Decimal("6")

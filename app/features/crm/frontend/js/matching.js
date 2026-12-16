@@ -103,7 +103,13 @@ function crmMatching() {
           this.error = 'Pick which product this sale is for first.';
           return;
         }
-        const data = await CRMAPI.request('/matching/candidates?source_output_id=' + encodeURIComponent(line.source_output_id));
+        // Ask for this line's candidates: a batch it holds offers the units choosing again frees.
+        const query = new URLSearchParams({ source_output_id: line.source_output_id });
+        if (line.invoice_id && line.line_key) {
+          query.set('invoice_id', line.invoice_id);
+          query.set('line_key', line.line_key);
+        }
+        const data = await CRMAPI.request('/matching/candidates?' + query.toString());
         const needed = Number(line.quantity ?? (line.batches || []).reduce((s, b) => s + Number(b.quantity), 0));
         let left = needed;
         const batches = (data.batches || []).map(b => {
