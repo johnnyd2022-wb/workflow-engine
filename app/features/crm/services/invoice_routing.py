@@ -30,9 +30,10 @@ The rules (WB SALES-NX-ROUTING, transition brief of 2026-12-16):
 
 from __future__ import annotations
 
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import func
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.core.backend.event_writer import EventWriter
@@ -51,6 +52,7 @@ DESTINATIONS = (XERO, BIZE)
 DESTINATION_CHANGED = "invoice_destination_changed"
 LINK_REQUIRED = "customer_link_required"
 XERO_NOT_CONNECTED = "xero_not_connected"
+XERO_OUTCOME_UNKNOWN = "xero_outcome_unknown"
 
 # Why the destination is what it is (the settings page words each).
 REASON_PREFERENCE = "preference"  # the org chose, and the choice applies
@@ -84,6 +86,11 @@ def _connected(db: Session, org_id: UUID) -> bool:
     return XeroTenantRepository(db).get_connected(org_id) is not None
 
 
+def xero_connected(db: Session, org_id: UUID) -> bool:
+    """A live Xero connection (only a deliberate disconnect ends it)."""
+    return _connected(db, org_id)
+
+
 def _credentials_valid(db: Session, org_id: UUID) -> bool:
     from app.features.crm.repositories.xero_token_repo import XeroTokenRepository
 
@@ -95,6 +102,25 @@ def _row(db: Session, org_id: UUID, *, lock: bool = False) -> SalesInvoiceRoutin
     if lock:
         query = query.with_for_update()
     return query.one_or_none()
+
+
+def _locked_row(db: Session, org_id: UUID) -> SalesInvoiceRouting:
+    """The org's row, locked for this transaction, made first if there is none.
+
+    ``FOR UPDATE`` can only lock a row that exists. Two first-time saves would both see none and both
+    insert, and the second would hit ``uq_sales_invoice_routing_org`` (a 500). Inserting with
+    ``ON CONFLICT DO NOTHING`` makes the second wait for the first to commit and then insert nothing,
+    so both go on to lock the same row and apply in turn. A row with a NULL choice means the default,
+    the same as no row."""
+    row = _row(db, org_id, lock=True)
+    if row is not None:
+        return row
+    db.execute(
+        insert(SalesInvoiceRouting)
+        .values(id=uuid4(), org_id=org_id, issue_invoices_in=None, created_at=utc_now(), updated_at=utc_now())
+        .on_conflict_do_nothing(index_elements=[SalesInvoiceRouting.org_id])
+    )
+    return _row(db, org_id, lock=True)
 
 
 def preference(db: Session, org_id: UUID) -> str | None:
@@ -208,22 +234,18 @@ def set_preference(db: Session, org_id: UUID, value: object, actor_id: UUID | No
     """Store the org's choice (``None`` returns to the default). Changes no invoice."""
     if value is not None and value not in DESTINATIONS:
         raise DestinationError("issue_invoices_in must be 'xero', 'bize' or null")
-    row = _row(db, org_id, lock=True)
     if value == XERO and not _connected(db, org_id):
         raise DestinationConflictError(
             "Connect Xero before choosing to issue invoices in Xero. Without Xero they are issued in Biz-E.",
             XERO_NOT_CONNECTED,
         )
-    previous = row.issue_invoices_in if row is not None else None
-    if row is None:
-        row = SalesInvoiceRouting(org_id=org_id)
-        db.add(row)
-    if row.id is None or previous != value:
+    row = _locked_row(db, org_id)
+    previous = row.issue_invoices_in
+    if previous != value:
         row.issue_invoices_in = value
         row.updated_by = actor_id
         row.updated_at = utc_now()
         db.flush()
-    if previous != value:
         EventWriter(db, org_id).emit(
             event_type="crm_invoice_destination.changed",
             entity_type="sales_invoice_routing",

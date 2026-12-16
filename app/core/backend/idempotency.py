@@ -12,7 +12,13 @@ How it holds:
    corrected retry can run;
 3. a retry with a stored response gets it back (``Idempotent-Replay: true``); one that finds the
    key still pending gets a 409 to try again; the same key with a different body, or for a different
-   record (the route's own arguments, e.g. ``/invoices/<id>/approve``), is a 409.
+   record (the route's own arguments, e.g. ``/invoices/<id>/approve``), is a 409;
+4. a view that writes to another system (Xero) calls ``hold_receipt`` just before. If that write then
+   fails in a way that leaves its outcome unknown (a timeout, a lost reply), the key is not released:
+   the row is kept as ``HELD`` with the context the view gave. Only the identical request can run
+   again, and the view reads ``held_context()`` to repeat the same write the same way (same system,
+   same ``receipt_token()`` for that system's own idempotency key) rather than routing it anywhere
+   new. A different body under the key stays a 409. The hold lifts only when a retry succeeds.
 
 Requests without the header behave exactly as before.
 """
@@ -20,6 +26,7 @@ Requests without the header behave exactly as before.
 from __future__ import annotations
 
 import hashlib
+import json
 from functools import wraps
 
 from flask import Response, g, jsonify, make_response, request
@@ -29,6 +36,31 @@ from app.core.db import db_session
 from app.core.db.models.api_idempotency_key import ApiIdempotencyKey
 
 PENDING = 0
+# The write may have landed in another system: kept, never released, re-run only as the same request.
+HELD = -1
+
+
+def hold_receipt(context: dict) -> None:
+    """From here a failure may leave a write elsewhere in an unknown state: keep the key bound to
+    ``context`` (e.g. ``{"destination": "xero"}``) unless the view calls ``release_hold``."""
+    g._idempotency_hold = dict(context)
+
+
+def release_hold() -> None:
+    """The failure proved nothing was written elsewhere: release the key as usual."""
+    if not getattr(g, "_idempotency_held", None):  # a held attempt's outcome stays unknown
+        g._idempotency_hold = None
+
+
+def held_context() -> dict | None:
+    """On a retry of a held request, the context its first attempt was held with."""
+    return getattr(g, "_idempotency_held", None)
+
+
+def receipt_token() -> str | None:
+    """A stable token for this keyed request (same on every retry of it), for another system's own
+    idempotency key. ``None`` without an ``Idempotency-Key``."""
+    return getattr(g, "_idempotency_token", None)
 
 
 def _row(org_id, key):
@@ -80,7 +112,7 @@ def _legacy_receipt(row, scope: str, route_args: dict) -> bool:
 def _answer(row, payload_hash, scope, route_args):
     if row.payload_hash != payload_hash and not _legacy_receipt(row, scope, route_args):
         return jsonify({"error": "This Idempotency-Key was already used for a different request"}), 409
-    if row.http_status == PENDING:
+    if row.http_status in (PENDING, HELD):
         return jsonify({"error": "That save is still in progress; try again in a moment"}), 409
     response = Response(row.response_json, status=row.http_status, mimetype="application/json")
     response.headers["Idempotent-Replay"] = "true"
@@ -98,6 +130,19 @@ def _payload_hash(route_args: dict) -> str:
     return hashlib.sha256(target.encode() + b"\0" + body).hexdigest()
 
 
+def _settle_failure(org_id, key) -> None:
+    """A failed attempt releases its key, unless the view held it (its write elsewhere is unknown)."""
+    hold = getattr(g, "_idempotency_hold", None)
+    row = _row(org_id, key)
+    if row is not None:
+        if hold:
+            row.http_status = HELD
+            row.response_json = json.dumps({"held": hold})
+        else:
+            db_session.delete(row)
+    db_session.commit()
+
+
 def idempotent_write(scope: str):
     def decorate(view):
         @wraps(view)
@@ -112,37 +157,56 @@ def idempotent_write(scope: str):
             key = scope + ":" + hashlib.sha256(f"{who}:{client_key}".encode()).hexdigest()
             payload_hash = _payload_hash(kwargs)
 
+            g._idempotency_token = hashlib.sha256(key.encode()).hexdigest()[:48]
+            g._idempotency_hold = None
+            g._idempotency_held = None
+
             existing = _row(org_id, key)
             if existing is not None:
-                return _answer(existing, payload_hash, scope, kwargs)
-            db_session.add(
-                ApiIdempotencyKey(
-                    org_id=org_id, key=key, payload_hash=payload_hash, response_json="{}", http_status=PENDING
+                if existing.http_status != HELD or existing.payload_hash != payload_hash:
+                    return _answer(existing, payload_hash, scope, kwargs)
+                # The identical request, whose first write may have landed elsewhere: run it again,
+                # bound to how it ran then. Claim it so a parallel retry can't run it at the same time.
+                claimed = (
+                    db_session.query(ApiIdempotencyKey)
+                    .filter(
+                        ApiIdempotencyKey.id == existing.id,
+                        ApiIdempotencyKey.http_status == HELD,
+                    )
+                    .update({"http_status": PENDING}, synchronize_session="fetch")
                 )
-            )
-            try:
+                held = json.loads(existing.response_json or "{}").get("held") or {}
                 db_session.commit()
-            except IntegrityError:  # a parallel retry claimed it first
-                db_session.rollback()
-                return _answer(_row(org_id, key), payload_hash, scope, kwargs)
+                if claimed != 1:
+                    return _answer(_row(org_id, key), payload_hash, scope, kwargs)
+                g._idempotency_held = held
+                g._idempotency_hold = dict(held)
+            else:
+                db_session.add(
+                    ApiIdempotencyKey(
+                        org_id=org_id, key=key, payload_hash=payload_hash, response_json="{}", http_status=PENDING
+                    )
+                )
+                try:
+                    db_session.commit()
+                except IntegrityError:  # a parallel retry claimed it first
+                    db_session.rollback()
+                    return _answer(_row(org_id, key), payload_hash, scope, kwargs)
 
             try:
                 response = make_response(view(*args, **kwargs))
             except Exception:
                 db_session.rollback()
-                db_session.query(ApiIdempotencyKey).filter(
-                    ApiIdempotencyKey.org_id == org_id, ApiIdempotencyKey.key == key
-                ).delete(synchronize_session=False)
-                db_session.commit()
+                _settle_failure(org_id, key)
                 raise
             row = _row(org_id, key)
             if row is not None:
                 if 200 <= response.status_code < 300:
                     row.response_json = response.get_data(as_text=True)
                     row.http_status = response.status_code
+                    db_session.commit()
                 else:
-                    db_session.delete(row)
-                db_session.commit()
+                    _settle_failure(org_id, key)
             return response
 
         return wrapped

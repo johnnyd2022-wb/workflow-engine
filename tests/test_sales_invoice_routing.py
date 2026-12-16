@@ -8,6 +8,7 @@ connection or an outage.
 
 from __future__ import annotations
 
+import threading
 from datetime import timedelta
 from uuid import uuid4
 
@@ -15,6 +16,7 @@ import pytest
 import requests
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import sessionmaker
 
 from app.core.db.models.entity_event import EntityEvent
 from app.core.db.models.user import UserRole
@@ -42,11 +44,14 @@ SETTING = "/api/crm/invoice-destination"
 
 @pytest.fixture
 def xero_drafts(monkeypatch):
-    """The Xero-draft path, recorded. ``fail`` makes the next call raise that exception."""
-    state = {"calls": [], "fail": None}
+    """The Xero-draft path, recorded. ``fail`` makes the next call raise that exception.
 
-    def create(self, contact_id, org_id, data):
+    ``tokens`` records each call's ``request_token`` (Xero's idempotency key is built from it)."""
+    state = {"calls": [], "fail": None, "tokens": []}
+
+    def create(self, contact_id, org_id, data, *, request_token=None):
         state["calls"].append((contact_id, org_id, dict(data)))
+        state["tokens"].append(request_token)
         if state["fail"] is not None:
             raise state["fail"]
         return {"id": str(uuid4()), "source": "xero", "status": "DRAFT"}
@@ -184,6 +189,58 @@ def test_choosing_is_recorded_once_with_who_and_from_what(db, shop):
     assert events[0].payload == {"issue_invoices_in": "bize", "previous": None}
 
 
+def test_two_first_time_saves_at_once_both_apply_in_turn(db, shop, monkeypatch):
+    """Two saves on two connections, both before the org has a row: neither may fail on the unique
+    constraint (it was a 500), and the audit trail chains one change onto the other."""
+    _connect(db, shop)
+    sessions = sessionmaker(bind=db.get_bind())
+    both_looked = threading.Barrier(2, timeout=15)
+    real_row = invoice_routing._row
+    local = threading.local()
+
+    def row_once_both_have_looked(session, org_id, *, lock=False):
+        found = real_row(session, org_id, lock=lock)
+        if not getattr(local, "waited", False):
+            local.waited = True
+            both_looked.wait()  # each save has looked, and found no row, before either writes
+        return found
+
+    monkeypatch.setattr(invoice_routing, "_row", row_once_both_have_looked)
+    outcomes = {}
+
+    def save(value):
+        session = sessions()
+        try:
+            invoice_routing.set_preference(session, shop.org_id, value, None)
+            outcomes[value] = "saved"
+        except Exception as exc:  # noqa: BLE001 - recorded for the assertion below
+            session.rollback()
+            outcomes[value] = repr(exc)
+        finally:
+            session.close()
+
+    threads = [threading.Thread(target=save, args=(value,)) for value in ("bize", "xero")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert outcomes == {"bize": "saved", "xero": "saved"}
+
+    db.expire_all()
+    row = db.query(SalesInvoiceRouting).filter(SalesInvoiceRouting.org_id == shop.org_id).one()
+    events = [
+        e.payload
+        for e in db.query(EntityEvent).filter(
+            EntityEvent.org_id == shop.org_id, EntityEvent.event_type == "crm_invoice_destination.changed"
+        )
+    ]
+    assert len(events) == 2, events
+    first = next(e for e in events if e["previous"] is None)
+    second = next(e for e in events if e is not first)
+    assert second["previous"] == first["issue_invoices_in"], "the later save saw the earlier one"
+    assert row.issue_invoices_in == second["issue_invoices_in"]
+
+
 def test_a_bad_choice_is_a_400_and_the_database_refuses_one_too(db, shop):
     _connect(db, shop)
     for bad in ("myob", "Xero", 1, True, ["bize"]):
@@ -288,6 +345,77 @@ def test_a_retry_replays_its_first_answer_after_a_switch(db, shop, xero_calls, x
     assert again.status_code == 201
     assert again.get_json() == first.get_json(), "the receipt replays the Biz-E invoice"
     assert xero_drafts["calls"] == [] and _bize_count(db, shop.org_id) == 1
+
+
+@pytest.mark.parametrize("sent", [None, "xero"], ids=["page-sends-no-destination", "page-sends-xero"])
+def test_a_create_xero_may_have_made_stays_with_xero_after_a_switch(db, shop, xero_calls, xero_drafts, sent):
+    """Xero made the draft but the reply was lost (502). After a switch to Biz-E, the same request
+    must go back to Xero with the same Xero idempotency key, never become a second draft in Biz-E."""
+    _connect(db, shop)
+    customer = _xero_customer(db, shop)
+    key = {"Idempotency-Key": f"create-{uuid4()}"}
+    fields = {} if sent is None else {"destination": sent}
+    xero_drafts["fail"] = requests.ConnectionError("read timed out after Xero made the draft")
+    first = _create(shop, customer, headers=key, **fields)
+    assert first.status_code == 502, first.get_json()
+
+    assert _choose(shop, "bize").status_code == 200  # an admin switches before the retry
+    xero_drafts["fail"] = None
+
+    # The key can't be reused to issue the same sale in Biz-E instead.
+    corrected = _create(shop, customer, headers=key, destination="bize")
+    assert corrected.status_code == 409, corrected.get_json()
+    assert _bize_count(db, shop.org_id) == 0
+
+    again = _create(shop, customer, headers=key, **fields)
+    assert again.status_code == 201, again.get_json()
+    assert again.get_json()["invoice"]["source"] == "xero"
+    assert _bize_count(db, shop.org_id) == 0, "nothing was issued in Biz-E"
+    assert len(xero_drafts["calls"]) == 2
+    first_token, retry_token = xero_drafts["tokens"]
+    assert first_token and retry_token == first_token, "Xero sees the same idempotency key, so it can't make two"
+
+    replay = _create(shop, customer, headers=key, **fields)
+    assert replay.status_code == 201 and replay.get_json() == again.get_json()
+    assert replay.headers.get("Idempotent-Replay") == "true"
+    assert len(xero_drafts["calls"]) == 2 and _bize_count(db, shop.org_id) == 0
+
+
+def test_an_unknown_xero_outcome_is_not_reissued_in_biz_e_after_a_disconnect(db, shop, xero_calls, xero_drafts):
+    tenant = _connect(db, shop)
+    customer = _xero_customer(db, shop)
+    key = {"Idempotency-Key": f"create-{uuid4()}"}
+    xero_drafts["fail"] = requests.ConnectionError("connection reset")
+    assert _create(shop, customer, headers=key).status_code == 502
+
+    tenant.is_connected = False
+    tenant.disconnected_at = utc_now()
+    db.commit()
+    assert _state(shop)["issue_invoices_in"] == "bize"
+    for _ in range(2):  # retryable, and still held: the second try gets the same answer
+        resp = _create(shop, customer, headers=key)
+        assert resp.status_code == 409, resp.get_json()
+        assert resp.get_json().get("code") == "xero_outcome_unknown", resp.get_json()
+    assert len(xero_drafts["calls"]) == 1 and _bize_count(db, shop.org_id) == 0
+
+    tenant.is_connected = True
+    db.commit()
+    xero_drafts["fail"] = None
+    resp = _create(shop, customer, headers=key)
+    assert resp.status_code == 201 and resp.get_json()["invoice"]["source"] == "xero"
+    assert _bize_count(db, shop.org_id) == 0
+
+
+def test_a_create_xero_refused_releases_its_key(db, shop, xero_calls, xero_drafts):
+    """A definite refusal made nothing, so a corrected request with the same key can run."""
+    _connect(db, shop)
+    customer = _xero_customer(db, shop)
+    key = {"Idempotency-Key": f"create-{uuid4()}"}
+    xero_drafts["fail"] = ValueError("line_items[0].description is required")
+    assert _create(shop, customer, headers=key).status_code == 400
+    assert _choose(shop, "bize").status_code == 200
+    resp = _create(shop, customer, headers=key, destination="bize")
+    assert resp.status_code == 201 and resp.get_json()["invoice"]["source"] == "bize"
 
 
 def test_switching_changes_no_invoice_and_biz_e_drafts_carry_on_in_biz_e(db, shop, xero_calls, xero_drafts):

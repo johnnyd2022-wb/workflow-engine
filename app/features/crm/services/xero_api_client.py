@@ -500,10 +500,13 @@ class XeroAPIClient:
         invoice_date: date,
         due_date: date | None,
         line_items: list[dict],
+        request_token: str | None = None,
     ):
         """Create a DRAFT ACCREC invoice in Xero and return the created invoice model.
 
         Always DRAFT: Biz-E never approves an invoice; that is done in Xero (founder, 2026-12-08).
+        ``request_token`` (the Biz-E request's ``receipt_token()``) makes Xero's idempotency key the
+        same on a retry of that request, so Xero returns the invoice it already made, not a second.
         """
         from xero_python.accounting import AccountingApi
         from xero_python.accounting.models import Contact, Invoice, Invoices, LineItem
@@ -535,7 +538,7 @@ class XeroAPIClient:
         payload = Invoices(invoices=[invoice_model])
         # One key for every attempt below: a 5xx can arrive after Xero made the invoice, and the
         # retry must return that invoice rather than make a second one.
-        idempotency_key = f"bize-invoice-{uuid4()}"
+        idempotency_key = f"bize-invoice-{request_token or uuid4()}"
 
         def _create():
             try:

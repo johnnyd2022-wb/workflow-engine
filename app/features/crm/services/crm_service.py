@@ -454,7 +454,9 @@ class CRMService:
         self.db.commit()
         return updated
 
-    def create_customer_invoice(self, contact_id: UUID, org_id: UUID, data: dict) -> dict:
+    def create_customer_invoice(
+        self, contact_id: UUID, org_id: UUID, data: dict, *, request_token: str | None = None
+    ) -> dict:
         from datetime import date
 
         rows = data.get("line_items") or []
@@ -529,6 +531,7 @@ class CRMService:
                 invoice_date=invoice_date,
                 due_date=due_date,
                 line_items=line_items,
+                request_token=request_token,
             )
 
             xero_invoice_id = str(getattr(created, "invoice_id", "") or "")
