@@ -1194,6 +1194,8 @@ def confirm_matching_line():
 @requires_auth
 @requires_permission("inventory.adjust")
 def assign_matching_line():
+    from app.features.crm.services.sales_traceability_service import SaleLinesChangedError
+
     data = read_json(AssignMatchingLineInput).model_dump(mode="json", exclude_unset=True)
     try:
         invoice_id, line_key = _line_ref(data)
@@ -1201,6 +1203,9 @@ def assign_matching_line():
             UUID(g.org_id), invoice_id, line_key, data.get("picks") or [], site_id=data.get("site_id")
         )
         db_session.commit()
+    except SaleLinesChangedError as e:  # another writer changed the line meanwhile: retryable
+        db_session.rollback()
+        return jsonify({"error": str(e)}), 409
     except ValueError as e:
         db_session.rollback()
         return jsonify({"error": str(e)}), 400

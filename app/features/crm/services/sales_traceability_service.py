@@ -8,6 +8,7 @@ from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.db.models.inventory_item import InventoryItem
@@ -24,6 +25,47 @@ from app.features.crm.repositories.sales_traceability_repo import SalesTraceabil
 
 _SALE_INVOICE_TYPE = "ACCREC"
 _SALE_STATUSES = {"AUTHORISED", "PAID"}
+
+
+class SaleLinesChangedError(ValueError):
+    """The sale lines kept changing while they were being locked; the caller can try again."""
+
+
+_LOCK_ATTEMPTS = 3
+
+
+def require_held(allocations, held: set[UUID]) -> None:
+    """Refuse to move stock for a sale line this writer didn't lock first.
+
+    A writer reads the rows it will undo after its lock returns. Another writer can commit a new
+    sale line in between (the first one on a line that had none, so the lock set was empty and
+    stable). Undoing that row would take its batch before its sale line, the order every other
+    writer avoids, and can deadlock (wb XERO-VOID-AFTER-RETURN). Nothing has moved yet, so the
+    caller rolls back and the person tries again.
+    """
+    if any(a.id not in held for a in allocations):
+        raise SaleLinesChangedError("This sale changed while it was being saved. Try again.")
+
+
+def lock_sale_lines_stably(service: SalesTraceabilityService, org_id: UUID, current) -> set[UUID]:
+    """Lock the sale lines ``current()`` names, in id order, and make sure they are all of them.
+
+    Locking the ids read beforehand isn't enough on its own (wb XERO-VOID-AFTER-RETURN): if
+    another writer replaces those rows while this waits, the lock returns without the old ones
+    and the replacement was never locked. A writer that then moves its stock would take a batch
+    before a sale line, the order every other writer avoids, and can deadlock. So ``current()``
+    is read again once the locks are held; if it changed, the locks are let go (the savepoint is
+    rolled back, which releases them) and taken again. Raises ``SaleLinesChangedError`` if it never
+    settles. No stock may have moved yet: call this before any batch.
+    """
+    for _ in range(_LOCK_ATTEMPTS):
+        savepoint = service.db.begin_nested()
+        locked = service.lock_sale_lines(org_id, current())
+        if current() == locked:
+            savepoint.commit()
+            return locked
+        savepoint.rollback()
+    raise SaleLinesChangedError("This sale changed while it was being saved. Try again.")
 
 
 class SalesTraceabilityService:
@@ -48,14 +90,157 @@ class SalesTraceabilityService:
             .order_by(XeroInvoice.date.asc().nulls_last(), XeroInvoice.created_at.asc())
             .all()
         )
-        summary = defaultdict(int)
-        confirmed = self._confirm_due_reviews(org_id)
-        if confirmed:
-            summary["auto_confirmed"] += confirmed
-        for invoice in invoices:
-            for key, value in self._reconcile_invoice(org_id, invoice, sync_job_id=sync_job_id).items():
-                summary[key] += value
+        # Only the sale lines this pass may change are locked, in id order, before any stock moves
+        # (wb XERO-VOID-AFTER-RETURN): sale lines by id, then batches, the order every writer of
+        # sale lines keeps (returns, batch reassignment, outing links). Unchanged invoices take no
+        # lock, so an hourly sync over a long history doesn't hold up unrelated returns.
+        self._held = self._lock_changing_sale_lines(org_id, invoices)
+        try:
+            summary = defaultdict(int)
+            confirmed = self._confirm_due_reviews(org_id)
+            if confirmed:
+                summary["auto_confirmed"] += confirmed
+            for invoice in invoices:
+                for key, value in self._reconcile_invoice(org_id, invoice, sync_job_id=sync_job_id).items():
+                    summary[key] += value
+        finally:
+            self._held = None
         return dict(summary)
+
+    _held: set[UUID] | None = None
+
+    def lock_sale_lines(self, org_id: UUID, allocation_ids) -> set[UUID]:
+        """Lock these sale lines ``FOR UPDATE`` in id order; returns the ids that still exist.
+
+        Every writer of sale lines takes them this way before it moves any stock, then batches
+        (by id, in the inventory repository). One order, so no two writers wait on each other.
+        """
+        ids = sorted(set(allocation_ids))
+        if not ids:
+            return set()
+        return {
+            allocation_id
+            for (allocation_id,) in self.db.query(SalesFifoAllocation.id)
+            .filter(SalesFifoAllocation.org_id == org_id, SalesFifoAllocation.id.in_(ids))
+            .order_by(SalesFifoAllocation.id)
+            .with_for_update()
+        }
+
+    def lock_invoice_lines(self, org_id: UUID, lines) -> set[UUID]:
+        """Lock all the sale lines of these ``(xero_invoice_id, line_key)`` pairs, in id order.
+
+        Every one of them: a line reassigned while this waited has new sale lines, which are
+        locked too before this returns (``lock_sale_lines_stably``)."""
+        pairs = set(lines)
+        if not pairs:
+            return set()
+
+        def current() -> set[UUID]:
+            rows = self.db.query(
+                SalesFifoAllocation.id, SalesFifoAllocation.xero_invoice_id, SalesFifoAllocation.xero_line_key
+            ).filter(
+                SalesFifoAllocation.org_id == org_id,
+                SalesFifoAllocation.xero_invoice_id.in_({invoice_id for invoice_id, _ in pairs}),
+            )
+            return {a_id for a_id, inv, key in rows if (inv, key) in pairs}
+
+        return lock_sale_lines_stably(self, org_id, current)
+
+    def _lock_changing_sale_lines(self, org_id: UUID, invoices: list[XeroInvoice]) -> set[UUID]:
+        """Work out, without locking, which sale lines reconciliation may undo, then lock just those.
+
+        Mirrors ``_reconcile_invoice``: a line's sale lines are undone when its invoice is no
+        longer an approved sale, is dated before go-live, or the line no longer matches them.
+        Hybrid matches due to confirm themselves are written too, so they are locked with them.
+        A sale line that turns up needing change later (written by someone else meanwhile) is
+        left for the next sync rather than locked after a batch (``_holds``).
+        """
+        allocations = (
+            self.db.query(
+                SalesFifoAllocation.id,
+                SalesFifoAllocation.xero_invoice_id,
+                SalesFifoAllocation.xero_line_key,
+                SalesFifoAllocation.product_mapping_id,
+                SalesFifoAllocation.inventory_item_id,
+                SalesFifoAllocation.quantity,
+                SalesFifoAllocation.tasting_allocation_id,
+                SalesFifoAllocation.status,
+                SalesFifoAllocation.review_due_at,
+            )
+            .filter(SalesFifoAllocation.org_id == org_id)
+            .all()
+        )
+        now = _now()
+        changing = {
+            a.id
+            for a in allocations
+            if a.status == "pending_review" and a.review_due_at is not None and a.review_due_at <= now
+        }
+        by_line: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
+        for a in allocations:
+            by_line[a.xero_invoice_id][a.xero_line_key].append(a)
+        allocated = [invoice for invoice in invoices if invoice.xero_invoice_id in by_line]
+        if allocated:
+            go_live = self._go_live_date(org_id)
+            config = self.config_repo.get_for_org(org_id)
+            strict = True if config is None else bool(config.strict_mapping)
+            mappings = (
+                self.db.query(ProductMapping)
+                .filter(ProductMapping.org_id == org_id, ProductMapping.is_active.is_(True))
+                .all()
+            )
+            outputs = dict(
+                self.db.query(InventoryItem.id, InventoryItem.source_output_id).filter(
+                    InventoryItem.org_id == org_id,
+                    InventoryItem.id.in_({a.inventory_item_id for a in allocations}),
+                )
+            )
+            rows = (
+                self.db.query(XeroInvoiceLineItem)
+                .filter(
+                    XeroInvoiceLineItem.org_id == org_id,
+                    XeroInvoiceLineItem.invoice_id.in_([invoice.id for invoice in allocated]),
+                )
+                .order_by(XeroInvoiceLineItem.created_at.asc(), XeroInvoiceLineItem.id.asc())
+                .all()
+            )
+            line_items = defaultdict(list)
+            for line in rows:
+                line_items[line.invoice_id].append(line)
+            for invoice in allocated:
+                lines_of = by_line[invoice.xero_invoice_id]
+                active_sale = (invoice.invoice_type or "").upper() == _SALE_INVOICE_TYPE and (
+                    invoice.status or ""
+                ).upper() in _SALE_STATUSES
+                before_go_live = go_live is not None and invoice.date is not None and invoice.date < go_live
+                if not active_sale or before_go_live:
+                    changing.update(a.id for group in lines_of.values() for a in group)
+                    continue
+                for index, line in enumerate(line_items[invoice.id]):
+                    existing = lines_of.get((line.xero_line_item_id or f"position:{index + 1}").strip())
+                    if existing and not self._line_stands(line, existing, mappings, strict, outputs):
+                        changing.update(a.id for a in existing)
+        return self.lock_sale_lines(org_id, changing)
+
+    def _line_stands(self, line, existing, mappings, strict, outputs) -> bool:
+        """``_reconcile_invoice``'s verdict on a line with sale lines: True when it leaves them be."""
+        if any(a.tasting_allocation_id for a in existing):
+            return True
+        match = self._find_mapping(line, mappings, strict)
+        quantity = _positive_quantity(line.quantity)
+        if match is None or quantity is None or match.biz_e_source_output_id is None:
+            return True
+        quantity = quantity * int(getattr(match, "units_per_line", None) or 1)
+        if any(a.product_mapping_id != match.id for a in existing):
+            return False
+        if sum((parse_stored_quantity_to_decimal(a.quantity) for a in existing), Decimal("0")) != quantity:
+            return False
+        return {outputs.get(a.inventory_item_id) for a in existing} <= {match.biz_e_source_output_id, None}
+
+    def _holds(self, allocations) -> bool:
+        """Inside a sync: are all these sale lines among those it locked up front? A line that
+        isn't waits for the next sync; locking it now, after a batch, could deadlock."""
+        return self._held is None or all(a.id in self._held for a in allocations)
 
     def _reconcile_invoice(
         self, org_id: UUID, invoice: XeroInvoice, *, sync_job_id: UUID | None = None
@@ -73,6 +258,8 @@ class SalesTraceabilityService:
             restored = self._reverse_invoice_allocations(
                 org_id, invoice.xero_invoice_id, invoice=invoice, sync_job_id=sync_job_id
             )
+            if restored is None:
+                return {"deferred": 1}
             return {"reversed": restored} if restored else {}
 
         # Plan 1.3: tracing starts at go-live. An earlier sale stays in sales reporting but
@@ -82,7 +269,9 @@ class SalesTraceabilityService:
         if go_live is not None and invoice.date is not None and invoice.date < go_live:
             restored = self._reverse_invoice_allocations(org_id, invoice.xero_invoice_id)
             summary = {"before_go_live": len(line_items)}
-            if restored:
+            if restored is None:
+                summary["deferred"] = 1
+            elif restored:
                 summary["reversed"] = restored
             return summary
 
@@ -133,6 +322,9 @@ class SalesTraceabilityService:
                 continue
             if self._matches_existing(existing, match, quantity):
                 summary["already_allocated"] += 1
+                continue
+            if not self._holds(existing):
+                summary["deferred"] += 1
                 continue
             if strategy == "manual":
                 # Plan 1.1: the owner picks the batch for each line (see assign_line).
@@ -215,8 +407,10 @@ class SalesTraceabilityService:
                 SalesFifoAllocation.status == "pending_review",
                 SalesFifoAllocation.review_due_at <= _now(),
             )
+            .populate_existing()
             .all()
         )
+        due = [a for a in due if self._holds([a])]
         for allocation in due:
             allocation.status = "confirmed"
         if due:
@@ -287,7 +481,9 @@ class SalesTraceabilityService:
         if total != needed:
             raise ValueError(f"The batches must add up to {needed.normalize():f}; they add up to {total.normalize():f}")
 
-        existing = self._line_allocations(org_id, invoice_id, line_key)
+        # Its sale lines first, by id, then batches: the order a Xero sync and a return keep, so a
+        # reassignment can't hold a batch while it waits on a sale line a sync has locked.
+        existing = self._line_allocations(org_id, invoice_id, line_key, lock=True)
         if any(a.tasting_allocation_id for a in existing):
             raise ValueError("This line was sold at a tasting or event; its bottles came from that outing's stock")
         if existing:
@@ -645,17 +841,22 @@ class SalesTraceabilityService:
             cache[org_id] = getattr(org, "go_live_date", None)
         return cache[org_id]
 
-    def _line_allocations(self, org_id: UUID, invoice_id: str, line_key: str) -> list[SalesFifoAllocation]:
-        return (
-            self.db.query(SalesFifoAllocation)
-            .filter(
-                SalesFifoAllocation.org_id == org_id,
-                SalesFifoAllocation.xero_invoice_id == invoice_id,
-                SalesFifoAllocation.xero_line_key == line_key,
-            )
-            .order_by(SalesFifoAllocation.created_at.asc(), SalesFifoAllocation.id.asc())
-            .all()
+    def _line_allocations(
+        self, org_id: UUID, invoice_id: str, line_key: str, *, lock: bool = False
+    ) -> list[SalesFifoAllocation]:
+        """The line's sale lines, oldest first. ``lock`` takes them ``FOR UPDATE`` in id order, as
+        a writer must before it moves stock (sale lines by id, then batches), and refuses with
+        ``SaleLinesChangedError`` if the rows read afterwards include one it didn't lock."""
+        query = self.db.query(SalesFifoAllocation).filter(
+            SalesFifoAllocation.org_id == org_id,
+            SalesFifoAllocation.xero_invoice_id == invoice_id,
+            SalesFifoAllocation.xero_line_key == line_key,
         )
+        held = self.lock_invoice_lines(org_id, [(invoice_id, line_key)]) if lock else None
+        rows = query.populate_existing().all()
+        if held is not None:
+            require_held(rows, held)
+        return sorted(rows, key=lambda a: (a.created_at, a.id))
 
     def _matches_existing(
         self, existing: list[SalesFifoAllocation], mapping: ProductMapping, quantity: Decimal
@@ -685,14 +886,45 @@ class SalesTraceabilityService:
         *,
         invoice: XeroInvoice | None = None,
         sync_job_id: UUID | None = None,
-    ) -> int:
-        allocations = (
-            self.db.query(SalesFifoAllocation)
-            .filter(SalesFifoAllocation.org_id == org_id, SalesFifoAllocation.xero_invoice_id == invoice_id)
-            .order_by(SalesFifoAllocation.created_at.desc(), SalesFifoAllocation.id.desc())
-            .all()
+    ) -> int | None:
+        """Undo the invoice's sale lines; None when one wasn't locked up front (next sync's job).
+
+        Locked by reconcile_org before any stock moved, as record_return locks the sale line it
+        returns against: a return being recorded either commits before the count below, or finds
+        the line gone after. Outside a sync they are locked here, in id order, first.
+        """
+        query = self.db.query(SalesFifoAllocation).filter(
+            SalesFifoAllocation.org_id == org_id, SalesFifoAllocation.xero_invoice_id == invoice_id
         )
-        return self._reverse_allocations(allocations, invoice=invoice, sync_job_id=sync_job_id)
+        if self._held is None:
+            query = query.order_by(SalesFifoAllocation.id).with_for_update()
+        allocations = query.populate_existing().all()
+        if not self._holds(allocations):
+            return None
+        allocations.sort(key=lambda a: (a.created_at, a.id), reverse=True)
+        return self._reverse_allocations(
+            allocations,
+            invoice=invoice,
+            sync_job_id=sync_job_id,
+            returned=self._returned_by_allocation(org_id, allocations),
+        )
+
+    def _returned_by_allocation(self, org_id: UUID, allocations: list[SalesFifoAllocation]) -> dict[UUID, Decimal]:
+        """Units a customer already sent back against each sale line (wb XERO-VOID-AFTER-RETURN).
+
+        Whatever its condition, a return already moved those units (back into the batch, into a
+        held lot, or onto the wastage register), so undoing the sale must not put them back again.
+        """
+        from app.features.crm.models.sales_return import SalesReturn
+
+        if not allocations:
+            return {}
+        rows = (
+            self.db.query(SalesReturn.allocation_id, func.sum(SalesReturn.quantity))
+            .filter(SalesReturn.org_id == org_id, SalesReturn.allocation_id.in_([a.id for a in allocations]))
+            .group_by(SalesReturn.allocation_id)
+        )
+        return {allocation_id: parse_stored_quantity_to_decimal(total) for allocation_id, total in rows}
 
     def _reverse_allocations(
         self,
@@ -701,6 +933,7 @@ class SalesTraceabilityService:
         invoice: XeroInvoice | None = None,
         contact: XeroContact | None = None,
         sync_job_id: UUID | None = None,
+        returned: dict[UUID, Decimal] | None = None,
     ) -> int:
         # A sale made at a tasting or event took nothing from the warehouse; there is nothing
         # to put back, and its record stays.
@@ -721,15 +954,22 @@ class SalesTraceabilityService:
                 .first()
             )
         for allocation in allocations:
+            # Only what the customer still has comes back: units already returned moved then.
+            came_back = (returned or {}).get(allocation.id, Decimal("0"))
+            restore = parse_stored_quantity_to_decimal(allocation.quantity) - came_back
+            if restore <= 0:
+                self.db.delete(allocation)
+                continue
             self.inventory.reverse_final_product_fifo_consumption(
                 allocation.org_id,
                 allocation.inventory_item_id,
-                allocation.quantity,
+                restore,
                 reference=_line_reference(allocation.xero_invoice_id, allocation.xero_line_key),
                 sale_context={
                     "product_name": allocation.product_name,
                     "action": "reversal",
                     "quantity_sold": str(allocation.quantity),
+                    **({"quantity_already_returned": str(came_back)} if came_back else {}),
                     "invoice_number": (invoice.invoice_number or invoice.xero_invoice_id) if invoice else "",
                     "customer_name": contact.name if contact else "Unknown customer",
                     "sync_job_id": str(sync_job_id) if sync_job_id else None,
