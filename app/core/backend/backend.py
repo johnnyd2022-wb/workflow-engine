@@ -234,7 +234,7 @@ def serve_core_css(filename):
         abort(500, "Internal server error")
 
 
-_IMG_STATIC_ALLOWLIST = frozenset({"hero-wave.jpg"})
+_IMG_STATIC_ALLOWLIST = frozenset({"hero-wave.jpg", "home-valley.webp"})
 
 
 inventory_static.register_routes(core_bp)

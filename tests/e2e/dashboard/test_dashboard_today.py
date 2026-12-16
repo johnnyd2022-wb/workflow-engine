@@ -1,6 +1,4 @@
-"""The dashboard is the whole business on one page: the compliance score and its parts, the
-week as a grid of figures, then what needs attention and the day's plan, every block the
-full width of the column (docs/dashboard-redesign-plan.md)."""
+"""Home puts the highest priority action before production, compliance and weekly figures."""
 
 import json
 import re
@@ -66,7 +64,7 @@ def test_an_attention_row_is_one_link_to_where_the_problem_is(expired_stock_page
     _open(page)
 
     attention = page.get_by_role("region", name="Needs attention", exact=True)
-    row = attention.get_by_role("link", name=re.compile("Expired raw materials with stock"))
+    row = attention.get_by_role("link", name=re.compile("Expired raw materials in stock"))
     expect(row).to_have_count(1)
     expect(row).to_contain_text("Production · Critical priority")
     expect(row.locator(".dash-attention__count")).to_have_text("1")
@@ -126,7 +124,7 @@ def test_the_compliance_score_shows_the_figure_its_state_and_the_parts_it_is_mad
     expect(parts.nth(1)).to_contain_text("Next verification: 18 Nov 2026")
     assert parts.nth(1).locator(".dash-part__bar span").evaluate("el => el.style.width") == "78%"
 
-    # Stacked: first on the page, the full width of the column.
+    # The score and week both span the content column.
     band, week = card.bounding_box(), page.get_by_role("region", name="This week", exact=True).bounding_box()
     assert band["y"] + band["height"] <= week["y"]
     assert (round(band["x"]), round(band["width"])) == (round(week["x"]), round(week["width"]))
@@ -160,7 +158,7 @@ def test_an_org_whose_checks_have_not_run_is_told_so(expired_stock_page):
     expect(card.locator("[data-compliance-state]")).to_have_text("No checks run yet")
 
 
-def test_this_week_is_a_full_grid_of_bordered_figures_above_the_days_plan(expired_stock_page):
+def test_this_week_is_a_full_grid_of_bordered_figures_after_the_days_plan(expired_stock_page):
     page = expired_stock_page
 
     def actions(body):
@@ -173,7 +171,7 @@ def test_this_week_is_a_full_grid_of_bordered_figures_above_the_days_plan(expire
     figures = week.locator("a.dash-figure")
     expect(figures).to_have_count(8)  # an admin with Sales enabled sees every figure
 
-    open_actions = week.get_by_role("link", name=re.compile("Open action items"))
+    open_actions = week.get_by_role("link", name=re.compile("Open issues"))
     expect(open_actions).to_have_attribute("href", "/core/notifications")
     expect(open_actions.locator("[data-kpi-open-action-items]")).to_have_text("9")
 
@@ -186,10 +184,9 @@ def test_this_week_is_a_full_grid_of_bordered_figures_above_the_days_plan(expire
         width == "1px" for width in figures.evaluate_all("els => els.map(el => getComputedStyle(el).borderTopWidth)")
     )
 
-    planned = page.get_by_role("region", name="Today's planned production", exact=True).bounding_box()
+    planned = page.get_by_role("region", name="Today’s production", exact=True).bounding_box()
     attention = page.get_by_role("region", name="Needs attention", exact=True).bounding_box()
-    bottom = week.bounding_box()["y"] + week.bounding_box()["height"]
-    assert bottom <= attention["y"] <= planned["y"]
+    assert attention["y"] <= planned["y"] < week.bounding_box()["y"]
 
 
 def test_a_quiet_day_says_so_instead_of_showing_an_empty_list(expired_stock_page):
@@ -207,7 +204,7 @@ def test_a_quiet_day_says_so_instead_of_showing_an_empty_list(expired_stock_page
     _open(page)
 
     attention = page.get_by_role("region", name="Needs attention", exact=True)
-    expect(attention.get_by_role("link")).to_have_text(["Review findings"])
+    expect(attention.get_by_role("link")).to_have_text(["All findings"])
     expect(attention).to_contain_text("Nothing needs you right now")
     card = page.get_by_role("region", name="Compliance score", exact=True)
     expect(card.locator("[data-compliance-state]")).to_have_text("On track")
@@ -320,7 +317,7 @@ def test_every_width_shows_the_whole_business_without_sideways_scrolling(expired
     page.goto("/core/dashboard")
     expect(page.locator(".dash-footer-note[data-dashboard-loading]")).to_be_hidden()
 
-    for name in ["Compliance score", "This week", "Needs attention", "Today's planned production"]:
+    for name in ["Compliance score", "This week", "Needs attention", "Today’s production"]:
         expect(page.get_by_role("region", name=name, exact=True)).to_be_visible()
     expect(page.locator("[data-compliance-score]")).to_have_text("80")
     expect(page.locator("[data-kpi-open-action-items]")).to_have_text("10")
@@ -356,17 +353,66 @@ def test_the_board_fits_the_first_wall_screen_and_keeps_its_two_lists_level(expi
         box("Compliance score"),
         box("This week"),
         box("Needs attention"),
-        box("Today's planned production"),
+        box("Today’s production"),
     )
-    # Two rows of two, each pair the same height, edges flush: no blank area beside a taller card.
-    assert round(compliance["y"]) == round(week["y"]) and round(compliance["height"]) == round(week["height"])
-    assert round(attention["y"]) == round(plan["y"]) and round(attention["height"]) == round(plan["height"])
+    assert round(attention["y"]) == round(plan["y"])
+    assert round(attention["height"]) == round(plan["height"])
+    assert attention["y"] < compliance["y"] < week["y"]
+    assert compliance["y"] + compliance["height"] <= 1080
     assert round(compliance["x"]) == round(attention["x"])
     assert round(week["x"] + week["width"]) == round(plan["x"] + plan["width"])
-    assert attention["y"] + attention["height"] <= 1080, "score, week, attention and plan fit one wall screen"
-    # The board is a summary: three lines of activity with the rest one click away, and no
-    # second copy of the menu.
-    activity = page.get_by_role("region", name="Recent activity", exact=True)
-    expect(activity.locator(".dash-activity__row:visible")).to_have_count(3)
-    expect(activity.get_by_role("link", name="All activity")).to_be_visible()
-    expect(page.get_by_role("region", name="Workspaces", exact=True)).to_be_hidden()
+    expect(page.get_by_role("link", name="All activity")).to_be_visible()
+
+
+@pytest.mark.parametrize("width", [320, 390, 1280, 1440])
+def test_home_primary_action_is_visible_and_opens_the_highest_priority_work(expired_stock_page, width):
+    page = expired_stock_page
+    _open(page, {"width": width, "height": 844})
+    link = page.get_by_role("link", name="Check stock", exact=True)
+    expect(link).to_be_in_viewport(ratio=1)
+    expect(link).to_have_attribute("href", "/core/inventory/view")
+    expect(page.locator("[data-next-summary]")).to_contain_text("has expired")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    link.focus()
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("heading", name="Inventory", exact=True)).to_be_visible()
+    expect(page).to_have_url(re.compile(r"/core/inventory/view$"))
+    assert_clean_page(page)
+
+
+def test_quiet_home_suggests_the_plan_and_keeps_late_and_blocked_batches_visible(expired_stock_page):
+    page = expired_stock_page
+
+    def plan(body):
+        body["action_board"]["items"] = []
+        body["planned_work"] = {
+            "total": 6,
+            "items": [
+                {
+                    "id": i,
+                    "reference": f"Gin {i}",
+                    "product_name": "Dry gin",
+                    "site_name": "Distillery",
+                    "quantity": "250",
+                    "unit": "L",
+                    "batch_number": i,
+                    "overdue": i == 4,
+                    "priority": 80,
+                    "proposed_start_date": "2026-12-16",
+                    "status": "blocked" if i == 5 else "planned",
+                }
+                for i in range(6)
+            ],
+        }
+
+    _serve(page, plan)
+    _open(page, {"width": 390, "height": 844})
+    expect(page.get_by_role("link", name="Review plan")).to_have_attribute("href", "/core/planner/board")
+    expect(page.locator("[data-planned-batch-id='4'] .dash-batch-flags")).to_be_visible()
+    expect(page.locator("[data-planned-batch-id='5']")).to_contain_text("Checks pending")
+    expect(page.locator("[data-planned-batch-id='3']")).to_be_hidden()
+    page.get_by_role("button", name="Show 1 more batch").click()
+    expect(page.locator("[data-planned-batch-id='3']")).to_be_visible()
+    page.get_by_role("button", name="Show fewer batches").click()
+    expect(page.locator("[data-planned-batch-id='3']")).to_be_hidden()
+    assert_clean_page(page)

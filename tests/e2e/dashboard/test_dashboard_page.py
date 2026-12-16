@@ -94,12 +94,16 @@ def test_ac2_dashboard_shows_inline_error_when_summary_fetch_fails(logged_in_pag
 
     error_el = page.locator("[data-dashboard-error]")
     expect(error_el).to_be_visible()
-    expect(error_el).to_contain_text("Could not load dashboard summary")
+    expect(error_el).to_contain_text("We couldn’t check today’s work")
 
     # The loading indicator must not be left spinning forever once the error is shown.
     loading_el = page.locator("[data-dashboard-loading]")
     if loading_el.count() > 0:
         expect(loading_el).to_be_hidden()
+    page.unroute("**/api/core/dashboard/summary*")
+    error_el.get_by_role("button", name="Try again").click()
+    expect(error_el).to_be_hidden()
+    expect(page.locator("[data-action-list]")).to_be_visible()
 
 
 def test_home_requests_data_before_unrelated_shell_scripts_finish(logged_in_page: Page):

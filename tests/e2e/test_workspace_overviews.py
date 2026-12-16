@@ -345,12 +345,12 @@ def test_sales_overview_keeps_figures_in_card_and_actions_in_header(browser, app
 # Phone and narrow-laptop widths. With more room the page is a board, covered by
 # tests/e2e/dashboard/test_dashboard_today.py.
 @pytest.mark.parametrize("width", [390, 1024])
-def test_dashboard_stacks_compliance_the_week_and_attention_in_one_column(browser, app_url, workspace_user, width):
+def test_dashboard_stacks_attention_the_plan_and_metrics_in_one_column(browser, app_url, workspace_user, width):
     context, page = _page(browser, app_url, workspace_user, width)
     try:
         page.goto("/core/dashboard")
         expect(page.locator(".dash-footer-note[data-dashboard-loading]")).to_be_hidden()
-        names = ["Compliance score", "This week", "Needs attention", "Today's planned production"]
+        names = ["Needs attention", "Today’s production", "Compliance score", "This week"]
         names += ["Workspaces", "Recent activity"]
         regions = {name: page.get_by_role("region", name=name, exact=True) for name in names}
         boxes = {name: region.bounding_box() for name, region in regions.items()}

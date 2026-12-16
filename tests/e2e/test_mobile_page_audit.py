@@ -203,7 +203,7 @@ def test_home_uses_org_name_and_phone_settings_lives_in_account_menu(
     attach_probe(page)
     try:
         page.goto("/core/dashboard")
-        expect(page.locator("#dashboard-page-title")).to_have_text(e2e_user["org_name"])
+        expect(page.locator(".dashboard-page .dash-org")).to_have_text(e2e_user["org_name"])
         settings_tab = page.locator("#sidebar a[href='/core/settings']")
         account_button = page.get_by_role("button", name="Account menu")
         if width < 768:

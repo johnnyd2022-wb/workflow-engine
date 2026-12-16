@@ -57,12 +57,13 @@ def test_live_dashboard_shows_planned_priorities_and_escapes_references(browser,
         assert planned.status == 201, planned.text()
         page.goto("/core/dashboard")
         expect(page.locator("[data-planned-batch-id]")).to_have_count(2)
-        expect(page.locator("[data-planned-work-summary]")).to_contain_text("2 batch(es)")
+        expect(page.locator("[data-planned-work-summary]")).to_contain_text("2 batches")
         expect(page.locator("[data-planned-work-list] strong").first).to_contain_text(hostile)
+        page.locator("[data-planned-work-list] summary").first.click()
         expect(page.locator("[data-planned-work-list]")).to_contain_text("Priority 85")
         assert page.locator("[data-planned-work-list] img").count() == 0
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
-        page.get_by_role("link", name="Review production board", exact=True).click()
+        page.get_by_role("link", name="Production board", exact=True).click()
         expect(page.get_by_role("heading", name="Production board", exact=True)).to_be_visible()
         expect(page.locator(".board-batch")).to_have_count(2)
     finally:

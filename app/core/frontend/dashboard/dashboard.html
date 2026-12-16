@@ -7,23 +7,32 @@
 {% block head_extras %}
   <link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='dashboard_spa.css') }}">
 
-  <meta name="description" content="Single-pane operational insights for action, audit, throughput, and commitments">
+  <meta name="description" content="Check what needs attention and see today’s production plan.">
 {% endblock %}
 
 
 {% block content %}
-  <div class="workflow-dashboard dashboard-v4" data-dashboard-root>
-    <div class="dashboard-shell workspace-overview">
-      <header class="workspace-header" aria-labelledby="dashboard-page-title">
-        <div>
-          <h1 class="page-title" id="dashboard-page-title">{{ org_name or 'Home' }}</h1>
-          <p data-dashboard-today>What needs you today, across production, compliance and sales.</p>
-        </div>
-        <div class="dash-header__side">
-          <p class="dash-refresh"><span class="dash-live" aria-hidden="true"></span><span>Live · updated <span data-dashboard-date>just now</span></span></p>
+  <div class="workflow-dashboard dashboard-v4 ui-valley" data-dashboard-root data-organisation="{{ org_name or 'Home' }}">
+    <div class="dashboard-shell workspace-overview ui-valley">
+      <header class="dash-welcome" aria-labelledby="dashboard-page-title">
+        <img class="dash-landscape" fetchpriority="high" src="{{ url_for('core.serve_core_img', filename='home-valley.webp') }}" alt="">
+        <div class="dash-intro">
+          <p data-dashboard-today></p>
+          <h1 id="dashboard-page-title">Today</h1>
+          <p class="dash-footer-note" data-dashboard-loading role="status">Checking today’s work…</p>
+          <p class="dash-error" data-dashboard-error role="alert" hidden>We couldn’t check today’s work. <button type="button" data-retry>Try again</button></p>
+          <p data-next-summary></p>
+          <a class="ui-next-action" hx-boost="false" data-next-action hidden><span></span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+          </a>
         </div>
       </header>
-
+      <template data-home-icons>
+        <svg data-icon="stock" viewBox="0 0 24 24"><path d="m3 7 9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5"/></svg>
+        <svg data-icon="tasks" viewBox="0 0 24 24"><path d="M9 5H5v16h14V5h-4M9 3h6v4H9zM9 14l2 2 4-5"/></svg>
+        <svg data-icon="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        <svg data-icon="alert" viewBox="0 0 24 24"><path d="M12 3 1.5 21h21zM12 10v4m0 3v.1"/></svg>
+      </template>
       <p class="dash-denied-notice" data-dashboard-denied role="status" hidden>You don't have access to that page with your role. Ask an admin if you need it.</p>
 
       <div class="workspace-stack">
@@ -40,6 +49,29 @@
       </section>
       {% endif %}
 
+      <section class="workspace-card dash-attn" aria-labelledby="dashboard-attention-title">
+        <div class="workspace-card__header">
+          <h2 id="dashboard-attention-title">Needs attention</h2>
+          <a class="workspace-link" href="/core/notifications">All findings</a>
+        </div>
+        <ul class="dash-attention" data-action-list>
+          <li class="dash-skeleton" aria-hidden="true"><span></span><span></span></li>
+          <li class="dash-skeleton" aria-hidden="true"><span></span><span></span></li>
+        </ul>
+      </section>
+
+      {% if can('production.view') %}
+      <section class="workspace-card dash-plan" aria-labelledby="dashboard-planned-work-title">
+        <div class="workspace-card__header">
+          <h2 id="dashboard-planned-work-title">Today’s production</h2>
+          <a class="workspace-link" href="/core/planner/board" hx-boost="false">Production board</a>
+        </div>
+        <p class="workspace-caption" data-planned-work-summary>Checking the plan…</p>
+        <ul class="dash-planned" id="dash-plan-list" data-planned-work-list></ul>
+        <button type="button" data-plan-toggle aria-controls="dash-plan-list" aria-expanded="false" hidden></button>
+      </section>
+      {% endif %}
+
       <section class="workspace-card dash-compliance" data-dashboard-compliance hidden aria-labelledby="dashboard-compliance-title">
         <div class="dash-compliance__score">
           <div class="dash-ring" data-compliance-ring role="img" aria-label="Compliance score">
@@ -52,7 +84,7 @@
           <div>
             <h2 id="dashboard-compliance-title">Compliance score</h2>
             <p class="dash-compliance__state" data-compliance-state></p>
-            <p class="dash-compliance__note">Out of 100. The average of the checks alongside.</p>
+            <p class="dash-compliance__note">Out of 100. Average across all checks.</p>
           </div>
         </div>
         <ul class="dash-compliance__parts" data-compliance-parts></ul>
@@ -63,7 +95,7 @@
         <h2 id="dashboard-week-title">This week</h2>
         <div class="dash-figures dash-figures--{{ figures }}">
           <a class="dash-figure" href="/core/notifications" data-open-actions-figure>
-            <span class="dash-figure__label">Open action items</span>
+            <span class="dash-figure__label">Open issues</span>
             <strong class="dash-figure__value" data-kpi-open-action-items>0</strong>
             <span class="dash-figure__meta">need attention now</span>
             <span class="dash-figure__spark" data-kpi-spark="open_action_items"></span>
@@ -94,7 +126,7 @@
           </a>
           {% endif %}
           <a class="dash-figure" href="/core/sourcemap?tab=activity">
-            <span class="dash-figure__label">Operator actions</span>
+            <span class="dash-figure__label">Activity</span>
             <strong class="dash-figure__value" data-kpi-operator-actions>0</strong>
             <span class="dash-figure__meta">logged this week</span>
             <span class="dash-figure__spark" data-kpi-spark="operator_actions"></span>
@@ -115,28 +147,6 @@
           {% endif %}
         </div>
       </section>
-
-      <section class="workspace-card dash-attn" aria-labelledby="dashboard-attention-title">
-        <div class="workspace-card__header">
-          <h2 id="dashboard-attention-title">Needs attention</h2>
-          <a class="workspace-link" href="/core/notifications">Review findings</a>
-        </div>
-        <ul class="dash-attention" data-action-list>
-          <li class="dash-skeleton" aria-hidden="true"><span></span><span></span></li>
-          <li class="dash-skeleton" aria-hidden="true"><span></span><span></span></li>
-        </ul>
-      </section>
-
-      {% if can('production.view') %}
-      <section class="workspace-card dash-plan" aria-labelledby="dashboard-planned-work-title">
-        <div class="workspace-card__header">
-          <h2 id="dashboard-planned-work-title">Today's planned production</h2>
-          <a class="workspace-link" href="/core/planner/board" hx-boost="false">Review production board</a>
-        </div>
-        <p class="workspace-caption" data-planned-work-summary>Loading planned priorities...</p>
-        <ul class="dash-planned" data-planned-work-list></ul>
-      </section>
-      {% endif %}
 
       <section class="workspace-card dash-ws" aria-labelledby="dashboard-workspaces-title">
         <h2 id="dashboard-workspaces-title">Workspaces</h2>
@@ -201,8 +211,7 @@
       </section>
       </div>
 
-      <div class="dash-footer-note" data-dashboard-loading>Loading dashboard summary...</div>
-      <div class="dash-footer-note dash-error" data-dashboard-error hidden>Could not load dashboard summary.</div>
+      <p class="dash-refresh">Updated <span data-dashboard-date></span></p>
     </div>
   </div>
 

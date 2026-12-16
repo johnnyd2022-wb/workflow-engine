@@ -16,9 +16,7 @@ workspace_user = _workspace_user
 
 
 def _expect_home(page):
-    expect(page.locator("[data-dashboard-root] #dashboard-page-title")).to_have_text(
-        re.compile(r"^E2E Fresh Org [0-9a-f]{8}$")
-    )
+    expect(page.locator(".dashboard-page .dash-org")).to_have_text(re.compile(r"^E2E Fresh Org [0-9a-f]{8}$"))
 
 
 def _category(page, name):
@@ -196,7 +194,10 @@ def test_repeated_boosted_visits_have_one_activity_ping(browser, app_url, worksp
         for _ in range(3):
             page.get_by_role("link", name="Settings", exact=True).first.click()
             expect(page.locator("#settings-load-status")).to_be_hidden()
-            expect(page.locator('[id="2fa-status-value"]')).to_have_text("Disabled")
+            expect(page.locator('[id="2fa-status-value"]')).to_be_attached()
+            # The passkeys panel labels the same 2FA state as Off.
+            status = "Off" if page.locator("[data-pk-choose]").count() else "Disabled"
+            expect(page.locator('[id="2fa-status-value"]')).to_have_text(status)
             pings = []
 
             def record(request):

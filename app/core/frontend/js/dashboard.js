@@ -76,12 +76,68 @@
 
     var SEVERITY_ORDER = { critical: 0, high: 1, warning: 2, medium: 2, low: 3, informational: 4 };
 
-    function renderActionList(root, actionBoard) {
+    // Use the same ranked queue for the headline and the list. Never infer
+    // the size of the whole queue from the server’s capped list.
+    function actionUrl(item) {
+        const href = item.href;
+        return typeof href === 'string' && /^\/[a-z]/i.test(href) &&
+            new URL(href, location.origin).origin === location.origin ? href : '/core/notifications';
+    }
+
+    const tasksByKey = {
+        expired_raw: ['Expired raw materials in stock', 'Check stock', 'stock'],
+        untracked_items: ['Stock to reconcile', 'Check stock', 'stock'],
+        output_expired: ['Expired products', 'Review findings', 'stock'],
+        output_not_ready: ['Products waiting for their ready date', 'Review findings', 'clock'],
+        overdue_tasks: ['Overdue customer tasks', 'Review tasks', 'tasks'],
+        tasks_due_today: ['Customer tasks due today', 'Review tasks', 'tasks'],
+        stalled_batches: ['Batches idle for over 48 hours', 'Check batches', 'clock'],
+        compliant_evidence: ['Evidence to review', 'Review evidence', 'tasks'],
+    };
+
+    function actionCopy(item) {
+        return Object.hasOwn(tasksByKey, item.key) ? tasksByKey[item.key] :
+            [item.label || 'Action item', 'View details', 'alert'];
+    }
+
+    function showNext(root, first, work, active) {
+        const link = byData(root, '[data-next-action]');
+        const board = byData(root, '.dash-plan a');
+        let message = 'Nothing needs your attention right now.';
+        let label = '';
+        if (first) {
+            const [title, action] = actionCopy(first);
+            message = title + ' · ' + first.count;
+            if (first.key === 'expired_raw') {
+                message = first.count === 1 ? 'One raw material in stock has expired.' :
+                    first.count + ' raw materials in stock have expired.';
+            }
+            link.href = actionUrl(first);
+            label = action;
+        } else if (board && work && work.total) {
+            message = work.total === 1 ? 'One batch to review.' : work.total + ' batches to review.';
+            link.href = board.getAttribute('href');
+            label = 'Review plan';
+        } else if (board && active > 0) {
+            message = active === 1 ? 'One batch in progress.' : active + ' batches in progress.';
+            link.href = '/core/executions/live';
+            label = 'View batches';
+        } else if (board && work) {
+            link.href = board.getAttribute('href');
+            label = 'View plan';
+        }
+        setText(root, '[data-next-summary]', message);
+        link.hidden = !label;
+        link.querySelector('span').textContent = label;
+    }
+
+    function renderActionList(root, actionBoard, work, active) {
         var list = byData(root, '[data-action-list]');
         if (!list) return;
 
         var rows = (actionBoard && Array.isArray(actionBoard.items)) ? actionBoard.items.slice() : [];
         list.replaceChildren();
+        if (!rows.length) showNext(root, null, work, active);
         if (rows.length === 0) {
             var empty = el('li', 'dash-empty');
             empty.appendChild(el('strong', '', 'Nothing needs you right now'));
@@ -96,15 +152,19 @@
         }
         rows.sort(function (a, b) { return rank(a) - rank(b); });
 
+        showNext(root, rows[0], work, active);
         rows.forEach(function (item) {
             var severity = String(item.severity || '').toLowerCase();
-            var href = typeof item.href === 'string' && item.href.charAt(0) === '/' ? item.href : '/core/notifications';
+            const [title, , icon] = actionCopy(item);
             var li = el('li', 'dash-attention__item');
             var link = el('a', 'dash-attention__row dash-attention__row--' + (severity || 'action'));
-            link.href = href;
-            link.appendChild(el('span', 'dash-attention__dot'));
+            link.href = actionUrl(item);
+            const tile = el('span', 'ui-icon-tile');
+            tile.setAttribute('aria-hidden', 'true');
+            tile.append(byData(root, '[data-home-icons]').content.querySelector('[data-icon="' + icon + '"]').cloneNode(true));
+            link.append(tile);
             var main = el('span', 'dash-attention__main');
-            main.appendChild(el('span', 'dash-attention__title', item.label || 'Action item'));
+            main.appendChild(el('span', 'dash-attention__title', title));
             var priority = severity === 'informational' ? 'For information' : severityLabel(item.severity) + ' priority';
             main.appendChild(el('span', 'dash-attention__meta', (item.workspace || 'Workspace') + ' · ' + priority));
             link.appendChild(main);
@@ -368,28 +428,52 @@
     function renderPlannedWork(root, work) {
         var list = byData(root, '[data-planned-work-list]');
         if (!list) return;
+        const toggle = byData(root, '[data-plan-toggle]');
+        toggle.hidden = true;
+        const expanded = new Set(Array.from(list.querySelectorAll('details[open]'),
+            node => node.parentElement.dataset.plannedBatchId));
         list.replaceChildren();
         if (!work) {
             setText(root, '[data-planned-work-summary]', 'Planned production is unavailable.');
             return;
         }
         setText(root, '[data-planned-work-summary]', work.total
-            ? work.total + ' batch(es) proposed for today or earlier, highest priority first. Review checks on the board before starting.'
-            : 'No planned batches proposed for today or earlier.');
+            ? work.total + (work.total === 1 ? ' batch' : ' batches') + ' planned for today or earlier. Check the board before starting.'
+            : 'No batches planned for today or earlier.');
         (work.items || []).forEach(function (batch) {
             var item = document.createElement('li');
             item.dataset.plannedBatchId = batch.id;
             var title = document.createElement('strong');
-            title.textContent = batch.reference + ' · Batch ' + batch.batch_number;
-            var detail = document.createElement('p');
-            detail.textContent = plainQuantity(batch.quantity) + ' ' + batch.unit + ' · ' + batch.product_name + ' · ' + batch.site_name;
-            var state = document.createElement('p');
-            state.textContent = 'Priority ' + batch.priority + ' · Proposed ' + batch.proposed_start_date
-                + (batch.overdue ? ' · Overdue' : '') + (batch.pinned ? ' · Pinned' : '')
+            title.textContent = batch.product_name + ' · ' + batch.reference;
+            var detail = el('span', 'dash-batch-meta');
+            detail.textContent = 'Batch ' + batch.batch_number + ' · ' + plainQuantity(batch.quantity) + ' ' + batch.unit + ' · ' + batch.site_name;
+            const disclosure = document.createElement('details');
+            const summary = document.createElement('summary');
+            const flags = (batch.overdue ? ' · Overdue' : '') + (batch.pinned ? ' · Pinned' : '')
                 + (batch.status === 'blocked' ? ' · Checks pending' : '');
-            item.append(title, detail, state);
+            if (flags) detail.append(el('b', 'dash-batch-flags', flags));
+            summary.append(title, detail);
+            var state = document.createElement('p');
+            state.textContent = 'Priority ' + batch.priority + ' · Proposed ' + batch.proposed_start_date;
+            disclosure.open = expanded.has(String(batch.id));
+            disclosure.append(summary, state);
+            item.append(disclosure);
             list.append(item);
         });
+        // Leave overdue and blocked work visible even on a long production day.
+        const later = Array.from(list.children).filter((_, i) =>
+            i >= 3 && !work.items[i].overdue && work.items[i].status !== 'blocked');
+        if (later.length) {
+            const display = open => {
+                toggle.setAttribute('aria-expanded', String(open));
+                toggle.textContent = open ? 'Show fewer batches' : 'Show ' + later.length +
+                    (later.length === 1 ? ' more batch' : ' more batches');
+                later.forEach(row => { row.hidden = !open; });
+            };
+            toggle.hidden = false;
+            display(toggle.getAttribute('aria-expanded') === 'true');
+            toggle.onclick = () => display(toggle.getAttribute('aria-expanded') !== 'true');
+        }
         if (work.truncated) {
             var more = document.createElement('li');
             more.textContent = 'Showing the first 20 batches. Review the production board for the rest.';
@@ -409,7 +493,9 @@
 
         var now = new Date();
         setText(root, '[data-dashboard-date]', now.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }));
-        setText(root, '[data-dashboard-today]', now.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }));
+        const greeting = now.getHours() < 12 ? 'Good morning' : now.getHours() < 18 ? 'Good afternoon' : 'Good evening';
+        setText(root, '#dashboard-page-title', greeting);
+        setText(root, '[data-dashboard-today]', now.toLocaleDateString('en-NZ', { weekday: 'long', day: 'numeric', month: 'long' }));
 
         setText(root, '[data-kpi-operator-actions]', operatorActions.week_to_date || 0);
         setText(root, '[data-kpi-active-batches]', operations.active_executions || 0);
@@ -434,7 +520,7 @@
         renderSparkLine(root, 'throughput_vs_week', insightSeries.batch_completion_week);
 
         renderPlannedWork(root, data.planned_work);
-        renderActionList(root, actionBoard);
+        renderActionList(root, actionBoard, data.planned_work, operations.active_executions);
         renderCompliance(root, data.compliance_overall);
         renderWorkspaceSummaries(root, operations, compliantWorkspace, tasks, sales);
         wireAuditPeriodToggle(root, auditLog);
@@ -520,6 +606,7 @@
             var data = await window.CoreAPI.getDashboardSummary(30, { signal: controller.signal });
             if (!root.isConnected) return;
             renderDashboard(root, data || {});
+            root.dataset.ready = 'true';
             if (loading) loading.hidden = true;
         } catch (err) {
             // The request was aborted because the page navigated away (hx-boost swaps
@@ -529,7 +616,8 @@
             if (loading) loading.hidden = true;
             if (error) {
                 error.hidden = false;
-                error.textContent = 'Could not load dashboard summary. Refresh and try again.';
+                byData(root, '[data-next-action]').hidden = true;
+                setText(root, '[data-next-summary]', '');
             }
             // A real failure: let a later htmx:afterSettle retry (a navigation-abort
             // returned above and never gets here).
@@ -548,6 +636,13 @@
         if (root.dataset.dashboardLoading === '1' || root.dataset.dashboardLoaded === '1') return;
         root.dataset.dashboardLoading = '1';
         root.dataset.dashboardLoaded = '1';
+        const topbar = document.querySelector('.main-header-inner > div');
+        if (topbar) {
+            const org = topbar.querySelector('.dash-org') || el('span', 'dash-org');
+            org.textContent = root.dataset.organisation;
+            topbar.append(org);
+        }
+        byData(root, '[data-retry]').onclick = () => loadDashboard(root);
         wireNotices(root);
         loadDashboard(root);
     }

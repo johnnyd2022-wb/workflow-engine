@@ -173,3 +173,57 @@ html[data-spa-theme="dark"] .ui-button { color: #10201f; }
 html[data-spa-theme="dark"] .session-ended { background: #111827; color: #e5e7eb; border-color: #b4830a; }
 html[data-spa-theme="dark"] .session-ended__signin { color: #10201f; }
 html[data-spa-theme="dark"] .session-ended__close { color: #9ca3af; }
+
+/* Home exemplar. Opt in locally until the design has been approved. */
+.ui-valley {
+  --ui-text: #193930;
+  --ui-text-muted: #586c64;
+  --ui-accent: #14634e;
+  --ui-accent-strong: #104835;
+  --ui-border: #dce4dd;
+  --ui-surface: #fff;
+  --ui-surface-subtle: #f2f6f1;
+  --ui-shadow-card: 0 2px 5px rgb(18 54 42 / 4%);
+  --ui-radius-lg: 18px;
+}
+html[data-spa-theme="dark"] #page-content .ui-valley {
+  --ui-accent-strong: #9ae5c5;
+  --ui-text: #edf5ef;
+  --ui-text-muted: #b1c6bb;
+  --ui-accent: #88ddbb;
+  --ui-border: #37534a;
+  --ui-surface: #192f27;
+  --ui-surface-subtle: #243d33;
+}
+.ui-valley .ui-next-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 18px;
+  background: #104835;
+  color: white;
+  border-radius: 12px;
+  padding: 0 20px;
+  min-height: 46px;
+  font-size: 15px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.ui-valley .ui-next-action:hover { background: #082f23; color: white; }
+.ui-valley .ui-icon-tile {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 13px;
+  background: var(--ui-surface-subtle);
+  color: var(--ui-accent);
+}
+.ui-valley :is(.ui-icon-tile,.ui-next-action) svg {
+  width: 21px;
+  height: 21px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
