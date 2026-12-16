@@ -355,3 +355,45 @@ def test_a_sync_locks_only_the_sale_lines_it_changes(db, org, monkeypatch):
     with pytest.raises(OperationalError, match="could not obtain lock"):
         lock_now(voided)
     db.rollback()
+
+
+def test_two_reassignments_of_one_line_at_once_leave_it_on_one_set_of_batches(db, org, monkeypatch):
+    """Review on !851 (8d121721): a writer locked a line's sale lines with ``FOR UPDATE`` on a
+    filter, which skips rows deleted while it waited and never sees their replacements. A second
+    reassignment of the same line then found nothing to undo, took the stock again and failed on
+    the sale line's unique key (an unhandled error, not "try again"). Its replacements are now
+    locked too, so it undoes the first one's and the line ends on one set of batches."""
+    _connect(db, org.id)
+    (lot_id,) = _batches(db, org.id, 10)
+    _fake_xero(monkeypatch, [_sale("xi-twice", "AUTHORISED", 3)])
+    result = XeroSyncService(db).full_sync(org.id, triggered_by="test")
+    assert not result.errors, result.errors
+    assert _qty(db, lot_id) == Decimal("7")
+    db.commit()
+
+    first_open = threading.Event()
+    commit_first = threading.Event()
+    picks = [{"inventory_item_id": str(lot_id), "quantity": "3"}]
+
+    def first(session):
+        SalesTraceabilityService(session).assign_line(org.id, "xi-twice", "xi-twice-line", picks)
+        first_open.set()
+        commit_first.wait(WAIT)
+
+    one, first_done = _in_thread(first)
+    assert first_open.wait(WAIT)
+    two, second_done = _in_thread(
+        lambda s: SalesTraceabilityService(s).assign_line(org.id, "xi-twice", "xi-twice-line", picks)
+    )
+    _until_blocked_or_done(two)  # waiting on the sale line the first holds
+    commit_first.set()
+    one.join(WAIT)
+    two.join(WAIT)
+    assert not one.is_alive() and not two.is_alive()
+
+    assert "error" not in first_done, first_done
+    assert "error" not in second_done, second_done
+    db.expire_all()
+    left = db.query(SalesFifoAllocation).filter(SalesFifoAllocation.org_id == org.id).all()
+    assert [(a.xero_invoice_id, a.quantity) for a in left] == [("xi-twice", 3)]
+    assert _qty(db, lot_id) == Decimal("7")

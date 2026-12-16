@@ -27,6 +27,34 @@ _SALE_INVOICE_TYPE = "ACCREC"
 _SALE_STATUSES = {"AUTHORISED", "PAID"}
 
 
+class SaleLinesChangedError(ValueError):
+    """The sale lines kept changing while they were being locked; the caller can try again."""
+
+
+_LOCK_ATTEMPTS = 3
+
+
+def lock_sale_lines_stably(service: SalesTraceabilityService, org_id: UUID, current) -> set[UUID]:
+    """Lock the sale lines ``current()`` names, in id order, and make sure they are all of them.
+
+    Locking the ids read beforehand isn't enough on its own (wb XERO-VOID-AFTER-RETURN): if
+    another writer replaces those rows while this waits, the lock returns without the old ones
+    and the replacement was never locked. A writer that then moves its stock would take a batch
+    before a sale line, the order every other writer avoids, and can deadlock. So ``current()``
+    is read again once the locks are held; if it changed, the locks are let go (the savepoint is
+    rolled back, which releases them) and taken again. Raises ``SaleLinesChangedError`` if it never
+    settles. No stock may have moved yet: call this before any batch.
+    """
+    for _ in range(_LOCK_ATTEMPTS):
+        savepoint = service.db.begin_nested()
+        locked = service.lock_sale_lines(org_id, current())
+        if current() == locked:
+            savepoint.commit()
+            return locked
+        savepoint.rollback()
+    raise SaleLinesChangedError("This sale changed while it was being saved. Try again.")
+
+
 class SalesTraceabilityService:
     """Keep local Xero sales and labelled inventory in a durable, reversible agreement."""
 
@@ -86,17 +114,24 @@ class SalesTraceabilityService:
         }
 
     def lock_invoice_lines(self, org_id: UUID, lines) -> set[UUID]:
-        """Lock the sale lines of these ``(xero_invoice_id, line_key)`` pairs, in id order."""
+        """Lock all the sale lines of these ``(xero_invoice_id, line_key)`` pairs, in id order.
+
+        Every one of them: a line reassigned while this waited has new sale lines, which are
+        locked too before this returns (``lock_sale_lines_stably``)."""
         pairs = set(lines)
         if not pairs:
             return set()
-        rows = self.db.query(
-            SalesFifoAllocation.id, SalesFifoAllocation.xero_invoice_id, SalesFifoAllocation.xero_line_key
-        ).filter(
-            SalesFifoAllocation.org_id == org_id,
-            SalesFifoAllocation.xero_invoice_id.in_({invoice_id for invoice_id, _ in pairs}),
-        )
-        return self.lock_sale_lines(org_id, [a_id for a_id, inv, key in rows if (inv, key) in pairs])
+
+        def current() -> set[UUID]:
+            rows = self.db.query(
+                SalesFifoAllocation.id, SalesFifoAllocation.xero_invoice_id, SalesFifoAllocation.xero_line_key
+            ).filter(
+                SalesFifoAllocation.org_id == org_id,
+                SalesFifoAllocation.xero_invoice_id.in_({invoice_id for invoice_id, _ in pairs}),
+            )
+            return {a_id for a_id, inv, key in rows if (inv, key) in pairs}
+
+        return lock_sale_lines_stably(self, org_id, current)
 
     def _lock_changing_sale_lines(self, org_id: UUID, invoices: list[XeroInvoice]) -> set[UUID]:
         """Work out, without locking, which sale lines reconciliation may undo, then lock just those.
@@ -804,7 +839,7 @@ class SalesTraceabilityService:
             SalesFifoAllocation.xero_line_key == line_key,
         )
         if lock:
-            query = query.order_by(SalesFifoAllocation.id).with_for_update()
+            self.lock_invoice_lines(org_id, [(invoice_id, line_key)])
         rows = query.populate_existing().all()
         return sorted(rows, key=lambda a: (a.created_at, a.id))
 

@@ -40,6 +40,11 @@ from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from app.features.crm.models.sales_return import CONDITIONS, SalesReturn
 from app.features.crm.models.xero_credit_note import XeroCreditNote
 from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
+from app.features.crm.services.sales_traceability_service import (
+    SaleLinesChangedError,
+    SalesTraceabilityService,
+    lock_sale_lines_stably,
+)
 
 MAX_NOTE = 500
 
@@ -116,21 +121,34 @@ def _sale_line_for(session: Session, org_id: UUID, note: XeroCreditNote, mapping
                 InventoryItem.source_output_id == mapping.biz_e_source_output_id,
             )
         )
+
     # Locked in id order, the order a Xero sync locks the sale lines it will undo in before it
     # moves any stock (wb XERO-VOID-AFTER-RETURN): a void either waits for this return and nets it off, or
     # has already removed the line, which the lock then skips. What came back is counted after
-    # the lock, so a return committed meanwhile is seen.
+    # the lock, so a return committed meanwhile is seen. A sale line reassigned while this waited
+    # is replaced by new ones: those are locked too, never left out (``lock_sale_lines_stably``).
+    def current() -> set[UUID]:
+        return {
+            a_id
+            for (a_id,) in session.query(SalesFifoAllocation.id).filter(
+                SalesFifoAllocation.org_id == org_id,
+                SalesFifoAllocation.xero_invoice_id.in_(invoice_ids),
+                SalesFifoAllocation.tasting_allocation_id.is_(None),
+                same_product,
+            )
+        }
+
+    try:
+        held = lock_sale_lines_stably(SalesTraceabilityService(session), org_id, current)
+    except SaleLinesChangedError as exc:
+        raise ReturnError(str(exc)) from None
     candidates = (
         session.query(SalesFifoAllocation)
-        .filter(
-            SalesFifoAllocation.org_id == org_id,
-            SalesFifoAllocation.xero_invoice_id.in_(invoice_ids),
-            SalesFifoAllocation.tasting_allocation_id.is_(None),
-            same_product,
-        )
-        .order_by(SalesFifoAllocation.id)
-        .with_for_update(of=SalesFifoAllocation)
+        .filter(SalesFifoAllocation.org_id == org_id, SalesFifoAllocation.id.in_(held))
+        .populate_existing()
         .all()
+        if held
+        else []
     )
     candidates.sort(key=lambda a: a.id)
     candidates.sort(key=lambda a: a.created_at, reverse=True)
