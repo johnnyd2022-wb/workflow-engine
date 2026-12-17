@@ -7,8 +7,11 @@ real py_webauthn verifies. Tests are named after the spec's acceptance criteria.
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from uuid import uuid4
 
 import pyotp
@@ -561,32 +564,50 @@ def test_ac9_five_wrong_second_factors_of_either_kind_end_the_pending_sign_in(wo
     assert c.post("/auth/passkey/options", json={}).status_code == 401
 
 
+# Runs in a fresh process: the rates are fixed when the routes are imported, and CI's own process relaxes them.
+_STRICT_SECOND_FACTOR_LIMITS = """
+import json, os
+
+import app.utils.config_loader  # reads the caller's settings, so this works wherever the suite does
+
+os.environ["ENVIRONMENT"] = "local"
+for marker in ("CI", "GITLAB_CI"):
+    os.environ.pop(marker, None)
+
+from flask_limiter.util import get_qualified_name
+
+from app.api.routes import auth_routes
+from app.features.passkeys.routes import login_routes
+
+manager = auth_routes.limiter.limit_manager
+found = {}
+for view in (auth_routes.verify_two_factor, login_routes.login_verify, login_routes.login_options):
+    limits = list(manager.decorated_limits(get_qualified_name(view)))
+    assert all(limit.key_func is auth_routes._pending_2fa_rate_limit_key for limit in limits), view
+    found[view.__name__] = sorted(str(limit.limit) for limit in limits)
+print(json.dumps({"relaxed": auth_routes.USE_RELAXED_AUTH_RATE_LIMITS, "limits": found}))
+"""
+
+
 def test_ac9_passkey_routes_are_limited_on_the_pending_account():
-    from limits import parse_many
-
-    from app.api.routes import auth_routes
-    from app.features.passkeys.routes import login_routes
-
-    manager = auth_routes.limiter.limit_manager
-
-    def limits_of(view):
-        registered = [name for name in manager._decorated_limits if name.endswith(view)]
-        assert len(registered) == 1, registered
-        return list(manager.decorated_limits(registered[0]))
-
-    rates = {}
-    for view in (".login_verify", ".login_options"):
-        limits = limits_of(view)
-        assert {limit.key_func for limit in limits} == {auth_routes._pending_2fa_rate_limit_key}
-        rates[view] = {str(limit.limit) for limit in limits}
-
-    # CI relaxes the registered rates, so the strict values are pinned on the constants as well.
-    assert rates[".login_verify"] == {str(limit.limit) for limit in limits_of(".verify_two_factor")}
-    assert auth_routes.SECOND_FACTOR_RATE_LIMIT == "5 per minute;20 per hour"
-    assert login_routes.LOGIN_OPTIONS_RATE_LIMIT == "10 per minute"
-    if not auth_routes.USE_RELAXED_AUTH_RATE_LIMITS:
-        assert rates[".login_verify"] == {str(r) for r in parse_many(auth_routes.SECOND_FACTOR_RATE_LIMIT)}
-        assert rates[".login_options"] == {str(r) for r in parse_many(login_routes.LOGIN_OPTIONS_RATE_LIMIT)}
+    """AC9/AC18: the rates production registers, whatever this process's own environment relaxes."""
+    result = subprocess.run(
+        [sys.executable, "-c", _STRICT_SECOND_FACTOR_LIMITS],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    second_factor = ["20 per 1 hour", "5 per 1 minute"]
+    assert json.loads(result.stdout.splitlines()[-1]) == {
+        "relaxed": False,
+        "limits": {
+            "verify_two_factor": second_factor,
+            "login_verify": second_factor,
+            "login_options": ["10 per 1 minute"],
+        },
+    }
 
 
 # --- AC10 CSRF ---------------------------------------------------------------------------------------------
