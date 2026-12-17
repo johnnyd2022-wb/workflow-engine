@@ -3,7 +3,7 @@
 
   load     create both orgs and print their sign-ins
   status   say whether they exist
-  purge    delete them (only orgs this script created, by name)
+  purge    delete them (only the org ids `load` recorded in UI_SHOTS_HOME, never by name)
 
 The orgs:
 
@@ -30,6 +30,7 @@ Local test database only, like the harness:
 from __future__ import annotations
 
 import argparse
+import json
 import secrets
 import sys
 import uuid
@@ -205,10 +206,26 @@ def say(*parts) -> None:
     print("demo:", *parts)
 
 
+def _state_file() -> Path:
+    return ui_shots.HOME / "demo-orgs.json"
+
+
+def _org_ids() -> list[uuid.UUID]:
+    """The orgs `load` made. An org is only ever found by these ids: any tenant can be called "Demo · …"."""
+    path = _state_file()
+    return [uuid.UUID(org_id) for org_id in json.loads(path.read_text())["org_ids"]] if path.exists() else []
+
+
+def _record(org) -> None:
+    path = _state_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"org_ids": [str(org_id) for org_id in (*_org_ids(), org.id)]}))
+
+
 def _orgs(db):
     from app.core.db.models.organisation import Organisation
 
-    return db.query(Organisation).filter(Organisation.name.like(PREFIX + "%")).all()
+    return db.query(Organisation).filter(Organisation.id.in_(_org_ids())).all()
 
 
 def _make_org(db, name: str, email: str, password: str):
@@ -229,16 +246,25 @@ def _make_org(db, name: str, email: str, password: str):
 def cmd_load(_args) -> int:
     ui_shots._require_local()
     from app.core.db import db_session
+    from app.core.db.models.organisation import Organisation
     from app.core.db.repositories.inventory_repo import InventoryRepository
 
     db = db_session()
-    if _orgs(db):
+    if _org_ids():
         say("the demo orgs already exist; run `purge` first")
+        return 2
+    # Organisation names are unique, so an org loaded under another UI_SHOTS_HOME blocks this one.
+    taken = db.query(Organisation.name).filter(Organisation.name.in_((NEW, ESTABLISHED))).all()
+    if taken:
+        say(f"not recorded in {_state_file()}, so `purge` will not touch it: {', '.join(name for (name,) in taken)}")
+        say("run `purge` with the UI_SHOTS_HOME it was loaded with, or rename it, then load again")
         return 2
     run = uuid.uuid4().hex[:6]
     password = secrets.token_urlsafe(12)
     new_org, new_user = _make_org(db, NEW, f"demo-new-{run}@example.test", password)
+    _record(new_org)  # each before the next step, so a load that fails half way can still be purged
     org, user = _make_org(db, ESTABLISHED, f"demo-established-{run}@example.test", password)
+    _record(org)
     inv = InventoryRepository(db)
     for kind in ESTABLISHED_SEEDS:
         getattr(ui_shots, f"_seed_{kind}")(db, org.id, inv)
@@ -271,13 +297,20 @@ def cmd_purge(_args) -> int:
     ui_shots._require_local()
     from app.core.db import db_session
 
+    org_ids = _org_ids()
+    if not org_ids:
+        say(f"nothing to purge: no demo orgs recorded in {_state_file()}")
+        return 0
     db = db_session()
-    for org in _orgs(db):
-        if not org.name.startswith(PREFIX):  # the query already says so; checked again before deleting
-            continue
-        name = org.name
-        deleted = ui_shots.purge_seeded_orgs(db, [org.id])
-        say(f"purged {name} ({sum(deleted.values())} rows)")
+    names = [org.name for org in _orgs(db)]
+    try:
+        deleted = ui_shots.purge_seeded_orgs(db, org_ids)
+    except Exception as error:  # noqa: BLE001 -- reported, and the ids kept so purge can be run again
+        db.rollback()
+        say(f"purge FAILED, the demo orgs are still there: {error}")
+        return 1
+    _state_file().unlink()
+    say(f"purged {', '.join(names) or 'orgs that were already gone'} ({sum(deleted.values())} rows)")
     return 0
 
 

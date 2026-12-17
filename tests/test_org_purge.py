@@ -159,11 +159,11 @@ def test_a_failing_chunk_is_reported_but_does_not_strand_the_others(db, monkeypa
     real_purge_chunk = org_purge._purge_chunk
     calls = []
 
-    def fail_the_first_chunk(session, metadata, chunk):
+    def fail_the_first_chunk(session, metadata, chunk, going):
         calls.append(chunk)
         if len(calls) == 1:
             raise RuntimeError("boom")
-        real_purge_chunk(session, metadata, chunk)
+        real_purge_chunk(session, metadata, chunk, going)
 
     monkeypatch.setattr(org_purge, "_purge_chunk", fail_the_first_chunk)
     try:
@@ -182,7 +182,7 @@ def test_a_purge_that_leaves_an_org_behind_raises_instead_of_going_quiet(db, mon
     db.commit()
     org_id = org.id
 
-    monkeypatch.setattr(org_purge, "_purge_chunk", lambda session, metadata, chunk: None)
+    monkeypatch.setattr(org_purge, "_purge_chunk", lambda session, metadata, chunk, going: None)
     try:
         with pytest.raises(RuntimeError, match="still present after purge"):
             purge_orgs(db, [org_id])

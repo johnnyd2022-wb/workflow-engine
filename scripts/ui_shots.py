@@ -3346,7 +3346,8 @@ def purge_seeded_orgs(db, org_ids) -> dict[str, int]:
 
     Also used by scripts/demo_orgs.py. The order comes from the database's own foreign keys
     (tests/org_purge.py), so a table a new seed fills needs no change here. Orgs that refer to
-    each other (the hub seed's peers) must go in one call. Raises if anything is left.
+    each other (the hub seed's peers) must go in one call. Raises if anything is left, and
+    before deleting anything if a row of any other org is linked to these.
     """
     from tests.org_purge import org_row_counts, purge_orgs
 
