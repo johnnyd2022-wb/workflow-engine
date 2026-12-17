@@ -44,7 +44,7 @@ import warnings
 from collections.abc import Iterable
 from uuid import UUID
 
-from sqlalchemy import MetaData, event, select, text
+from sqlalchemy import MetaData, event, func, literal, select, text, union_all
 from sqlalchemy.exc import IntegrityError, SAWarning
 
 from app.core.db.models.organisation import Organisation
@@ -135,6 +135,17 @@ def _existing(session, organisations, ids: list[UUID]) -> list[UUID]:
             select(organisations.c.id).where(organisations.c.id.in_(ids[start : start + _CHUNK]))
         )
     ]
+
+
+def org_row_counts(session, org_ids: Iterable[UUID]) -> dict[str, int]:
+    """table -> rows these orgs own, for every table in the live schema that holds any."""
+    ids = list(org_ids)
+    counts = []
+    for table in _schema(session).tables.values():
+        owner = table.c.id if table.name == "organisations" else table.c.get("org_id")
+        if owner is not None:
+            counts.append(select(literal(table.name), func.count()).select_from(table).where(owner.in_(ids)))
+    return {name: count for name, count in session.execute(union_all(*counts)) if count}
 
 
 def purge_orgs(session, org_ids: Iterable[UUID]) -> int:

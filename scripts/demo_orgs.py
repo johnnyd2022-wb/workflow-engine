@@ -270,15 +270,14 @@ def cmd_status(_args) -> int:
 def cmd_purge(_args) -> int:
     ui_shots._require_local()
     from app.core.db import db_session
-    from app.core.db.models.user import User
 
     db = db_session()
     for org in _orgs(db):
         if not org.name.startswith(PREFIX):  # the query already says so; checked again before deleting
             continue
-        admin = db.query(User).filter(User.org_id == org.id).first()
-        ui_shots.purge_seeded_org(db, org.id, admin.id if admin else None)
-        say(f"purged {org.name}")
+        name = org.name
+        deleted = ui_shots.purge_seeded_orgs(db, [org.id])
+        say(f"purged {name} ({sum(deleted.values())} rows)")
     return 0
 
 
