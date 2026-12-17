@@ -19,10 +19,12 @@ def create_crm_blueprint() -> Blueprint:
     # Real-time "Xero sync finished" hints (org:<id>:xero) for people who can see Sales (spec xero_sync AC11).
     from app.core.realtime import register_topic_provider
     from app.features.xero_sync.services.topics import xero_topics
+    from app.features.xero_sync.webhook import webhook_bp
 
     register_topic_provider(xero_topics)
 
     crm_bp.register_blueprint(oauth_bp)
+    crm_bp.register_blueprint(webhook_bp)
     crm_bp.register_blueprint(api_bp)
     crm_bp.register_blueprint(page_bp)
 

@@ -9,12 +9,16 @@ from uuid import UUID
 import click
 
 from app.admin_site import operations as ops
+from app.admin_site.identities import revoke_staff_access
 from app.core.db import db_session
 from app.core.db.models.organisation import OrganisationStatus
 from app.core.db.repositories.feature_subscription_repo import FeatureSubscriptionRepository
 from app.core.db.repositories.organisation_repo import OrganisationRepository
 from app.core.db.repositories.user_repo import UserRepository
 from app.core.security.tenant_scope import unscoped
+from app.observability import get_logger
+
+logger = get_logger(__name__)
 
 
 @click.command()
@@ -631,3 +635,17 @@ def delete_document(org_id, document_id):
         lambda db: ops.delete_document(db, org_id, document_id, actor=ops.CLI_ACTOR),
         lambda title: f"Deleted '{title}'",
     )
+
+
+@click.command(name="revoke-admin-credentials")
+@click.option("--email", required=True, help="Staff admin-site address")
+def revoke_admin_credentials(email):
+    """Delete staff passkeys and end staff sessions. Remove the address from the allow-list when offboarding."""
+    email = email.strip().lower()
+    if len(email) > 255 or email.count("@") != 1 or not all(email.split("@")) or any(c.isspace() for c in email):
+        raise click.BadParameter("Enter one staff email address", param_hint="--email")
+    with db_session() as db:
+        count = revoke_staff_access(db, email)
+        db.commit()
+    logger.info("admin_credentials_revoked", email=email, passkeys_removed=count, actor="cli")
+    click.echo(f"Removed {count} passkey(s) and revoked staff sessions for {email}.")

@@ -52,7 +52,7 @@ def _put_back(browser, value):
 
 
 def _signed_in_with_google(browser, monkeypatch):
-    response = _google_sign_in(browser, _claims(JOHNNY), monkeypatch)
+    response = _google_sign_in(browser, _claims(JOHNNY, sub="admin-sign-out-tests"), monkeypatch)
     assert response.status_code == 302 and response.location.endswith("/organisations")
     assert browser.get(SIGNED_IN_ONLY).status_code == 200
     _track(browser, _sid(browser))
@@ -168,7 +168,7 @@ def test_a_session_from_before_session_ids_is_signed_out(site, monkeypatch):
         assert "admin_email" not in session
 
 
-def test_another_admins_session_is_untouched_by_a_sign_out(site, monkeypatch):
+def test_another_session_for_same_admin_is_untouched_by_a_sign_out(site, monkeypatch):
     app, browser = site
     other = _browser(app)
     _signed_in_with_google(other, monkeypatch)

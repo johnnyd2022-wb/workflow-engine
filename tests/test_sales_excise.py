@@ -1,6 +1,6 @@
 """Sales -> Excise: monthly LAL and estimated duty, levy and GST from Xero sales."""
 
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from uuid import uuid4
 
@@ -13,6 +13,7 @@ from app.features.compliant.models.alcohol_product_profile import AlcoholProduct
 from app.features.compliant.models.compliance_profile import ComplianceProfile
 from app.features.compliant.models.excise import ExciseLodgement, ExciseRate
 from app.features.compliant.modules.nz_alcohol import excise, sales_excise
+from app.features.crm import sales_calendar
 from app.features.crm.models.product_mapping import ProductMapping
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from app.features.crm.models.xero_invoice import XeroInvoice
@@ -252,6 +253,20 @@ def test_page_and_api_only_for_nz_alcohol_orgs(world):
     assert client.get("/crm/excise").status_code == 404
     assert client.get("/api/crm/excise/months").status_code == 404
     assert "/crm/excise" not in client.get("/crm").get_data(as_text=True)
+
+
+def test_excise_routes_roll_over_at_auckland_midnight(world, monkeypatch):
+    monkeypatch.setattr(sales_calendar, "utc_now", lambda: datetime(2026, 10, 31, 11, 30, tzinfo=UTC))
+    world["sell"]([("Wildflower Gin 700ml", 50)], date(2026, 10, 31))
+    client = world["client"]
+
+    default = client.get("/api/crm/excise").get_json()["report"]
+    october = client.get("/api/crm/excise?month=2026-10").get_json()["report"]
+    months = client.get("/api/crm/excise/months").get_json()["months"]
+
+    assert (default["month"], default["complete"]) == ("2026-11", False)
+    assert (october["month"], october["complete"]) == ("2026-10", True)
+    assert [(m["month"], m["complete"]) for m in months] == [("2026-11", False), ("2026-10", True)]
 
 
 def test_another_orgs_sales_are_never_counted(world, db, flask_app):  # noqa: F811

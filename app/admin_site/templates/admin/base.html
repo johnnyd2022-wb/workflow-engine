@@ -26,6 +26,7 @@
     </nav>
     <div class="admin-bar__who">
       <span>{{ admin_email }}</span>
+      {% if config.PASSKEYS_ENABLED %}<a href="{{ url_for('admin_keys.manage') }}">Passkeys</a>{% endif %}
       <form method="post" action="{{ url_for('admin_auth.sign_out') }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <button type="submit" class="admin-sign-out">Sign out</button>

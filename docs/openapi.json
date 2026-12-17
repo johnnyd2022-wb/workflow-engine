@@ -773,6 +773,13 @@
               "null"
             ]
           },
+          "empty_action": {
+            "enum": [
+              "sold_out",
+              "pause"
+            ],
+            "type": "string"
+          },
           "expires_at": {
             "format": "date-time",
             "type": [
@@ -782,6 +789,9 @@
           },
           "id": {
             "format": "uuid",
+            "type": "string"
+          },
+          "image_url": {
             "type": "string"
           },
           "kind": {
@@ -829,9 +839,14 @@
           "product_name": {
             "type": "string"
           },
+          "product_output_id": {
+            "description": "Only for an authorised publisher editing their own offer.",
+            "format": "uuid",
+            "type": "string"
+          },
           "quantity_available": {
             "type": [
-              "integer",
+              "number",
               "null"
             ]
           },
@@ -853,9 +868,19 @@
               "draft",
               "live",
               "scheduled",
+              "sold_out",
+              "paused",
               "expired",
               "withdrawn",
               "removed"
+            ],
+            "type": "string"
+          },
+          "stock_visibility": {
+            "enum": [
+              "status",
+              "hidden",
+              "exact"
             ],
             "type": "string"
           },
@@ -8883,7 +8908,7 @@
     },
     "/api/core/costing/readiness": {
       "get": {
-        "description": "Each product with whether it is ready to cost (every declared material priced), how many of its materials are costed, and its unit cost where ready. Use it to see what is blocking a cost.",
+        "description": "Each product with whether it is ready to cost (every declared material priced), how many of its materials are costed, and its latest unit cost where ready. This list also includes the all-time average weighted by units originally produced, with batch coverage. The detail response omits this average.",
         "operationId": "costing_readiness_list",
         "parameters": [],
         "responses": {
@@ -8893,6 +8918,7 @@
                 "example": {
                   "products": [
                     {
+                      "all_time": null,
                       "key": "dry-gin",
                       "materials_costed": 3,
                       "materials_total": 5,
@@ -8911,6 +8937,66 @@
                       "items": {
                         "additionalProperties": false,
                         "properties": {
+                          "all_time": {
+                            "description": "Weighted by original production quantity. Null without production history.",
+                            "oneOf": [
+                              {
+                                "type": "null"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "unavailable": {
+                                    "const": true
+                                  }
+                                },
+                                "required": [
+                                  "unavailable"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "batches": {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "costed": {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "status": {
+                                    "enum": [
+                                      "actual",
+                                      "estimated",
+                                      null
+                                    ]
+                                  },
+                                  "unit": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "unit_cost": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "unit_cost",
+                                  "unit",
+                                  "batches",
+                                  "costed",
+                                  "status"
+                                ],
+                                "type": "object"
+                              }
+                            ]
+                          },
                           "key": {
                             "description": "The product key to pass to the readiness detail operation.",
                             "type": "string"
@@ -8954,7 +9040,8 @@
                           "materials_costed",
                           "unit_cost",
                           "unit",
-                          "unit_cost_status"
+                          "unit_cost_status",
+                          "all_time"
                         ],
                         "type": "object"
                       },
@@ -14732,6 +14819,223 @@
           "mcp": false,
           "permission": "production.record",
           "schema_status": "skeleton"
+        }
+      }
+    },
+    "/api/core/planner/lot-links": {
+      "get": {
+        "operationId": "planning_review_lot_links",
+        "parameters": [
+          {
+            "description": "Selected planning site, defaulting to the main site.",
+            "in": "query",
+            "name": "site_id",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "lots": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "batch": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "quantity": {
+                            "type": "string"
+                          },
+                          "received": {
+                            "format": "date",
+                            "type": "string"
+                          },
+                          "source_output_id": {
+                            "format": "uuid",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "unit": {
+                            "type": "string"
+                          },
+                          "unlink_only": {
+                            "description": "A depleted or subsequently classified lot can only be unlinked.",
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "batch",
+                          "received",
+                          "quantity",
+                          "unit",
+                          "source_output_id",
+                          "unlink_only"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "outputs": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "process_name": {
+                            "type": "string"
+                          },
+                          "unit": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "unit",
+                          "process_name"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "lots",
+                    "outputs"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Producer-owned finished lots with existing planning links or available for linking, and published planning choices."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Review finished lots and existing planning links at one site",
+        "tags": [
+          "planning"
+        ],
+        "x-bize": {
+          "domain": "planning",
+          "mcp": false,
+          "permission": "production.view",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/core/planner/lot-links/{lot_id}": {
+      "post": {
+        "description": "Supply the currently reviewed expected_output_id (null for an unlinked lot), the new source_output_id (null to unlink) and an optional site_id. Does not change inventory provenance.",
+        "operationId": "planning_save_lot_link",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "lot_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "lot_id": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "source_output_id": {
+                      "format": "uuid",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "lot_id",
+                    "source_output_id"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The lot and the reviewed planning output, or null after unlinking."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Set or remove a planning-only output link for one finished lot",
+        "tags": [
+          "planning"
+        ],
+        "x-bize": {
+          "domain": "planning",
+          "mcp": false,
+          "permission": "production.record",
+          "schema_status": "documented"
         }
       }
     },
@@ -23944,6 +24248,80 @@
         }
       }
     },
+    "/api/hub/offer-products": {
+      "get": {
+        "operationId": "hub_api_offer_products",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "products": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "details": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "label",
+                          "details"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "products"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Available to publishers with inventory access in the current organisation."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Choose a product from your own workflows",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
     "/api/hub/offers": {
       "get": {
         "operationId": "hub_api_list_offers",
@@ -24140,6 +24518,59 @@
           }
         ],
         "summary": "Edit your offer",
+        "tags": [
+          "hub"
+        ],
+        "x-bize": {
+          "domain": "hub",
+          "feature": "hub",
+          "mcp": false,
+          "permission": "hub.access",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/hub/offers/{offer_id}/image": {
+      "get": {
+        "operationId": "hub_api_offer_image",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "offer_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/webp": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Photo of a linked product for a member allowed to see the offer."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "View a member offer's current product image",
         "tags": [
           "hub"
         ],

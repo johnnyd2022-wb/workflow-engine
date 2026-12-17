@@ -1074,3 +1074,16 @@ def test_publishing_an_order_loads_its_lines_and_batches_once(portal_world, db):
     small, big = counted
     assert small > 0
     assert big == small  # each batch's execution, process and steps come with the locked order
+
+
+def test_init_db_declares_the_approval_document_scope():
+    from sqlalchemy import UniqueConstraint
+
+    from app.features.contract_manufacturing.models.portal import PortalApproval, PortalDocument
+
+    document = PortalDocument.__table__
+    target = next(f for f in PortalApproval.__table__.foreign_key_constraints if f.referred_table is document)
+    assert any(
+        isinstance(c, UniqueConstraint) and set(c.columns.keys()) == {e.column.key for e in target.elements}
+        for c in document.constraints
+    )

@@ -338,6 +338,12 @@ class Config:
         )
 
     @property
+    def xero_webhook_key(self) -> str:
+        """Webhook signing keys are per Xero app. Never reuse OAuth credentials or another environment's key."""
+        variable = "XERO_WEBHOOK_KEY" if self.is_production else f"XERO_WEBHOOK_KEY_{self.environment.upper()}"
+        return self._clean_config_secret(os.getenv(variable))
+
+    @property
     def xero_client_id(self) -> str:
         if self.environment == "test":
             return self._clean_config_secret(

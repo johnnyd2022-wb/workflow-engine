@@ -1,4 +1,4 @@
-"""Admin sign-in: Google only, and only for the people on the allow-list.
+"""Admin sign-in: Google or an enrolled passkey, only for the people on the allow-list.
 
 The Google flow is the customer app's (authorization code, PKCE, a verified ID token:
 `app.features.google_sign_in.oidc`). What differs is what happens to the verified
@@ -20,6 +20,7 @@ from flask import Blueprint, current_app, g, redirect, render_template, request,
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 
+from app.admin_site.identities import GENERATION_KEY, bind_google_identity, session_generation
 from app.admin_site.settings import IDLE_MINUTES, SESSION_HOURS, AdminSettings
 from app.core.db import db_session
 from app.features.google_sign_in.oidc import callback_state, exchange_verified_identity, google_client
@@ -38,7 +39,17 @@ admin_auth_bp = Blueprint("admin_auth", __name__)
 
 FLOW_SECONDS = 600
 PUBLIC_ENDPOINTS = frozenset(
-    {"admin_auth.sign_in", "admin_auth.start", "admin_auth.callback", "healthcheck", "static", "shared_style"}
+    {
+        "admin_keys.client",
+        "admin_keys.login",
+        "admin_keys.login_options",
+        "admin_auth.sign_in",
+        "admin_auth.start",
+        "admin_auth.callback",
+        "healthcheck",
+        "static",
+        "shared_style",
+    }
 )
 REJECTED = "That Google account can't use the biz-e admin site."
 
@@ -73,13 +84,17 @@ def _revoke_session() -> None:
         revoke_admin_session(db_session(), session[SESSION_ID_KEY], timedelta(hours=SESSION_HOURS))
 
 
-def _start_session(email: str, subject: str) -> None:
+def _start_session(email: str, subject: str, generation: int) -> None:
     _revoke_session()
     session.clear()
     session.permanent = True
     now = time.time()
     session.update(
-        admin_email=email, admin_sub=subject, signed_in_at=now, last_seen_at=now, **{SESSION_ID_KEY: new_session_id()}
+        admin_email=email,
+        admin_sub=subject,
+        signed_in_at=now,
+        last_seen_at=now,
+        **{SESSION_ID_KEY: new_session_id(), GENERATION_KEY: generation},
     )
 
 
@@ -101,8 +116,9 @@ def current_admin() -> str | None:
         or not isinstance(last_seen_at, (int, float))
         or now - signed_in_at > SESSION_HOURS * 3600
         or now - last_seen_at > IDLE_MINUTES * 60
-        # Last, as the only check that reads the database. No sid = from before session ids: ends.
+        # Cookies issued before session IDs expire here.
         or admin_session_ended(db_session(), session.get(SESSION_ID_KEY))
+        or session_generation(db_session(), email, session.get("admin_sub")) != session.get(GENERATION_KEY, 0)
     ):
         return None
     return email
@@ -166,11 +182,16 @@ def callback():
             logger.warning("admin_sign_in_refused", email=str(claims.get("email"))[:255], ip=get_remote_address())
             _end_session()
             return render_template("admin/sign_in.html", error=REJECTED), 403
-        _start_session(email, claims["sub"])
+        db = db_session()
+        generation = bind_google_identity(db, email, claims["sub"])
+        db.commit()
+        _start_session(email, claims["sub"], generation)
+        session["admin_google_login"] = True
         logger.info("admin_signed_in", email=email, ip=get_remote_address())
         return redirect(url_for("admin.organisations"))
     except Exception as exc:
         # Provider errors can contain token/code/credentials. Never log their text.
+        db_session().rollback()
         logger.warning("admin_sign_in_failed", reason=type(exc).__name__)
         _end_session()
         return render_template("admin/sign_in.html", error="Sign-in was not completed. Try again."), 400

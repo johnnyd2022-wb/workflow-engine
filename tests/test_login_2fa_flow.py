@@ -9,6 +9,7 @@ import requests
 import urllib3
 
 from app.core.db import db_session
+from tests.live_csrf import csrf_headers
 from tests.org_purge import purge_orgs_named
 
 # Disable SSL verification for local development with self-signed certificates
@@ -34,6 +35,10 @@ class TestLogin2FAFlow:
         yield
         # Cleanup: Delete test data
         self._cleanup_test_data()
+
+    def _post_with_csrf(self, url, **kwargs):
+        """POST as the SPA does, with X-CSRFToken (and a same-origin Referer): 2FA management is CSRF-protected."""
+        return self.session.post(url, headers=csrf_headers(self.session, BASE_URL), **kwargs)
 
     def _cleanup_test_data(self):
         """Remove the org (and its user) that the signup created over HTTP.
@@ -94,7 +99,7 @@ class TestLogin2FAFlow:
     def _enroll_and_enable_2fa(self):
         """Helper to enroll and enable 2FA, returns secret and backup codes"""
         # Enroll in 2FA
-        enroll_response = self.session.post(f"{BASE_URL}/auth/2fa/enroll")
+        enroll_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enroll")
         assert enroll_response.status_code == 200
         secret = enroll_response.json()["secret"]
 
@@ -102,7 +107,7 @@ class TestLogin2FAFlow:
         token1, token2 = self._generate_two_different_tokens(secret)
 
         # Enable 2FA with both tokens
-        enable_response = self.session.post(f"{BASE_URL}/auth/2fa/enable", json={"token1": token1, "token2": token2})
+        enable_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enable", json={"token1": token1, "token2": token2})
         assert enable_response.status_code == 200
         data = enable_response.json()
         assert data["enabled"] is True
@@ -288,7 +293,7 @@ class TestLogin2FAFlow:
             json={"remember_device": False},  # Send JSON but without token
         )
         assert verify_response.status_code == 400
-        assert "token is required" in verify_response.json()["error"]
+        assert verify_response.json()["errors"] == {"token": "This field is required."}
 
     def test_backup_code_is_one_time_use(self):
         """Test that backup codes can only be used once"""
@@ -342,17 +347,17 @@ class TestLogin2FAFlow:
         # Try with invalid format (too short)
         verify_response = self.session.post(f"{BASE_URL}/auth/verify-2fa", json={"token": "ABC123"})
         assert verify_response.status_code == 400
-        assert "Invalid code format" in verify_response.json()["error"]
+        assert verify_response.json()["errors"] == {"token": "Use the required format."}
 
         # Try with invalid format (too long)
         verify_response = self.session.post(f"{BASE_URL}/auth/verify-2fa", json={"token": "ABCD12345"})
         assert verify_response.status_code == 400
-        assert "Invalid code format" in verify_response.json()["error"]
+        assert verify_response.json()["errors"] == {"token": "Use the required format."}
 
         # Try with invalid format (non-alphanumeric)
         verify_response = self.session.post(f"{BASE_URL}/auth/verify-2fa", json={"token": "ABC-123"})
         assert verify_response.status_code == 400
-        assert "Invalid code format" in verify_response.json()["error"]
+        assert verify_response.json()["errors"] == {"token": "Use the required format."}
 
     def test_00_totp_code_format_validation(self):
         """Test that TOTP code format is validated (6 digits)
@@ -377,14 +382,14 @@ class TestLogin2FAFlow:
         assert (
             verify_response.status_code == 400
         ), f"Expected 400, got {verify_response.status_code}: {verify_response.text}"
-        assert "Invalid code format" in verify_response.json()["error"]
+        assert verify_response.json()["errors"] == {"token": "Use the required format."}
 
         # Try with invalid format (wrong length)
         verify_response = self.session.post(f"{BASE_URL}/auth/verify-2fa", json={"token": "12345"})
         assert (
             verify_response.status_code == 400
         ), f"Expected 400, got {verify_response.status_code}: {verify_response.text}"
-        assert "Invalid code format" in verify_response.json()["error"]
+        assert verify_response.json()["errors"] == {"token": "Use the required format."}
 
     def test_verify_2fa_expired_session_fails(self):
         """Test that verifying 2FA with expired pending session fails"""
@@ -414,7 +419,7 @@ class TestLogin2FAFlow:
         self._enroll_and_enable_2fa()
 
         # Disable 2FA
-        disable_response = self.session.post(f"{BASE_URL}/auth/2fa/disable")
+        disable_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/disable")
         assert disable_response.status_code == 200
         assert disable_response.json()["disabled"] is True
 
@@ -435,7 +440,7 @@ class TestLogin2FAFlow:
         self._signup_user()
 
         # Enroll in 2FA
-        enroll_response = self.session.post(f"{BASE_URL}/auth/2fa/enroll")
+        enroll_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enroll")
         assert enroll_response.status_code == 200
         secret = enroll_response.json()["secret"]
 
@@ -443,7 +448,7 @@ class TestLogin2FAFlow:
         token1, token2 = self._generate_two_different_tokens(secret)
 
         # Enable 2FA
-        enable_response = self.session.post(f"{BASE_URL}/auth/2fa/enable", json={"token1": token1, "token2": token2})
+        enable_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enable", json={"token1": token1, "token2": token2})
         assert enable_response.status_code == 200
         data = enable_response.json()
         assert data["enabled"] is True
@@ -460,7 +465,7 @@ class TestLogin2FAFlow:
         self._signup_user()
 
         # Enroll in 2FA
-        enroll_response = self.session.post(f"{BASE_URL}/auth/2fa/enroll")
+        enroll_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enroll")
         assert enroll_response.status_code == 200
         secret = enroll_response.json()["secret"]
 
@@ -469,7 +474,7 @@ class TestLogin2FAFlow:
         token = totp.now()
 
         # Try to enable with same token twice (should fail)
-        enable_response = self.session.post(f"{BASE_URL}/auth/2fa/enable", json={"token1": token, "token2": token})
+        enable_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enable", json={"token1": token, "token2": token})
         assert enable_response.status_code == 400
         assert "Second token must be different" in enable_response.json()["error"]
 

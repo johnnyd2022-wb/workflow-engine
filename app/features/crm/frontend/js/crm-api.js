@@ -157,6 +157,26 @@ window.CRMAPI = (function () {
   async function assignTaskLane(id, laneId) { return request(`/tasks/${id}/lane`, { method: 'PUT', body: { lane_id: laneId } }); }
 
   // ── Analytics ─────────────────────────────────────────────────
+  // A signed net amount, including credits. It is never a customer or a ranked row.
+  function customerRevenueNote(revenue, period = false, masked = false) {
+    const unmatched = revenue?.without_customer;
+    const total = Number(unmatched?.total);
+    if (!Number.isFinite(total)) return '';
+    const missing = Number(unmatched.not_converted || 0) + Number(unmatched.ex_gst_unknown || 0);
+    const scope = period ? 'this period' : 'all time';
+    const omitted = missing > 0
+      ? `No matching customer for ${missing} ${missing === 1 ? 'document' : 'documents'} omitted from totals (${scope}).`
+      : '';
+    if (total === 0) return omitted;
+    const currency = unmatched.currency || revenue.currency || 'NZD';
+    const amount = masked ? '*****' : new Intl.NumberFormat('en-NZ', {
+      style: 'currency', currency, minimumFractionDigits: 2, maximumFractionDigits: 2,
+    }).format(total);
+    const kind = masked ? 'sales and credits' : total < 0 ? 'net credits' : 'sales';
+    const note = `Rankings exclude ${amount} ex GST in ${kind} with no matching customer (${scope}).`;
+    return omitted ? `${note} ${omitted}` : note;
+  }
+
   async function getMonthlySales(months = 12) { return request(`/analytics/monthly-sales?months=${months}`); }
   async function getCustomerBreakdown(topN = 20) { return request(`/analytics/customer-breakdown?top_n=${topN}`); }
   async function getProductSalesByStore(startDate, endDate) {
@@ -201,7 +221,7 @@ window.CRMAPI = (function () {
     getCustomers, getCustomer, createCustomer, importCustomers, updateCustomer, setCustomerXeroSync, retryCustomerXeroSync, getContactSyncSettings, updateContactSyncSettings, getCustomerInvoices, getOrgInvoices, getCustomerLineItemOptions, getOrgLineItemOptions, getCustomerLineItemPricing, getCustomerInvoiceDefaults, getCustomerAnalytics, createCustomerInvoice, getInvoiceViewUrl, invoicePdfUrl,
     createNote, updateNote, deleteNote,
     getTasks, createTask, updateTask, deleteTask, getTaskLanes, createTaskLane, updateTaskLane, reorderTaskLanes, deleteTaskLane, assignTaskLane,
-    getMonthlySales, getCustomerBreakdown, getProductSalesByStore, getRankings, getChurnRisk, getCustomerContact, getOverview, getPendingReturns, recordCreditNoteLineNoReturn, recordCustomerReturn, getReturnPlaces, getCustomerReturns, getReturnableSaleLines, getTraceabilityConfig, updateTraceabilityConfig, getOrgUsers,
+    customerRevenueNote, getMonthlySales, getCustomerBreakdown, getProductSalesByStore, getRankings, getChurnRisk, getCustomerContact, getOverview, getPendingReturns, recordCreditNoteLineNoReturn, recordCustomerReturn, getReturnPlaces, getCustomerReturns, getReturnableSaleLines, getTraceabilityConfig, updateTraceabilityConfig, getOrgUsers,
     getProductMappings, getFinalProducts, createProductMapping, createProductMappings, updateProductMapping, deleteProductMapping,
   };
 })();

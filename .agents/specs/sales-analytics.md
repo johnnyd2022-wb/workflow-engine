@@ -6,8 +6,9 @@ code: app/features/crm/services/sales_sources.py (RevenueTotal), app/features/cr
   app/features/crm/services/{crm_service,home_sales,sales_overview,sales_trend}.py, app/features/crm/routes/api_routes.py
 assumptions:
   - This spec describes the code on origin/main at e5f8cb82 (8 Dec 2026), plus DR-A3-CUSTOMER-REVENUE
-    (customer breakdown, rankings, top products and a customer's months moved onto the rule; G1 and G2
-    closed). Where a figure doesn't follow the revenue rule, it is a "Known gap" with its wb id.
+    (customer breakdown, rankings, top products and a customer's months moved onto the rule, closing G1 and G2)
+    and DR-A3-TODAY-TZ (Auckland sales dates and task contact days, closing G3 and G4).
+    Where a figure doesn't follow the revenue rule, it is a "Known gap" with its wb id.
   - Revenue is ex GST in the base currency (X1, decided in !738). Converting foreign currency is
     not done: foreign documents are counted, never added.
   - The source of truth is the local copy of Xero (`xero_invoices`, `xero_invoice_line_items`,
@@ -62,10 +63,9 @@ October: `total` **130.00** (100 + 50 − 20), `invoice_count` 4 (INV-1, INV-2, 
 (115 + 57.50 + 500 + 230 − 23 − 57.50). The tests pin each row on its own (AC table).
 
 **Timezone and month edges.** An invoice dated 31 Oct is October revenue and one dated 1 Nov is
-November revenue, whether the server runs in UTC or NZ time. What can differ is **today**, and so
-which month is "this month". Each figure takes today from the server's `date.today()`. Production
-runs in NZ time, so today is the NZ date there. A UTC host is still on the previous day until
-12:00 or 13:00 NZ (Known gap G3).
+November revenue, whether the server runs in UTC or NZ time. Sales windows, monthly completion and contact age
+use the Pacific/Auckland calendar. Task timestamps are converted to that timezone before taking
+their date. Invoice dates stay as recorded.
 
 ### Figures that follow the rule
 
@@ -86,7 +86,7 @@ for its window.
 | Figure | Where | Rule |
 | --- | --- | --- |
 | Customer breakdown and rankings | `GET /api/crm/analytics/customer-breakdown`, `GET /api/crm/analytics/rankings?entity=customers`, the Sales overview's `top_customers` → `customer_sales_breakdown` | `RevenueTotal` per customer: its authorised and paid invoices and its credit notes (by Xero ContactID, as a customer's months). Each row: `total` (ex GST, base currency), `invoiced_inc_gst` (the old figure), `invoice_count` (any currency), `not_converted`, `ex_gst_unknown`, `last_invoice_date`. Ranked by `total`; equal totals by name, then id. A customer with only foreign-currency invoices is listed with `total` 0 and its `not_converted` count |
-| Product revenue | `top_products` (top products, product rankings, a customer's top products), `customer_product_breakdown` (customers by product, product sales by store, the overview's top customer per product), `product_sales_summary` | Line by line. An invoice line's ex GST is `_ex_gst`, the rule margins use: the line less its tax when the invoice's lines were entered tax-inclusive (read from its totals, `_tax_inclusive`), the line as entered otherwise. A credit-note line comes off the same Xero item (and customer, by Xero ContactID), its tax read from the note's `line_tax_amounts` snapshot; with one line, the note's tax. A line in another currency, or whose ex GST can't be told, adds nothing. Units sold (`total_qty`) count invoice lines in any currency; credit notes don't take units off (a credit may be a price adjustment, not a return). Each row also carries `invoiced_inc_gst`: the lines GST-inclusive, every currency |
+| Product revenue | `top_products` (top products, product rankings, a customer's top products), `customer_product_breakdown` (customers by product, product sales by store, the overview's top customer per product), `product_sales_summary` | Line by line. An invoice line's ex GST is `_ex_gst`, the rule margins use: the line less its tax when the invoice's lines were entered tax-inclusive (read from its totals, `_tax_inclusive`), the line as entered otherwise. A credit-note line comes off the same Xero item (and customer, by Xero ContactID), its tax read from the note's `line_tax_amounts` snapshot; with one line, the note's tax. A line in another currency, or whose ex GST can't be told, adds nothing. If a base-currency invoice or credit note has unknown document ex GST, its lines add no product revenue and the document counts once in `ex_gst_unknown`. When the subtotal is missing but the total and tax are known, the document's ex GST is total minus tax. Units sold (`total_qty`) count invoice lines in any currency; credit notes don't take units off (a credit may be a price adjustment, not a return). Each row also carries `invoiced_inc_gst`: the lines GST-inclusive, every currency |
 | What a ranking couldn't add | `revenue` beside `GET /api/crm/analytics/rankings` (its window), `customer-breakdown` and `product-sales-by-store` (its window); `ranking_revenue` on the Sales overview (all time) | `RevenueTotal.as_json()` for the window: `total`, `invoiced_inc_gst`, `invoice_count`, `currency`, `not_converted`, `ex_gst_unknown`, plus `without_customer`: the same fields over the invoices and credit notes with no known customer (no contact, or a Xero ContactID no contact here has). Customer views leave those out, so Σ customers + `without_customer.total` = `total` |
 
 Ranking amounts stay floats rounded to 2 dp, as these APIs have always returned. The documents a
@@ -151,6 +151,7 @@ of their latest sale and their latest task:
 | AC-S13 | No figure reads another org's documents or customers | `crm::test_monthly_sales_totals_receivables_per_month_newest_first` (other org's invoice), `crm::test_customer_contact_excludes_other_orgs`, `crm::test_customer_analytics_never_expose_another_orgs_customer`, `tests/test_home_sales_projection.py` |
 | AC-S14 | The customer breakdown, customer rankings, product rankings, customers by product, top products and the product summary follow the rule and add up to monthly sales' `total`: a GST-registered sale, freight, a foreign-currency invoice, a credit note and voided or deleted documents (worked numbers above) | `rnk::test_gst_registered_sale_ranks_ex_gst`, `rnk::test_freight_counts_ex_gst_like_any_other_line`, `rnk::test_a_foreign_currency_invoice_is_counted_not_added`, `rnk::test_a_credit_note_comes_off_its_customer_and_product_ex_gst`, `rnk::test_a_tax_inclusive_credit_note_comes_off_ex_gst`, `rnk::test_voided_invoices_and_credit_notes_add_nothing` |
 | AC-S15 | Rankings, the customer breakdown and product sales by store report the rule's figures for their window (`revenue`) beside the rows, so `not_converted`, `ex_gst_unknown` and the documents with no customer (`without_customer`) are shown, never folded in; the Sales overview does the same as `ranking_revenue`; an undated invoice is in no ranking, as in no month | `rnk::test_rankings_and_breakdown_report_not_converted_beside_the_rows`, `rnk::test_the_sales_overview_rankings_follow_the_rule`, `rnk::test_documents_with_no_customer_are_reported_beside_the_customer_rankings`, `rnk::test_an_undated_invoice_is_in_no_ranking_as_it_is_in_no_month` |
+| AC-S16 | A base-currency invoice or credit note with unknown document ex GST adds no product revenue, counts once in `ex_gst_unknown`, and keeps its gross amounts and invoice units in product figures. A missing subtotal still permits product revenue when document total and tax are known | `rnk::test_product_revenue_excludes_an_invoice_with_unknown_document_revenue`, `rnk::test_unknown_credit_does_not_reduce_product_revenue`, `rnk::test_invoice_without_subtotal_adds_product_revenue_when_tax_is_known`, `rnk::test_credit_without_subtotal_reduces_product_revenue_when_tax_is_known` |
 
 Run: `env -u ENVIRONMENT TZ=UTC uv run pytest tests/test_sales_analytics_contract.py tests/test_sales_rankings_revenue.py tests/test_sales_revenue_ex_gst.py tests/test_xero_credit_notes.py tests/test_home_sales_projection.py "tests/test_crm.py::TestCRMAnalyticsAPI" -q`
 
@@ -160,8 +161,6 @@ None of these may be called authoritative until fixed.
 
 | Gap | What the code does | wb |
 | --- | --- | --- |
-| **G3 "Today" on a non-NZ host** | Home works out its own day in NZ time (`_APP_TZ`), but `get_dashboard_overview`, monthly `period_complete` and contact `days_since_contact` use the process's `date.today()`. On a UTC host before 12:00/13:00 NZ on the 1st, Home's month revenue is last month's while its daily chart is this month's. Production runs in NZ time, so production is unaffected | DR-A3-TODAY-TZ |
-| **G4 Task day in the database timezone** | A task's contact day is `date(completed_at or created_at)` in the database session's timezone (UTC), so a task done at 08:00 NZ counts as the previous day | DR-A3-TODAY-TZ |
 | **G5 Monthly sales skips empty months** | A month with no documents has no row, so `months=12` can reach back more than 12 calendar months | none: display choice, recorded here |
 | **Foreign currency** | Never converted: a business that invoices abroad sees that revenue only as a count | L2 in the design review (deferred) |
 

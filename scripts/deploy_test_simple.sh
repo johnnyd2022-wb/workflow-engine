@@ -171,6 +171,7 @@ fi
 DOCKER_RUN_ARGS=(
     -d
     --name workflow-engine-test
+    -e XERO_WEBHOOK_KEY_TEST
     -p 8001:8001
     --network workflow-observability
     "${APP_ARGS[@]}"
