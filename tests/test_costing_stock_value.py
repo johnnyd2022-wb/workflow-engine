@@ -545,3 +545,57 @@ def test_an_over_budget_batch_load_keeps_the_primed_lots(world, db, monkeypatch)
 
     assert juniper.id in pricer.engine._in_flow_cache
     assert pricer.pool(execution.id, None)[0] == D("5")  # still priced, read one batch at a time
+
+
+def _two_running_batches(db, client, org):
+    """Two batches in progress, $5 of the same held lot in each. Returns the lot, the batches, and
+    the work (rows) that priming the lot and then reading one batch takes."""
+    from app.features.costing.engine import CostEngine
+
+    juniper = lot(db, org.id, "Juniper", 100, "kg")
+    price(db, org.id, juniper.id, 500, 100)  # $5 a kg
+    batches = []
+    for _ in range(2):
+        execution, (macerate, _bottle) = workflow(db, org.id, [[], [{"name": "Gin", "unit": "bottles"}]])
+        complete(client, execution, macerate, [(juniper, 1, "kg")], [])
+        batches.append(execution)
+    engine = CostEngine(db, org.id)
+    engine.prime([juniper.id])
+    lot_work = engine._work
+    engine._info(batches[0].id)
+    return juniper, batches, lot_work, engine._work - lot_work
+
+
+def test_a_bulk_load_that_overflows_leaves_the_valuation_its_budget(world, db, monkeypatch):
+    """The real overflow (!854 review): the budget covers the held lot and one batch, so loading both
+    batches at once does not fit. Charged to the valuation's own budget, that failed load left every
+    read after it over budget and both pools came back $0."""
+    from app.features.costing import engine as engine_module
+    from app.features.costing.stock_value import value_stock
+
+    org, client = world
+    _juniper, _batches, lot_work, batch_work = _two_running_batches(db, client, org)
+    budget = lot_work + batch_work
+    assert 2 * batch_work > budget, "the bulk load of both batches must overflow"
+    monkeypatch.setattr(engine_module, "MAX_WORK", budget)
+
+    lines = value_stock(db, org.id).lines
+
+    pools = [(line.value, line.status) for line in lines if line.kind == "in_production"]
+    assert pools[0] == (D("5"), "actual"), "the batch that fits the budget is priced, as it was one at a time"
+    assert pools[1] == (D("0"), "partial"), "the one past the budget still reads partial: the cap holds"
+    assert [line.status for line in lines if line.kind == "lot"] == ["actual"]
+
+
+def test_a_bulk_load_that_fits_is_not_charged_to_the_valuation(world, db):
+    """Held lots are priced after the batches load, so a load charged to them could starve an estimate
+    that used to fit. The rows it loads are still shared with the valuation."""
+    from app.features.costing.stock_value import _Pricer
+
+    org, client = world
+    juniper, batches, lot_work, _batch_work = _two_running_batches(db, client, org)
+
+    pricer = _Pricer(db, org.id, {juniper.id}, {b.id for b in batches})
+
+    assert pricer.engine._work == lot_work
+    assert {b.id for b in batches} <= set(pricer.engine._exec_info)

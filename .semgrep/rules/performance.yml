@@ -141,9 +141,10 @@ rules:
     languages: [javascript]
     severity: WARNING
     message: >
-      `await` inside `.map()` without `Promise.all` — the awaits run sequentially,
-      not concurrently. Wrap with `Promise.all(items.map(async item => ...))` if
-      the requests are independent, or restructure to use a bulk endpoint.
+      `await` inside `.map()` without `Promise.all` — `map` starts the async callbacks
+      without waiting for them, so the caller gets an array of promises, not results.
+      Wrap with `await Promise.all(items.map(async item => ...))`, or restructure to
+      use a bulk endpoint.
     patterns:
       - pattern-inside: $LIST.map(async ($ITEM) => { ... })
       - pattern-not-inside: Promise.all(...)

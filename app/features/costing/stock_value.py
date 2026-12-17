@@ -206,10 +206,14 @@ class _Pricer:
             except TooLargeError:
                 self.engine = CostEngine(db, org_id)  # price lot by lot; an over-budget lot reads unknown
         if batches:
+            # On a work budget of its own, into the same loaded rows: this load only saves queries, so
+            # whether it fits or overflows it must leave the valuation the budget it would have had
+            # without it. (`_spend` counts the rows before it raises, so an overflow on this engine
+            # would fail every read after it, and every pool would come back $0.)
             try:
-                self.engine.prime_executions(batches)
+                self.engine.own_budget().prime_executions(batches)
             except TooLargeError:
-                pass  # keep the primed lots; a batch left unloaded is read one at a time, and an over-budget one reads partial
+                pass  # what did load is whole and kept; a batch left unloaded is read one at a time
         self._lots: dict[UUID, tuple[Decimal | None, str]] = {}
 
     def lot(self, item_id: UUID) -> tuple[Decimal | None, str]:
