@@ -141,40 +141,48 @@ def test_a_deliberately_persistent_org_is_not_tracked(db, monkeypatch):
         purge_orgs(db, [persistent_id, ordinary_id])
 
 
-def test_purge_works_through_every_chunk(db, monkeypatch):
-    monkeypatch.setattr(org_purge, "_CHUNK", 1)
-    orgs = [OrganisationFactory() for _ in range(3)]
+def test_a_refused_purge_deletes_nothing_of_any_org_then_takes_them_all_at_once(db):
+    """An outsider's comment on A's post blocks A. A's own comment on B's post cascades from B, so
+    deleting B in a transaction of its own would take a row of A's, which is staying. The orgs
+    between A and B, created in id order, are what once put the two in separate transactions."""
+    from app.core.db.models.user import UserRole
+    from app.core.db.repositories.feature_subscription_repo import FeatureSubscriptionRepository
+    from app.features.hub.services import feed
+    from app.features.hub.services.membership import resolve_viewer
+
+    ids = sorted(uuid4() for _ in range(120))
+    for org_id in ids:
+        db.add(Organisation(id=org_id, name=f"Purge Many Org {org_id}"))
+        db.flush()
+    outsider_id = OrganisationFactory().id
+    everyone = [*ids, outsider_id]
     db.commit()
-    ids = [org.id for org in orgs]
-
-    assert purge_orgs(db, ids) == 3
-    assert db.scalar(select(func.count()).select_from(Organisation).where(Organisation.id.in_(ids))) == 0
-
-
-def test_a_failing_chunk_is_reported_but_does_not_strand_the_others(db, monkeypatch):
-    monkeypatch.setattr(org_purge, "_CHUNK", 1)
-    orgs = [OrganisationFactory() for _ in range(3)]
-    db.commit()
-    ids = [org.id for org in orgs]
-    real_purge_chunk = org_purge._purge_chunk
-    calls = []
-
-    def fail_the_first_chunk(session, metadata, chunk, going):
-        calls.append(chunk)
-        if len(calls) == 1:
-            raise RuntimeError("boom")
-        real_purge_chunk(session, metadata, chunk, going)
-
-    monkeypatch.setattr(org_purge, "_purge_chunk", fail_the_first_chunk)
     try:
-        with pytest.raises(RuntimeError, match="still present after purge.*boom"):
+        viewers = []
+        for org_id in (ids[0], ids[-1], outsider_id):
+            email = f"purge-{uuid4().hex[:8]}@example.test"
+            user = UserFactory(org_id=org_id, email=email, role=UserRole.ADMIN)
+            FeatureSubscriptionRepository(db).grant(org_id, "hub")
+            viewers.append(resolve_viewer(db, user))
+        first, last, outsider = viewers
+        feed.add_comment(db, outsider, feed.create_post(db, first, kind="update", body="A")["id"], "Not going")
+        feed.add_comment(db, first, feed.create_post(db, last, kind="update", body="B")["id"], "A's, on B's post")
+        db.commit()
+        linked = (ids[0], ids[-1], outsider_id)
+        before = [_org_row_counts(db, org_id) for org_id in linked]
+        assert before[0]["hub_comments"] == 1
+
+        with pytest.raises(RuntimeError, match="still present after purge.*hub_comments.post_id"):
             purge_orgs(db, ids)
-        survivors = db.scalars(select(Organisation.id).where(Organisation.id.in_(ids))).all()
-        assert len(calls) == 3
-        assert survivors == calls[0]
+
+        assert [_org_row_counts(db, org_id) for org_id in linked] == before
+        assert db.scalar(select(func.count()).select_from(Organisation).where(Organisation.id.in_(ids))) == len(ids)
+
+        assert purge_orgs(db, everyone) == len(everyone)
+        assert [sum(_org_row_counts(db, org_id).values()) for org_id in linked] == [0, 0, 0]
     finally:
-        monkeypatch.setattr(org_purge, "_purge_chunk", real_purge_chunk)
-        purge_orgs(db, ids)
+        db.rollback()
+        purge_orgs(db, everyone)
 
 
 def test_a_purge_that_leaves_an_org_behind_raises_instead_of_going_quiet(db, monkeypatch):
@@ -182,7 +190,7 @@ def test_a_purge_that_leaves_an_org_behind_raises_instead_of_going_quiet(db, mon
     db.commit()
     org_id = org.id
 
-    monkeypatch.setattr(org_purge, "_purge_chunk", lambda session, metadata, chunk, going: None)
+    monkeypatch.setattr(org_purge, "_delete_orgs", lambda session, metadata, org_ids: None)
     try:
         with pytest.raises(RuntimeError, match="still present after purge"):
             purge_orgs(db, [org_id])

@@ -29,7 +29,9 @@ Choices worth not re-deriving:
 - **`app.migration_mode` is set for the purge**, as the contract-material and site-transfer
   fixtures already do for their own teardown: customer stock evidence is immutable by
   trigger in production, and a test org's evidence has to be discardable here.
-- **One bad chunk does not strand the rest.** Failures are collected and raised together.
+- **One call is one transaction: every org goes, or none does.** The orgs of a call may refer to
+  each other, so deleting some and then failing on the rest would cascade rows away from an org
+  that is staying. The price is that one org that cannot go keeps the whole call's orgs.
 - **Orgs a suite deliberately keeps are not tracked** (`_PERSISTENT_ORG_NAMES`): several
   fixtures create "Whistlebird Demo" if absent and rely on it persisting, and another
   session sharing the database may be using it.
@@ -50,12 +52,11 @@ from collections.abc import Iterable
 from uuid import UUID
 
 from sqlalchemy import MetaData, and_, event, func, literal, select, text, union_all
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.exc import IntegrityError, SAWarning
 
 from app.core.db.models.organisation import Organisation
-
-# Org ids per delete pass: keeps each statement's `IN (...)` list small.
-_CHUNK = 100
 
 # Created if absent by several fixtures, which then rely on it persisting for later runs and for
 # other sessions sharing the database. Never tracked, so never purged.
@@ -96,7 +97,7 @@ def _schema(session) -> MetaData:
 
 def _children_first(metadata: MetaData) -> list:
     # A foreign-key cycle (inventory_items <-> contract_material_receipts) makes SQLAlchemy
-    # warn that no order is exact; the retry loop in _purge_chunk is what copes with that.
+    # warn that no order is exact; the retry loop in _delete_orgs is what copes with that.
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", SAWarning)
         return list(reversed(metadata.sorted_tables))
@@ -107,13 +108,15 @@ def _owner(table):
     return table.c.id if table.name == "organisations" else table.c.get("org_id")
 
 
-def _refuse_if_other_orgs_are_linked(session, metadata: MetaData, org_ids: list[UUID], going: list[UUID]) -> None:
-    """Raise if a row of an org outside `going` points at a row the delete of `org_ids` would remove.
+def _refuse_if_other_orgs_are_linked(session, metadata: MetaData, org_ids: list[UUID]) -> None:
+    """Raise if a row of any other org points at a row the delete of `org_ids` would remove.
 
     Every foreign key counts, whatever its ON DELETE says: CASCADE would delete the other org's
     row and SET NULL would change it. One hop is enough, because the first row another org owns
     on any cascade path is linked directly to a row of ours.
     """
+    # The ids are sent once, not once per foreign key: a whole test run's orgs are purged together.
+    going = select(func.unnest(literal(org_ids, ARRAY(PG_UUID(as_uuid=True)))).label("id")).cte("going")
     links, parents = [], {}
     for child in metadata.tables.values():
         for key in child.foreign_key_constraints:
@@ -129,7 +132,7 @@ def _refuse_if_other_orgs_are_linked(session, metadata: MetaData, org_ids: list[
             links.append(
                 select(literal(f"{child.name}.{'+'.join(c.name for c, _ in pairs)}").label("link"), func.count())
                 .select_from(child.join(parent, and_(*(mine == theirs for mine, theirs in pairs))))
-                .where(parent_owner.in_(org_ids), child_owner.not_in(going))
+                .where(parent_owner.in_(select(going.c.id)), child_owner.not_in(select(going.c.id)))
             )
     # Locked first, so no other session can link a new row to one of these before they are deleted.
     for table in parents.values():
@@ -148,12 +151,12 @@ def _delete_together(session, tables: list, org_ids: list[UUID]) -> None:
     session.execute(first.add_cte(*others))
 
 
-def _purge_chunk(session, metadata: MetaData, org_ids: list[UUID], going: list[UUID]) -> None:
-    """Delete `org_ids`; `going` is every org the whole purge removes, this chunk included."""
+def _delete_orgs(session, metadata: MetaData, org_ids: list[UUID]) -> None:
+    """Delete these orgs and their rows in the caller's transaction, which the caller commits."""
     # A row some other connection still holds must fail the purge, not hang the suite's teardown.
     session.execute(text("SET LOCAL lock_timeout = '15s'"))
     session.execute(text("SELECT set_config('app.migration_mode', '1', true)"))
-    _refuse_if_other_orgs_are_linked(session, metadata, org_ids, going)
+    _refuse_if_other_orgs_are_linked(session, metadata, org_ids)
     blocked = [table for table in _children_first(metadata) if "org_id" in table.c]
     # Hub first, by org_id like the rest: its foreign keys are the ones that cascade between
     # orgs. Nothing outside Hub refers to it, so the children-first order still holds.
@@ -181,17 +184,10 @@ def _purge_chunk(session, metadata: MetaData, org_ids: list[UUID], going: list[U
         blocked = postponed
     organisations = metadata.tables["organisations"]
     session.execute(organisations.delete().where(organisations.c.id.in_(org_ids)))
-    session.commit()
 
 
 def _existing(session, organisations, ids: list[UUID]) -> list[UUID]:
-    return [
-        row[0]
-        for start in range(0, len(ids), _CHUNK)
-        for row in session.execute(
-            select(organisations.c.id).where(organisations.c.id.in_(ids[start : start + _CHUNK]))
-        )
-    ]
+    return list(session.execute(select(organisations.c.id).where(organisations.c.id.in_(ids))).scalars())
 
 
 def org_row_counts(session, org_ids: Iterable[UUID]) -> dict[str, int]:
@@ -208,9 +204,10 @@ def org_row_counts(session, org_ids: Iterable[UUID]) -> dict[str, int]:
 def purge_orgs(session, org_ids: Iterable[UUID]) -> int:
     """Delete these orgs and everything they own. Returns how many existed.
 
-    Refuses, deleting nothing, an org that another org's rows are linked to; pass orgs that
-    refer to each other in one call. Raises if any is still present afterwards: a cleanup that
-    cannot finish must be visible, not swallowed, or the leak this exists to stop goes quiet.
+    All or nothing: if any of them cannot go, or a row of an org not in this call is linked to
+    one, nothing is deleted. Pass orgs that refer to each other in one call. Raises if any would
+    still be present: a cleanup that cannot finish must be visible, not swallowed, or the leak
+    this exists to stop goes quiet.
     """
     wanted = list(org_ids)
     if not wanted:
@@ -220,18 +217,16 @@ def purge_orgs(session, org_ids: Iterable[UUID]) -> int:
     metadata = _schema(session)
     organisations = metadata.tables["organisations"]
     present = _existing(session, organisations, wanted)
-    failures = []
-    for start in range(0, len(present), _CHUNK):
-        chunk = present[start : start + _CHUNK]
-        try:
-            _purge_chunk(session, metadata, chunk, present)
-        except Exception as error:  # noqa: BLE001 - collected and re-raised below, never swallowed
-            session.rollback()
-            failures.append(f"{chunk}: {error}")
-    survivors = _existing(session, organisations, present)
-    if survivors:
-        detail = "; ".join(failures) or "no error was raised"
-        raise RuntimeError(f"organisations still present after purge: {survivors} ({detail})")
+    if not present:
+        return 0
+    try:
+        _delete_orgs(session, metadata, present)
+        if survivors := _existing(session, organisations, present):
+            raise RuntimeError(f"the purge left {survivors} behind")
+        session.commit()
+    except Exception as error:
+        session.rollback()
+        raise RuntimeError(f"organisations still present after purge: {present} ({error})") from error
     return len(present)
 
 
