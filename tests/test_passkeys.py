@@ -7,8 +7,11 @@ real py_webauthn verifies. Tests are named after the spec's acceptance criteria.
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from uuid import uuid4
 
 import pyotp
@@ -363,6 +366,45 @@ def test_ac4_a_colleagues_challenge_is_rejected(world):
     assert resp.status_code == 401
 
 
+def test_ac4_a_register_challenge_cannot_finish_a_sign_in(world):
+    """A challenge is bound to the ceremony it was issued for, not only to the person."""
+    auth, _, signed_in = enrol(world, "alice")
+    register_opts = signed_in.post("/api/core/passkeys/register/options", json={}).get_json()["options"]
+    with signed_in.session_transaction() as sess:
+        register_challenge = sess["passkey_register_challenge"]
+
+    c, _ = pending(world, "alice")
+    passkey_options(c)
+    with c.session_transaction() as sess:
+        sess["passkey_login_challenge"] = register_challenge
+    resp = c.post(
+        "/auth/passkey/verify",
+        json={"credential": auth.get(register_opts, credential=auth.credentials[0], rp_id=RP_ID)},
+    )
+    assert resp.status_code == 401
+    assert resp.get_json()["error"] == "That passkey request has expired. Please try again."  # no such challenge
+    with c.session_transaction() as sess:
+        assert "user_id" not in sess
+
+
+def test_ac4_a_sign_in_challenge_cannot_register_a_passkey(world, db):
+    _, _, signed_in = enrol(world, "alice")
+    c, _ = pending(world, "alice")
+    sign_in_opts = passkey_options(c)
+    with c.session_transaction() as sess:
+        sign_in_challenge = sess["passkey_login_challenge"]
+
+    register_opts = signed_in.post("/api/core/passkeys/register/options", json={}).get_json()["options"]
+    with signed_in.session_transaction() as sess:
+        sess["passkey_register_challenge"] = sign_in_challenge
+    second = SoftAuthenticator(origin=ORIGIN, rp_id=RP_ID)
+    credential = second.create({**register_opts, "challenge": sign_in_opts["challenge"]})
+    resp = signed_in.post("/api/core/passkeys/register", json={"credential": credential})
+    assert resp.status_code == 401
+    assert resp.get_json()["code"] == "challenge_invalid"
+    assert len(passkeys_of(db, world, "alice")) == 1
+
+
 def test_ac4_verify_without_a_pending_sign_in_is_refused(world):
     auth, _, _ = enrol(world, "alice")
     c = world["client"]()
@@ -522,15 +564,50 @@ def test_ac9_five_wrong_second_factors_of_either_kind_end_the_pending_sign_in(wo
     assert c.post("/auth/passkey/options", json={}).status_code == 401
 
 
-def test_ac9_passkey_routes_are_limited_on_the_pending_account():
-    from app.api.routes import auth_routes
+# Runs in a fresh process: the rates are fixed when the routes are imported, and CI's own process relaxes them.
+_STRICT_SECOND_FACTOR_LIMITS = """
+import json, os
 
-    manager = auth_routes.limiter.limit_manager
-    for view in (".login_verify", ".login_options"):
-        registered = [name for name in manager._decorated_limits if name.endswith(view)]
-        assert len(registered) == 1, registered
-        limits = manager.decorated_limits(registered[0])
-        assert {limit.key_func for limit in limits} == {auth_routes._pending_2fa_rate_limit_key}
+import app.utils.config_loader  # reads the caller's settings, so this works wherever the suite does
+
+os.environ["ENVIRONMENT"] = "local"
+for marker in ("CI", "GITLAB_CI"):
+    os.environ.pop(marker, None)
+
+from flask_limiter.util import get_qualified_name
+
+from app.api.routes import auth_routes
+from app.features.passkeys.routes import login_routes
+
+manager = auth_routes.limiter.limit_manager
+found = {}
+for view in (auth_routes.verify_two_factor, login_routes.login_verify, login_routes.login_options):
+    limits = list(manager.decorated_limits(get_qualified_name(view)))
+    assert all(limit.key_func is auth_routes._pending_2fa_rate_limit_key for limit in limits), view
+    found[view.__name__] = sorted(str(limit.limit) for limit in limits)
+print(json.dumps({"relaxed": auth_routes.USE_RELAXED_AUTH_RATE_LIMITS, "limits": found}))
+"""
+
+
+def test_ac9_passkey_routes_are_limited_on_the_pending_account():
+    """AC9/AC18: the rates production registers, whatever this process's own environment relaxes."""
+    result = subprocess.run(
+        [sys.executable, "-c", _STRICT_SECOND_FACTOR_LIMITS],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    second_factor = ["20 per 1 hour", "5 per 1 minute"]
+    assert json.loads(result.stdout.splitlines()[-1]) == {
+        "relaxed": False,
+        "limits": {
+            "verify_two_factor": second_factor,
+            "login_verify": second_factor,
+            "login_options": ["10 per 1 minute"],
+        },
+    }
 
 
 # --- AC10 CSRF ---------------------------------------------------------------------------------------------

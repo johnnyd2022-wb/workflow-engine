@@ -16,6 +16,7 @@ from app.features.hub.services.common import (
     is_blocked_between,
     iso,
     notify,
+    notify_many,
     parse_id,
 )
 from app.features.hub.services.liveness import pillar_on_clause
@@ -155,17 +156,13 @@ def update(db: Session, viewer: Viewer, event_id, values: dict) -> dict:
 def cancel(db: Session, viewer: Viewer, event_id) -> dict:
     event = _own(db, viewer, event_id)
     event.cancelled_at = utc_now()
-    going = db.query(HubEventRsvp.member_id).filter(HubEventRsvp.event_id == event.id, HubEventRsvp.status == "going")
-    for (member_id,) in going:
-        if member_id != viewer.id:
-            notify(
-                db,
-                db.get(HubMember, member_id),
-                "event",
-                f"{event.title} was cancelled",
-                f"/hub/events/{event.id}",
-                actor=viewer.id,
-            )
+    going = (
+        db.query(HubMember)
+        .join(HubEventRsvp, HubEventRsvp.member_id == HubMember.id)
+        .filter(HubEventRsvp.event_id == event.id, HubEventRsvp.status == "going", HubMember.id != viewer.id)
+        .all()
+    )
+    notify_many(db, going, "event", f"{event.title} was cancelled", f"/hub/events/{event.id}", actor=viewer.id)
     db.commit()
     logger.info("hub.event_cancelled", event_id=str(event.id))
     return serialize(db, viewer, [event])[0]
