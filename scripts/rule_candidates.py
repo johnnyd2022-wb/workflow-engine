@@ -9,7 +9,7 @@ a false sense of security: it sits in the config looking like coverage while cat
 nothing.
 
 This script turns that manual step into a gate. Every rule in a tested rule file (see
-TESTED_RULE_FILES: learned.yml, the Python rules of performance.yml, and the advisory
+TESTED_RULE_FILES: learned.yml, performance.yml, and the advisory
 performance rules) must ship with a fixture pair — .semgrep/fixtures/<fixture>/vulnerable.*
 and fixed.* — and this verifier proves the rule FIRES on vulnerable and stays SILENT on
 fixed. A rule that fails either half is a rule that isn't doing its job, and CI says so.
@@ -45,11 +45,11 @@ RULES_FILE = REPO_ROOT / ".semgrep" / "rules" / "learned.yml"
 FIXTURES_DIR = REPO_ROOT / ".semgrep" / "fixtures"
 
 # Every rule file whose rules must prove themselves on fixtures, with the languages that are
-# held to it (None = every rule in the file). performance.yml's JavaScript rules have no
-# fixtures yet, so only its Python rules are gated.
+# held to it (None = every rule in the file). A file can be gated by language when some of its
+# rules have no fixtures yet; none is today.
 TESTED_RULE_FILES: tuple[tuple[Path, frozenset[str] | None], ...] = (
     (RULES_FILE, None),
-    (REPO_ROOT / ".semgrep" / "rules" / "performance.yml", frozenset({"python"})),
+    (REPO_ROOT / ".semgrep" / "rules" / "performance.yml", None),
     (REPO_ROOT / ".semgrep" / "advisory" / "performance.yml", None),
     # AUDIT-NAME-AS-ID: ids, not names (the display rule blocks; the lookup rules are advisory).
     (REPO_ROOT / ".semgrep" / "rules" / "ids-not-names.yml", None),

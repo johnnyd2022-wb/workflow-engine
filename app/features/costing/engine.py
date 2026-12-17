@@ -575,50 +575,69 @@ class CostEngine:
             execution_ids = [execution_id for execution_id in pending if execution_id not in self._exec_info]
             if self.include_overheads:
                 self._load_executions(pending)
-            consumed_lot_ids = set()
-            for start in range(0, len(execution_ids), 1000):
-                chunk = execution_ids[start : start + 1000]
-                steps = (
-                    self.db.query(  # nosemgrep: sqlalchemy-query-in-for-loop — one bulk query per 1,000 execution IDs.
-                        ExecutionStep
-                    )
-                    .options(joinedload(ExecutionStep.step))
-                    .filter(ExecutionStep.org_id == self.org_id, ExecutionStep.execution_id.in_(chunk))
-                    .order_by(ExecutionStep.execution_id, ExecutionStep.step_number, ExecutionStep.id)
-                    .all()
-                )
-                execution_flows = (
-                    self.db.query(  # nosemgrep: sqlalchemy-query-in-for-loop — one bulk query per 1,000 execution IDs.
-                        CostFlow
-                    )
-                    .filter(CostFlow.org_id == self.org_id, CostFlow.execution_id.in_(chunk))
-                    .order_by(CostFlow.execution_id, CostFlow.created_at, CostFlow.id)
-                    .all()
-                )
-                self._spend(len(steps) + len(execution_flows))
-                steps_by_execution: dict[UUID, list[ExecutionStep]] = defaultdict(list)
-                flows_by_execution: dict[UUID, list[CostFlow]] = defaultdict(list)
-                for step in steps:
-                    steps_by_execution[step.execution_id].append(step)
-                for flow in execution_flows:
-                    flows_by_execution[flow.execution_id].append(flow)
-                for execution_id in chunk:
-                    execution_steps = steps_by_execution[execution_id]
-                    index = {step.id: i for i, step in enumerate(execution_steps)}
-                    consumed, outs = defaultdict(list), defaultdict(list)
-                    internal = set()
-                    for flow in flows_by_execution[execution_id]:
-                        position = index.get(flow.execution_step_id)
-                        if flow.direction == "in":
-                            internal.add(flow.inventory_item_id)
-                        if flow.direction == "out":
-                            consumed_lot_ids.add(flow.inventory_item_id)
-                        if position is None:
-                            continue
-                        (consumed if flow.direction == "out" else outs)[position].append(flow)
-                    self._exec_info[execution_id] = ExecInfo(execution_steps, index, consumed, outs, internal)
-
+            consumed_lot_ids = self._load_exec_infos(execution_ids)
             frontier.extend(item_id for item_id in consumed_lot_ids if item_id not in self._in_flow_cache)
+
+    def prime_executions(self, execution_ids) -> None:
+        """Bulk-load the steps and cost flows of these executions, then the lots they consumed.
+
+        ``prime`` only reaches an execution through a lot it produced. A batch that has consumed
+        lots and produced none yet (a batch in progress) is reachable from no lot, so the stock
+        value, which prices its pool, read it with ``_info`` and two queries each."""
+        ids = list(dict.fromkeys(i for i in execution_ids if i is not None and i not in self._exec_info))
+        if not ids:
+            return
+        if self.include_overheads:
+            self._load_executions(ids)
+        self.prime(self._load_exec_infos(ids))
+
+    def _load_exec_infos(self, execution_ids) -> set[UUID]:
+        """One bulk read of steps and flows per 1,000 executions into ``_exec_info``. Returns the lots
+        those executions consumed, for the caller to prime."""
+        consumed_lot_ids: set[UUID] = set()
+        for start in range(0, len(execution_ids), 1000):
+            chunk = execution_ids[start : start + 1000]
+            steps = (
+                self.db.query(  # nosemgrep: sqlalchemy-query-in-for-loop — one bulk query per 1,000 execution IDs.
+                    ExecutionStep
+                )
+                .options(joinedload(ExecutionStep.step))
+                .filter(ExecutionStep.org_id == self.org_id, ExecutionStep.execution_id.in_(chunk))
+                .order_by(ExecutionStep.execution_id, ExecutionStep.step_number, ExecutionStep.id)
+                .all()
+            )
+            execution_flows = (
+                self.db.query(  # nosemgrep: sqlalchemy-query-in-for-loop — one bulk query per 1,000 execution IDs.
+                    CostFlow
+                )
+                .filter(CostFlow.org_id == self.org_id, CostFlow.execution_id.in_(chunk))
+                .order_by(CostFlow.execution_id, CostFlow.created_at, CostFlow.id)
+                .all()
+            )
+            self._spend(len(steps) + len(execution_flows))
+            steps_by_execution: dict[UUID, list[ExecutionStep]] = defaultdict(list)
+            flows_by_execution: dict[UUID, list[CostFlow]] = defaultdict(list)
+            for step in steps:
+                steps_by_execution[step.execution_id].append(step)
+            for flow in execution_flows:
+                flows_by_execution[flow.execution_id].append(flow)
+            for execution_id in chunk:
+                execution_steps = steps_by_execution[execution_id]
+                index = {step.id: i for i, step in enumerate(execution_steps)}
+                consumed, outs = defaultdict(list), defaultdict(list)
+                internal = set()
+                for flow in flows_by_execution[execution_id]:
+                    position = index.get(flow.execution_step_id)
+                    if flow.direction == "in":
+                        internal.add(flow.inventory_item_id)
+                    if flow.direction == "out":
+                        consumed_lot_ids.add(flow.inventory_item_id)
+                    if position is None:
+                        continue
+                    (consumed if flow.direction == "out" else outs)[position].append(flow)
+                self._exec_info[execution_id] = ExecInfo(execution_steps, index, consumed, outs, internal)
+
+        return consumed_lot_ids
 
     def _get_lot(self, item_id: UUID) -> InventoryItem | None:
         if item_id not in self._lots:
