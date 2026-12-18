@@ -8,6 +8,7 @@ related_topics:
   - inventory.holds
   - compliance.excise_position
 related_operations:
+  - stocktake_list_stocktakes
   - stocktake_get_stocktake_reconciliation
   - stocktake_get_stock_position
 features: []
@@ -33,7 +34,7 @@ The reconciliation is per product since the last completed stocktake: opening co
 
 ## Authoritative operations
 
-`stocktake_get_stocktake_reconciliation` returns that equation for one stocktake. It takes a stocktake id, and no assistant operation lists stocktakes, so ask the person which count they mean. For what is held now and where, use `stocktake_get_stock_position`.
+`stocktake_list_stocktakes` gives the recent counts with their ids, when the next is due, and the differences still open. `stocktake_get_stocktake_reconciliation` returns that equation for one stocktake: pick the id by count date, and ask the person if more than one fits. For what is held now and where, use `stocktake_get_stock_position`.
 
 ## Do not assume
 
