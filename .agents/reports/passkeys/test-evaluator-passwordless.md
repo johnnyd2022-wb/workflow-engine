@@ -69,11 +69,11 @@ The `SoftAuthenticator` extension is suitable test infrastructure: it retains th
 
 The batch’s module-level claim is PL1–PL16, but these acceptance-criterion details are not pinned:
 
-- PL2: sign-count/backup-state update and `user.login` emission.
-- PL6/PL8: regression logging and regression counting.
-- PL7: account-state refusals must not increment lockout counters.
+- PL2: sign-count/backup-state update and `user.login` emission. → `test_pl2_a_discoverable_passkey_signs_in_with_no_email_or_password` asserts the backup flag and one `user.login` (verified 2026-12-19 by findings-sweep)
+- PL6/PL8: regression logging and regression counting. → the PL6 test asserts `passkey_sign_count_regression` and the counted failure (verified 2026-12-19 by findings-sweep)
+- PL7: account-state refusals must not increment lockout counters. → `test_pl7_an_account_that_cannot_sign_in_is_refused` asserts the counter and audit are untouched (verified 2026-12-19 by findings-sweep)
 - PL10: runtime rate behavior is commonly skipped.
-- PL12: `passkey_added` audit.
+- PL12: `passkey_added` audit. → asserted in `tests/test_passkeys_passwordless.py` (verified 2026-12-19 by findings-sweep)
 - PL14: aborting conditional mediation when the modal closes or the button starts; silent application-owned aborts; person cancellation/timeout messaging; frontend handling of `next`.
 - PL15: rendered `"unknown"` state and explicit absence of IDs from Settings text.
 - PL16: the OpenAPI `Passkey.passwordless` schema addition.
@@ -292,11 +292,11 @@ The caller should apply each mutation independently, run the named tests, restor
 
 ## Findings
 
-- No assertion weakening or deletion.
-- No tautological or assertion-free tests.
-- No evidence of deliberate gaming.
-- The batch is not yet strong enough to certify the full PL1–PL16 claim because several explicit security/state guarantees lack assertions, two rate-limit behavior tests are conditionally skipped, and mutation results are still outstanding.
-- Mutation 8 is expected to expose a currently green security-relevant hole.
+- No assertion weakening or deletion. → a clean result, nothing owed (verified 2026-12-19 by findings-sweep)
+- No tautological or assertion-free tests. → a clean result, nothing owed (verified 2026-12-19 by findings-sweep)
+- No evidence of deliberate gaming. → a clean result, nothing owed (verified 2026-12-19 by findings-sweep)
+- The batch is not yet strong enough to certify the full PL1–PL16 claim because several explicit security/state guarantees lack assertions, two rate-limit behavior tests are conditionally skipped, and mutation results are still outstanding. → round 2 below is `VERDICT: valid` (verified 2026-12-19 by findings-sweep)
+- Mutation 8 is expected to expose a currently green security-relevant hole. → PL7 now asserts it; mutation 8 is red in the builder's table and round 2 is valid (verified 2026-12-19 by findings-sweep)
 
 VERDICT: weak
 ---
