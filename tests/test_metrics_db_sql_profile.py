@@ -339,7 +339,8 @@ def test_latest_perf_run_ignores_newer_runs_from_other_suites(metrics_env):
     over = {"route": "/api/core/inventory", "kind": "api", "metrics": {"queries": 90.0},
             "over_budget": ["queries=90 > 40"], "over_ceiling": []}  # fmt: skip
     metrics_db.record_perf([over])
-    metrics_db.record_sql_profile(SNAPSHOT, suite="sweep-api")
+    for suite in ("sweep-api", "dag_scale"):
+        metrics_db.record_sql_profile(SNAPSHOT, suite=suite)
 
     run = metrics_db.latest_perf_run()
 
