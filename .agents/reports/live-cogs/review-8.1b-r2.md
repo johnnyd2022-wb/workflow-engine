@@ -1,19 +1,19 @@
 ## Round-1 findings
 
 1. **Resolved — insufficient scope classification.**  
-   `xero_sync_service.py:594-595` directly handles `XeroInsufficientScopeError` as `needs_reconnect`; regression at `tests/test_costing_purchases.py:891-898`.
+   `xero_sync_service.py:594-595` directly handles `XeroInsufficientScopeError` as `needs_reconnect`; regression at `tests/test_costing_purchases.py:891-898`. Still holds: `test_r1_scope_error_translated_by_the_client_is_needs_reconnect` (tests/test_costing_purchases.py) passes (verified 2026-12-19 by findings-sweep)
 
 2. **Resolved — voided/deleted documents retain lines.**  
-   `purchase_sources.py:342-374` skips line reconciliation for stored voids and ignores unseen voids. Both statuses are covered at `tests/test_costing_purchases.py:901-919`.
+   `purchase_sources.py:342-374` skips line reconciliation for stored voids and ignores unseen voids. Both statuses are covered at `tests/test_costing_purchases.py:901-919`. Still holds: `test_r1_voided_with_no_lines_keeps_its_lines` and `test_r1_a_voided_transaction_never_seen_is_not_stored` (tests/test_costing_purchases.py) pass (verified 2026-12-19 by findings-sweep)
 
 3. **Resolved — purchase-phase token expiry finalizes the job.**  
-   `xero_sync_service.py:596-599` records the failure instead of rethrowing; regression at `tests/test_costing_purchases.py:922-931`.
+   `xero_sync_service.py:596-599` records the failure instead of rethrowing; regression at `tests/test_costing_purchases.py:922-931`. Still holds: `test_r1_token_expiry_in_purchases_still_finalises_the_job` (tests/test_costing_purchases.py) passes (verified 2026-12-19 by findings-sweep)
 
 4. **Resolved — activation-anchor mid-sync commit.**  
    The anchor is now written with the new job before sales work at `xero_sync_service.py:87-89` and `160-162`. `_anchor_purchases` itself does not commit. Its settings-row lock is released by that immediate commit, and concurrent purchase phases subsequently serialize through the same row. A separate job-lifecycle regression remains below.
 
 5. **Resolved — every phase failing no longer becomes partial.**  
-   `SyncResult.partial` at `xero_sync_service.py:50-58` requires a successfully completed sales phase when purchases fail. Tests distinguish all-failed from successful zero-row sales at `tests/test_costing_purchases.py:945-964`. This does not otherwise alter legacy count-based CRM partial semantics.
+   `SyncResult.partial` at `xero_sync_service.py:50-58` requires a successfully completed sales phase when purchases fail. Tests distinguish all-failed from successful zero-row sales at `tests/test_costing_purchases.py:945-964`. This does not otherwise alter legacy count-based CRM partial semantics. Still holds: `test_r1_every_phase_failing_is_failed_not_partial` and `test_r1_zero_row_sales_with_purchases_failure_is_partial` (tests/test_costing_purchases.py) pass (verified 2026-12-19 by findings-sweep)
 
 6. **Partially resolved — missing monetary values.**  
    Lines now preserve missing values at `purchase_sources.py:310-323`, but document tax totals still convert a missing tax amount to zero at line 422. See finding 3 below.

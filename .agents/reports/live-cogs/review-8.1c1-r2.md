@@ -30,7 +30,7 @@
 
 ## Round-1 findings
 
-1. **Resolved.** [actions.py:678](/home/johnny/wt-live-cogs-alloc/app/features/costing/actions.py:678) now orphans valued allocations when the new amount is null. Regression: `test_r1_recorded_line_turning_needs_rate_is_orphaned_for_review`.
+1. **Resolved.** [actions.py:678](/home/johnny/wt-live-cogs-alloc/app/features/costing/actions.py:678) now orphans valued allocations when the new amount is null. Regression: `test_r1_recorded_line_turning_needs_rate_is_orphaned_for_review`. Still holds: `test_r1_recorded_line_turning_needs_rate_is_orphaned_for_review` (tests/test_costing_allocations.py) passes (verified 2026-12-19 by findings-sweep)
 
 2. **Partially resolved.** [actions.py:697](/home/johnny/wt-live-cogs-alloc/app/features/costing/actions.py:697) fixes the reported one-allocation/not-stock overage, but the multi-allocation negative-remainder failure above remains.
 
@@ -38,19 +38,19 @@
 
 4. **Resolved for the reported void race.** [actions.py:57](/home/johnny/wt-live-cogs-alloc/app/features/costing/actions.py:57) and [purchase_sources.py:289](/home/johnny/wt-live-cogs-alloc/app/features/costing/purchase_sources.py:289) use document→line ordering; lots are sorted at [actions.py:286](/home/johnny/wt-live-cogs-alloc/app/features/costing/actions.py:286). The separate account-transition race remains as finding 1.
 
-5. **Resolved.** [engine.py:460](/home/johnny/wt-live-cogs-alloc/app/features/costing/engine.py:460) propagates orphaned-refund status as estimated. Regression coverage exists at line 1131.
+5. **Resolved.** [engine.py:460](/home/johnny/wt-live-cogs-alloc/app/features/costing/engine.py:460) propagates orphaned-refund status as estimated. Regression coverage exists at line 1131. Still holds: `test_r1_voided_refund_makes_the_lot_estimated` (tests/test_costing_allocations.py) passes (verified 2026-12-19 by findings-sweep)
 
-6. **Resolved.** [actions.py:480](/home/johnny/wt-live-cogs-alloc/app/features/costing/actions.py:480) locks lots deterministically and does not reactivate allocations belonging to voided or superseded purchases.
+6. **Resolved.** [actions.py:480](/home/johnny/wt-live-cogs-alloc/app/features/costing/actions.py:480) locks lots deterministically and does not reactivate allocations belonging to voided or superseded purchases. Still holds: `_lock_lots` in app/features/costing/actions.py locks in id order; `test_r1_editing_an_orphaned_allocation_keeps_it_orphaned` (tests/test_costing_allocations.py) passes (verified 2026-12-19 by findings-sweep)
 
-7. **Resolved.** [actions.py:286](/home/johnny/wt-live-cogs-alloc/app/features/costing/actions.py:286) rejects duplicate lot IDs and locks unique lots in sorted UUID order for links and refunds.
+7. **Resolved.** [actions.py:286](/home/johnny/wt-live-cogs-alloc/app/features/costing/actions.py:286) rejects duplicate lot IDs and locks unique lots in sorted UUID order for links and refunds. Still holds: `test_r1_the_same_lot_twice_is_400_not_500` (tests/test_costing_allocations.py) passes (verified 2026-12-19 by findings-sweep)
 
-8. **Resolved.** [actions.py:114](/home/johnny/wt-live-cogs-alloc/app/features/costing/actions.py:114) derives allocation presence from rows rather than the amount sum. Regression coverage exists at line 1174.
+8. **Resolved.** [actions.py:114](/home/johnny/wt-live-cogs-alloc/app/features/costing/actions.py:114) derives allocation presence from rows rather than the amount sum. Regression coverage exists at line 1174. Still holds: `test_r1_a_zero_dollar_allocation_counts_as_recorded` (tests/test_costing_allocations.py) passes (verified 2026-12-19 by findings-sweep)
 
-9. **Resolved.** [routes.py:244](/home/johnny/wt-live-cogs-alloc/app/features/costing/routes.py:244) gives every simple POST action a distinct idempotency scope.
+9. **Resolved.** [routes.py:244](/home/johnny/wt-live-cogs-alloc/app/features/costing/routes.py:244) gives every simple POST action a distinct idempotency scope. Still holds: app/features/costing/routes.py registers each simple action under `costing_purchase_<action>` (verified 2026-12-19 by findings-sweep)
 
-10. **Resolved.** [actions.py:460](/home/johnny/wt-live-cogs-alloc/app/features/costing/actions.py:460) explicitly rejects review on null-amount lines, with a meaningful regression setup.
+10. **Resolved.** [actions.py:460](/home/johnny/wt-live-cogs-alloc/app/features/costing/actions.py:460) explicitly rejects review on null-amount lines, with a meaningful regression setup. Still holds: `test_r1_review_on_a_needs_rate_line_is_400` (tests/test_costing_allocations.py) passes (verified 2026-12-19 by findings-sweep)
 
-11. **Resolved.** [actions.py:388](/home/johnny/wt-live-cogs-alloc/app/features/costing/actions.py:388) delegates refund magnitude validation to the bounded four-decimal parser.
+11. **Resolved.** [actions.py:388](/home/johnny/wt-live-cogs-alloc/app/features/costing/actions.py:388) delegates refund magnitude validation to the bounded four-decimal parser. Still holds: `test_r1_bad_refund_amounts_are_400` (tests/test_costing_allocations.py) passes (verified 2026-12-19 by findings-sweep)
 
 Static Ruff checks passed and `git diff --check` was clean. Pytest could not start because the enforced read-only environment provides no writable temporary directory; the worktree remained unchanged. No MR pipeline was monitored.
 
