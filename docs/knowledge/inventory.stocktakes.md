@@ -38,7 +38,7 @@ The reconciliation is per product since the last completed stocktake: opening co
 
 ## Do not assume
 
-- **A difference is not a loss until it is resolved.** An open line has changed no stock. A line under investigation can be partly resolved already: those parts have changed stock, although the open differences list still shows the whole difference.
+- **A difference is not a loss until it is resolved.** An open line's listed difference has not been applied to stock. A line under investigation can be partly resolved already: those parts have changed stock, although the open differences list still shows the whole difference.
 - **A surplus is not automatically good news.** Customs' published guidance does not cover surpluses, and Biz-E marks a gain for review rather than treating it as settled.
 - **Unexplained loss is dutiable.** Do not describe it as a write-off.
 - **A held lot is still counted.** A hold does not remove a lot from a stocktake.

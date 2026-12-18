@@ -40,7 +40,7 @@
 
 5. **Resolved.** [engine.py:460](/home/johnny/wt-live-cogs-alloc/app/features/costing/engine.py:460) propagates orphaned-refund status as estimated. Regression coverage exists at line 1131. Still holds: `test_r1_voided_refund_makes_the_lot_estimated` (tests/test_costing_allocations.py) passes (verified 2026-12-19 by findings-sweep)
 
-6. **Resolved.** [actions.py:480](/home/johnny/wt-live-cogs-alloc/app/features/costing/actions.py:480) locks lots deterministically and does not reactivate allocations belonging to voided or superseded purchases. Still holds: `_lock_lots` in app/features/costing/actions.py locks in id order; `test_r1_editing_an_orphaned_allocation_keeps_it_orphaned` (tests/test_costing_allocations.py) passes (verified 2026-12-19 by findings-sweep)
+6. **Resolved.** [actions.py:480](/home/johnny/wt-live-cogs-alloc/app/features/costing/actions.py:480) locks lots deterministically and does not reactivate allocations belonging to voided or superseded purchases. Still holds: `edit_allocations` in app/features/costing/actions.py locks lots in id order and reactivates only a live purchase; `test_r1_editing_an_orphaned_allocation_keeps_it_orphaned` (tests/test_costing_allocations.py) covers the voided case (verified 2026-12-19 by findings-sweep)
 
 7. **Resolved.** [actions.py:286](/home/johnny/wt-live-cogs-alloc/app/features/costing/actions.py:286) rejects duplicate lot IDs and locks unique lots in sorted UUID order for links and refunds. Still holds: `test_r1_the_same_lot_twice_is_400_not_500` (tests/test_costing_allocations.py) passes (verified 2026-12-19 by findings-sweep)
 

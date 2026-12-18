@@ -261,6 +261,17 @@ def test_a_partly_resolved_line_under_investigation_lists_its_whole_difference(s
     (product,) = client.get(f"/api/core/stocktakes/{body['id']}/reconciliation").get_json()["products"]
     assert product["explained"] == "-3"
 
+    # After a recount the line is open: the listed difference is new and unapplied, the breakage stays applied,
+    # and ``explained`` still counts it. The description says all three, so change them together.
+    resp = client.put(f"/api/core/stocktakes/{body['id']}/lines/{line['id']}", json={"counted": "45"})
+    assert resp.status_code == 200, resp.get_json()
+    db.expire_all()
+    assert db.get(InventoryItem, item_id).quantity == Decimal("47")
+    (listed,) = client.get("/api/core/stocktakes").get_json()["open_variances"]
+    assert (listed["status"], listed["variance"]) == ("open", "-2")
+    (product,) = client.get(f"/api/core/stocktakes/{body['id']}/reconciliation").get_json()["products"]
+    assert product["explained"] == "-3"
+
 
 def test_investigating_holds_the_line_on_the_alert_list_until_a_recount(st):
     db, org, client = st["db"], st["org"], st["client"]
