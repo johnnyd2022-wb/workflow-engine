@@ -137,10 +137,10 @@ without 2FA can enrol a passkey instead of TOTP.
 ## 7. Out of scope (wb follow-ups, status `todo`)
 
 - `AUTH-PASSKEYS-PASSWORDLESS`: passwordless and username-less (discoverable) passkey sign-in. Built later; see the
-  "Passwordless sign-in" section of the spec.
-- `AUTH-PASSKEYS-PORTAL`: passkeys on the contract-manufacturing customer portal.
-- `AUTH-PASSKEYS-ADMIN-SITE`: passkeys for the staff admin site's own sign-in.
-- `AUTH-PASSKEYS-MCP`: passkey step-up inside the MCP OAuth consent flow.
+  "Passwordless sign-in" section of the spec. → shipped in `b86f9759`, tests in `tests/test_passkeys_passwordless.py` (verified 2026-12-18 by findings-sweep)
+- `AUTH-PASSKEYS-PORTAL`: passkeys on the contract-manufacturing customer portal. → shipped in !827 (`4806956c`), tests in `tests/test_site_passkeys.py` (verified 2026-12-18 by findings-sweep)
+- `AUTH-PASSKEYS-ADMIN-SITE`: passkeys for the staff admin site's own sign-in. → shipped in !827 (`4806956c`, `a6c053de`), tests in `tests/test_site_passkeys.py` (verified 2026-12-18 by findings-sweep)
+- `AUTH-PASSKEYS-MCP`: passkey step-up inside the MCP OAuth consent flow. → shipped in `ed7b855e` as passkey sign-in that returns to the original consent request (both the second-factor and passwordless paths); an extra step-up at the consent screen stays out of scope per `.agents/specs/passkeys.md`; tests in `tests/mcp_oauth/test_passkey_consent.py` (verified 2026-12-18 by findings-sweep)
 
 None of these break. The portal and admin site don't touch `users.two_factor_enabled` or these routes. The MCP
 OAuth flow signs in through `/auth/login` plus a second factor and resumes via `_add_return_target`, which the

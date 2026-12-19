@@ -28,7 +28,15 @@ from app.features.contract_manufacturing.routes import portal as portal_routes
 from app.features.contract_manufacturing.services.portal_auth import token_hash
 from tests.factories import ExecutionFactory, UserFactory
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- fixtures
-from tests.test_contract_orders import _customer, _login, _order, _recipe, world  # noqa: F401 -- fixtures
+from tests.test_contract_orders import (  # noqa: F401 -- ``world`` is a fixture
+    _customer,
+    _linked_order,
+    _login,
+    _order,
+    _queries,
+    _recipe,
+    world,
+)
 
 PASSWORD = "A-portal-password-2026"
 
@@ -1048,6 +1056,24 @@ def test_portal_document_requires_one_file(portal_world):
     )
     assert response.status_code == 400
     assert "one document" in response.json["error"]
+
+
+def test_publishing_an_order_loads_its_lines_and_batches_once(portal_world, db):
+    w = portal_world
+    org, client = w["orgs"][0], w["clients"][0]
+    customer_id = w["customers"][0]["id"]
+    orders = [_linked_order(client, db, org.id, customer_id, line_count) for line_count in (1, 3)]
+
+    counted = []
+    for order in orders:
+        url = f"/api/core/contract-orders/{order['id']}/portal-publications"
+        response, reads, locks = _queries(lambda url=url: client.post(url, json={"share_ready_dates": False}))
+        assert response.status_code == 201, response.get_json()
+        assert locks == ["contract_orders"]  # batch linking locks the execution before the order
+        counted.append(reads)
+    small, big = counted
+    assert small > 0
+    assert big == small  # each batch's execution, process and steps come with the locked order
 
 
 def test_init_db_declares_the_approval_document_scope():

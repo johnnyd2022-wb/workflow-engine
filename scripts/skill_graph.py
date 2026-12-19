@@ -51,6 +51,7 @@ ROOTS = {
     "deploy-runner",
     "dependency-update",
     "page-design",
+    "golive-ux",
     # autonomous watchers — a schedule invokes these
     "prod-sentinel",
     "security-audit",

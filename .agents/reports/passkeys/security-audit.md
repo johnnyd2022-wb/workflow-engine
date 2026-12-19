@@ -10,15 +10,15 @@ raw outputs: semgrep.json, gitleaks.json, uv-audit.json in this folder
 ## Findings
 
 ### F1 [fix, HIGH for the pipeline / no runtime risk] the blocking `semgrep` CI job will fail
-- `app/features/passkeys/routes/login_routes.py:50` and `:83` — `route-missing-requires-auth` on `login_options` / `login_verify`
-- `app/features/passkeys/frontend/static/passkeys.js:81` — `raw-fetch-post`
-- `app/features/passkeys/frontend/static/passkeys-settings.js:75` — `innerhtml-string-concat`
+- `app/features/passkeys/routes/login_routes.py:50` and `:83` — `route-missing-requires-auth` on `login_options` / `login_verify` → resolved in the passkeys MR: scoped `nosemgrep` with a reason on each public second-factor route (`login_routes.py:65`, `:101`, plus the passwordless pair at `:160`, `:189`) (verified 2026-12-18 by findings-sweep)
+- `app/features/passkeys/frontend/static/passkeys.js:81` — `raw-fetch-post` → resolved in the passkeys MR: scoped `nosemgrep` at `passkeys.js:81` (verified 2026-12-18 by findings-sweep)
+- `app/features/passkeys/frontend/static/passkeys-settings.js:75` — `innerhtml-string-concat` → resolved in the passkeys MR by the "or" fix below: the key icon is built with `createElementNS`, no `innerHTML` and no suppression (verified 2026-12-18 by findings-sweep)
 
 Evidence: the CI job (`.gitlab-ci.yml:700`, `semgrep --config .semgrep/rules/ app/ bize_mcp/ --include="*.py" --include="*.js" --error`, `allow_failure: false`) reproduced locally on the changed files exits 1 with exactly these 4 results.
 All four are false positives on reading:
-- the two login routes are deliberately PUBLIC (`passkey_login.*` in `access_policy.POLICY`, both endpoints in `tenant_context.PUBLIC_ENDPOINTS`) and each one calls `load_pending_two_factor_user` before anything else;
-- `passkeys.js:81` sends `X-CSRFToken` explicitly;
-- `passkeys-settings.js:75` concatenates only the module constant `KEY_ICON`.
+- the two login routes are deliberately PUBLIC (`passkey_login.*` in `access_policy.POLICY`, both endpoints in `tenant_context.PUBLIC_ENDPOINTS`) and each one calls `load_pending_two_factor_user` before anything else; (resolved in the passkeys MR: the suppressions are in place) (verified 2026-12-18 by findings-sweep)
+- `passkeys.js:81` sends `X-CSRFToken` explicitly; (resolved in the passkeys MR: still true at `passkeys.js:87`) (verified 2026-12-18 by findings-sweep)
+- `passkeys-settings.js:75` concatenates only the module constant `KEY_ICON`. (resolved in the passkeys MR: the code builds the icon with `createElementNS`) (verified 2026-12-18 by findings-sweep)
 
 Fix: add scoped suppressions with a justification, as the existing code does (`app/features/google_sign_in/routes.py:93`, `app/features/inventory/frontend/js/inventory-adjust.js:170`):
 `# Deliberately public second-factor step; classified PUBLIC in POLICY, gated by load_pending_two_factor_user.` plus `# nosemgrep: route-missing-requires-auth` above each route; `// nosemgrep: raw-fetch-post -- X-CSRFToken sent in headers below`; `// nosemgrep: innerhtml-string-concat -- KEY_ICON is a module constant`. (Or build the SVG with `createElementNS` and drop the last suppression.)
