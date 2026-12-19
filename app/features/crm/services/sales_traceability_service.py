@@ -8,7 +8,7 @@ from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.core.db.models.inventory_item import InventoryItem
@@ -326,6 +326,19 @@ class SalesTraceabilityService:
             if not self._holds(existing):
                 summary["deferred"] += 1
                 continue
+            # Units a customer already sent back on this line (wb XERO-EDIT-AFTER-RETURN). That
+            # return moved them already, and its record points at the sale line it came off, so
+            # an edit keeps them there: only the rest of the line is put back and taken again.
+            # Counted after reconcile_org locked the line, so a return committed meanwhile is seen.
+            returned = self._returned_by_allocation(org_id, existing)
+            kept = _kept(existing, returned)
+            if self._return_conflict(existing, match, quantity, strategy, returned):
+                # Xero and the returns disagree (fewer sold than came back, or another product
+                # now), or the owner picks the batches for the rest of the line (manual). The line
+                # keeps its batches and its returns until someone looks: nothing moves. The
+                # matching queue lists it as "returned_conflict", whatever the quantities say.
+                summary["returned_needs_review"] += 1
+                continue
             if strategy == "manual":
                 # Plan 1.1: the owner picks the batch for each line (see assign_line).
                 # A line already assigned keeps its batches unless its quantity changed.
@@ -333,20 +346,38 @@ class SalesTraceabilityService:
                     self._reverse_allocations(existing)
                 summary["awaiting_assignment"] += 1
                 continue
+            # All or nothing per line: if the new quantity can't be taken, the units just put back
+            # go back to the customer's sale line (the savepoint is rolled back), so no other sale
+            # can take stock the customer still holds. The sale lines stay locked (taken earlier).
+            line_savepoint = self.db.begin_nested()
             if existing:
-                self._reverse_allocations(existing, invoice=invoice, contact=contact, sync_job_id=sync_job_id)
+                self._reverse_allocations(
+                    existing,
+                    invoice=invoice,
+                    contact=contact,
+                    sync_job_id=sync_job_id,
+                    returned=returned,
+                    keep_returned=True,
+                )
+            if quantity == kept:
+                # Every unit the line still sells already came back on the sale lines kept.
+                self.db.flush()
+                line_savepoint.commit()
+                summary["allocated"] += 1
+                continue
             reference = _line_reference(invoice.xero_invoice_id, line_key)
             try:
                 consumed = self.inventory.consume_final_product_fifo(
                     org_id,
                     match.biz_e_source_output_id,
-                    quantity,
+                    quantity - kept,
                     reference=reference,
                     label=match.biz_e_product_name,
                     sale_context={
                         "product_name": match.biz_e_product_name,
                         "action": "sale",
-                        "quantity_sold": str(quantity),
+                        "quantity_sold": str(quantity - kept),
+                        **({"quantity_already_returned": str(kept)} if kept else {}),
                         "invoice_number": invoice.invoice_number or invoice.xero_invoice_id,
                         "customer_name": contact.name if contact else "Unknown customer",
                         "item_code": line.item_code,
@@ -356,13 +387,16 @@ class SalesTraceabilityService:
                     commit=False,
                 )
             except ValueError as exc:
-                # FIFO refuses partial consumption, and counted stock moves in whole units.
-                # Leave this line unallocated so a later stock correction/replay can safely
-                # retry it in date order.
+                # FIFO refuses partial consumption, and counted stock moves in whole units. The
+                # line keeps what it had (rolled back above), so a later stock correction/replay
+                # can safely retry it in date order.
+                line_savepoint.rollback()
                 summary["fractional_quantity" if "whole numbers" in str(exc) else "insufficient_stock"] += 1
                 continue
             review = strategy == "hybrid" and (match.match_type or "exact") != "exact"
-            created = [self._new_allocation(org_id, invoice, line_key, match, row) for row in consumed]
+            # A batch the line kept returned units on takes the new units on that same sale line
+            # (one sale line per batch per invoice line), so its returns still count against it.
+            created = self._onto_kept(org_id, invoice, line_key, match, existing, returned, consumed)
             presold = any(a.presold for a in created)
             for allocation in created:
                 if strategy == "hybrid" and (review or presold):
@@ -370,6 +404,7 @@ class SalesTraceabilityService:
                     allocation.review_due_at = _now() + timedelta(days=self._review_days(config))
                 self.db.add(allocation)
             self.db.flush()
+            line_savepoint.commit()
             summary["allocated"] += 1
             if presold:
                 summary["presold"] += 1
@@ -390,6 +425,37 @@ class SalesTraceabilityService:
             unit=row["unit"],
             presold=_is_presold(self.db, org_id, item_id, invoice.date),
         )
+
+    def _onto_kept(self, org_id, invoice, line_key, match, existing, returned, rows) -> list[SalesFifoAllocation]:
+        """Sale lines for the units just taken. A batch the line kept returned units on takes them on
+        that same sale line (one sale line per batch per invoice line), so its returns still count
+        against it; any other batch gets a new one."""
+        kept_on = {a.inventory_item_id: a for a in existing if returned.get(a.id)}
+        created = []
+        for row in rows:
+            held = kept_on.get(UUID(row["inventory_item_id"]))
+            if held is None:
+                created.append(self._new_allocation(org_id, invoice, line_key, match, row))
+                continue
+            held.quantity = parse_stored_quantity_to_decimal(held.quantity) + Decimal(row["quantity_consumed"])
+            created.append(held)
+        return created
+
+    def _return_conflict(self, existing, match, quantity: Decimal, strategy: str, returned) -> str | None:
+        """Why an edited line with returns can't be re-matched on its own (wb XERO-EDIT-AFTER-RETURN),
+        or None. ``fewer_than_returned``: Xero now sells fewer than came back. ``product_changed``:
+        the line sells another product than the one returned. ``pick_batches``: manual matching,
+        so the owner picks batches for the units not returned (``assign_line`` keeps the rest)."""
+        kept = _kept(existing, returned)
+        if not kept:
+            return None
+        if quantity < kept:
+            return "fewer_than_returned"
+        if not self._same_product(existing, match):
+            return "product_changed"
+        if strategy == "manual":
+            return "pick_batches"
+        return None
 
     @staticmethod
     def _review_days(config) -> int:
@@ -418,9 +484,11 @@ class SalesTraceabilityService:
         return len({(a.xero_invoice_id, a.xero_line_key) for a in due})
 
     def _line_and_match(self, org_id: UUID, invoice_id: str, line_key: str):
+        # populate_existing: a second read after locking must see an edit committed meanwhile.
         invoice = (
             self.db.query(XeroInvoice)
             .filter(XeroInvoice.org_id == org_id, XeroInvoice.xero_invoice_id == invoice_id)
+            .populate_existing()
             .one_or_none()
         )
         if invoice is None:
@@ -429,6 +497,7 @@ class SalesTraceabilityService:
             self.db.query(XeroInvoiceLineItem)
             .filter(XeroInvoiceLineItem.org_id == org_id, XeroInvoiceLineItem.invoice_id == invoice.id)
             .order_by(XeroInvoiceLineItem.created_at.asc(), XeroInvoiceLineItem.id.asc())
+            .populate_existing()
             .all()
         )
         line = next(
@@ -475,21 +544,55 @@ class SalesTraceabilityService:
                 raise ValueError("Each pick needs an inventory_item_id and a quantity") from None
             if qty > 0:
                 parsed.append((item_id, qty))
-        if not parsed:
-            raise ValueError("Choose at least one batch")
         total = sum((q for _, q in parsed), Decimal("0"))
-        if total != needed:
-            raise ValueError(f"The batches must add up to {needed.normalize():f}; they add up to {total.normalize():f}")
 
         # Its sale lines first, by id, then batches: the order a Xero sync and a return keep, so a
         # reassignment can't hold a batch while it waits on a sale line a sync has locked.
         existing = self._line_allocations(org_id, invoice_id, line_key, lock=True)
+        # The owner chose for the quantity read above; a Xero edit that held these sale lines while
+        # this waited may have changed it. Read the line again now it can't change, and refuse
+        # (retryably) rather than save picks made for another quantity.
+        try:
+            _invoice, _line, fresh, fresh_needed = self._line_and_match(org_id, invoice_id, line_key)
+        except ValueError as error:
+            raise SaleLinesChangedError(f"This sale changed in Xero meanwhile: {error}") from None
+        if fresh.id != match.id or fresh_needed != needed:
+            raise SaleLinesChangedError(
+                "This sale changed in Xero while you were choosing batches. Reload and choose again"
+            )
         if any(a.tasting_allocation_id for a in existing):
             raise ValueError("This line was sold at a tasting or event; its bottles came from that outing's stock")
+        # Units a customer already sent back on this line, counted only now the line is locked (wb
+        # XERO-EDIT-AFTER-RETURN). They moved when they came back, and their returns point at the
+        # sale lines they came off: those sale lines stay, cut to what came back, and the owner
+        # picks batches only for the rest. Undoing them whole would put the returned units back a
+        # second time when the sale is later voided.
+        returned = self._returned_by_allocation(org_id, existing)
+        kept = _kept(existing, returned)
+        if kept and needed < kept:
+            raise ValueError(
+                f"{kept.normalize():f} came back from this sale, more than the {needed.normalize():f} the invoice "
+                "now sells. Correct the invoice in Xero (or credit it) before choosing batches"
+            )
+        if kept and not self._same_product(existing, match):
+            raise ValueError(
+                f"{kept.normalize():f} of this sale came back as another product. Put that product back on the "
+                "line in Xero, and sell this one on a line of its own"
+            )
+        to_pick = needed - kept
+        if not parsed and to_pick:
+            raise ValueError("Choose at least one batch")
+        if total != to_pick:
+            if kept:
+                raise ValueError(
+                    f"{kept.normalize():f} of this sale came back and stay on their batches; choose batches for "
+                    f"the other {to_pick.normalize():f} (you chose {total.normalize():f})"
+                )
+            raise ValueError(f"The batches must add up to {needed.normalize():f}; they add up to {total.normalize():f}")
         if existing:
-            self._reverse_allocations(existing)
+            self._reverse_allocations(existing, returned=returned, keep_returned=True)
         reference = _line_reference(invoice_id, line_key)
-        created = []
+        rows = []
         for item_id, qty in parsed:
             row = self.inventory.consume_final_product_lot(
                 org_id, item_id, qty, reference=reference, commit=False, site_id=site_id
@@ -499,24 +602,54 @@ class SalesTraceabilityService:
             item = _own_row(self.db, InventoryItem, org_id, item_id)
             if item is None or item.source_output_id != match.biz_e_source_output_id:
                 raise ValueError(f"That batch isn't {match.biz_e_product_name}")
-            allocation = self._new_allocation(org_id, invoice, line_key, match, row)
+            rows.append(row)
+        created = self._onto_kept(org_id, invoice, line_key, match, existing, returned, rows)
+        for allocation in dict.fromkeys([*created, *(a for a in existing if returned.get(a.id))]):
+            # The owner chose these batches: nothing left to review.
+            allocation.status = "confirmed"
+            allocation.review_due_at = None
             self.db.add(allocation)
-            created.append(allocation)
         self.db.flush()
         return created
 
-    def lot_candidates(self, org_id: UUID, source_output_id: UUID, site_id: UUID | None = None) -> list[dict]:
+    def lot_candidates(
+        self,
+        org_id: UUID,
+        source_output_id: UUID,
+        site_id: UUID | None = None,
+        *,
+        invoice_id: str | None = None,
+        line_key: str | None = None,
+    ) -> list[dict]:
         """Batches made from workflow output ``source_output_id`` in stock, oldest first, for the
-        owner to pick from. By identity, never by name (wb NAMEID-FIFO)."""
+        owner to pick from. By identity, never by name (wb NAMEID-FIFO).
+
+        For one sale line (``invoice_id`` + ``line_key``), a batch also offers the units that line
+        holds and the customer hasn't returned: choosing its batches frees them first
+        (``assign_line``), so a batch the line used up is still a choice."""
         from app.core.db.site_operations import resolve_site
 
         selected_site = resolve_site(self.db, org_id, site_id)
+        freed: dict[UUID, Decimal] = defaultdict(Decimal)
+        if invoice_id and line_key:
+            existing = [
+                a for a in self._line_allocations(org_id, invoice_id, line_key) if a.tasting_allocation_id is None
+            ]
+            returned = self._returned_by_allocation(org_id, existing)
+            for a in existing:
+                sold = parse_stored_quantity_to_decimal(a.quantity)
+                left = sold - min(returned.get(a.id, Decimal("0")), sold)
+                if left > 0:
+                    freed[a.inventory_item_id] += left
+        in_stock = InventoryItem.quantity > 0
+        if freed:
+            in_stock = or_(in_stock, InventoryItem.id.in_(list(freed)))
         items = self.db.query(InventoryItem).filter(
             InventoryItem.org_id == org_id,
             InventoryItem.source_output_id == source_output_id,
             InventoryItem.inventory_type == "final_product",
             producer_stock_predicate(),
-            InventoryItem.quantity > 0,
+            in_stock,
             InventoryItem.id.not_in(held_lot_ids_subquery(org_id)),
         )
         if selected_site is not None:
@@ -525,12 +658,15 @@ class SalesTraceabilityService:
         rows = []
         for i in items:
             made = _made_on(self.db, i)
+            from_sale = freed[i.id]
             rows.append(
                 {
                     "inventory_item_id": str(i.id),
                     "batch": i.supplier_batch_number or (i.extra_data or {}).get("batch_number"),
-                    "available": f"{Decimal(str(i.quantity)).normalize():f}",
+                    "available": f"{(Decimal(str(i.quantity)) + from_sale).normalize():f}",
+                    "available_from_sale": f"{from_sale.normalize():f}",
                     "unit": i.unit,
+                    "counted": is_count_unit(i.unit),
                     "made_on": made.isoformat() if made else None,
                 }
             )
@@ -556,6 +692,7 @@ class SalesTraceabilityService:
             )
             .all()
         }
+        came_back = self._returned_by_allocation(org_id, pending)
         grouped: dict = {}
         for a in pending:
             key = (a.xero_invoice_id, a.xero_line_key)
@@ -572,9 +709,13 @@ class SalesTraceabilityService:
                     "source_output_id": None,
                     "review_due_at": a.review_due_at.isoformat() if a.review_due_at else None,
                     "presold": False,
+                    "returned": "0",
                     "batches": [],
                 },
             )
+            if came_back.get(a.id):
+                # Units back from the customer stay on their batch; a re-pick chooses the rest.
+                entry["returned"] = f"{(Decimal(entry['returned']) + _kept([a], came_back)).normalize():f}"
             item = _own_row(self.db, InventoryItem, org_id, a.inventory_item_id)
             if item is not None and item.source_output_id is not None:
                 entry["source_output_id"] = str(item.source_output_id)
@@ -637,6 +778,7 @@ class SalesTraceabilityService:
             .all()
         )
         lines_by_invoice = self._invoice_lines_by_id(org_id, invoices)
+        with_returns, returned = self._lines_with_returns(org_id)
         # Stock per workflow output, the same key FIFO drains by (wb NAMEID-FIFO).
         stock_items_by_output: dict[UUID, list[InventoryItem]] = defaultdict(list)
         output_ids = {m.biz_e_source_output_id for m in mappings if m.biz_e_source_output_id is not None}
@@ -670,6 +812,30 @@ class SalesTraceabilityService:
                 match = self._find_mapping(line, mappings, strict)
                 quantity = _positive_quantity(line.quantity)
                 existing = allocated.get((invoice.xero_invoice_id, line_key))
+                conflict = self._returned_conflict_row(
+                    with_returns.get((invoice.xero_invoice_id, line_key)), returned, match, quantity, strategy
+                )
+                if conflict is not None:
+                    # Held by the sync (wb XERO-EDIT-AFTER-RETURN): listed by what is wrong, not by
+                    # whether the quantities happen to agree (a product swap keeps the same count).
+                    rows.append(
+                        {
+                            "invoice_id": invoice.xero_invoice_id,
+                            "line_key": line_key,
+                            "invoice_number": invoice.invoice_number,
+                            "invoice_date": invoice.date.isoformat() if invoice.date else None,
+                            "description": line.description,
+                            "item_code": line.item_code,
+                            "product_name": match.biz_e_product_name,
+                            **_product_ref(match),
+                            "available": f"{(existing or Decimal('0')).normalize():f}",
+                            "reason": "returned_conflict",
+                            **conflict,
+                        }
+                    )
+                    if len(rows) >= limit:
+                        return rows
+                    continue
                 if existing is not None:
                     # Removing a mapping does not undo historical allocations, but an
                     # allocation for only part of an otherwise valid line is a gap.
@@ -760,6 +926,75 @@ class SalesTraceabilityService:
                 if len(rows) >= limit:
                     return rows
         return rows
+
+    def _lines_with_returns(self, org_id: UUID):
+        """Sale lines of every invoice line a customer has sent anything back on, by line, and what
+        came back on each sale line. Lines sold at an outing are left out: never re-matched."""
+        from app.features.crm.models.sales_return import SalesReturn
+
+        returned_on = (
+            self.db.query(SalesFifoAllocation.xero_invoice_id, SalesFifoAllocation.xero_line_key)
+            .join(
+                SalesReturn,
+                (SalesReturn.org_id == SalesFifoAllocation.org_id)
+                & (SalesReturn.allocation_id == SalesFifoAllocation.id),
+            )
+            .filter(SalesFifoAllocation.org_id == org_id)
+            .distinct()
+            .all()
+        )
+        pairs = set(returned_on)
+        if not pairs:
+            return {}, {}
+        rows = (
+            self.db.query(SalesFifoAllocation)
+            .filter(
+                SalesFifoAllocation.org_id == org_id,
+                SalesFifoAllocation.xero_invoice_id.in_({invoice_id for invoice_id, _ in pairs}),
+            )
+            .all()
+        )
+        by_line: dict[tuple[str, str], list[SalesFifoAllocation]] = defaultdict(list)
+        for a in rows:
+            if (a.xero_invoice_id, a.xero_line_key) in pairs:
+                by_line[(a.xero_invoice_id, a.xero_line_key)].append(a)
+        by_line = {k: v for k, v in by_line.items() if not any(a.tasting_allocation_id for a in v)}
+        returned = self._returned_by_allocation(org_id, [a for group in by_line.values() for a in group])
+        return by_line, returned
+
+    def _returned_conflict_row(self, existing, returned, match, quantity, strategy) -> dict | None:
+        """The matching-queue fields for a line the sync holds because of its returns, or None."""
+        if not existing or match is None or quantity is None or match.biz_e_source_output_id is None:
+            return None
+        needed = quantity * int(getattr(match, "units_per_line", None) or 1)
+        if self._matches_existing(existing, match, needed):
+            return None
+        kind = self._return_conflict(existing, match, needed, strategy, returned)
+        if kind is None:
+            return None
+        kept = _kept(existing, returned)
+        was = existing[0].product_name
+        k, n = f"{kept.normalize():f}", f"{needed.normalize():f}"
+        if kind == "fewer_than_returned":
+            message = (
+                f"{k} came back before Xero cut this sale to {n}. Nothing has moved: correct the invoice "
+                "in Xero (or credit it), then re-run matching."
+            )
+        elif kind == "product_changed":
+            message = (
+                f"{k} came back as {was} before Xero changed this line to {match.biz_e_product_name}. "
+                f"Nothing has moved: put {was} back on this line in Xero and sell "
+                f"{match.biz_e_product_name} on a line of its own."
+            )
+        else:
+            message = f"{k} of this sale came back and stay on their batches; choose batches for the other {(needed - kept).normalize():f}."
+        return {
+            "conflict": kind,
+            "quantity": n,
+            "returned": k,
+            "to_pick": f"{max(needed - kept, Decimal('0')).normalize():f}",
+            "message": message,
+        }
 
     def _lines_to_assign(self, org_id: UUID, limit: int) -> list[dict]:
         go_live = self._go_live_date(org_id)
@@ -866,9 +1101,16 @@ class SalesTraceabilityService:
         mapping at another output re-matches the line; renaming a product does not. A lot with
         no output id (stock from before outputs were linked) can't be told apart, so a match
         already made on it stands rather than being undone on a guess."""
-        if not existing or any(a.product_mapping_id != mapping.id for a in existing):
+        if not existing:
             return False
         if sum((parse_stored_quantity_to_decimal(row.quantity) for row in existing), Decimal("0")) != quantity:
+            return False
+        return self._same_product(existing, mapping)
+
+    def _same_product(self, existing: list[SalesFifoAllocation], mapping: ProductMapping) -> bool:
+        """These sale lines were made under this mapping, from its workflow output (or from a lot
+        with no output id, which can't be told apart)."""
+        if any(a.product_mapping_id != mapping.id for a in existing):
             return False
         lot_ids = {a.inventory_item_id for a in existing}
         outputs = {
@@ -934,7 +1176,12 @@ class SalesTraceabilityService:
         contact: XeroContact | None = None,
         sync_job_id: UUID | None = None,
         returned: dict[UUID, Decimal] | None = None,
+        keep_returned: bool = False,
     ) -> int:
+        """Undo these sale lines, putting back only what the customer still holds (``returned``
+        counts what came back on each). ``keep_returned`` keeps a sale line with returns, cut to
+        the units that came back, so its returns still point at it (an edited line); otherwise
+        it goes (a void)."""
         # A sale made at a tasting or event took nothing from the warehouse; there is nothing
         # to put back, and its record stays.
         allocations = [a for a in allocations if a.tasting_allocation_id is None]
@@ -955,10 +1202,14 @@ class SalesTraceabilityService:
             )
         for allocation in allocations:
             # Only what the customer still has comes back: units already returned moved then.
-            came_back = (returned or {}).get(allocation.id, Decimal("0"))
-            restore = parse_stored_quantity_to_decimal(allocation.quantity) - came_back
+            sold = parse_stored_quantity_to_decimal(allocation.quantity)
+            came_back = min((returned or {}).get(allocation.id, Decimal("0")), sold)
+            restore = sold - came_back
+            if keep_returned and came_back > 0:
+                allocation.quantity = came_back
             if restore <= 0:
-                self.db.delete(allocation)
+                if not (keep_returned and came_back > 0):
+                    self.db.delete(allocation)
                 continue
             self.inventory.reverse_final_product_fifo_consumption(
                 allocation.org_id,
@@ -968,7 +1219,7 @@ class SalesTraceabilityService:
                 sale_context={
                     "product_name": allocation.product_name,
                     "action": "reversal",
-                    "quantity_sold": str(allocation.quantity),
+                    "quantity_sold": str(sold),
                     **({"quantity_already_returned": str(came_back)} if came_back else {}),
                     "invoice_number": (invoice.invoice_number or invoice.xero_invoice_id) if invoice else "",
                     "customer_name": contact.name if contact else "Unknown customer",
@@ -977,7 +1228,8 @@ class SalesTraceabilityService:
                 correlation_id=sync_job_id,
                 commit=False,
             )
-            self.db.delete(allocation)
+            if not (keep_returned and came_back > 0):
+                self.db.delete(allocation)
         self.db.flush()
         return len(allocations)
 
@@ -1066,6 +1318,14 @@ def _is_presold(db, org_id: UUID, item_id: UUID, invoice_date: date | None) -> b
     item = _own_row(db, InventoryItem, org_id, item_id)
     made = _made_on(db, item) if item is not None else None
     return made is not None and made > invoice_date
+
+
+def _kept(existing, returned: dict) -> Decimal:
+    """Units already returned on these sale lines (each capped at what the line sold)."""
+    return sum(
+        (min(r, parse_stored_quantity_to_decimal(a.quantity)) for a in existing if (r := returned.get(a.id))),
+        Decimal("0"),
+    )
 
 
 def _positive_quantity(raw: Any) -> Decimal | None:

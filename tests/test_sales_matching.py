@@ -213,6 +213,7 @@ def test_manual_mode_waits_for_the_owner_to_pick_batches(world):
 
     candidates = client.get(f"/api/crm/matching/candidates?source_output_id={world['output_id']}").get_json()["batches"]
     assert [c["batch"] for c in candidates] == ["VAT40", "VAT44"]  # oldest first
+    assert all(c["counted"] for c in candidates)
 
     ref = {"invoice_id": inv.xero_invoice_id, "line_key": line.xero_line_item_id}
     short = client.post(
