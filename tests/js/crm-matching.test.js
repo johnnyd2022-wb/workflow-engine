@@ -79,3 +79,36 @@ test('decimal stock splits balance and a rejected save keeps the picks visible',
   assert.equal(ui.picker.error, 'Stock changed');
   assert.equal(ui.picker.batches[1].pick, 0.2);
 });
+
+for (const { returned, quantities, expected } of [
+  { returned: '0', quantities: ['1.1', '2.2'], expected: ['1.1', '2.2'] },
+  { returned: '2', quantities: ['1.1', '1.1'], expected: ['0.1', '0.1'] },
+]) {
+  test(`a fractional review split saves exactly with ${returned} units returned`, async () => {
+    const writes = [];
+    const ui = page(async (url, options) => {
+      if (url.startsWith('/matching/candidates')) {
+        return { batches: expected.map((available, i) => ({ available, inventory_item_id: String(i) })) };
+      }
+      if (options) writes.push(options.body);
+      return {};
+    });
+    const [line] = ui.feed({ pending_review: [{
+      ...sale, quantity: undefined, returned, batches: quantities.map(quantity => ({ quantity })),
+    }] });
+    assert.equal(line.quantity, returned === '0' ? 3.3 : 2.2);
+    await ui.openPicker(line);
+    assert.equal(ui.balance, '');
+    await ui.savePicker();
+    assert.equal(writes.length, 1);
+    assert.deepEqual(Array.from(writes[0].picks, pick => pick.quantity), expected);
+  });
+}
+
+test('batch availability identifies the units that reassignment releases', () => {
+  const ui = page();
+  const batch = { counted: true, unit: 'each', limit: 4 };
+  assert.equal(ui.availableLabel({ ...batch, available_from_sale: '4' }), '4 each available from this sale');
+  assert.equal(ui.availableLabel({ ...batch, available_from_sale: '2' }), '4 each (2 from this sale)');
+  assert.equal(ui.availableLabel({ ...batch, available_from_sale: '0' }), '4 each');
+});

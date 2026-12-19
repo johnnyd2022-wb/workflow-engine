@@ -110,7 +110,9 @@
 @container (max-width: 520px) {
   .mt-filters { display: grid; grid-template-columns: auto auto; gap: 0 14px; }
   .mt-filters button { justify-content: space-between; padding: 9px 0; font-size: .8rem; }
-  .mt-pick { padding: 9px; gap: 6px; grid-template-columns: 1fr 28% 62px; }
+  .mt-pick { padding: 9px; gap: 6px; grid-template-columns: minmax(0, 1fr) minmax(0, 30%) 96px; }
+  .mt-pick > * { overflow-wrap: anywhere; }
+  #page-content .mt-root .mt-pick input[type="number"] { padding-inline: 6px; }
   .mt-label { font-size: .64rem; letter-spacing: .02em; }
   .mt-actions { width: 100%; }
   .mt-actions .crm-btn { flex: 1; }

@@ -384,7 +384,7 @@ def _candidates(db, org_id, *, line: bool = True) -> dict:
     output_id = db.query(ProductMapping.biz_e_source_output_id).filter(ProductMapping.org_id == org_id).scalar()
     kwargs = {"invoice_id": INVOICE_ID, "line_key": f"{INVOICE_ID}-line"} if line else {}
     return {
-        b["inventory_item_id"]: b["available"]
+        b["inventory_item_id"]: (b["available"], b["available_from_sale"])
         for b in SalesTraceabilityService(db).lot_candidates(org_id, output_id, **kwargs)
     }
 
@@ -406,7 +406,7 @@ def test_choose_batch_offers_the_batch_the_sale_already_holds_though_none_is_on_
         assert (row["conflict"], row["to_pick"]) == ("pick_batches", "3")
 
         assert _candidates(db, org.id, line=False) == {}  # nothing on the shelf for any other sale
-        assert _candidates(db, org.id) == {str(lot_id): "4"}
+        assert _candidates(db, org.id) == {str(lot_id): ("4", "4")}
 
         _assign(db, org.id, [(lot_id, 3)])
         assert _qty(db, lot_id) == Decimal("1")
@@ -429,7 +429,7 @@ def test_change_batch_offers_the_batch_a_review_used_up(db, org, monkeypatch):
         assert _qty(db, lot_id) == Decimal("0")
 
         assert _candidates(db, org.id, line=False) == {}
-        assert _candidates(db, org.id) == {str(lot_id): "6"}
+        assert _candidates(db, org.id) == {str(lot_id): ("6", "6")}
 
         _assign(db, org.id, [(lot_id, 6)])
         assert _qty(db, lot_id) == Decimal("0")

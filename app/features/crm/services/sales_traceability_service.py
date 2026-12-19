@@ -658,11 +658,13 @@ class SalesTraceabilityService:
         rows = []
         for i in items:
             made = _made_on(self.db, i)
+            from_sale = freed[i.id]
             rows.append(
                 {
                     "inventory_item_id": str(i.id),
                     "batch": i.supplier_batch_number or (i.extra_data or {}).get("batch_number"),
-                    "available": f"{(Decimal(str(i.quantity)) + freed.get(i.id, Decimal('0'))).normalize():f}",
+                    "available": f"{(Decimal(str(i.quantity)) + from_sale).normalize():f}",
+                    "available_from_sale": f"{from_sale.normalize():f}",
                     "unit": i.unit,
                     "counted": is_count_unit(i.unit),
                     "made_on": made.isoformat() if made else None,

@@ -1,6 +1,11 @@
 /* Sales-to-batch matching (plan 1.1): hybrid review list and manual assignment.
    The server enforces the rules (quantities must add up, whole bottles, batch must be the
    mapped product); this component only presents them. */
+// Invoice, allocation and inventory quantities are stored to four decimal places.
+function matchingQuantity(value) {
+  return Number(value.toFixed(4));
+}
+
 function crmMatching() {
   return {
     loading: true,
@@ -59,7 +64,7 @@ function crmMatching() {
       const rows = new Map();
       const add = (line, group) => {
         const key = JSON.stringify([line.invoice_id, line.line_key]);
-        const quantity = line.quantity ?? line.batches.reduce((sum, b) => sum + Number(b.quantity), 0);
+        const quantity = line.quantity ?? matchingQuantity(line.batches.reduce((sum, b) => sum + Number(b.quantity), 0));
         rows.set(key, { ...rows.get(key), ...line, key, group, quantity });
       };
       for (const line of data.to_assign || []) add(line, 'pick');
@@ -97,7 +102,7 @@ function crmMatching() {
     },
 
     needed(line) {
-      return Number(line.to_pick ?? (line.quantity - Number(line.returned || 0)));
+      return matchingQuantity(Number(line.to_pick ?? (line.quantity - Number(line.returned || 0))));
     },
 
     modeHint() {
@@ -231,7 +236,7 @@ function crmMatching() {
       for (const b of this.picker.batches) {
         const take = Math.min(b.limit, b.counted ? Math.floor(left) : left);
         b.pick = take || '';
-        left = Number((left - take).toPrecision(12));
+        left = matchingQuantity(left - take);
       }
     },
 
@@ -243,7 +248,11 @@ function crmMatching() {
 
     availableLabel(batch) {
       const unit = batch.unit || '';
-      return batch.limit + ' ' + (batch.limit === 1 && batch.counted ? unit.replace(/s$/i, '') : unit);
+      const quantity = (batch.limit + ' ' + (batch.limit === 1 && batch.counted ? unit.replace(/s$/i, '') : unit)).trim();
+      const fromSale = Number(batch.available_from_sale || 0);
+      if (!fromSale) return quantity;
+      if (fromSale >= batch.limit) return quantity + ' available from this sale';
+      return quantity + ' (' + fromSale + ' from this sale)';
     },
 
     selectedBatches() {
@@ -256,17 +265,18 @@ function crmMatching() {
 
     pickedAmount() {
       const total = this.picker.batches.reduce((sum, b) => sum + Number(b.pick || 0), 0);
-      return Number(total.toPrecision(12));
+      return matchingQuantity(total);
     },
 
     get remaining() {
-      return Number((this.picker.needed - this.pickedAmount()).toPrecision(12));
+      return matchingQuantity(this.picker.needed - this.pickedAmount());
     },
 
     get balance() {
       if (!this.picker) return '';
       if (this.picker.batches.some(b => !Number.isFinite(Number(b.pick)) || b.pick < 0 || Number(b.pick) > b.limit)) return 'Check available quantities';
       if (this.picker.batches.some(b => b.counted && !Number.isInteger(Number(b.pick)))) return 'Use whole units';
+      if (this.picker.batches.some(b => Number(b.pick) !== matchingQuantity(Number(b.pick)))) return 'Use up to four decimal places';
       if (this.remaining > 0) return `${this.remaining} left to match`;
       if (this.remaining < 0) return `${-this.remaining} over`;
       return '';

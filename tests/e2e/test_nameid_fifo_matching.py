@@ -102,7 +102,7 @@ def test_owner_picks_the_product_for_an_ambiguous_mapping_and_only_its_stock_is_
 
     page = sales_page
     page.goto("https://crm.test/crm/matching")
-    row = page.locator(".mt-line", has_text="House gin")
+    row = page.locator(".mt-row", has_text="House gin")
     expect(row).to_contain_text("doesn't say which workflow output it sells")
     picker = row.get_by_role("combobox", name="Product for House gin")
     expect(picker.locator("option")).to_have_text(
@@ -192,3 +192,36 @@ def test_go_live_counts_each_same_named_product_by_its_own_output_and_asks_about
         .one()
     )
     assert counted.source_output_id == seasonal
+
+
+@pytest.mark.parametrize("quantity", ["120", "2.2"])
+def test_matching_quantity_fits_its_input_on_a_phone(sales_page, quantity):  # noqa: F811
+    page = sales_page
+    page.set_viewport_size({"width": 390, "height": 844})
+    sale = {
+        "invoice_id": "fractional-sale",
+        "line_key": "one",
+        "product_name": "Harbour Dry Gin",
+        "source_output_id": "gin",
+        "reason": "awaiting_assignment",
+        "quantity": quantity,
+    }
+    page.route("**/api/crm/matching", lambda route: route.fulfill(json={"mode": "manual", "to_assign": [sale]}))
+    page.route(
+        "**/api/crm/matching/candidates?*",
+        lambda route: route.fulfill(
+            json={"batches": [{"inventory_item_id": "a", "batch": "VAT40", "available": quantity, "unit": "L"}]}
+        ),
+    )
+    page.goto("https://crm.test/crm/matching")
+    page.get_by_role("button", name="Choose batch").click()
+    field = page.get_by_role("spinbutton", name="Quantity from VAT40")
+    expect(field).to_have_value(quantity)
+    assert field.evaluate("""input => {
+        const style = getComputedStyle(input);
+        const text = document.createElement('canvas').getContext('2d');
+        text.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        const available = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        // Leave room for Chromium's native spin button as well as the quantity.
+        return available >= text.measureText(input.value).width + 16;
+    }""")
