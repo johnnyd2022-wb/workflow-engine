@@ -72,6 +72,15 @@ restate them here:
   `tests/conftest.py` and `tests/factories.py`.
 - `.agents/verification-chain.md` — how every code change is verified, and by which engine.
 
+Use `.gitlab/merge_request_templates/Default.md` for every MR, including CLI submissions.
+Only UI/UX changes and significant core logic changes (financial calculations, business
+rules, regulatory interpretation, access or feature removal) need Johnny's approval.
+Lead those MRs with **FOUNDER REVIEW REQUIRED** and a short plain-English summary
+of what changes for users or numbers, why, the risk and your recommendation.
+For non-UI work write "No UI change" and point to tests. Claude reviews Codex's code
+and Codex reviews Claude's. After review, green CI and any required approval, only
+Sauron merges. Follow `.agents/autonomy.md`.
+
 Code rules that are easy to break:
 
 - New feature code goes in `app/features/<slug>/{routes,services,repositories,models,frontend}/`.
@@ -176,8 +185,10 @@ Vanilla JS SPA — no React/Vue. HTML templates live alongside their feature blu
 
 Settled UI decisions: the sidebar tabs are **Home / Production / Compliance / Sales / Settings**.
 "Core" and "Compliant" are plan names for pricing, never tab labels. The left rail
-collapses to 80px. Page redesigns use the `page-design` skill, which builds three styles,
-with Style 1 matching Home's board layout.
+collapses to 80px.
+
+Use `golive-ux` for WB GL-UX rollout work. Its exemplar gate does not block
+small UI bug fixes or copy fixes outside the rollout.
 
 ### Any UI or UX change: look at it in a real browser, then iterate
 
@@ -228,15 +239,17 @@ and a clean diff don't show that a page works or looks right. Only a browser doe
    add or update a test in `tests/e2e/` (see the `e2e-playwright` skill). It must fail on
    the old code and pass on the new. CI runs only the e2e files your diff touches, so run
    it locally and say so in the MR.
-6. **Put screenshots in the MR.** Upload them with `ui_shots.py upload`, because `glab`
-   can't send multipart. Include before and after for a change, or all three styles for a
-   redesign, at desktop, laptop and mobile.
-7. **Purge afterwards** with `ui_shots.py purge`. The seeded org lives in the shared test
-   DB and breaks tests that count rows unscoped.
+6. **For UI/UX MRs**, use `scripts/ui_shots.py upload --pairs` per page or flow.
+   Supply before then after for mobile, laptop and desktop (six viewport PNGs at
+   CSS pixel scale). Paste the table in the MR and verify the uploads. Include all
+   three styles when exploring alternatives.
+7. **Purge afterwards** with `ui_shots.py purge` against your isolated test database.
+   The seeded org breaks tests that count rows unscoped. Remove only your fixtures.
 
-The bar is the founder's: "room to breathe", simple, polished, "almost too easy". For a
-new page or a redesign, use the `page-design` skill. For a small tweak, follow steps 1–7
-directly.
+The founder's bar is "Room to breathe, simple, polished, almost too easy".
+Outside GL-UX, use `page-design` for new pages and redesigns. It builds three styles,
+with Style 1 matching Home’s board layout. For a small tweak,
+follow steps 1–7 directly.
 
 ### System-finding module boundary
 
