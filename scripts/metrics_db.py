@@ -724,11 +724,16 @@ def summarize_page_load(samples: list[dict[str, Any]]) -> dict[tuple[str, str], 
 
 
 def latest_perf_run(branch: str | None = None) -> dict[str, Any] | None:
-    """The most recent perf run in the shape perf_triage used to read from last-run.json."""
+    """The most recent budget run (test_perf_budgets) in the shape perf_triage used to read from last-run.json.
+
+    Only ``perf_budgets``: sweep and DAG-scale runs share perf_runs but carry no budget verdicts, so reading
+    one of them would empty the triage's over-budget list.
+    """
     with session() as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT id, measured_at, commit_sha, branch FROM perf_runs "
-            "WHERE (%s::text IS NULL OR branch = %s) ORDER BY measured_at DESC, id DESC LIMIT 1",
+            "WHERE suite = 'perf_budgets' AND (%s::text IS NULL OR branch = %s) "
+            "ORDER BY measured_at DESC, id DESC LIMIT 1",
             (branch, branch),
         )
         head = cur.fetchone()

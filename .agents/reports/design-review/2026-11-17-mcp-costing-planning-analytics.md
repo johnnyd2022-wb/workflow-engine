@@ -222,7 +222,8 @@ All in `app/features/planning/forecast_service.py` unless stated.
 
 - An admin can't see what an assistant read: `mcp.execute` / `mcp.request` are log events only, not `audit_logs` or Connected apps.
 - Grants never expire from disuse (M1 follow-up); no org-wide disconnect; no notice when a new app connects.
-- The enable switch doesn't say customer data goes to a third-party, usually offshore, AI provider. Check the privacy position with an adviser.
+- The enable switch doesn't say customer data goes to a third-party, usually offshore, AI provider. → fixed by findings-sweep 2026-12-19.
+- Founder: check the privacy position of sending organisation data to an AI provider with an adviser (and whether the privacy page should say so).
 - "Read and write" would inherit S1 and S2; fix them first.
 - Costing and planning assume NZ time throughout; blocks a first Australian customer.
 - Stale spec text: the 8.2d deploy section still expects `tools/list` to contain `search_inventory`; the plan's directory layout still lists per-area tool modules.
