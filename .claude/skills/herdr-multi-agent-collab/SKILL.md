@@ -228,9 +228,10 @@ a tab or pane ID from sidebar order, per §0.
 ### 7.3 Permissions encode the fresh-eyes principle
 
 A grader that can edit the code it grades is not an independent grader. The routing table
-gives every grader `access: read`, which becomes `--permission-mode auto` (Claude) or
-`--sandbox read-only` (Codex), and `agent_launch.py --check` **fails** if a grader is ever
-given write access. The principle is enforced by the launcher, not by the grader's goodwill.
+gives every grader `access: read`, and `agent_launch.py --check` **fails** if a grader is
+ever given write access. For Claude that withholds the edit tools. Codex runs with `--yolo`,
+so there it is only an instruction: put the read-only line in the prompt and check
+`git status` afterwards (`.agents/verification-chain.md` §3).
 
 ### 7.4 Blocking vs advisory
 

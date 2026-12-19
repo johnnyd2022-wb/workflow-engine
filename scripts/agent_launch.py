@@ -51,8 +51,8 @@ VIRTUAL_STAGES = {
 
 # The edit tools withheld from a Claude-engine `access: read` stage. Bash is deliberately
 # NOT withheld — graders need it to run semgrep, pytest and git — so this is a guardrail,
-# not a sandbox: a stage that shells out can still write. Only Codex's `--sandbox
-# read-only` closes that hole. The structural guarantee is one writer per worktree
+# not a sandbox: a stage that shells out can still write. Codex stages run without a
+# sandbox too. The structural guarantee is one writer per worktree
 # (see PARALLEL group validation below), not this list.
 READ_ONLY_DENIED_TOOLS = ("Edit", "Write", "NotebookEdit")
 MISSION_REPORT_ENV = "MISSION_CONTROL_REPORT"
@@ -119,14 +119,14 @@ def build_command(cfg: dict[str, Any], *, prompt_file: str, base: str | None = N
             # `--permission-mode auto` is not read-only — it auto-approves. Without this,
             # a Claude "read" stage can edit the code it grades, which is how two stages
             # in one worktree end up writing overlapping fixes to the same file. Codex
-            # gets a real syscall sandbox below; this is the nearest Claude equivalent.
+            # has no equivalent: its graders are read-only by prompt alone.
             parts += ["--disallowed-tools", *READ_ONLY_DENIED_TOOLS]
         return f"cat {quoted_prompt} | " + " ".join(shlex.quote(p) for p in parts)
 
     if engine == "codex":
         mode = cfg.get("codex_mode", "exec")
-        # Writers run without a sandbox (founder's rule: Codex agents start in --yolo mode).
-        sandbox = "read-only" if cfg["access"] == "read" else "danger-full-access"
+        # Founder's rule: every Codex agent starts in --yolo mode (no approvals, no sandbox).
+        # `codex review` has no --yolo flag, so it gets the same two settings through -c.
         if mode == "review":
             parts = [
                 cfg["_bin"],
@@ -138,15 +138,16 @@ def build_command(cfg: dict[str, Any], *, prompt_file: str, base: str | None = N
                 "-c",
                 f'model_reasoning_effort="{cfg["effort"]}"',
                 "-c",
-                f'sandbox_mode="{sandbox}"',
+                'approval_policy="never"',
+                "-c",
+                'sandbox_mode="danger-full-access"',
                 "-",
             ]
             return f"cat {quoted_prompt} | " + " ".join(shlex.quote(p) for p in parts)
         parts = [
             cfg["_bin"],
             "exec",
-            "--sandbox",
-            sandbox,
+            "--yolo",
             "-m",
             cfg["_model_id"],
             "-c",

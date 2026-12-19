@@ -63,16 +63,15 @@ weakened test gets written by the agent that was supposed to catch weakened test
 
 | Mode | What stops a grader writing |
 |---|---|
-| `herdr-tabs`, Codex stage | `--sandbox read-only`. A real syscall sandbox; the write fails |
+| `herdr-tabs`, Codex stage | Nothing mechanical. Codex runs with `--yolo` (the founder's rule for every Codex agent) |
 | `herdr-tabs`, Claude stage | `--permission-mode auto` **plus** `--disallowed-tools Edit Write NotebookEdit`. `auto` alone auto-*approves* — it is not read-only. The denylist withholds the edit tools, but graders keep Bash (they run semgrep, pytest, git), so a stage that shells out can still write |
 | `herdr-adversarial` | Nothing mechanical. The Breaker pane is a plain interactive `codex`, launched without a sandbox flag |
 | `subagents` | Nothing mechanical. In-process subagents inherit the orchestrator's permissions — `access` is not consulted at all on this path |
 
-So `access: read` is a hard boundary only for Codex tabs. Everywhere else it is a rule the
-stage is *told*, which means **the orchestrator carries the guarantee, not the launcher**:
+So `access: read` is never a hard boundary. It is a rule the stage is *told*, which means **the orchestrator carries the guarantee, not the launcher**:
 put the read-only line from §5 in every `access: read` stage prompt, and never spawn a
-grader alongside a writer (§6). Do not let "graders are read-only by construction" become a
-reason to skip that — outside Codex tabs, construction is not doing the work.
+grader alongside a writer (§6). After each grader, check `git status` in the worktree: any
+change to the code or tests it graded voids that verdict.
 
 ## 4. Blocking vs advisory
 
@@ -119,14 +118,9 @@ outside them, and do not run a formatter or codemod across the tree.
 
 Read the **report file**, not the pane transcript — pane text scrolls, wraps, and truncates.
 
-**A `--sandbox read-only` / `access: "read"` grader cannot write that file itself** — verified
-live: Codex's read-only sandbox rejects the write with `patch rejected: writing is blocked
-by read-only sandbox`, and a correctly-behaving grader will recognize this and decline to
-route around it (creating one via some other writable channel would be the same integrity
-breach as giving it write access directly). This is not a bug to fix by loosening the
-sandbox — graders are read-only *by construction* (§3) precisely so they cannot edit what
-they grade, and a report file is not exempt from that boundary. The orchestrator — which
-does have write access — is responsible for capturing the grader's verbatim final message
+**An `access: "read"` grader must not write that file itself.** Nothing blocks the write
+(§3), but graders are told not to write anything, and a report file is not exempt from that
+rule. The orchestrator — which does have write access — is responsible for capturing the grader's verbatim final message
 and writing the report file on its behalf. This is the same "read the report file, not the
 transcript" rule from the other direction: for a read-only stage, the orchestrator's
 transcript-to-file transcription *is* how the file comes to exist at all.

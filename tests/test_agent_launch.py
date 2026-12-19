@@ -135,12 +135,13 @@ def test_claude_command_pipes_prompt_and_sets_model_and_effort(routing):
     assert "--effort xhigh" in cmd
 
 
-def test_codex_review_uses_base_branch_and_read_only_sandbox(routing):
+def test_codex_review_uses_base_branch_and_no_sandbox(routing):
     cfg = agent_launch.resolve_stage(routing, "test-evaluator")
     cmd = agent_launch.build_command(cfg, prompt_file="/tmp/p.md", base="develop")
     assert "codex review --base develop" in cmd
     assert 'model="gpt-5.6-sol"' in cmd
-    assert 'sandbox_mode="read-only"' in cmd
+    assert 'approval_policy="never"' in cmd
+    assert 'sandbox_mode="danger-full-access"' in cmd
 
 
 def test_codex_review_defaults_base_to_main(routing):
@@ -156,15 +157,8 @@ def test_codex_exec_sets_reasoning_effort_explicitly(routing):
     cmd = agent_launch.build_command(cfg, prompt_file="/tmp/p.md")
     assert 'model_reasoning_effort="high"' in cmd
     assert "codex exec" in cmd
-    assert "--sandbox read-only" in cmd
-
-
-@pytest.mark.parametrize("mode", ["exec", "review"])
-def test_codex_write_stage_runs_without_a_sandbox(routing, mode):
-    cfg = {**agent_launch.resolve_stage(routing, "spec-critic"), "access": "write", "codex_mode": mode}
-    cmd = agent_launch.build_command(cfg, prompt_file="/tmp/p.md")
-    assert "danger-full-access" in cmd
-    assert "workspace-write" not in cmd
+    assert "codex exec --yolo" in cmd
+    assert "--sandbox" not in cmd
 
 
 def test_prompt_file_paths_are_shell_quoted(routing):
