@@ -252,3 +252,8 @@ the binary photo loads through an authenticated endpoint. See
   `Decimal('0.1000')` is unequal to SQLAlchemy, so compare the way the column stores the value.
 - **Tests drain only their own org** (`XeroSyncWorker(...).run_pending(org_ids=[org.id])`), and stub Xero at
   `XeroAPIClient`'s methods, so a row another test left behind can never reach the real Xero API.
+
+## 13. Shared design system
+
+For GL-UX rollout work follow [golive-ux](../.claude/skills/golive-ux/SKILL.md).
+For ordinary new pages and redesigns use [page-design](../.claude/skills/page-design/SKILL.md).
