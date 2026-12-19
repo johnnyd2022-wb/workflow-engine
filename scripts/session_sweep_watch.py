@@ -194,9 +194,9 @@ def ensure_worktree(cfg: dict[str, Any], slug: str) -> Path:
 
     Created HERE, by the script, rather than by the agent — two reasons, and the second
     is the important one. First, it is deterministic setup with no judgment in it. Second,
-    the path becomes codex's `--cd`, and `--sandbox workspace-write` makes the cwd the
-    writable root: the author run is then *structurally* unable to write into main or into
-    another skill's checkout, instead of merely being told not to.
+    the path becomes codex's `--cd`, so the author run starts in the right checkout. It runs
+    without a sandbox, so staying inside that worktree is an instruction in the skill (A0),
+    not something the OS enforces.
     """
     worktrees = REPO / cfg.get("worktrees_dir", ".claude/worktrees")
     path = worktrees / slug
@@ -269,22 +269,15 @@ def _agent_command(cfg: dict[str, Any], phase: str, worktree: Path) -> str:
     whole cgroup.
     """
     if phase == PHASE_AUTHOR:
-        # --sandbox workspace-write + approval_policy=never is the "runs with nobody
-        # around" combination, verified live: codex reports `approval: never` and
-        # `sandbox: workspace-write (network access enabled)`. Network access is required
-        # and not optional — the author phase pushes a branch and opens an MR through glab.
+        # --yolo is the "runs with nobody around" mode: no approval prompts and no sandbox.
+        # The author phase needs the network, to push a branch and open an MR through glab.
         parts = [
             "codex",
             "--strict-config",
             "-c",
             f'model_reasoning_effort="{cfg.get("author_effort", "high")}"',
-            "-c",
-            'approval_policy="never"',
-            "-c",
-            "sandbox_workspace_write.network_access=true",
             "exec",
-            "--sandbox",
-            "workspace-write",
+            "--yolo",
             "-m",
             cfg.get("author_model", "gpt-5.6-sol"),
             "--cd",

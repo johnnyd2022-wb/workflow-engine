@@ -159,6 +159,14 @@ def test_codex_exec_sets_reasoning_effort_explicitly(routing):
     assert "--sandbox read-only" in cmd
 
 
+@pytest.mark.parametrize("mode", ["exec", "review"])
+def test_codex_write_stage_runs_without_a_sandbox(routing, mode):
+    cfg = {**agent_launch.resolve_stage(routing, "spec-critic"), "access": "write", "codex_mode": mode}
+    cmd = agent_launch.build_command(cfg, prompt_file="/tmp/p.md")
+    assert "danger-full-access" in cmd
+    assert "workspace-write" not in cmd
+
+
 def test_prompt_file_paths_are_shell_quoted(routing):
     cfg = agent_launch.resolve_stage(routing, "build")
     cmd = agent_launch.build_command(cfg, prompt_file="/tmp/a b.md")

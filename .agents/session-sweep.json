@@ -36,5 +36,5 @@
   "quota_fallback_window_sec": 18000,
 
   "worktrees_dir": ".claude/worktrees",
-  "_worktrees_dir_note": "The watcher creates the worktree itself, before spawning, and passes it as codex's --cd. That makes the sandbox's writable root the worktree, so an author run physically cannot write into main or into another skill's checkout -- a structural guarantee, not an instruction the model is asked to follow."
+  "_worktrees_dir_note": "The watcher creates the worktree itself, before spawning, and passes it as codex's --cd. The author runs without a sandbox (--yolo), so staying inside the worktree is an instruction in the skill, not something the OS enforces."
 }

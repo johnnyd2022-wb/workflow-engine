@@ -125,7 +125,8 @@ def build_command(cfg: dict[str, Any], *, prompt_file: str, base: str | None = N
 
     if engine == "codex":
         mode = cfg.get("codex_mode", "exec")
-        sandbox = "read-only" if cfg["access"] == "read" else "workspace-write"
+        # Writers run without a sandbox (founder's rule: Codex agents start in --yolo mode).
+        sandbox = "read-only" if cfg["access"] == "read" else "danger-full-access"
         if mode == "review":
             parts = [
                 cfg["_bin"],
