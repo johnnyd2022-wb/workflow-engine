@@ -1,0 +1,81 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const source = fs.readFileSync(path.join(__dirname, '../../app/features/crm/frontend/js/matching.js'), 'utf8');
+function page(request) {
+  const context = { CRMAPI: { request }, URLSearchParams };
+  vm.runInNewContext(source, context);
+  const ui = context.crmMatching();
+  ui.loading = false;
+  return ui;
+}
+
+const sale = { invoice_id: 'invoice', line_key: 'one', source_output_id: 'gin', quantity: '5' };
+const held = { ...sale, reason: 'returned_conflict', conflict: 'pick_batches', returned: '2', to_pick: '3' };
+const batches = [
+  { inventory_item_id: 'a', counted: true, available: '2.5' },
+  { inventory_item_id: 'b', counted: true, available: '6' },
+];
+
+test('a shortage keeps its manual picker, a held edit supersedes review, and search respects the filter', () => {
+  const ui = page();
+  ui.mode = 'manual';
+  const other = { ...sale, line_key: 'two', description: 'Native gin' };
+  ui.rows = ui.feed({
+    to_assign: [other],
+    pending_review: [{ ...sale, batches: [] }],
+    unmatched: [{ ...other, reason: 'no_stock', available: '2' }, held],
+  });
+  assert.equal(ui.rows.length, 2);
+  assert.equal(ui.subset('review').length, 0);
+  assert.equal(ui.needed(ui.subset('pick')[0]), 3);
+  ui.search = 'NATIVE';
+  assert.equal(ui.results.length, 1);
+  assert.equal(ui.canChoose(ui.subset('fix')[0]), true);
+  assert.equal(ui.subset('pick').length, 0);
+});
+
+test('assign only the unreturned balance, with whole bottles and no double submission', async () => {
+  const writes = [];
+  const ui = page(async (url, options) => {
+    if (url.startsWith('/matching/candidates')) {
+      assert.match(url, /invoice_id=invoice&line_key=one/);
+      return { batches };
+    }
+    if (options) writes.push(options.body);
+    return {};
+  });
+  await ui.openPicker(ui.feed({ unmatched: [held] })[0]);
+  const [a, b] = ui.picker.batches;
+  assert.deepEqual([a.pick, b.pick], [2, 1]);
+  a.pick = '1.5';
+  b.pick = '1.5';
+  await ui.savePicker();
+  assert.equal(writes.length, 0);
+  a.pick = '3';
+  b.pick = '';
+  assert.ok(ui.balance);
+  ui.useBatch(b);
+  await Promise.all([ui.savePicker(), ui.savePicker()]);
+  assert.equal(writes.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(writes[0].picks)), [{ inventory_item_id: 'b', quantity: '3' }]);
+  assert.equal(ui.picker, null);
+});
+
+test('decimal stock splits balance and a rejected save keeps the picks visible', async () => {
+  const ui = page(async (url) => {
+    if (url === '/matching/assign') throw new Error('Stock changed');
+    return { batches: [{ available: '0.1' }, { available: '0.2' }] };
+  });
+  const [line] = ui.feed({ pending_review: [{ ...sale, quantity: undefined, batches: [{ quantity: '0.3' }] }] });
+  await ui.openPicker(line);
+  assert.equal(ui.balance, '');
+  await ui.savePicker();
+  assert.equal(ui.picker.error, 'Stock changed');
+  assert.equal(ui.picker.batches[1].pick, 0.2);
+});

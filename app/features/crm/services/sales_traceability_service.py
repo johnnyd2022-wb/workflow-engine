@@ -664,6 +664,7 @@ class SalesTraceabilityService:
                     "batch": i.supplier_batch_number or (i.extra_data or {}).get("batch_number"),
                     "available": f"{(Decimal(str(i.quantity)) + freed.get(i.id, Decimal('0'))).normalize():f}",
                     "unit": i.unit,
+                    "counted": is_count_unit(i.unit),
                     "made_on": made.isoformat() if made else None,
                 }
             )
