@@ -9,6 +9,7 @@ import requests
 import urllib3
 
 from app.core.db import db_session
+from tests.live_csrf import csrf_headers
 from tests.org_purge import purge_orgs_named
 
 # Disable SSL verification for local development with self-signed certificates
@@ -44,6 +45,10 @@ class Test2FATOTP:
             db.close()
             db_session.remove()
 
+    def _post_with_csrf(self, url, **kwargs):
+        """POST as the SPA does, with X-CSRFToken (and a same-origin Referer): 2FA management is CSRF-protected."""
+        return self.session.post(url, headers=csrf_headers(self.session, BASE_URL), **kwargs)
+
     def _new_org_name(self) -> str:
         """An org name for a signup, remembered so teardown can remove the org it creates."""
         name = f"TestOrg_{uuid4().hex[:8]}"
@@ -73,17 +78,17 @@ class Test2FATOTP:
 
     def test_enroll_2fa_requires_authentication(self):
         """Test that /2fa/enroll requires authentication"""
-        response = self.session.post(f"{BASE_URL}/auth/2fa/enroll")
+        response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enroll")
         assert response.status_code == 401
 
     def test_enable_2fa_requires_authentication(self):
         """Test that /2fa/enable requires authentication"""
-        response = self.session.post(f"{BASE_URL}/auth/2fa/enable", json={"token1": "123456", "token2": "654321"})
+        response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enable", json={"token1": "123456", "token2": "654321"})
         assert response.status_code == 401
 
     def test_disable_2fa_requires_authentication(self):
         """Test that /2fa/disable requires authentication"""
-        response = self.session.post(f"{BASE_URL}/auth/2fa/disable")
+        response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/disable")
         assert response.status_code == 401
 
     def test_enroll_2fa_generates_secret_and_uri(self):
@@ -101,7 +106,7 @@ class Test2FATOTP:
         assert signup_response.status_code == 201
 
         # Enroll in 2FA
-        enroll_response = self.session.post(f"{BASE_URL}/auth/2fa/enroll")
+        enroll_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enroll")
         assert enroll_response.status_code == 200
 
         data = enroll_response.json()
@@ -110,6 +115,24 @@ class Test2FATOTP:
         assert len(data["secret"]) > 0
         assert len(data["provisioning_uri"]) > 0
         assert "otpauth://" in data["provisioning_uri"]
+
+    @pytest.mark.parametrize("route", ["enroll", "enable", "disable"])
+    def test_2fa_management_without_csrf_token_is_refused(self, route):
+        """A signed-in POST to 2FA management with no X-CSRFToken is refused (400, code "csrf")."""
+        signup_response = self.session.post(
+            f"{BASE_URL}/auth/signup",
+            json={
+                "org_name": self._new_org_name(),
+                "email": f"test_{uuid4().hex[:8]}@test.com",
+                "password": "TestPass123!",
+                "password_confirm": "TestPass123!",
+            },
+        )
+        assert signup_response.status_code == 201
+
+        response = self.session.post(f"{BASE_URL}/auth/2fa/{route}", json={})
+        assert response.status_code == 400, response.text
+        assert response.json()["code"] == "csrf"
 
     def test_enable_2fa_with_valid_tokens(self):
         """Test enabling 2FA with two valid TOTP tokens"""
@@ -126,7 +149,7 @@ class Test2FATOTP:
         assert signup_response.status_code == 201
 
         # Enroll in 2FA
-        enroll_response = self.session.post(f"{BASE_URL}/auth/2fa/enroll")
+        enroll_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enroll")
         assert enroll_response.status_code == 200
         secret = enroll_response.json()["secret"]
 
@@ -134,7 +157,7 @@ class Test2FATOTP:
         token1, token2 = self._generate_two_different_tokens(secret)
 
         # Enable 2FA with both tokens
-        enable_response = self.session.post(f"{BASE_URL}/auth/2fa/enable", json={"token1": token1, "token2": token2})
+        enable_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enable", json={"token1": token1, "token2": token2})
         assert enable_response.status_code == 200
         data = enable_response.json()
         assert data["enabled"] is True
@@ -161,7 +184,7 @@ class Test2FATOTP:
         assert signup_response.status_code == 201
 
         # Enroll in 2FA
-        enroll_response = self.session.post(f"{BASE_URL}/auth/2fa/enroll")
+        enroll_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enroll")
         assert enroll_response.status_code == 200
         secret = enroll_response.json()["secret"]
 
@@ -169,12 +192,12 @@ class Test2FATOTP:
         token1, token2 = self._generate_two_different_tokens(secret)
 
         # Try to enable with invalid first token
-        enable_response = self.session.post(f"{BASE_URL}/auth/2fa/enable", json={"token1": "000000", "token2": token2})
+        enable_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enable", json={"token1": "000000", "token2": token2})
         assert enable_response.status_code == 400
         assert "Invalid first token" in enable_response.json()["error"]
 
         # Try with invalid second token
-        enable_response = self.session.post(f"{BASE_URL}/auth/2fa/enable", json={"token1": token1, "token2": "000000"})
+        enable_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enable", json={"token1": token1, "token2": "000000"})
         assert enable_response.status_code == 400
         assert "Invalid second token" in enable_response.json()["error"]
 
@@ -193,11 +216,11 @@ class Test2FATOTP:
         assert signup_response.status_code == 201
 
         # Enroll and enable 2FA
-        enroll_response = self.session.post(f"{BASE_URL}/auth/2fa/enroll")
+        enroll_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enroll")
         secret = enroll_response.json()["secret"]
         token1, token2 = self._generate_two_different_tokens(secret)
 
-        enable_response = self.session.post(f"{BASE_URL}/auth/2fa/enable", json={"token1": token1, "token2": token2})
+        enable_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enable", json={"token1": token1, "token2": token2})
         assert enable_response.status_code == 200
 
         # Verify it's enabled
@@ -205,7 +228,7 @@ class Test2FATOTP:
         assert me_response.json()["user"]["two_factor_enabled"] is True
 
         # Disable 2FA
-        disable_response = self.session.post(f"{BASE_URL}/auth/2fa/disable")
+        disable_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/disable")
         assert disable_response.status_code == 200
         assert disable_response.json()["disabled"] is True
 
@@ -256,11 +279,11 @@ class Test2FATOTP:
         assert signup_response.status_code == 201
 
         # Enroll and enable 2FA
-        enroll_response = self.session.post(f"{BASE_URL}/auth/2fa/enroll")
+        enroll_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enroll")
         secret = enroll_response.json()["secret"]
         token1, token2 = self._generate_two_different_tokens(secret)
 
-        enable_response = self.session.post(f"{BASE_URL}/auth/2fa/enable", json={"token1": token1, "token2": token2})
+        enable_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enable", json={"token1": token1, "token2": token2})
         assert enable_response.status_code == 200
 
         # Logout
@@ -289,12 +312,12 @@ class Test2FATOTP:
         assert signup_response.status_code == 201
 
         # Enroll and enable 2FA
-        enroll_response = self.session.post(f"{BASE_URL}/auth/2fa/enroll")
+        enroll_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enroll")
         secret = enroll_response.json()["secret"]
         totp = pyotp.TOTP(secret)
         token1, token2 = self._generate_two_different_tokens(secret)
 
-        enable_response = self.session.post(f"{BASE_URL}/auth/2fa/enable", json={"token1": token1, "token2": token2})
+        enable_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enable", json={"token1": token1, "token2": token2})
         assert enable_response.status_code == 200
 
         # Logout
@@ -334,11 +357,11 @@ class Test2FATOTP:
         assert signup_response.status_code == 201
 
         # Enroll and enable 2FA
-        enroll_response = self.session.post(f"{BASE_URL}/auth/2fa/enroll")
+        enroll_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enroll")
         secret = enroll_response.json()["secret"]
         token1, token2 = self._generate_two_different_tokens(secret)
 
-        enable_response = self.session.post(f"{BASE_URL}/auth/2fa/enable", json={"token1": token1, "token2": token2})
+        enable_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enable", json={"token1": token1, "token2": token2})
         assert enable_response.status_code == 200
 
         # Logout
@@ -378,11 +401,11 @@ class Test2FATOTP:
         assert signup_response.status_code == 201
 
         # Enroll and enable 2FA
-        enroll_response = self.session.post(f"{BASE_URL}/auth/2fa/enroll")
+        enroll_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enroll")
         secret = enroll_response.json()["secret"]
         token1, token2 = self._generate_two_different_tokens(secret)
 
-        enable_response = self.session.post(f"{BASE_URL}/auth/2fa/enable", json={"token1": token1, "token2": token2})
+        enable_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enable", json={"token1": token1, "token2": token2})
         assert enable_response.status_code == 200
 
         # Logout
@@ -398,7 +421,7 @@ class Test2FATOTP:
             json={"remember_device": False},  # Send JSON but without token
         )
         assert verify_response.status_code == 400
-        assert "token is required" in verify_response.json()["error"]
+        assert verify_response.json()["errors"] == {"token": "This field is required."}
 
     def test_enable_2fa_missing_token_fails(self):
         """Test that enable-2fa requires both tokens"""
@@ -415,18 +438,20 @@ class Test2FATOTP:
         assert signup_response.status_code == 201
 
         # Enroll in 2FA
-        enroll_response = self.session.post(f"{BASE_URL}/auth/2fa/enroll")
+        enroll_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enroll")
         assert enroll_response.status_code == 200
 
         # Try to enable without tokens (send JSON body but missing token fields)
-        enable_response = self.session.post(f"{BASE_URL}/auth/2fa/enable", json={"some_field": "value"})
+        enable_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enable", json={"some_field": "value"})
         assert enable_response.status_code == 400
-        assert "First token is required" in enable_response.json()["error"]
+        errors = enable_response.json()["errors"]
+        assert errors["token1"] == "This field is required."
+        assert errors["token2"] == "This field is required."
 
         # Try with only first token
-        enable_response = self.session.post(f"{BASE_URL}/auth/2fa/enable", json={"token1": "123456"})
+        enable_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enable", json={"token1": "123456"})
         assert enable_response.status_code == 400
-        assert "Second token is required" in enable_response.json()["error"]
+        assert enable_response.json()["errors"] == {"token2": "This field is required."}
 
     def test_auth_me_returns_2fa_status(self):
         """Test that /auth/me returns two_factor_enabled status"""
@@ -448,11 +473,11 @@ class Test2FATOTP:
         assert me_response.json()["user"]["two_factor_enabled"] is False
 
         # Enroll and enable 2FA
-        enroll_response = self.session.post(f"{BASE_URL}/auth/2fa/enroll")
+        enroll_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enroll")
         secret = enroll_response.json()["secret"]
         token1, token2 = self._generate_two_different_tokens(secret)
 
-        enable_response = self.session.post(f"{BASE_URL}/auth/2fa/enable", json={"token1": token1, "token2": token2})
+        enable_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/enable", json={"token1": token1, "token2": token2})
         assert enable_response.status_code == 200
 
         # Check status (should be True)
@@ -461,7 +486,7 @@ class Test2FATOTP:
         assert me_response.json()["user"]["two_factor_enabled"] is True
 
         # Disable 2FA
-        disable_response = self.session.post(f"{BASE_URL}/auth/2fa/disable")
+        disable_response = self._post_with_csrf(f"{BASE_URL}/auth/2fa/disable")
         assert disable_response.status_code == 200
 
         # Check status (should be False again)

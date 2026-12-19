@@ -118,6 +118,9 @@ class SuspendInput(JsonInput):
 class OfferInput(JsonInput):
     title: txt(140)
     kind: Literal[OFFER_KINDS]
+    product_output_id: Id | None = None
+    stock_visibility: Literal["hidden", "status", "exact"] = "status"
+    empty_action: Literal["sold_out", "pause"] = "sold_out"
     product_name: txt(140)
     product_details: para(2000, min_length=0) | None = None
     pack_size: txt(80, required=False) | None = None
@@ -147,6 +150,9 @@ class OfferInput(JsonInput):
 class OfferUpdateInput(JsonInput):
     title: txt(140) | None = None
     kind: Literal[OFFER_KINDS] | None = None
+    product_output_id: Id | None = None
+    stock_visibility: Literal["hidden", "status", "exact"] = "status"
+    empty_action: Literal["sold_out", "pause"] = "sold_out"
     product_name: txt(140) | None = None
     product_details: para(2000, min_length=0) | None = None
     pack_size: txt(80, required=False) | None = None

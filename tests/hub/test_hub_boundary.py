@@ -60,6 +60,7 @@ def test_ac34_no_operational_data_from_another_org_in_any_hub_get(hub, flask_app
         "conversation_id": conversation["id"],
     }
     refused = {
+        "hub_api.offer_image": 404,  # manual offers have no published photo
         "hub_api.list_business_members": 403,
         "hub_api.get_conversation": 404,
         "hub_api.list_moderation_reports": 403,

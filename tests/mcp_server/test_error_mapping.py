@@ -59,6 +59,7 @@ def test_ac28_an_unknown_token_is_a_401_on_tools_list_and_on_a_call(mcp, token):
         assert response.status_code == 401
         assert 'error="invalid_token"' in response.headers["www-authenticate"]
         assert RESOURCE_METADATA in response.headers["www-authenticate"]
+        assert 'scope="bize.read"' in response.headers["www-authenticate"]
 
 
 def test_ac28_an_app_401_on_a_call_is_an_http_401_not_a_tool_error():

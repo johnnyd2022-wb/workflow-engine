@@ -83,7 +83,7 @@ Baseline: `tests/test_passkeys.py` 60 passed on the private DB (`PYTEST_XDIST_WO
 4. **test_ac10_passkey_writes_need_a_csrf_token**: the catch-all asserts above. CSRF-exempting the two sign-in
    routes, or register and rename, stays green. Only register/options (and delete) actually pin CSRF. Fix:
    assert `== 400` and `code == "csrf"` per path.
-5. Minor: the AC9/AC18 rate strings are not asserted, and challenge `purpose` binding is untested (see Static).
+5. Minor: the AC9/AC18 rate strings are not asserted, and challenge `purpose` binding is untested (see Static). → fixed by findings-sweep 2026-12-15 (`test_ac9_passkey_routes_are_limited_on_the_pending_account`, `test_ac4_a_register_challenge_cannot_finish_a_sign_in`, `test_ac4_a_sign_in_challenge_cannot_register_a_passkey`).
 
 Not findings: the `credential_in_use` and `get_for_user` org-only mutants survive because the behaviour is held
 by the DB UNIQUE constraint or is an equivalent mutant.
@@ -135,8 +135,8 @@ batch: the changed and new tests in `tests/test_passkeys.py` (62 collected, 62 p
 All four round-1 findings are closed: each mutation that slipped past in round 1 now turns its test red.
 
 Still open from round 1 (minor gaps, not validity faults; they don't block):
-- the AC9/AC18 rate strings are not asserted;
-- binding a challenge to its purpose is untested;
+- the AC9/AC18 rate strings are not asserted; → fixed by findings-sweep 2026-12-15
+- binding a challenge to its purpose is untested; → fixed by findings-sweep 2026-12-15
 - AC18 has no test of its own;
 - the AC12 recent-sign-in branch for an account with no password is untested.
 

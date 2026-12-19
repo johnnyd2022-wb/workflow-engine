@@ -64,6 +64,7 @@
         <p class="crm-error-banner" role="alert" x-show="productSalesError" x-text="productSalesError" x-cloak></p>
         <template x-if="productSales && !loadingProductSales">
           <div>
+            <p class="workspace-caption sales-customer-note" x-show="!productSalesError && storeNote" x-text="storeNote" x-cloak></p>
             <div class="sales-analytics__mapping-notice" x-show="productSales.unmapped_xero_items > 0" x-cloak>
               <div><strong><span x-text="productSales.unmapped_xero_items"></span> Xero item groups need mapping</strong><p>Excluded from unit rankings · <span x-text="formatCurrency(productSales.unmapped_line_revenue)"></span> before tax</p></div>
               <div class="sales-analytics__mapping-actions">
@@ -118,8 +119,9 @@
         <h2 id="analytics-top-title">Top customers</h2>
         <p class="workspace-caption">By invoice revenue, ex GST, credit notes taken off.<span x-show="breakdownNotConverted() > 0" x-cloak x-text="' ' + breakdownNotConverted() + (breakdownNotConverted() === 1 ? ' document' : ' documents') + ' in another currency not included.'"></span></p>
         <div class="sales-analytics__body">
+          <p class="workspace-caption sales-customer-note" x-show="!loadingBreakdown && breakdownNote" x-text="breakdownNote" x-cloak></p>
           <div x-show="loadingBreakdown"><template x-for="i in 5" :key="i"><div class="crm-skeleton" style="height:36px; border-radius:6px; margin-bottom:8px;"></div></template></div>
-          <p class="sales-analytics__empty" x-show="!loadingBreakdown && breakdown.length === 0" x-cloak>No authorised sales yet.</p>
+          <p class="sales-analytics__empty" x-show="!loadingBreakdown && breakdown.length === 0" x-text="breakdownNote ? 'No sales matched to customers yet.' : 'No authorised sales yet.'" x-cloak></p>
           <div x-show="!loadingBreakdown && breakdown.length > 0" x-cloak>
             <table class="crm-table crm-table--compact sales-analytics__table">
               <thead><tr><th class="sales-analytics__rank">#</th><th>Customer</th><th class="sales-analytics__num">Revenue</th><th class="sales-analytics__num sales-analytics__optional">Invoices</th></tr></thead>
@@ -389,6 +391,14 @@ function crmAnalytics() {
       }
     },
 
+    get breakdownNote() {
+      return CRMAPI.customerRevenueNote(this.breakdownRevenue);
+    },
+
+    get storeNote() {
+      return CRMAPI.customerRevenueNote(this.productSales?.revenue, true);
+    },
+
     breakdownNotConverted() {
       return Number(this.breakdownRevenue.not_converted || 0);
     },
@@ -399,6 +409,7 @@ function crmAnalytics() {
         this.breakdown = data.customers || [];
         this.breakdownRevenue = data.revenue || {};
       } catch (e) {
+        this.breakdownRevenue = {};
         this.error = e.message || 'Failed to load customer breakdown.';
       } finally {
         this.loadingBreakdown = false;

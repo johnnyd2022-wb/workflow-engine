@@ -58,11 +58,15 @@ def _unavailable():
     return jsonify({"error": "Passkeys aren't available here.", "code": "passkeys_unavailable"}), 404
 
 
+LOGIN_OPTIONS_RATE_LIMIT = "10 per minute"  # spec AC18
+
+
 # Second step of sign-in, so no session yet: PUBLIC in POLICY, gated on the pending 2FA sign-in instead.
 # nosemgrep: route-missing-requires-auth
 @passkey_login_bp.route("/options", methods=["POST"])
 @limiter.limit(
-    "1000 per minute" if USE_RELAXED_AUTH_RATE_LIMITS else "10 per minute", key_func=_pending_2fa_rate_limit_key
+    "1000 per minute" if USE_RELAXED_AUTH_RATE_LIMITS else LOGIN_OPTIONS_RATE_LIMIT,
+    key_func=_pending_2fa_rate_limit_key,
 )
 @traced("auth.passkey_options")
 def login_options():
