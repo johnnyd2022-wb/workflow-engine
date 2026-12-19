@@ -1,11 +1,9 @@
 ---
 name: page-design
-description: "Explore three alternative visual directions only when explicitly requested. For ordinary UI work use the shared design rules and screenshot loop in CLAUDE.md."
+description: "Designs or redesigns one page of the app until it looks and works extremely cleanly: researches how comparable products and the products with the best UX reputations solve the same problem, writes a plan, builds THREE distinct styles in the house style for the user to choose from, loops on real browser screenshots (scripts/ui_shots.py) until nothing is left to fix, presents Style 1, 2 and 3 in a draft MR, then deletes the two not chosen. Use this skill when the user says 'make this page cleaner', 'this page is cluttered', 'make it slick', 'redesign <page>', 'refresh the UI', 'polish this', 'UX pass on <page>', 'it should feel easier', 'show me some options for <page>', or when new-feature or review-feature builds or reshapes a page. NOT for linting one template or script (html-review, js-review), NOT for functional browser coverage on its own (e2e-playwright), NOT for load time (perf-guardrails), NOT for marketing copy or the landing site (content-producer). Autonomous: ships one draft MR with the plan and screenshots of all three styles; the human picks one there, and the MR merges with only the winner in it."
 ---
 
 # Page Design
-
-For WB rollout work follow the approved exemplar in `GL-DESIGN-EXEMPLAR`. Skip this exploration unless Johnny requests alternatives. Every MR still requires the paired evidence in `.agents/autonomy.md`.
 
 A page can pass every gate this repo has and still be a ten-field filter form stacked on
 an eleven-column table. Tests prove it works; nothing proves anyone looked at it. And a

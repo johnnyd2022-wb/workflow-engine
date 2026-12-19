@@ -1,10 +1,16 @@
 **FOUNDER REVIEW REQUIRED**
 
-<!-- Keep the heading and explain any material decision below. Otherwise replace
-it with **No additional founder decisions**. Johnny approves every MR. -->
-- Decision and recommendation
-- Current behaviour → proposed behaviour
-- Impact, alternatives, evidence and unresolved risks
+<!-- Johnny approves only UI/UX changes or significant core logic changes
+(financial calculations, business rules, regulatory interpretation, access or
+feature removal). For everything else replace this heading and summary with
+**No additional founder decisions**. Cross-model review checks the code.
+Only Sauron merges after review, green CI and any required approval. -->
+
+<!-- Keep this short and in plain English so Johnny can decide without reading code. -->
+- What changes for users or numbers compared with today
+- Why it matters
+- Risks and alternatives
+- Recommendation and evidence
 
 ## Outcome
 
@@ -12,10 +18,10 @@ it with **No additional founder decisions**. Johnny approves every MR. -->
 
 ## Before and after
 
-<!-- Repeat for each affected page or flow. Name the base and final revisions,
-test producer, role, state and theme. Replace every placeholder with a separate
-inline GitLab upload. Capture the previous entry point for a new flow.
-For non-UI changes show the affected output or consumer and explain the evidence. -->
+<!-- Non-UI MRs replace the table with "No UI change" and point to the tests.
+UI/UX MRs only — paste the scripts/ui_shots.py upload --pairs table per affected
+page or flow. Name the base and final revisions, matching synthetic data, role,
+state and theme. Show the previous entry point for a new flow. -->
 
 | Viewport | Before | After |
 | --- | --- | --- |
@@ -25,9 +31,12 @@ For non-UI changes show the affected output or consumer and explain the evidence
 
 ## Verification
 
+<!-- Remove these browser checks for non-UI work. -->
 - [ ] Inspected each pair, compared with the approved exemplar where applicable and verified the uploads in GitLab.
 - [ ] Recorded shared components, page states, accessibility, browser console and network results.
-- [ ] Reported before and after performance, role checks, tenant isolation and Semgrep results.
+
+<!-- All MRs -->
+- [ ] Reported applicable performance, role checks, tenant isolation and Semgrep results.
 - [ ] Recorded commands, tests, CI, review findings, fixes and retests on WB.
 
 <!-- Explain anything inapplicable or still blocked. Keep incomplete work in draft. -->

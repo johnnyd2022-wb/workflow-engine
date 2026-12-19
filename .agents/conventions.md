@@ -255,27 +255,5 @@ the binary photo loads through an authenticated endpoint. See
 
 ## 13. Shared design system
 
-Start with the user's next decision. Give the page one clear primary action,
-visible at 390px for recording work. Prefill known values, keep exceptions actionable
-and reveal supporting detail on demand. Use concise NZ English. Preserve precise
-financial and regulatory meaning. A medium producer's extra complexity should stay
-out of the way of the same everyday task at a small producer.
-
-- Inspect `app/core/frontend/css/design-system.css` (tokens and primitives),
-  `app/core/frontend/shared/` (templates) and `app/ui/shared/` (behaviour) first.
-  Reuse or extend containers, text styles, cards, tabs, bars, inputs, dialogs,
-  charts and graphic interactions. Keep shared colours, type, spacing, focus
-  and interaction states consistent. Avoid page-specific copies and hard-coded
-  substitutes for shared tokens. Add a missing common pattern once, with accessible
-  keyboard, touch and text alternatives. Keep business logic in its module.
-- Record shared changes and examples on `GL-UX-SYSTEM`. Declare shared files on WB,
-  coordinate one writer per file and test other consumers, including direct and
-  boosted navigation. Use separate worktrees and isolated test databases.
-- Exercise the journey with `GL-UX-FIXTURES` when available. Compare small and medium
-  producers and test each applicable restricted role, including denied API actions
-  and cross-organisation isolation. Inspect console, network and accessibility
-  evidence. Compare performance on matching datasets against
-  `.agents/perf/budgets.json`. Investigate advisory findings even on green pipelines.
-- Compare the exemplar, target and final screenshots for hierarchy, consistency,
-  language and effort. Fix, retest and recapture. Record the revision, roles,
-  states, measurements, screenshot links and unresolved issues on WB.
+For GL-UX rollout work follow [golive-ux](../.claude/skills/golive-ux/SKILL.md).
+For ordinary new pages and redesigns use [page-design](../.claude/skills/page-design/SKILL.md).

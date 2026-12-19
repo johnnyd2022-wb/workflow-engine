@@ -6,8 +6,11 @@ deliberately scrollable regions alone. Runs against real Chromium on static HTML
 no database.
 """
 
+import io
+import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -70,7 +73,8 @@ def test_wider_layouts_are_not_held_to_the_mobile_rule(browser, tmp_path, viewpo
         page.close()
 
 
-def test_mr_pairs_validate_before_upload(tmp_path):
+@pytest.fixture
+def pair_files(tmp_path):
     from PIL import Image
 
     files = []
@@ -79,6 +83,11 @@ def test_mr_pairs_validate_before_upload(tmp_path):
             path = tmp_path / f"{label}-{state}.png"
             Image.new("RGB", (viewport["width"], viewport["height"])).save(path)
             files.append(path)
+    return files
+
+
+def test_mr_pairs_validate_before_upload(pair_files):
+    files = pair_files
     assert ui_shots.mr_pairs(files) == files
     with pytest.raises(ValueError, match="six"):
         ui_shots.mr_pairs(files[:-1])
@@ -98,3 +107,35 @@ def test_mr_table_matches_default_template():
     table = ui_shots.mr_table(urls)
     for i, layout in enumerate(("Mobile", "Laptop", "Desktop")):
         assert f"![{layout} before]({urls[2 * i]}) | ![{layout} after]({urls[2 * i + 1]})" in table
+
+
+@pytest.mark.parametrize("case", ["invalid", "valid", "failed"])
+def test_cmd_upload_pairs(pair_files, case, monkeypatch, capsys):
+    def run(argv, **kwargs):
+        return SimpleNamespace(stdout="token" if argv[0] == "glab" else "git@gitlab.com:group/project.git")
+
+    uploads = []
+
+    def upload(request, timeout):
+        index = len(uploads)
+        uploads.append(request.data)
+        if case == "failed" and index == 2:
+            raise OSError("upload failed")
+        return io.BytesIO(json.dumps({"url": f"/uploads/{index}.png"}).encode())
+
+    monkeypatch.setattr(ui_shots.subprocess, "run", run)
+    monkeypatch.setattr(ui_shots.urllib.request, "urlopen", upload)
+    files = pair_files[::-1] if case == "invalid" else pair_files
+    status = ui_shots.cmd_upload(SimpleNamespace(files=files, pairs=True))
+    output = capsys.readouterr().out
+    if case == "invalid":
+        assert status == 2
+        assert not uploads
+    elif case == "valid":
+        assert status == 0
+        for body, path in zip(uploads, files, strict=True):
+            assert f'filename="{path.name}"'.encode() in body
+        assert output.strip() == ui_shots.mr_table([f"/uploads/{i}.png" for i in range(6)])
+    else:
+        assert status == 1
+        assert "| Viewport |" not in output
