@@ -509,10 +509,14 @@ class CostEngine:
             self._load_freight(a for item_id in chunk for a in self._allocation_cache[item_id])
         return flows
 
-    def prime(self, item_ids) -> None:
+    def prime(self, item_ids, *, loaded_lots: dict[UUID, InventoryItem] | None = None) -> None:
         """Bulk-load lots and cost inputs, plus execution graphs reachable from those lots."""
         from app.core.db.models.site_transfer import SiteStockReceipt, SiteStockTransfer
 
+        # Stock value and material history have already selected their lots in
+        # this session. Reuse only matching tenant rows for this computation.
+        # Additional inputs reached through the graph still use scoped queries.
+        loaded_lots = loaded_lots or {}
         frontier = list(item_ids)
         while frontier:
             ids = list(dict.fromkeys(i for i in frontier if i is not None and i not in self._in_flow_cache))
@@ -523,7 +527,16 @@ class CostEngine:
             pending: set[UUID] = set()
             for start in range(0, len(ids), 1000):
                 chunk = ids[start : start + 1000]
-                lots = self._rows_by_id(InventoryItem, chunk)
+                lots = []
+                missing = []
+                for item_id in chunk:
+                    row = loaded_lots.get(item_id)
+                    if row is not None and row.id == item_id and row.org_id == self.org_id:
+                        lots.append(row)
+                    else:
+                        missing.append(item_id)
+                if missing:
+                    lots.extend(self._rows_by_id(InventoryItem, missing))
                 for lot in lots:
                     self._lots.setdefault(lot.id, lot)
                 for item_id in chunk:
