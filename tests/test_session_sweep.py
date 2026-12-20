@@ -660,13 +660,13 @@ def test_spawn_rejects_a_crash_grace_too_small_to_bound_a_stop(watch, tmp_path: 
 
 
 def test_author_command_runs_codex_unattended_with_high_effort(watch, tmp_path: Path) -> None:
-    """The three flags that make this run without a human: approvals never, a
-    workspace-write sandbox rooted at the worktree, and an EXPLICIT effort — gpt-5.6-sol
-    defaults to low, so an unset effort ships a shallow review that still looks like one."""
+    """What makes this run without a human: --yolo (no approvals, no sandbox), the worktree
+    as its working directory, and an EXPLICIT effort — gpt-5.6-sol defaults to low, so an
+    unset effort ships a shallow review that still looks like one."""
     cmd = watch._agent_command({"author_model": "gpt-5.6-sol", "author_effort": "high"}, watch.PHASE_AUTHOR, tmp_path)
     assert "codex" in cmd
-    assert 'approval_policy="never"' in cmd
-    assert "--sandbox workspace-write" in cmd
+    assert "exec --yolo" in cmd
+    assert "--sandbox" not in cmd
     assert 'model_reasoning_effort="high"' in cmd
     assert "gpt-5.6-sol" in cmd
     assert f"--cd {tmp_path}" in cmd
