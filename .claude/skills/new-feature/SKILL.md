@@ -23,8 +23,8 @@ Engines below are what `.agents/model-routing.json` assigns; `agent_launch.py pl
 3b. page-design           (inline)               -> only if the spec adds or reshapes a page:
                                                     research, plan, screenshot loop, before
                                                     e2e so tests meet the final page
-4. security-audit         (SONNET 5)  \  parallel after build is green
-   e2e-playwright         (SONNET 5)  /
+4. security-audit         (SONNET 5)
+   e2e-playwright         (SONNET 5)     -> after audit verification and report capture
 4b. security-tenant-audit (CODEX sol)            -> the classes scanners miss
 4c. perf-guardrails       (SONNET 5)             -> only if the spec touches a page/API
                                                     route; measure after e2e passes
@@ -105,21 +105,11 @@ Two routing points specific to this chain:
 
 ### Stage prompts
 
-Each stage gets the template from the shared contract and nothing else. Fresh eyes are the point: the stage gets the spec and the skill, not your reasoning or excuses.
-
-```
-Read and follow the skill at: <absolute path to SKILL.md>
-Feature slug: <slug>
-Spec: .agents/specs/<slug>.md
-Branch: feat/<slug>
-Task: <one line, e.g. "Audit this feature per the skill and write your report">
-Write your report to .agents/reports/<slug>/<stage>.md and end your reply with
-exactly one line: VERDICT: clean | patched | findings-open
-```
+Use the access-specific prompt in `.agents/verification-chain.md` §5. Verify each read-only stage under §3 before saving its report.
 
 Sequencing rules:
 - **migration-safety** runs before security/e2e whenever the spec's data model section says changes (both need a migratable schema to test against). Skip it, and say you skipped it, when the spec says `changes: none`.
-- **security-audit** and **e2e-playwright** are independent; spawn them in the same turn so they run in parallel. This is the *only* pair to parallelise, and the allowed groups are declared in `.agents/model-routing.json` → `concurrency.parallel_groups`, not decided here. Two reasons, both in `.agents/verification-chain.md` §6: extra concurrency buys no capacity (same quota) and, more importantly, **every stage shares one worktree** — this pair is safe only because security-audit is `access: read`. Never spawn two writing stages in the same turn. Keep the rest serial.
+- Run **security-audit** first. Verify the snapshot and save its final report before starting **e2e-playwright** (.agents/verification-chain.md §§3–6).
 - **security-tenant-audit** follows the security-audit scanner pass, on Codex. Treat its findings exactly like security-audit's — they merge into one security verdict for step 8.
 - **observability** runs after those pass, instrumenting anything the build missed.
 - **test-author** runs after observability: it reconciles the *rest* of the suite against this feature's diff (tests in other areas the change rippled into) and refreshes `.agents/test-map.md` — the build wrote this feature's own tests; this stage catches what those tests didn't know they touched.

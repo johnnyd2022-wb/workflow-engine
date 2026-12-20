@@ -439,7 +439,7 @@ def render_plan(routing: dict[str, Any]) -> str:
 
     groups = routing.get("concurrency", {}).get("parallel_groups", [])
     lines.append("")
-    lines.append("concurrency: everything is serial except these groups (max one writer each)")
+    lines.append("concurrency: everything is serial except these groups (read-only groups only)")
     for group in groups:
         lines.append("  " + " ∥ ".join(group))
     if not groups:
@@ -489,10 +489,7 @@ def check(routing: dict[str, Any], skills_dir: Path = SKILLS_DIR) -> list[str]:
 def _check_parallel_groups(routing: dict[str, Any]) -> list[str]:
     """Validate the declared parallel groups.
 
-    Every stage in the chain shares ONE worktree. Two write-access stages running in the
-    same turn edit the same tree with no coordination, and the failure is silent: both
-    agents "succeed", and whichever wrote last wins. Declaring concurrency as data lets
-    that be a CI failure instead of a corrupted run.
+    Writers must run alone so graded inputs stay fixed until verification.
     """
     problems: list[str] = []
     stages = routing.get("stages", {})
@@ -507,12 +504,9 @@ def _check_parallel_groups(routing: dict[str, Any]) -> list[str]:
         if len(set(group)) != len(group):
             problems.append(f"parallel group [{label}]: a stage cannot run in parallel with itself")
             continue
-        writers = [s for s in group if stages[s].get("access") == "write"]
-        if len(writers) > 1:
-            problems.append(
-                f"parallel group [{label}]: {len(writers)} write-access stages "
-                f"({', '.join(writers)}) — one shared worktree allows at most one writer"
-            )
+        writers = [s for s in group if stages[s].get("access") != "read"]
+        if writers:
+            problems.append(f"parallel group [{label}]: only read-only stages may overlap (check {', '.join(writers)})")
     return problems
 
 
