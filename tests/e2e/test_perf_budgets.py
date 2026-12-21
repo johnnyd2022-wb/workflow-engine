@@ -311,6 +311,38 @@ def _evaluate(route: str, kind: str, metrics: dict) -> None:
 # --------------------------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def compliance_for_its_own_routes(request):
+    """/compliant and its API answer 404 until the module is on. On for those routes only: it adds work to others."""
+    params = request.node.callspec.params if hasattr(request.node, "callspec") else {}
+    route = params["entry"]["route"] if "entry" in params else params.get("route", "")
+    if "/compliant" not in route:
+        yield
+        return
+    from app.core.db import db_session
+    from app.core.db.repositories.feature_subscription_repo import FeatureSubscriptionRepository
+    from app.features.compliant.service import ComplianceService
+
+    org_id = request.getfixturevalue("e2e_user")["org_id"]
+    db = db_session()
+    service = ComplianceService(db)
+    subscriptions = FeatureSubscriptionRepository(db)
+    subscribed = subscriptions.is_active(org_id, "compliant")
+    subscriptions.grant(org_id, "compliant")
+    before = service.get_profile(org_id)
+    saved = None if before is None else {"enabled": before.enabled, "industry_module": before.industry_module}
+    service.upsert_profile(org_id, {"enabled": True, "industry_module": "nz_alcohol"})
+    db.commit()
+    yield
+    if not subscribed:
+        subscriptions.revoke(org_id, "compliant")
+    if saved is not None:
+        service.upsert_profile(org_id, saved)
+    elif (created := service.get_profile(org_id)) is not None:
+        db.delete(created)
+    db.commit()
+
+
 @pytest.mark.parametrize("entry", API_ENTRIES, ids=lambda e: e["route"])
 def test_api_perf_budget(perf_instrumentation, logged_in_page, entry):
     page = logged_in_page
