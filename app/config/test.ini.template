@@ -4,6 +4,10 @@ debug = true
 host = host.docker.internal
 port = 5001
 keepass_session_secret_entry = workflow-engine/FLASK_SECRET_KEY_TEST
+# Xero tokens and 2FA backup codes at rest. Local and test share the workflow-engine-test database,
+# so both read the same _TEST entries (scripts/test_secrets.py init creates them).
+keepass_xero_token_key_entry = workflow-engine/XERO_TOKEN_ENCRYPTION_KEY_TEST
+keepass_backup_code_key_entry = workflow-engine/BACKUP_CODE_ENCRYPTION_KEY_TEST
 
 [database]
 host = host.docker.internal

@@ -116,6 +116,8 @@ dist/
 .agents/findings-index.json.tmp
 .agents/findings-index.md
 .agents/reports/findings-sweep/
+# code-scout run history, same shape: the findings themselves live on the WB board.
+.agents/reports/code-scout/
 
 # Coverage data (pytest-cov)
 .coverage
