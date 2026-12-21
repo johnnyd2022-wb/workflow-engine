@@ -43,6 +43,7 @@ What is measured, and why these measures:
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import statistics
@@ -53,6 +54,7 @@ import warnings
 from pathlib import Path
 
 import pytest
+from sqlalchemy import inspect
 
 from tests.e2e.conftest import csrf_headers
 
@@ -311,6 +313,22 @@ def _evaluate(route: str, kind: str, metrics: dict) -> None:
 # --------------------------------------------------------------------------------------
 
 
+def _snapshot(row) -> dict | None:
+    if row is None:
+        return None
+    return {c.key: copy.deepcopy(getattr(row, c.key)) for c in inspect(type(row)).column_attrs}
+
+
+def _restore(db, row, saved: dict | None) -> None:
+    if row is None:
+        return
+    if saved is None:
+        db.delete(row)
+        return
+    for key, value in saved.items():
+        setattr(row, key, value)
+
+
 @pytest.fixture(autouse=True)
 def compliance_for_its_own_routes(request):
     """/compliant and its API answer 404 until the module is on. On for those routes only: it adds work to others."""
@@ -325,22 +343,19 @@ def compliance_for_its_own_routes(request):
 
     org_id = request.getfixturevalue("e2e_user")["org_id"]
     db = db_session()
-    service = ComplianceService(db)
-    subscriptions = FeatureSubscriptionRepository(db)
-    subscribed = subscriptions.is_active(org_id, "compliant")
-    subscriptions.grant(org_id, "compliant")
-    before = service.get_profile(org_id)
-    saved = None if before is None else {"enabled": before.enabled, "industry_module": before.industry_module}
-    service.upsert_profile(org_id, {"enabled": True, "industry_module": "nz_alcohol"})
-    db.commit()
-    yield
-    if not subscribed:
-        subscriptions.revoke(org_id, "compliant")
-    if saved is not None:
-        service.upsert_profile(org_id, saved)
-    elif (created := service.get_profile(org_id)) is not None:
-        db.delete(created)
-    db.commit()
+    subscriptions, service = FeatureSubscriptionRepository(db), ComplianceService(db)
+    subscription, profile = _snapshot(subscriptions.get(org_id, "compliant")), _snapshot(service.get_profile(org_id))
+    # The org is the whole session's: put both rows back exactly, even when switching the module on fails part-way.
+    try:
+        subscriptions.grant(org_id, "compliant")
+        service.upsert_profile(org_id, {"enabled": True, "industry_module": "nz_alcohol"})
+        db.commit()
+        yield
+    finally:
+        db.rollback()
+        _restore(db, subscriptions.get(org_id, "compliant"), subscription)
+        _restore(db, service.get_profile(org_id), profile)
+        db.commit()
 
 
 @pytest.mark.parametrize("entry", API_ENTRIES, ids=lambda e: e["route"])
