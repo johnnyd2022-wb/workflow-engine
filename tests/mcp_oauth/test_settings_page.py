@@ -54,9 +54,21 @@ def test_s6_the_admin_is_told_beside_the_switch_what_text_comes_from_outside(wor
     assert "portal are never shared with assistants" in text
 
 
+def test_the_admin_is_told_beside_the_switch_that_what_is_read_goes_to_the_assistants_company(world):
+    """Turning assistants on sends business data to a third party, usually offshore: the switch says so."""
+    html = _page(world, "admin")
+    switch = html.index("data-ai-switch")
+    notice = html.index("data-ai-third-party")
+    assert switch < notice < html.index("data-ai-roles"), "the notice sits between the switch and the role picker"
+    text = html[notice : html.index("</p>", notice)]
+    assert "sent to the company that runs it" in text
+    assert "usually outside New Zealand" in text and "terms and privacy settings" in text
+
+
 def test_s6_a_member_is_not_shown_the_admin_notice(world):
     for who in ("member", "auditor"):
-        assert "data-ai-outside-text" not in _page(world, who), who
+        html = _page(world, who)
+        assert "data-ai-outside-text" not in html and "data-ai-third-party" not in html, who
 
 
 def test_ac33_a_member_gets_no_admin_controls_in_the_page_at_all(world):

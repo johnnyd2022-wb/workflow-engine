@@ -8,6 +8,7 @@ related_topics:
   - inventory.holds
   - compliance.excise_position
 related_operations:
+  - stocktake_list_stocktakes
   - stocktake_get_stocktake_reconciliation
   - stocktake_get_stock_position
 features: []
@@ -20,7 +21,7 @@ A stocktake counts reality against what Biz-E holds. It covers **finished and in
 
 Each lot is a line. The **expected** quantity is taken when the line is counted, not when the stocktake starts, so a sale made during the count does not show up as a difference.
 
-A line is `matched` when the count is within tolerance: zero for counted goods, and for measured bulk a percentage (default 0.5%). Otherwise it is `open` until resolved. A line can be `investigating`, which holds it open (default 14 days) with no stock change.
+A line is `matched` when the count is within tolerance: zero for counted goods, and for measured bulk a percentage (default 0.5%). Otherwise it is `open` until resolved. A line can be `investigating`, which holds it open (default 14 days); the quantity under investigation changes no stock.
 
 ## How the records relate
 
@@ -33,11 +34,11 @@ The reconciliation is per product since the last completed stocktake: opening co
 
 ## Authoritative operations
 
-`stocktake_get_stocktake_reconciliation` returns that equation for one stocktake. It takes a stocktake id, and no assistant operation lists stocktakes, so ask the person which count they mean. For what is held now and where, use `stocktake_get_stock_position`.
+`stocktake_list_stocktakes` gives the recent counts with their ids, when the next is due, and the differences still open. `stocktake_get_stocktake_reconciliation` returns that equation for one stocktake: pick the id by count date, and ask the person if more than one fits. For what is held now and where, use `stocktake_get_stock_position`.
 
 ## Do not assume
 
-- **A difference is not a loss until it is resolved.** An open or investigating line has changed no stock.
+- **A difference is not a loss until it is resolved.** An open line's listed difference has not been applied to stock. A line under investigation can be partly resolved already: those parts have changed stock, although the open differences list still shows the whole difference.
 - **A surplus is not automatically good news.** Customs' published guidance does not cover surpluses, and Biz-E marks a gain for review rather than treating it as settled.
 - **Unexplained loss is dutiable.** Do not describe it as a write-off.
 - **A held lot is still counted.** A hold does not remove a lot from a stocktake.

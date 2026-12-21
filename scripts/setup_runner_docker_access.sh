@@ -12,10 +12,29 @@ if [ ! -S /var/run/docker.sock ]; then
 fi
 id "$runner_user" >/dev/null
 socket_gid=$(stat -c '%g' /var/run/docker.sock)
+# Docker Desktop can remount the socket as root:root 0755 after a restart.
+# Never add the job user to group 0. Require the host's Docker group explicitly.
+repair=false
+if [ "$socket_gid" = 0 ]; then
+    if [[ ! ${HOST_DOCKER_GID:-} =~ ^[1-9][0-9]*$ ]]; then
+        echo 'Socket has group 0. Set HOST_DOCKER_GID to the nonzero host Docker socket GID.' >&2
+        exit 2
+    fi
+    socket_gid=$HOST_DOCKER_GID
+    repair=true
+fi
 socket_group=$(getent group "$socket_gid" | cut -d: -f1 || true)
 if [ -z "$socket_group" ]; then
     socket_group="workflow-docker-$socket_gid"
     groupadd --gid "$socket_gid" "$socket_group"
+fi
+if "$repair"; then
+    if [ "$socket_group" != "workflow-docker-$socket_gid" ] && [ "$socket_group" != docker ]; then
+        echo "Refusing to grant socket access to unrelated group $socket_group." >&2
+        exit 2
+    fi
+    chgrp "$socket_group" /var/run/docker.sock
+    chmod 0660 /var/run/docker.sock
 fi
 case " $(id -G "$runner_user") " in
     *" $socket_gid "*) ;;

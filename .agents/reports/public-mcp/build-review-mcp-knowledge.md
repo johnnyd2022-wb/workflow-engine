@@ -19,4 +19,5 @@ Reviewer: Claude subagent (Codex not used), brief: factual accuracy (ten spot-ch
 ## Cross-builder findings (for 8.2f / 8.2c)
 - 8.2f's description of `planning_get_stock_cover` says stock "not yet ready or committed to a planned batch is not counted". The code does not do that (`stock.py` on_hand, `forecast_service.py:164-182`). The knowledge docs follow the code; the OpenAPI description should be corrected.
 - `crm_crm_api_monthly_sales` is summarised as "net revenue" but sums invoice `total`, which includes GST.
-- `stocktake_get_stocktake_reconciliation` needs a stocktake id and no MCP operation lists stocktakes.
+- `stocktake_get_stocktake_reconciliation` needs a stocktake id and no MCP operation lists stocktakes. → fixed by findings-sweep 2026-12-19.
+- Stocktake reconciliation after a recount: `record_count` resets the line's `expected` to current stock but keeps the earlier non-investigating resolutions, and `reconcile` still adds them to `explained`, so a product can show variance -2 with explained -3 (`app/features/inventory/stocktake.py` `record_count`/`reconcile`; `test_a_partly_resolved_line_under_investigation_lists_its_whole_difference` shows it). Decide whether `explained` should count only parts resolved since the last count.

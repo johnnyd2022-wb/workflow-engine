@@ -30,6 +30,22 @@ _LINE_KEYS = (
 )
 
 
+def _has_customer():
+    """``(invoice, credit note)`` expressions: the document has a contact here (revenue_basis's
+    ``without_customer`` is the rest). A credit note's customer is its Xero ContactID's contact."""
+    from sqlalchemy import exists
+
+    from app.features.crm.models.xero_contact import XeroContact
+
+    return (
+        exists().where(XeroContact.org_id == XeroInvoice.org_id, XeroContact.id == XeroInvoice.contact_id),
+        exists().where(
+            XeroContact.org_id == XeroCreditNote.org_id,
+            XeroContact.xero_contact_id == XeroCreditNote.xero_contact_id,
+        ),
+    )
+
+
 class XeroInvoiceRepository:
     def __init__(self, db: Session):
         self.db = db
@@ -344,12 +360,16 @@ class XeroInvoiceRepository:
         counter = Counter(days)
         return counter.most_common(1)[0][0]
 
-    def _revenue_by(self, org_id: UUID, key, *filters, credits: bool = True, credit_filters=(), orphans=None) -> dict:
+    def _revenue_by(
+        self, org_id: UUID, key, *filters, credits: bool = True, credit_filters=(), orphans=None, every=None
+    ) -> dict:
         """Invoice revenue per ``key(date)`` through the one rule in ``sales_sources`` (X1): ex GST,
         base currency, credit notes taken off. Authorised and paid sales invoices (ACCREC) only.
 
         With ``orphans`` (a key and an ``(invoice, credit note)`` pair of "has a customer" expressions),
-        documents with no known customer are also added to that bucket, in the same queries."""
+        documents with no known customer are also added to that bucket, in the same queries. With
+        ``every`` (a key), every document is also added to that bucket: the window total beside the
+        per-key buckets, in the same queries."""
         from sqlalchemy import literal
 
         from app.features.crm.services.sales_sources import RevenueTotal
@@ -404,6 +424,10 @@ class XeroInvoiceRepository:
 
         def targets(row):
             yield bucket(row.date)
+            if every is not None:
+                if every not in buckets:
+                    buckets[every] = RevenueTotal(currency=currency)
+                yield buckets[every]
             if orphan_key is not None and not row.has_customer:
                 if orphan_key not in buckets:
                     buckets[orphan_key] = RevenueTotal(currency=currency)
@@ -431,9 +455,6 @@ class XeroInvoiceRepository:
         are shown beside them, never folded in silently. ``without_customer`` is the same rule over the
         invoices and credit notes with no known customer (no contact, or a Xero ContactID no contact
         here has): customer views leave them out, so the customers plus it come to ``total``."""
-        from sqlalchemy import exists
-
-        from app.features.crm.models.xero_contact import XeroContact
         from app.features.crm.services.sales_sources import RevenueTotal
 
         filters, credit_filters = [], []
@@ -444,22 +465,36 @@ class XeroInvoiceRepository:
             filters.append(XeroInvoice.date < end_date)
             credit_filters.append(XeroCreditNote.date < end_date)
         empty = RevenueTotal(currency=self._base_currency(org_id))
-        has_customer = (
-            exists().where(XeroContact.org_id == XeroInvoice.org_id, XeroContact.id == XeroInvoice.contact_id),
-            exists().where(
-                XeroContact.org_id == XeroCreditNote.org_id,
-                XeroContact.xero_contact_id == XeroCreditNote.xero_contact_id,
-            ),
-        )
         buckets = self._revenue_by(
             org_id,
             lambda _day: "window",
             *filters,
             credit_filters=tuple(credit_filters),
-            orphans=("without_customer", has_customer),
+            orphans=("without_customer", _has_customer()),
         )
         window = buckets.get("window") or empty
         return {**window.as_json(), "without_customer": (buckets.get("without_customer") or empty).as_json()}
+
+    def monthly_revenue_and_basis(self, org_id: UUID) -> tuple[dict, dict]:
+        """All-time ``{"YYYY-MM": RevenueTotal}`` and ``revenue_basis(org_id)``, from one pair of queries.
+
+        The Sales overview needs this month, last month, the newest months' trend and the all-time
+        basis. Each document is added to its month, to the window and, with no known customer, to
+        ``without_customer``: the same ``add`` on the same rows as the separate calls, so the same
+        figures (Decimal sums do not depend on order)."""
+        from app.features.crm.services.sales_sources import RevenueTotal
+
+        empty = RevenueTotal(currency=self._base_currency(org_id))
+        # The month keys are "YYYY-MM"; the two extra buckets' keys can never be one.
+        buckets = self._revenue_by(
+            org_id,
+            lambda day: day.strftime("%Y-%m"),
+            every="window",
+            orphans=("without_customer", _has_customer()),
+        )
+        window = buckets.pop("window", None) or empty
+        orphaned = buckets.pop("without_customer", None) or empty
+        return buckets, {**window.as_json(), "without_customer": orphaned.as_json()}
 
     def _line_revenue(
         self,

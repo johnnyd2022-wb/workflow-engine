@@ -474,3 +474,29 @@ def test_a_draft_past_the_review_date_says_its_rates_are_out_of_date(world):
     assert current["rates_guide"] == {"next_review": "2027-07-01", "out_of_date": False}
     later = excise.draft(db, org.id, date(2027, 7, 1), "monthly", today=date(2027, 8, 5))
     assert later["rates_guide"]["out_of_date"] is True
+
+
+def test_position_batches_the_year_without_changing_draft_amounts(world):
+    from tests.dag_traversal_helpers import QueryCounter
+
+    db, org = world["db"], world["org"]
+    today = date(2027, 1, 1)
+    lot = world["lot"]("VAT21", 100)
+    # Include both sides of the July rate boundary and the last day of December.
+    for month in range(1, 13):
+        day = date(2026, month, 31 if month == 12 else 1)
+        world["sell"](lot, str(month), day, f"INV-{month}")
+    excise.lodge(db, org.id, date(2026, 8, 1), "monthly", date(2026, 9, 10), "AUG", None, today=today)
+    db.commit()
+    drafts = [excise.draft(db, org.id, date(2026, month, 1), "monthly", today=today) for month in range(1, 13)]
+    expected = sum(Decimal(d["entry"]["total_duty"]) for d in drafts if d["status"] != "lodged")
+    with QueryCounter(db) as queries:
+        result = excise.position(db, org.id, None, today=today)
+    assert result["year"]["estimated_duty"] == excise._money(expected)
+    assert result["year"]["lodged_duty"] == drafts[7]["entry"]["total_duty"]
+    assert result["unlodged_periods"] == 11
+    assert result["overdue_periods"] == sum(
+        d["status"] != "lodged" and date.fromisoformat(d["due"]) < today for d in drafts
+    )
+    # A single monthly draft used to be rebuilt for every month (>200 statements).
+    assert queries.count < 80

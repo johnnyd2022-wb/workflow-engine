@@ -11,6 +11,10 @@ env -u ENVIRONMENT uv run python scripts/demo_orgs.py status
 env -u ENVIRONMENT uv run python scripts/demo_orgs.py purge    # after the demo
 ```
 
+`load` records the two org ids in `$UI_SHOTS_HOME/demo-orgs.json` (default
+`~/.cache/workflow-engine-ui-shots/`), and `status` and `purge` act on those ids only. Run all
+three with the same `UI_SHOTS_HOME`.
+
 | Org | What's in it | Use it for |
 |---|---|---|
 | Demo · Kōwhai Distillery (new) | An admin, the Compliance (NZ Alcohol) plan, nothing else | "How fast do I get value?" |

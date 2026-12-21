@@ -203,11 +203,18 @@ class ContractOrderService:
             .all()
         )
 
-    def order(self, order_id, lock=False):
+    def order(self, order_id, lock=False, with_batches=False):
+        """``lock`` takes the order row FOR UPDATE. A locked load brings no relationships unless the
+        caller walks them (``with_batches``): ``add_line`` returns a line it never appends to
+        ``order.lines``, so an eagerly loaded collection would go stale in ``create_order``'s answer."""
         query = self.db.query(ContractOrder).filter(
             ContractOrder.org_id == self.org_id, ContractOrder.id == identifier(order_id, "order_id")
         )
-        row = query.with_for_update().populate_existing().first() if lock else query.options(*_BATCH_LOADING).first()
+        if lock:
+            options = _BATCH_LOADING if with_batches else ()
+            row = query.options(*options).with_for_update().populate_existing().first()
+        else:
+            row = query.options(*_BATCH_LOADING).first()
         if row is None:
             raise OrderError("Order not found", 404)
         return row
@@ -277,7 +284,8 @@ class ContractOrderService:
 
     def update_order(self, order_id, data):
         object_body(data, {"reference", "due_date", "status", "duty_responsibility", "customer_cca_reference"})
-        row = self.order(order_id, lock=True)
+        # The checks and the answer walk every line's batches: load the tree once, not per line.
+        row = self.order(order_id, lock=True, with_batches=True)
         if row.status in {"completed", "cancelled"}:
             raise OrderError("Closed orders cannot be changed", 409)
         if any(line.batches for line in row.lines) and set(data) & {"duty_responsibility", "customer_cca_reference"}:

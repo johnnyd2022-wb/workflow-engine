@@ -483,7 +483,7 @@ def test_ac9_another_org_gets_404_for_every_action_and_cannot_use_this_orgs_prod
         # The service's own org filter, without the request's global tenant filter behind it.
         service = BizeInvoiceService(db)
         for call in (
-            lambda: service.update(other.id, UUID_(invoice["id"]), {"reference": "x"}, None),
+            lambda: service.update(other.id, UUID_(invoice["id"]), {"reference": "x"}, None, can_approve=True),
             lambda: service.approve(other.id, UUID_(invoice["id"]), None),
             lambda: service.void(other.id, UUID_(invoice["id"]), None),
             lambda: service.mark_paid(other.id, UUID_(invoice["id"]), {"confirm": True}, None),
@@ -674,6 +674,50 @@ def test_xero_only_invoice_actions_refuse_a_biz_e_invoice_without_calling_xero(s
     assert shop.client.get(f"/api/crm/invoices/{invoice['id']}/pdf").status_code == 400
     assert shop.client.get(f"/api/crm/invoices/{invoice['id']}/view-url").status_code == 400
     assert xero_calls == []
+
+
+# --- who may approve, and change an approved invoice (founder, 2026-12-22) ------------------------
+
+
+def test_admin_and_sales_may_approve_and_the_other_roles_may_not():
+    from app.core.security.access_policy import ROLE_PERMISSIONS
+
+    holders = {role for role, permissions in ROLE_PERMISSIONS.items() if "sales.invoice.approve" in permissions}
+    assert holders == {UserRole.ADMIN, UserRole.SALES}
+    assert "sales.record" in ROLE_PERMISSIONS[UserRole.MEMBER], "Staff still make drafts and mark invoices paid"
+
+
+def test_staff_make_drafts_but_cannot_approve_or_change_an_approved_invoice(db, shop):
+    staff = user_client(db, shop.app, shop.org, role=UserRole.MEMBER)
+    invoice = _draft(shop, client=staff, lines=[_line(shop, quantity=2)])
+    url = f"/api/crm/invoices/{invoice['id']}"
+    assert staff.patch(url, json={"reference": "PO 1"}).status_code == 200, "a draft is theirs to edit"
+    assert staff.post(f"{url}/approve").status_code == 403
+    assert _stock(db, shop) == [D("5"), D("20")]
+
+    sales = user_client(db, shop.app, shop.org, role=UserRole.SALES)
+    assert sales.post(f"{url}/approve").status_code == 200
+    assert _stock(db, shop) == [D("3"), D("20")]
+
+    refused = staff.patch(url, json={"reference": "PO 2", "line_items": [_line(shop, quantity=4)]})
+    assert refused.status_code == 403
+    assert "approve" in refused.get_json()["error"]
+    assert staff.post(f"{url}/void").status_code == 403
+    db.expire_all()
+    stored = db.get(XeroInvoice, UUID_(invoice["id"]))
+    assert (stored.status, stored.reference) == ("AUTHORISED", "PO 1")
+    assert _stock(db, shop) == [D("3"), D("20")], "nothing moved"
+
+    assert sales.patch(url, json={"reference": "PO 3"}).status_code == 200
+    assert staff.post(f"{url}/mark-paid", json={"confirm": True}).status_code == 200
+
+
+def test_sales_can_void_an_approved_invoice(db, shop):
+    sales = user_client(db, shop.app, shop.org, role=UserRole.SALES)
+    invoice = _draft(shop, lines=[_line(shop, quantity=2)])
+    assert sales.post(f"/api/crm/invoices/{invoice['id']}/approve").status_code == 200
+    assert sales.post(f"/api/crm/invoices/{invoice['id']}/void").status_code == 200
+    assert _stock(db, shop) == [D("5"), D("20")]
 
 
 # --- AC14: the migration ------------------------------------------------------------------------

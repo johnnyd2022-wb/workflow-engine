@@ -30,8 +30,8 @@ DB: private `workflow-engine-test_passkeys` on :8401 only (`PYTEST_XDIST_WORKER=
 
 `alembic check` reports `remove_fk` followed by `add_fk` for `(org_id)->organisations(id)` on both `user_passkeys` and `webauthn_challenges`:
 
-- The migration declares `sa.ForeignKey("organisations.id", ondelete="CASCADE")`. The DB has `user_passkeys_org_id_fkey` and `webauthn_challenges_org_id_fkey`, both `ON DELETE CASCADE`.
-- The models take `org_id` from `TenantScoped` (`app/core/db/models/tenant_mixin.py`), which declares `ForeignKey("organisations.id")` with no `ondelete`.
+- The migration declares `sa.ForeignKey("organisations.id", ondelete="CASCADE")`. The DB has `user_passkeys_org_id_fkey` and `webauthn_challenges_org_id_fkey`, both `ON DELETE CASCADE`. → fixed: both models now override `org_id` with `ondelete="CASCADE"` (verified 2026-12-19 by findings-sweep)
+- The models take `org_id` from `TenantScoped` (`app/core/db/models/tenant_mixin.py`), which declares `ForeignKey("organisations.id")` with no `ondelete`. → fixed: both models now override `org_id` with `ondelete="CASCADE"` (verified 2026-12-19 by findings-sweep)
 
 `xero_sync_requests` has the same mismatch, but Alembic hides it there. Alembic compares FK options only when the first reflected FK carries an `options` key (`alembic/autogenerate/compare.py:1265`). On these two tables the first reflected FK is the composite CASCADE one, so the comparison is switched on and the mismatch shows up. Left alone, the next person who runs `alembic revision --autogenerate` gets drop/re-create FK ops on these tables in their migration.
 

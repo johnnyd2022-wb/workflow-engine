@@ -16,9 +16,10 @@ from datetime import date
 import pytest
 
 from app.core.db import db_session
+from app.core.db.models.stocktake import StocktakeLine
 from app.core.db.models.user import UserRole
 from app.core.services import lot_holds
-from app.features.inventory.stocktake import start_stocktake
+from app.features.inventory.stocktake import record_count, start_stocktake
 from tests.costing_helpers import complete, login, lot, price, produced_lots, workflow
 from tests.factories import FeatureSubscriptionFactory, OrganisationFactory, UserFactory
 from tests.mcp_oauth.support import RESOURCE, bearer, make_client, mint_grant, unique_addr  # noqa: F401
@@ -58,6 +59,7 @@ class Showcase:
 
 SEEDS: dict[str, Callable[[Showcase], Call]] = {
     "core_list_inventory": lambda w: Call(nonempty=("inventory_items",)),
+    "stocktake_list_stocktakes": lambda w: Call(nonempty=("stocktakes", "open_variances", "schedule.frequency")),
     "stocktake_get_stock_position": lambda w: Call(nonempty=("places",)),
     "stocktake_get_stocktake_reconciliation": lambda w: Call(
         {"stocktake_id": w.ids["stocktake"]}, nonempty=("products",)
@@ -133,6 +135,9 @@ def showcase_world(flask_app):
         (gin,) = produced_lots(db, org.id, s2.id)
         lot_holds.place_hold(db, org.id, gin.id, "Failed ABV check", admin.id)
         stocktake = start_stocktake(db, org.id, date.today(), "scheduled", None, admin.id)
+        # One bottle short, so the list has an open difference to describe.
+        short = db.query(StocktakeLine).filter_by(stocktake_id=stocktake.id, inventory_item_id=gin.id).one()
+        record_count(db, short, 19, {})
         db.commit()
         products = session.get("/api/core/costing/readiness").get_json()["products"]
         world.ids.update(

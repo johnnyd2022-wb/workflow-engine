@@ -309,6 +309,51 @@ def stop_at_inventory_types(*inventory_types: str) -> StopCondition:
 # ---------------------------------------------------------------------------
 
 
+def _walk_backward(
+    roots: set[UUID],
+    items_by_id: dict[UUID, Any],
+    steps_by_id: dict[UUID, Any],
+    stop_conditions: list[StopCondition],
+    use_bfs: bool,
+) -> tuple[set[UUID], list[dict[str, str]]]:
+    """Walk the same links for a full trace and for the narrow audit projection."""
+    worklist = deque(roots)
+    visited: set[UUID] = set()
+    nodes = set(roots)
+    edges = []
+    while worklist:
+        nid = worklist.popleft() if use_bfs else worklist.pop()
+        if nid in visited:
+            continue
+        visited.add(nid)
+        item = items_by_id.get(nid)
+        if not item or not item.source_execution_step_id:
+            continue
+        step = steps_by_id.get(item.source_execution_step_id)
+        if not step or not step.actual_inputs:
+            continue
+        exec_id_str = str(step.execution_id) if step.execution_id else ""
+        for inp in step.actual_inputs:
+            inp_id = inp.get("inventory_item_id")
+            if not inp_id:
+                continue
+            try:
+                uid = UUID(str(inp_id))
+            except (ValueError, TypeError):
+                continue
+            parent_item = items_by_id.get(uid)
+            if not parent_item:
+                continue
+            edges.append({"from_id": str(uid), "to_id": str(nid), "execution_id": exec_id_str})
+            nodes.add(uid)
+            if stop_conditions:
+                ctx = {"node_id": uid, "item": parent_item}
+                if any(stop(uid, ctx) for stop in stop_conditions):
+                    continue
+            worklist.append(uid)
+    return nodes, edges
+
+
 class DAGTracer:
     """
     Single DAG tracer. One traversal engine: traverse(start_nodes, direction, stop_conditions, filters).
@@ -326,6 +371,31 @@ class DAGTracer:
         # single-root traversals (e.g. one call per expired raw material) cheap instead
         # of re-querying the whole org's execution history on every call.
         self._graph_cache: dict[str, Any] | None = None
+
+    @traced("dag.backward_lineage")
+    def backward_lineage(self, start_nodes: list[UUID]) -> tuple[set[UUID], list[dict[str, str]]]:
+        """Unfiltered upstream IDs and links for evidence that needs no display fields.
+
+        Both sides are scoped independently. An input UUID in step JSON is not
+        evidence of ownership. Only inventory rows visible to this org can be roots
+        or parents. Nothing persists past this call.
+        """
+        items = {
+            item.id: item
+            for item in self.session.query(InventoryItem.id, InventoryItem.source_execution_step_id).filter(
+                InventoryItem.org_id == self.org_id
+            )
+        }
+        roots = {node for node in start_nodes if node in items}
+        if not roots:
+            return set(), []
+        steps = {
+            step.id: step
+            for step in self.session.query(
+                ExecutionStep.id, ExecutionStep.execution_id, ExecutionStep.actual_inputs
+            ).filter(ExecutionStep.org_id == self.org_id)
+        }
+        return _walk_backward(roots, items, steps, [], use_bfs=False)
 
     @traced("dag.traverse", attributes_fn=_traverse_span_attrs)
     def traverse(
@@ -498,42 +568,9 @@ class DAGTracer:
                             continue
                         worklist.append(child_id)
         else:
-            for nid in node_ids:
-                item_orm_by_id[nid] = items_by_id.get(nid)
-            worklist = deque(node_ids)
-            while worklist:
-                nid = worklist.popleft() if use_bfs else worklist.pop()
-                if nid in visited_node_ids:
-                    continue
-                visited_node_ids.add(nid)
-                collected_node_ids.add(nid)
-                item = items_by_id.get(nid)
-                if item:
-                    item_orm_by_id[nid] = item
-                if not item or not item.source_execution_step_id:
-                    continue
-                step = steps_by_id.get(item.source_execution_step_id)
-                if not step or not step.actual_inputs:
-                    continue
-                exec_id_str = str(step.execution_id) if step.execution_id else ""
-                for inp in step.actual_inputs:
-                    inp_id = inp.get("inventory_item_id")
-                    if not inp_id:
-                        continue
-                    try:
-                        uid = UUID(str(inp_id))
-                    except (ValueError, TypeError):
-                        continue
-                    parent_item = items_by_id.get(uid)
-                    if not parent_item:
-                        continue
-                    item_orm_by_id[uid] = parent_item
-                    collected_edges.append({"from_id": str(uid), "to_id": str(nid), "execution_id": exec_id_str})
-                    collected_node_ids.add(uid)
-                    ctx = {"node_id": uid, "item": parent_item}
-                    if any(stop(uid, ctx) for stop in stop_conditions):
-                        continue
-                    worklist.append(uid)
+            collected_node_ids, collected_edges = _walk_backward(
+                node_ids, items_by_id, steps_by_id, stop_conditions, use_bfs
+            )
 
         # Load all collected items and enrich
         all_ids = collected_node_ids

@@ -710,9 +710,10 @@ def update_invoice(invoice_id: str):
         return jsonify({"error": "Invoice not found"}), 404
     data = read_json(ServicePayload).model_dump()
     org_id = UUID(g.org_id)
+    can_approve = has_permission(g.current_user, "sales.invoice.approve")
 
     def action(svc):
-        invoice, summary = svc.update(org_id, invoice_uuid, data, _actor())
+        invoice, summary = svc.update(org_id, invoice_uuid, data, _actor(), can_approve=can_approve)
         return {**_bize_invoice_body(invoice), "matching": summary}
 
     return _bize_invoice_call(action)
@@ -1425,7 +1426,14 @@ def get_matching_candidates():
     if output_id is None:
         return jsonify({"error": "source_output_id is required"}), 400
     try:
-        batches = _traceability().lot_candidates(UUID(g.org_id), output_id, site_id=request.args.get("site_id"))
+        # For one sale line, its batches also offer the units choosing again frees (Change batch).
+        batches = _traceability().lot_candidates(
+            UUID(g.org_id),
+            output_id,
+            site_id=request.args.get("site_id"),
+            invoice_id=(request.args.get("invoice_id") or "").strip() or None,
+            line_key=(request.args.get("line_key") or "").strip() or None,
+        )
     except ValueError as error:
         db_session.rollback()
         return jsonify({"error": str(error)}), 400
@@ -1461,7 +1469,7 @@ def confirm_matching_line():
 @requires_permission("inventory.adjust")
 def assign_matching_line():
     from app.features.crm.services import bize_invoices
-    from app.features.crm.services.sales_traceability_service import ReturnedSaleLineError
+    from app.features.crm.services.sales_traceability_service import ReturnedSaleLineError, SaleLinesChangedError
     from app.features.xero_sync.services.org_lock import take_org_transaction_lock
 
     data = read_json(AssignMatchingLineInput).model_dump(mode="json", exclude_unset=True)
@@ -1476,7 +1484,10 @@ def assign_matching_line():
             UUID(g.org_id), invoice_id, line_key, data.get("picks") or [], site_id=data.get("site_id")
         )
         db_session.commit()
-    except ReturnedSaleLineError as e:
+    except (
+        ReturnedSaleLineError,
+        SaleLinesChangedError,
+    ) as e:  # a returned Biz-E line, or a line another writer changed meanwhile (retryable)
         db_session.rollback()
         return jsonify({"error": str(e)}), 409
     except ValueError as e:

@@ -164,7 +164,7 @@ Use when a test fails, a build breaks, or an adversarial case lands.
 
 **File ownership.** One writer per file at a time. `files_touched` in the current handoff is the lock list: the agent named in `to:` owns those files until it hands back; the other agent must not edit them, including via `sed`, formatters, or "quick fixes". If you genuinely need a locked file, message the owner and wait for an explicit release.
 
-This is the pane-level form of a rule that governs every execution mode: **one writer per worktree** (`.agents/verification-chain.md` §6). Panes, tabs, and in-process subagents all share one checkout, and none of them can see another's uncommitted edits. Two writers converging on the same file fail *silently* — both report success and the last write wins. When you have no handoff file to act as the lock list (chain stages don't), the substitute is the one in that section: never run two write-access stages at once.
+This is the pane-level form of a rule that governs every execution mode: **one writer per worktree** (`.agents/verification-chain.md` §6). Panes, tabs, and in-process subagents all share one checkout, and none of them can see another's uncommitted edits. Two writers converging on the same file fail *silently* — both report success and the last write wins. When you have no handoff file to act as the lock list (chain stages don't), the substitute is the one in that section: run every writer alone.
 
 **Git is the transport for code.** Share code through the working tree and commits, never by pasting code into the partner's pane. Pane messages carry pointers and short status, nothing else.
 
@@ -228,9 +228,10 @@ a tab or pane ID from sidebar order, per §0.
 ### 7.3 Permissions encode the fresh-eyes principle
 
 A grader that can edit the code it grades is not an independent grader. The routing table
-gives every grader `access: read`, which becomes `--permission-mode auto` (Claude) or
-`--sandbox read-only` (Codex), and `agent_launch.py --check` **fails** if a grader is ever
-given write access. The principle is enforced by the launcher, not by the grader's goodwill.
+gives every grader `access: read`, and `agent_launch.py --check` **fails** if a grader is
+ever given write access. For Claude that withholds the edit tools. Codex runs with `--yolo`,
+so there it is only an instruction: put the read-only line in the prompt and check
+`git status` afterwards (`.agents/verification-chain.md` §3).
 
 ### 7.4 Blocking vs advisory
 
@@ -243,13 +244,8 @@ the MR gate.
 ### 7.5 Quota, not cost, is the constraint
 
 Tab agents draw on the same subscription as the session that spawned them. Eight tabs in
-parallel do not buy capacity; they burn the window eight times faster. Keep the chain
-**serial**, parallelising only the groups declared in `.agents/model-routing.json` →
-`concurrency.parallel_groups` (today: `security-audit ∥ e2e-playwright`) — quota is only
-half the reason, the other half being that tabs share one worktree and may not contain two
-writers (`.agents/verification-chain.md` §6). Codex stages are the exception worth leaning on:
-they spend a *different* pool, so routing graders there genuinely relieves pressure rather
-than moving it.
+parallel do not buy capacity; they burn the window eight times faster. Run every writer alone. Only declared read-only groups may overlap
+(`.agents/verification-chain.md` §6).
 
 ## 8. Quick reference
 

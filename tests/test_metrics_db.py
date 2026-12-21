@@ -203,3 +203,16 @@ def test_page_load_audit_reports_database_outage_without_spooling(outage):
     with pytest.raises(metrics_db.MetricsDBUnavailableError):
         metrics_db.record_page_load([sample])
     assert not outage.exists()
+
+
+def test_ttu_summary_keeps_failures_out_of_percentiles():
+    sample = {"route": "/core", "cache": "cold"}
+    rows = [{**sample, "ttu_ms": t, "ttu_status": "ready"} for t in (3100, 100, 2000, 300)]
+    rows += [{**sample, "ttu_ms": None, "ttu_status": "timeout"}, {**sample, "ttu_status": "error"}, sample]
+    rows.append({**sample, "cache": "warm", "ttu_status": "error"})
+    summary = metrics_db.summarize_page_load(rows)
+    cold = summary["/core", "cold"]
+    assert cold["ttu_status_counts"] == {"ready": 4, "error": 1, "timeout": 1, "unmeasured": 1}
+    assert (cold["ttu_ms"], cold["ttu_p75_ms"], cold["ttu_p95_ms"]) == (1150, 2000, 3100)
+    assert cold["ttu_over_2s"] == 1
+    assert summary["/core", "warm"]["ttu_ms"] is None

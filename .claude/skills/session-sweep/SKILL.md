@@ -44,10 +44,9 @@ small number of well-evidenced, low-risk instruction changes, and open one MR.
 ## A0. Work only in the worktree you were given
 
 `scripts/session_sweep_watch.py` already created it, off a fresh `origin/main`, and passed
-it as your `--cd` — so it is already your working directory and, under
-`--sandbox workspace-write`, the only place you can write. That is structural, not a rule
-you are being asked to follow: the sandbox root *is* the worktree, so an author run
-physically cannot write into `main` or into another skill's checkout.
+it as your `--cd` — so it is already your working directory. You run without a sandbox, so
+nothing stops a write elsewhere: never write into the main checkout or another skill's
+worktree.
 
 Do not create another worktree. Do not `cd` out of this one.
 

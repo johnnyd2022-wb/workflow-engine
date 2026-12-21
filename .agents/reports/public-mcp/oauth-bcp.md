@@ -62,7 +62,7 @@ are in `tests/mcp_oauth/` (`test_oauth_bcp.py` is new in 8.2h).
 2. **Protected-resource metadata path.** For a resource with a path (`…/mcp`), clients fall back to
    `/.well-known/oauth-protected-resource/mcp` before the root one when no `resource_metadata` is given.
    8.2c should serve both.
-3. **`scope` in the MCP server's 401 challenge** (SHOULD): add `scope="bize.read"` next to `resource_metadata`.
+3. **`scope` in the MCP server's 401 challenge** (SHOULD): add `scope="bize.read"` next to `resource_metadata`. → fixed by findings-sweep 2026-12-15.
 4. `append_query` keeps a registered redirect URI's own query; a URI that already carries `code`, `state` or
    `iss` would duplicate them. Only the registrant can cause it, so it harms only itself. Left.
 

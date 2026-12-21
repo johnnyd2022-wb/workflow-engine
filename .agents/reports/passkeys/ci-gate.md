@@ -53,8 +53,9 @@ Ways to close it (each is a CI change; the caller or the human decides):
 - `app/features/passkeys/routes/login_routes.py:51` and `:86`: `nosemgrep: route-missing-requires-auth`. These are
   the pre-session second-factor routes. They are PUBLIC in POLICY, gated on the pending 2FA sign-in, and
   rate-limited on the pending account. This matches the precedent at `app/features/google_sign_in/routes.py:93`.
+  → resolved in the passkeys MR: a note, nothing owed; each suppression still carries its reason (now `login_routes.py:65`, `:101`, `:160`, `:189`) (verified 2026-12-18 by findings-sweep)
 - `app/features/passkeys/frontend/static/passkeys.js:81`: `nosemgrep: raw-fetch-post`. I checked that the call sends
-  `X-CSRFToken` in its headers (line 87).
+  `X-CSRFToken` in its headers (line 87). → resolved in the passkeys MR: a note, nothing owed; the header is still sent at `passkeys.js:87` (verified 2026-12-18 by findings-sweep)
 
 security-audit F1 recommended these suppressions and each one carries a reason. ci-gate rule 6 still requires each
 suppression to be listed, with its reason, in the MR description. merge-request must carry them over.
