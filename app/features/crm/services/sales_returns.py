@@ -171,23 +171,26 @@ def _sale_line_for(session: Session, org_id: UUID, note: XeroCreditNote, mapping
             "record the rest separately"
         )
     if _voided_sale_put_back(session, org_id, invoice_ids, mapping):
-        # wb XERO-VOID-FIRST-RETURN: the void already put every unit of this sale back into its
-        # batch. Recording these goods as a lot of their own would count them twice.
+        # wb XERO-VOID-FIRST-RETURN: every unit this sale took is back already (by the void, or by
+        # returns before it). Recording these goods as a lot of their own would count them twice.
         raise ReturnConflictError(
-            "The credited invoice was voided in Xero, so everything it sold is already back in stock. "
+            "The credited invoice was voided in Xero, so everything it sold is already accounted for: "
+            "put back by the void or returned earlier. "
             "If some came back damaged or broken, hold or write off those units in their batch instead."
         )
     return None
 
 
 def _voided_sale_put_back(session: Session, org_id: UUID, invoice_ids: list[str], mapping: ProductMapping) -> bool:
-    """Did voiding one of these invoices put this product's sold units back into stock?
+    """Did one of these invoices, now voided, sell this product out of Biz-E stock?
 
-    Read after the sale lines are locked, so a void committed while this waited is seen. A void
-    restores stock through ``reverse_final_product_fifo_consumption``, which records a
-    ``sales_fifo_reversal`` event on the batch, referenced ``xero:<invoice>:<line>``. A voided
-    sale that never took Biz-E stock (unmatched, or before go-live) has none: its goods coming
-    back are new stock, as for any sale whose line isn't known.
+    If so, every unit it sold is accounted for already: put back by the void, or by a return
+    recorded before it. A sale that took stock leaves a stock event referenced
+    ``xero:<invoice>:<line>`` on its batch (taken by FIFO or by hand, or put back), and that
+    record stays when the void deletes the sale lines, even when everything had come back and the
+    void put nothing back (Codex on !872). Read after the sale lines are locked, so a void
+    committed while this waited is seen. A voided sale that never took Biz-E stock (unmatched,
+    or before go-live) has no such event: its goods coming back are new stock.
     """
     from app.core.db.models.entity_event import EntityEvent
 
@@ -206,7 +209,9 @@ def _voided_sale_put_back(session: Session, org_id: UUID, invoice_ids: list[str]
         EntityEvent.org_id == org_id,
         EntityEvent.entity_type == "inventory_item",
         EntityEvent.event_type == "inventory_item.quantity_adjusted",
-        EntityEvent.payload["reason"].astext == "sales_fifo_reversal",
+        EntityEvent.payload["reason"].astext.in_(
+            ("sales_fifo_consumption", "sales_manual_allocation", "sales_fifo_reversal")
+        ),
         or_(*(reference.like(f"xero:{_like_literal(invoice_id)}:%", escape="\\") for invoice_id in voided)),
     )
     if mapping.biz_e_source_output_id is not None:

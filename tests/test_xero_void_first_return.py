@@ -139,3 +139,22 @@ def test_a_voided_sale_that_never_took_stock_still_records_its_return(db, org, m
     db.commit()
     assert ret.resulting_lot_id != lot_id
     assert _lots(db, org.id) == {lot_id: Decimal("10"), ret.resulting_lot_id: Decimal("2")}
+
+
+def test_a_fully_returned_sale_voided_later_refuses_another_return(db, org, monkeypatch):
+    """Codex on !872: all 6 came back before the void, so the void put nothing back (no reversal).
+    The sale still took Biz-E stock, so a later credit-note return would add 2 that never left."""
+    _connect(db, org.id)
+    (lot_id,) = void_after._batches(db, org.id, 10)
+    void_after._sync(db, org.id, monkeypatch, void_after._xero_sale("AUTHORISED", 6))
+    allocation = void_after._allocations(db, org.id)[lot_id]
+    void_after._return(db, org.id, allocation.id, "resaleable", "6")
+    void_after._sync(db, org.id, monkeypatch, void_after._xero_sale("VOIDED", 6))
+    assert _lots(db, org.id) == {lot_id: Decimal("10")}
+    line = _credit_note(db, org.id)
+
+    with pytest.raises(sales_returns.ReturnConflictError, match="voided"):
+        _record(db, org.id, line)
+    db.rollback()
+    assert _lots(db, org.id) == {lot_id: Decimal("10")}
+    assert db.query(SalesReturn).filter(SalesReturn.org_id == org.id).count() == 1
