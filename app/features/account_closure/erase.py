@@ -69,6 +69,8 @@ def foreign_links(session, metadata: MetaData, org_id: UUID) -> dict[str, int]:
     # Locked first, so nobody links a new row to one of these before they go.
     for table in parents.values():
         doomed = select(literal(1)).select_from(table).where(_owner(table) == org_id).with_for_update().subquery()
+        # One lock per table, not per row.
+        # nosemgrep: sqlalchemy-query-in-for-loop
         session.execute(select(func.count()).select_from(doomed))
     if not links:
         return {}
@@ -107,6 +109,8 @@ def delete_org(session, org_id: UUID) -> dict[str, int]:
         for table in blocked:
             try:
                 with session.begin_nested():
+                    # One delete per table, not per row.
+                    # nosemgrep: sqlalchemy-query-in-for-loop
                     session.execute(table.delete().where(table.c.org_id == org_id))
             except IntegrityError:
                 postponed.append(table)

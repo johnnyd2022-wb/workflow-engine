@@ -83,7 +83,7 @@ def close_org(db: Session, user: User, *, confirm_name: str | None, second_facto
         raise ClosureError(403, "second_factor_required", "Confirm it's you with your authenticator code or passkey.")
     org_id = user.org_id
     with unscoped():
-        org = db.query(Organisation).filter(Organisation.id == org_id).with_for_update().one()
+        org = db.query(Organisation).filter(Organisation.id == org_id).populate_existing().with_for_update().one()
     if org.status == OrganisationStatus.CLOSING:
         db.rollback()
         raise ClosureError(409, "already_closing", "This account is already closed.")
@@ -197,7 +197,7 @@ def reopen_org(db: Session, user: User) -> OrgClosure:
     if not can_close(user):
         raise ClosureError(403, "forbidden", "Only an administrator can reopen the account.")
     with unscoped():
-        org = db.query(Organisation).filter(Organisation.id == user.org_id).with_for_update().one()
+        org = db.query(Organisation).filter(Organisation.id == user.org_id).populate_existing().with_for_update().one()
     closure = open_closure(db, org.id)
     if org.status != OrganisationStatus.CLOSING or closure is None:
         db.rollback()
@@ -230,7 +230,9 @@ def _same_closure(closure, closure_id) -> bool:
 
 def cancel_closure(db: Session, org_id, *, actor: str, closure_id) -> OrgClosure:
     with unscoped():
-        org = db.query(Organisation).filter(Organisation.id == org_id).with_for_update().one_or_none()
+        org = (
+            db.query(Organisation).filter(Organisation.id == org_id).populate_existing().with_for_update().one_or_none()
+        )
         closure = open_closure(db, org_id)
         if org is None or org.status != OrganisationStatus.CLOSING or closure is None:
             db.rollback()
@@ -275,17 +277,21 @@ def erase_org(
     organisation that is CLOSING and past its grace period (or ``force``, staff on written request).
 
     ``force`` must name the closure staff confirmed and the name they typed. Both are checked against
-    the rows locked here, so a confirmation for an earlier closure can never erase a later one.
+    the rows locked here, so a confirmation for an earlier closure can never erase a later one. The locked
+    reads use ``populate_existing``: a lock alone leaves an object this session already loaded as it was.
     """
     org_id = UUID(str(org_id))
     with unscoped():
         closure = (
             db.query(OrgClosure)
             .filter(OrgClosure.org_id == org_id, OrgClosure.status == "closing")
+            .populate_existing()
             .with_for_update()
             .one_or_none()
         )
-        org = db.query(Organisation).filter(Organisation.id == org_id).with_for_update().one_or_none()
+        org = (
+            db.query(Organisation).filter(Organisation.id == org_id).populate_existing().with_for_update().one_or_none()
+        )
         if closure is None or org is None or org.status != OrganisationStatus.CLOSING:
             db.rollback()
             raise ClosureError(409, "not_closing", "Only a closing organisation can be erased.")

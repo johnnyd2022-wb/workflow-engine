@@ -595,3 +595,30 @@ def test_ac13_erase_checks_the_name_under_lock_not_only_on_the_form(world, db):
     with pytest.raises(service.ClosureError):
         service.erase_org(db, world.org_id, actor="staff", force=True)  # no confirmation at all
     assert _status(db, world.org_id) == OrganisationStatus.CLOSING
+
+
+def test_ac13_erase_reads_the_name_fresh_under_the_lock(world, db, monkeypatch):
+    """Review !878: the staff session had already loaded the organisation when it was renamed elsewhere.
+    Locking the row does not refresh a loaded object, so the old name still matched."""
+    from app.core.db import SessionLocal
+
+    _close(_sign_in(world, world.admin), world)
+    closure_id = _open_closure_id(db, world.org_id)
+    real = ops.get_organisation
+    deleted = []
+    monkeypatch.setattr(service, "delete_org", lambda *args: deleted.append(args) or {})
+
+    def loaded_then_renamed(session, org_id):
+        org = real(session, org_id)
+        assert org.name == world.org_name
+        with unscoped(), SessionLocal() as other:
+            other.query(Organisation).filter(Organisation.id == world.org_id).update({"name": "Renamed since"})
+            other.commit()
+        return org
+
+    monkeypatch.setattr(ops, "get_organisation", loaded_then_renamed)
+    with pytest.raises(ops.AdminOperationError, match="changed since the page was opened"):
+        ops.erase_organisation(db, world.org_id, closure_id, world.org_name, actor="staff@example.test")
+    db.rollback()
+    assert deleted == []
+    assert _status(db, world.org_id) == OrganisationStatus.CLOSING
