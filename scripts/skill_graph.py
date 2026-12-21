@@ -89,6 +89,7 @@ ROOTS = {
     "business-operator",
     "bize-product-manager",
     "calendar-planner",
+    "call-list-builder",
     "community-triage",
     "competitor-watch",
     "compliance-project-assistant",
