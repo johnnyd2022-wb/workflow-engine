@@ -109,6 +109,12 @@ def _sign_in_with_password(page: Page, person: dict) -> None:
 
 
 def _sign_out(page: Page) -> None:
+    # Sign out on the server first. Clearing cookies alone raced the page's own requests: one still
+    # in flight set the session cookie again as it finished, so "/" went straight back to the
+    # dashboard and there was no Sign In button (failed twice in CI on !873). Logout revokes the
+    # session (FLAKE-LOGOUT-E2E), so a cookie set back afterwards signs no one in.
+    page.goto("about:blank")
+    assert page.request.post("/auth/logout").status == 200
     page.context.clear_cookies()
 
 
