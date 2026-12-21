@@ -211,6 +211,48 @@ def test_ac5_xero_is_revoked_at_xero_and_the_token_deleted(world, db, monkeypatc
         assert db.query(XeroOAuthToken).filter(XeroOAuthToken.org_id == world.org_id).count() == 0
 
 
+@pytest.mark.parametrize("with_active", [False, True], ids=["pending_only", "active_and_pending"])
+def test_ac5_a_pending_xero_selection_is_revoked_and_deleted_too(world, db, monkeypatch, with_active):
+    """A first connection to several Xero organisations parks its credentials as a pending selection
+    before any connection exists (review !878): those are revoked at Xero and deleted as well."""
+    from app.features.crm.models.xero_oauth_token import XeroOAuthToken
+    from app.features.crm.models.xero_pending_connection import XeroPendingConnection
+    from app.features.crm.services.xero_oauth_service import XERO_REVOKE_URL, XeroOAuthService
+
+    with tenant_scope(world.org_id):
+        service = XeroOAuthService(db)
+        if with_active:
+            service.store_tokens(
+                world.org_id,
+                {"access_token": "access", "refresh_token": "active-refresh", "expires_in": 1800},
+                {"id": "conn", "tenantId": f"tenant-{uuid4().hex[:6]}", "tenantName": "Books"},
+            )
+        service.stage_selection(
+            world.org_id,
+            world.admin.id,
+            {"access_token": "pending-access", "refresh_token": "pending-refresh", "expires_in": 1800},
+            [{"id": "c1", "tenantId": "t1"}, {"id": "c2", "tenantId": "t2"}],
+        )
+    calls = []
+
+    def fake_post(url, data=None, **kwargs):
+        calls.append((url, data))
+        return type("Resp", (), {"status_code": 200})()
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    resp = _close(_sign_in(world, world.admin), world)
+    assert resp.status_code == 200, resp.data
+    body = resp.get_json()
+
+    revoked = [d["token"] for u, d in calls if u == XERO_REVOKE_URL]
+    assert revoked == (["active-refresh", "pending-refresh"] if with_active else ["pending-refresh"])
+    assert body["xero_disconnected"] is True
+    db.expire_all()
+    with unscoped():
+        for model in (XeroOAuthToken, XeroPendingConnection):
+            assert db.query(model).filter(model.org_id == world.org_id).count() == 0, model.__name__
+
+
 def test_ac5_assistant_grants_invites_and_remembered_devices_are_revoked(world, db):
     from app.features.mcp_oauth.models import OAuthClient, OAuthGrant, OAuthToken
     from tests.mcp_oauth.support import make_client, mint_grant

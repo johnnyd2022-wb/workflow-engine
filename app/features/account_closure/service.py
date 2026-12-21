@@ -147,15 +147,20 @@ def _revoke_portal_access(db: Session, org_id, now) -> None:
 
 
 def _disconnect_xero(db: Session, org_id) -> bool:
-    """Revoke the refresh token at Xero and delete the stored token. True when there was one."""
+    """Revoke at Xero every refresh token Biz-E holds (the active connection's and any pending first-time
+    selection's), then delete both locally. True when there was either."""
     try:
         from app.features.crm.models.xero_oauth_token import XeroOAuthToken
+        from app.features.crm.models.xero_pending_connection import XeroPendingConnection
         from app.features.crm.services.xero_oauth_service import XeroOAuthService
     except ImportError:  # Sales is an optional area
         return False
     try:
         with tenant_scope(org_id):
-            had = db.query(XeroOAuthToken.id).filter(XeroOAuthToken.org_id == org_id).first() is not None
+            had = any(
+                db.query(model.id).filter(model.org_id == org_id).first() is not None
+                for model in (XeroOAuthToken, XeroPendingConnection)
+            )
             if not had:
                 return False
             XeroOAuthService(db).disconnect(org_id)  # posts the revocation to Xero, then invalidates
