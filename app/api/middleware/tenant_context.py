@@ -15,6 +15,7 @@ from flask import abort, current_app, g, jsonify, request, session
 from werkzeug.exceptions import HTTPException
 
 from app.core.db import db_session
+from app.core.db.models.organisation import OrganisationStatus
 from app.core.db.repositories.organisation_repo import OrganisationRepository
 from app.core.security.auth_service import session_stamp
 from app.core.security.tenant_scope import activate_request_org_id, clear_request_org_id, unscoped
@@ -254,6 +255,15 @@ def setup_tenant_context(app):
             g.org_name = getattr(org, "name", None)
             g.org_status = getattr(org, "status", None).value if getattr(org, "status", None) else None
             g.auth_via = "session"
+
+            # ACCOUNT-CLOSE: a closing organisation lets only its admins in, and only to reopen it,
+            # read its status or download the export, until the grace period ends.
+            if org.status == OrganisationStatus.CLOSING:
+                from app.features.account_closure.routes import closing_gate
+
+                gated = closing_gate(user, org)
+                if gated is not None:
+                    return gated
 
             # Optional: cache lightweight primitives in session for performance
             # CRITICAL: Only cache safe, non-sensitive data (no passwords, tokens, or secrets)

@@ -6014,6 +6014,287 @@
         }
       }
     },
+    "/api/core/account/close": {
+      "post": {
+        "description": "For an administrator with two-factor authentication on. Everyone is signed out, and the organisation's data is erased when the grace period ends unless an administrator reopens it first.",
+        "operationId": "account_closure_close_account",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "confirm_name": {
+                    "description": "The organisation's name exactly as shown.",
+                    "maxLength": 300,
+                    "type": "string"
+                  },
+                  "credential": {
+                    "description": "A passkey answer to the options request.",
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "totp_code": {
+                    "description": "A current code from the authenticator app.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "confirm_name"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "assistant_grants_revoked": {
+                      "type": "integer"
+                    },
+                    "closed": {
+                      "type": "boolean"
+                    },
+                    "grace_until": {
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "xero_disconnected": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "closed",
+                    "grace_until",
+                    "xero_disconnected",
+                    "assistant_grants_revoked"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The account is closed and this browser is signed out."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Close the organisation's account",
+        "tags": [
+          "platform"
+        ],
+        "x-bize": {
+          "domain": "platform",
+          "mcp": false,
+          "permission": "settings.manage",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/core/account/close/passkey-options": {
+      "post": {
+        "operationId": "account_closure_passkey_options",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "options": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "options"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The options the browser passes to the passkey prompt. The answer goes in the close request."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Start a passkey check before closing the account",
+        "tags": [
+          "platform"
+        ],
+        "x-bize": {
+          "domain": "platform",
+          "mcp": false,
+          "permission": "settings.manage",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/core/account/closure": {
+      "get": {
+        "operationId": "account_closure_closure_status",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "can_manage": {
+                      "type": "boolean"
+                    },
+                    "closed_at": {
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "closed_by": {
+                      "type": "string"
+                    },
+                    "grace_until": {
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "org_name": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "org_name",
+                    "can_manage"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The closing dates and who closed it are there only while the account is closed."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Whether the account is closed, and until when it can be reopened",
+        "tags": [
+          "platform"
+        ],
+        "x-bize": {
+          "domain": "platform",
+          "mcp": false,
+          "permission": "signed_in",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/core/account/reopen": {
+      "post": {
+        "operationId": "account_closure_reopen",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "reopened": {
+                      "type": "boolean"
+                    },
+                    "reopened_at": {
+                      "format": "date-time",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "reopened",
+                    "reopened_at"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The account is open again."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Reopen a closed account during its grace period",
+        "tags": [
+          "platform"
+        ],
+        "x-bize": {
+          "domain": "platform",
+          "mcp": false,
+          "permission": "settings.manage",
+          "schema_status": "documented"
+        }
+      }
+    },
     "/api/core/attention": {
       "get": {
         "operationId": "attention_attention_items",

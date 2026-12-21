@@ -18,6 +18,13 @@ ENDPOINT_COVERAGE = {
     ("compliant.compliant_cca_transfers.get_destinations", "GET"): "blocked",
     ("compliant.compliant_cca_transfers.add_destination", "POST"): "blocked",
     ("compliant.compliant_cca_transfers.update_destination", "PUT"): "blocked",
+    # Closing the account (ACCOUNT-CLOSE): whole-organisation, administrators only.
+    ("account_closure.close_account", "POST"): "blocked",
+    ("account_closure.closed_page", "GET"): "blocked",
+    ("account_closure.closure_status", "GET"): "blocked",
+    ("account_closure.passkey_options", "POST"): "blocked",
+    ("account_closure.reopen", "POST"): "blocked",
+    ("account_closure.static", "GET"): "blocked",
     ("auth.accept_invite", "POST"): "blocked",
     ("auth.cancel_2fa", "POST"): "blocked",
     ("auth.change_password", "POST"): "blocked",
