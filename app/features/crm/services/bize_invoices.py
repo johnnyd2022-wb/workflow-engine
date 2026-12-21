@@ -74,6 +74,10 @@ class InvoiceNotFoundError(InvoiceError):
     status = 404
 
 
+class InvoiceForbiddenError(InvoiceError):
+    status = 403
+
+
 class InvoiceConflictError(InvoiceError):
     status = 409
 
@@ -474,14 +478,19 @@ class BizeInvoiceService:
             self.db.commit()
             return invoice
 
-    def update(self, org_id: UUID, invoice_id: UUID, data: dict, actor_id: UUID | None) -> tuple[XeroInvoice, dict]:
+    def update(
+        self, org_id: UUID, invoice_id: UUID, data: dict, actor_id: UUID | None, *, can_approve: bool
+    ) -> tuple[XeroInvoice, dict]:
         """Edit a draft or an approved invoice; a paid or void one is read-only (decision 3). On an
         approved invoice the lines whose product or quantity changed, and lines removed, give their
-        stock back and are matched again, under the org's sync lock as approving is."""
+        stock back and are matched again, under the org's sync lock as approving is. Editing an approved
+        invoice moves stock, so it needs ``can_approve`` (founder, 2026-12-22)."""
         from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 
         self._invoice(org_id, invoice_id)
         approved = self._invoice(org_id, invoice_id).status == "AUTHORISED"
+        if approved and not can_approve:
+            raise InvoiceForbiddenError("Only someone who can approve invoices can edit one that's been approved")
         if approved:
             self._take_sync_lock(org_id)
         invoice = self._invoice(org_id, invoice_id, lock=True)

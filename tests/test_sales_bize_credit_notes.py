@@ -137,6 +137,8 @@ def test_ac13_a_credit_note_takes_its_ex_gst_off_revenue_and_its_goods_come_back
     assert [(m["month"], m["total"]) for m in month] == [(today.strftime("%Y-%m"), "20.00")]
     basis = repo.revenue_basis(shop.org_id)
     assert (basis["total"], basis["without_customer"]["total"]) == ("20.00", "0.00")
+    # The Sales overview reads the same figures from its own query: the credit still has its customer.
+    assert repo.monthly_revenue_and_basis(shop.org_id)[1] == basis
     by_customer = repo.customer_product_breakdown(shop.org_id)
     assert [(r["contact_id"], r["total_revenue"]) for r in by_customer] == [(str(shop.contact.id), 20.0)]
     assert _invoice(shop, invoice)["amount_due"] == 23.0, "the credit comes off what is owed"
@@ -582,7 +584,8 @@ def test_recording_sales_drafts_credit_notes_and_approving_needs_invoice_approve
     assert recorder.post(f"{base}/approve").status_code == 403
     seller = user_client(db, flask_app, shop.org, role=UserRole.SALES)
     _approve(shop, note, client=seller)
-    assert recorder.post(f"{base}/void").status_code == 200, "voiding is sales.record, as for an invoice"
+    assert recorder.post(f"{base}/void").status_code == 403, "voiding needs invoice approve, as for an invoice"
+    assert seller.post(f"{base}/void").status_code == 200
     assert recorder.delete(f"/api/crm/credit-notes/{drafted['id']}").status_code == 200
 
 

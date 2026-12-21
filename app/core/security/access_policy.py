@@ -50,15 +50,15 @@ PERMISSIONS: dict[str, str] = {
     "sales.record": (
         "Add customers, notes and tasks; edit customer details; create draft invoices "
         "(with FIFO matching, an invoice authorised in Xero takes its stock off the oldest batches); "
-        "edit Biz-E invoices until paid, mark them paid and void them (editing an approved one "
-        "re-matches its stock); draft and void Biz-E credit notes"
+        "edit Biz-E drafts and mark approved invoices paid; draft Biz-E credit notes"
     ),
-    # Founder decision 7 (2026-12-16): approving a Biz-E invoice is its own permission. Granted to
-    # Admin, Staff and Sales for now (FOUNDER REVIEW REQUIRED on the MR); custom roles that hold
-    # sales.record get it by migration sales_nx_invoices_002.
+    # Founder decision 7 (2026-12-16, confirmed 2026-12-22): approving a Biz-E invoice is its own
+    # permission, for Admin and Sales, not Staff. Editing or voiding an approved one needs it too, as
+    # both move stock. Custom roles that hold sales.record get it by migration sales_nx_invoices_002.
     "sales.invoice.approve": (
         "Approve invoices issued in Biz-E: numbers them and, with FIFO matching, takes their stock off "
-        "the oldest batches; approve Biz-E credit notes against them"
+        "the oldest batches; edit approved ones until paid (re-matches their stock) and void them; "
+        "approve and void Biz-E credit notes"
     ),
     # SALES-PERM (2026-11-06, follows GL-S01): connecting Xero and syncing only bring in sales
     # Xero already holds, and a sync applies authorised ones to stock (GL-S01). Changing the
@@ -93,8 +93,9 @@ _ALL = frozenset(PERMISSIONS)
 ROLE_PERMISSIONS: dict[UserRole, frozenset[str]] = {
     UserRole.ADMIN: _ALL,
     # "Staff": exactly what a member could do before roles existed, i.e. everything except
-    # the routes that were already admin-only (compliance configuration, users, org).
-    UserRole.MEMBER: _ALL - {"users.manage", "settings.manage", "compliance.manage"},
+    # the routes that were already admin-only (compliance configuration, users, org). Approving a Biz-E
+    # invoice is for Admin and Sales (founder, 2026-12-22).
+    UserRole.MEMBER: _ALL - {"users.manage", "settings.manage", "compliance.manage", "sales.invoice.approve"},
     UserRole.PRODUCTION: frozenset(
         {
             "production.view",
@@ -133,7 +134,7 @@ ROLE_LABELS: dict[UserRole, str] = {
 
 ROLE_DESCRIPTIONS: dict[UserRole, str] = {
     UserRole.ADMIN: "Everything, including people, roles and settings.",
-    UserRole.MEMBER: "Everything except people, roles and compliance configuration.",
+    UserRole.MEMBER: "Everything except people, roles, compliance configuration and approving Biz-E invoices.",
     UserRole.PRODUCTION: "Record batches, steps, stock and floor checks. No sales or revenue.",
     UserRole.COMPLIANCE: "Run compliance; read-only production and stock. No sales or revenue.",
     UserRole.SALES: "Customers, invoices and finished stock on hand. No recipes or production.",
@@ -477,10 +478,10 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     # one, not left to crm.*: approving, editing an approved invoice and voiding move stock (GL-S01).
     ("crm.crm_api.get_invoice", _READ, "sales.view"),
     ("crm.crm_api.create_customer_invoice", None, "sales.record"),
-    ("crm.crm_api.update_invoice", None, "sales.record"),
+    ("crm.crm_api.update_invoice", None, "sales.record"),  # an approved one: approve, checked in the route
     ("crm.crm_api.delete_invoice", None, "sales.record"),
     ("crm.crm_api.approve_invoice", None, "sales.invoice.approve"),  # founder decision 7
-    ("crm.crm_api.void_invoice", None, "sales.record"),
+    ("crm.crm_api.void_invoice", None, "sales.invoice.approve"),  # founder, 2026-12-22
     ("crm.crm_api.mark_invoice_paid", None, "sales.record"),
     ("crm.crm_api.get_invoice_settings", _READ, "sales.view"),
     ("crm.crm_api.update_invoice_settings", None, "sales.manage"),
@@ -492,7 +493,7 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("crm.crm_api.update_credit_note", None, "sales.record"),
     ("crm.crm_api.delete_credit_note", None, "sales.record"),
     ("crm.crm_api.approve_credit_note", None, "sales.invoice.approve"),
-    ("crm.crm_api.void_credit_note", None, "sales.record"),
+    ("crm.crm_api.void_credit_note", None, "sales.invoice.approve"),  # founder, 2026-12-22
     ("tastings.*", _READ, "sales.view"),
     ("tastings.*", None, "sales.record"),
     ("crm.*", _READ, "sales.view"),
