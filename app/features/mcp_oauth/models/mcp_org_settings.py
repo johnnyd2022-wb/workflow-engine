@@ -22,6 +22,7 @@ class McpOrgSettings(TenantScoped, Base):
     # One row per organisation: the org id is the key.
     org_id = Column(UUID(as_uuid=True), ForeignKey("organisations.id", ondelete="CASCADE"), primary_key=True)
     enabled = Column(Boolean, nullable=False, default=False, server_default="false")
+    share_customer_contacts = Column(Boolean, nullable=False, default=False, server_default="false")
     # Retained for compatibility with older deployments. Current policy does not read this flag.
     allow_unverified_clients = Column(Boolean, nullable=False, default=False, server_default="false")
     updated_by_user_id = Column(UUID(as_uuid=True), nullable=True)

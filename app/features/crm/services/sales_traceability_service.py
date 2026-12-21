@@ -1445,8 +1445,13 @@ def append_sales_to_dag(
     db: Session,
     org_id: UUID,
     inventory_item_ids: set[str],
+    *,
+    contact_details: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Return terminal sale nodes and exact inventory-batch allocation edges.
+
+    ``contact_details`` adds each customer's email, phone and street address, for the signed-in Sourcemap
+    page's recall mode or assistants whose organisation opted in. Off by default.
 
     Sales are deliberately virtual DAG nodes: the persisted fact remains the durable
     ``SalesFifoAllocation`` row, while a grouped node represents the customer-facing
@@ -1537,9 +1542,6 @@ def append_sales_to_dag(
                     if contact
                     else None
                 ),
-                "customer_email": contact.email_address if contact else None,
-                "customer_phone": contact.phone_number if contact else None,
-                "customer_address": _contact_address(contact),
                 "item_code": line.item_code if line else None,
                 "xero_invoice_id": invoice_external_id,
                 "xero_line_key": line_key,
@@ -1553,6 +1555,12 @@ def append_sales_to_dag(
                 ),
             }
         )
+        if contact_details:
+            sale_nodes[-1].update(
+                customer_email=contact.email_address if contact else None,
+                customer_phone=contact.phone_number if contact else None,
+                customer_address=_contact_address(contact),
+            )
         for allocation in line_allocations:
             sale_edges.append(
                 {
