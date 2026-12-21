@@ -27,7 +27,7 @@ from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from uuid import UUID, uuid4
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.core.db.models.audit_log import AuditLog
@@ -40,7 +40,9 @@ from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from app.features.crm.models.sales_return import CONDITIONS, SalesReturn
 from app.features.crm.models.xero_credit_note import XeroCreditNote
 from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
+from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.services.sales_traceability_service import (
+    _SALE_STATUSES,
     SaleLinesChangedError,
     SalesTraceabilityService,
     lock_sale_lines_stably,
@@ -168,7 +170,60 @@ def _sale_line_for(session: Session, org_id: UUID, note: XeroCreditNote, mapping
             f"Only {most.normalize():f} can come back against one sale line on the credited invoice; "
             "record the rest separately"
         )
+    if _voided_sale_put_back(session, org_id, invoice_ids, mapping):
+        # wb XERO-VOID-FIRST-RETURN: the void already put every unit of this sale back into its
+        # batch. Recording these goods as a lot of their own would count them twice.
+        raise ReturnConflictError(
+            "The credited invoice was voided in Xero, so everything it sold is already back in stock. "
+            "If some came back damaged or broken, hold or write off those units in their batch instead."
+        )
     return None
+
+
+def _voided_sale_put_back(session: Session, org_id: UUID, invoice_ids: list[str], mapping: ProductMapping) -> bool:
+    """Did voiding one of these invoices put this product's sold units back into stock?
+
+    Read after the sale lines are locked, so a void committed while this waited is seen. A void
+    restores stock through ``reverse_final_product_fifo_consumption``, which records a
+    ``sales_fifo_reversal`` event on the batch, referenced ``xero:<invoice>:<line>``. A voided
+    sale that never took Biz-E stock (unmatched, or before go-live) has none: its goods coming
+    back are new stock, as for any sale whose line isn't known.
+    """
+    from app.core.db.models.entity_event import EntityEvent
+
+    voided = [
+        invoice_id
+        for (invoice_id,) in session.query(XeroInvoice.xero_invoice_id).filter(
+            XeroInvoice.org_id == org_id,
+            XeroInvoice.xero_invoice_id.in_(invoice_ids),
+            func.upper(func.coalesce(XeroInvoice.status, "")).notin_(_SALE_STATUSES),
+        )
+    ]
+    if not voided:
+        return False
+    reference = EntityEvent.payload["reference"].astext
+    query = session.query(EntityEvent.id).filter(
+        EntityEvent.org_id == org_id,
+        EntityEvent.entity_type == "inventory_item",
+        EntityEvent.event_type == "inventory_item.quantity_adjusted",
+        EntityEvent.payload["reason"].astext == "sales_fifo_reversal",
+        or_(*(reference.like(f"xero:{_like_literal(invoice_id)}:%", escape="\\") for invoice_id in voided)),
+    )
+    if mapping.biz_e_source_output_id is not None:
+        # This product by identity (wb NAMEID-FIFO): a batch made from the mapping's output.
+        query = query.filter(
+            EntityEvent.entity_id.in_(
+                session.query(InventoryItem.id).filter(
+                    InventoryItem.org_id == org_id,
+                    InventoryItem.source_output_id == mapping.biz_e_source_output_id,
+                )
+            )
+        )
+    return session.query(query.exists()).scalar()
+
+
+def _like_literal(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _place(session: Session, org_id: UUID, location_id: UUID | None, fallback: InventoryItem | None):
