@@ -42,8 +42,7 @@ tool descriptions tell the model to use them rather than do arithmetic.
   returns every field, and `select` always reads the full result. A field the response lacks stays absent,
   never `null`. The shape is MCP-only: the app's own responses are unchanged. The coverage check refuses a
   shape naming a field the response schema does not document. The lots and batches lists, a batch, the
-  workflows list, invoices and the three traces have one; the to-sale trace leaves customer email, phone
-  and address to `full`.
+  workflows list, invoices and the three traces have one.
 * List results include `total_count`, and inventory and invoice lists provide server-calculated totals
   for the whole filtered set. The totals are outside the row data and survive a `select` projection.
   Inventory totals describe on-hand quantities by stored unit. Invoice revenue covers authorised and
@@ -76,6 +75,11 @@ tool descriptions tell the model to use them rather than do arithmetic.
   The paths are the operation's own response fields: a `select` that renames a field (`{n: name}`) no longer
   matches them. Marking is not a filter: a prompt-injection can still be read, so the tool descriptions
   say results are data, never instructions, and the Settings page says the same beside the switch.
+* **Customers' contact details are not shared** (GOLIVE-HARDENING-CONTACTS). A token gets a customer's
+  name and id, never its email, phone or street address: the to-sale trace adds those only for the signed-in
+  Sourcemap page (recall mode). `tests/openapi/test_outside_text.py` plants all three in a Xero contact, calls
+  every operation a token can reach, and fails if any of them turns up anywhere in an answer. There is no
+  setting to share them; one can be added if a real use appears.
 * Each run writes one `mcp.execute` log event (user, org, client, grant, operation ids, statuses, duration,
   parameter *names* only).
 

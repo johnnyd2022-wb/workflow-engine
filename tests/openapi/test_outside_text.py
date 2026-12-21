@@ -213,7 +213,51 @@ def test_the_sweep_actually_reaches_the_xero_text(sweep):
         "crm_crm_api_get_org_invoices"
     ]
     assert "inventory_items[].supplier" in surfaced["core_list_inventory"]
-    assert {"all_items[].customer_name", "all_items[].customer_email"} <= surfaced["core_trace_inventory_to_sale_graph"]
+    assert "all_items[].customer_name" in surfaced["core_trace_inventory_to_sale_graph"]
+
+
+# GOLIVE-HARDENING-CONTACTS: a customer's email, phone and street address never reach the assistant. Names and
+# ids do (the assistant can say which customers bought a lot); the contact details stay on the Sourcemap page.
+CONTACT_DETAILS = {"contact_email", "contact_phone", "contact_address"}
+
+
+def test_no_token_response_carries_a_customer_email_phone_or_street_address(sweep):
+    """The boundary: every operation a token can reach, called on an org whose Xero contact has all three
+    planted, and none of the three turns up anywhere in any answer, under any field name."""
+    leaks = {
+        oid: {path: sorted(kinds & CONTACT_DETAILS) for path, kinds in found.items() if kinds & CONTACT_DETAILS}
+        for oid, (_status, found) in sweep.items()
+    }
+    leaks = {oid: paths for oid, paths in leaks.items() if paths}
+    assert not leaks, f"token responses carry customer contact details: {leaks}"
+
+
+def test_the_contact_details_are_planted_and_the_signed_in_page_still_gets_them(canary_world):
+    """Not a vacuous pass: the same trace, asked by the signed-in admin (the Sourcemap page's recall mode),
+    still returns the planted email, phone and address, and the token answer still names the customer."""
+    oid = "core_trace_inventory_to_sale_graph"
+    _oid, path, op = next(entry for entry in TOKEN_GETS if entry[0] == oid)
+    url, query = _url(canary_world, oid, path, op)
+    page = canary_world.session_client.get(url, query_string=query)
+    assert page.status_code == 200, page.data
+    found = markers_in(page.get_json())
+    assert {
+        "all_items[].customer_email": {"contact_email"},
+        "all_items[].customer_phone": {"contact_phone"},
+        "all_items[].customer_address": {"contact_address"},
+    }.items() <= found.items()
+
+    import app.app as app_module
+
+    patch = pytest.MonkeyPatch()
+    patch.setattr(rate_limit, "BEARER_REQUESTS_PER_MINUTE", 10_000_000)
+    try:
+        answer = _client(app_module.app).get(url, query_string=query, headers=canary_world.token_headers)
+    finally:
+        patch.undo()
+    sales = [item for item in answer.get_json()["all_items"] if item.get("node_type") == "sale"]
+    assert sales and all(item["customer_name"] and item["customer_id"] for item in sales)
+    assert not {"customer_email", "customer_phone", "customer_address"} & {key for item in sales for key in item}
 
 
 @pytest.mark.parametrize("oid,path,op", TOKEN_GETS, ids=[oid for oid, _p, _o in TOKEN_GETS])

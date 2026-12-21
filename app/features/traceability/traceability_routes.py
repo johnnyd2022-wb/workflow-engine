@@ -444,7 +444,11 @@ def register_routes(bp):
         }
         inventory_items = list(inventory_by_id.values())
         _hydrate_step_data(inventory_items, db_session, org_id)
-        sale_nodes, sale_edges = append_sales_to_dag(db_session, org_id, set(inventory_by_id))
+        # GOLIVE-HARDENING-CONTACTS: customers' email, phone and street address are for the signed-in page
+        # only; an assistant token gets names and ids.
+        sale_nodes, sale_edges = append_sales_to_dag(
+            db_session, org_id, set(inventory_by_id), contact_details=g.get("auth_via") == "session"
+        )
 
         return jsonify(
             {
