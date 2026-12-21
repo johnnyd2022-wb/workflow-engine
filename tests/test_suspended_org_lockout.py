@@ -150,6 +150,16 @@ def test_a_session_unused_during_the_suspension_stays_ended_after_reactivation(w
     assert member.get(SIGNED_IN_ONLY).status_code == 401
 
 
+def test_a_session_ends_however_the_org_came_to_be_suspended(world, db):
+    """The status alone shuts the door: no session bump needed (a soft delete, a script, a restore)."""
+    from app.core.db.repositories.organisation_repo import OrganisationRepository
+
+    member = _sign_in(world, world.member_email)
+    with unscoped():
+        assert OrganisationRepository(db).delete_org(world.org_id)  # sets SUSPENDED, bumps nothing
+    assert member.get(SIGNED_IN_ONLY).status_code == 401
+
+
 def test_live_updates_refuse_a_ticket_to_a_suspended_org(world, db):
     member = _sign_in(world, world.member_email)
     _suspend(db, world)
