@@ -35,9 +35,11 @@ import shutil
 import subprocess
 import sys
 import time
+from collections import Counter
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from math import ceil
 from pathlib import Path
 from statistics import median
 from typing import Any
@@ -704,6 +706,19 @@ def page_load_samples(run_id: int) -> list[dict[str, Any]]:
         ]
 
 
+def _readiness_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Nearest-rank tails. A failed or pre-TTU run is never a fast sample."""
+    status = Counter(row.get("ttu_status", "unmeasured") for row in rows)
+    times = sorted(row["ttu_ms"] for row in rows if row.get("ttu_status") == "ready" and row.get("ttu_ms") is not None)
+    return {
+        "ttu_status_counts": dict(status),
+        "ttu_ms": median(times) if times else None,
+        "ttu_p75_ms": times[ceil(0.75 * len(times)) - 1] if times else None,
+        "ttu_p95_ms": times[ceil(0.95 * len(times)) - 1] if times else None,
+        "ttu_over_2s": sum(t > 2000 for t in times),
+    }
+
+
 def summarize_page_load(samples: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for sample in samples:
@@ -712,6 +727,7 @@ def summarize_page_load(samples: list[dict[str, Any]]) -> dict[tuple[str, str], 
     return {
         group: {
             "sample_count": len(rows),
+            **_readiness_summary(rows),
             **{
                 metric: median(values)
                 if (values := [row[metric] for row in rows if row.get(metric) is not None])
@@ -1107,6 +1123,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("page-load-runs", help="list recent browser audit runs")
     samples = sub.add_parser("page-load-samples", help="show the samples for a browser audit run")
     samples.add_argument("run_id", type=int)
+    summary = sub.add_parser("page-load-summary", help="cold and warm TTU, failures and navigation metrics")
+    summary.add_argument("run_id", type=int)
     compare = sub.add_parser("page-load-compare", help="compare per-page cold and warm medians")
     compare.add_argument("before", type=int)
     compare.add_argument("after", type=int)
@@ -1115,11 +1133,17 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "page-load-runs":
             print(json.dumps(page_load_runs(), indent=2))
             return 0
-        if args.cmd == "page-load-samples":
+        if args.cmd in ("page-load-samples", "page-load-summary"):
             rows = page_load_samples(args.run_id)
             if not rows:
                 print(f"no page load samples for run {args.run_id}", file=sys.stderr)
                 return 1
+            if args.cmd == "page-load-summary":
+                rows = [
+                    {"route": path, "cache": cache, **values}
+                    for (path, cache), values in summarize_page_load(rows).items()
+                ]
+                rows.sort(key=lambda row: row["ttu_p75_ms"] or 0, reverse=True)
             print(json.dumps(rows, indent=2))
             return 0
         if args.cmd == "page-load-compare":
