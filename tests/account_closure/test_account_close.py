@@ -262,13 +262,18 @@ def test_ac5_customer_portal_sessions_and_invites_are_revoked(world, db):
             db, world.org_id, world.admin.id, customer.id, {"email": "second@example.test"}
         )
         db.commit()
-    pending_id = pending.id
+    pending_id, customer_id = pending.id, customer.id
     portal_auth.resolve_session(db, raw_session)  # works before closing
 
     _close(_sign_in(world, world.admin), world)
 
     with pytest.raises(OrderError):
         portal_auth.resolve_session(db, raw_session)
+    with pytest.raises(OrderError) as refused:  # and the portal refuses a new sign-in, generically
+        portal_auth.authenticate(
+            db, {"customer_id": str(customer_id), "email": "buyer@example.test", "password": "a-long-portal-password"}
+        )
+    assert refused.value.args[0] == portal_auth.SIGN_IN_FAILED
     db.expire_all()
     with unscoped():
         assert db.get(PortalInvite, pending_id).revoked_at is not None

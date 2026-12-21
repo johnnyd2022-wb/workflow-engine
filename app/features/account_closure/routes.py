@@ -70,6 +70,8 @@ def _second_factor_ok(db, user: User, data: CloseInput) -> bool:
             return False
         try:
             with tenant_scope(user.org_id):
+                # verify_authentication expects the account row held while the passkey's counter is checked.
+                db.refresh(user, with_for_update={"key_share": True})
                 passkey_service.verify_authentication(db, rp, user, challenge_id, credential_dict(data.credential))
             db.flush()
             return True
