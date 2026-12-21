@@ -66,6 +66,12 @@
   var items = [];
   var loadSeq = 0;
   var openGroups = {};
+  // A big stock list is drawn a screenful first, then the rest a batch per frame, so the
+  // first rows show without waiting for the layout of thousands. tableRun cancels the
+  // unfinished batches of an earlier draw when filters, sorting or data change.
+  var FIRST_ROWS = 100;
+  var BATCH_ROWS = 400;
+  var tableRun = 0;
   var state = {
     q: '', type: '', supplier: '', process: '', status: '',
     expFrom: '', expTo: '', purFrom: '', purTo: '', metaKey: '', metaText: '',
@@ -131,7 +137,12 @@
     return isNaN(n) ? 0 : n;
   }
   function onHand(item) { return qty(item) >= 0.0001; }
-  function fmtQty(n) { return Number(n).toLocaleString(undefined, { maximumFractionDigits: 4 }); }
+  // One formatter each, reused: toLocaleString/toLocaleDateString with options build a new
+  // Intl formatter on every call, which cost ~300 ms across a few thousand rows. Same output.
+  var QTY_FORMAT = new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 });
+  var DATE_FORMAT = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  var TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
+  function fmtQty(n) { return QTY_FORMAT.format(Number(n)); }
   function datePart(iso) { return iso && typeof iso === 'string' ? iso.slice(0, 10) : ''; }
   // A stored date is a calendar day, not an instant: build it in local time so it never
   // slips a day west of UTC.
@@ -143,13 +154,12 @@
   }
   function fmtDate(iso) {
     var d = localDate(iso);
-    return d ? d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+    return d ? DATE_FORMAT.format(d) : '';
   }
   function fmtDateTime(iso) {
     var d = iso ? new Date(iso) : null;
     if (!d || isNaN(d.getTime())) return '';
-    return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) + ', ' +
-      d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+    return DATE_FORMAT.format(d) + ', ' + TIME_FORMAT.format(d);
   }
   function daysToExpiry(item) {
     var d = localDate(item.expiry_date);
@@ -380,7 +390,7 @@
     tr.appendChild(cell('inv-cell-go', chevron('inv-icon inv-chevron inv-chevron--group')));
     tr.addEventListener('click', function () {
       openGroups[row.key] = !isOpen;
-      renderTable();
+      renderTable(row.key);
       var again = els.tbody.querySelector('[data-group-key="' + cssEscape(row.key) + '"] .inv-row__open');
       if (again) again.focus();
     });
@@ -554,7 +564,9 @@
     els.thead.replaceChildren(tr);
   }
 
-  function renderTable() {
+  /** Draw the list. throughKey: draw at least up to that group's row now (to focus it). */
+  function renderTable(throughKey) {
+    var run = ++tableRun;
     var all = scoped();
     var filtered = all.filter(function (item) { return passes(item); });
     var rows = buildRows(filtered);
@@ -582,13 +594,31 @@
       return;
     }
 
-    var fragment = document.createDocumentFragment();
-    rows.forEach(function (row) {
-      if (row.kind === 'lot') { fragment.appendChild(lotTr(row, false)); return; }
-      fragment.appendChild(groupTr(row));
-      if (openGroups[row.key]) row.members.forEach(function (member) { fragment.appendChild(lotTr(member, true)); });
-    });
-    els.tbody.replaceChildren(fragment);
+    var next = 0;
+    function batch(count) {
+      var fragment = document.createDocumentFragment();
+      var end = Math.min(rows.length, next + count);
+      for (; next < end; next++) {
+        var row = rows[next];
+        if (row.kind === 'lot') { fragment.appendChild(lotTr(row, false)); continue; }
+        fragment.appendChild(groupTr(row));
+        if (openGroups[row.key]) row.members.forEach(function (member) { fragment.appendChild(lotTr(member, true)); });
+      }
+      return fragment;
+    }
+    function more() {
+      if (run !== tableRun || !root.isConnected) return;
+      els.tbody.appendChild(batch(BATCH_ROWS));
+      if (next < rows.length) requestAnimationFrame(more);
+    }
+    var first = FIRST_ROWS;
+    if (throughKey) {
+      for (var i = 0; i < rows.length; i++) {
+        if (rows[i].key === throughKey) { first = Math.max(first, i + 1); break; }
+      }
+    }
+    els.tbody.replaceChildren(batch(first));
+    if (next < rows.length) requestAnimationFrame(more);
   }
 
   // ── Sites: the lens over everything above (GL-P07 A3) ───────────────────────────────
