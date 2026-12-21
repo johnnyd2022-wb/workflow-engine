@@ -9,7 +9,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "account_close_001"
-down_revision = "hub_product_001"
+down_revision = "merge_packsize_contacts_001"
 branch_labels = None
 depends_on = None
 
