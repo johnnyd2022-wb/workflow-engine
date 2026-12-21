@@ -37,7 +37,7 @@
       }
     },
     "sales_monthly_trend": {
-      "fingerprint": "13d9389e4baf6d0e45f363a3d509013d31a202d39ad1aaf5e3410ac197ba5cce",
+      "fingerprint": "9a91c505dcbd88cf71bbd2b1d17f32dc832e9fee13872ec22df27234393821e9",
       "reviewed": {
         "dispatch: .add(...) on an unknown receiver; app candidates that touch data: OperationalCaseEventRepository.add, OperationalCaseLinkRepository.add @ XeroInvoiceRepository._revenue_by": {
           "calls": [
@@ -59,7 +59,7 @@
       }
     },
     "sales_overview_analytics": {
-      "fingerprint": "5ad54447f4f324514a9651a023b2a7767d9ed09b60e2b7d85d2f380e0faea6ac",
+      "fingerprint": "206131b695d3b9e77a2d0abef8a285e2697a8a12e7988e491cfb9d9c77d05a71",
       "reviewed": {
         "dispatch: .add(...) on an unknown receiver; app candidates that touch data: OperationalCaseEventRepository.add, OperationalCaseLinkRepository.add @ CRMService._rank_product_rows": {
           "calls": [

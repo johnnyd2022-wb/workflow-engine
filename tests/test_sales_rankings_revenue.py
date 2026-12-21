@@ -470,3 +470,90 @@ def test_credit_without_subtotal_reduces_product_revenue_when_tax_is_known(db, o
     basis = repo.revenue_basis(org.id)
     assert (basis["total"], basis["ex_gst_unknown"]) == ("80.00", 0)
     assert repo.product_sales_summary(org.id)["total_revenue"] == 80.0
+
+
+def _old_overview_analytics(db, org_id, today):
+    """The Sales overview analytics as built before PERF-CRM-OVERVIEW: one call per figure."""
+    from app.features.crm.services.sales_overview import _month_starts
+
+    service = CRMService(db)
+    repo = service.invoice_repo
+    previous_start, month_start, next_start = _month_starts(today)
+    by_month = repo.monthly_revenue_between(org_id, previous_start, next_start)
+    current = by_month.get(month_start.strftime("%Y-%m"))
+    previous = by_month.get(previous_start.strftime("%Y-%m"))
+    top_products, unmapped_products, unmapped_products_count = service._top_mapped_products(org_id, limit=200)
+    return {
+        "current_month_revenue": current.revenue if current else None,
+        "current_month_invoice_count": current.invoice_count if current else 0,
+        "previous_month_revenue": previous.revenue if previous else None,
+        "outstanding": repo.outstanding_receivables(org_id),
+        "monthly_trend": sorted(repo.monthly_sales_totals(org_id, months=6), key=lambda row: row["month"] or ""),
+        "top_products": top_products,
+        "unmapped_products": unmapped_products,
+        "unmapped_products_count": unmapped_products_count,
+        "top_customers": repo.customer_sales_breakdown(org_id, top_n=200),
+        "product_sales_summary": repo.product_sales_summary(org_id),
+        "ranking_revenue": repo.revenue_basis(org_id),
+        "authorised_customer_count": repo.authorised_customer_count(org_id),
+        "contact_completeness": service.contact_repo.contact_completeness_for_org(org_id),
+        "top_customers_by_product": service._top_customers_by_product(org_id, limit=50),
+    }
+
+
+def _statements(db, fn):
+    from sqlalchemy import event
+
+    seen = []
+
+    def count(*_args):
+        seen.append(1)
+
+    engine = db.get_bind()
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        result = fn()
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
+    return result, len(seen)
+
+
+@pytest.mark.parametrize("today", [date(2026, 10, 20), date(2027, 1, 5)], ids=["october", "january"])
+def test_the_overview_reads_the_same_figures_in_fewer_queries(db, org, shop, today):
+    """PERF-CRM-OVERVIEW: the overview's analytics take every month, the trend and the all-time basis
+    from one invoice and credit-note pass, and read the matching rules once. Every figure must equal
+    the one-call-per-figure version, on data that exercises each bucket: nine months (more than the
+    trend's six), credit notes, a foreign-currency invoice, unknown ex GST, documents with no customer,
+    void and undated documents, and a sale after ``today``."""
+    from app.features.crm.services.sales_overview import sales_overview_analytics
+
+    gin = [("Wildflower Gin", 2, "230.00", "30.00")]
+    months = [date(2026, m, 12) for m in range(5, 13)] + [date(2027, 1, 3)]
+    for i, day in enumerate(months):
+        _invoice(db, org, shop["corner" if i % 2 else "harbour"], gin, inclusive=True, day=day)
+        _invoice(db, org, shop["harbour"], [("Freight", 1, "20.00", "3.00")], inclusive=False, day=day)
+    _credit(db, org, shop["corner"], "Wildflower Gin", "50.00", "7.50", day=date(2026, 10, 2))
+    _credit(db, org, shop["harbour"], "Wildflower Gin", "10.00", "1.50", day=date(2026, 9, 30), inclusive=True)
+    _invoice(db, org, shop["corner"], gin, inclusive=True, currency="AUD", day=date(2026, 10, 9))
+    unknown = _invoice(db, org, shop["corner"], gin, inclusive=True, day=date(2026, 9, 9))
+    unknown.sub_total = None
+    unknown.total_tax = None
+    orphan = _invoice(
+        db, org, shop["harbour"], [("Mystery tonic", 1, "40.00", "6.00")], inclusive=False, day=date(2026, 10, 3)
+    )
+    orphan.contact_id = None
+    stranger = XeroContact(org_id=org.id, xero_contact_id=f"c-{uuid4()}", xero_tenant_id="t", name="Gone")
+    _credit(db, org, stranger, "Wildflower Gin", "5.00", "0.75", day=date(2026, 10, 4))
+    _invoice(db, org, shop["corner"], gin, inclusive=True, status="VOIDED", day=date(2026, 10, 5))
+    _invoice(db, org, shop["corner"], gin, inclusive=True, day=None)
+    _invoice(db, org, shop["harbour"], gin, inclusive=True, day=date(2027, 3, 1))
+    db.commit()
+
+    old, old_queries = _statements(db, lambda: _old_overview_analytics(db, org.id, today))
+    new, new_queries = _statements(db, lambda: sales_overview_analytics.uncached(db, org.id, today=today))
+
+    assert new == old
+    assert new["ranking_revenue"]["without_customer"]["invoice_count"] == 1
+    assert new["ranking_revenue"]["not_converted"] == 1 and new["ranking_revenue"]["ex_gst_unknown"] == 1
+    assert len(new["monthly_trend"]) == 6
+    assert new_queries == old_queries - 6
