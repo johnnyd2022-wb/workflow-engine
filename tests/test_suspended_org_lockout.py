@@ -214,3 +214,105 @@ def test_the_contract_portal_is_shut_for_a_suspended_org(world, db):
     with unscoped():
         user = db.get(User, world.admin.id)
         assert user is not None  # nothing about the org's own people changed
+
+
+def _portal_invite(db, org_id, actor_id):
+    from app.features.contract_manufacturing.services import portal_auth
+    from app.features.contract_manufacturing.services.orders import ContractOrderService
+
+    with unscoped():
+        db.get(Organisation, org_id).contract_materials_enabled = True
+    db.commit()
+    with tenant_scope(org_id):
+        customer = ContractOrderService(db, org_id).save_customer({"name": f"Brand {uuid4().hex[:6]}"})
+        db.commit()
+        _invite, raw = portal_auth.issue_invite(db, org_id, actor_id, customer.id, {"email": "buyer@example.test"})
+        db.commit()
+    return raw
+
+
+def _accept(db, raw_invite):
+    from app.features.contract_manufacturing.services import portal_auth
+
+    _principal, raw_session = portal_auth.accept_invite(db, {"token": raw_invite, "password": "a-long-portal-password"})
+    return raw_session
+
+
+def test_a_portal_session_unused_during_the_suspension_stays_ended_after_reactivation(world, db):
+    from app.features.contract_manufacturing.services import portal_auth
+    from app.features.contract_manufacturing.services.orders import OrderError
+
+    other = OrganisationFactory()
+    db.commit()
+    other_id = other.id
+    try:
+        other_admin = UserFactory(org_id=other_id, email=f"susp-other-{uuid4().hex[:8]}@example.test")
+        db.commit()
+        mine = _accept(db, _portal_invite(db, world.org_id, world.admin.id))
+        theirs = _accept(db, _portal_invite(db, other_id, other_admin.id))
+        db.commit()
+
+        _suspend(db, world)
+        _reactivate(db, world)  # the browser made no request while suspended
+
+        with pytest.raises(OrderError) as refused:
+            portal_auth.resolve_session(db, mine)
+        assert refused.value.status == 401
+        db.rollback()
+        portal_auth.resolve_session(db, theirs)  # another organisation's portal is untouched
+    finally:
+        db.rollback()
+        purge_orgs(db, [other_id])
+
+
+def test_a_portal_invitation_cannot_be_accepted_while_suspended(world, db):
+    from app.features.contract_manufacturing.models.portal import PortalInvite, PortalPrincipal, PortalSession
+
+    raw = _portal_invite(db, world.org_id, world.admin.id)
+    _suspend(db, world)
+
+    client = _client(world.app)
+    resp = client.post("/portal/api/accept", json={"token": raw, "password": "a-long-portal-password"})
+    assert resp.status_code == 410, resp.data
+    assert "Set-Cookie" not in resp.headers or "portal" not in resp.headers["Set-Cookie"]
+    db.expire_all()
+    with unscoped():
+        assert db.query(PortalInvite).filter_by(org_id=world.org_id).one().consumed_at is None
+        assert db.query(PortalPrincipal).filter_by(org_id=world.org_id).count() == 0
+        assert db.query(PortalSession).filter_by(org_id=world.org_id).count() == 0
+
+    _reactivate(db, world)
+    assert _accept(db, raw)  # the unused invitation works once the business is open again
+
+
+def test_an_invitation_accepted_as_the_org_is_suspended_leaves_no_session_behind(world, db):
+    """The two race: whichever goes first, no portal session outlives the suspension."""
+    import threading
+
+    from app.core.db import SessionLocal
+    from app.features.contract_manufacturing.services import portal_auth
+    from app.features.contract_manufacturing.services.orders import OrderError
+
+    raw = _portal_invite(db, world.org_id, world.admin.id)
+    raw_session = _accept(db, raw)  # not committed yet
+    done = threading.Event()
+
+    def suspend():
+        other = SessionLocal()
+        try:
+            ops.set_organisation_status(other, world.org_id, OrganisationStatus.SUSPENDED, actor="test")
+            done.set()
+        finally:
+            other.close()
+
+    thread = threading.Thread(target=suspend)
+    thread.start()
+    assert not done.wait(1.0), "the suspension waits for the sign-in already under way"
+    db.commit()
+    thread.join(20)
+    assert done.is_set()
+
+    db.expire_all()
+    _reactivate(db, world)
+    with pytest.raises(OrderError):
+        portal_auth.resolve_session(db, raw_session)

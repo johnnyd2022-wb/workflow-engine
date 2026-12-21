@@ -119,6 +119,9 @@ def accept_invite(db, data):
         )
         if invite is None or invite.consumed_at or invite.revoked_at or invite.expires_at <= now:
             raise OrderError("Invitation is unavailable or has expired", 410)
+        if not org_access.org_is_open(org_access.org_status(db, invite.org_id, hold=True)):
+            # SUSPENDED-ORG-LOCKOUT: refused before anything is written, so the invitation stays unused.
+            raise OrderError("Invitation is unavailable or has expired", 410)
         customer = (
             db.query(ContractCustomer).filter_by(org_id=invite.org_id, id=invite.customer_id, is_active=True).first()
         )
@@ -176,7 +179,7 @@ def authenticate(db, data):
 
 def finish_authentication(db, principal, valid, now):
     """Both credentials use the same eligibility checks, lockout and portal-only session."""
-    if principal is not None and not org_access.org_is_open(org_access.org_status(db, principal.org_id)):
+    if principal is not None and not org_access.org_is_open(org_access.org_status(db, principal.org_id, hold=True)):
         # SUSPENDED-ORG-LOCKOUT: the same answer as any failed sign-in, and no session is made.
         raise OrderError(SIGN_IN_FAILED, 401)
     customer = (

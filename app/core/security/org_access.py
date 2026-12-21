@@ -11,6 +11,8 @@ locked out until someone decides otherwise: ACCOUNT-CLOSE's ``CLOSING`` adds its
 somewhere else.
 """
 
+from datetime import UTC, datetime
+
 from flask import abort, jsonify, session
 from sqlalchemy import update
 
@@ -28,9 +30,11 @@ def org_is_open(status) -> bool:
     return status == OrganisationStatus.ACTIVE
 
 
-def org_status(db, org_id):
+def org_status(db, org_id, *, hold=False):
+    """``hold`` keeps the status from changing until the caller's transaction ends: for issuing a session."""
+    query = db.query(Organisation.status).filter(Organisation.id == org_id)
     with unscoped():
-        return db.query(Organisation.status).filter(Organisation.id == org_id).scalar()
+        return (query.with_for_update(read=True) if hold else query).scalar()
 
 
 def sign_in_refusal(db, user):
@@ -53,13 +57,21 @@ def end_session_unless_open(user, org) -> None:
 
 
 def end_org_sessions(db, org_id) -> int:
-    """End every session the organisation's people hold, so reopening the door later doesn't bring
-    back a session from before (bumps ``users.session_generation``; see ``session_stamp``)."""
+    """End every session the organisation's people and its portal customers hold, so reopening the door
+    later doesn't bring back a session from before. Staff: bumps ``users.session_generation`` (see
+    ``session_stamp``). Portal: revokes the live sessions. Returns how many staff accounts it covered."""
+    from app.features.contract_manufacturing.models.portal import PortalSession
+
     with unscoped():
+        # Held first: a portal sign-in under way (``org_status(hold=True)``) commits before we revoke.
+        db.query(Organisation.id).filter(Organisation.id == org_id).with_for_update().scalar()
         result = db.execute(
             update(User)
             .where(User.org_id == org_id)
             .values(session_generation=User.session_generation + 1)
             .execution_options(synchronize_session="fetch")
+        )
+        db.query(PortalSession).filter(PortalSession.org_id == org_id, PortalSession.revoked_at.is_(None)).update(
+            {"revoked_at": datetime.now(UTC)}, synchronize_session=False
         )
     return result.rowcount or 0
