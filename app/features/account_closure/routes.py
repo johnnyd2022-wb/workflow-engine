@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Annotated
+from zoneinfo import ZoneInfo
 
 from flask import Blueprint, current_app, g, jsonify, redirect, render_template, request, session
 from pydantic import StringConstraints
@@ -34,6 +35,7 @@ bp = Blueprint(
 )
 
 CLOSED_PAGE = "/account/closed"
+_NZ = ZoneInfo("Pacific/Auckland")
 _CHALLENGE_KEY = "account_close_passkey_challenge"
 
 # Endpoints a closing organisation's admin may still reach (spec AC7); everything else is refused.
@@ -165,6 +167,9 @@ def closed_page():
         "account_closure/closed.html",
         org_name=org.name,
         closure=closure,
+        # The business's own day, not UTC's (NZ only today).
+        closed_on=closure.closed_at.astimezone(_NZ).strftime("%-d %B %Y") if closure else None,
+        erased_on=closure.grace_until.astimezone(_NZ).strftime("%-d %B %Y") if closure else None,
         closed_by=_closed_by(closure) if closure else None,
     )
 

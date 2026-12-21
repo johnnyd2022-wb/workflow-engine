@@ -44,8 +44,8 @@
     <p>{{ closed_by }} closed the {{ org_name }} account. Nobody can sign in except administrators, who can reopen it until the date below.</p>
     {% if closure %}
     <dl class="facts">
-      <div><dt>Closed</dt><dd>{{ closure.closed_at.strftime('%-d %B %Y') }}</dd></div>
-      <div><dt>Records erased on</dt><dd data-grace-until>{{ closure.grace_until.strftime('%-d %B %Y') }}</dd></div>
+      <div><dt>Closed</dt><dd>{{ closed_on }}</dd></div>
+      <div><dt>Records erased on</dt><dd data-grace-until>{{ erased_on }}</dd></div>
     </dl>
     {% endif %}
     <p>Reopening restores sign-in for everyone. Xero, AI assistants and invitations have to be set up again.</p>

@@ -1,0 +1,83 @@
+"""ACCOUNT-CLOSE AC14: an admin closes the account from Settings in a real browser, then reopens it.
+
+Spec: ``wb doc ACCOUNT-CLOSE spec``. Run at phone (390) and desktop (1440) width.
+"""
+
+import re
+
+import pyotp
+import pytest
+from playwright.sync_api import Page, expect
+
+pytestmark = pytest.mark.e2e
+
+
+def _admin_with_2fa(fresh_user):
+    from app.core.db import db_session
+    from app.core.db.models.organisation import Organisation
+    from app.core.db.models.user import User, UserRole
+    from app.core.security.tenant_scope import unscoped
+
+    user = fresh_user(UserRole.ADMIN)
+    secret = pyotp.random_base32()
+    session = db_session()
+    with unscoped():
+        row = session.get(User, user["user_id"])
+        row.totp_secret, row.two_factor_enabled = secret, True
+        row.first_name = "Ana"
+        org_name = session.get(Organisation, row.org_id).name
+    session.commit()
+    return user, secret, org_name
+
+
+def _sign_in(page: Page, user, secret, *, lands_on):
+    page.goto("/")
+    page.get_by_role("button", name="Sign In").first.click()
+    expect(page.locator("#login-email")).to_be_visible()
+    page.locator("#login-email").fill(user["email"])
+    page.locator("#login-password").fill(user["password"])
+    page.locator("#login-submit-btn").click()
+    expect(page.locator("#login-2fa-section")).to_be_visible()
+    page.locator("#login-2fa-code").fill(pyotp.TOTP(secret).now())
+    page.locator("#login-submit-btn").click()
+    page.wait_for_url(lands_on, timeout=15_000)
+
+
+@pytest.mark.parametrize("width,height", [(390, 844), (1440, 900)], ids=["phone", "desktop"])
+def test_an_admin_closes_the_account_from_settings_and_reopens_it(page: Page, app_url, fresh_user, width, height):
+    from app.core.db import db_session
+    from app.core.security.tenant_scope import unscoped
+    from app.features.account_closure.models import OrgClosure
+
+    page.set_viewport_size({"width": width, "height": height})
+    user, secret, org_name = _admin_with_2fa(fresh_user)
+    try:
+        _sign_in(page, user, secret, lands_on=re.compile(r"/(core/)?dashboard"))
+
+        page.goto("/core/settings#settings-close")
+        page.get_by_role("button", name="Close account…").click()
+        sheet = page.locator("[data-ac-sheet]")
+        expect(sheet).to_be_visible()
+        expect(sheet.get_by_role("link", name="Download records (.zip)")).to_be_visible()
+        submit = sheet.get_by_role("button", name="Close account", exact=True)
+        expect(submit).to_be_disabled()
+
+        sheet.get_by_label(re.compile("to confirm")).fill(org_name)
+        sheet.get_by_label("Code from your authenticator app").fill(pyotp.TOTP(secret).now())
+        expect(submit).to_be_enabled()
+        submit.click()
+
+        page.wait_for_url(re.compile(r"/\?login=1&closed=1|/$"), timeout=15_000)
+        expect(page.locator("#login-error")).to_contain_text("Your account is closed")
+
+        # An admin may still sign in, and lands on the closed-account page.
+        _sign_in(page, user, secret, lands_on=re.compile(r"/account/closed"))
+        expect(page.get_by_role("heading", name="This account is closed")).to_be_visible()
+        page.get_by_role("button", name="Reopen account").click()
+        page.wait_for_url(re.compile(r"/(core/)?dashboard"), timeout=15_000)
+    finally:
+        session = db_session()
+        session.rollback()
+        with unscoped():
+            session.query(OrgClosure).filter(OrgClosure.org_id == user["org_id"]).delete(synchronize_session=False)
+        session.commit()

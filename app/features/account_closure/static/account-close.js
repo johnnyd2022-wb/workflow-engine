@@ -37,7 +37,9 @@
     passkeyBtn.hidden = !(window.BizePasskeys && window.BizePasskeys.supported());
     ready();
     sheet.showModal();
-    nameInput.focus();
+    // The heading, not the name field: the warnings come first, and focusing the field would scroll past them.
+    sheet.querySelector('#ac-sheet-title').focus();
+    sheet.scrollTop = 0;
   });
   sheet.querySelector('[data-ac-cancel]').addEventListener('click', function () { sheet.close(); });
   nameInput.addEventListener('input', ready);
