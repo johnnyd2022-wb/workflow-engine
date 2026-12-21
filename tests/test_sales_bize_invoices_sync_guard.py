@@ -27,7 +27,6 @@ import pytest
 
 from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
-from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from app.features.crm.services import xero_api_client as xero_api_client_module
 from app.features.crm.services.xero_sync_service import XeroSyncService
 from app.features.xero_sync.services.settings import XeroSyncSettings
