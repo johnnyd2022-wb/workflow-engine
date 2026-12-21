@@ -81,3 +81,31 @@ def test_an_admin_closes_the_account_from_settings_and_reopens_it(page: Page, ap
         with unscoped():
             session.query(OrgClosure).filter(OrgClosure.org_id == user["org_id"]).delete(synchronize_session=False)
         session.commit()
+
+
+def test_a_confirmed_passkey_does_not_carry_over_when_the_sheet_is_cancelled(page: Page, app_url, fresh_user):
+    """Review !878: confirm a passkey, cancel, open again: the passkey button is usable, not stuck."""
+    page.set_viewport_size({"width": 390, "height": 844})
+    user, secret, _org_name = _admin_with_2fa(fresh_user)
+    _sign_in(page, user, secret, lands_on=re.compile(r"/(core/)?dashboard"))
+    page.goto("/core/settings#settings-close")
+    # Stand in for the browser's passkey prompt: nothing is sent, the sheet is only cancelled.
+    page.evaluate(
+        """() => { window.BizePasskeys = Object.assign(window.BizePasskeys || {}, {
+             supported: () => true, assertion: async () => ({ id: 'stub' }) }); }"""
+    )
+    opener = page.get_by_role("button", name="Close account…")
+    sheet = page.locator("[data-ac-sheet]")
+
+    opener.click()
+    passkey = sheet.locator("[data-ac-passkey]")
+    passkey.click()
+    expect(passkey).to_have_text("Passkey confirmed")
+    expect(passkey).to_be_disabled()
+    sheet.get_by_role("button", name="Cancel").click()
+    expect(sheet).to_be_hidden()
+
+    opener.click()
+    expect(passkey).to_be_enabled()
+    expect(passkey).to_have_text("Use a passkey instead")
+    expect(sheet.get_by_label("Code from your authenticator app")).to_be_visible()

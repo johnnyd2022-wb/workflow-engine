@@ -27,6 +27,9 @@
     showError('');
     credential = null;
     codeField.hidden = false;
+    // A passkey confirmed and then cancelled doesn't carry over: the button is usable again.
+    passkeyBtn.disabled = false;
+    passkeyBtn.textContent = 'Use a passkey instead';
     form.reset();
     try {
       var res = await fetch('/api/core/account/closure', { credentials: 'same-origin' });
