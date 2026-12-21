@@ -110,6 +110,26 @@ These are initial page loads. Later interactions such as saving or changing a pe
 | `/privacy` | Privacy text readable |
 | `/terms` | Terms text readable |
 
+## Main pages first
+
+Until the UI refactor, TTU work concentrates on the landing page of each main tab. Sub-pages are measured by the full audit but not tuned yet.
+
+| Tab | Page |
+| --- | --- |
+| Home | `/core/dashboard` |
+| Production | `/core` |
+| Compliance | `/compliant` |
+| Sales | `/crm` |
+| Settings | `/core/settings` |
+
+`PAGE_LOAD_SCOPE=main` limits the audit to these five pages, for example:
+
+```bash
+env -u ENVIRONMENT -u E2E_BASE_URL PYTEST_XDIST_WORKER=ttu PAGE_LOAD_AUDIT=1 PAGE_LOAD_SCOPE=main \
+  PAGE_LOAD_DATASET=10x PAGE_LOAD_SAMPLES=5 PAGE_LOAD_LABEL=ttu-main \
+  uv run pytest -qs tests/e2e/test_page_load_audit.py
+```
+
 ## Pages reached through separate browser journeys
 
 The invitation journey uses the same portal form rule as a direct visit. The additional six routes use the session prepared by their respective browser tests.
