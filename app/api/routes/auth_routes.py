@@ -885,7 +885,7 @@ def load_pending_two_factor_user(db):
         or not user.two_factor_enabled
         or not user.is_active
         or access_expired(user)
-        or not org_access.org_is_open(org_access.org_status(db, org_id))
+        or org_access.sign_in_refusal(db, user) is not None
     ):
         db.rollback()
         clear_pending_login()
