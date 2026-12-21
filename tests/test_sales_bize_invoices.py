@@ -803,3 +803,21 @@ def test_custom_roles_that_record_sales_are_granted_invoice_approve_and_downgrad
             }
         finally:
             transaction.rollback()
+
+
+def test_erasing_a_closed_account_removes_its_biz_e_invoices(db, shop):
+    """ACCOUNT-CLOSE: the erase walks the live schema, so the native-invoice tables go with the rest."""
+    from app.features.account_closure import erase
+
+    invoice = _draft(shop)
+    assert shop.client.post(f"/api/crm/invoices/{invoice['id']}/approve").status_code == 200
+    db.expire_all()
+    before = erase.org_row_counts(db, erase.live_schema(db), shop.org_id)
+    assert {"xero_invoices", "sales_invoice_settings", "sales_fifo_allocations"} <= {
+        t.removeprefix("crm_") for t in before
+    }, sorted(before)
+    try:
+        erase.delete_org(db, shop.org_id)
+        assert erase.org_row_counts(db, erase.live_schema(db), shop.org_id) == {}
+    finally:
+        db.rollback()  # the fixture removes the org itself
