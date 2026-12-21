@@ -74,6 +74,22 @@ def _set_ci_variable(name: str, value: str, *, masked: bool) -> bool:
     return False
 
 
+def _delete_ci_variable(name: str) -> str:
+    """Delete one CI variable: "removed", "absent" (GitLab confirms it isn't there) or "failed".
+
+    Fails closed: anything GitLab doesn't confirm (expired credentials, a network error, a variable
+    still there after the delete) is "failed", so a retired key is never reported gone while the
+    next deploy would still pass it to the app. Values are never printed or kept.
+    """
+    deleted = subprocess.run(["glab", "variable", "delete", name], text=True, capture_output=True, check=False)
+    if deleted.returncode == 0:
+        return "removed"
+    looked = subprocess.run(["glab", "variable", "get", name], text=True, capture_output=True, check=False)
+    if looked.returncode != 0 and re.search(r"404|not found", f"{looked.stderr}\n{looked.stdout}", re.IGNORECASE):
+        return "absent"
+    return "failed"
+
+
 def _retired_key(env: str) -> str:
     path, pattern = RETIRED_SOURCES[env]
     source = subprocess.run(
@@ -99,9 +115,19 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0 if ok else 1
     if args.command == "drop-previous":
+        failed = []
         for env in RETIRED_SOURCES:
-            subprocess.run(["glab", "variable", "delete", f"{env}_PREVIOUS_TEST"], capture_output=True, check=False)
-        print("Removed the *_PREVIOUS_TEST variables (if they were set).")
+            name = f"{env}_PREVIOUS_TEST"
+            outcome = _delete_ci_variable(name)
+            print(f"{name}: {dict(removed='removed', absent='already absent').get(outcome, 'NOT REMOVED')}")
+            if outcome == "failed":
+                failed.append(name)
+        if failed:
+            print(
+                f"FAILED: {', '.join(failed)} may still be set, so the next deploy would still accept the retired "
+                "keys. Check `glab auth status` and run drop-previous again."
+            )
+            return 1
         return 0
 
     database_password = prod_secrets._database_password()
