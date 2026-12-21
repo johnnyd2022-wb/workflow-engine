@@ -151,5 +151,93 @@ def test_migration_backfills_each_sale_line_with_its_mappings_size_and_reverses(
                 text("SELECT units_per_line FROM crm_sales_fifo_allocations WHERE org_id = :org"), {"org": org.id}
             ).scalars()
             assert set(sizes) == {6}
+
+            # Codex on !874: the size was edited to 1 before this shipped, with no sync since. 12
+            # bottles held for 2 x 1 proves nothing about the size sold at: left unknown, not 1.
+            with Operations.context(MigrationContext.configure(conn)):
+                migration.downgrade()
+                conn.execute(
+                    text("UPDATE product_mappings SET units_per_line = 1 WHERE org_id = :org"), {"org": org.id}
+                )
+                migration.upgrade()
+            sizes = conn.execute(
+                text("SELECT units_per_line FROM crm_sales_fifo_allocations WHERE org_id = :org"), {"org": org.id}
+            ).scalars()
+            assert set(sizes) == {None}
         finally:
             transaction.rollback()
+
+
+def _recorded_sizes(db, org_id) -> set:
+    db.expire_all()
+    return {
+        a.units_per_line
+        for a in db.query(SalesFifoAllocation).filter(
+            SalesFifoAllocation.org_id == org_id, SalesFifoAllocation.xero_invoice_id == INVOICE_ID
+        )
+    }
+
+
+def test_an_equal_total_edit_records_the_new_size_so_a_later_sync_keeps_it(db, org, monkeypatch, two_cases_sold):
+    """Codex on !874: 2 x 6 sold; the size becomes 2 and Xero's quantity 6, still 12 bottles. Nothing
+    moves, but the line is now a sale of 6 x 2: a later size edit and sync must leave the 12 alone."""
+    lot_id = two_cases_sold
+    _set_pack_size(db, org.id, 2)
+    harness._sync(db, org.id, monkeypatch, harness._xero_sale("AUTHORISED", 6))
+    assert harness._qty(db, lot_id) == Decimal("8")
+    assert _recorded_sizes(db, org.id) == {2}
+
+    _set_pack_size(db, org.id, 1)
+    harness._sync(db, org.id, monkeypatch, harness._xero_sale("AUTHORISED", 6))
+    assert harness._qty(db, lot_id) == Decimal("8")
+    assert _line_total(db, org.id) == Decimal("12")
+
+
+def test_a_later_real_change_after_an_equal_total_edit_matches_at_the_size_then(db, org, monkeypatch, two_cases_sold):
+    """Codex's second case: 2 x 6, then size 1 and Xero 12 (equal), then Xero 2: a sale of 2 bottles."""
+    lot_id = two_cases_sold
+    _set_pack_size(db, org.id, 1)
+    harness._sync(db, org.id, monkeypatch, harness._xero_sale("AUTHORISED", 12))
+    assert harness._qty(db, lot_id) == Decimal("8")
+    assert _recorded_sizes(db, org.id) == {1}
+
+    harness._sync(db, org.id, monkeypatch, harness._xero_sale("AUTHORISED", 2))
+    assert harness._qty(db, lot_id) == Decimal("18")
+    assert _line_total(db, org.id) == Decimal("2")
+
+
+def test_a_line_whose_size_is_unknown_is_held_for_the_owner_not_rematched(db, org, monkeypatch, two_cases_sold):
+    """A line from before sizes were recorded whose bottles don't agree with the size now (the size
+    was edited before this shipped): nothing proves which size it sold at, so the sync moves nothing
+    and the matching queue lists it for the owner to choose its batches."""
+    lot_id = two_cases_sold
+    db.query(SalesFifoAllocation).filter(SalesFifoAllocation.org_id == org.id).update({"units_per_line": None})
+    db.commit()
+    _set_pack_size(db, org.id, 1)
+
+    harness._sync(db, org.id, monkeypatch, harness._xero_sale("AUTHORISED", 2))
+    assert harness._qty(db, lot_id) == Decimal("8")
+    assert _line_total(db, org.id) == Decimal("12")
+    (row,) = [
+        r for r in SalesTraceabilityService(db).review_queue(org.id)["unmatched"] if r["invoice_id"] == INVOICE_ID
+    ]
+    assert (row["reason"], row["quantity"], row["available"]) == ("allocation_mismatch", "2", "12")
+    assert row["size_unknown"] is True
+
+    # The owner picks the batch for the 2 bottles: the other 10 go back, and the size is recorded.
+    from tests.test_xero_edit_after_return import _assign
+
+    _assign(db, org.id, [(lot_id, 2)])
+    assert harness._qty(db, lot_id) == Decimal("18")
+    assert _recorded_sizes(db, org.id) == {1}
+
+
+def test_a_legacy_line_that_agrees_with_its_size_adopts_it_on_the_next_sync(db, org, monkeypatch, two_cases_sold):
+    lot_id = two_cases_sold
+    db.query(SalesFifoAllocation).filter(SalesFifoAllocation.org_id == org.id).update({"units_per_line": None})
+    db.commit()
+    harness._sync(db, org.id, monkeypatch, harness._xero_sale("AUTHORISED", 2))
+    assert _recorded_sizes(db, org.id) == {6}
+    _set_pack_size(db, org.id, 1)
+    harness._sync(db, org.id, monkeypatch, harness._xero_sale("AUTHORISED", 2))
+    assert harness._qty(db, lot_id) == Decimal("8")

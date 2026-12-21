@@ -231,12 +231,17 @@ class SalesTraceabilityService:
         quantity = _positive_quantity(line.quantity)
         if match is None or quantity is None or match.biz_e_source_output_id is None:
             return True
-        quantity, _size = _sold_units(quantity, match, existing)
+        quantity, size = _sold_units(quantity, match, existing)
         if any(a.product_mapping_id != match.id for a in existing):
             return False
         if sum((parse_stored_quantity_to_decimal(a.quantity) for a in existing), Decimal("0")) != quantity:
+            # A line whose size was never recorded is held for the owner, not re-matched.
+            return _size_unknown(existing, match, quantity)
+        if not {outputs.get(a.inventory_item_id) for a in existing} <= {match.biz_e_source_output_id, None}:
             return False
-        return {outputs.get(a.inventory_item_id) for a in existing} <= {match.biz_e_source_output_id, None}
+        # Same bottles, but now a sale at another size (or a size never recorded): the sale lines
+        # are written (their size, no stock), so they are locked with the rest.
+        return not _needs_size(existing, size)
 
     def _holds(self, allocations) -> bool:
         """Inside a sync: are all these sale lines among those it locked up front? A line that
@@ -323,7 +328,22 @@ class SalesTraceabilityService:
                     summary["needs_product"] += 1
                 continue
             if self._matches_existing(existing, match, quantity):
+                if _needs_size(existing, size):
+                    # The same bottles at another size (Xero's quantity and the pack size changed
+                    # together), or a size never recorded: no stock moves, but the line is now a
+                    # sale at this size, so a later size edit leaves it be (Codex on !874).
+                    if not self._holds(existing):
+                        summary["deferred"] += 1
+                        continue
+                    _record_size(existing, size)
+                    summary["size_recorded"] += 1
                 summary["already_allocated"] += 1
+                continue
+            if _size_unknown(existing, match, quantity):
+                # Sold before sizes were recorded, and its bottles don't agree with the size now:
+                # nothing proves which size it sold at, so nothing moves. The matching queue lists
+                # it (allocation_mismatch, size_unknown) for the owner to choose its batches.
+                summary["size_unknown"] += 1
                 continue
             if not self._holds(existing):
                 summary["deferred"] += 1
@@ -869,6 +889,9 @@ class SalesTraceabilityService:
                             "quantity": f"{needed.normalize():f}",
                             "available": f"{existing.normalize():f}",
                             "reason": "allocation_mismatch",
+                            "size_unknown": _size_unknown(
+                                allocation_rows[(invoice.xero_invoice_id, line_key)], match, needed
+                            ),
                         }
                     )
                     if len(rows) >= limit:
@@ -1363,6 +1386,25 @@ def _sold_units(quantity: Decimal, match: ProductMapping, existing) -> tuple[Dec
             if sold == quantity * was:
                 return quantity * was, int(was)
     return quantity * size, size
+
+
+def _needs_size(existing, size: int) -> bool:
+    """Some warehouse sale line of this line isn't recorded at ``size``."""
+    return any(
+        getattr(a, "tasting_allocation_id", None) is None and getattr(a, "units_per_line", None) != size
+        for a in existing
+    )
+
+
+def _size_unknown(existing, match: ProductMapping, needed: Decimal) -> bool:
+    """A line matched under this mapping before sizes were recorded (none of its sale lines has one)
+    whose bottles don't agree with ``needed`` at the size now. The pack size may have been edited
+    since it was matched, so re-matching it could put back bottles the customer holds: it is held
+    for the owner instead (Codex on !874)."""
+    rows = [a for a in existing if getattr(a, "tasting_allocation_id", None) is None]
+    if not rows or any(a.product_mapping_id != match.id or a.units_per_line is not None for a in rows):
+        return False
+    return sum((parse_stored_quantity_to_decimal(a.quantity) for a in rows), Decimal("0")) != needed
 
 
 def _record_size(allocations, size: int) -> None:
