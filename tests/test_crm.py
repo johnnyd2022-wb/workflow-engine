@@ -2456,13 +2456,15 @@ class TestXeroFailuresOnInvoiceRoutes:
         assert resp.status_code == 400
         assert "Account code '999' is not a valid code" in json.loads(resp.data)["error"]
 
-    def test_a_xero_invoice_cannot_be_approved_from_biz_e(self, app_client, db, org, monkeypatch):
+    def test_a_xero_invoice_cannot_be_approved_from_biz_e(self, app_client, db, org, user):
         """Founder, 2026-12-08: Biz-E never authorises a Xero invoice; it is approved in Xero. The
         approve route that exists now is for invoices issued in Biz-E only (sales_without_xero,
         founder decisions 2026-12-16): on a Xero draft, even for an admin with sales.invoice.approve,
         it refuses, and the draft stays a draft."""
         from app.features.crm.models.xero_invoice import XeroInvoice
 
+        user.role = UserRole.ADMIN  # Staff are refused before the route (403)
+        db.commit()
         _connect_xero(db, org.id)
         invoice = _draft_invoice(db, org.id, _xero_customer(db, org.id))
 
