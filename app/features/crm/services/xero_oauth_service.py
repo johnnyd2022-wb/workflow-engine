@@ -279,7 +279,7 @@ class XeroOAuthService:
                 tokens.append(self.decrypt(token_record.refresh_token_encrypted))
             except Exception as exc:
                 logger.warning("xero_revocation_failed", org_id=str(org_id), error_type=type(exc).__name__)
-        pending = self.db.query(XeroPendingConnection).filter(XeroPendingConnection.org_id == org_id).one_or_none()
+        pending = self.pending_repo.for_org(org_id)
         if pending is not None:
             try:
                 tokens.append(json.loads(self.decrypt(pending.credentials_encrypted))["refresh_token"])
