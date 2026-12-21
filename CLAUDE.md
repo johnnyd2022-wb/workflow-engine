@@ -212,7 +212,7 @@ session ends, a new sign-in included, records it (`tests/test_admin_sign_out_rev
 
 **Database sessions**: Scoped per request; cleaned up in `teardown_appcontext`. All queries are multi-tenant filtered by `org_id`.
 
-**Secrets**: Local dev uses KeePassXC CLI (`scripts/local_secrets.py`). CI/CD uses env vars (`POSTGRES_USER`, `POSTGRES_PASSWORD`).
+**Secrets**: Local dev uses KeePassXC CLI (`scripts/local_secrets.py`). CI/CD uses env vars (`POSTGRES_USER`, `POSTGRES_PASSWORD`). Xero tokens and 2FA backup codes at rest are sealed with `XERO_TOKEN_ENCRYPTION_KEY` and `BACKUP_CODE_ENCRYPTION_KEY`: the environment, else (local and test, which share one database) the KeePassXC `_TEST` entries (`scripts/test_secrets.py`). There is no built-in fallback; pytest and CI use throwaway keys. Change a key with `workflow rotate-encryption-keys` (`app/core/security/key_rotation.py`).
 
 ### Frontend
 

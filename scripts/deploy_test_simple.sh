@@ -31,7 +31,7 @@ FLASK_SECRET_KEY="${FLASK_SECRET_KEY:-}"
 if [ -z "${FLASK_SECRET_KEY:-}" ] && [ -z "$IMAGE_REF" ]; then
     FLASK_SECRET_KEY="$(uv run python -c 'from scripts.local_secrets import get_keepass_entry; print(get_keepass_entry(entry_name="workflow-engine/FLASK_SECRET_KEY_TEST").get("Password", "").strip())')"
 fi
-if [ "${#FLASK_SECRET_KEY}" -lt 32 ] || [ "$FLASK_SECRET_KEY" = "dev-secret-key-change-in-production" ]; then
+if [ "${#FLASK_SECRET_KEY}" -lt 32 ] || [ "$(printf '%s' "$FLASK_SECRET_KEY" | sha256sum | cut -c1-64)" = 78a6c76148cb9a58742db50123c5c63dde01cdcadb51683eaad0dc44ae9569b9 ]; then
     echo "A strong FLASK_SECRET_KEY is required before deploying test."
     exit 1
 fi
@@ -60,6 +60,11 @@ export GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET
 # before the running app is touched.
 # shellcheck source=scripts/deploy_common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/deploy_common.sh"
+# The keys that seal Xero tokens and 2FA backup codes (CD: XERO_TOKEN_ENCRYPTION_KEY_TEST and
+# BACKUP_CODE_ENCRYPTION_KEY_TEST, protected CI/CD variables). Checked before the running app is touched.
+if ! resolve_encryption_keys test; then
+    exit 1
+fi
 resolve_valkey_password test
 if [ -n "$VALKEY_PASSWORD" ]; then
     if ! bash "$(dirname "${BASH_SOURCE[0]}")/run_valkey.sh" test; then
@@ -147,6 +152,7 @@ fi
 APP_ARGS=(
     -e ENVIRONMENT=test
     -e FLASK_SECRET_KEY
+    "${ENCRYPTION_KEY_ARGS[@]}"
     -e GOOGLE_CLIENT_ID
     -e GOOGLE_CLIENT_SECRET
     -e XERO_CLIENT_ID_TEST="${XERO_CLIENT_ID_TEST:-}"
