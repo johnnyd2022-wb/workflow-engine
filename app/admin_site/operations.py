@@ -33,6 +33,7 @@ from app.core.db.repositories.organisation_repo import OrganisationRepository
 from app.core.db.repositories.trusted_device_repo import TrustedDeviceRepository
 from app.core.db.repositories.user_repo import EmailConflictError, UserRepository
 from app.core.security.auth_service import AuthService
+from app.core.security.org_access import end_org_sessions
 from app.core.security.org_manager import OrgManager
 from app.core.security.people import (
     PeopleError,
@@ -194,6 +195,10 @@ def set_organisation_status(db: Session, org_id, status: OrganisationStatus, *, 
     if org.status == status:
         return org
     before = org.status
+    if status == OrganisationStatus.SUSPENDED:
+        # SUSPENDED-ORG-LOCKOUT: every session ends with the status change (one commit), and stays
+        # ended if the organisation is reactivated later.
+        end_org_sessions(db, org.id)
     with unscoped():
         org = OrganisationRepository(db).update_org(org.id, status=status)
     if status == OrganisationStatus.SUSPENDED:

@@ -17,6 +17,7 @@ from werkzeug.exceptions import HTTPException
 from app.core.db import db_session
 from app.core.db.repositories.organisation_repo import OrganisationRepository
 from app.core.security.auth_service import session_stamp
+from app.core.security.org_access import end_session_unless_open
 from app.core.security.tenant_scope import activate_request_org_id, clear_request_org_id, unscoped
 from app.features.session_revocation.services.session_ids import SESSION_ID_KEY, load_session_user
 from app.observability import get_logger
@@ -230,6 +231,8 @@ def setup_tenant_context(app):
             if not org:
                 LOGGER.error("user_belongs_to_missing_organisation", user_id=str(user_uuid))
                 abort(403, "Invalid organisation")
+            # SUSPENDED-ORG-LOCKOUT: a suspended organisation's sessions end on their next request.
+            end_session_unless_open(user, org)
 
             # Populate g: lightweight primitives + ORM objects
             g.current_user = user

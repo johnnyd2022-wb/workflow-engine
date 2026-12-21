@@ -34,6 +34,7 @@ from app.core.db.models.trusted_device import TrustedDevice
 from app.core.db.repositories.organisation_repo import OrganisationRepository
 from app.core.db.repositories.trusted_device_repo import TrustedDeviceRepository
 from app.core.db.repositories.user_repo import EmailConflictError, UserRepository
+from app.core.security import org_access
 from app.core.security.access_policy import access_expired, role_label_for
 from app.core.security.auth_service import AuthService
 from app.core.security.org_manager import OrgManager
@@ -494,6 +495,12 @@ def login():
             log_action("login_access_expired", "user", user.id, {"ip_address": ip_address}, user.org_id, user.id)
             return jsonify({"error": "Your access to this organisation has ended.", "code": "access_expired"}), 401
 
+        # SUSPENDED-ORG-LOCKOUT: right password, but the organisation's door is shut.
+        refusal = org_access.sign_in_refusal(db, user)
+        if refusal is not None:
+            log_action("login_org_suspended", "user", user.id, {"ip_address": ip_address}, user.org_id, user.id)
+            return refusal
+
         # Check if 2FA is enabled
         if user.two_factor_enabled:
             # Check for trusted device - following Google/AWS/Azure patterns
@@ -878,6 +885,7 @@ def load_pending_two_factor_user(db):
         or not user.two_factor_enabled
         or not user.is_active
         or access_expired(user)
+        or not org_access.org_is_open(org_access.org_status(db, org_id))
     ):
         db.rollback()
         clear_pending_login()

@@ -1,0 +1,65 @@
+"""Whether an organisation's people may use Biz-E right now (SUSPENDED-ORG-LOCKOUT).
+
+One gate, used by every way in that a person signs in or carries a session: password sign-in, the
+2FA step after it, every signed-in request (``tenant_context``), and the contract portal. Google
+sign-in, passwordless passkeys, the assistant's bearer tokens and Hub already refuse an organisation
+that is not active, by reading the same status.
+
+Only ``ACTIVE`` lets people in. Any other status is refused by default, so a status added later is
+locked out until someone decides otherwise: ACCOUNT-CLOSE's ``CLOSING`` adds its own exception here
+(an administrator may still sign in to reopen or download records) rather than another check
+somewhere else.
+"""
+
+from flask import abort, jsonify, session
+from sqlalchemy import update
+
+from app.core.db.models.organisation import Organisation, OrganisationStatus
+from app.core.db.models.user import User
+from app.core.security.tenant_scope import unscoped
+from app.observability import get_logger
+
+LOGGER = get_logger(__name__)
+
+SUSPENDED_MESSAGE = "This organisation's account is suspended. Contact Biz-E support."
+
+
+def org_is_open(status) -> bool:
+    return status == OrganisationStatus.ACTIVE
+
+
+def org_status(db, org_id):
+    with unscoped():
+        return db.query(Organisation.status).filter(Organisation.id == org_id).scalar()
+
+
+def sign_in_refusal(db, user):
+    """The answer to a correct password for someone whose organisation is not open, else None.
+
+    Only reached after the password matched, so saying why gives nothing away to a guesser."""
+    if org_is_open(org_status(db, user.org_id)):
+        return None
+    return jsonify({"error": SUSPENDED_MESSAGE, "code": "org_suspended"}), 403
+
+
+def end_session_unless_open(user, org) -> None:
+    """Called by ``tenant_context`` on every signed-in request: a closed door ends the session."""
+    if org_is_open(org.status):
+        return
+    LOGGER.info("session_ended_org_not_active", user_id=str(user.id), org_status=getattr(org.status, "value", None))
+    session.clear()  # nosemgrep: bize-session-clear-without-rotate
+    session.modified = True
+    abort(401, "Session expired or account is unavailable")
+
+
+def end_org_sessions(db, org_id) -> int:
+    """End every session the organisation's people hold, so reopening the door later doesn't bring
+    back a session from before (bumps ``users.session_generation``; see ``session_stamp``)."""
+    with unscoped():
+        result = db.execute(
+            update(User)
+            .where(User.org_id == org_id)
+            .values(session_generation=User.session_generation + 1)
+            .execution_options(synchronize_session="fetch")
+        )
+    return result.rowcount or 0
