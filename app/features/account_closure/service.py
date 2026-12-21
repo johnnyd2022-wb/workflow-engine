@@ -14,8 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import MetaData, text, update
-from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.core.db.models.organisation import Organisation, OrganisationStatus
@@ -23,6 +22,7 @@ from app.core.db.models.trusted_device import TrustedDevice
 from app.core.db.models.user import User, UserRole
 from app.core.security.tenant_scope import tenant_scope, unscoped
 from app.core.utils.time import utc_now
+from app.features.account_closure.erase import delete_org
 from app.features.account_closure.models import OrgClosure
 from app.observability import get_logger
 
@@ -239,15 +239,6 @@ def closing_orgs(db: Session) -> list[tuple[Organisation, OrgClosure]]:
 # --- erase ------------------------------------------------------------------------------------------
 
 
-def _tenant_tables(db: Session) -> list:
-    """Every table with an ``org_id`` column, read from the live database (so a table added later is
-    covered without touching this file), children before parents."""
-    meta = MetaData()
-    meta.reflect(bind=db.connection())
-    ordered = [t for t in reversed(meta.sorted_tables) if "org_id" in t.c and t.name != OrgClosure.__tablename__]
-    return ordered
-
-
 def erase_org(db: Session, org_id, *, actor: str = "scheduled", force: bool = False) -> dict[str, int]:
     """Delete every row ``org_id`` owns, then the organisation. All or nothing: any failure rolls back,
     leaves the closure open and raises, so the next run retries.
@@ -272,7 +263,7 @@ def erase_org(db: Session, org_id, *, actor: str = "scheduled", force: bool = Fa
             db.rollback()
             raise ClosureError(409, "grace_not_over", "The grace period has not ended.")
         try:
-            counts = _delete_everything(db, org_id)
+            counts = delete_org(db, org_id)
             closure.status, closure.erased_at, closure.erased_by = "erased", utc_now(), actor
             closure.row_counts = counts
             db.commit()
@@ -281,34 +272,6 @@ def erase_org(db: Session, org_id, *, actor: str = "scheduled", force: bool = Fa
             logger.exception("account_erase_failed", org_id=str(org_id))
             raise
     logger.info("account_erased", org_id=str(org_id), actor=actor, rows=sum(counts.values()))
-    return counts
-
-
-def _delete_everything(db: Session, org_id: UUID) -> dict[str, int]:
-    db.execute(text("SET LOCAL app.migration_mode = '1'"))
-    pending = _tenant_tables(db)
-    counts: dict[str, int] = {}
-    # Ordered children first; a cycle the order can't settle is retried after the rest (bounded passes).
-    for _ in range(len(pending) + 1):
-        if not pending:
-            break
-        deferred = []
-        for table in pending:
-            savepoint = db.begin_nested()
-            try:
-                deleted = db.execute(table.delete().where(table.c.org_id == org_id)).rowcount
-                savepoint.commit()
-            except (IntegrityError, DBAPIError):
-                savepoint.rollback()
-                deferred.append(table)
-                continue
-            if deleted:
-                counts[table.name] = counts.get(table.name, 0) + deleted
-        if len(deferred) == len(pending):
-            raise RuntimeError(f"erase blocked by foreign keys on: {', '.join(t.name for t in deferred)}")
-        pending = deferred
-    deleted = db.execute(text("DELETE FROM organisations WHERE id = :id"), {"id": org_id}).rowcount
-    counts["organisations"] = deleted
     return counts
 
 

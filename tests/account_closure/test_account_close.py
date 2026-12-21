@@ -1,0 +1,502 @@
+"""ACCOUNT-CLOSE: an admin closes the organisation's account; it is erased after the grace period.
+
+Spec: ``wb doc ACCOUNT-CLOSE spec``. Each test names the acceptance criterion it pins.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import pyotp
+import pytest
+import requests
+from sqlalchemy import select
+
+from app.admin_site import operations as ops
+from app.core.db.models.organisation import Organisation, OrganisationStatus
+from app.core.db.models.trusted_device import TrustedDevice
+from app.core.db.models.user import User, UserRole
+from app.core.db.repositories.trusted_device_repo import TrustedDeviceRepository
+from app.core.security.tenant_scope import tenant_scope, unscoped
+from app.features.account_closure import erase, service
+from app.features.account_closure.models import OrgClosure
+from tests.factories import DEFAULT_TEST_PASSWORD, InventoryItemFactory, OrganisationFactory, UserFactory
+from tests.org_purge import purge_orgs
+
+PASSWORD = DEFAULT_TEST_PASSWORD
+# Tables that close and reopen write to on purpose: the audit trail and the session's own records.
+LOG_TABLES = {"audit_logs", "entity_events", "entity_event_summaries", "revoked_sessions", "cache_generations"}
+
+
+class World:
+    pass
+
+
+@pytest.fixture
+def world(db):
+    from app.api.app_factory import create_app
+
+    flask_app = create_app()
+    flask_app.config["TESTING"] = True
+    flask_app.config["WTF_CSRF_ENABLED"] = False
+
+    w = World()
+    w.app = flask_app
+    w.org = OrganisationFactory()
+    w.other = OrganisationFactory()
+    db.commit()
+    w.org_id, w.other_id = w.org.id, w.other.id
+    w.org_name, w.other_name = w.org.name, w.other.name
+    w.secret = pyotp.random_base32()
+    tag = uuid4().hex[:8]
+    w.admin = UserFactory(
+        org_id=w.org_id,
+        email=f"close-admin-{tag}@example.test",
+        role=UserRole.ADMIN,
+        first_name="Ana",
+        last_name="Admin",
+    )
+    w.admin.totp_secret, w.admin.two_factor_enabled = w.secret, True
+    w.member = UserFactory(org_id=w.org_id, email=f"close-member-{tag}@example.test", role=UserRole.MEMBER)
+    w.other_admin = UserFactory(org_id=w.other_id, email=f"other-admin-{tag}@example.test", role=UserRole.ADMIN)
+    db.commit()
+    w.admin_email, w.member_email = w.admin.email, w.member.email
+    with flask_app.app_context():
+        yield w
+    db.rollback()
+    with unscoped():
+        db.query(OrgClosure).filter(OrgClosure.org_id.in_([w.org_id, w.other_id])).delete(synchronize_session=False)
+        db.commit()
+    purge_orgs(db, [w.org_id, w.other_id])
+
+
+def _client(flask_app):
+    c = flask_app.test_client()
+    c.environ_base["wsgi.url_scheme"] = "https"
+    c.environ_base["HTTP_X_FORWARDED_PROTO"] = "https"
+    return c
+
+
+def _sign_in(w, user, *, secret=None):
+    client = _client(w.app)
+    resp = client.post("/auth/login", json={"email": user.email, "password": PASSWORD})
+    if resp.status_code == 200 and resp.get_json().get("requires_2fa"):
+        resp = client.post("/auth/verify-2fa", json={"token": pyotp.TOTP(secret or w.secret).now()})
+    assert resp.status_code == 200, resp.data
+    return client
+
+
+def _close(client, w, **overrides):
+    body = {"confirm_name": w.org_name, "totp_code": pyotp.TOTP(w.secret).now(), **overrides}
+    return client.post("/api/core/account/close", json=body)
+
+
+def _status(db, org_id):
+    db.expire_all()
+    with unscoped():
+        return db.query(Organisation.status).filter(Organisation.id == org_id).scalar()
+
+
+def _counts(db, org_id):
+    db.rollback()
+    return erase.org_row_counts(db, erase.live_schema(db), org_id)
+
+
+# --- AC1, AC2: who may close, and the confirmation -------------------------------------------------
+
+
+def test_ac1_a_member_cannot_close(world, db):
+    client = _sign_in(world, world.member)
+    resp = _close(client, world)
+    assert resp.status_code == 403  # the access policy refuses before the route runs (settings.manage)
+    assert _status(db, world.org_id) == OrganisationStatus.ACTIVE
+
+
+@pytest.mark.parametrize("code", [None, "000000"])
+def test_ac1_an_admin_without_a_fresh_second_factor_is_refused(world, db, code):
+    client = _sign_in(world, world.admin)
+    wrong = "000000" if pyotp.TOTP(world.secret).now() != "000000" else "111111"
+    resp = _close(client, world, totp_code=None if code is None else wrong)
+    assert resp.status_code == 403
+    assert resp.get_json()["code"] == "second_factor_required"
+    assert _status(db, world.org_id) == OrganisationStatus.ACTIVE
+
+
+def test_ac1_an_admin_without_two_factor_is_refused(world, db):
+    with unscoped():
+        user = db.get(User, world.other_admin.id)
+    # An admin without 2FA is sent to set it up at sign-in, so the refusal is checked on the service itself.
+    with pytest.raises(service.ClosureError) as refused:
+        service.close_org(db, user, confirm_name=world.other_name, second_factor_ok=True)
+    assert refused.value.status == 403 and refused.value.code == "two_factor_required"
+    assert _status(db, world.other_id) == OrganisationStatus.ACTIVE
+
+
+def test_ac2_the_name_must_match_exactly(world, db):
+    client = _sign_in(world, world.admin)
+    resp = _close(client, world, confirm_name=world.org_name.upper())
+    assert resp.status_code == 400
+    assert resp.get_json()["code"] == "name_mismatch"
+    assert _status(db, world.org_id) == OrganisationStatus.ACTIVE
+
+
+def test_ac2_surrounding_spaces_are_ignored(world, db):
+    client = _sign_in(world, world.admin)
+    assert _close(client, world, confirm_name=f"  {world.org_name} ").status_code == 200
+    assert _status(db, world.org_id) == OrganisationStatus.CLOSING
+
+
+# --- AC3, AC4: closing signs everyone out and refuses sign-in --------------------------------------
+
+
+def test_ac3_closing_ends_every_session_and_opens_a_closure(world, db):
+    member = _sign_in(world, world.member)
+    assert member.get("/auth/csrf-token").status_code == 200
+    admin = _sign_in(world, world.admin)
+
+    resp = _close(admin, world)
+    assert resp.status_code == 200, resp.data
+
+    assert member.get("/auth/csrf-token").status_code == 401
+    assert admin.get("/auth/csrf-token").status_code == 401  # the closer is signed out too
+    assert _status(db, world.org_id) == OrganisationStatus.CLOSING
+    closure = service.open_closure(db, world.org_id)
+    assert closure.closed_by_user_id == world.admin.id
+    assert closure.grace_until - closure.closed_at == timedelta(days=30)
+
+
+def test_ac4_members_are_told_the_account_is_closed_only_with_the_right_password(world, db):
+    _close(_sign_in(world, world.admin), world)
+    client = _client(world.app)
+
+    right = client.post("/auth/login", json={"email": world.member_email, "password": PASSWORD})
+    assert right.status_code == 403
+    assert right.get_json() == {"error": "This account is closed.", "code": "account_closed"}
+
+    wrong = client.post("/auth/login", json={"email": world.member_email, "password": "not-it-at-all"})
+    assert wrong.status_code == 401
+    assert "closed" not in wrong.get_json()["error"]
+
+
+# --- AC5: outside connections are cut -----------------------------------------------------------------
+
+
+def test_ac5_xero_is_revoked_at_xero_and_the_token_deleted(world, db, monkeypatch):
+    from app.features.crm.models.xero_oauth_token import XeroOAuthToken
+    from app.features.crm.services.xero_oauth_service import XERO_REVOKE_URL, XeroOAuthService
+
+    with tenant_scope(world.org_id):
+        XeroOAuthService(db).store_tokens(
+            world.org_id,
+            {"access_token": "access", "refresh_token": "refresh-secret", "expires_in": 1800},
+            {"id": "conn", "tenantId": f"tenant-{uuid4().hex[:6]}", "tenantName": "Books"},
+        )
+    calls = []
+
+    def fake_post(url, data=None, **kwargs):
+        calls.append((url, data))
+        return type("Resp", (), {"status_code": 200})()
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    _close(_sign_in(world, world.admin), world)
+
+    assert (XERO_REVOKE_URL, {"token": "refresh-secret"}) in calls
+    db.expire_all()
+    with unscoped():
+        assert db.query(XeroOAuthToken).filter(XeroOAuthToken.org_id == world.org_id).count() == 0
+
+
+def test_ac5_assistant_grants_invites_and_remembered_devices_are_revoked(world, db):
+    from app.features.mcp_oauth.models import OAuthClient, OAuthGrant, OAuthToken
+    from tests.mcp_oauth.support import make_client, mint_grant
+
+    client_row = make_client(db)
+    with tenant_scope(world.org_id):
+        grant, _access, _refresh = mint_grant(db, world.member, client_row)
+        TrustedDeviceRepository(db).create_trusted_device(
+            world.org_id, world.admin.id, uuid4().hex, "fp", datetime.now(UTC) + timedelta(days=30)
+        )
+        invited = UserFactory(org_id=world.org_id, email=f"invited-{uuid4().hex[:8]}@example.test")
+        invited.is_active, invited.invite_token_hash = False, uuid4().hex + uuid4().hex
+        invited.invite_expires_at = datetime.now(UTC) + timedelta(days=7)
+        db.commit()
+    grant_id, invited_id = grant.id, invited.id
+
+    _close(_sign_in(world, world.admin), world)
+
+    db.expire_all()
+    with unscoped():
+        assert db.get(OAuthGrant, grant_id).revoked_at is not None
+        assert (
+            db.query(OAuthToken).filter(OAuthToken.grant_id == grant_id, OAuthToken.revoked_at.is_(None)).count() == 0
+        )
+        assert db.query(TrustedDevice).filter(TrustedDevice.org_id == world.org_id).count() == 0
+        assert db.get(User, invited_id).invite_token_hash is None
+    db.query(OAuthClient).filter(OAuthClient.id == client_row.id).delete(synchronize_session=False)
+    db.commit()
+
+
+def test_ac5_customer_portal_sessions_and_invites_are_revoked(world, db):
+    from app.features.contract_manufacturing.models.portal import PortalInvite
+    from app.features.contract_manufacturing.services import portal_auth
+    from app.features.contract_manufacturing.services.orders import ContractOrderService, OrderError
+
+    with unscoped():
+        db.get(Organisation, world.org_id).contract_materials_enabled = True
+    db.commit()
+    with tenant_scope(world.org_id):
+        customer = ContractOrderService(db, world.org_id).save_customer({"name": f"Brand {uuid4().hex[:6]}"})
+        db.commit()
+        _invite, raw_invite = portal_auth.issue_invite(
+            db, world.org_id, world.admin.id, customer.id, {"email": "buyer@example.test"}
+        )
+        db.commit()
+    _principal, raw_session = portal_auth.accept_invite(db, {"token": raw_invite, "password": "a-long-portal-password"})
+    with tenant_scope(world.org_id):
+        pending, _ = portal_auth.issue_invite(
+            db, world.org_id, world.admin.id, customer.id, {"email": "second@example.test"}
+        )
+        db.commit()
+    pending_id = pending.id
+    portal_auth.resolve_session(db, raw_session)  # works before closing
+
+    _close(_sign_in(world, world.admin), world)
+
+    with pytest.raises(OrderError):
+        portal_auth.resolve_session(db, raw_session)
+    db.expire_all()
+    with unscoped():
+        assert db.get(PortalInvite, pending_id).revoked_at is not None
+
+
+# --- AC6: Hub and scheduled checks leave it alone ------------------------------------------------------
+
+
+def test_ac6_a_closing_business_leaves_hub(world, db):
+    from app.features.hub.services.liveness import live_org_ids
+    from app.features.hub.services.membership import ensure_business_profile
+
+    ops.grant_feature(db, world.org_id, "hub", note="test", actor="test")
+    with tenant_scope(world.org_id):
+        ensure_business_profile(db, world.org_id)
+        db.commit()
+    assert world.org_id in live_org_ids(db, {world.org_id})
+
+    _close(_sign_in(world, world.admin), world)
+
+    db.expire_all()
+    assert world.org_id not in live_org_ids(db, {world.org_id})
+
+
+def test_ac6_scheduled_checks_skip_a_closing_business(world, db, monkeypatch):
+    from click.testing import CliRunner
+
+    from app.cli.maintenance import warm_system_findings
+    from app.features.compliance_checks import system_findings_cache
+
+    _close(_sign_in(world, world.admin), world)
+    warmed = []
+    monkeypatch.setattr(system_findings_cache, "prewarm", lambda org_id, _db: warmed.append(org_id) or True)
+
+    CliRunner().invoke(warm_system_findings)
+
+    assert world.other_id in warmed  # the job ran
+    assert world.org_id not in warmed
+
+
+# --- AC7: what a closing admin can still reach --------------------------------------------------------
+
+
+def test_ac7_a_closing_admin_can_only_reopen_read_status_or_export(world, db):
+    _close(_sign_in(world, world.admin), world)
+    admin = _sign_in(world, world.admin)
+
+    assert admin.get("/api/core/account/closure").get_json()["status"] == "closing"
+    page = admin.get("/account/closed")
+    assert page.status_code == 200 and b"This account is closed" in page.data and b"Ana Admin" in page.data
+    blocked = admin.get("/api/core/processes")
+    assert blocked.status_code == 403 and blocked.get_json()["code"] == "account_closed"
+    redirected = admin.get("/core/settings")
+    assert redirected.status_code == 302 and redirected.headers["Location"].endswith("/account/closed")
+    assert admin.get("/api/core/export/records.zip").status_code == 200
+
+
+# --- AC8, AC9: reopen, the grace period, closing twice ---------------------------------------------------
+
+
+def test_ac8_reopen_restores_sign_in_and_deletes_nothing(world, db):
+    InventoryItemFactory(org_id=world.org_id)
+    db.commit()
+    before = _counts(db, world.org_id)
+
+    _close(_sign_in(world, world.admin), world)
+    admin = _sign_in(world, world.admin)
+    resp = admin.post("/api/core/account/reopen")
+    assert resp.status_code == 200, resp.data
+
+    assert _status(db, world.org_id) == OrganisationStatus.ACTIVE
+    with unscoped():
+        closure = db.query(OrgClosure).filter(OrgClosure.org_id == world.org_id).one()
+    assert closure.status == "reopened" and closure.reopened_by_user_id == world.admin.id
+    assert admin.get("/api/core/processes").status_code == 200
+    _sign_in(world, world.member)  # members can sign in again
+    after = _counts(db, world.org_id)
+    assert {t: n for t, n in after.items() if t not in LOG_TABLES} == {
+        t: n for t, n in before.items() if t not in LOG_TABLES
+    }
+
+
+def _end_grace(db, org_id):
+    with unscoped():
+        closure = db.query(OrgClosure).filter(OrgClosure.org_id == org_id, OrgClosure.status == "closing").one()
+        closure.grace_until = datetime.now(UTC) - timedelta(minutes=1)
+        db.commit()
+
+
+def test_ac8_after_the_grace_period_nobody_signs_in_or_reopens(world, db):
+    _close(_sign_in(world, world.admin), world)
+    admin = _sign_in(world, world.admin)
+    _end_grace(db, world.org_id)
+
+    assert admin.post("/api/core/account/reopen").status_code == 401  # the session ends with the grace period
+    resp = _client(world.app).post("/auth/login", json={"email": world.admin_email, "password": PASSWORD})
+    assert resp.status_code == 403 and resp.get_json()["code"] == "account_closed"
+    with unscoped():
+        user = db.get(User, world.admin.id)
+    with pytest.raises(service.ClosureError) as refused:
+        service.reopen_org(db, user)
+    assert refused.value.status == 409
+
+
+def test_ac8_reopening_an_open_account_is_refused(world, db):
+    admin = _sign_in(world, world.admin)
+    assert admin.post("/api/core/account/reopen").status_code == 409
+
+
+def test_ac9_closing_twice_is_refused(world, db):
+    _close(_sign_in(world, world.admin), world)
+    with unscoped():
+        user = db.get(User, world.admin.id)
+    with pytest.raises(service.ClosureError) as refused:
+        service.close_org(db, user, confirm_name=world.org_name, second_factor_ok=True)
+    assert refused.value.status == 409
+    with unscoped():
+        assert db.query(OrgClosure).filter(OrgClosure.org_id == world.org_id).count() == 1
+
+
+# --- AC10-AC12: the erase ---------------------------------------------------------------------------------
+
+
+def _seed(db, w):
+    """Real rows in many tables, including evidence the database refuses to delete outside the erase."""
+    from app.features.contract_manufacturing.services.material_receipts import receive_material
+    from app.features.contract_manufacturing.services.orders import ContractOrderService
+
+    with unscoped():
+        db.get(Organisation, w.org_id).contract_materials_enabled = True
+    db.commit()
+    for org_id in (w.org_id, w.other_id):
+        InventoryItemFactory(org_id=org_id)
+    db.commit()
+    with tenant_scope(w.org_id):
+        customer = ContractOrderService(db, w.org_id).save_customer({"name": f"Brand {uuid4().hex[:8]}"})
+        db.commit()
+        receive_material(
+            db,
+            w.org_id,
+            customer.id,
+            w.admin.id,
+            str(uuid4()),
+            {
+                "name": "Botanicals",
+                "quantity": "10",
+                "unit": "kg",
+                "supplier": "Grower",
+                "supplier_batch_number": "B1",
+                "evidence_reference": "Delivery note 1",
+            },
+        )
+        db.commit()
+
+
+def test_ac10_ac12_the_erase_removes_everything_and_keeps_only_a_bare_record(world, db):
+    _seed(db, world)
+    assert _counts(db, world.org_id).get("contract_material_receipts") == 1  # guarded evidence is there
+    other_before = _counts(db, world.other_id)
+    _close(_sign_in(world, world.admin), world)
+    _end_grace(db, world.org_id)
+
+    assert service.erase_due(db) == (1, 0)
+
+    assert _counts(db, world.org_id) == {}  # every table with an org_id, read from the live schema
+    assert _counts(db, world.other_id) == other_before
+    with unscoped():
+        assert db.get(Organisation, world.org_id) is None
+        assert db.get(User, world.other_admin.id) is not None
+        closure = db.query(OrgClosure).filter(OrgClosure.org_id == world.org_id).one()
+    assert closure.status == "erased" and closure.erased_by == "scheduled"
+    assert closure.row_counts["users"] == 2 and closure.row_counts["organisations"] == 1
+    record = json.dumps({c.name: str(getattr(closure, c.name)) for c in OrgClosure.__table__.columns}).lower()
+    for secret in (world.org_name, world.admin_email, world.member_email, "ana", "botanicals", "brand"):
+        assert secret.lower() not in record
+
+
+def test_ac11_the_erase_waits_for_the_grace_period_and_needs_a_closing_org(world, db):
+    with pytest.raises(service.ClosureError):
+        service.erase_org(db, world.org_id)  # active
+    _close(_sign_in(world, world.admin), world)
+    with pytest.raises(service.ClosureError) as early:
+        service.erase_org(db, world.org_id)
+    assert early.value.code == "grace_not_over"
+    assert service.erase_due(db) == (0, 0)
+    assert _status(db, world.org_id) == OrganisationStatus.CLOSING
+
+
+def test_ac11_a_failed_erase_changes_nothing_and_is_retried(world, db, monkeypatch):
+    _seed(db, world)
+    _close(_sign_in(world, world.admin), world)
+    _end_grace(db, world.org_id)
+    before = _counts(db, world.org_id)
+    real = service.delete_org
+
+    def fail_after_deleting(session, org_id):
+        real(session, org_id)
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(service, "delete_org", fail_after_deleting)
+    assert service.erase_due(db) == (0, 1)
+    assert _counts(db, world.org_id) == before
+    assert service.open_closure(db, world.org_id).status == "closing"
+
+    monkeypatch.setattr(service, "delete_org", real)
+    assert service.erase_due(db) == (1, 0)
+
+
+# --- AC13: staff admin site ------------------------------------------------------------------------------
+
+
+def test_ac13_staff_see_cancel_and_erase_closures(world, db):
+    _close(_sign_in(world, world.admin), world)
+
+    listed, _total = ops.list_organisations(db, status=OrganisationStatus.CLOSING, search=world.org_name)
+    assert [o.id for o in listed] == [world.org_id]
+    with pytest.raises(ops.AdminOperationError):
+        ops.set_organisation_status(db, world.org_id, OrganisationStatus.ACTIVE, actor="staff@example.test")
+    db.rollback()
+
+    ops.cancel_closure(db, world.org_id, actor="staff@example.test")
+    assert _status(db, world.org_id) == OrganisationStatus.ACTIVE
+    with unscoped():
+        cancelled = db.query(OrgClosure).filter(OrgClosure.org_id == world.org_id).one()
+    assert cancelled.status == "cancelled" and cancelled.cancelled_by == "staff@example.test"
+
+    _close(_sign_in(world, world.admin), world)
+    with pytest.raises(ops.AdminOperationError):
+        ops.erase_organisation(db, world.org_id, "not the name", actor="staff@example.test")
+    db.rollback()
+    name, counts = ops.erase_organisation(db, world.org_id, world.org_name, actor="staff@example.test")
+    assert name == world.org_name and counts["organisations"] == 1
+    with unscoped():
+        assert db.execute(select(Organisation.id).where(Organisation.id == world.org_id)).first() is None
