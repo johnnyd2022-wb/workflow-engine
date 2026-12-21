@@ -2,7 +2,17 @@
 
 import uuid
 
-from sqlalchemy import TIMESTAMP, Boolean, Column, ForeignKey, Numeric, String, UniqueConstraint
+from sqlalchemy import (
+    TIMESTAMP,
+    Boolean,
+    CheckConstraint,
+    Column,
+    ForeignKey,
+    Integer,
+    Numeric,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import UUID
 
 import app.features.crm.models.product_mapping  # noqa: F401 -- registers the "product_mappings" table this model points at
@@ -22,6 +32,10 @@ class SalesFifoAllocation(TenantScoped, Base):
             "xero_line_key",
             "inventory_item_id",
             name="uq_crm_sales_fifo_allocation_line_item",
+        ),
+        CheckConstraint(
+            "units_per_line IS NULL OR units_per_line >= 1",
+            name="ck_crm_sales_fifo_allocations_units_per_line_positive",
         ),
     )
 
@@ -46,6 +60,10 @@ class SalesFifoAllocation(TenantScoped, Base):
     # never a second excise removal.
     tasting_allocation_id = Column(UUID(as_uuid=True), nullable=True)
     review_due_at = Column(TIMESTAMP(timezone=True), nullable=True)
+    # The mapping's pack size this line was matched at (wb XERO-PACK-SIZE-RESYNC): while the Xero
+    # line's quantity is unchanged, a re-sync keeps it at this size even if the mapping's is edited.
+    # None on a tasting sale and on a line matched before sizes were recorded.
+    units_per_line = Column(Integer, nullable=True)
     created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utc_now)
 
     def __repr__(self) -> str:
