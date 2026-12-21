@@ -2461,6 +2461,7 @@ class TestXeroFailuresOnInvoiceRoutes:
         approve route that exists now is for invoices issued in Biz-E only (sales_without_xero,
         founder decisions 2026-12-16): on a Xero draft, even for an admin with sales.invoice.approve,
         it refuses, and the draft stays a draft."""
+        from app.core.db.models.user import UserRole
         from app.features.crm.models.xero_invoice import XeroInvoice
 
         user.role = UserRole.ADMIN  # Staff are refused before the route (403)
