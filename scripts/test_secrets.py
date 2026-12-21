@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -77,17 +78,29 @@ def _set_ci_variable(name: str, value: str, *, masked: bool) -> bool:
 def _delete_ci_variable(name: str) -> str:
     """Delete one CI variable: "removed", "absent" (GitLab confirms it isn't there) or "failed".
 
-    Fails closed: anything GitLab doesn't confirm (expired credentials, a network error, a variable
-    still there after the delete) is "failed", so a retired key is never reported gone while the
-    next deploy would still pass it to the app. Values are never printed or kept.
+    Fails closed: anything GitLab doesn't confirm (expired credentials, the wrong or missing project,
+    a network error, a variable still there after the delete) is "failed", so a retired key is never
+    reported gone while the next deploy would still pass it to the app. Absent means GitLab's own
+    answer for this variable, ``404 Variable Not Found``: a project lookup that fails ("404 Project
+    Not Found") is not that. Values are never printed or kept.
     """
     deleted = subprocess.run(["glab", "variable", "delete", name], text=True, capture_output=True, check=False)
     if deleted.returncode == 0:
         return "removed"
-    looked = subprocess.run(["glab", "variable", "get", name], text=True, capture_output=True, check=False)
-    if looked.returncode != 0 and re.search(r"404|not found", f"{looked.stderr}\n{looked.stdout}", re.IGNORECASE):
+    looked = subprocess.run(
+        ["glab", "api", f"projects/:id/variables/{name}"], text=True, capture_output=True, check=False
+    )
+    if looked.returncode != 0 and _api_message(looked.stdout) == "404 Variable Not Found":
         return "absent"
     return "failed"
+
+
+def _api_message(body: str) -> str | None:
+    try:
+        answer = json.loads(body or "")
+    except ValueError:
+        return None
+    return answer.get("message") if isinstance(answer, dict) else None
 
 
 def _retired_key(env: str) -> str:
