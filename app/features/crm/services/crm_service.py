@@ -1050,21 +1050,29 @@ class CRMService:
         start_date: date | None = None,
         end_date: date | None = None,
         descending: bool = True,
+        rules: tuple | None = None,
     ) -> tuple[list[dict], list[dict], int]:
         """Mapped products ranked by revenue, one per workflow output (wb NAMEID-MARGINS).
 
         Reads no workflows or stock (the Sales overview caches it): each product is labelled by its
-        mapping's name, and callers relabel it live with ``product_identity.label_outputs``."""
+        mapping's name, and callers relabel it live with ``product_identity.label_outputs``.
+        ``rules``: ``_mapping_rules(org_id)`` when the caller already has it."""
         raw_rows = self.invoice_repo.top_products(org_id, limit=None, start_date=start_date, end_date=end_date)
-        products, unmapped = self._rank_product_rows(org_id, raw_rows)
+        products, unmapped = self._rank_product_rows(org_id, raw_rows, rules=rules)
         ranked = self._rank_product_totals(products, descending)
         unmapped.sort(key=lambda item: item["total_revenue"], reverse=True)
         return ranked[:limit], unmapped[:20], len(unmapped)
 
-    def _rank_product_rows(self, org_id: UUID, raw_rows: list[dict], *, by_contact: bool = False):
+    def _mapping_rules(self, org_id: UUID) -> tuple[bool, list]:
+        """``(strict, active mappings)``: how Xero lines are matched to products."""
         config = self.traceability_repo.get_for_org(org_id)
         strict = True if config is None else bool(config.strict_mapping)
-        mappings = self.mapping_repo.list_for_org(org_id)
+        return strict, self.mapping_repo.list_for_org(org_id)
+
+    def _rank_product_rows(
+        self, org_id: UUID, raw_rows: list[dict], *, by_contact: bool = False, rules: tuple | None = None
+    ):
+        strict, mappings = rules if rules is not None else self._mapping_rules(org_id)
         identities = mapping_products(mappings)
         products: dict[tuple[str | None, str], dict] = {}
         unmapped: list[dict] = []
@@ -1140,9 +1148,9 @@ class CRMService:
             reverse=descending,
         )
 
-    def _top_customers_by_product(self, org_id: UUID, *, limit: int) -> list[dict]:
+    def _top_customers_by_product(self, org_id: UUID, *, limit: int, rules: tuple | None = None) -> list[dict]:
         rows = self.invoice_repo.customer_product_breakdown(org_id, limit=None)
-        products, unmapped = self._rank_product_rows(org_id, rows, by_contact=True)
+        products, unmapped = self._rank_product_rows(org_id, rows, by_contact=True, rules=rules)
         winners: dict[tuple, dict] = {}
         for row in self._rank_product_totals(products + unmapped, True):
             output_id = row.get("source_output_id")
