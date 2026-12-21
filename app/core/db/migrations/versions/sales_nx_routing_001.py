@@ -1,7 +1,7 @@
 """Where new invoices are issued: Xero or Biz-E (founder decision 9, SALES-NX-ROUTING).
 
 New ``sales_invoice_routing``: one row per org holding the choice made in Sales settings
-("Issue invoices in: Xero | Biz-E"). Additive only. This migration writes no rows, so every org keeps
+("Issue invoices in: Xero | Biz-E | ask each time"). Additive only. This migration writes no rows, so every org keeps
 the default (Xero while connected, Biz-E otherwise), which is today's behaviour.
 
 The downgrade refuses while any org has made a choice. Dropping the choice would quietly send an org
@@ -27,12 +27,13 @@ def upgrade():
         sa.Column("id", UUID(as_uuid=True), primary_key=True),
         sa.Column("org_id", UUID(as_uuid=True), sa.ForeignKey("organisations.id", ondelete="CASCADE"), nullable=False),
         sa.Column("issue_invoices_in", sa.String(10), nullable=True),
+        sa.Column("connect_prompt_answered_for", sa.String(100), nullable=True),
         sa.Column("updated_by", UUID(as_uuid=True), sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True),
         sa.Column("created_at", sa.TIMESTAMP(timezone=True), nullable=False),
         sa.Column("updated_at", sa.TIMESTAMP(timezone=True), nullable=False),
         sa.UniqueConstraint("org_id", name="uq_sales_invoice_routing_org"),
         sa.CheckConstraint(
-            "issue_invoices_in IS NULL OR issue_invoices_in IN ('xero', 'bize')",
+            "issue_invoices_in IS NULL OR issue_invoices_in IN ('xero', 'bize', 'ask')",
             name="ck_sales_invoice_routing_issue_in",
         ),
     )

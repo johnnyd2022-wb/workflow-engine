@@ -21,7 +21,7 @@ class SalesInvoiceRouting(TenantScoped, Base):
     __table_args__ = (
         UniqueConstraint("org_id", name="uq_sales_invoice_routing_org"),
         CheckConstraint(
-            "issue_invoices_in IS NULL OR issue_invoices_in IN ('xero', 'bize')",
+            "issue_invoices_in IS NULL OR issue_invoices_in IN ('xero', 'bize', 'ask')",
             name="ck_sales_invoice_routing_issue_in",
         ),
     )
@@ -29,6 +29,8 @@ class SalesInvoiceRouting(TenantScoped, Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     # NULL: the default (Xero when connected, Biz-E when not).
     issue_invoices_in = Column(String(10), nullable=True)
+    # The Xero organisation someone answered "make Xero the default?" for; another one asks again.
+    connect_prompt_answered_for = Column(String(100), nullable=True)
     updated_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utc_now)
     updated_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)

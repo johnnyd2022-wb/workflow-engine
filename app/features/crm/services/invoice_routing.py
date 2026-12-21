@@ -9,6 +9,12 @@ The rules (WB SALES-NX-ROUTING, transition brief of 2026-12-16):
 - The choice is kept as made (``sales_invoice_routing.issue_invoices_in``). ``NULL`` or no row means
   the default.
 - Chose Biz-E: Biz-E, whether or not Xero is connected.
+- Chose to be asked (founder, 2026-12-22): while Xero is connected each create must say which
+  (``destination``), and one that doesn't is refused (``invoice_destination_required``), never
+  guessed. With no connection there is nothing to ask: Biz-E.
+- Connecting Xero asks once whether to make it the default (``connect_prompt``), unless Xero is
+  already the choice. Saving any choice while connected answers it for that Xero organisation, so
+  signing in to the same one again doesn't ask twice. Until then the default applies.
 - Chose Xero, or no choice, and Xero is connected: Xero. Only a live connection
   (``xero_tenants.is_connected``) counts, and only a deliberate disconnect (in Sales settings, or by
   staff on the admin site) clears it. Then the org issues in Biz-E, and a chosen Xero is kept so it
@@ -48,8 +54,11 @@ logger = get_logger(__name__)
 XERO = "xero"
 BIZE = "bize"
 DESTINATIONS = (XERO, BIZE)
+ASK = "ask"
+CHOICES = (XERO, BIZE, ASK)
 
 DESTINATION_CHANGED = "invoice_destination_changed"
+DESTINATION_REQUIRED = "invoice_destination_required"
 LINK_REQUIRED = "customer_link_required"
 XERO_NOT_CONNECTED = "xero_not_connected"
 XERO_OUTCOME_UNKNOWN = "xero_outcome_unknown"
@@ -80,10 +89,16 @@ class DestinationConflictError(DestinationError):
     status = 409
 
 
-def _connected(db: Session, org_id: UUID) -> bool:
+def _tenant_id(db: Session, org_id: UUID) -> str | None:
+    """The connected Xero organisation's id, or None with no live connection."""
     from app.features.crm.repositories.xero_tenant_repo import XeroTenantRepository
 
-    return XeroTenantRepository(db).get_connected(org_id) is not None
+    tenant = XeroTenantRepository(db).get_connected(org_id)
+    return tenant.xero_tenant_id if tenant is not None else None
+
+
+def _connected(db: Session, org_id: UUID) -> bool:
+    return _tenant_id(db, org_id) is not None
 
 
 def xero_connected(db: Session, org_id: UUID) -> bool:
@@ -133,12 +148,14 @@ def _resolve(chosen: str | None, connected: bool) -> tuple[str, str]:
     if chosen == BIZE:
         return BIZE, REASON_PREFERENCE
     if connected:
+        if chosen == ASK:
+            return ASK, REASON_PREFERENCE
         return XERO, REASON_PREFERENCE if chosen == XERO else REASON_DEFAULT_CONNECTED
     return BIZE, REASON_NOT_CONNECTED
 
 
 def effective_destination(db: Session, org_id: UUID) -> str:
-    """``'xero'`` or ``'bize'``: where "New invoice" issues for this org right now."""
+    """``'xero'``, ``'bize'`` or ``'ask'`` (each invoice says): where "New invoice" issues right now."""
     return _resolve(preference(db, org_id), _connected(db, org_id))[0]
 
 
@@ -177,8 +194,11 @@ def _link_required_state(can_manage: bool) -> dict:
 
 def describe(db: Session, org_id: UUID, *, contact_id: UUID | None = None, can_manage: bool = False) -> dict:
     """The destination state the Sales pages show, and the create route checks against."""
-    connected = _connected(db, org_id)
-    chosen = preference(db, org_id)
+    tenant_id = _tenant_id(db, org_id)
+    connected = tenant_id is not None
+    row = _row(db, org_id)
+    chosen = row.issue_invoices_in if row is not None else None
+    answered_for = row.connect_prompt_answered_for if row is not None else None
     effective, reason = _resolve(chosen, connected)
     open_bize_drafts = (
         db.query(func.count(XeroInvoice.id))
@@ -191,10 +211,13 @@ def describe(db: Session, org_id: UUID, *, contact_id: UUID | None = None, can_m
         "default": XERO if connected else BIZE,
         "reason": reason,
         "xero_connected": connected,
-        "choices": [XERO, BIZE] if connected else [BIZE],
+        "choices": list(CHOICES) if connected else [BIZE],
         "can_change": bool(can_manage),
+        # Xero was connected and nobody has said yet whether it becomes the default. Shown to the
+        # people who can answer.
+        "connect_prompt": bool(can_manage and connected and chosen != XERO and answered_for != tenant_id),
         # Expired credentials keep Xero as the destination: the page offers to reconnect instead.
-        "xero_reconnect_required": bool(effective == XERO and not _credentials_valid(db, org_id)),
+        "xero_reconnect_required": bool(effective in (XERO, ASK) and not _credentials_valid(db, org_id)),
         # Biz-E drafts already started stay in Biz-E whatever is chosen (shown next to the switch).
         "open_bize_drafts": int(open_bize_drafts or 0),
     }
@@ -202,7 +225,7 @@ def describe(db: Session, org_id: UUID, *, contact_id: UUID | None = None, can_m
         link_required = contact_link_required(db, org_id, contact_id)
         if link_required is None:
             state["customer"] = None
-        elif effective == XERO and link_required:
+        elif effective in (XERO, ASK) and link_required:
             state["customer"] = {"id": str(contact_id), **_link_required_state(bool(can_manage))}
         else:
             state["customer"] = {"id": str(contact_id), "link_required": False}
@@ -212,18 +235,27 @@ def describe(db: Session, org_id: UUID, *, contact_id: UUID | None = None, can_m
 def check_create(db: Session, org_id: UUID, contact_id: UUID, expected: object, *, can_manage: bool) -> str:
     """Where this create goes, or refuse it before anything is written.
 
-    ``expected`` is the destination the page showed. ``None`` comes from an older client: no recheck."""
+    ``expected`` is the destination the page showed. ``None`` comes from an older client: no recheck,
+    but an org that chose to be asked gets asked."""
     effective = effective_destination(db, org_id)
     if expected is not None:
         if expected not in DESTINATIONS:
             raise DestinationError("destination must be 'xero' or 'bize'")
-        if expected != effective:
+        if expected != effective and effective != ASK:
             where = "Xero" if effective == XERO else "Biz-E"
             raise DestinationConflictError(
                 f"Invoices are now issued in {where}. Check the invoice, then create it again.",
                 DESTINATION_CHANGED,
                 destination=describe(db, org_id, can_manage=can_manage),
             )
+    if effective == ASK:
+        if expected is None:
+            raise DestinationError(
+                "Choose where to issue this invoice: Xero or Biz-E.",
+                DESTINATION_REQUIRED,
+                destination=describe(db, org_id, can_manage=can_manage),
+            )
+        effective = expected
     if effective == XERO and contact_link_required(db, org_id, contact_id):
         state = _link_required_state(can_manage)
         raise DestinationConflictError(state["message"], LINK_REQUIRED, actions=state["actions"])
@@ -232,14 +264,17 @@ def check_create(db: Session, org_id: UUID, contact_id: UUID, expected: object, 
 
 def set_preference(db: Session, org_id: UUID, value: object, actor_id: UUID | None) -> None:
     """Store the org's choice (``None`` returns to the default). Changes no invoice."""
-    if value is not None and value not in DESTINATIONS:
-        raise DestinationError("issue_invoices_in must be 'xero', 'bize' or null")
-    if value == XERO and not _connected(db, org_id):
+    if value is not None and value not in CHOICES:
+        raise DestinationError("issue_invoices_in must be 'xero', 'bize', 'ask' or null")
+    tenant_id = _tenant_id(db, org_id)
+    if value in (XERO, ASK) and tenant_id is None:
         raise DestinationConflictError(
-            "Connect Xero before choosing to issue invoices in Xero. Without Xero they are issued in Biz-E.",
+            "Connect Xero before choosing this. Without Xero, invoices are issued in Biz-E.",
             XERO_NOT_CONNECTED,
         )
     row = _locked_row(db, org_id)
+    if tenant_id is not None:
+        row.connect_prompt_answered_for = tenant_id
     previous = row.issue_invoices_in
     if previous != value:
         row.issue_invoices_in = value

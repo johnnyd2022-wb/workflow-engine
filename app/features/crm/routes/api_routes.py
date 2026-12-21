@@ -591,7 +591,8 @@ def create_customer_invoice(contact_id: str):
     """Create a draft invoice where the org issues invoices (founder decision 9): Biz-E or Xero.
 
     Send ``destination`` (from ``GET /api/crm/invoice-destination``) so a change since the page opened
-    is refused (409 ``invoice_destination_changed``), not issued somewhere unexpected.
+    is refused (409 ``invoice_destination_changed``), not issued somewhere unexpected. An org that chose
+    to be asked each time must send it (400 ``invoice_destination_required``).
 
     A keyed Xero create whose outcome is unknown (Xero unreachable, the reply lost) holds its
     ``Idempotency-Key`` to Xero: a retry of it goes to Xero again with the same Xero idempotency key,
@@ -822,7 +823,7 @@ def get_invoice_destination():
 @api_bp.route("/api/crm/invoice-destination", methods=["PUT"])
 @requires_auth
 def update_invoice_destination():
-    """Choose where new invoices are issued: ``{"issue_invoices_in": "xero" | "bize" | null}`` (null is
+    """Choose where new invoices are issued: ``{"issue_invoices_in": "xero" | "bize" | "ask" | null}`` (null is
     the default). Needs sales.manage. Existing invoices are never changed."""
     from app.features.crm.services import invoice_routing
 

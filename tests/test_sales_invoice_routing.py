@@ -142,7 +142,7 @@ def test_connected_defaults_to_xero_drafts(db, shop, xero_calls, xero_drafts):
     customer = _xero_customer(db, shop)
     state = _state(shop)
     assert (state["issue_invoices_in"], state["preference"], state["reason"]) == ("xero", None, "default_connected")
-    assert state["choices"] == ["xero", "bize"]
+    assert state["choices"] == ["xero", "bize", "ask"]
     assert not state["xero_reconnect_required"]
 
     resp = _create(shop, customer, destination="xero")
@@ -255,6 +255,76 @@ def test_a_bad_choice_is_a_400_and_the_database_refuses_one_too(db, shop):
     with pytest.raises(IntegrityError):
         db.commit()
     db.rollback()
+
+
+# --- asked each time, and the prompt on connecting (founder, 2026-12-22) ---------------------------
+
+
+def test_asked_each_time_the_invoice_goes_where_it_says_and_never_guesses(db, shop, xero_calls, xero_drafts):
+    _connect(db, shop)
+    customer = _xero_customer(db, shop)
+    state = _choose(shop, "ask").get_json()["destination"]
+    assert (state["issue_invoices_in"], state["preference"], state["reason"]) == ("ask", "ask", "preference")
+
+    unsaid = _create(shop, customer)
+    assert unsaid.status_code == 400
+    assert unsaid.get_json()["code"] == "invoice_destination_required"
+    assert unsaid.get_json()["destination"]["choices"] == ["xero", "bize", "ask"]
+    assert _create(shop, customer, destination="ask").status_code == 400
+    assert xero_drafts["calls"] == [] and _bize_count(db, shop.org_id) == 0
+
+    assert _create(shop, customer, destination="bize").get_json()["invoice"]["source"] == "bize"
+    assert xero_drafts["calls"] == []
+    assert _create(shop, customer, destination="xero").status_code == 201
+    assert len(xero_drafts["calls"]) == 1 and _bize_count(db, shop.org_id) == 1
+
+    # A customer Xero doesn't know can still be invoiced in Biz-E, but not in Xero.
+    assert _state(shop, customer_id=str(shop.contact.id))["customer"]["link_required"] is True
+    refused = _create(shop, shop.contact, destination="xero")
+    assert (refused.status_code, refused.get_json()["code"]) == (409, "customer_link_required")
+    assert _create(shop, shop.contact, destination="bize").status_code == 201
+
+
+def test_being_asked_needs_xero_and_a_disconnect_leaves_nothing_to_ask(db, shop, xero_calls, xero_drafts):
+    assert _choose(shop, "ask").get_json()["code"] == "xero_not_connected"
+    tenant = _connect(db, shop)
+    assert _choose(shop, "ask").status_code == 200
+    tenant.is_connected = False
+    db.commit()
+    state = _state(shop)
+    assert (state["issue_invoices_in"], state["preference"]) == ("bize", "ask")
+    assert _create(shop, shop.contact).get_json()["invoice"]["source"] == "bize"
+    tenant.is_connected = True
+    db.commit()
+    assert _state(shop)["issue_invoices_in"] == "ask"
+
+
+@pytest.mark.parametrize("answer", ["xero", "bize", "ask", None])
+def test_connecting_xero_asks_once_whether_to_make_it_the_default(db, shop, answer):
+    assert _state(shop)["connect_prompt"] is False
+    tenant = _connect(db, shop)
+    state = _state(shop)
+    assert (state["connect_prompt"], state["issue_invoices_in"]) == (True, "xero"), "Xero applies meanwhile"
+    seller = user_client(db, shop.app, shop.org, role=UserRole.SALES)
+    assert _state(shop, client=seller)["connect_prompt"] is False, "only someone who can answer is asked"
+
+    assert _choose(shop, answer).get_json()["destination"]["connect_prompt"] is False
+    tenant.connected_at = utc_now()  # signed in to the same Xero organisation again
+    db.commit()
+    assert _state(shop)["connect_prompt"] is False
+
+
+def test_an_org_that_chose_biz_e_before_connecting_is_asked_and_keeps_biz_e_meanwhile(db, shop):
+    assert _choose(shop, "bize").status_code == 200
+    tenant = _connect(db, shop)
+    state = _state(shop)
+    assert (state["connect_prompt"], state["issue_invoices_in"]) == (True, "bize")
+    assert _choose(shop, "bize").get_json()["destination"]["connect_prompt"] is False, "keeping it is an answer"
+
+    tenant.is_connected = False
+    db.commit()
+    _connect(db, shop)  # a different Xero organisation
+    assert _state(shop)["connect_prompt"] is True
 
 
 # --- disconnect, expiry, outage -------------------------------------------------------------------
