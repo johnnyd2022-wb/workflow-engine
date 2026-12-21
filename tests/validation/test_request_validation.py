@@ -2,7 +2,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
 from typing import Annotated
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from flask import Flask, jsonify
@@ -188,6 +188,15 @@ def test_only_decimal_fields_change_how_an_over_precise_literal_is_read():
     assert parsed.reading == rounded
     assert parsed.data == {"n": rounded, "l": [rounded]}, "stored JSON keeps a number a number"
     assert not isinstance(parsed.either, str), "a number never turns into accepted text"
+
+
+@pytest.mark.parametrize("spelling", ["output_quantity", "quantity"])
+def test_every_spelling_of_a_reconciled_quantity_stays_exact(spelling):
+    from app.features.reconciliation.routes.reconciliation_routes import ReconcileExecutionInput
+
+    ids = ",".join(f'"{name}":"{uuid4()}"' for name in ("untracked_item_id", "process_id", "step_id"))
+    body = f'{{{ids},"name":"Gin","unit":"L","{spelling}":12345678901234.5678}}'
+    assert ReconcileExecutionInput.model_validate_json(body).output_quantity == Decimal("12345678901234.5678")
 
 
 def test_a_number_is_still_refused_as_text_beside_an_exact_decimal():

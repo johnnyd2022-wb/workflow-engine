@@ -14,7 +14,17 @@ from typing import Annotated, TypeAliasType, Union, get_args, get_origin
 from unicodedata import category
 
 from flask import jsonify, request
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, JsonValue, StringConstraints, ValidationError
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StringConstraints,
+    ValidationError,
+)
+from pydantic.fields import FieldInfo
 
 
 def _check_name(value):
@@ -73,6 +83,13 @@ def _destinations(annotation) -> list:
     return [annotation]
 
 
+def _spellings(name: str, field: FieldInfo) -> set[str]:
+    """Every key a body may use for a field, including each ``AliasChoices`` alternative."""
+    accepted = field.validation_alias
+    choices = accepted.choices if isinstance(accepted, AliasChoices) else [accepted]
+    return {name, *(choice for choice in (field.alias, *choices) if isinstance(choice, str))}
+
+
 def _place_literals(value, destinations: list):
     """Settle each ``_ExactLiteral`` by where it lands. Returns the value and whether one was kept exact.
 
@@ -92,7 +109,7 @@ def _place_literals(value, destinations: list):
             targets = [found for annotation in mappings for found in _destinations(annotation)]
             for model in models:
                 for name, field in model.model_fields.items():
-                    if key in (name, field.alias, field.validation_alias):
+                    if key in _spellings(name, field):
                         targets += _destinations(field.annotation)
             placed[key], kept = _place_literals(item, targets)
             exact = exact or kept
