@@ -213,24 +213,25 @@ def open_closure(db: Session, org_id):
     return closure_service.open_closure(db, get_organisation(db, org_id).id)
 
 
-def cancel_closure(db: Session, org_id, *, actor: str) -> Organisation:
+def cancel_closure(db: Session, org_id, closure_id, *, actor: str) -> Organisation:
     """Reopen a closing organisation on the customer's request. Sign-in works again at once."""
     from app.features.account_closure import service as closure_service
 
     org = get_organisation(db, org_id)
     try:
-        closure_service.cancel_closure(db, org.id, actor=actor)
+        closure_service.cancel_closure(db, org.id, actor=actor, closure_id=closure_id)
     except closure_service.ClosureError as exc:
         raise AdminOperationError(exc.message) from None
     _audit(org.id, "cancel_closure", "organisation", org.id, actor)
     return org
 
 
-def erase_organisation(db: Session, org_id, confirm_name: str, *, actor: str) -> tuple[str, dict]:
+def erase_organisation(db: Session, org_id, closure_id, confirm_name: str, *, actor: str) -> tuple[str, dict]:
     """Erase a closing organisation now, before its grace period ends (written request only).
 
     Returns the name it had and the rows deleted per table. Its audit log goes with it; the closure
-    record keeps who erased it and when."""
+    record keeps who erased it and when. ``closure_id`` is the closure the form was shown for: the
+    erase re-checks it, and the name, under lock, so an old form can't erase a later closure."""
     from app.features.account_closure import service as closure_service
 
     org = get_organisation(db, org_id)
@@ -238,7 +239,9 @@ def erase_organisation(db: Session, org_id, confirm_name: str, *, actor: str) ->
     if (confirm_name or "").strip() != name:
         raise AdminOperationError("Type the organisation's name exactly to erase it.")
     try:
-        counts = closure_service.erase_org(db, org.id, actor=actor, force=True)
+        counts = closure_service.erase_org(
+            db, org.id, actor=actor, force=True, closure_id=closure_id, confirm_name=confirm_name
+        )
     except closure_service.ClosureError as exc:
         raise AdminOperationError(exc.message) from None
     LOGGER.info("admin_operation", action="erase_organisation", org_id=str(org.id), actor=actor)

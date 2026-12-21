@@ -536,17 +536,62 @@ def test_ac13_staff_see_cancel_and_erase_closures(world, db):
         ops.set_organisation_status(db, world.org_id, OrganisationStatus.ACTIVE, actor="staff@example.test")
     db.rollback()
 
-    ops.cancel_closure(db, world.org_id, actor="staff@example.test")
+    ops.cancel_closure(db, world.org_id, _open_closure_id(db, world.org_id), actor="staff@example.test")
     assert _status(db, world.org_id) == OrganisationStatus.ACTIVE
     with unscoped():
         cancelled = db.query(OrgClosure).filter(OrgClosure.org_id == world.org_id).one()
     assert cancelled.status == "cancelled" and cancelled.cancelled_by == "staff@example.test"
 
     _close(_sign_in(world, world.admin), world)
+    closure_id = _open_closure_id(db, world.org_id)
     with pytest.raises(ops.AdminOperationError):
-        ops.erase_organisation(db, world.org_id, "not the name", actor="staff@example.test")
+        ops.erase_organisation(db, world.org_id, closure_id, "not the name", actor="staff@example.test")
     db.rollback()
-    name, counts = ops.erase_organisation(db, world.org_id, world.org_name, actor="staff@example.test")
+    name, counts = ops.erase_organisation(db, world.org_id, closure_id, world.org_name, actor="staff@example.test")
     assert name == world.org_name and counts["organisations"] == 1
     with unscoped():
         assert db.execute(select(Organisation.id).where(Organisation.id == world.org_id)).first() is None
+
+
+def _open_closure_id(db, org_id):
+    db.expire_all()
+    with unscoped():
+        return db.query(OrgClosure.id).filter(OrgClosure.org_id == org_id, OrgClosure.status == "closing").scalar()
+
+
+def test_ac13_a_staff_form_for_an_earlier_closure_cannot_erase_or_cancel_a_later_one(world, db):
+    """Review !878: staff open Erase now for closure A; the business reopens and closes again (B) under
+    the same name; the old form is submitted. Nothing of B may go."""
+    InventoryItemFactory(org_id=world.org_id)
+    db.commit()
+    _close(_sign_in(world, world.admin), world)
+    first = _open_closure_id(db, world.org_id)
+    assert _sign_in(world, world.admin).post("/api/core/account/reopen").status_code == 200
+    _close(_sign_in(world, world.admin), world)
+    second = _open_closure_id(db, world.org_id)
+    assert first and second and first != second
+    before = _counts(db, world.org_id)
+
+    for stale in (first, "", "not-a-uuid"):
+        with pytest.raises(ops.AdminOperationError, match="changed since the page was opened"):
+            ops.erase_organisation(db, world.org_id, stale, world.org_name, actor="staff@example.test")
+        db.rollback()
+        with pytest.raises(ops.AdminOperationError, match="changed since the page was opened"):
+            ops.cancel_closure(db, world.org_id, stale, actor="staff@example.test")
+        db.rollback()
+
+    assert _status(db, world.org_id) == OrganisationStatus.CLOSING
+    assert _open_closure_id(db, world.org_id) == second
+    assert _counts(db, world.org_id) == before  # every row of the second closure survives
+
+
+def test_ac13_erase_checks_the_name_under_lock_not_only_on_the_form(world, db):
+    """The service is the last line: a forced erase with the right closure but a wrong name is refused."""
+    _close(_sign_in(world, world.admin), world)
+    closure_id = _open_closure_id(db, world.org_id)
+    with pytest.raises(service.ClosureError) as refused:
+        service.erase_org(db, world.org_id, actor="staff", force=True, closure_id=closure_id, confirm_name="Other")
+    assert refused.value.code == "stale_confirmation"
+    with pytest.raises(service.ClosureError):
+        service.erase_org(db, world.org_id, actor="staff", force=True)  # no confirmation at all
+    assert _status(db, world.org_id) == OrganisationStatus.CLOSING

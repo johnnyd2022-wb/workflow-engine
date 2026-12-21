@@ -224,6 +224,7 @@
     <p class="workspace-caption">Cancel only when the customer asks. Sign-in works again at once; Xero, AI assistants and invitations stay disconnected.</p>
     <form class="workspace-form" method="post" action="{{ url_for('admin.cancel_closure', org_id=org.id) }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="closure_id" value="{{ closure.id }}">
       <div class="workspace-form__actions">
         <button type="submit" class="workspace-button workspace-button--primary">Cancel closure</button>
       </div>
@@ -231,6 +232,7 @@
     <p class="workspace-caption">Erase now only on the customer's written request. Every record is deleted and this cannot be undone.</p>
     <form class="workspace-form" method="post" action="{{ url_for('admin.erase_organisation', org_id=org.id) }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="closure_id" value="{{ closure.id }}">
       <label>Type the organisation's name to confirm
         <input type="text" name="confirm_name" autocomplete="off" required>
       </label>

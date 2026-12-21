@@ -246,7 +246,7 @@ def set_status(org_id):
 @admin_bp.route("/organisations/<org_id>/closure/cancel", methods=["POST"])
 def cancel_closure(org_id):
     def action(db, org):
-        ops.cancel_closure(db, org.id, actor=g.admin_email)
+        ops.cancel_closure(db, org.id, _field("closure_id"), actor=g.admin_email)
         return {"notice": f"The closure of {org.name} is cancelled. Its people can sign in again."}
 
     return _act(org_id, action)
@@ -257,7 +257,9 @@ def erase_organisation(org_id):
     db = db_session()
     org = ops.get_organisation(db, org_id)
     try:
-        name, counts = ops.erase_organisation(db, org.id, _field("confirm_name"), actor=g.admin_email)
+        name, counts = ops.erase_organisation(
+            db, org.id, _field("closure_id"), _field("confirm_name"), actor=g.admin_email
+        )
     except ops.AdminOperationError as exc:
         db.rollback()
         return _organisation_page(org.id, error=str(exc), status_code=400)

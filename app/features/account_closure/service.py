@@ -217,13 +217,27 @@ def reopen_org(db: Session, user: User) -> OrgClosure:
 # --- staff ------------------------------------------------------------------------------------------
 
 
-def cancel_closure(db: Session, org_id, *, actor: str) -> OrgClosure:
+STALE_MESSAGE = "This closure has changed since the page was opened. Reload the page and check again."
+
+
+def _same_closure(closure, closure_id) -> bool:
+    """Staff act on the closure they were shown, never on whichever one is open by the time they submit."""
+    try:
+        return closure is not None and closure.id == UUID(str(closure_id))
+    except (TypeError, ValueError):
+        return False
+
+
+def cancel_closure(db: Session, org_id, *, actor: str, closure_id) -> OrgClosure:
     with unscoped():
         org = db.query(Organisation).filter(Organisation.id == org_id).with_for_update().one_or_none()
         closure = open_closure(db, org_id)
         if org is None or org.status != OrganisationStatus.CLOSING or closure is None:
             db.rollback()
             raise ClosureError(409, "not_closing", "This organisation is not closing.")
+        if not _same_closure(closure, closure_id):
+            db.rollback()
+            raise ClosureError(409, "stale_confirmation", STALE_MESSAGE)
         org.status = OrganisationStatus.ACTIVE
         closure.status, closure.cancelled_at, closure.cancelled_by = "cancelled", utc_now(), actor
         db.commit()
@@ -244,13 +258,24 @@ def closing_orgs(db: Session) -> list[tuple[Organisation, OrgClosure]]:
 # --- erase ------------------------------------------------------------------------------------------
 
 
-def erase_org(db: Session, org_id, *, actor: str = "scheduled", force: bool = False) -> dict[str, int]:
+def erase_org(
+    db: Session,
+    org_id,
+    *,
+    actor: str = "scheduled",
+    force: bool = False,
+    closure_id=None,
+    confirm_name: str | None = None,
+) -> dict[str, int]:
     """Delete every row ``org_id`` owns, then the organisation. All or nothing: any failure rolls back,
     leaves the closure open and raises, so the next run retries.
 
     The only code path that deletes protected records (customer stock evidence, quality holds): it sets
     ``app.migration_mode`` for this transaction alone, which the delete guards honour, and only for an
     organisation that is CLOSING and past its grace period (or ``force``, staff on written request).
+
+    ``force`` must name the closure staff confirmed and the name they typed. Both are checked against
+    the rows locked here, so a confirmation for an earlier closure can never erase a later one.
     """
     org_id = UUID(str(org_id))
     with unscoped():
@@ -264,6 +289,9 @@ def erase_org(db: Session, org_id, *, actor: str = "scheduled", force: bool = Fa
         if closure is None or org is None or org.status != OrganisationStatus.CLOSING:
             db.rollback()
             raise ClosureError(409, "not_closing", "Only a closing organisation can be erased.")
+        if force and (not _same_closure(closure, closure_id) or (confirm_name or "").strip() != org.name):
+            db.rollback()
+            raise ClosureError(409, "stale_confirmation", STALE_MESSAGE)
         if not force and not grace_over(closure):
             db.rollback()
             raise ClosureError(409, "grace_not_over", "The grace period has not ended.")
