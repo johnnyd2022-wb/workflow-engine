@@ -155,12 +155,15 @@ def test_ac3_closing_ends_every_session_and_opens_a_closure(world, db):
     member = _sign_in(world, world.member)
     assert member.get("/auth/csrf-token").status_code == 200
     admin = _sign_in(world, world.admin)
+    admin_elsewhere = _sign_in(world, world.admin)  # the same admin on another device
 
     resp = _close(admin, world)
     assert resp.status_code == 200, resp.data
 
     assert member.get("/auth/csrf-token").status_code == 401
     assert admin.get("/auth/csrf-token").status_code == 401  # the closer is signed out too
+    # Admins may sign in again to reopen, but a session from before the closure still ends.
+    assert admin_elsewhere.get("/auth/csrf-token").status_code == 401
     assert _status(db, world.org_id) == OrganisationStatus.CLOSING
     closure = service.open_closure(db, world.org_id)
     assert closure.closed_by_user_id == world.admin.id
