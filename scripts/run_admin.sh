@@ -18,8 +18,8 @@
 # the image from a `git archive` of that commit, so untracked local files never enter it.
 #
 # Secrets come from KeePassXC, never from a file. Each site gets its database password, its
-# own session key and the admin Google client; production also gets the 2FA backup-code key
-# (test uses the same built-in development key the test app does).
+# own session key, the admin Google client and the 2FA backup-code key (test: the same KeePassXC
+# entry the test app uses, workflow-engine/BACKUP_CODE_ENCRYPTION_KEY_TEST).
 set -euo pipefail
 
 TARGET="${1:-test}"
@@ -55,9 +55,12 @@ test)
     export ADMIN_FLASK_SECRET_KEY="$(keepass workflow-engine/FLASK_SECRET_KEY_TEST | python3 -c 'import hashlib, sys; print(hashlib.sha256(b"admin-site:" + sys.stdin.read().strip().encode()).hexdigest())')"
     export ADMIN_GOOGLE_CLIENT_ID="$(keepass workflow-engine/ADMIN_GOOGLE_CLIENT_ID)"
     export ADMIN_GOOGLE_CLIENT_SECRET="$(keepass workflow-engine/ADMIN_GOOGLE_CLIENT_SECRET)"
-    REQUIRED=(POSTGRES_PASSWORD ADMIN_FLASK_SECRET_KEY ADMIN_GOOGLE_CLIENT_ID ADMIN_GOOGLE_CLIENT_SECRET)
+    # Staff read out 2FA backup codes, so the site needs the key the test app seals them with.
+    resolve_encryption_keys test
+    REQUIRED=(POSTGRES_PASSWORD ADMIN_FLASK_SECRET_KEY ADMIN_GOOGLE_CLIENT_ID ADMIN_GOOGLE_CLIENT_SECRET
+        BACKUP_CODE_ENCRYPTION_KEY)
     # The test database is published on the host; test.ini reaches it at host.docker.internal:8401.
-    RUN_ARGS=(-e ENVIRONMENT=test --add-host=host.docker.internal:host-gateway)
+    RUN_ARGS=(-e ENVIRONMENT=test --add-host=host.docker.internal:host-gateway "${ENCRYPTION_KEY_ARGS[@]}")
     ;;
 prod)
     CONTAINER=workflow-engine-admin

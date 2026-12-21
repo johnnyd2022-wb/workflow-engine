@@ -144,6 +144,7 @@ def test_production_refuses_the_built_in_backup_code_key(environment, monkeypatc
         backup_code_encryption.BackupCodeEncryption()
 
     monkeypatch.setattr(config_loader, "config", _config("test"))
+    monkeypatch.setenv("BACKUP_CODE_ENCRYPTION_KEY", backup_code_encryption.BackupCodeEncryption.generate_fernet_key())
     assert (
         backup_code_encryption.BackupCodeEncryption().decrypt(
             backup_code_encryption.BackupCodeEncryption().encrypt("ABCD-1234")

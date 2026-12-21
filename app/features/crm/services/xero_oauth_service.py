@@ -50,16 +50,24 @@ class XeroOAuthService:
         self.pending_repo = XeroPendingConnectionRepository(db)
 
     # ------------------------------------------------------------------
-    # Encryption helpers — Fernet key derived from config.xero_token_secret
-    # (XERO_TOKEN_ENCRYPTION_KEY in production; see Config.xero_token_secret)
+    # Encryption helpers — Fernet keys derived from config.xero_token_secret
+    # (XERO_TOKEN_ENCRYPTION_KEY; see Config.xero_token_secret). New tokens are
+    # sealed under the current key; a previous key (XERO_TOKEN_ENCRYPTION_KEY_PREVIOUS,
+    # set only during `workflow rotate-encryption-keys`) still opens older ones.
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _fernet():
+    def fernet_for(secret: str):
         from cryptography.fernet import Fernet
 
-        key = hashlib.sha256(config.xero_token_secret.encode()).digest()
-        return Fernet(base64.urlsafe_b64encode(key))
+        return Fernet(base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest()))
+
+    @classmethod
+    def _fernet(cls):
+        from cryptography.fernet import MultiFernet
+
+        secrets_ = (config.xero_token_secret, *config.xero_token_previous_secrets)
+        return MultiFernet([cls.fernet_for(secret) for secret in secrets_])
 
     @classmethod
     def encrypt(cls, plaintext: str) -> str:
@@ -68,6 +76,11 @@ class XeroOAuthService:
     @classmethod
     def decrypt(cls, ciphertext: str) -> str:
         return cls._fernet().decrypt(ciphertext.encode()).decode()
+
+    @classmethod
+    def rotate(cls, ciphertext: str) -> str:
+        """Re-seal a stored value under the current key (raises InvalidToken when no configured key opens it)."""
+        return cls._fernet().rotate(ciphertext.encode()).decode()
 
     # ------------------------------------------------------------------
     # OAuth2 authorization URL

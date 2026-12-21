@@ -213,7 +213,91 @@ def test_the_sweep_actually_reaches_the_xero_text(sweep):
         "crm_crm_api_get_org_invoices"
     ]
     assert "inventory_items[].supplier" in surfaced["core_list_inventory"]
-    assert {"all_items[].customer_name", "all_items[].customer_email"} <= surfaced["core_trace_inventory_to_sale_graph"]
+    assert "all_items[].customer_name" in surfaced["core_trace_inventory_to_sale_graph"]
+
+
+# GOLIVE-HARDENING-CONTACTS: by default customer contact details stay private. Names and
+# IDs remain visible, and signed-in recall still includes the contact details.
+CONTACT_DETAILS = {"contact_email", "contact_phone", "contact_address"}
+
+
+def test_no_token_response_carries_a_customer_email_phone_or_street_address_by_default(sweep):
+    """The boundary: every operation a token can reach, called on an org whose Xero contact has all three
+    planted, and none of the three turns up anywhere in any answer, under any field name."""
+    leaks = {
+        oid: {path: sorted(kinds & CONTACT_DETAILS) for path, kinds in found.items() if kinds & CONTACT_DETAILS}
+        for oid, (_status, found) in sweep.items()
+    }
+    leaks = {oid: paths for oid, paths in leaks.items() if paths}
+    assert not leaks, f"token responses carry customer contact details: {leaks}"
+
+
+def test_the_contact_details_are_planted_and_the_signed_in_page_still_gets_them(canary_world):
+    """Not a vacuous pass: the same trace, asked by the signed-in admin (the Sourcemap page's recall mode),
+    still returns the planted email, phone and address, and the token answer still names the customer."""
+    oid = "core_trace_inventory_to_sale_graph"
+    _oid, path, op = next(entry for entry in TOKEN_GETS if entry[0] == oid)
+    url, query = _url(canary_world, oid, path, op)
+    page = canary_world.session_client.get(url, query_string=query)
+    assert page.status_code == 200, page.data
+    found = markers_in(page.get_json())
+    assert {
+        "all_items[].customer_email": {"contact_email"},
+        "all_items[].customer_phone": {"contact_phone"},
+        "all_items[].customer_address": {"contact_address"},
+    }.items() <= found.items()
+
+    import app.app as app_module
+
+    patch = pytest.MonkeyPatch()
+    patch.setattr(rate_limit, "BEARER_REQUESTS_PER_MINUTE", 10_000_000)
+    try:
+        answer = _client(app_module.app).get(url, query_string=query, headers=canary_world.token_headers)
+    finally:
+        patch.undo()
+    sales = [item for item in answer.get_json()["all_items"] if item.get("node_type") == "sale"]
+    assert sales and all(item["customer_name"] and item["customer_id"] for item in sales)
+    assert not {"customer_email", "customer_phone", "customer_address"} & {key for item in sales for key in item}
+
+
+@pytest.fixture(scope="module")
+def contact_traces(canary_world):
+    """Exercise both settings with the same assistant, restoring the default before other reads."""
+    oid = "core_trace_inventory_to_sale_graph"
+    _, path, op = next(entry for entry in TOKEN_GETS if entry[0] == oid)
+    url, query = _url(canary_world, oid, path, op)
+    admin = canary_world.session_client
+    client = canary_world.token_client
+    results = {}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(rate_limit, "BEARER_REQUESTS_PER_MINUTE", 10_000_000)
+        for share in (True, False):
+            saved = admin.put(
+                "/api/core/mcp/settings",
+                json={"enabled": True, "allowed_roles": ["builtin:admin"], "share_customer_contacts": share},
+            )
+            assert saved.status_code == 200, saved.data
+            response = client.get(url, query_string=query, headers=canary_world.token_headers)
+            assert response.status_code == 200
+            results[share] = response.get_json()
+    return results
+
+
+def test_contact_sharing_changes_the_next_trace_for_an_existing_assistant(contact_traces):
+    fields = {"customer_email", "customer_phone", "customer_address"}
+    for share, trace in contact_traces.items():
+        sales = [item for item in trace["all_items"] if item.get("node_type") == "sale"]
+        assert sales and all(item["customer_name"] and item["customer_id"] for item in sales)
+        for sale in sales:
+            assert fields.intersection(sale) == (fields if share else set())
+    shared = markers_in(contact_traces[True])
+    assert {
+        "all_items[].customer_email": {"contact_email"},
+        "all_items[].customer_phone": {"contact_phone"},
+        "all_items[].customer_address": {"contact_address"},
+    }.items() <= shared.items()
+    op = next(op for oid, _, op in TOKEN_GETS if oid == "core_trace_inventory_to_sale_graph")
+    assert set(shared) <= declared(op).keys()
 
 
 @pytest.mark.parametrize("oid,path,op", TOKEN_GETS, ids=[oid for oid, _p, _o in TOKEN_GETS])
@@ -305,11 +389,13 @@ UNSEEDED = {
 }
 
 
-def test_every_declared_path_was_seen_by_the_sweep_or_is_named_unseeded(sweep):
+def test_every_declared_path_was_seen_by_the_sweep_or_is_named_unseeded(sweep, contact_traces):
     """A declaration nothing ever exercised could be dead: either the sweep saw it, or it says why it did not."""
     unseen, stale = {}, []
     for oid, _path, op in TOKEN_GETS:
         seen = set(sweep[oid][1])
+        if oid == "core_trace_inventory_to_sale_graph":
+            seen.update(markers_in(contact_traces[True]))
         listed = UNSEEDED.get(oid, {})
         missing = [p for p in declared(op) if p not in seen and p not in listed]
         if missing:

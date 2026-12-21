@@ -85,7 +85,7 @@ def update_settings():
     request.max_content_length = MAX_BODY_BYTES
     db = db_session()
     try:
-        body = read_json(MCPSettingsInput).model_dump()
+        body = read_json(MCPSettingsInput).model_dump(exclude_unset=True)
         return jsonify(settings_service.update_settings(db, g.current_org_id, g.current_user.id, body))
     except InvalidInputError as err:
         return err.response()
