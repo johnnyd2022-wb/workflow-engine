@@ -28,8 +28,8 @@ These are initial page loads. Later interactions such as saving or changing a pe
 | `/compliant/nz-alcohol/food-registrations` | Registration list or add-first-registration state displayed |
 | `/compliant/nz-alcohol/food-safety` | Verification and food safety audit summary displayed |
 | `/compliant/nz-alcohol/food-safety/checks` | Audit checklist and statuses displayed |
-| `/compliant/nz-alcohol/licensing` | Selected check, evidence and available actions displayed |
-| `/compliant/nz-alcohol/np3-audit/check/<control_id>` | Licence register or add-first-licence state displayed |
+| `/compliant/nz-alcohol/licensing` | Licence register or add-first-licence state displayed |
+| `/compliant/nz-alcohol/np3-audit/check/<control_id>` | Selected check, evidence and available actions displayed |
 | `/compliant/nz-alcohol/premises` | Registered premises or setup action available |
 | `/compliant/nz-alcohol/wine` | Wine records or setup state available |
 | `/compliant/tools` | Calculator choices available |

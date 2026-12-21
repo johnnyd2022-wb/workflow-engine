@@ -123,11 +123,23 @@ def test_public_page_load(browser, app_url, route):
 @pytest.fixture(scope="module")
 def costing_access(e2e_user):
     db = db_session()
-    FeatureSubscriptionRepository(db).grant(e2e_user["org_id"], "costing")
+    org_id = e2e_user["org_id"]
+    FeatureSubscriptionRepository(db).grant(org_id, "costing")
+    service = ComplianceService(db)
+    before = service.get_profile(org_id)
+    saved = None if before is None else {"enabled": before.enabled, "settings": dict(before.settings or {})}
     # Exercise the wine workspace as well as NP3, instead of timing a disabled-module notice.
-    ComplianceService(db).upsert_profile(
-        e2e_user["org_id"], {"enabled": True, "settings": {"alcohol_product_types": ["wine", "spirits"]}}
-    )
+    # Keep the profile's other settings, and put it back afterwards for later e2e modules.
+    settings = {**(saved or {}).get("settings", {}), "alcohol_product_types": ["wine", "spirits"]}
+    service.upsert_profile(org_id, {"enabled": True, "settings": settings})
+    db.commit()
+    yield
+    if saved is None:
+        profile = service.get_profile(org_id)
+        if profile is not None:
+            db.delete(profile)
+    else:
+        service.upsert_profile(org_id, saved)
     db.commit()
 
 

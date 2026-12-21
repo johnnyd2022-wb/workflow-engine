@@ -79,6 +79,25 @@ def test_waits_for_both_the_critical_responses_and_their_render(page):
     assert page.evaluate("performance.getEntriesByName('bize:usable').length") == 1
 
 
+def test_result_inside_a_busy_region_waits_for_the_region(page):
+    serve(page)
+    page.evaluate("document.querySelector('[data-customs-position]').setAttribute('aria-busy', 'true')")
+    for suffix in ("/periods", "", "/position"):
+        fetch(page, suffix)
+    page.evaluate(DRAFT)
+    page.evaluate(POSITION)
+    # The figures are in the DOM, but their region still says it is rendering (as Hub's main does).
+    page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    assert not page.evaluate("performance.getEntriesByName('bize:usable').length")
+    released = page.evaluate("""() => {
+        document.querySelector('[data-customs-position]').setAttribute('aria-busy', 'false');
+        return performance.now();
+    }""")
+    result = page.evaluate("window.__bizeAudit")
+    assert result["ttu_status"] == "ready"
+    assert result["ttu_ms"] >= round(released)
+
+
 def test_critical_http_failure_does_not_become_a_fast_page(page):
     serve(page, status=503)
     fetch(page, "/position")
