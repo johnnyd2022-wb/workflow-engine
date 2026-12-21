@@ -343,13 +343,13 @@ def _effective_facts(engine, by_id, allocations, entries_by_lot):
     return facts
 
 
-def _primed(db: Session, org_id: UUID, ids) -> tuple[CostEngine, bool]:
+def _primed(db: Session, org_id: UUID, by_id: dict[UUID, InventoryItem]) -> tuple[CostEngine, bool]:
     """An engine with these lots bulk-loaded, and whether that fitted the engine's budget. When it
     didn't, callers cost each lot (or group) on a fresh engine of its own, so one oversized lot
     can't use up the budget for the rest."""
     engine = CostEngine(db, org_id)
     try:
-        engine.prime(ids)
+        engine.prime(by_id, loaded_lots=by_id)
     except TooLargeError:
         return engine.own_budget(reuse_loaded=False), False  # what the failed prime half loaded is not kept
     return engine, True
@@ -367,7 +367,7 @@ def list_materials(db: Session, org_id: UUID) -> list[dict]:
             groups[normalise(item.name)].append(item)
     all_lots = [item for group in groups.values() for item in group]
     allocations, entries = _facts(db, org_id, all_lots)
-    engine, primed = _primed(db, org_id, [item.id for item in all_lots])
+    engine, primed = _primed(db, org_id, {item.id: item for item in all_lots})
     allocations_by_item: dict[UUID, list] = defaultdict(list)
     entries_by_item: dict[UUID, list] = defaultdict(list)
     for allocation_row in allocations:

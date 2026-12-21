@@ -341,11 +341,23 @@ def _removals(session: Session, org_id: UUID, start: date, end: date, licensed_o
     )
     item_ids = {a.inventory_item_id for a, _ in rows}
     items = (
-        {i.id: i for i in session.query(InventoryItem).filter(InventoryItem.id.in_(item_ids)).all()} if item_ids else {}
+        {
+            i.id: i
+            for i in session.query(InventoryItem)
+            .filter(InventoryItem.org_id == org_id, InventoryItem.id.in_(item_ids))
+            .all()
+        }
+        if item_ids
+        else {}
     )
     contact_ids = {inv.contact_id for _, inv in rows if inv.contact_id}
     contacts = (
-        {c.id: c.name for c in session.query(XeroContact).filter(XeroContact.id.in_(contact_ids)).all()}
+        {
+            c.id: c.name
+            for c in session.query(XeroContact)
+            .filter(XeroContact.org_id == org_id, XeroContact.id.in_(contact_ids))
+            .all()
+        }
         if contact_ids
         else {}
     )
@@ -382,7 +394,14 @@ def _removals(session: Session, org_id: UUID, start: date, end: date, licensed_o
     )
     t_items = {t.from_item_id for t in transfers}
     t_map = (
-        {i.id: i for i in session.query(InventoryItem).filter(InventoryItem.id.in_(t_items)).all()} if t_items else {}
+        {
+            i.id: i
+            for i in session.query(InventoryItem)
+            .filter(InventoryItem.org_id == org_id, InventoryItem.id.in_(t_items))
+            .all()
+        }
+        if t_items
+        else {}
     )
     for t in transfers:
         item = t_map.get(t.from_item_id)
@@ -626,6 +645,13 @@ def compute_lines(session: Session, org_id: UUID, removals: list[Removal], rate_
     # A lot's profile is its output's (wb NAMEID-EXCISE), never a same-named one.
     profiles = ProductProfiles(session, org_id)
     rates = session.query(ExciseRate).filter(ExciseRate.org_id == org_id).all()
+    return _period_lines(session, removals, rate_date, profiles, rates)
+
+
+def _period_lines(
+    session: Session, removals: list[Removal], rate_date: date, profiles: ProductProfiles, rates: list[ExciseRate]
+) -> dict:
+    """Value a single period. A position read can reuse its own organisation's reference data."""
     lines: dict = {}
     problems: dict = {}
     returns = []
@@ -1281,6 +1307,63 @@ def _sum(values) -> str | None:
     return _s(sum((Decimal(str(v)) for v in values), Decimal("0")))
 
 
+def _finished_estimates(
+    session: Session,
+    org_id: UUID,
+    frequency: str,
+    today: date,
+    year_ago: date,
+    current: dict,
+    year_lodgements: list[ExciseLodgement],
+):
+    """Yield (period end, due date, duty) for finished entries still to be lodged."""
+    from app.features.tastings.services.excise_adapter import add_frozen_adjustments
+
+    periods = []
+    start = period_for(today, frequency)[0]
+    while True:
+        start, end = previous_period(start, frequency)
+        if start < year_ago:
+            break
+        periods.append((start, end))
+
+    # Licence allocation depends on the register in force on each removal date.
+    # Keep using the full draft for that path and when no batching is possible.
+    if current["per_cca"] or len(periods) < 2 or current["status"] == "lodged":
+        for start, end in periods:
+            for d in entries(session, org_id, start, frequency, today=today):
+                if d["status"] != "lodged":
+                    yield (
+                        end,
+                        date.fromisoformat(d["due"]),
+                        (d.get("entry") or {}).get("total_duty") or d.get("total_duty"),
+                    )
+        return
+
+    lodged = {lg.period_start for lg in year_lodgements if lg.licence_id is None}
+    pending = [(start, end) for start, end in periods if start not in lodged]
+    if not pending:
+        return
+    # All single-site sources use half-open ranges and expose the same removal
+    # day used by the source filter (including the NZ date of dispatch).
+    buckets: dict[date, list[Removal]] = {start: [] for start, _ in pending}
+    for removal in removals_between(session, org_id, pending[-1][0], pending[0][1]):
+        key = period_for(removal.occurred_on, frequency)[0]
+        if key in buckets:
+            buckets[key].append(removal)
+
+    profiles = ProductProfiles(session, org_id)
+    rates = session.query(ExciseRate).filter(ExciseRate.org_id == org_id).all()
+    for start, end in pending:
+        # Rates, levy and rounding still apply independently to each entry.
+        result = _period_lines(session, buckets[start], start, profiles, rates)
+        # _late_adjustments excludes amounts carried in ANY lodged snapshot.
+        # The current draft contains the same pending set, with a later cutoff.
+        adjustments = [a for a in current["adjustments"] if a["belongs_to"] < start.isoformat()]
+        add_frozen_adjustments(result, adjustments)
+        yield end, entry_due(end), result["entry"].get("total_duty") or result["total_duty"]
+
+
 def position(session: Session, org_id: UUID, profile, today: date | None = None) -> dict:
     """Where the org stands with Customs right now, for the Customs pages' summary.
 
@@ -1312,18 +1395,11 @@ def position(session: Session, org_id: UUID, profile, today: date | None = None)
     currents = entries(session, org_id, start, frequency, today=today)
     current = currents[0]
     since = date.fromisoformat(cfg["reminders_from"]) if cfg["reminders_from"] else None
-    p_start = start
-    while True:
-        p_start, p_end = previous_period(p_start, frequency)
-        if p_start < year_ago:
-            break
-        for d in entries(session, org_id, p_start, frequency, today=today):
-            if d["status"] == "lodged":
-                continue
-            estimated_duty += Decimal(str((d.get("entry") or {}).get("total_duty") or d.get("total_duty") or 0))
-            if since is None or p_end > since:
-                unlodged += 1
-                overdue += today > date.fromisoformat(d["due"])
+    for p_end, due, duty in _finished_estimates(session, org_id, frequency, today, year_ago, current, year_lodgements):
+        estimated_duty += Decimal(str(duty or 0))
+        if since is None or p_end > since:
+            unlodged += 1
+            overdue += today > due
     year_duty = lodged_duty + estimated_duty
     created = getattr(profile, "created_at", None)
     monthly_until = _months_after(created.date(), MONTHLY_FIRST_MONTHS) if created is not None else None

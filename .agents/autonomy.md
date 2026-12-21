@@ -3,12 +3,36 @@
 The operating contract for every skill in this repo's engineering suite. Skills reference
 this file rather than restating it, so the policy changes in one place.
 
-**The merge request is the gate.** Not a mid-run question, not a "shall I proceed?", not
-a plan you present and wait on. Agents run to a finished, verified, pushed MR and the
-human reviews the diff. An agent that stops halfway to ask permission has produced
-nothing reviewable and burned the session; an agent that opens a bad MR has produced
-something the human can read, reject, and close in ten seconds. Prefer the second failure
-mode.
+**The merge request is the gate.** Once eligible, build, verify, push and seek
+cross-model review. Make reversible assumptions within scope and record them.
+Keep unresolved risks visible in a draft and on WB.
+
+## Every merge request
+
+Use `.gitlab/merge_request_templates/Default.md` even for a custom CLI description.
+Johnny's approval is required only for either of these changes.
+
+- UI/UX changes to what people see or do, including templates, CSS, frontend JS,
+  copy, flows and page states. Every GL-UX journey qualifies.
+- Significant core logic changes affecting financial calculations, business rules,
+  regulatory interpretation, access or feature removal, even without UI changes.
+
+Lead those MRs with **FOUNDER REVIEW REQUIRED** and a short plain-English summary.
+Explain what changes for users or numbers, why, the risk and your recommendation.
+Include alternatives and evidence so Johnny can decide without reading code.
+Otherwise write **No additional founder decisions**.
+
+Only UI/UX MRs need screenshots. Use `scripts/ui_shots.py upload --pairs` per affected
+page or flow. Pair target and final revisions at mobile 390×844, laptop 1280×800
+and desktop 1440×900. Match synthetic data, role, state and theme. For a new page
+show the prior entry point. Never fabricate a baseline. Inspect the uploaded pairs
+in GitLab and refresh them after fixes. All non-UI MRs write "No UI change" and
+point to the tests that prove the behaviour.
+
+Claude reviews Codex's code and Codex reviews Claude's. After cross-model review,
+a green pipeline and Johnny's approval where required, only Sauron merges, one MR
+at a time, after `wb merge-check` reports FREE TO MERGE. Never merge your own MR.
+For WB rollout work follow `golive-ux`.
 
 ## What this authorises
 
@@ -73,7 +97,7 @@ rule is always the same: **replace the question with a written, reviewable assum
 | Interactive step | Unattended substitute |
 |---|---|
 | "Ask the user which feature/scope" | Take it from the caller's input; if genuinely absent, pick the highest-risk candidate and state the choice in the report |
-| "Get spec sign-off before building" | Build from the spec with every assumption listed under `assumptions:` and `status: approved-unattended`. The MR description leads with those assumptions — that is where the human signs off |
+| "Get spec sign-off before building" | Build from the spec with every assumption listed under `assumptions:` and `status: approved-unattended`. Record those assumptions under Outcome |
 | "Ask for a request_id / more evidence" | Use what the caller supplied; if there isn't enough to reproduce, report `could-not-reproduce` with what you tried. Never guess a root cause to have something to fix |
 | "Ask before creating a Herdr partner pane" | Create it. It's local and reversible |
 | "Ask which of two designs" | Pick one, implement it, and put the rejected alternative in the MR description |

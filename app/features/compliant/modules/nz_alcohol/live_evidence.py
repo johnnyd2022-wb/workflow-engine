@@ -205,7 +205,12 @@ def derive_np3_core_evidence(session: Session, org_id: UUID) -> tuple[list[dict[
     observations: list[dict[str, Any]] = []
 
     final_products = (
-        session.query(InventoryItem)
+        session.query(
+            InventoryItem.id,
+            InventoryItem.source_execution_step_id,
+            InventoryItem.source_execution_id,
+            InventoryItem.updated_at,
+        )
         .join(ExecutionStep, ExecutionStep.id == InventoryItem.source_execution_step_id)
         .filter(
             InventoryItem.org_id == org_id,
@@ -220,12 +225,8 @@ def derive_np3_core_evidence(session: Session, org_id: UUID) -> tuple[list[dict[
     )
     dag_edges = 0
     if final_products:
-        trace = DAGTracer(org_id=org_id, session=session).traverse(
-            start_nodes=[item.id for item in final_products],
-            direction="backward",
-            include_quantity_filter=False,
-        )
-        dag_edges = trace.metadata.edges_count
+        nodes, edges = DAGTracer(org_id=org_id, session=session).backward_lineage([item.id for item in final_products])
+        dag_edges = len(edges)
         # A final product with a producing step is a useful source pointer; a connected
         # DAG edge is the stronger traceability fact.  Keep the distinction visible in
         # the description rather than inventing a pass from disconnected data.
@@ -236,9 +237,9 @@ def derive_np3_core_evidence(session: Session, org_id: UUID) -> tuple[list[dict[
                 for item in final_products
                 for ref in (item.id, item.source_execution_step_id, item.source_execution_id)
             ]
-            + [edge["execution_id"] for edge in trace.edges if edge.get("execution_id")]
+            + [edge["execution_id"] for edge in edges if edge.get("execution_id")]
         )
-        if trace.edges:
+        if edges:
             observations.append(
                 _observation(
                     "trace-and-recall",
@@ -246,7 +247,7 @@ def derive_np3_core_evidence(session: Session, org_id: UUID) -> tuple[list[dict[
                     "core-dag",
                     refs,
                     max((item.updated_at for item in final_products), default=None),
-                    f"{len(trace.nodes)} inventory nodes and {len(trace.edges)} lineage edges are connected in Production.",
+                    f"{len(nodes)} inventory nodes and {len(edges)} lineage edges are connected in Production.",
                 )
             )
 
@@ -276,7 +277,7 @@ def derive_np3_core_evidence(session: Session, org_id: UUID) -> tuple[list[dict[
         )
 
     active_files = (
-        session.query(ExecutionEvidence)
+        session.query(ExecutionEvidence.id, ExecutionEvidence.created_at)
         .filter(
             ExecutionEvidence.org_id == org_id,
             ExecutionEvidence.evidence_status == EVIDENCE_STATUS_ACTIVE,
@@ -298,7 +299,13 @@ def derive_np3_core_evidence(session: Session, org_id: UUID) -> tuple[list[dict[
         )
 
     raw_materials = (
-        session.query(InventoryItem)
+        session.query(
+            InventoryItem.id,
+            InventoryItem.supplier,
+            InventoryItem.supplier_batch_number,
+            InventoryItem.purchase_date,
+            InventoryItem.updated_at,
+        )
         .filter(
             InventoryItem.org_id == org_id,
             InventoryItem.inventory_type == InventoryType.RAW_MATERIAL.value,

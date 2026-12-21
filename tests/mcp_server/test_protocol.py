@@ -55,9 +55,16 @@ def test_ac24_mcp_without_a_token_gets_401_with_resource_metadata(method, path):
     with Mcp(transport) as mcp:
         response = mcp.request(method, path, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     assert response.status_code == 401
-    expected = f'Bearer resource_metadata="{_origin(RESOURCE)}{METADATA_PATH}"'
+    expected = f'Bearer resource_metadata="{_origin(RESOURCE)}{METADATA_PATH}", scope="bize.read"'
     assert response.headers["www-authenticate"] == expected
     assert transport.requests == [], "an unauthenticated request must never reach the app"
+
+
+def test_ac24_the_challenge_scope_is_the_one_the_app_issues():
+    from app.features import mcp_oauth
+    from bize_mcp import config as server_config
+
+    assert server_config.SCOPE_READ == mcp_oauth.SCOPE_READ
 
 
 @pytest.mark.parametrize("header", ["Basic dXNlcjpwYXNz", "Bearer", "Bearer ", "bearer-token-without-scheme"])

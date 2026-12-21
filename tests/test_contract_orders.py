@@ -550,3 +550,74 @@ def test_contract_order_list_rejects_duplicate_status(world):
     response = world["clients"][0].get(API + "?status=draft&status=confirmed")
     assert response.status_code == 400
     assert "status" in response.json["errors"]
+
+
+def _linked_order(client, db, org_id, customer_id, line_count):
+    """A confirmed order with ``line_count`` lines, each with its own batch linked."""
+    recipes = [_recipe(db, org_id, f"Recipe {index}") for index in range(line_count)]
+    order = _order(
+        client,
+        customer_id,
+        lines=[
+            {
+                "product_name": "Gin",
+                "quantity": "600",
+                "unit": "bottles",
+                "materials_source": "producer",
+                "process_version_id": str(version.id),
+                "source_output_id": str(output),
+            }
+            for _, version, output in recipes
+        ],
+    )
+    for line, (process, _, _) in zip(order["lines"], recipes, strict=True):
+        batch = ExecutionRepository(db).create_execution(org_id=org_id, process_id=process.id)
+        db.commit()
+        url = f"{API}/{order['id']}/lines/{line['id']}/batches"
+        assert client.post(url, json={"execution_id": str(batch.id)}).status_code == 201
+    return order
+
+
+def _queries(call):
+    """Run ``call``: its response, how many SELECTs it made and the tables it locked FOR UPDATE."""
+    from sqlalchemy import event
+
+    from app.core.db import engine
+
+    statements = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        statements.append(" ".join(statement.split()))
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        response = call()
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    reads = sum(1 for s in statements if s.startswith("SELECT"))
+    locks = [s.split(" FROM ")[1].split()[0] for s in statements if "FOR UPDATE" in s]
+    return response, reads, locks
+
+
+def test_updating_an_order_loads_its_lines_and_batches_once_and_locks_only_the_order(world, db):
+    org = world["orgs"][0]
+    client = world["clients"][0]
+    customer = _customer(client)
+    small = _linked_order(client, db, org.id, customer["id"], 1)
+    big = _linked_order(client, db, org.id, customer["id"], 3)
+
+    def update(order):
+        # "completed" walks every line's batches and their execution status, then refuses (still open).
+        response, reads, locks = _queries(lambda: client.patch(f"{API}/{order['id']}", json={"status": "completed"}))
+        assert response.status_code == 409, response.get_json()
+        return reads, locks
+
+    (small_reads, small_locks), (big_reads, big_locks) = update(small), update(big)
+    assert small_reads > 0  # the capture sees the reads it is counting
+    assert big_reads == small_reads  # three linked lines cost what one does
+    # Linking a batch locks the execution before the order, so an update must not lock executions.
+    assert small_locks == big_locks == ["contract_orders"]
+
+    # An update that goes through still answers with every line and its batch.
+    saved = client.patch(f"{API}/{big['id']}", json={"due_date": "2026-11-25"}).get_json()["order"]
+    assert [len(line["batches"]) for line in saved["lines"]] == [1, 1, 1]

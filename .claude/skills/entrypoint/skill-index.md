@@ -5,8 +5,8 @@ Cached, categorized roster of every registered skill in `.claude/skills/`. This 
 directory on every run (see SKILL.md, Step 0). Hand-edits are fine but will be preserved
 only if the skill still exists; rows for deleted skills get pruned, new skills get added.
 
-last_synced: 2026-11-10
-skill_count: 56
+last_synced: 2026-12-19
+skill_count: 57
 
 ## Wiring
 
@@ -57,6 +57,7 @@ entrypoint
 finance-advisor
 findings-sweep
 fix-bug
+golive-ux
 herdr-multi-agent-collab
 html-review
 js-review
@@ -104,6 +105,7 @@ worktree-sweep
 | "Review/audit/harden an existing feature", "is X solid", "check X before launch" | `review-feature` |
 | "This is broken", a bug report, stack trace, request_id, regression | `fix-bug` |
 | Any of the three above, unnamed, while `.agents/workflow-mode.json` is `lean` | `lean-change` (tiered: one implementer, one consolidated review) |
+| WB GL-UX-*, "go-live UX", "apply the exemplar to this page" | `golive-ux` for the approved rollout. Use `page-design` for ordinary design work and alternatives. |
 | "Make this page cleaner / slick", "redesign <page>", "this page is cluttered", "UX pass on <page>" | `page-design` (research, plan, screenshot loop; also chained by `new-feature` / `review-feature` when a page is built or reshaped) |
 | A CVE/uv-audit finding, "bump this dependency" | `dependency-update` |
 | "Deploy this", "ship to prod/test", "roll this back" | `deploy-runner` (technical) → hands off to `release-manager` |

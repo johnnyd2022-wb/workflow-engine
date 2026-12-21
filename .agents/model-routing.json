@@ -23,13 +23,8 @@
     "tab_label_prefix": ""
   },
   "concurrency": {
-    "_comment": "The ONLY stage groups allowed to run in the same turn; every other stage is serial. A group may hold at most one write-access stage, because all stages share one worktree and two writers produce overlapping edits to the same files. agent_launch.py --check enforces that, so adding a second writer here fails CI instead of corrupting a run. See .agents/verification-chain.md section 6.",
-    "parallel_groups": [
-      [
-        "security-audit",
-        "e2e-playwright"
-      ]
-    ]
+    "_comment": "Only declared read-only groups may overlap. Writers run alone. See .agents/verification-chain.md section 6.",
+    "parallel_groups": []
   },
   "stages": {
     "spec-first": {

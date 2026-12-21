@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 METADATA_PATH = "/.well-known/oauth-protected-resource"
+# The one scope the app issues (``app.features.mcp_oauth.SCOPE_READ``; this package imports nothing from ``app``).
+SCOPE_READ = "bize.read"
 ENV_VARS = ("BIZE_API_BASE_URL", "MCP_PUBLIC_URL", "BIZE_ISSUER_URL")
 
 

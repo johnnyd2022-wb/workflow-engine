@@ -9,8 +9,11 @@ py_webauthn verifies it. Tests are named after the spec's acceptance criteria.
 from __future__ import annotations
 
 import re
+import subprocess
+import sys
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -540,7 +543,24 @@ def test_pl9_a_passwordless_sign_in_satisfies_the_admin_2fa_policy(world):
 
 # --- PL10 rate limits and CSRF -----------------------------------------------------------------------------
 
+# The rates are fixed when the routes are imported, and CI's own process relaxes them. So the tests that need the
+# real ones are run again by test_pl10_the_strict_limit_tests_pass_at_production_rates, in a process that has them.
+_STRICT_LIMIT_TESTS: list[str] = []
 
+
+def strict_limits(test):
+    """Run this test at production's rates everywhere, CI included."""
+    _STRICT_LIMIT_TESTS.append(test.__name__)
+    return test
+
+
+skip_when_relaxed = pytest.mark.skipif(
+    __import__("app.api.routes.auth_routes", fromlist=["x"]).USE_RELAXED_AUTH_RATE_LIMITS,
+    reason="limits are relaxed in this process; test_pl10_the_strict_limit_tests_pass_at_production_rates runs this",
+)
+
+
+@strict_limits
 def test_pl10_passwordless_routes_are_limited_on_the_client():
     from app.api.routes import auth_routes
     from app.features.passkeys.routes import login_routes
@@ -555,8 +575,8 @@ def test_pl10_passwordless_routes_are_limited_on_the_client():
         limits = manager.decorated_limits(registered[0])
         assert {limit.key_func for limit in limits} == {login_routes._passwordless_rate_limit_key}
         if view == ".passwordless_verify":
-            # Only failures count (security audit F2). Pinned here because CI relaxes the limit strings and
-            # skips the runtime tests below; the deduction rule is the same object either way.
+            # Only failures count (security audit F2). The deduction rule is the same object
+            # whether or not the limit strings are relaxed.
             for limit in limits:
                 assert limit.deduct_when is not None
                 assert limit.deduct_when(Response(status=200)) is False
@@ -570,10 +590,8 @@ def test_pl10_passwordless_routes_are_limited_on_the_client():
     assert auth_routes.SECOND_FACTOR_RATE_LIMIT == "5 per minute;20 per hour"
 
 
-@pytest.mark.skipif(
-    __import__("app.api.routes.auth_routes", fromlist=["x"]).USE_RELAXED_AUTH_RATE_LIMITS,
-    reason="auth rate limits are relaxed in CI/test environments",
-)
+@strict_limits
+@skip_when_relaxed
 def test_pl10_the_sixth_verify_in_a_minute_from_one_client_is_refused(world):
     from app.api.routes.auth_routes import limiter
 
@@ -585,10 +603,8 @@ def test_pl10_the_sixth_verify_in_a_minute_from_one_client_is_refused(world):
     limiter.reset()
 
 
-@pytest.mark.skipif(
-    __import__("app.api.routes.auth_routes", fromlist=["x"]).USE_RELAXED_AUTH_RATE_LIMITS,
-    reason="auth rate limits are relaxed in CI/test environments",
-)
+@strict_limits
+@skip_when_relaxed
 def test_pl10_successful_sign_ins_do_not_use_up_the_limit(world):
     """Security audit passwordless F2: one office address, many people signing in, no lock-out."""
     from app.api.routes.auth_routes import limiter
@@ -605,6 +621,49 @@ def _parse(rate):
     from limits import parse_many
 
     return parse_many(rate)
+
+
+_RUN_AT_PRODUCTION_RATES = """
+import os, sys
+
+import app.utils.config_loader  # reads the caller's settings, so this uses the same database as the suite
+
+caller = {name: os.environ.pop(name, None) for name in ("ENVIRONMENT", "CI", "GITLAB_CI")}
+os.environ["ENVIRONMENT"] = "local"
+
+from app.api.routes import auth_routes
+from app.features.passkeys.routes import login_routes
+
+assert auth_routes.USE_RELAXED_AUTH_RATE_LIMITS is False
+assert login_routes.USE_RELAXED_AUTH_RATE_LIMITS is False
+
+del os.environ["ENVIRONMENT"]
+os.environ.update({name: value for name, value in caller.items() if value is not None})
+
+import pytest
+
+sys.exit(pytest.main(["-rA", "-p", "no:cacheprovider", *(arg for arg in sys.argv[1:] if "::" in arg)]))
+"""
+
+
+def test_pl10_the_strict_limit_tests_pass_at_production_rates():
+    tests = {f"tests/{Path(__file__).name}::{name}" for name in _STRICT_LIMIT_TESTS}
+    assert len(tests) == 3
+    # The child only runs the tests. The two route files are named so that the test-impact map, which cannot see
+    # inside a child process, selects this test for a merge request that changes them (scripts/tia_probe.py).
+    routes = ["app/api/routes/auth_routes.py", "app/features/passkeys/routes/login_routes.py"]
+    root = Path(__file__).resolve().parents[1]
+    assert all((root / route).is_file() for route in routes)
+    result = subprocess.run(
+        [sys.executable, "-c", _RUN_AT_PRODUCTION_RATES, *routes, *sorted(tests)],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    # A skipped test also exits 0, so name the ones that must have passed.
+    assert set(re.findall(r"^PASSED (\S+)", result.stdout, re.M)) == tests, result.stdout
 
 
 def test_pl10_passwordless_routes_need_a_csrf_token(world):

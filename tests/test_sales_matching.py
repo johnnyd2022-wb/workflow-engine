@@ -213,6 +213,7 @@ def test_manual_mode_waits_for_the_owner_to_pick_batches(world):
 
     candidates = client.get(f"/api/crm/matching/candidates?source_output_id={world['output_id']}").get_json()["batches"]
     assert [c["batch"] for c in candidates] == ["VAT40", "VAT44"]  # oldest first
+    assert all(c["counted"] for c in candidates)
 
     ref = {"invoice_id": inv.xero_invoice_id, "line_key": line.xero_line_item_id}
     short = client.post(
@@ -662,3 +663,50 @@ def test_two_first_saves_for_an_org_queue_on_the_config_lock(world):
         second.rollback()
         first.close()
         second.close()
+
+
+def test_an_assignment_racing_another_writer_is_a_retryable_409_that_moves_no_stock(world, monkeypatch):
+    """wb XERO-VOID-AFTER-RETURN: when the line gains a sale line this assignment didn't lock
+    (another writer committed one meanwhile), it refuses before any stock moves. The owner is
+    told to try again (409), not that the request was bad (400)."""
+    from app.features.crm.services import sales_traceability_service as sts
+
+    world["mode"]("manual")
+    lot = world["lot"]("VAT50", 10, date(2026, 9, 1))
+    inv, line = world["invoice"](date(2026, 10, 25), "6")
+    world["reconcile"]()
+    monkeypatch.setattr(sts.SalesTraceabilityService, "lock_invoice_lines", lambda self, org_id, lines: set())
+    # The line's own sale line appears between the lock and the read: one this call never locked.
+    real = sts.SalesTraceabilityService._line_allocations
+
+    def appears(self, org_id, invoice_id, line_key, *, lock=False):
+        if lock:
+            self.db.add(
+                SalesFifoAllocation(
+                    org_id=org_id,
+                    xero_invoice_id=invoice_id,
+                    xero_line_key=line_key,
+                    inventory_item_id=lot.id,
+                    product_name="racer",
+                    quantity=6,
+                    unit="bottle",
+                )
+            )
+            self.db.flush()
+        return real(self, org_id, invoice_id, line_key, lock=lock)
+
+    monkeypatch.setattr(sts.SalesTraceabilityService, "_line_allocations", appears)
+    response = world["client"].post(
+        "/api/crm/matching/assign",
+        json={
+            "invoice_id": inv.xero_invoice_id,
+            "line_key": line.xero_line_item_id,
+            "picks": [{"inventory_item_id": str(lot.id), "quantity": "6"}],
+        },
+    )
+    assert response.status_code == 409, response.get_json()
+    assert "Try again" in response.get_json()["error"]
+    assert world["allocations"]() == []
+    db = world["db"]
+    db.expire_all()
+    assert Decimal(str(db.get(InventoryItem, lot.id).quantity)) == 10
