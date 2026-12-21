@@ -47,18 +47,24 @@ class SettingsRepository:
         role_keys: list[str],
         user_id: UUID | None,
         now: datetime,
-    ) -> None:
+        *,
+        share_customer_contacts: bool | None = None,
+    ) -> McpOrgSettings:
         row = self.get(org_id)
         if row is None:
             row = McpOrgSettings(org_id=org_id)
             self.db.add(row)
         row.enabled = enabled
+        # Old clients and CLI commands only update access and roles.
+        if share_customer_contacts is not None:
+            row.share_customer_contacts = share_customer_contacts
         row.updated_by_user_id = user_id
         row.updated_at = now
         self.db.query(McpAllowedRole).filter(McpAllowedRole.org_id == org_id).delete(synchronize_session=False)
         for key in role_keys:
             self.db.add(McpAllowedRole(org_id=org_id, role_key=key))
         self.db.flush()
+        return row
 
     def prune_role(self, org_id: UUID, role_key: str) -> None:
         self.db.query(McpAllowedRole).filter(

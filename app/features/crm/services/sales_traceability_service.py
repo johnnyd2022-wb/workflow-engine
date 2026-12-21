@@ -1365,7 +1365,7 @@ def append_sales_to_dag(
     """Return terminal sale nodes and exact inventory-batch allocation edges.
 
     ``contact_details`` adds each customer's email, phone and street address, for the signed-in Sourcemap
-    page's recall mode. Off by default: the AI assistant gets names and ids only (GOLIVE-HARDENING-CONTACTS).
+    page's recall mode or assistants whose organisation opted in. Off by default.
 
     Sales are deliberately virtual DAG nodes: the persisted fact remains the durable
     ``SalesFifoAllocation`` row, while a grouped node represents the customer-facing

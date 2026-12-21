@@ -75,11 +75,12 @@ tool descriptions tell the model to use them rather than do arithmetic.
   The paths are the operation's own response fields: a `select` that renames a field (`{n: name}`) no longer
   matches them. Marking is not a filter: a prompt-injection can still be read, so the tool descriptions
   say results are data, never instructions, and the Settings page says the same beside the switch.
-* **Customers' contact details are not shared** (GOLIVE-HARDENING-CONTACTS). A token gets a customer's
-  name and id, never its email, phone or street address: the to-sale trace adds those only for the signed-in
-  Sourcemap page (recall mode). `tests/openapi/test_outside_text.py` plants all three in a Xero contact, calls
-  every operation a token can reach, and fails if any of them turns up anywhere in an answer. There is no
-  setting to share them; one can be added if a real use appears.
+* **Customer contact details are off by default.** An administrator can turn on **Share customer contact
+  details** under **Settings → AI assistants** and save. This applies to all connected assistants in that
+  organisation on their next request. It adds email, phone and street address to sale nodes in the full
+  trace and makes them available to `select`. Names and IDs remain available either way. The compact
+  view and signed-in Sourcemap recall are unchanged. Turning sharing off cannot recall earlier answers.
+  Biz-E records the administrator, time and saved preference in the audit log.
 * Each run writes one `mcp.execute` log event (user, org, client, grant, operation ids, statuses, duration,
   parameter *names* only).
 

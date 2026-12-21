@@ -6,6 +6,7 @@ import re
 from datetime import UTC, datetime
 from uuid import UUID
 
+from app.core.db.models.audit_log import AuditLog
 from app.core.db.models.user import UserRole
 from app.core.security.access_policy import ROLE_LABELS
 from app.core.utils.log_action import log_action
@@ -72,11 +73,19 @@ def role_choices(db, org_id: UUID) -> list[dict]:
 
 def get_settings(db, org_id: UUID) -> dict:
     repo = SettingsRepository(db)
+    row = repo.get(org_id)
     return {
-        "enabled": repo.is_enabled(org_id),
+        "enabled": bool(row and row.enabled),
+        "share_customer_contacts": bool(row and row.share_customer_contacts),
         "allowed_roles": repo.allowed_role_keys(org_id),
         "roles": role_choices(db, org_id),
     }
+
+
+def shares_customer_contacts(db, org_id: UUID) -> bool:
+    """Read the current organisation preference even for an already connected assistant."""
+    row = SettingsRepository(db).get(org_id)
+    return bool(row and row.enabled and row.share_customer_contacts)
 
 
 def is_allowed_for(db, org_id: UUID, user) -> bool:
@@ -111,22 +120,41 @@ _REQUIRED_KEYS = {"enabled", "allowed_roles"}
 def update_settings(db, org_id: UUID, user_id: UUID | None, body) -> dict:
     """Save the organisation switch and allowed roles."""
     usage = "Send {enabled: true|false, allowed_roles: [role keys]}"
-    if not isinstance(body, dict) or set(body) != _REQUIRED_KEYS or not isinstance(body["enabled"], bool):
+    if (
+        not isinstance(body, dict)
+        or (body.keys() - {"share_customer_contacts"}) != _REQUIRED_KEYS
+        or not isinstance(body["enabled"], bool)
+        or not isinstance(body.get("share_customer_contacts", False), bool)
+    ):
         raise SettingsError(usage)
     keys = validate_role_keys(db, org_id, body["allowed_roles"])
     if body["enabled"]:
         _require_shared_store()  # switching off is always allowed
     repo = SettingsRepository(db)
-    repo.save(org_id, body["enabled"], keys, user_id, datetime.now(UTC))
-    db.commit()
-    log_action(
-        "mcp_settings_updated",
-        "mcp_settings",
+    row = repo.save(
         org_id,
-        {"enabled": body["enabled"], "allowed_roles": keys},
-        org_id,
+        body["enabled"],
+        keys,
         user_id,
+        datetime.now(UTC),
+        share_customer_contacts=body.get("share_customer_contacts"),
     )
+    # Commit the disclosure preference and its audit record together.
+    db.add(
+        AuditLog(
+            action="mcp_settings_updated",
+            entity="mcp_settings",
+            entity_id=org_id,
+            org_id=org_id,
+            user_id=user_id,
+            meta_data={
+                "enabled": row.enabled,
+                "allowed_roles": keys,
+                "share_customer_contacts": row.share_customer_contacts,
+            },
+        )
+    )
+    db.commit()
     logger.info("mcp.settings_updated", enabled=body["enabled"], roles=len(keys))
     return get_settings(db, org_id)
 
