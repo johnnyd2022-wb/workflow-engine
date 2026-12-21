@@ -27,6 +27,7 @@ import pytest
 
 from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
+from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from app.features.crm.services import xero_api_client as xero_api_client_module
 from app.features.crm.services.xero_sync_service import XeroSyncService
 from app.features.xero_sync.services.settings import XeroSyncSettings
@@ -55,7 +56,9 @@ def approved(db, shop, monkeypatch):
     _connect(db, shop.org_id)
     row = db.get(XeroInvoice, UUID(invoice["id"]))
     row.xero_tenant_id = TENANT  # trap: only the source filter now keeps the cleanup off this row
-    shop.mapping.units_per_line = 2  # trap: a re-match would take twice the stock
+    # Trap: a re-match would take twice the stock. (A new pack size no longer re-matches past sales.)
+    for line in db.query(XeroInvoiceLineItem).filter(XeroInvoiceLineItem.invoice_id == row.id):
+        line.quantity = line.quantity * 2
     db.commit()
     remote = SimpleNamespace(invoices=[_remote(row.xero_invoice_id)])
     for name, value in (("get_all_contacts", []), ("fetch_all_credit_notes", [])):
@@ -213,7 +216,7 @@ def test_a_users_rerun_of_matching_does_include_biz_e_invoices(db, shop, approve
 
     SalesTraceabilityService(db).reconcile_org(shop.org_id)
     db.commit()
-    assert _stock(db, shop) == [Decimal("0"), Decimal("19")], "re-matched at 2 a line: 6 units, oldest first"
+    assert _stock(db, shop) == [Decimal("0"), Decimal("19")], "re-matched at twice the quantity: 6 units, oldest first"
 
 
 def test_a_sync_never_confirms_a_biz_e_lines_overdue_review(db, shop, approved):
