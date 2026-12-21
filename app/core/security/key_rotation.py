@@ -84,6 +84,7 @@ def rotate_stored_secrets(db: Session, *, dry_run: bool = False, batch_size: int
             for column_name in columns:
                 count = counts.setdefault(f"{table.name}.{column_name}", RotationCount())
                 column = table.c[column_name]
+                # nosemgrep: sqlalchemy-query-in-for-loop — one read per fixed encrypted column (four in all).
                 rows = db.execute(select(table.c.id, column).order_by(table.c.id)).all()
                 for start in range(0, len(rows), batch_size):
                     for row_id, value in rows[start : start + batch_size]:
@@ -97,6 +98,8 @@ def rotate_stored_secrets(db: Session, *, dry_run: bool = False, batch_size: int
                             continue
                         count.rotated += 1
                         if not dry_run:
+                            # A per-row compare-and-set: a value changed since it was read is left alone.
+                            # nosemgrep: sqlalchemy-query-in-for-loop
                             db.execute(
                                 update(table)
                                 .where(and_(table.c.id == row_id, column == value))
