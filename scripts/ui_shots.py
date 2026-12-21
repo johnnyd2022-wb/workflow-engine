@@ -22,7 +22,7 @@ A scenario file is a Python module of functions taking (page, out). `shoot` runs
 given, or every public function in file order. See
 .claude/skills/page-design/scenarios.example.py.
 
-Exit codes: 0 ok; 1 a scenario failed or the page logged a console error; 2 usage or
+Exit codes: 0 ok; 1 a scenario failed, the page logged a console error, or a purge left rows behind; 2 usage or
 state problem (nothing seeded, already seeded, wrong environment).
 """
 
@@ -34,7 +34,6 @@ import importlib.util
 import inspect
 import json
 import os
-import pkgutil
 import re
 import socket
 import ssl
@@ -3342,62 +3341,23 @@ def cmd_seed(args) -> int:
     return 0
 
 
-def import_all_models() -> None:
-    """purge_org walks Base.metadata, which only knows the tables whose models are imported."""
-    import app.core.db.models.api_idempotency_key  # noqa: F401 -- a scenario's idempotent write leaves one
-    import app.features as features
+def purge_seeded_orgs(db, org_ids) -> dict[str, int]:
+    """Delete seeded orgs and everything in them; returns table -> rows deleted.
 
-    for module in pkgutil.walk_packages(features.__path__, features.__name__ + "."):
-        if module.name.rsplit(".", 1)[-1].endswith("models") or ".models." in module.name:
-            try:
-                importlib.import_module(module.name)
-            except Exception:  # an optional feature that will not import has no rows here either
-                pass
+    Also used by scripts/demo_orgs.py. The order comes from the database's own foreign keys
+    (tests/org_purge.py), so a table a new seed fills needs no change here. Orgs that refer to
+    each other (the hub seed's peers) must go in one call. Raises if anything is left, and
+    before deleting anything if a row of any other org is linked to these.
+    """
+    from tests.org_purge import org_row_counts, purge_orgs
 
-
-def purge_seeded_org(db, org_id, user_id) -> None:
-    """Delete a seeded org and everything in it (also used by scripts/demo_orgs.py)."""
-    from sqlalchemy import String, func
-
-    from app.core.db.models.inventory_item import InventoryItem
-    from app.core.db.models.inventory_movement import InventoryMovement
-    from app.core.db.models.inventory_wastage import InventoryWastage
-    from app.core.db.models.organisation import Organisation
-    from app.core.db.models.user import User
-    from tests.e2e.conftest import purge_org
-
-    import_all_models()
-    # Lots at a place reference it, and purge_org can't order that cycle: detach them first.
-    # A throwaway org: rename them so detaching can't collide on (name, batch, place).
-    placed = InventoryItem.org_id == org_id, InventoryItem.location_id.isnot(None)
-    db.query(InventoryItem).filter(*placed).update(
-        {InventoryItem.name: InventoryItem.name + " @" + func.cast(InventoryItem.id, String)},
-        synchronize_session=False,
-    )
-    db.query(InventoryItem).filter(InventoryItem.org_id == org_id).update(
-        {InventoryItem.location_id: None}, synchronize_session=False
-    )
-    # A stocktake's breakage is a wastage record plus its movement: clear those first too.
-    db.query(InventoryMovement).filter(InventoryMovement.org_id == org_id).delete(synchronize_session=False)
-    db.query(InventoryWastage).filter(InventoryWastage.org_id == org_id).delete(synchronize_session=False)
-    # Transfers between sites reference places and lots, and receipt proof is immutable outside
-    # migration mode (the same teardown tests/test_site_transfers.py uses).
-    from sqlalchemy import text
-
-    from app.core.db.models.site_transfer import SiteStockReceipt, SiteStockTransfer
-
-    db.execute(text("SELECT set_config('app.migration_mode','1',true)"))
-    db.execute(text("UPDATE inventory_items SET transfer_receipt_id = NULL WHERE org_id = :org"), {"org": org_id})
-    db.query(SiteStockReceipt).filter(SiteStockReceipt.org_id == org_id).delete(synchronize_session=False)
-    db.query(SiteStockTransfer).filter(SiteStockTransfer.org_id == org_id).delete(synchronize_session=False)
-    db.commit()
-    # Synthetic users may hold a seeded custom role; release it before purging.
-    db.query(User).filter(User.org_id == org_id).update({User.custom_role_id: None}, synchronize_session=False)
-    db.commit()
-    purge_org(db, org_id, user_id)
-    db.query(User).filter(User.org_id == org_id).delete(synchronize_session=False)
-    db.query(Organisation).filter(Organisation.id == org_id).delete(synchronize_session=False)
-    db.commit()
+    org_ids = list(org_ids)
+    owned = org_row_counts(db, org_ids)
+    purge_orgs(db, org_ids)
+    left = org_row_counts(db, org_ids)
+    if left:
+        raise RuntimeError(f"rows still present after purge: {left}")
+    return owned
 
 
 def cmd_purge(_args) -> int:
@@ -3407,20 +3367,23 @@ def cmd_purge(_args) -> int:
     from app.core.db import db_session
     from app.core.db.models.organisation import Organisation
 
-    org_id, user_id = uuid.UUID(state["org_id"]), uuid.UUID(state["user_id"])
+    # The seeded org, plus the peer businesses the hub seed made.
+    org_ids = [uuid.UUID(entry["org_id"]) for entry in (state, *state.get("extra_orgs", []))]
     db = db_session()
-    org = db.get(Organisation, org_id)
-    if org is not None:
+    for org in db.query(Organisation).filter(Organisation.id.in_(org_ids)):
         if not org.name.startswith(ORG_PREFIX):
             say(f"refusing to purge {org.name!r}: not an org this script created")
             return 2
-        purge_seeded_org(db, org_id, user_id)
-    for extra in state.get("extra_orgs", []):  # peer businesses the hub seed made
-        peer = db.get(Organisation, uuid.UUID(extra["org_id"]))
-        if peer is not None and peer.name.startswith(ORG_PREFIX):
-            purge_seeded_org(db, uuid.UUID(extra["org_id"]), uuid.UUID(extra["user_id"]))
+    try:
+        deleted = purge_seeded_orgs(db, org_ids)
+    except Exception as error:  # noqa: BLE001 -- reported, and the state file kept so purge can be run again
+        db.rollback()
+        say(f"purge FAILED, the seed is still there: {error}")
+        return 1
     STATE.unlink()
-    say("purged")
+    for table, rows in sorted(deleted.items()):
+        say(f"deleted {rows} from {table}")
+    say(f"purged {sum(deleted.values())} rows from {len(deleted)} tables; nothing left")
     return 0
 
 
@@ -3526,12 +3489,50 @@ def cmd_shoot(args) -> int:
 # ── Uploading to the merge request ──────────────────────────────────────────────────────
 
 
+MR_VIEWPORTS = (("Mobile", PHONE), ("Laptop", LAPTOP), ("Desktop", DESKTOP))
+
+
+def mr_pairs(files) -> list[Path]:
+    """Check the complete set before sending any file. Use CSS-pixel viewport captures."""
+    from PIL import Image
+
+    paths = [Path(name) for name in files]
+    if len(paths) != 6:
+        raise ValueError("Expected six screenshots, before and after for mobile, laptop and desktop")
+    if len({path.resolve() for path in paths}) != len(paths):
+        raise ValueError("Use distinct screenshot files for each capture")
+    for i, path in enumerate(paths):
+        label, viewport = MR_VIEWPORTS[i // 2]
+        width, height = viewport["width"], viewport["height"]
+        with Image.open(path) as image:
+            if image.size != (width, height) or image.format != "PNG":
+                raise ValueError(f"{path.name}: expected {label} {width}×{height} PNG")
+            image.load()
+    return paths
+
+
+def mr_table(urls: list[str]) -> str:
+    lines = ["| Viewport | Before | After |", "| --- | --- | --- |"]
+    for i, (label, viewport) in enumerate(MR_VIEWPORTS):
+        size = f"{viewport['width']}×{viewport['height']}"
+        lines.append(f"| {label} {size} | ![{label} before]({urls[2 * i]}) | ![{label} after]({urls[2 * i + 1]}) |")
+    return "\n".join(lines)
+
+
 def cmd_upload(args) -> int:
     """Upload images to this project's GitLab uploads and print the markdown to paste into an MR."""
 
     def glab(*argv):
         return subprocess.run(["glab", *argv], capture_output=True, text=True, cwd=REPO).stdout.strip()
 
+    files = args.files
+    if args.pairs:
+        try:
+            files = mr_pairs(files)
+        except (ValueError, OSError) as error:
+            say(error)
+            return 2
+    urls = []
     token = glab("config", "get", "token", "--host", "gitlab.com")
     remote = subprocess.run(
         ["git", "remote", "get-url", "origin"], capture_output=True, text=True, cwd=REPO
@@ -3542,7 +3543,7 @@ def cmd_upload(args) -> int:
         return 2
     endpoint = f"https://gitlab.com/api/v4/projects/{urllib.parse.quote(match.group(1), safe='')}/uploads"
     status = 0
-    for name in args.files:
+    for name in files:
         path = Path(name)
         boundary = uuid.uuid4().hex
         body = (
@@ -3561,10 +3562,16 @@ def cmd_upload(args) -> int:
         )
         try:
             with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310 -- fixed https host
-                say(json.load(response)["markdown"])
+                uploaded = json.load(response)
+                if args.pairs:
+                    urls.append(uploaded["url"])
+                else:
+                    say(uploaded["markdown"])
         except Exception as error:
             status = 1
             say("FAILED", path.name, repr(error)[:200])
+    if args.pairs and status == 0:
+        print(mr_table(urls))
     return status
 
 
@@ -3582,6 +3589,11 @@ def main() -> int:
     shoot.add_argument("--allow-console-errors", action="store_true")
     shoot.set_defaults(run=cmd_shoot)
     upload = sub.add_parser("upload", help="upload images for a merge request description")
+    upload.add_argument(
+        "--pairs",
+        action="store_true",
+        help="Validate six viewport PNGs and print the MR table. Pass before then after for mobile, laptop and desktop.",
+    )
     upload.add_argument("files", nargs="+")
     upload.set_defaults(run=cmd_upload)
     sub.add_parser("purge", help="delete the throwaway org").set_defaults(run=cmd_purge)

@@ -78,6 +78,6 @@ tenant data in them. `dataset_rows` holds counts only. The access log fields are
 
 - Move the 21 ad-hoc `before_cursor_execute` listeners in `tests/` and `tests/dag_traversal_helpers.py::QueryCounter`
   onto `tests/sql_profile_helpers.py::count_queries()`. The assertions stay exactly as strong.
-- `metrics_db.latest_perf_run()` should filter by `suite` once SWEEP writes non-budget runs.
+- `metrics_db.latest_perf_run()` should filter by `suite` once SWEEP writes non-budget runs. → fixed by findings-sweep 2026-12-19.
 - SWEEP, DETECT and SEMGREP, as in the assessment, sections 3b to 3d.
 - Founder call R3: whether production ever runs `counts`. It is `off` until the founder decides.

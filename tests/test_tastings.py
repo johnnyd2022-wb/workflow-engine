@@ -195,6 +195,9 @@ def test_late_backdated_removal_keeps_lodged_snapshot_and_identity(db, world):
     assert len(octdraft["adjustments"]) == 1
     assert octdraft["adjustments"][0]["reference"].startswith("tasting-stock:")
     assert octdraft["adjustments"][0]["belongs_to"] == "2026-09-01"
+    # Only October carries this frozen adjustment among the finished draft periods.
+    position = excise.position(db, org.id, None, today=date(2026, 11, 2))
+    assert position["year"]["estimated_duty"] == octdraft["entry"]["total_duty"]
 
 
 @pytest.mark.parametrize(

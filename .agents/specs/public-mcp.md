@@ -230,7 +230,7 @@ In `tenant_context`, only when the request has **no session user** and has
   "authorization_servers": [BIZE_ISSUER_URL], "scopes_supported": ["bize.read"],
   "bearer_methods_supported": ["header"]}`.
 - A request with no bearer token gets `401` with `WWW-Authenticate: Bearer
-  resource_metadata="<MCP_PUBLIC_URL origin>/.well-known/oauth-protected-resource"`.
+  resource_metadata="<MCP_PUBLIC_URL origin>/.well-known/oauth-protected-resource", scope="bize.read"`.
 - Each tool call forwards the caller's bearer token to the app (`Authorization` header only)
   and maps the app's responses:
 

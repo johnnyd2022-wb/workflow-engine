@@ -35,7 +35,7 @@ from starlette.routing import Route
 from bize_mcp.auth import IdentityCache, token_key
 from bize_mcp.catalogue import Catalogue
 from bize_mcp.client import AppClient
-from bize_mcp.config import METADATA_PATH, Config, ConfigError
+from bize_mcp.config import METADATA_PATH, SCOPE_READ, Config, ConfigError
 from bize_mcp.errors import ToolFailureError, UnauthorizedError
 from bize_mcp.knowledge import Knowledge
 from bize_mcp.logging_setup import configure_logging, install_redaction, redact, redact_value
@@ -195,6 +195,7 @@ class McpEndpoint:
     def challenge(self, error: bool = False) -> dict[str, str]:
         parts = ['error="invalid_token"'] if error else []
         parts.append(f'resource_metadata="{self.config.metadata_url}"')
+        parts.append(f'scope="{SCOPE_READ}"')  # what a client should ask for (MCP authorization, SHOULD)
         return {"WWW-Authenticate": "Bearer " + ", ".join(parts)}
 
     async def __call__(self, scope, receive, send) -> None:
@@ -242,7 +243,7 @@ def create_app(
             {
                 "resource": config.public_url,
                 "authorization_servers": [config.issuer_url],
-                "scopes_supported": ["bize.read"],
+                "scopes_supported": [SCOPE_READ],
                 "bearer_methods_supported": ["header"],
             }
         )

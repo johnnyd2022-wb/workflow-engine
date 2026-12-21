@@ -2,12 +2,26 @@
 
 import os
 from contextlib import contextmanager
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from tests.e2e import sql_sweep
 from tests.e2e.test_perf_budgets import REGISTRY, instrument_performance, metrics_db
 
 SAMPLES: list[dict] = []
+READINESS = Path(__file__).with_name("page_readiness.js").read_text(encoding="utf-8")
+READINESS_INIT = (
+    READINESS
+    + """
+if (self === top && location.protocol.startsWith('http')) {
+    window.__bizeAudit = new Promise(resolve => {
+        observeBizeReadiness(result => {
+            if (result.ttu_status !== 'loading') resolve(result);
+        });
+    });
+}
+"""
+)
 
 METRICS = """async () => {
     const navigation = performance.getEntriesByType('navigation')[0];
@@ -51,13 +65,16 @@ def measure_page(browser, app_url, route, storage_state=None, *, label=None):
             f"{label} redirected away from the expected page"
         )
         return
-    for sample in range(int(os.environ.get("PAGE_LOAD_SAMPLES", "3"))):
+    # State-dependent journeys can exercise the same route more than once in a session.
+    first = 1 + max((row["sample"] for row in SAMPLES if row["route"] == label), default=-1)
+    for sample in range(first, first + int(os.environ.get("PAGE_LOAD_SAMPLES", "5"))):
         with browser.new_context(
             base_url=app_url,
             ignore_https_errors=True,
             storage_state=storage_state,
             viewport={"width": 1440, "height": 900},
         ) as context:
+            context.add_init_script(script=READINESS_INIT)
             page = context.new_page()
             for cache in ("cold", "warm"):
                 if cache == "warm":
@@ -70,6 +87,9 @@ def measure_page(browser, app_url, route, storage_state=None, *, label=None):
                 assert final_path.rstrip("/") == urlsplit(route).path.rstrip("/"), (
                     f"{label} redirected away from the expected page"
                 )
+                # The timestamp comes from the document itself, independent of Playwright
+                # polling and of the existing network-idle resource accounting below.
+                readiness = page.evaluate("window.__bizeAudit")
                 page.wait_for_load_state("networkidle")
                 metrics = page.evaluate(METRICS)
                 query_samples = REGISTRY.since("GET", path, start)
@@ -80,8 +100,11 @@ def measure_page(browser, app_url, route, storage_state=None, *, label=None):
                     "cache": cache,
                     "document_queries": document_queries,
                     **metrics,
+                    **readiness,
                 }
                 SAMPLES.append(row)
+                if readiness["ttu_status"] != "ready":
+                    print(f"{label} {cache} TTU {readiness}")
 
 
 def audit_current_page(page, label, *, url=None):

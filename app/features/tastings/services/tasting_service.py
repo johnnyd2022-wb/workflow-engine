@@ -708,9 +708,20 @@ def _link_invoice_lines(db, org_id, event, lines, sources, links):
     if not links:
         return {}
     from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
-    from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
+    from app.features.crm.services.sales_traceability_service import (
+        SaleLinesChangedError,
+        SalesTraceabilityService,
+        require_held,
+    )
 
     sales = SalesTraceabilityService(db)
+    # Every linked line's sale lines, by id, before any batch moves: the order a Xero sync, a
+    # return and a reassignment keep (wb XERO-VOID-AFTER-RETURN), so none waits on another. A
+    # line reassigned while this waited has its new sale lines locked too, not just the old ids.
+    try:
+        held = sales.lock_invoice_lines(org_id, [(invoice_id, line_key) for _, invoice_id, line_key in links])
+    except SaleLinesChangedError as exc:
+        raise TastingError(str(exc), 409) from None
     totals = {}
     for allocation_id, invoice_id, line_key in links:
         line = lines.get(allocation_id)
@@ -731,6 +742,10 @@ def _link_invoice_lines(db, org_id, event, lines, sources, links):
         if match.biz_e_source_output_id is None or match.biz_e_source_output_id != source.source_output_id:
             raise TastingError(f"That invoice line is for {match.biz_e_product_name}, not {source.name}")
         existing = sales._line_allocations(org_id, invoice.xero_invoice_id, line_key)
+        try:
+            require_held(existing, held)  # never undo a sale line this didn't lock first
+        except SaleLinesChangedError:
+            raise TastingError("That invoice line changed while the outing was being closed. Try again.", 409) from None
         if any(a.tasting_allocation_id for a in existing):
             raise TastingError("That invoice line is already recorded as sold at a tasting or event", 409)
         sales._reverse_allocations(existing, invoice=invoice)  # the bottles never left the warehouse for it

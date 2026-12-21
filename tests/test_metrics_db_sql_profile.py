@@ -332,6 +332,22 @@ def test_record_perf_attaches_the_profile_to_the_same_run(metrics_env):
     assert _query(metrics_env, "SELECT count(*) FROM sql_fingerprints") == [(2,)]
 
 
+def test_latest_perf_run_ignores_newer_runs_from_other_suites(metrics_env):
+    """A sweep or DAG-scale run lands in perf_runs too. perf_triage must still read the budget run, or
+    the over-budget routes disappear from the triage until the next CI budget run."""
+    _apply(metrics_env, SCHEMA_SQL)
+    over = {"route": "/api/core/inventory", "kind": "api", "metrics": {"queries": 90.0},
+            "over_budget": ["queries=90 > 40"], "over_ceiling": []}  # fmt: skip
+    metrics_db.record_perf([over])
+    for suite in ("sweep-api", "dag_scale"):
+        metrics_db.record_sql_profile(SNAPSHOT, suite=suite)
+
+    run = metrics_db.latest_perf_run()
+
+    assert [(r["route"], r["over_budget"]) for r in run["results"]] == [("/api/core/inventory", ["queries"])]
+    assert metrics_db.latest_perf_run(branch=run["branch"])["results"] == run["results"]
+
+
 def test_record_perf_still_records_on_a_database_not_yet_migrated(metrics_env):
     _apply(metrics_env, PRE_SQLPROF_SCHEMA)
     result = {"route": "/core/home", "kind": "page", "metrics": {"queries": 9.0}, "over_budget": [],

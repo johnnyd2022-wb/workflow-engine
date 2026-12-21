@@ -40,7 +40,7 @@ def seeded_org(db):
         yield org
     finally:
         db.rollback()
-        ui_shots.purge_seeded_org(db, org.id, user.id)
+        ui_shots.purge_seeded_orgs(db, [org.id])
 
 
 def test_exception_loop_matches_the_demo_script(db, seeded_org):

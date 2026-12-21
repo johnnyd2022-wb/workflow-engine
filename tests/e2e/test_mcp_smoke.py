@@ -97,7 +97,8 @@ def test_an_unauthenticated_mcp_request_is_401_and_points_at_the_metadata(mcp_ur
     assert response.status_code == 401
     resource = urlsplit(_expected_resource())
     origin = f"{resource.scheme}://{resource.netloc}"
-    assert response.headers["WWW-Authenticate"] == f'Bearer resource_metadata="{origin}{METADATA_PATH}"'
+    expected = f'Bearer resource_metadata="{origin}{METADATA_PATH}", scope="bize.read"'
+    assert response.headers["WWW-Authenticate"] == expected
 
 
 def test_a_minted_token_lists_the_three_tools(mcp_url, connected):

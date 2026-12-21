@@ -63,16 +63,24 @@ weakened test gets written by the agent that was supposed to catch weakened test
 
 | Mode | What stops a grader writing |
 |---|---|
-| `herdr-tabs`, Codex stage | `--sandbox read-only`. A real syscall sandbox; the write fails |
+| `herdr-tabs`, Codex stage | Nothing mechanical. Codex runs with `--yolo` (the founder's rule for every Codex agent) |
 | `herdr-tabs`, Claude stage | `--permission-mode auto` **plus** `--disallowed-tools Edit Write NotebookEdit`. `auto` alone auto-*approves* — it is not read-only. The denylist withholds the edit tools, but graders keep Bash (they run semgrep, pytest, git), so a stage that shells out can still write |
 | `herdr-adversarial` | Nothing mechanical. The Breaker pane is a plain interactive `codex`, launched without a sandbox flag |
 | `subagents` | Nothing mechanical. In-process subagents inherit the orchestrator's permissions — `access` is not consulted at all on this path |
 
-So `access: read` is a hard boundary only for Codex tabs. Everywhere else it is a rule the
-stage is *told*, which means **the orchestrator carries the guarantee, not the launcher**:
-put the read-only line from §5 in every `access: read` stage prompt, and never spawn a
-grader alongside a writer (§6). Do not let "graders are read-only by construction" become a
-reason to skip that — outside Codex tabs, construction is not doing the work.
+The orchestrator must include the read-only prompt from §5 and keep writers out
+of the worktree throughout grading (§6). For each grader, follow these steps.
+
+1. Before launch, record `git rev-parse HEAD` and a manifest outside the worktree.
+   Include the union of tracked and untracked paths from
+   `git ls-files -z --cached --others --exclude-standard` and any ignored or external
+   inputs in scope. Record each path, type, mode and digest of the actual file bytes
+   (link target for symlinks). Mark missing tracked files explicitly.
+2. After the grader finishes, before writing its report, regenerate the manifest
+   from a fresh path listing and compare both HEAD and the complete manifest.
+   A status letter alone cannot detect another edit to a modified file.
+3. If either snapshot failed or anything differs, discard the verdict. Investigate
+   the changes, preserve builder work and rerun from a verified baseline.
 
 ## 4. Blocking vs advisory
 
@@ -95,77 +103,43 @@ Spec: .agents/specs/<slug>.md          (or: the repro test, for a fix)
 Branch: <branch>
 Preflight: <the decisions block>
 Task: <one line>
+```
+
+Append exactly one of the following blocks according to the stage's access.
+
+**For every `access: read` stage in every mode**
+
+```
+You are read-only. Do not create, edit or delete files anywhere, including
+graded inputs in any directory. Do not stage or commit changes. These rules
+override any skill instructions to patch files or write a report to disk.
+Return the complete report only in your final message. Include file:line for
+findings and leave fixes to the orchestrator. End with exactly one line:
+VERDICT: clean | findings-open
+```
+
+**For `access: write` stages**
+
+```
 Write your report to .agents/reports/<slug>/<stage>.md and end your reply with
 exactly one line: VERDICT: clean | patched | findings-open
 ```
 
-**Append this to every `access: read` stage's prompt** — it is the only thing enforcing the
-boundary outside Codex tabs (§3), and it costs one line:
+After §3 passes, the orchestrator saves the read-only grader's complete final
+message verbatim to `.agents/reports/<slug>/<stage>.md`. If the final message is
+incomplete, rerun the stage. Read the saved report for each stage.
 
-```
-You are read-only for this stage. Do not edit, create, or delete any file under app/,
-tests/, or scripts/ — not with an edit tool, not via a shell command, not a "quick fix"
-on the way past. Report findings with file:line and hand them back; the orchestrator
-patches. Your report file is the one thing you write.
-```
+## 6. Concurrency
 
-**And this to every stage that runs in a declared parallel group (§6):**
+Run stages serially in a shared worktree. Finish `security-audit`, verify its
+inputs and save its report before starting `e2e-playwright`. Every writer runs
+alone, including the orchestrator when saving reports or applying fixes.
 
-```
-Another stage is running against this same worktree right now. Confine your writes to
-the files this task names. Do not reformat, tidy, or opportunistically fix anything
-outside them, and do not run a formatter or codemod across the tree.
-```
-
-Read the **report file**, not the pane transcript — pane text scrolls, wraps, and truncates.
-
-**A `--sandbox read-only` / `access: "read"` grader cannot write that file itself** — verified
-live: Codex's read-only sandbox rejects the write with `patch rejected: writing is blocked
-by read-only sandbox`, and a correctly-behaving grader will recognize this and decline to
-route around it (creating one via some other writable channel would be the same integrity
-breach as giving it write access directly). This is not a bug to fix by loosening the
-sandbox — graders are read-only *by construction* (§3) precisely so they cannot edit what
-they grade, and a report file is not exempt from that boundary. The orchestrator — which
-does have write access — is responsible for capturing the grader's verbatim final message
-and writing the report file on its behalf. This is the same "read the report file, not the
-transcript" rule from the other direction: for a read-only stage, the orchestrator's
-transcript-to-file transcription *is* how the file comes to exist at all.
-
-## 6. Concurrency: one writer per worktree
-
-Two independent reasons to keep the chain serial. The first is a budget; the second is a
-correctness rule that does not bend.
-
-**Quota.** Stage agents draw on the **same subscription quota** as the orchestrator, so
-parallelism buys no capacity — it burns the window faster. Codex stages are the exception
-worth leaning on: they spend a different pool.
-
-**One writer per worktree.** Every stage — tab, pane, or in-process subagent — operates on
-**the same checkout**. Two `access: write` stages in the same turn edit the same files with
-no lock, no coordination, and no way to see each other. The failure is silent: both stages
-report success, whichever wrote last wins, and if they happened to fix the same thing you
-get duplicated or half-overwritten edits that still pass tests. *This has already happened
-once* — two subagents converged on overlapping fixes to the same files. It was harmless only
-by luck.
-
-So:
-
-- **The allowed parallel groups are declared as data**, in `.agents/model-routing.json` →
-  `concurrency.parallel_groups`, and `agent_launch.py --check` fails CI if any group holds
-  more than one write-access stage. Today that is exactly one group:
-  `security-audit ∥ e2e-playwright` — safe because security-audit is `access: read`.
-- **Never parallelise a pair the table does not declare**, and never widen a group by
-  reasoning about it in prose. Change the JSON, let the checker rule on it.
-- **A read stage beside a write stage is fine.** A read stage beside another read stage is
-  fine. Two writers never are — not even "on different files", because neither agent can
-  prove that in advance and both are free to widen their own blast radius mid-run.
-- **`patched` after parallel stages means re-baseline.** When a group finishes, `git status`
-  before the next stage: a stage that patched changed the tree the next stage assumes.
-
-For the cross-pane case the same rule is stated as file ownership in
-`herdr-multi-agent-collab` §6 — `files_touched` is the lock list, one writer at a time.
-That skill governs two *human-visible panes*; this section governs the chain's stages, in
-every mode. They are the same rule about the same worktree.
+Only read-only groups explicitly listed in `.agents/model-routing.json` under
+`concurrency.parallel_groups` may overlap. The list is currently empty.
+`agent_launch.py --check` rejects any group containing a writer. For a declared
+group, wait for all readers and verify all snapshots before saving any reports.
+A mismatch invalidates the whole group's verdicts.
 
 ## 7. Circuit breaker
 

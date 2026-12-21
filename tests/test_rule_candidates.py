@@ -107,11 +107,12 @@ def test_parse_reads_each_rules_languages():
     assert rules[1].languages == ("javascript", "typescript")
 
 
-def test_tested_rules_gates_performance_python_rules_and_skips_its_js_rules():
-    """performance.yml's Python rules are held to fixtures; its JS rules are not (yet).
+def test_tested_rules_gates_every_performance_rule_python_and_javascript():
+    """Every rule in performance.yml is held to fixtures, the JavaScript ones included.
 
-    Pins the wiring, not just the parser: if performance.yml dropped out of
-    TESTED_RULE_FILES, its five Python rules would silently stop being proven again."""
+    Pins the wiring, not just the parser: if performance.yml dropped out of TESTED_RULE_FILES,
+    or were gated by language again, its rules would silently stop being proven (the JavaScript
+    ones were unproven until the four fixtures were written)."""
     configs, rules = rc.tested_rules()
     ids = {r.rule_id for r in rules}
     perf = rc.REPO_ROOT / ".semgrep" / "rules" / "performance.yml"
@@ -122,9 +123,15 @@ def test_tested_rules_gates_performance_python_rules_and_skips_its_js_rules():
         "sqlalchemy-all-without-limit",
         "linear-search-in-sort-key",
         "orm-relationship-access-in-loop",
+        "promise-all-map-individual-fetch",
+        "await-in-map-without-promise-all",
+        "setinterval-result-discarded",
+        "sequential-independent-awaits",
     } <= ids
-    assert "promise-all-map-individual-fetch" not in ids
-    assert "setinterval-result-discarded" not in ids
+    # No rule file is gated by language any more, so a new rule in any of them needs fixtures.
+    assert all(languages is None for _, languages in rc.TESTED_RULE_FILES)
+    on_disk = {r.rule_id for r in rc.parse_learned_rules(perf.read_text(encoding="utf-8"))}
+    assert on_disk <= ids
     # every learned rule is still gated
     learned = rc.parse_learned_rules(rc.RULES_FILE.read_text(encoding="utf-8"))
     assert {r.rule_id for r in learned} <= ids

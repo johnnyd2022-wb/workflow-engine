@@ -96,7 +96,7 @@ def publish_order(db, org_id, actor_id, order_id, data):
             "share_ready_dates",
         },
     )
-    order = ContractOrderService(db, org_id).order(order_id, lock=True)
+    order = ContractOrderService(db, org_id).order(order_id, lock=True, with_batches=True)
     share_ready = data.get("share_ready_dates", True)
     if not isinstance(share_ready, bool):
         raise OrderError("share_ready_dates must be true or false")
