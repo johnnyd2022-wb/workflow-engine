@@ -211,6 +211,9 @@ def initialize():
 
 
 if __name__ == "__main__":
+    from app.core.db.web_timeouts import mark_web_process
+
+    mark_web_process()  # web database time limits (app/core/db/web_timeouts.py)
     # Run the app on all available network interfaces (0.0.0.0)
     # Use configuration for host, port, and debug settings
 

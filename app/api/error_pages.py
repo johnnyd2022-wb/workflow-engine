@@ -14,8 +14,10 @@ Every response already carries the full id as ``X-Request-ID`` (observability mi
 from __future__ import annotations
 
 from flask import jsonify, render_template, request
+from sqlalchemy.exc import OperationalError
 from werkzeug.exceptions import HTTPException, InternalServerError, NotFound, RequestEntityTooLarge
 
+from app.core.db.web_timeouts import is_time_limit_error
 from app.observability import get_logger
 from app.observability.reference import request_reference
 
@@ -24,6 +26,7 @@ logger = get_logger(__name__)
 _COPY = {
     404: ("We couldn't find that page", "The link may be old, or the page may have moved."),
     500: ("Something went wrong on our side", "Nothing you did caused this. Try again in a minute."),
+    503: ("We're busy right now", "That took too long on our side. Nothing was saved. Try again in a moment."),
 }
 
 
@@ -34,12 +37,13 @@ def _wants_json() -> bool:
     return accept.best_match(["application/json", "text/html"]) == "application/json"
 
 
-def _respond(status: int, api_message: str):
+def _respond(status: int, api_message: str, headers: dict | None = None):
     reference = request_reference()
     if _wants_json():
-        return jsonify({"error": api_message, "reference": reference}), status
+        return jsonify({"error": api_message, "reference": reference}), status, headers or {}
     title, detail = _COPY[status]
-    return render_template("errors/error.html", status=status, title=title, detail=detail, reference=reference), status
+    page = render_template("errors/error.html", status=status, title=title, detail=detail, reference=reference)
+    return page, status, headers or {}
 
 
 def register_error_pages(app) -> None:
@@ -54,6 +58,16 @@ def register_error_pages(app) -> None:
         if request.path.startswith("/api/"):
             return _respond(413, "Request body is too large")
         return e
+
+    @app.errorhandler(OperationalError)
+    def _database_time_limit(e: OperationalError):
+        # A web request hit the statement or lock time limit (app/core/db/web_timeouts.py). Its
+        # transaction was rolled back by Postgres, so nothing was saved: say so and ask for a retry.
+        # Any other OperationalError is a real failure: re-raise it into the 500 handler.
+        if not is_time_limit_error(e):
+            raise e
+        logger.warning("database_time_limit", reference=request_reference(), sqlstate=e.orig.pgcode, path=request.path)
+        return _respond(503, "The server took too long to answer. Nothing was saved; try again.", {"Retry-After": "5"})
 
     @app.errorhandler(InternalServerError)
     def _server_error(e: InternalServerError):

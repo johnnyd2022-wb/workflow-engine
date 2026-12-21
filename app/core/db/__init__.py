@@ -7,6 +7,7 @@ from app.core.db.site_guard import register_site_guard
 from app.core.db.tenant_filter import register_tenant_filter
 from app.core.db.tenant_flush_guard import register_tenant_flush_guard
 from app.core.db.transfer_guard import register_transfer_guard
+from app.core.db.web_timeouts import register_web_timeouts
 from app.core.domain.inventory_quantity_guard import register_inventory_quantity_guard
 from app.utils.backend_transport import postgres_options, postgres_url
 from app.utils.config_loader import config
@@ -49,6 +50,7 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, expire_on_commit=
 db_session = scoped_session(SessionLocal)
 
 register_inventory_quantity_guard(engine)
+register_web_timeouts(engine, config)  # 30 s statement / 10 s lock limits in web processes only
 register_tenant_filter()
 register_tenant_flush_guard()
 register_site_guard()
