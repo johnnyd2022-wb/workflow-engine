@@ -20878,7 +20878,7 @@
         }
       },
       "patch": {
-        "description": "Change a Biz-E invoice until it is marked paid (founder decision 3). Editing an approved invoice re-runs stock matching for the lines whose product, quantity or date changed. A line with a stock return can't be removed or re-matched (409). Send an Idempotency-Key header.",
+        "description": "Change a Biz-E invoice until it is marked paid (founder decision 3). Editing an approved invoice re-runs stock matching for the lines whose product, quantity or date changed. A line with a stock return can't be removed or re-matched (409). Editing an approved invoice needs the sales.invoice.approve permission (403). Send an Idempotency-Key header.",
         "operationId": "crm_crm_api_update_invoice",
         "parameters": [
           {
@@ -21250,7 +21250,7 @@
     },
     "/api/crm/invoices/{invoice_id}/void": {
       "post": {
-        "description": "Void an approved, unpaid Biz-E invoice and put back the stock it took. An invoice with a stock return can't be voided (409). Send an Idempotency-Key header.",
+        "description": "Void an approved, unpaid Biz-E invoice and put back the stock it took. Needs the sales.invoice.approve permission. An invoice with a stock return can't be voided (409). Send an Idempotency-Key header.",
         "operationId": "crm_crm_api_void_invoice",
         "parameters": [
           {
@@ -21308,7 +21308,7 @@
           "feature": "crm",
           "kind": "record",
           "mcp": false,
-          "permission": "sales.record",
+          "permission": "sales.invoice.approve",
           "schema_status": "documented"
         }
       }

@@ -642,9 +642,10 @@ def update_invoice(invoice_id: str):
         return jsonify({"error": "Invoice not found"}), 404
     data = read_json(ServicePayload).model_dump()
     org_id = UUID(g.org_id)
+    can_approve = has_permission(g.current_user, "sales.invoice.approve")
 
     def action(svc):
-        invoice, summary = svc.update(org_id, invoice_uuid, data, _actor())
+        invoice, summary = svc.update(org_id, invoice_uuid, data, _actor(), can_approve=can_approve)
         return {**_bize_invoice_body(invoice), "matching": summary}
 
     return _bize_invoice_call(action)

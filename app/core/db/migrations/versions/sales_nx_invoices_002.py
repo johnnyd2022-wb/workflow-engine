@@ -1,8 +1,8 @@
 """Give existing custom roles that can record sales the new invoice-approve permission.
 
 Founder decision 7 (2026-12-16, SALES-NX-INVOICES): approving a Biz-E invoice needs its own
-permission, ``sales.invoice.approve``, granted to the logical roles for now. Built-in roles get it in
-code (``access_policy.ROLE_PERMISSIONS``: Admin, Staff, Sales). Custom roles store theirs in
+permission, ``sales.invoice.approve``. Built-in roles get it in code
+(``access_policy.ROLE_PERMISSIONS``: Admin and Sales; not Staff, founder 2026-12-22). Custom roles store theirs in
 ``org_roles.permissions``: those holding ``sales.record`` get it here, so nobody who can make an
 invoice today loses the ability to approve one. Auditor-based roles never do. Safe to re-run. The
 downgrade removes exactly this one string from every role and nothing else.

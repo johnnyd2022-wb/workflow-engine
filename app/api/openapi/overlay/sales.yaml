@@ -299,7 +299,8 @@ operations:
     description: >-
       Change a Biz-E invoice until it is marked paid (founder decision 3). Editing an approved invoice re-runs
       stock matching for the lines whose product, quantity or date changed. A line with a stock return can't
-      be removed or re-matched (409). Send an Idempotency-Key header.
+      be removed or re-matched (409). Editing an approved invoice needs the sales.invoice.approve permission
+      (403). Send an Idempotency-Key header.
     request_body:
       required: true
       schema: {$ref: "#/components/schemas/BizeInvoiceWrite"}
@@ -347,8 +348,8 @@ operations:
   crm_crm_api_void_invoice:
     summary: Void a Biz-E invoice
     description: >-
-      Void an approved, unpaid Biz-E invoice and put back the stock it took. An invoice with a stock return
-      can't be voided (409). Send an Idempotency-Key header.
+      Void an approved, unpaid Biz-E invoice and put back the stock it took. Needs the sales.invoice.approve
+      permission. An invoice with a stock return can't be voided (409). Send an Idempotency-Key header.
     errors: [404, 409]
     response:
       description: The voided invoice.
