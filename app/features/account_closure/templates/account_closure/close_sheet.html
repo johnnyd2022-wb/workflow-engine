@@ -1,0 +1,40 @@
+{# ACCOUNT-CLOSE: the close-account bottom sheet (Settings). Opened by [data-ac-open]; script: account-close.js. #}
+<dialog class="ac-sheet" data-ac-sheet aria-labelledby="ac-sheet-title">
+  <form method="dialog" class="ac-sheet__form" data-ac-form novalidate>
+    <h2 id="ac-sheet-title">Close your Biz-E account?</h2>
+    <p class="ac-sheet__lead">Download your records first. Biz-E will not keep a copy. You're responsible for keeping excise and tax records for as long as the law requires (usually 7 years).</p>
+    <a class="workspace-button ac-sheet__export" href="/api/core/export/records.zip" download hx-boost="false">Download records (.zip)</a>
+
+    <div class="ac-sheet__section">
+      <h3>What stops straight away</h3>
+      <ul class="ac-list">
+        <li>Sign-in for everyone in your business. Administrators can still sign in to reopen it.</li>
+        <li>Your Xero connection (access is withdrawn at Xero).</li>
+        <li>AI assistants you've connected.</li>
+        <li>Your customers' portal access, and any pending invitations.</li>
+        <li>Your Hub profile and listings.</li>
+        <li>Scheduled checks and reminders.</li>
+        <li>Future invoices. Nothing is refunded automatically.</li>
+      </ul>
+    </div>
+    <div class="ac-sheet__section">
+      <h3>What happens next</h3>
+      <p class="ac-sheet__lead">For 30 days, any administrator can sign in and reopen the account. Reopening restores sign-in. Xero, AI assistants and invitations have to be set up again. After 30 days every record is permanently erased.</p>
+    </div>
+
+    <label class="ac-field">Type <strong data-ac-org-name></strong> to confirm
+      <input type="text" data-ac-name autocomplete="off" spellcheck="false" maxlength="300" required>
+    </label>
+    <label class="ac-field" data-ac-code-field>Code from your authenticator app
+      <input type="text" data-ac-code inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="000000">
+    </label>
+    <button type="button" class="ac-link" data-ac-passkey hidden>Use a passkey instead</button>
+
+    <p class="ac-error" role="alert" data-ac-error hidden></p>
+    <div class="ac-sheet__actions">
+      <button type="button" class="workspace-button" data-ac-cancel data-dialog-close>Cancel</button>
+      <button type="submit" class="workspace-button ac-danger" data-ac-submit disabled>Close account</button>
+    </div>
+  </form>
+</dialog>
+<script src="{{ url_for('account_closure.static', filename='account-close.js') }}" defer></script>

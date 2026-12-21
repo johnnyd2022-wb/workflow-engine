@@ -15,6 +15,9 @@ class OrganisationStatus(enum.Enum):
 
     ACTIVE = "active"
     SUSPENDED = "suspended"
+    # ACCOUNT-CLOSE: an admin closed the account; only admins may sign in, to reopen it or download
+    # the export, until the grace period ends and the erase deletes the organisation.
+    CLOSING = "closing"
 
 
 class Organisation(Base):

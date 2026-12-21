@@ -1,0 +1,333 @@
+"""Close, reopen and erase an organisation (ACCOUNT-CLOSE; spec: ``wb doc ACCOUNT-CLOSE spec``).
+
+- ``close_org``: an admin, with a fresh second factor and the organisation's name typed, puts the
+  organisation into CLOSING. Everyone is signed out and every outside connection is cut at once.
+- ``reopen_org``: an admin who signed in during the grace period makes it ACTIVE again.
+- ``erase_org``: after the grace period (or early, by staff on written request) every row the
+  organisation owns is deleted in one transaction, and the closure record keeps only ids, times and
+  per-table row counts.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from uuid import UUID
+
+from sqlalchemy import MetaData, text, update
+from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.orm import Session
+
+from app.core.db.models.organisation import Organisation, OrganisationStatus
+from app.core.db.models.trusted_device import TrustedDevice
+from app.core.db.models.user import User, UserRole
+from app.core.security.tenant_scope import tenant_scope, unscoped
+from app.core.utils.time import utc_now
+from app.features.account_closure.models import OrgClosure
+from app.observability import get_logger
+
+logger = get_logger(__name__)
+
+# D1 (founder default until told otherwise): 30 days between closing and erasing.
+GRACE_PERIOD = timedelta(days=30)
+CLOSED_MESSAGE = "This account is closed."
+
+
+class ClosureError(Exception):
+    """A refusal the caller turns into a response; ``message`` is safe to show."""
+
+    def __init__(self, status: int, code: str, message: str):
+        super().__init__(message)
+        self.status, self.code, self.message = status, code, message
+
+    def body(self) -> dict:
+        return {"error": self.message, "code": self.code}
+
+
+@dataclass(frozen=True)
+class CloseResult:
+    closure: OrgClosure
+    xero_revoked: bool
+    grants_revoked: int
+
+
+def open_closure(db: Session, org_id) -> OrgClosure | None:
+    with unscoped():
+        return db.query(OrgClosure).filter(OrgClosure.org_id == org_id, OrgClosure.status == "closing").one_or_none()
+
+
+def names_match(typed: str | None, name: str) -> bool:
+    """The typed name, trimmed, must equal the organisation's name exactly (spec AC2)."""
+    return isinstance(typed, str) and typed.strip() == name
+
+
+def can_close(user) -> bool:
+    """Built-in admins only: a custom role never closes an account, whatever it holds."""
+    return user is not None and user.role == UserRole.ADMIN and user.custom_role_id is None
+
+
+def grace_over(closure: OrgClosure | None, now: datetime | None = None) -> bool:
+    return closure is None or (now or utc_now()) >= closure.grace_until
+
+
+# --- close -----------------------------------------------------------------------------------------
+
+
+def close_org(db: Session, user: User, *, confirm_name: str | None, second_factor_ok: bool) -> CloseResult:
+    """Close ``user``'s organisation. The caller has checked the second factor (``second_factor_ok``)."""
+    if not can_close(user):
+        raise ClosureError(403, "forbidden", "Only an administrator can close the account.")
+    if not user.two_factor_enabled:
+        raise ClosureError(403, "two_factor_required", "Turn on two-factor authentication before closing the account.")
+    if not second_factor_ok:
+        raise ClosureError(403, "second_factor_required", "Confirm it's you with your authenticator code or passkey.")
+    org_id = user.org_id
+    with unscoped():
+        org = db.query(Organisation).filter(Organisation.id == org_id).with_for_update().one()
+    if org.status == OrganisationStatus.CLOSING:
+        db.rollback()
+        raise ClosureError(409, "already_closing", "This account is already closed.")
+    if org.status != OrganisationStatus.ACTIVE:
+        db.rollback()
+        raise ClosureError(409, "not_active", "This account can't be closed right now. Contact support.")
+    if not names_match(confirm_name, org.name):
+        db.rollback()
+        raise ClosureError(400, "name_mismatch", "Type your organisation's name exactly as shown.")
+
+    now = utc_now()
+    closure = OrgClosure(
+        org_id=org_id, status="closing", closed_by_user_id=user.id, closed_at=now, grace_until=now + GRACE_PERIOD
+    )
+    org.status = OrganisationStatus.CLOSING
+    with unscoped():
+        db.add(closure)
+        # Every member's sessions end: tenant_context refuses a stamp from an earlier generation.
+        db.execute(update(User).where(User.org_id == org_id).values(session_generation=User.session_generation + 1))
+        # "Remember this device" would skip 2FA when an admin signs in to reopen: it goes too.
+        db.query(TrustedDevice).filter(
+            TrustedDevice.user_id.in_(db.query(User.id).filter(User.org_id == org_id))
+        ).delete(synchronize_session=False)
+        # Pending invitations can no longer be accepted.
+        db.query(User).filter(User.org_id == org_id, User.invite_token_hash.isnot(None)).update(
+            {"invite_token_hash": None, "invite_expires_at": None}, synchronize_session=False
+        )
+    with tenant_scope(org_id):
+        grants_revoked = _revoke_mcp_grants(db, org_id, now)
+        _revoke_portal_access(db, org_id, now)
+    _audit(db, org_id, user.id, "account_closed", {"grace_until": closure.grace_until.isoformat()})
+    db.commit()
+    logger.info("account_closed", org_id=str(org_id), user_id=str(user.id))
+
+    # After the commit: each of these is best effort and never undoes the closure.
+    from app.features.session_revocation.services.session_ids import cut_streams
+
+    cut_streams(db, None, org_id, event="pulse_account_close_disconnect_failed")
+    xero_revoked = _disconnect_xero(db, org_id)
+    return CloseResult(closure=closure, xero_revoked=xero_revoked, grants_revoked=grants_revoked)
+
+
+def _revoke_mcp_grants(db: Session, org_id, now) -> int:
+    from app.features.mcp_oauth.models import OAuthGrant
+    from app.features.mcp_oauth.repositories.grant_repo import GrantRepository
+
+    repo = GrantRepository(db)
+    ids = [g.id for g in db.query(OAuthGrant.id).filter(OAuthGrant.org_id == org_id, OAuthGrant.revoked_at.is_(None))]
+    return sum(1 for grant_id in ids if repo.revoke_grant(org_id, grant_id, "account_closed", now))
+
+
+def _revoke_portal_access(db: Session, org_id, now) -> None:
+    from app.features.contract_manufacturing.models.portal import PortalInvite, PortalSession
+
+    db.query(PortalSession).filter(PortalSession.org_id == org_id, PortalSession.revoked_at.is_(None)).update(
+        {"revoked_at": now}, synchronize_session=False
+    )
+    db.query(PortalInvite).filter(
+        PortalInvite.org_id == org_id, PortalInvite.consumed_at.is_(None), PortalInvite.revoked_at.is_(None)
+    ).update({"revoked_at": now}, synchronize_session=False)
+
+
+def _disconnect_xero(db: Session, org_id) -> bool:
+    """Revoke the refresh token at Xero and delete the stored token. True when there was one."""
+    try:
+        from app.features.crm.models.xero_oauth_token import XeroOAuthToken
+        from app.features.crm.services.xero_oauth_service import XeroOAuthService
+    except ImportError:  # Sales is an optional area
+        return False
+    try:
+        with tenant_scope(org_id):
+            had = db.query(XeroOAuthToken.id).filter(XeroOAuthToken.org_id == org_id).first() is not None
+            if not had:
+                return False
+            XeroOAuthService(db).disconnect(org_id)  # posts the revocation to Xero, then invalidates
+            db.query(XeroOAuthToken).filter(XeroOAuthToken.org_id == org_id).delete(synchronize_session=False)
+            db.commit()
+        return True
+    except Exception:
+        db.rollback()
+        logger.warning("account_close_xero_disconnect_failed", org_id=str(org_id), exc_info=True)
+        return False
+
+
+def _audit(db: Session, org_id, user_id, action: str, details: dict) -> None:
+    from app.core.db.models.audit_log import AuditLog
+
+    with tenant_scope(org_id):
+        db.add(
+            AuditLog(
+                org_id=org_id,
+                user_id=user_id,
+                action=action,
+                entity="organisation",
+                entity_id=org_id,
+                meta_data=details,
+                timestamp=utc_now(),
+            )
+        )
+
+
+# --- reopen ----------------------------------------------------------------------------------------
+
+
+def reopen_org(db: Session, user: User) -> OrgClosure:
+    if not can_close(user):
+        raise ClosureError(403, "forbidden", "Only an administrator can reopen the account.")
+    with unscoped():
+        org = db.query(Organisation).filter(Organisation.id == user.org_id).with_for_update().one()
+    closure = open_closure(db, org.id)
+    if org.status != OrganisationStatus.CLOSING or closure is None:
+        db.rollback()
+        raise ClosureError(409, "not_closing", "This account is not closed.")
+    if grace_over(closure):
+        db.rollback()
+        raise ClosureError(409, "grace_over", "The time to reopen this account has ended.")
+    now = utc_now()
+    org.status = OrganisationStatus.ACTIVE
+    closure.status, closure.reopened_at, closure.reopened_by_user_id = "reopened", now, user.id
+    _audit(db, org.id, user.id, "account_reopened", {})
+    db.commit()
+    logger.info("account_reopened", org_id=str(org.id), user_id=str(user.id))
+    return closure
+
+
+# --- staff ------------------------------------------------------------------------------------------
+
+
+def cancel_closure(db: Session, org_id, *, actor: str) -> OrgClosure:
+    with unscoped():
+        org = db.query(Organisation).filter(Organisation.id == org_id).with_for_update().one_or_none()
+        closure = open_closure(db, org_id)
+        if org is None or org.status != OrganisationStatus.CLOSING or closure is None:
+            db.rollback()
+            raise ClosureError(409, "not_closing", "This organisation is not closing.")
+        org.status = OrganisationStatus.ACTIVE
+        closure.status, closure.cancelled_at, closure.cancelled_by = "cancelled", utc_now(), actor
+        db.commit()
+    logger.info("account_closure_cancelled", org_id=str(org_id), actor=actor)
+    return closure
+
+
+def closing_orgs(db: Session) -> list[tuple[Organisation, OrgClosure]]:
+    with unscoped():
+        return (
+            db.query(Organisation, OrgClosure)
+            .join(OrgClosure, (OrgClosure.org_id == Organisation.id) & (OrgClosure.status == "closing"))
+            .order_by(OrgClosure.grace_until)
+            .all()
+        )
+
+
+# --- erase ------------------------------------------------------------------------------------------
+
+
+def _tenant_tables(db: Session) -> list:
+    """Every table with an ``org_id`` column, read from the live database (so a table added later is
+    covered without touching this file), children before parents."""
+    meta = MetaData()
+    meta.reflect(bind=db.connection())
+    ordered = [t for t in reversed(meta.sorted_tables) if "org_id" in t.c and t.name != OrgClosure.__tablename__]
+    return ordered
+
+
+def erase_org(db: Session, org_id, *, actor: str = "scheduled", force: bool = False) -> dict[str, int]:
+    """Delete every row ``org_id`` owns, then the organisation. All or nothing: any failure rolls back,
+    leaves the closure open and raises, so the next run retries.
+
+    The only code path that deletes protected records (customer stock evidence, quality holds): it sets
+    ``app.migration_mode`` for this transaction alone, which the delete guards honour, and only for an
+    organisation that is CLOSING and past its grace period (or ``force``, staff on written request).
+    """
+    org_id = UUID(str(org_id))
+    with unscoped():
+        closure = (
+            db.query(OrgClosure)
+            .filter(OrgClosure.org_id == org_id, OrgClosure.status == "closing")
+            .with_for_update()
+            .one_or_none()
+        )
+        org = db.query(Organisation).filter(Organisation.id == org_id).with_for_update().one_or_none()
+        if closure is None or org is None or org.status != OrganisationStatus.CLOSING:
+            db.rollback()
+            raise ClosureError(409, "not_closing", "Only a closing organisation can be erased.")
+        if not force and not grace_over(closure):
+            db.rollback()
+            raise ClosureError(409, "grace_not_over", "The grace period has not ended.")
+        try:
+            counts = _delete_everything(db, org_id)
+            closure.status, closure.erased_at, closure.erased_by = "erased", utc_now(), actor
+            closure.row_counts = counts
+            db.commit()
+        except Exception:
+            db.rollback()
+            logger.exception("account_erase_failed", org_id=str(org_id))
+            raise
+    logger.info("account_erased", org_id=str(org_id), actor=actor, rows=sum(counts.values()))
+    return counts
+
+
+def _delete_everything(db: Session, org_id: UUID) -> dict[str, int]:
+    db.execute(text("SET LOCAL app.migration_mode = '1'"))
+    pending = _tenant_tables(db)
+    counts: dict[str, int] = {}
+    # Ordered children first; a cycle the order can't settle is retried after the rest (bounded passes).
+    for _ in range(len(pending) + 1):
+        if not pending:
+            break
+        deferred = []
+        for table in pending:
+            savepoint = db.begin_nested()
+            try:
+                deleted = db.execute(table.delete().where(table.c.org_id == org_id)).rowcount
+                savepoint.commit()
+            except (IntegrityError, DBAPIError):
+                savepoint.rollback()
+                deferred.append(table)
+                continue
+            if deleted:
+                counts[table.name] = counts.get(table.name, 0) + deleted
+        if len(deferred) == len(pending):
+            raise RuntimeError(f"erase blocked by foreign keys on: {', '.join(t.name for t in deferred)}")
+        pending = deferred
+    deleted = db.execute(text("DELETE FROM organisations WHERE id = :id"), {"id": org_id}).rowcount
+    counts["organisations"] = deleted
+    return counts
+
+
+def erase_due(db: Session, now: datetime | None = None) -> tuple[int, int]:
+    """Erase every organisation whose grace period has ended. Returns (erased, failed)."""
+    now = now or utc_now()
+    with unscoped():
+        due = [
+            org_id
+            for (org_id,) in db.query(OrgClosure.org_id)
+            .filter(OrgClosure.status == "closing", OrgClosure.grace_until <= now)
+            .all()
+        ]
+    db.rollback()
+    erased = failed = 0
+    for org_id in due:
+        try:
+            erase_org(db, org_id)
+            erased += 1
+        except Exception:  # noqa: BLE001 -- one org must not stop the rest
+            failed += 1
+    return erased, failed

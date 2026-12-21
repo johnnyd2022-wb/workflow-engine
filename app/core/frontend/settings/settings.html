@@ -12,6 +12,7 @@
   <meta name="description" content="Configure your account and preferences">
   <link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='settings-design.css') }}">
   {% if passkeys_enabled %}<link rel="stylesheet" href="{{ url_for('passkey_login.static', filename='passkeys.css') }}">{% endif %}
+  {% if can('settings.manage') %}<link rel="stylesheet" href="{{ url_for('account_closure.static', filename='account-close.css') }}">{% endif %}
 {% endblock %}
 
 {% block content %}
@@ -34,6 +35,7 @@
         <a href="#settings-security" data-settings-link="security">Security and sign-in</a>
         <a href="#settings-preferences" data-settings-link="preferences">Preferences</a>
         {% if can('settings.manage') %}<a href="#settings-records" data-settings-link="records">Your records</a>{% endif %}
+        {% if can('settings.manage') %}<a href="#settings-close" data-settings-link="close">Close account</a>{% endif %}
       </nav>
       <div class="settings-groups">
         <section class="settings-group" id="settings-account" data-settings-group="account">
@@ -266,6 +268,25 @@
           </div>
         </section>
         {% endif %}
+        {% if can('settings.manage') %}
+        {# ACCOUNT-CLOSE: last, for admins only. The API also requires the built-in admin role and a fresh second factor. #}
+        <section class="settings-group" id="settings-close" data-settings-group="close">
+          <div class="settings-group-heading" role="heading" aria-level="2"><span>Close account</span><small>End your business's use of Biz-E</small></div>
+          <div class="settings-group-content">
+          <section class="workspace-card settings-card ac-card" aria-labelledby="account-close-title">
+            <div class="card-header">
+              <h2 class="card-title" id="account-close-title">Close this account</h2>
+            </div>
+            <div class="card-content">
+              <p class="ac-copy">Everyone is signed out and outside connections stop. You have 30 days to change your mind; after that, all of your business's records are permanently erased.</p>
+              <div class="ac-actions">
+                <button type="button" class="workspace-button ac-danger" data-ac-open>Close account…</button>
+              </div>
+            </div>
+          </section>
+          </div>
+        </section>
+        {% endif %}
       </div>
     </div>
     <p class="settings-legal-links" hx-boost="false"><a href="/pricing">Pricing</a><span aria-hidden="true">·</span><a href="/terms">Terms of service</a><span aria-hidden="true">·</span><a href="/privacy">Privacy policy</a></p>
@@ -460,4 +481,5 @@
   <script src="{{ url_for('passkey_login.static', filename='passkeys-settings.js') }}" defer></script>
   {% endif %}
   <script src="{{ url_for('core.serve_core_js', filename='settings-controller.js') }}" defer></script>
+  {% if can('settings.manage') %}{% include "account_closure/close_sheet.html" %}{% endif %}
 {% endblock %}

@@ -194,6 +194,9 @@ def create_app():
     from app.features.data_export.routes import bp as data_export_bp
 
     app.register_blueprint(data_export_bp)
+    from app.features.account_closure.routes import bp as account_closure_bp
+
+    app.register_blueprint(account_closure_bp)  # ACCOUNT-CLOSE
     # GL-P03: product recall cases (on operational cases).
     from app.features.recalls.routes import bp as recalls_bp
 

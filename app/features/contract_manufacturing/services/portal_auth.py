@@ -213,6 +213,12 @@ def resolve_session(db, raw):
         )
         if row is None or row.expires_at <= now or row.last_seen_at <= now - SESSION_IDLE:
             raise OrderError("Portal session has expired", 401)
+        # ACCOUNT-CLOSE: a closing organisation's portal is shut, whatever sessions are made after it closed.
+        from app.core.db.models.organisation import Organisation, OrganisationStatus
+
+        org_status = db.query(Organisation.status).filter(Organisation.id == row.org_id).scalar()
+        if org_status == OrganisationStatus.CLOSING:
+            raise OrderError("Portal access is unavailable", 401)
         principal = db.query(PortalPrincipal).filter_by(org_id=row.org_id, id=row.principal_id, is_active=True).first()
         customer = (
             db.query(ContractCustomer).filter_by(org_id=row.org_id, id=principal.customer_id, is_active=True).first()

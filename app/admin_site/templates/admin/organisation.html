@@ -211,6 +211,35 @@
     </form>
   </section>
 
+  {% if closure %}
+  {# ACCOUNT-CLOSE: the customer closed this account. #}
+  <section class="workspace-card" aria-labelledby="closure-heading">
+    <div class="workspace-card__header">
+      <h2 id="closure-heading">Closing</h2>
+    </div>
+    <dl class="workspace-facts">
+      <div><dt>Closed</dt><dd>{{ closure.closed_at.strftime('%-d %b %Y') }}</dd></div>
+      <div><dt>Erased on</dt><dd>{{ closure.grace_until.strftime('%-d %b %Y') }}</dd></div>
+    </dl>
+    <p class="workspace-caption">Cancel only when the customer asks. Sign-in works again at once; Xero, AI assistants and invitations stay disconnected.</p>
+    <form class="workspace-form" method="post" action="{{ url_for('admin.cancel_closure', org_id=org.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="workspace-form__actions">
+        <button type="submit" class="workspace-button workspace-button--primary">Cancel closure</button>
+      </div>
+    </form>
+    <p class="workspace-caption">Erase now only on the customer's written request. Every record is deleted and this cannot be undone.</p>
+    <form class="workspace-form" method="post" action="{{ url_for('admin.erase_organisation', org_id=org.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>Type the organisation's name to confirm
+        <input type="text" name="confirm_name" autocomplete="off" required>
+      </label>
+      <div class="workspace-form__actions">
+        <button type="submit" class="workspace-button">Erase now</button>
+      </div>
+    </form>
+  </section>
+  {% else %}
   <section class="workspace-card" aria-labelledby="access-heading">
     <div class="workspace-card__header">
       <h2 id="access-heading">{{ 'Suspend' if active else 'Reactivate' }} this organisation</h2>
@@ -238,5 +267,6 @@
     </form>
     {% endif %}
   </section>
+  {% endif %}
 </div>
 {% endblock %}
