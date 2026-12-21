@@ -322,8 +322,8 @@ def test_an_org_that_chose_biz_e_before_connecting_is_asked_and_keeps_biz_e_mean
     assert _choose(shop, "bize").get_json()["destination"]["connect_prompt"] is False, "keeping it is an answer"
 
     tenant.is_connected = False
-    db.commit()
-    _connect(db, shop)  # a different Xero organisation
+    db.add(XeroTenant(org_id=shop.org_id, xero_tenant_id=str(uuid4()), xero_tenant_name="Other", is_connected=True))
+    db.commit()  # a different Xero organisation
     assert _state(shop)["connect_prompt"] is True
 
 

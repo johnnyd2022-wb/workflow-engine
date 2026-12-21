@@ -19946,7 +19946,7 @@
         }
       },
       "post": {
-        "description": "Make a draft invoice where the organisation issues invoices: in Biz-E, or in Xero when Xero is connected and chosen (founder decision 9). Send `destination` from GET /api/crm/invoice-destination; if it changed since, the request is refused (409 `invoice_destination_changed`) rather than issued somewhere else. The Idempotency-Key header is required: a unique value for this invoice, sent again unchanged on every retry of it. Without one the request is refused (400 `idempotency_key_required`) before anything is routed or written. A create Xero may have made (a 5xx, a timeout, a lost reply; answered 502) keeps its key bound to Xero: the retry with the same key goes back to Xero with the same Xero idempotency key, whatever the destination is now, and is never issued in Biz-E instead. Reusing a key for a different body is a 409.",
+        "description": "Make a draft invoice where the organisation issues invoices: in Biz-E, or in Xero when Xero is connected and chosen (founder decision 9). Send `destination` from GET /api/crm/invoice-destination; if it changed since, the request is refused (409 `invoice_destination_changed`) rather than issued somewhere else. It is required when the organisation chose to be asked each time (400 `invoice_destination_required`). The Idempotency-Key header is required: a unique value for this invoice, sent again unchanged on every retry of it. Without one the request is refused (400 `idempotency_key_required`) before anything is routed or written. A create Xero may have made (a 5xx, a timeout, a lost reply; answered 502) keeps its key bound to Xero: the retry with the same key goes back to Xero with the same Xero idempotency key, whatever the destination is now, and is never issued in Biz-E instead. Reusing a key for a different body is a 409.",
         "operationId": "crm_crm_api_create_customer_invoice",
         "parameters": [
           {
@@ -20383,8 +20383,10 @@
                     "can_change": true,
                     "choices": [
                       "xero",
-                      "bize"
+                      "bize",
+                      "ask"
                     ],
+                    "connect_prompt": true,
                     "default": "xero",
                     "issue_invoices_in": "xero",
                     "open_bize_drafts": 0,
@@ -20406,11 +20408,16 @@
                           "items": {
                             "enum": [
                               "xero",
-                              "bize"
+                              "bize",
+                              "ask"
                             ],
                             "type": "string"
                           },
                           "type": "array"
+                        },
+                        "connect_prompt": {
+                          "description": "Xero is connected and nobody has said whether it becomes the default. Saving a choice answers it.",
+                          "type": "boolean"
                         },
                         "customer": {
                           "properties": {
@@ -20448,10 +20455,11 @@
                           "type": "string"
                         },
                         "issue_invoices_in": {
-                          "description": "Where the next invoice is issued.",
+                          "description": "Where the next invoice is issued; ask means each create must send destination.",
                           "enum": [
                             "xero",
-                            "bize"
+                            "bize",
+                            "ask"
                           ],
                           "type": "string"
                         },
@@ -20464,6 +20472,7 @@
                           "enum": [
                             "xero",
                             "bize",
+                            "ask",
                             null
                           ],
                           "type": [
@@ -20535,7 +20544,7 @@
         }
       },
       "put": {
-        "description": "Set issue_invoices_in to xero, bize, or null for the default. Needs sales.manage. Xero can only be chosen while Xero is connected (409 xero_not_connected). Only new invoices are affected; no existing invoice changes.",
+        "description": "Set issue_invoices_in to xero, bize, ask (each invoice says which), or null for the default. Needs sales.manage. Xero and ask can only be chosen while Xero is connected (409 xero_not_connected). Only new invoices are affected; no existing invoice changes.",
         "operationId": "crm_crm_api_update_invoice_destination",
         "parameters": [],
         "responses": {
@@ -20554,11 +20563,16 @@
                           "items": {
                             "enum": [
                               "xero",
-                              "bize"
+                              "bize",
+                              "ask"
                             ],
                             "type": "string"
                           },
                           "type": "array"
+                        },
+                        "connect_prompt": {
+                          "description": "Xero is connected and nobody has said whether it becomes the default. Saving a choice answers it.",
+                          "type": "boolean"
                         },
                         "customer": {
                           "properties": {
@@ -20596,10 +20610,11 @@
                           "type": "string"
                         },
                         "issue_invoices_in": {
-                          "description": "Where the next invoice is issued.",
+                          "description": "Where the next invoice is issued; ask means each create must send destination.",
                           "enum": [
                             "xero",
-                            "bize"
+                            "bize",
+                            "ask"
                           ],
                           "type": "string"
                         },
@@ -20612,6 +20627,7 @@
                           "enum": [
                             "xero",
                             "bize",
+                            "ask",
                             null
                           ],
                           "type": [
