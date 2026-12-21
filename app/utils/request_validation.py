@@ -5,7 +5,9 @@ uses strict Pydantic types. Dates, UUIDs, decimal strings and enum values use th
 standard JSON representations. Schemas reject extra fields by default.
 """
 
+import json
 from datetime import datetime
+from decimal import Decimal
 from math import isfinite
 from types import NoneType, UnionType
 from typing import Annotated, get_args, get_origin
@@ -55,6 +57,41 @@ def validate_json_storage(value):
 StoredJson = Annotated[JsonValue, BeforeValidator(validate_json_storage)]
 
 
+class _ExactLiteral(str):
+    """A JSON number literal a float cannot hold exactly, carried on as its own text."""
+
+
+def exact_decimal_literals(data: str | bytes | bytearray) -> str | bytes | bytearray:
+    """Quote the JSON number literals a float would round (VAL-FINAL-04); return anything else unchanged.
+
+    Pydantic reads every JSON number through a 64-bit float before a Decimal field sees it, so an
+    unquoted ``12345678901234.5678`` arrived as ``12345678901234.568``. A literal whose float does not
+    give back the same value is turned into a JSON string of its exact text, which Decimal fields
+    accept as before (decimal strings always kept their precision). Literals a float holds exactly,
+    integers, and literals too large for a float (still refused as non-finite) are left alone, and a
+    body with no lossy literal is returned as it came, so ordinary requests are untouched. A float
+    field sent such a literal now gets a validation error instead of a silently rounded number.
+    """
+    raw = data.decode("utf-8", errors="strict") if isinstance(data, (bytes, bytearray)) else data
+    lossy = False
+
+    def parse_float(literal: str):
+        nonlocal lossy
+        number = float(literal)
+        if isfinite(number) and Decimal(repr(number)) != Decimal(literal):
+            lossy = True
+            return _ExactLiteral(literal)
+        return number
+
+    try:
+        parsed = json.loads(raw, parse_float=parse_float)
+    except (ValueError, RecursionError):
+        return data  # Pydantic reports the malformed body exactly as before.
+    if not lossy:
+        return data
+    return json.dumps(parsed, allow_nan=True)  # ASCII escapes, so text reaches Pydantic as it was sent
+
+
 class JsonInput(BaseModel):
     """Base for route-specific JSON object schemas."""
 
@@ -62,12 +99,27 @@ class JsonInput(BaseModel):
         strict=True, extra="forbid", allow_inf_nan=False, validate_default=True, loc_by_alias=False
     )
 
+    @classmethod
+    def model_validate_json(cls, json_data, **kwargs):
+        """Validate JSON with over-precise number literals kept exact (``exact_decimal_literals``)."""
+        try:
+            json_data = exact_decimal_literals(json_data)
+        except UnicodeDecodeError:
+            pass  # Pydantic reports the undecodable body as before.
+        return super().model_validate_json(json_data, **kwargs)
+
 
 class _ServiceInput(JsonInput):
     """Validate JSON storage types when the called service already owns the schema."""
 
     model_config = ConfigDict(extra="allow")
     __pydantic_extra__: dict[str, StoredJson] = Field(init=False)
+
+    @classmethod
+    def model_validate_json(cls, json_data, **kwargs):
+        # The called service owns these fields and their numeric handling: pass the body through as it
+        # came, rather than hand it strings where it may expect numbers (VAL-FINAL-04 is per schema).
+        return BaseModel.model_validate_json.__func__(cls, json_data, **kwargs)
 
 
 _MESSAGES = {

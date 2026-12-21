@@ -6,7 +6,7 @@ from uuid import UUID
 
 import pytest
 from flask import Flask, jsonify
-from pydantic import Field, StringConstraints
+from pydantic import Field, StringConstraints, ValidationError
 
 from app.utils.request_validation import CleanName, InvalidInputError, JsonInput, read_json
 
@@ -119,12 +119,78 @@ def test_json_content_type_required(sample_client):
     assert set(response.json["errors"]) == {"_body"}
 
 
-@pytest.mark.xfail(
-    strict=True, reason="VAL-FINAL-04: Exact decimal inputs require strings with the current JSON parser"
-)
 def test_large_unquoted_decimal_preserves_fraction():
     class QuantityInput(JsonInput):
         quantity: Decimal
 
     parsed = QuantityInput.model_validate_json('{"quantity":12345678901234.5678}')
     assert parsed.quantity == Decimal("12345678901234.5678")
+
+
+# VAL-FINAL-04 (WB GOLIVE-HARDENING decimals): over-precise unquoted literals reach Decimal fields exactly.
+
+
+def test_over_precise_literals_stay_exact_inside_lists_and_objects():
+    class Line(JsonInput):
+        amount: Decimal
+
+    class Order(JsonInput):
+        lines: list[Line]
+        total: Decimal
+
+    parsed = Order.model_validate_json(
+        '{"lines":[{"amount":0.1000000000000000055511151231257827},{"amount":2.5}],"total":98765432109876.54321}'
+    )
+    assert parsed.lines[0].amount == Decimal("0.1000000000000000055511151231257827")
+    assert parsed.lines[1].amount == Decimal("2.5")
+    assert parsed.total == Decimal("98765432109876.54321")
+
+
+def test_ordinary_bodies_pass_through_untouched():
+    from app.utils.request_validation import exact_decimal_literals
+
+    for body in (b'{"quantity":1.5,"count":3}', '{"a":[0.1,0.2,1e5]}', b"not json", b'{"q":1e400}'):
+        assert exact_decimal_literals(body) is body
+
+
+def test_a_float_field_refuses_a_literal_it_would_round():
+    class Reading(JsonInput):
+        temperature: float
+
+    assert Reading.model_validate_json('{"temperature":21.5}').temperature == 21.5
+    with pytest.raises(ValidationError):
+        Reading.model_validate_json('{"temperature":12345678901234.5678}')
+
+
+def test_a_literal_too_large_for_a_float_is_still_refused():
+    class QuantityInput(JsonInput):
+        quantity: Decimal
+
+    with pytest.raises(ValidationError):
+        QuantityInput.model_validate_json('{"quantity":1e400}')
+
+
+def test_read_json_keeps_an_unquoted_quantity_exact():
+    from flask import Flask
+
+    from app.utils.request_validation import read_json
+
+    class QuantityInput(JsonInput):
+        quantity: Decimal
+
+    app = Flask(__name__)
+    with app.test_request_context(
+        "/", method="POST", data='{"quantity":12345678901234.5678}', content_type="application/json"
+    ):
+        assert read_json(QuantityInput).quantity == Decimal("12345678901234.5678")
+
+
+def test_text_escapes_reach_validation_unchanged_beside_an_exact_literal():
+    class Noted(JsonInput):
+        quantity: Decimal
+        note: str
+
+    parsed = Noted.model_validate_json('{"quantity":12345678901234.5678,"note":"caf\\u00e9 \\ud83d\\ude00"}')
+    assert parsed.note == "café 😀"
+    with pytest.raises(ValidationError, match="hex escape"):  # a lone surrogate fails as it always did
+        Noted.model_validate_json('{"quantity":12345678901234.5678,"note":"\\ud800"}')
