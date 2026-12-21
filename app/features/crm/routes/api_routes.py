@@ -50,7 +50,7 @@ from app.features.crm.services.xero_api_client import (
     _extract_exception_error_message,
     _extract_status_code,
 )
-from app.features.crm.services.xero_oauth_service import XeroTokenExpiredError
+from app.features.crm.services.xero_oauth_service import XeroConnectionChangedError, XeroTokenExpiredError
 from app.observability import get_logger
 from app.utils.request_validation import InvalidInputError, query_text, read_json
 
@@ -202,6 +202,27 @@ def _xero_failure(exc: Exception, action: str):
         return jsonify({"error": f"Xero refused this: {refused}"}), 400
     logger.exception("crm_xero_call_failed", action=action, org_id=g.org_id)
     return jsonify({"error": "Xero could not be reached. Try again in a moment."}), 502
+
+
+def _xero_outcome_unknown():
+    return jsonify(
+        {
+            "error": (
+                "This invoice was sent to Xero, but whether Xero made it is unknown, and that Xero "
+                "organisation is no longer connected. Reconnect it and try again, or check it for the draft."
+            ),
+            "code": "xero_outcome_unknown",
+        }
+    ), 409
+
+
+def _xero_connection_changed():
+    return jsonify(
+        {
+            "error": "The connected Xero organisation just changed, so nothing was sent. Check it, then try again.",
+            "code": "xero_connection_changed",
+        }
+    ), 409
 
 
 def _xero_definitely_refused(exc: Exception) -> bool:
@@ -596,7 +617,9 @@ def create_customer_invoice(contact_id: str):
 
     A keyed Xero create whose outcome is unknown (Xero unreachable, the reply lost) holds its
     ``Idempotency-Key`` to Xero: a retry of it goes to Xero again with the same Xero idempotency key,
-    whatever the destination is now, so Xero returns the draft it may already have made. It is never
+    whatever the destination is now, so Xero returns the draft it may already have made. It goes only to
+    the Xero organisation it was first sent to: while another one is connected, or none is, the retry is
+    409 ``xero_outcome_unknown`` and stays held. It is never
     issued in Biz-E instead, and the key can't be reused for a different body. Only a definite refusal
     (our checks, or a Xero 4xx other than 408/409/425/429) releases the key; a Xero 5xx is a 502 to
     retry, never a 400 to correct. The invoice sheet sends one key per opened sheet.
@@ -614,18 +637,12 @@ def create_customer_invoice(contact_id: str):
     data = read_json(ServicePayload).model_dump()
     expected = data.pop("destination", None)
     held = held_context()
+    tenant_id = invoice_routing.connected_tenant_id(db_session(), org_id)
     if held:
-        # A retry of a create that may already be in Xero: bound to Xero, not re-routed.
-        if not invoice_routing.xero_connected(db_session(), org_id):
-            return jsonify(
-                {
-                    "error": (
-                        "This invoice was sent to Xero, but whether Xero made it is unknown, and Xero is "
-                        "no longer connected. Reconnect Xero and try again, or check Xero for the draft."
-                    ),
-                    "code": invoice_routing.XERO_OUTCOME_UNKNOWN,
-                }
-            ), 409
+        # A retry of a create that may already be in Xero: bound to that Xero organisation, not
+        # re-routed. Another organisation can't know about the first draft, so it would make a second.
+        if tenant_id is None or tenant_id != held.get("xero_tenant_id"):
+            return _xero_outcome_unknown()
         destination = invoice_routing.XERO
     else:
         try:
@@ -640,9 +657,18 @@ def create_customer_invoice(contact_id: str):
         return _bize_invoice_call(
             lambda svc: _bize_invoice_body(svc.create_draft(org_id, contact_uuid, data, _actor())), 201
         )
-    hold_receipt({"destination": invoice_routing.XERO})
+    if tenant_id is None:  # connected between the two reads: not yet known which organisation
+        return _xero_connection_changed()
+    hold_receipt({"destination": invoice_routing.XERO, "xero_tenant_id": tenant_id})
     try:
-        invoice = _crm_service().create_customer_invoice(contact_uuid, org_id, data, request_token=receipt_token())
+        invoice = _crm_service().create_customer_invoice(
+            contact_uuid, org_id, data, request_token=receipt_token(), expected_tenant_id=tenant_id
+        )
+    except XeroConnectionChangedError:
+        # Raised before anything is sent, so this attempt made nothing. On a retry the first attempt's
+        # outcome is still unknown, and its key stays held.
+        release_hold()
+        return _xero_outcome_unknown() if held else _xero_connection_changed()
     except Exception as e:  # noqa: BLE001 - every Xero failure gets an answer the page can show
         if _xero_definitely_refused(e):
             # Refused by our checks or by Xero itself: nothing was made, so the key is released.

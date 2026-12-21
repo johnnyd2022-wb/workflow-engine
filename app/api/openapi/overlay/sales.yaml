@@ -357,7 +357,10 @@ operations:
       retry of it. Without one the request is refused (400 `idempotency_key_required`) before anything is
       routed or written. A create Xero may have made (a 5xx, a timeout, a lost reply; answered 502) keeps its
       key bound to Xero: the retry with the same key goes back to Xero with the same Xero idempotency key,
-      whatever the destination is now, and is never issued in Biz-E instead. Reusing a key for a different
+      whatever the destination is now, and is never issued in Biz-E instead. It goes only to the Xero
+      organisation it was first sent to: while that one isn't connected the retry is refused (409
+      `xero_outcome_unknown`) and the key stays held. If the connected organisation changes during a first
+      attempt, nothing is sent (409 `xero_connection_changed`). Reusing a key for a different
       body is a 409.
     parameters:
       - name: Idempotency-Key

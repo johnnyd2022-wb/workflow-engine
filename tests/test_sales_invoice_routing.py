@@ -50,11 +50,12 @@ def xero_drafts(monkeypatch):
     """The Xero-draft path, recorded. ``fail`` makes the next call raise that exception.
 
     ``tokens`` records each call's ``request_token`` (Xero's idempotency key is built from it)."""
-    state = {"calls": [], "fail": None, "tokens": []}
+    state = {"calls": [], "fail": None, "tokens": [], "tenants": []}
 
-    def create(self, contact_id, org_id, data, *, request_token=None):
+    def create(self, contact_id, org_id, data, *, request_token=None, expected_tenant_id=None):
         state["calls"].append((contact_id, org_id, dict(data)))
         state["tokens"].append(request_token)
+        state["tenants"].append(expected_tenant_id)
         if state["fail"] is not None:
             raise state["fail"]
         return {"id": str(uuid4()), "source": "xero", "status": "DRAFT"}
@@ -479,6 +480,77 @@ def test_an_unknown_xero_outcome_is_not_reissued_in_biz_e_after_a_disconnect(db,
     resp = _create(shop, customer, headers=key)
     assert resp.status_code == 201 and resp.get_json()["invoice"]["source"] == "xero"
     assert _bize_count(db, shop.org_id) == 0
+
+
+def _swap_xero(db, shop, old):
+    """Disconnect ``old`` and connect a different Xero organisation, as the OAuth callback does."""
+    new = XeroTenant(org_id=shop.org_id, xero_tenant_id=str(uuid4()), xero_tenant_name="Other", is_connected=True)
+    old.is_connected = False
+    db.add(new)
+    token = db.query(XeroOAuthToken).filter(XeroOAuthToken.org_id == shop.org_id).one()
+    token.xero_tenant_id = new.xero_tenant_id
+    db.commit()
+    return new
+
+
+def test_an_unknown_xero_outcome_is_never_retried_in_another_xero_organisation(db, shop, xero_calls, xero_drafts):
+    """Codex on !848: a lost reply from A, then B connected, and the retry made the invoice in B."""
+    first = _connect(db, shop)
+    customer = _xero_customer(db, shop)
+    key = {"Idempotency-Key": f"create-{uuid4()}"}
+    xero_drafts["fail"] = requests.ConnectionError("reply lost")
+    assert _create(shop, customer, headers=key).status_code == 502
+    xero_drafts["fail"] = None
+
+    second = _swap_xero(db, shop, first)
+    for _ in range(2):  # refused, and still held
+        resp = _create(shop, customer, headers=key)
+        assert (resp.status_code, resp.get_json().get("code")) == (409, "xero_outcome_unknown"), resp.get_json()
+    assert len(xero_drafts["calls"]) == 1 and _bize_count(db, shop.org_id) == 0
+
+    second.is_connected = False
+    db.commit()
+    first.is_connected = True
+    db.commit()
+    assert _create(shop, customer, headers=key).status_code == 201
+    assert xero_drafts["tenants"] == [first.xero_tenant_id] * 2
+    assert xero_drafts["tokens"][0] == xero_drafts["tokens"][1], "Xero returns the draft it already made"
+
+
+@pytest.mark.parametrize("retry", [False, True], ids=["first-send", "retry"])
+def test_the_xero_client_sends_nothing_once_the_signed_in_organisation_differs(db, shop, monkeypatch, retry):
+    """The swap lands after the route's check: the client compares the sign-in it is about to use."""
+    from app.features.crm.services.xero_api_client import XeroAPIClient
+
+    tenant = _connect(db, shop)
+    customer = _xero_customer(db, shop)
+    key = {"Idempotency-Key": f"create-{uuid4()}"}
+    sent = []
+    line = {"line_items": [{"description": "Gin 700ml", "quantity": 1, "unit_amount": 50}]}
+
+    def send(self, **kwargs):
+        self._get_api_client()  # the real sign-in check
+        sent.append(self._xero_tenant_id)
+        raise requests.ConnectionError("reply lost")
+
+    monkeypatch.setattr(XeroAPIClient, "create_invoice", send)
+    monkeypatch.setattr("app.features.crm.services.xero_oauth_service.XeroOAuthService.decrypt", lambda self, v: v)
+    if retry:
+        assert _create(shop, customer, headers=key, **line).status_code == 502
+        assert sent == [tenant.xero_tenant_id]
+    token = db.query(XeroOAuthToken).filter(XeroOAuthToken.org_id == shop.org_id).one()
+    token.xero_tenant_id = str(uuid4())
+    db.commit()
+
+    resp = _create(shop, customer, headers=key, **line)
+    expected = "xero_outcome_unknown" if retry else "xero_connection_changed"
+    assert (resp.status_code, resp.get_json().get("code")) == (409, expected), resp.get_json()
+    assert len(sent) == int(retry), "nothing went to the other organisation"
+
+    token.xero_tenant_id = tenant.xero_tenant_id
+    db.commit()
+    assert _create(shop, customer, headers=key, **line).status_code == 502, "the same key can still go to the first one"
+    assert sent == [tenant.xero_tenant_id] * (1 + int(retry))
 
 
 # --- the Idempotency-Key is required on create (!848 review, note 4504113618) -------------------

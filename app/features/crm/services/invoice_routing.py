@@ -61,7 +61,6 @@ DESTINATION_CHANGED = "invoice_destination_changed"
 DESTINATION_REQUIRED = "invoice_destination_required"
 LINK_REQUIRED = "customer_link_required"
 XERO_NOT_CONNECTED = "xero_not_connected"
-XERO_OUTCOME_UNKNOWN = "xero_outcome_unknown"
 
 # Why the destination is what it is (the settings page words each).
 REASON_PREFERENCE = "preference"  # the org chose, and the choice applies
@@ -89,7 +88,7 @@ class DestinationConflictError(DestinationError):
     status = 409
 
 
-def _tenant_id(db: Session, org_id: UUID) -> str | None:
+def connected_tenant_id(db: Session, org_id: UUID) -> str | None:
     """The connected Xero organisation's id, or None with no live connection."""
     from app.features.crm.repositories.xero_tenant_repo import XeroTenantRepository
 
@@ -98,7 +97,7 @@ def _tenant_id(db: Session, org_id: UUID) -> str | None:
 
 
 def _connected(db: Session, org_id: UUID) -> bool:
-    return _tenant_id(db, org_id) is not None
+    return connected_tenant_id(db, org_id) is not None
 
 
 def xero_connected(db: Session, org_id: UUID) -> bool:
@@ -194,7 +193,7 @@ def _link_required_state(can_manage: bool) -> dict:
 
 def describe(db: Session, org_id: UUID, *, contact_id: UUID | None = None, can_manage: bool = False) -> dict:
     """The destination state the Sales pages show, and the create route checks against."""
-    tenant_id = _tenant_id(db, org_id)
+    tenant_id = connected_tenant_id(db, org_id)
     connected = tenant_id is not None
     row = _row(db, org_id)
     chosen = row.issue_invoices_in if row is not None else None
@@ -266,7 +265,7 @@ def set_preference(db: Session, org_id: UUID, value: object, actor_id: UUID | No
     """Store the org's choice (``None`` returns to the default). Changes no invoice."""
     if value is not None and value not in CHOICES:
         raise DestinationError("issue_invoices_in must be 'xero', 'bize', 'ask' or null")
-    tenant_id = _tenant_id(db, org_id)
+    tenant_id = connected_tenant_id(db, org_id)
     if value in (XERO, ASK) and tenant_id is None:
         raise DestinationConflictError(
             "Connect Xero before choosing this. Without Xero, invoices are issued in Biz-E.",
