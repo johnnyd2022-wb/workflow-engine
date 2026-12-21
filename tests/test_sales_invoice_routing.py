@@ -31,6 +31,7 @@ from app.features.crm.models.xero_oauth_token import XeroOAuthToken
 from app.features.crm.models.xero_tenant import XeroTenant
 from app.features.crm.services import bize_invoices, invoice_routing
 from app.features.crm.services.crm_service import CRMService
+from app.features.crm.services.xero_api_client import XeroAPIClient
 from app.features.crm.services.xero_oauth_service import XeroTokenExpiredError
 from tests import test_sales_bize_invoices as invoices
 from tests.costing_helpers import user_client
@@ -482,6 +483,10 @@ def test_an_unknown_xero_outcome_is_not_reissued_in_biz_e_after_a_disconnect(db,
     assert _bize_count(db, shop.org_id) == 0
 
 
+# The real constructor, taken before the ``xero_calls`` fixture refuses it.
+_REAL_CLIENT_INIT = XeroAPIClient.__init__
+
+
 def _swap_xero(db, shop, old):
     """Disconnect ``old`` and connect a different Xero organisation, as the OAuth callback does."""
     new = XeroTenant(org_id=shop.org_id, xero_tenant_id=str(uuid4()), xero_tenant_name="Other", is_connected=True)
@@ -520,8 +525,6 @@ def test_an_unknown_xero_outcome_is_never_retried_in_another_xero_organisation(d
 @pytest.mark.parametrize("retry", [False, True], ids=["first-send", "retry"])
 def test_the_xero_client_sends_nothing_once_the_signed_in_organisation_differs(db, shop, monkeypatch, retry):
     """The swap lands after the route's check: the client compares the sign-in it is about to use."""
-    from app.features.crm.services.xero_api_client import XeroAPIClient
-
     tenant = _connect(db, shop)
     customer = _xero_customer(db, shop)
     key = {"Idempotency-Key": f"create-{uuid4()}"}
@@ -529,10 +532,11 @@ def test_the_xero_client_sends_nothing_once_the_signed_in_organisation_differs(d
     line = {"line_items": [{"description": "Gin 700ml", "quantity": 1, "unit_amount": 50}]}
 
     def send(self, **kwargs):
-        self._get_api_client()  # the real sign-in check
+        self._get_api_client()  # the real sign-in check; it makes no network call
         sent.append(self._xero_tenant_id)
         raise requests.ConnectionError("reply lost")
 
+    monkeypatch.setattr(XeroAPIClient, "__init__", _REAL_CLIENT_INIT)
     monkeypatch.setattr(XeroAPIClient, "create_invoice", send)
     monkeypatch.setattr("app.features.crm.services.xero_oauth_service.XeroOAuthService.decrypt", lambda self, v: v)
     if retry:
