@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import threading
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 from app.core.db import engine
 from app.core.db.models.entity_event import EntityEvent
@@ -677,3 +679,95 @@ def test_another_organisation_cannot_reach_a_billing_row(db, shop, linked_up, bi
     assert lock_billed(db, shop.org_id, [linked_up.copy_id]) == {linked_up.copy_id: org_id}
     assert lock_billed(db, org_id, [linked_up.copy_id]) == {}
     db.rollback()
+
+
+# --- two Xero organisations, undone one at a time -----------------------------------------------
+
+
+@pytest.fixture
+def linked_twice(db, shop, xero, linked_up, monkeypatch):
+    """Corner Store linked to its contact in the first Xero organisation, then in a second one."""
+    assert _link(shop, linked_up.customer_id, linked_up.copy_id).status_code == 200
+    second = ScriptedXero(name="Second").install(monkeypatch)
+    second.contacts.append(remote_contact("Corner Store Two", email_address="two@corner.example"))
+    second.connect(db, shop.org_id)
+    sync(db, shop.org_id)
+    copy = db.query(XeroContact).filter_by(org_id=shop.org_id, xero_contact_id=second.contacts[0].contact_id).one()
+    assert _link(shop, linked_up.customer_id, copy.id).status_code == 200
+
+    def switch(to):
+        to.install(monkeypatch).connect(db, shop.org_id)
+
+    def undo():
+        resp = shop.client.delete(f"/api/crm/customers/{linked_up.customer_id}/xero-link")
+        assert resp.status_code == 200, resp.get_json()
+
+    return SimpleNamespace(first=xero, second=second, switch=switch, undo=undo, id=linked_up.customer_id)
+
+
+@pytest.mark.parametrize("undone", ["second", "first"])
+def test_an_edit_survives_undoing_one_of_two_links(db, shop, linked_twice, undone):
+    resp = shop.client.patch(f"/api/crm/customers/{linked_twice.id}", json={"email_address": "mine@corner.example"})
+    assert resp.status_code == 200, resp.get_json()
+    other = "first" if undone == "second" else "second"
+    linked_twice.switch(getattr(linked_twice, undone))
+    linked_twice.undo()
+    linked_twice.switch(getattr(linked_twice, other))
+    sync(db, shop.org_id)
+    db.expire_all()
+    assert db.get(XeroContact, linked_twice.id).email_address == "mine@corner.example"
+
+
+@pytest.mark.parametrize("undone", ["second", "first"])
+def test_an_edit_whose_send_failed_survives_undoing_one_of_two_links(db, shop, linked_twice, undone):
+    customer = db.get(XeroContact, linked_twice.id)
+    customer.phone_number, customer.xero_push_status, customer.xero_push_error = "021 555 999", "failed", "Xero is down"
+    db.commit()
+    other = "first" if undone == "second" else "second"
+    linked_twice.switch(getattr(linked_twice, undone))
+    linked_twice.undo()
+    linked_twice.switch(getattr(linked_twice, other))
+    getattr(linked_twice, other).contacts[0].phones = []
+    sync(db, shop.org_id)
+    db.expire_all()
+    customer = db.get(XeroContact, linked_twice.id)
+    assert (customer.phone_number, customer.xero_push_status) == ("021 555 999", "failed")
+
+
+@pytest.mark.parametrize("order", [("first", "second"), ("second", "first")])
+def test_undoing_both_links_gives_the_customer_back_as_it_was(db, shop, linked_twice, order):
+    for name in order:
+        linked_twice.switch(getattr(linked_twice, name))
+        linked_twice.undo()
+    db.expire_all()
+    customer = db.get(XeroContact, linked_twice.id)
+    assert (customer.name, customer.email_address, customer.xero_contact_id) == (
+        "Corner Store",
+        "hello@corner.example",
+        None,
+    )
+
+
+def test_creating_in_xero_never_holds_a_customer_while_it_waits_for_its_billing(db, shop, linked_up, billed):
+    """Issuing a plan invoice locks the billing, then needs the customer. Taking them the other way round
+    would deadlock."""
+
+    billed_org = billed(linked_up.customer_id)
+    done = threading.Event()
+
+    def create():
+        with Session(engine) as session, shop.app.app_context():
+            contact = session.get(XeroContact, linked_up.customer_id)
+            ContactSyncService(session)._push(shop.org_id, contact)
+        done.set()
+
+    with Session(engine) as issuing:
+        issuing.execute(text("SELECT 1 FROM org_billing WHERE org_id = :id FOR UPDATE"), {"id": billed_org})
+        worker = threading.Thread(target=create)
+        worker.start()
+        assert not done.wait(3), "creating waits for the billing"
+        issuing.execute(text("SET LOCAL lock_timeout = '2s'"))
+        issuing.execute(text("SELECT 1 FROM xero_contacts WHERE id = :id FOR KEY SHARE"), {"id": linked_up.customer_id})
+        issuing.commit()
+    worker.join(20)
+    assert done.is_set()

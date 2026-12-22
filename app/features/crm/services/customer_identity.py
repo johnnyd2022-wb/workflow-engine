@@ -73,6 +73,9 @@ ADOPTED = (
 _COMPANY_WORDS = {"ltd", "limited", "co", "company", "the", "nz", "inc", "pty", "llc", "and"}
 
 
+UNSENT = ("pending", "failed")  # xero_push_status while Biz-E holds edits Xero has not seen
+
+
 class IdentityError(Exception):
     status = 400
 
@@ -448,6 +451,16 @@ class CustomerIdentityService:
         logger.info("crm_customer_linked", org_id=str(org_id), contact_id=str(customer.id), moved=counts)
         return link
 
+    def lock_billing_of_created(self, org_id: UUID, contact_id: UUID, xero_contact_id: str) -> None:
+        """Lock the billing of the customer Xero just made, and of a copy a sync brought in. Call it before
+        locking the customer: issuing a plan invoice takes the two in that order."""
+        from app.features.billing.contacts import lock_billed
+
+        copies = self.db.query(XeroContact.id).filter(
+            XeroContact.org_id == org_id, XeroContact.xero_contact_id == xero_contact_id
+        )
+        lock_billed(self.db, org_id, [contact_id, *(copy_id for (copy_id,) in copies)])
+
     def adopt_created(self, org_id: UUID, customer: XeroContact, xero_contact_id: str, *, actor_id=None) -> bool:
         """Xero made ``xero_contact_id`` from this customer, but its reply came late and a sync has
         already brought the contact in: fold that copy. False when there is no copy to fold."""
@@ -520,13 +533,31 @@ class CustomerIdentityService:
             if customer.source != "bize" and customer.xero_contact_id is None:
                 raise IdentityConflictError("This customer came from Xero, so it can't be left without a contact.")
         now = _row(customer)
+        later = links[: links.index(link)]  # the latest is first
         for key in (*ADOPTED, "is_customer", "is_supplier"):
-            # Put back what the link changed, unless somebody or Xero has changed it since.
-            if now.get(key) == after.get(key):
+            # Put back what the link changed, unless somebody or Xero has changed it since, or a later link
+            # brought the same value.
+            supplied = any(((ln.snapshot or {}).get("folded") or {}).get(key) == now.get(key) for ln in later)
+            if now.get(key) == after.get(key) and not supplied:
                 setattr(customer, key, _value(key, before.get(key)))
-        customer.xero_push_status = before.get("xero_push_status")
-        customer.xero_push_error = before.get("xero_push_error")
-        customer.xero_kept_fields = before.get("xero_kept_fields")
+        for other in later:
+            # Undoing a later link must not bring back a value that came with this one.
+            theirs = dict(other.snapshot or {})
+            theirs["before"] = {
+                key: before.get(key)
+                if key in (*ADOPTED, "is_customer", "is_supplier") and value == after.get(key)
+                else value
+                for key, value in (theirs.get("before") or {}).items()
+            }
+            other.snapshot = theirs
+        kept, status, error = (before.get(k) for k in ("xero_kept_fields", "xero_push_status", "xero_push_error"))
+        if customer.xero_contact_id:
+            # Still a contact in another Xero organisation: what that one hasn't been sent, before this link
+            # or since, stays protected from its next sync.
+            kept = sorted({*(kept or []), *(customer.xero_kept_fields or [])}) or None
+            if customer.xero_push_status in UNSENT or status not in UNSENT:
+                status, error = customer.xero_push_status or status, customer.xero_push_error or error
+        customer.xero_kept_fields, customer.xero_push_status, customer.xero_push_error = kept, status, error
         customer.last_synced_at = _value("last_synced_at", before.get("last_synced_at"))
         customer.xero_updated_at = _value("xero_updated_at", before.get("xero_updated_at"))
         customer.updated_at = utc_now()

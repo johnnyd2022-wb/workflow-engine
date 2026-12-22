@@ -365,6 +365,10 @@ class ContactSyncService:
                 error = _extract_exception_error_message(exc) or "Xero could not be reached."
                 logger.warning("crm_contact_xero_push_failed", org_id=str(org_id), contact_id=str(contact.id))
 
+        if result is not None and not xero_id:
+            from app.features.crm.services.customer_identity import CustomerIdentityService
+
+            CustomerIdentityService(self.db).lock_billing_of_created(org_id, contact.id, str(result.contact_id))
         # The request can take seconds. Read the row again, locked: somebody may have linked it meanwhile.
         if self._find(org_id, contact.id, lock=True) is None:
             # Folded into another customer, with every edit saved before the request. Nothing to record here.
