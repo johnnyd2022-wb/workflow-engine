@@ -495,10 +495,12 @@ def login():
             log_action("login_access_expired", "user", user.id, {"ip_address": ip_address}, user.org_id, user.id)
             return jsonify({"error": "Your access to this organisation has ended.", "code": "access_expired"}), 401
 
-        # SUSPENDED-ORG-LOCKOUT: right password, but the organisation's door is shut.
+        # Right password, but the organisation is suspended or closing (org_access has the rules).
         refusal = org_access.sign_in_refusal(db, user)
         if refusal is not None:
-            log_action("login_org_suspended", "user", user.id, {"ip_address": ip_address}, user.org_id, user.id)
+            closed = refusal[0].get_json()["code"] == "account_closed"
+            action = "login_account_closed" if closed else "login_org_suspended"
+            log_action(action, "user", user.id, {"ip_address": ip_address}, user.org_id, user.id)
             return refusal
 
         # Check if 2FA is enabled

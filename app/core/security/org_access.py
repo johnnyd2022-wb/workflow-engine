@@ -6,9 +6,9 @@ sign-in, passwordless passkeys, the assistant's bearer tokens and Hub already re
 that is not active, by reading the same status.
 
 Only ``ACTIVE`` lets people in. Any other status is refused by default, so a status added later is
-locked out until someone decides otherwise: ACCOUNT-CLOSE's ``CLOSING`` adds its own exception here
-(an administrator may still sign in to reopen or download records) rather than another check
-somewhere else.
+locked out until someone decides otherwise. ``CLOSING`` (ACCOUNT-CLOSE) is the one exception: until its
+grace period ends an administrator may still sign in, to reopen the account or download records. The
+closure feature decides who and what; both functions below hand over to it.
 """
 
 from datetime import UTC, datetime
@@ -41,14 +41,21 @@ def sign_in_refusal(db, user):
     """The answer to a correct password for someone whose organisation is not open, else None.
 
     Only reached after the password matched, so saying why gives nothing away to a guesser."""
-    if org_is_open(org_status(db, user.org_id)):
+    status = org_status(db, user.org_id)
+    if org_is_open(status):
         return None
+    if status == OrganisationStatus.CLOSING:
+        from app.features.account_closure import routes as closure
+
+        return closure.sign_in_refusal(db, user)
     return jsonify({"error": SUSPENDED_MESSAGE, "code": "org_suspended"}), 403
 
 
 def end_session_unless_open(user, org) -> None:
-    """Called by ``tenant_context`` on every signed-in request: a closed door ends the session."""
-    if org_is_open(org.status):
+    """Called by ``tenant_context`` on every signed-in request: a closed door ends the session.
+
+    A closing organisation is left to ``closing_gate``, which ``tenant_context`` runs next."""
+    if org_is_open(org.status) or org.status == OrganisationStatus.CLOSING:
         return
     LOGGER.info("session_ended_org_not_active", user_id=str(user.id), org_status=getattr(org.status, "value", None))
     session.clear()  # nosemgrep: bize-session-clear-without-rotate

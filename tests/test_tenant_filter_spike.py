@@ -143,18 +143,9 @@ def test_identity_map_bypasses_filter_for_already_loaded_instance(db, two_org_tw
     finally:
         org_id_var.reset(token)
 
-    # Document actual behavior rather than assert a specific direction blindly.
-    if cached is not None:
-        pytest.skip(
-            "CONFIRMED: identity-map .get() bypasses with_loader_criteria for an "
-            "already-loaded instance -- the flush guard is load-bearing for this gap, not "
-            "just extra caution. Read-side residual risk is real for same-session "
-            "unscoped-then-scoped access; document in the design, don't silently drop it."
-        )
-    else:
-        # If SQLAlchemy re-validates identity-map hits against loader criteria in this
-        # version, this branch means we get the filter for free even on cached lookups.
-        assert True
+    # The gap is real: the cached org-B row comes back while scoped to org A. It is why the write-side flush guard
+    # is load-bearing. If this starts failing, SQLAlchemy now filters cached lookups too: update the design.
+    assert cached is loaded
 
 
 def test_lazy_loaded_relationship_is_covered(db, two_org_two_user, spike_org_context):

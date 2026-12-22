@@ -180,7 +180,7 @@ def authenticate(db, data):
 def finish_authentication(db, principal, valid, now):
     """Both credentials use the same eligibility checks, lockout and portal-only session."""
     if principal is not None and not org_access.org_is_open(org_access.org_status(db, principal.org_id, hold=True)):
-        # SUSPENDED-ORG-LOCKOUT: the same answer as any failed sign-in, and no session is made.
+        # Suspended or closing: the same answer as any failed sign-in, and no session is made.
         raise OrderError(SIGN_IN_FAILED, 401)
     customer = (
         db.query(ContractCustomer).filter_by(org_id=principal.org_id, id=principal.customer_id, is_active=True).first()
@@ -221,7 +221,7 @@ def resolve_session(db, raw):
         if row is None or row.expires_at <= now or row.last_seen_at <= now - SESSION_IDLE:
             raise OrderError("Portal session has expired", 401)
         if not org_access.org_is_open(org_access.org_status(db, row.org_id)):
-            # SUSPENDED-ORG-LOCKOUT: a suspended organisation's portal is shut.
+            # A suspended or closing organisation's portal is shut.
             raise OrderError("Portal access is unavailable", 401)
         principal = db.query(PortalPrincipal).filter_by(org_id=row.org_id, id=row.principal_id, is_active=True).first()
         customer = (
