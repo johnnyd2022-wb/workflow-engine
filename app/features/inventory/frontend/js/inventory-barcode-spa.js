@@ -13,11 +13,11 @@
   var barcodeConsecutiveFailures = 0;
   var lastBarcodeDecodeTime = 0;
   var barcodeCandidateHistory = [];
-  var lastFrameQualityScore = null;
   var lastFrameStabilityScore = null;
   var BARCODE_SCAN_INTERVAL_MS = 250;
   var DECODE_TIMEOUT_MS = 800;
-  var BARCODE_QUALITY_MIN_VARIANCE = 30;
+  var BARCODE_EDGE_MIN_CHANGE = 16; // of 255, within two pixels
+  var BARCODE_MIN_EDGES = 8; // a row through the smallest QR code has more
   var BARCODE_STABILITY_DIFF_THRESHOLD = 40;
   var BARCODE_EXPOSURE_STABILITY_MAX = 60;
   var BARCODE_HISTORY_LENGTH = 10;
@@ -46,28 +46,36 @@
     setBarcodeStatusDebounced(message);
   }
 
-  function clampConfidence(score) {
-    return Math.max(0.15, Math.min(1, score));
-  }
-
-  function getFrameQualityScore(canvas) {
-    // Score the whole frame, shrunk. Its top-left corner alone is blank over a plain bench.
-    var small = document.createElement('canvas');
-    small.width = 160;
-    small.height = 120;
-    var ctx = small.getContext('2d');
-    ctx.drawImage(canvas, 0, 0, small.width, small.height);
-    var data = ctx.getImageData(0, 0, small.width, small.height).data;
-    var sum = 0, sumSq = 0, n = 0;
-    for (var i = 0; i < data.length; i += 4) {
-      var g = (data[i] + data[i + 1] + data[i + 2]) / 3;
-      sum += g;
-      sumSq += g * g;
-      n++;
+  // Is there anything sharp enough to be a barcode? Decoding costs hundreds of milliseconds on a phone,
+  // so blank and badly blurred frames stop here. Counts abrupt light changes along evenly spaced rows
+  // and columns at full resolution: shrinking the frame would average a small label's bars away.
+  function hasSharpDetail(canvas) {
+    var lines = 16;
+    function sharpest(length, across, draw) {
+      var strip = document.createElement('canvas');
+      strip.width = length;
+      strip.height = lines;
+      var ctx = strip.getContext('2d', { willReadFrequently: true });
+      for (var n = 0; n < lines; n++) draw(ctx, Math.floor((n + 0.5) * across / lines), n);
+      var data = ctx.getImageData(0, 0, length, lines).data;
+      var best = 0;
+      for (var y = 0; y < lines; y++) {
+        var edges = 0;
+        for (var x = 2; x < length; x++) {
+          var i = (y * length + x) * 4;
+          var change = data[i] + data[i + 1] + data[i + 2] - data[i - 8] - data[i - 7] - data[i - 6];
+          if (Math.abs(change) / 3 >= BARCODE_EDGE_MIN_CHANGE) edges++;
+        }
+        best = Math.max(best, edges);
+      }
+      return best;
     }
-    if (n === 0) return 0;
-    var mean = sum / n;
-    return (sumSq / n) - (mean * mean);
+    var w = canvas.width, h = canvas.height;
+    return sharpest(w, h, function (ctx, y, n) { ctx.drawImage(canvas, 0, y, w, 1, 0, n, w, 1); }) >= BARCODE_MIN_EDGES ||
+      sharpest(h, w, function (ctx, x, n) {
+        ctx.setTransform(0, 1, 1, 0, 0, 0); // a column of the frame becomes a row of the strip
+        ctx.drawImage(canvas, x, 0, 1, h, n, 0, 1, h);
+      }) >= BARCODE_MIN_EDGES;
   }
 
   function frameStabilityScore(canvas) {
@@ -411,10 +419,6 @@
     setBarcodeStatus(msg);
   }
 
-  function isBarcodeScanMobile() {
-    return /Mobile|Android|iPhone|iPad|iPod|webOS|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent || '');
-  }
-
   function startBarcodeScanLoop() {
     stopBarcodeScanLoop();
     var video = document.getElementById('barcode-video');
@@ -452,13 +456,10 @@
       canvas.height = video.videoHeight;
       canvas.getContext('2d').drawImage(video, 0, 0);
 
-      var qualityThreshold = Math.max(15, BARCODE_QUALITY_MIN_VARIANCE - Math.min(barcodeConsecutiveFailures, 10) * 2);
-      var currentQuality = getFrameQualityScore(canvas);
-      if (currentQuality <= qualityThreshold) {
+      if (!hasSharpDetail(canvas)) {
         scheduleNext();
         return;
       }
-      lastFrameQualityScore = currentQuality;
 
       var currentStability = frameStabilityScore(canvas);
       if (lastFrameStabilityScore != null && Math.abs(currentStability - lastFrameStabilityScore) > BARCODE_STABILITY_DIFF_THRESHOLD) {
@@ -507,7 +508,6 @@
       lastFrameEdgeScore = currentEdge;
 
       decodeInProgress = true;
-      var frameQualityForConfidence = currentQuality;
       decodeBarcodeFromCanvas(canvas).then(function (value) {
         decodeInProgress = false;
         if (value && !lastBarcodeValue) {
@@ -521,23 +521,16 @@
           var accepted = null;
           for (var k in counts) { if (counts[k] >= BARCODE_VOTE_QUORUM) { accepted = k; break; } }
           if (accepted) {
-            var voteRatio = counts[accepted] / barcodeCandidateHistory.length;
-            var qualityComponent = Math.max(0, Math.min(1, frameQualityForConfidence / 100));
-            var confidenceScore = clampConfidence(voteRatio * qualityComponent);
-            var confidenceThreshold = isBarcodeScanMobile() ? 0.35 : 0.5;
-            if (confidenceScore >= confidenceThreshold) {
-              lastBarcodeValue = accepted;
-              barcodeCandidateHistory = [];
-              barcodeConsecutiveFailures = 0;
-              safeSet('barcode-result-value', accepted);
-              var preview = document.getElementById('barcode-result-preview');
-              if (preview) preview.style.display = 'block';
-              syncContinueButtonState();
-              transitionScannerState(SCANNER_STATE.CONFIRMED, 'Barcode confirmed.');
-              stopBarcodeScanLoop();
-            } else {
-              transitionScannerState(SCANNER_STATE.VERIFYING, 'Verifying barcode');
-            }
+            // The same code read this many times is proof enough, however plain the picture.
+            lastBarcodeValue = accepted;
+            barcodeCandidateHistory = [];
+            barcodeConsecutiveFailures = 0;
+            safeSet('barcode-result-value', accepted);
+            var preview = document.getElementById('barcode-result-preview');
+            if (preview) preview.style.display = 'block';
+            syncContinueButtonState();
+            transitionScannerState(SCANNER_STATE.CONFIRMED, 'Barcode confirmed.');
+            stopBarcodeScanLoop();
           } else {
             transitionScannerState(SCANNER_STATE.VERIFYING, 'Verifying barcode');
           }
@@ -579,7 +572,6 @@
     barcodeConfidenceCounter = 0;
     barcodeConsecutiveFailures = 0;
     barcodeCandidateHistory = [];
-    lastFrameQualityScore = null;
     lastFrameStabilityScore = null;
     lastFrameEdgeScore = null;
     lowLightViolationCounter = 0;
