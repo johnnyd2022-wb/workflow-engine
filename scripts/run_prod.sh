@@ -5,7 +5,8 @@
 #   PROD_HOST_PORT=8010 scripts/run_prod.sh
 #
 # What it does, in order, stopping at the first failure:
-#   0. requires clean tracked files at freshly fetched origin/main and takes a deploy lock
+#   0. requires clean tracked files at freshly fetched origin/main, takes a deploy lock, and requires that
+#      main's pipeline for that commit has passed, full test suite included (scripts/check_main_tested.py)
 #   1. loads production secrets from KeePassXC (scripts/prod_secrets.py); never from a file
 #   2. builds the `production` image from an archive of that commit
 #   3. makes sure the database container is up (scripts/prod_db.sh), and the shared rate-limit store
@@ -40,6 +41,8 @@ acquire_deploy_lock
 echo "== Checkout"
 check_checkout
 source_sha="$(git rev-parse HEAD)"
+# main deploys to test before its full suite has run, so its newest commit may not be fully tested yet.
+python3 scripts/check_main_tested.py "$source_sha"
 release="$(git rev-parse --short=12 HEAD)-$(date +%s)-$$"
 IMAGE="workflow-engine:prod-$release"
 CANDIDATE="$CONTAINER-candidate-$release"

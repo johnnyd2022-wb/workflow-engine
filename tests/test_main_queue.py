@@ -18,6 +18,9 @@ class GitLab:
         self.runs = [{"id": i, "sha": f"sha{i}", "status": status} for i, status in enumerate(statuses, 1)]
         self.jobs, self.pulse, self.diverged, self.cancelled = {}, set(), set(), []
         self.retried = set()  # queued again, after having run
+        self.lanes = {}  # deployed: (ci_main, ci_main_tests, the full suite's child pipeline)
+        self.finished = set()
+        self.job_status = "created"
         self.starts = None  # starts just after the list was read
 
     def __call__(self, path, method="GET"):
@@ -40,10 +43,18 @@ class GitLab:
             self.cancelled.append(number)
             self.runs[number - 1]["status"] = "canceled"
         elif "/jobs" in path:
-            return [{"name": name} for name in self.jobs.get(number, [])]
+            return [{"name": name, "status": self.job_status} for name in self.jobs.get(number, [])]
+        elif path.endswith("/bridges"):
+            first, suite, child = self.lanes.get(number, (W, "created", None))
+            return [
+                {"name": "ci_main", "status": first, "downstream_pipeline": {"id": 9}},
+                {"name": "ci_main_tests", "status": suite, "downstream_pipeline": child},
+            ]
         run = self.runs[number - 1]
-        started = None if run["status"] == "waiting_for_resource" and number not in self.retried else "2026-12-22"
-        return run | {"before_sha": f"sha{number - 1}", "started_at": started}
+        fresh = run["status"] == "waiting_for_resource" and number not in self.retried and number not in self.lanes
+        finished = "2026-12-22" if number in self.finished else None
+        started = None if fresh else "2026-12-22"
+        return run | {"before_sha": f"sha{number - 1}", "started_at": started, "finished_at": finished}
 
 
 @pytest.fixture
@@ -107,6 +118,53 @@ def test_a_retried_run_is_neither_cancelled_nor_relied_on(gitlab, retried):
     """It looks queued while its deploy may be running, and cancelling it would hide that it failed."""
     fake = gitlab("running", W, W)
     fake.retried = {retried}
+    fake.lanes = {retried: ("failed", "skipped", None)}
+    queue.main([])
+    assert fake.cancelled == []
+
+
+DEPLOYED = ("success", W, None)
+
+
+def test_only_the_newest_deployed_run_waits_for_the_full_suite(gitlab):
+    """Runs 2 to 4 are deployed and wait for the full suite; 5 and 6 still wait to deploy."""
+    fake = gitlab("running", W, W, W, W, W)
+    fake.lanes = {2: DEPLOYED, 3: DEPLOYED, 4: DEPLOYED}
+    queue.main([])
+    assert sorted(fake.cancelled) == [2, 3, 5]
+
+
+@pytest.mark.parametrize(
+    ("lanes", "why"),
+    [
+        (("running", "created", None), "still deploying"),
+        (("success", W, {"id": 5}), "the full suite has started before"),
+        (("failed", W, None), "its deploy failed"),
+    ],
+)
+@pytest.mark.parametrize("which", [2, 3])
+def test_a_deployed_run_in_any_other_state_is_left_alone(gitlab, lanes, why, which):
+    fake = gitlab("running", W, W)
+    fake.lanes = {2: DEPLOYED, 3: DEPLOYED} | {which: lanes}
+    queue.main([])
+    assert fake.cancelled == [], why
+
+
+@pytest.mark.parametrize(
+    ("apply", "cancelled"), [("created", []), ("running", []), ("failed", []), ("canceled", []), ("success", [2])]
+)
+def test_only_a_successful_terraform_apply_lets_a_deployed_run_go(gitlab, apply, cancelled):
+    """GitLab calls the pipeline waiting even when its apply failed, and a cancelled one no longer shows it."""
+    fake = gitlab("running", W, W)
+    fake.lanes, fake.jobs, fake.job_status = {2: DEPLOYED, 3: DEPLOYED}, {2: ["terraform_cloudflare_apply"]}, apply
+    queue.main([])
+    assert fake.cancelled == cancelled
+
+
+def test_a_deployed_run_that_finished_once_or_still_has_a_job_is_left_alone(gitlab):
+    fake = gitlab("running", W, W, W)
+    fake.lanes = {2: DEPLOYED, 3: DEPLOYED, 4: DEPLOYED}
+    fake.finished, fake.jobs = {2}, {3: ["terraform_cloudflare_apply"]}
     queue.main([])
     assert fake.cancelled == []
 

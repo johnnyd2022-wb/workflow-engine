@@ -25,7 +25,8 @@ We replayed the last 40 merges against a measured map:
    duration. `scripts/tia.py record` writes the run to the `tia` schema of the `bize_dev`
    database (127.0.0.1:8402; CI reaches it as `host.docker.internal:8402` through the
    `BIZE_METRICS_*` variables), in one transaction. The extra cost is about 17% of
-   `unit_tests`. A failed recording never fails the job.
+   `unit_tests`. A failed recording never fails the job. main also selects from these runs what to
+   test before it deploys (`docs/main-fast-lane.md`).
 2. **Select (merge requests).** `relevant_tests` calls `scripts/tia.py select`. It finds the
    newest recorded `main` run that is an ancestor of the MR's base, diffs the changed files
    from that run's commit to the MR head, and asks the database which tests executed those
