@@ -2,8 +2,8 @@
 #
 # To add a site, add a line and apply. The module puts Cloudflare Access (founders only)
 # in front of it (minus any public_paths), then creates the tunnel route and the DNS record, with the same settings
-# as every other site. The whistlebird.co.nz hostnames share the tunnel; their DNS records
-# and Access applications are managed outside this root.
+# as every other site. The whistlebird.co.nz hostnames in routes share the tunnel; their DNS records
+# are managed outside this root, and their Access applications in whistlebird.tf or the dashboard.
 #
 # Applied by CI from main, once the plan posted on the merge request has been reviewed
 # (terraform/ci.py). Nothing here is applied by hand.

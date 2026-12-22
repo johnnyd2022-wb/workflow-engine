@@ -55,3 +55,28 @@ def warm_system_findings() -> None:
             raise click.ClickException(f"Nightly system checks failed for {failed} organisation(s)")
     finally:
         db.close()
+
+
+@click.command(name="erase-closed-accounts")
+def erase_closed_accounts() -> None:
+    """Erase every closed account whose grace period has ended (ACCOUNT-CLOSE).
+
+    Each organisation is erased in its own transaction, all or nothing; one that fails stays closing
+    and is retried on the next run. Run daily:
+
+        30 2 * * *  cd /app && uv run workflow erase-closed-accounts >> /var/log/erase.log 2>&1
+    """
+    from sqlalchemy.orm import configure_mappers
+
+    import app.core.db.models  # noqa: F401 -- every mapper, as the web app has them
+    from app.features.account_closure.service import erase_due
+
+    configure_mappers()
+    db = db_session()
+    try:
+        erased, failed = erase_due(db)
+        click.echo(f"erased {erased} closed account(s), failed {failed}")
+        if failed:
+            raise click.ClickException(f"Erasing failed for {failed} closed account(s); they stay closing")
+    finally:
+        db.close()

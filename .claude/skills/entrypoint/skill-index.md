@@ -6,7 +6,7 @@ directory on every run (see SKILL.md, Step 0). Hand-edits are fine but will be p
 only if the skill still exists; rows for deleted skills get pruned, new skills get added.
 
 last_synced: 2026-12-22
-skill_count: 58
+skill_count: 59
 
 ## Wiring
 
@@ -39,6 +39,7 @@ skill) is always excluded.
 bize-product-manager
 business-operator
 calendar-planner
+call-list-builder
 ci-gate
 community-triage
 competitor-watch
@@ -186,6 +187,7 @@ Front door for "what should I work on" / weekly review / overwhelm: **`business-
 | Pipeline review, follow-ups, outreach, objections | `sales-manager` |
 | "Check my email", inbox triage (Gmail, drafts only) | `sales-watches` |
 | Cold first-touch drafts from a contact list | `outbound-sales` |
+| Build a cold-call list of stores/bars for a region | `call-list-builder` |
 | Log a sales action, flag a stale lead | `crm-updater` |
 | Daily subreddit/community scan for Biz-E angles | `community-triage` |
 | Debrief a demo/discovery call transcript | `discovery-synthesis` |

@@ -1,7 +1,7 @@
 # Biz-E — Sales Pipeline
 
 Source of truth for Biz-E SaaS sales. Maintained via **Sales Manager**. Focus: demo → pilot
-→ paid. Ideal early adopters are small regulated manufacturers feeling audit/spreadsheet pain.
+→ paid. Ideal early adopters are regulated manufacturers feeling audit/spreadsheet pain.
 
 ## Target segments (from `context/audiences.md`)
 Distilleries · breweries · wineries first; then food (NP1–3), supplements, cosmetics.

@@ -15,6 +15,8 @@ from app.core.db.models.organisation import OrganisationStatus
 admin_bp = Blueprint("admin", __name__)
 
 _STATUS = {"active": OrganisationStatus.ACTIVE, "suspended": OrganisationStatus.SUSPENDED}
+# The list can also show closing organisations (ACCOUNT-CLOSE); the status form never sets that.
+_FILTER = {**_STATUS, "closing": OrganisationStatus.CLOSING}
 _MAX_PAGE = (2**31 - 1) // ops.PAGE_SIZE
 
 
@@ -51,7 +53,7 @@ def home():
 # ── Organisations ──────────────────────────────────────────────────────────────
 
 
-def _organisations_page(*, error=None, form=None, status_code=200):
+def _organisations_page(*, error=None, notice=None, form=None, status_code=200):
     search = request.args.get("q", "").strip()[:255]
     status = request.args.get("status", "all")
     page = _page_number()
@@ -60,7 +62,7 @@ def _organisations_page(*, error=None, form=None, status_code=200):
         error = error or "Enter a valid page number."
         status_code = 400
     orgs, total = ops.list_organisations(
-        db_session(), search=search, status=_STATUS.get(status), offset=(page - 1) * ops.PAGE_SIZE
+        db_session(), search=search, status=_FILTER.get(status), offset=(page - 1) * ops.PAGE_SIZE
     )
     return (
         render_template(
@@ -68,10 +70,11 @@ def _organisations_page(*, error=None, form=None, status_code=200):
             organisations=orgs,
             total=total,
             search=search,
-            status=status if status in _STATUS else "all",
+            status=status if status in _FILTER else "all",
             page=page,
             pages=max(1, -(-total // ops.PAGE_SIZE)),
             error=error,
+            notice=notice,
             form=form or {},
         ),
         status_code,
@@ -109,6 +112,7 @@ def _organisation_page(org_id, *, notice=None, error=None, secret=None, secret_l
             org=org,
             users=ops.list_users(db, org.id),
             overview=ops.organisation_overview(db, org.id),
+            closure=ops.open_closure(db, org.id),
             notes=ops.list_notes(db, org.id),
             documents=ops.list_documents(db, org.id),
             is_locked=ops.is_locked,
@@ -237,6 +241,29 @@ def set_status(org_id):
         return {"notice": f"{org.name} is now {status.value}."}
 
     return _act(org_id, action)
+
+
+@admin_bp.route("/organisations/<org_id>/closure/cancel", methods=["POST"])
+def cancel_closure(org_id):
+    def action(db, org):
+        ops.cancel_closure(db, org.id, _field("closure_id"), actor=g.admin_email)
+        return {"notice": f"The closure of {org.name} is cancelled. Its people can sign in again."}
+
+    return _act(org_id, action)
+
+
+@admin_bp.route("/organisations/<org_id>/closure/erase", methods=["POST"])
+def erase_organisation(org_id):
+    db = db_session()
+    org = ops.get_organisation(db, org_id)
+    try:
+        name, counts = ops.erase_organisation(
+            db, org.id, _field("closure_id"), _field("confirm_name"), actor=g.admin_email
+        )
+    except ops.AdminOperationError as exc:
+        db.rollback()
+        return _organisation_page(org.id, error=str(exc), status_code=400)
+    return _organisations_page(notice=f"{name} is erased: {sum(counts.values())} records deleted.")
 
 
 @admin_bp.route("/organisations/<org_id>/features", methods=["POST"])
