@@ -178,16 +178,19 @@ def lots(
     owner_id: UUID | None = None,
     ready_by: datetime | None = None,
     still_counting=(),
+    leave_out: Callable[[InventoryItem], bool] | None = None,
 ) -> tuple[list[LotStock], list[str]]:
     """(what each lot contributes, reasons). ``filters`` say which product and site.
 
     ``owner_id`` is a contract customer; None is the producer. ``as_of`` is the day expiry is judged
     against. For usable and sellable, ``ready_by`` leaves out a lot not ready by that moment; without
     it every lot is returned with its ``ready_at``, for a caller that plans ahead. A lot in a unit that
-    can't be converted is left out, with a reason."""
+    can't be converted is left out, with a reason; one ``leave_out`` picks is dropped without."""
     if rule not in RULES:
         raise ValueError(f"unknown stock rule: {rule}")
     items = _lots(db, org_id, rule, filters, as_of, owner_id, still_counting)
+    if leave_out is not None:
+        items = [item for item in items if not leave_out(item)]
     spoken_for, ready_at = {}, {}
     if rule in (USABLE, SELLABLE):
         ids = [item.id for item in items]

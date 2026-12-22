@@ -21,6 +21,7 @@ from app.core.services.lot_holds import place_hold
 from app.features.hub import core_bridge
 from app.features.planning import stock
 from app.features.planning.forecast_models import PlanningMaterialCommitment
+from app.features.planning.models import PlanningLotLink
 from tests.features.planning import test_capacity_start_replan as planned
 from tests.features.planning import test_demand_sources as sources
 
@@ -131,3 +132,16 @@ def test_a_lot_in_another_kind_of_unit_is_a_reason_not_a_guess(db, gin):
     assert lots == [] and reasons
     with pytest.raises(ValueError, match="unknown stock rule"):
         rules.lots(db, org_id, "in_stock", unit="kg", as_of=TODAY)
+
+
+def test_a_linked_lot_set_aside_as_library_stock_leaves_no_warning(db, gin):
+    """Review of !906: it was dropped after its unit was converted, so its unit became a planning warning."""
+    org_id, output_id, _, main = gin
+    lot = sources._stock(db, org_id, output_id, 5)
+    lot.source_output_id, lot.unit = None, "kg"
+    db.add(PlanningLotLink(org_id=org_id, lot_id=lot.id, source_output_id=output_id))
+    db.flush()
+    assert stock.on_hand(db, org_id, output_id, "bottles", main, None, today=TODAY)[1]
+    lot.extra_data = {"library_stock": True}
+    db.flush()
+    assert stock.on_hand(db, org_id, output_id, "bottles", main, None, today=TODAY)[1] == []

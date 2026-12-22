@@ -100,13 +100,13 @@ def on_hand(db, org_id: UUID, output_id: UUID, unit: str, site, owner_id, *, tod
         as_of=today,
         owner_id=owner_id,
         still_counting=STILL_COUNTING,
+        # A lot linked by hand is dropped if it was set aside as library stock afterwards.
+        leave_out=lambda item: item.source_output_id is None and (item.extra_data or {}).get("library_stock"),
     )
     key = stock_key(output_id, unit, site, owner_id)
     supplies = []
     for lot in lots:
         item, quantity, instant = lot.item, lot.quantity, lot.ready_at
-        if item.source_output_id is None and (item.extra_data or {}).get("library_stock"):
-            continue
         if not lot.ready_known:
             # The output has a ready-date rule but this lot's date isn't known. Execution lets it be
             # used now and the inventory list shows it as usable, so it counts from today, and says so.
