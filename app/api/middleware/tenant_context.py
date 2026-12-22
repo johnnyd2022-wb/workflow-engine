@@ -17,6 +17,7 @@ from werkzeug.exceptions import HTTPException
 from app.core.db import db_session
 from app.core.db.models.organisation import OrganisationStatus
 from app.core.db.repositories.organisation_repo import OrganisationRepository
+from app.core.db.web_timeouts import is_time_limit_error
 from app.core.security.auth_service import session_stamp
 from app.core.security.org_access import end_session_unless_open
 from app.core.security.tenant_scope import activate_request_org_id, clear_request_org_id, unscoped
@@ -92,8 +93,10 @@ def _authenticate_bearer(raw_token: str):
     except BearerRejectedError as rejected:
         LOGGER.info("mcp.bearer_rejected", reason=rejected.reason, status=rejected.status)
         return _json_response(rejected.status, {"error": rejected.error}, rejected.headers)
-    except Exception:
+    except Exception as error:
         db.rollback()
+        if is_time_limit_error(error):
+            raise  # a database time limit answers 503 (app/api/error_pages.py), not 500
         LOGGER.exception("failed_to_authenticate_bearer")
         return _json_response(500, {"error": "server_error"})
 
@@ -285,7 +288,9 @@ def setup_tenant_context(app):
             # middleware failure, so it must not be logged as an error or rewritten
             # to a 500 by the broad exception handler below.
             raise
-        except Exception:
+        except Exception as error:
+            if is_time_limit_error(error):
+                raise  # a database time limit answers 503 (app/api/error_pages.py), not 500
             LOGGER.exception("failed_to_load_tenant_context")
             abort(500, "Failed to load tenant context")
 

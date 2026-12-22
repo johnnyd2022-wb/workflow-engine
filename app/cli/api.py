@@ -28,6 +28,9 @@ def get_ssl_context():
 @click.command()
 def start():
     """Start the Flask application"""
+    from app.core.db.web_timeouts import mark_web_process
+
+    mark_web_process()
     # Import lazily so unrelated admin commands do not construct a Flask app.
     from app.app import app
     from app.utils.config_loader import config
@@ -43,6 +46,9 @@ def start():
 @click.option("--debug/--no-debug", default=None, help="Enable/disable debug mode (overrides config)")
 def serve(host, port, debug):
     """Start the Flask application with optional overrides"""
+    from app.core.db.web_timeouts import mark_web_process
+
+    mark_web_process()
     # Import lazily so unrelated admin commands do not construct a Flask app.
     from app.app import app
     from app.utils.config_loader import config
