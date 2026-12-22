@@ -13,6 +13,8 @@ from app.core.db.tenant_filter import TenantContextMissingError
 from app.core.security.tenant_scope import is_required, tenant_scope, unscoped
 from app.utils.config_loader import Config, config
 
+pytestmark = pytest.mark.tenant_refusals_expected
+
 FORGOTTEN = {
     "read": lambda: db_session.query(User.id).first(),
     "joined": lambda: db_session.query(Organisation.id).join(User, User.org_id == Organisation.id).first(),

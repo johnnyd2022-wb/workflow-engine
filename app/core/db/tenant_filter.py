@@ -18,7 +18,10 @@ Policy when no tenant context is set (``tenant_scope.get_current_org_id()`` is N
   the middleware's ``PUBLIC_ENDPOINTS``, where nobody is known yet), a statement on a tenant's table is
   refused with ``TenantContextMissingError`` when ``[security] tenant_filter_mode = raise``. With
   ``warn`` it runs and logs an error. A lookup that has to come before the tenant is known (whose
-  session, invite or token is this?) says so with ``unscoped()``.
+  session, invite or token is this?) says so with ``unscoped()``. The refusal can't see a table that only a
+  ``joinedload()`` adds, ``select(...).from_statement(text(...))``, or a select of bare table columns
+  (``Model.__table__.c``). The requirement ends in ``after_request``, so a body streamed after that reads
+  unfiltered and must pass ``org_id`` itself, as the records export does.
 - **Anywhere else** (workers, the CLI, tests) it runs unfiltered with a warning. Those paths pass
   ``org_id`` themselves and aren't all wrapped yet.
 
