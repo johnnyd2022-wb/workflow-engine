@@ -2,7 +2,18 @@
 
 import uuid
 
-from sqlalchemy import TIMESTAMP, Boolean, Column, ForeignKeyConstraint, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import (
+    TIMESTAMP,
+    Boolean,
+    CheckConstraint,
+    Column,
+    ForeignKeyConstraint,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import UUID
 
 import app.core.db.models.user  # noqa: F401 -- registers the tenant-scoped actor FK
@@ -17,6 +28,7 @@ class XeroCreditNoteLine(TenantScoped, Base):
     __tablename__ = "xero_credit_note_lines"
     __table_args__ = (
         UniqueConstraint("org_id", "id", name="uq_xero_credit_note_lines_org_id"),
+        CheckConstraint("units_per_line >= 1", name="ck_xero_credit_note_lines_units_per_line_positive"),
         UniqueConstraint("org_id", "credit_note_id", "line_key", name="uq_xero_credit_note_line_key"),
         ForeignKeyConstraint(
             ["org_id", "credit_note_id"],
@@ -46,7 +58,14 @@ class XeroCreditNoteLine(TenantScoped, Base):
     quantity = Column(Numeric(18, 4), nullable=True)
     unit_amount = Column(Numeric(18, 4), nullable=True)
     line_amount = Column(Numeric(18, 4), nullable=True)
+    # Biz-E lines only (a Xero line's tax is in its note's ``raw_fields``): GST15 or NONE, and its GST.
+    tax_type = Column(String(20), nullable=True)
+    tax_amount = Column(Numeric(18, 4), nullable=True)
     product_mapping_id = Column(UUID(as_uuid=True), nullable=True)
+    # Stock units in one credited unit (a case of 3 is 3), fixed when the line is first mapped (a Xero
+    # line at sync, a Biz-E line at approve), so editing the mapping's pack size later never changes
+    # how many units an existing credit expects back (!852 review). None on an unmapped line.
+    units_per_line = Column(Integer, nullable=True)
     is_current = Column(Boolean, nullable=False, default=True, server_default="true")
     no_return_note = Column(Text, nullable=True)
     no_return_by_user_id = Column(UUID(as_uuid=True), nullable=True)

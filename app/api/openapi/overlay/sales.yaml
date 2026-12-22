@@ -162,6 +162,63 @@ schemas:
       default_due_days: {type: [integer, "null"]}
       has_logo: {type: boolean}
       ready_to_approve: {type: boolean, description: "A legal name and a GST answer (and number when registered) are set."}
+      credit_note_prefix: {type: string}
+      next_credit_note_number: {type: integer}
+      next_credit_note: {type: string, description: "The number the next approved Biz-E credit note gets, such as CN-0001."}
+  BizeCreditNote:
+    type: object
+    description: >-
+      A credit note issued in Biz-E against a Biz-E invoice (source bize), never sent to Xero. Its status is
+      DRAFT, AUTHORISED (approved and numbered: its ex-GST amount comes off revenue and its product lines wait
+      in pending returns) or VOIDED. Money is GST exclusive per line; totals are numbers in its currency.
+    required: [id, status, source, line_items]
+    properties:
+      id: {type: string, format: uuid}
+      source: {type: string, enum: [xero, bize]}
+      xero_credit_note_id: {type: string, description: "Its permanent key, bize:<id> for a Biz-E credit note."}
+      number: {type: [string, "null"], description: "Given at approval, such as CN-0001; null on a draft."}
+      status: {type: string, enum: [DRAFT, AUTHORISED, PAID, VOIDED, DELETED]}
+      date: {type: [string, "null"]}
+      reference: {type: [string, "null"]}
+      invoice_id: {type: [string, "null"], description: "The Biz-E invoice it credits."}
+      contact_id: {type: [string, "null"], description: "The invoice's customer."}
+      contact: {type: [string, "null"], description: "The customer's name, for display."}
+      currency: {type: string}
+      sub_total: {type: [number, "null"]}
+      total_tax: {type: [number, "null"]}
+      total: {type: [number, "null"]}
+      authorised_at: {type: [string, "null"]}
+      voided_at: {type: [string, "null"]}
+      line_items:
+        type: array
+        items:
+          type: object
+          properties:
+            id: {type: string, format: uuid}
+            description: {type: [string, "null"]}
+            quantity: {type: [number, "null"]}
+            unit_amount: {type: [number, "null"], description: "Ex GST."}
+            line_amount: {type: [number, "null"], description: "Ex GST."}
+            tax_type: {type: [string, "null"], description: "GST15 adds 15% GST; NONE adds none."}
+            tax_amount: {type: [number, "null"]}
+            product_mapping_id: {type: [string, "null"], description: "The product credited (a return may follow); null for an amount-only adjustment."}
+  BizeCreditNoteWrite:
+    type: object
+    description: A draft credit note to create, or the fields of one to change. Omitted fields keep their value on an edit.
+    properties:
+      date: {type: string, format: date, description: "Default today; not before the invoice's date."}
+      reference: {type: [string, "null"], maxLength: 255}
+      line_items:
+        type: array
+        description: Replaces the draft's lines.
+        items:
+          type: object
+          properties:
+            description: {type: string, maxLength: 4000, description: "Default the invoice line's description for a product."}
+            quantity: {type: [number, string]}
+            unit_amount: {type: [number, string], description: "Ex GST, up to 4 decimal places."}
+            gst: {type: boolean, description: "true adds 15% GST; false adds none. Left out, a product credits at the GST it was sold at."}
+            product_mapping_id: {type: [string, "null"], format: uuid, description: "A product on the invoice; omit for an amount-only adjustment."}
   InvoiceItem:
     type: object
     description: A line a Biz-E invoice can pick (founder decision 5). Lines already on invoices keep what they were written with.
@@ -546,6 +603,8 @@ operations:
           default_due_days: {type: [integer, "null"], minimum: 0, maximum: 365}
           number_prefix: {type: string}
           next_number: {type: integer, minimum: 1}
+          credit_note_prefix: {type: string}
+          next_credit_note_number: {type: integer, minimum: 1}
     errors: [400, 409]
     response:
       description: The saved settings.
@@ -554,6 +613,119 @@ operations:
         required: [settings]
         properties:
           settings: {$ref: "#/components/schemas/InvoiceSettings"}
+    x-bize:
+      kind: record
+  crm_crm_api_list_invoice_credit_notes:
+    summary: List a Biz-E invoice's credit notes
+    description: Every credit note issued in Biz-E against this Biz-E invoice, drafts and voids included, oldest first.
+    errors: [404, 409]
+    response:
+      description: The credit notes.
+      schema:
+        type: object
+        required: [credit_notes]
+        properties:
+          credit_notes:
+            type: array
+            items: {$ref: "#/components/schemas/BizeCreditNote"}
+    x-bize:
+      kind: record
+  crm_crm_api_create_invoice_credit_note:
+    summary: Draft a credit note against a Biz-E invoice
+    description: >-
+      Draft a credit note against an approved or paid Biz-E invoice (409 otherwise, and for a Xero invoice).
+      Credit can't pass the invoice total less the credit notes already approved against it, and a product
+      can't be credited for more units than the invoice sold (400). A draft counts nowhere. Send an
+      Idempotency-Key header.
+    request_body:
+      required: true
+      schema: {$ref: "#/components/schemas/BizeCreditNoteWrite"}
+    errors: [400, 404, 409]
+    response:
+      description: The draft credit note.
+      schema:
+        type: object
+        required: [credit_note]
+        properties:
+          credit_note: {$ref: "#/components/schemas/BizeCreditNote"}
+    x-bize:
+      kind: record
+  crm_crm_api_get_credit_note:
+    summary: Get a Biz-E credit note
+    description: One credit note issued in Biz-E, with its lines. A Xero credit note answers 409.
+    errors: [404, 409]
+    response:
+      description: The credit note.
+      schema:
+        type: object
+        required: [credit_note]
+        properties:
+          credit_note: {$ref: "#/components/schemas/BizeCreditNote"}
+    x-bize:
+      kind: record
+  crm_crm_api_update_credit_note:
+    summary: Edit a Biz-E draft credit note
+    description: >-
+      Change a draft credit note; sent lines replace its lines, within the same limits as drafting. An
+      approved one is voided and issued again instead (409). Send an Idempotency-Key header.
+    request_body:
+      required: true
+      schema: {$ref: "#/components/schemas/BizeCreditNoteWrite"}
+    errors: [400, 404, 409]
+    response:
+      description: The saved draft.
+      schema:
+        type: object
+        required: [credit_note]
+        properties:
+          credit_note: {$ref: "#/components/schemas/BizeCreditNote"}
+    x-bize:
+      kind: record
+  crm_crm_api_delete_credit_note:
+    summary: Delete a Biz-E draft credit note
+    description: Delete a credit note that is still a draft. An approved one is voided instead (409).
+    errors: [404, 409]
+    response:
+      description: The draft is gone.
+      schema:
+        type: object
+        required: [ok]
+        properties:
+          ok: {type: boolean, const: true}
+    x-bize:
+      kind: record
+  crm_crm_api_approve_credit_note:
+    summary: Approve a Biz-E credit note
+    description: >-
+      Give the draft the next gapless credit-note number (CN-0001) and make it count: its ex-GST amount comes
+      off revenue, it comes off the invoice's amount due, and its product lines wait in pending returns. It
+      moves no stock; recording the return does. Needs the sales.invoice.approve permission and invoice
+      settings ready to approve (409), and must still fit the invoice's limits (400). Send an Idempotency-Key
+      header.
+    errors: [400, 404, 409]
+    response:
+      description: The approved credit note.
+      schema:
+        type: object
+        required: [credit_note]
+        properties:
+          credit_note: {$ref: "#/components/schemas/BizeCreditNote"}
+    x-bize:
+      kind: record
+  crm_crm_api_void_credit_note:
+    summary: Void a Biz-E credit note
+    description: >-
+      Void an approved credit note: its credit stops counting and its lines leave pending returns. Refused
+      (409) once a return is recorded against it, or while its invoice is marked paid. Needs
+      the sales.invoice.approve permission. Send an Idempotency-Key header.
+    errors: [404, 409]
+    response:
+      description: The voided credit note.
+      schema:
+        type: object
+        required: [credit_note]
+        properties:
+          credit_note: {$ref: "#/components/schemas/BizeCreditNote"}
     x-bize:
       kind: record
   crm_crm_api_list_invoice_items:

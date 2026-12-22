@@ -608,6 +608,9 @@ class XeroSyncService:
                                 "unit_amount": getattr(remote_line, "unit_amount", None),
                                 "line_amount": getattr(remote_line, "line_amount", None),
                                 "product_mapping_id": mapping.id if mapping else None,
+                                # The pack size as it is when the line is mapped; upsert_lines keeps a
+                                # line's first value while its mapping stays the same (!852 review).
+                                "units_per_line": int(mapping.units_per_line or 1) if mapping else None,
                             }
                         )
                     changed = self.credit_note_repo.upsert_lines(org_id, note.id, line_values) or changed

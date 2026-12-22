@@ -867,6 +867,122 @@ def update_invoice_destination():
     return jsonify({"destination": invoice_routing.describe(session, org_id, can_manage=True)}), 200
 
 
+# --- credit notes issued in Biz-E (spec sales_without_xero, SALES-NX-CREDITS) -------------------
+
+
+def _credit_note_body(note) -> dict:
+    from app.features.crm.services.bize_credit_notes import serialise_credit_note
+
+    return {"credit_note": serialise_credit_note(db_session(), note)}
+
+
+def _credit_note_call(action, status: int = 200):
+    """Run one Biz-E credit-note action; its InvoiceError becomes the answer (404/409/400), rolled back."""
+    from app.features.crm.services.bize_credit_notes import BizeCreditNoteService
+    from app.features.crm.services.bize_invoices import InvoiceError
+
+    session = db_session()
+    try:
+        body = action(BizeCreditNoteService(session))
+    except InvoiceError as exc:
+        session.rollback()
+        return jsonify({"error": exc.message}), exc.status
+    except Exception:
+        session.rollback()
+        raise
+    return jsonify(body), status
+
+
+@api_bp.route("/api/crm/invoices/<invoice_id>/credit-notes", methods=["GET"])
+@requires_auth
+def list_invoice_credit_notes(invoice_id: str):
+    from app.features.crm.services.bize_credit_notes import serialise_credit_note
+
+    invoice_uuid = _invoice_uuid(invoice_id)
+    if invoice_uuid is None:
+        return jsonify({"error": "Invoice not found"}), 404
+    org_id = UUID(g.org_id)
+    return _credit_note_call(
+        lambda svc: {
+            "credit_notes": [serialise_credit_note(db_session(), n) for n in svc.for_invoice(org_id, invoice_uuid)]
+        }
+    )
+
+
+@api_bp.route("/api/crm/invoices/<invoice_id>/credit-notes", methods=["POST"])
+@requires_auth
+@idempotent_write("crm_credit_note_create")
+def create_invoice_credit_note(invoice_id: str):
+    """Draft a credit note against a Biz-E invoice. It counts nowhere until approved."""
+    invoice_uuid = _invoice_uuid(invoice_id)
+    if invoice_uuid is None:
+        return jsonify({"error": "Invoice not found"}), 404
+    data = read_json(ServicePayload).model_dump()
+    org_id = UUID(g.org_id)
+    return _credit_note_call(lambda svc: _credit_note_body(svc.create_draft(org_id, invoice_uuid, data, _actor())), 201)
+
+
+@api_bp.route("/api/crm/credit-notes/<credit_note_id>", methods=["GET"])
+@requires_auth
+def get_credit_note(credit_note_id: str):
+    note_uuid = _uuid_or_none(credit_note_id)
+    if note_uuid is None:
+        return jsonify({"error": "Credit note not found"}), 404
+    org_id = UUID(g.org_id)
+    return _credit_note_call(lambda svc: _credit_note_body(svc._note(org_id, note_uuid)))
+
+
+@api_bp.route("/api/crm/credit-notes/<credit_note_id>", methods=["PATCH"])
+@requires_auth
+@idempotent_write("crm_credit_note_update")
+def update_credit_note(credit_note_id: str):
+    note_uuid = _uuid_or_none(credit_note_id)
+    if note_uuid is None:
+        return jsonify({"error": "Credit note not found"}), 404
+    data = read_json(ServicePayload).model_dump()
+    org_id = UUID(g.org_id)
+    return _credit_note_call(lambda svc: _credit_note_body(svc.update_draft(org_id, note_uuid, data, _actor())))
+
+
+@api_bp.route("/api/crm/credit-notes/<credit_note_id>", methods=["DELETE"])
+@requires_auth
+def delete_credit_note(credit_note_id: str):
+    note_uuid = _uuid_or_none(credit_note_id)
+    if note_uuid is None:
+        return jsonify({"error": "Credit note not found"}), 404
+    org_id = UUID(g.org_id)
+
+    def action(svc):
+        svc.delete_draft(org_id, note_uuid, _actor())
+        return {"ok": True}
+
+    return _credit_note_call(action)
+
+
+@api_bp.route("/api/crm/credit-notes/<credit_note_id>/approve", methods=["POST"])
+@requires_auth
+@idempotent_write("crm_credit_note_approve")
+def approve_credit_note(credit_note_id: str):
+    """Number the draft (CN-) and take its credit off revenue; its product lines then wait in pending
+    returns. Moves no stock. Needs sales.invoice.approve, as approving an invoice does (decision 7)."""
+    note_uuid = _uuid_or_none(credit_note_id)
+    if note_uuid is None:
+        return jsonify({"error": "Credit note not found"}), 404
+    org_id = UUID(g.org_id)
+    return _credit_note_call(lambda svc: _credit_note_body(svc.approve(org_id, note_uuid, _actor())))
+
+
+@api_bp.route("/api/crm/credit-notes/<credit_note_id>/void", methods=["POST"])
+@requires_auth
+@idempotent_write("crm_credit_note_void")
+def void_credit_note(credit_note_id: str):
+    note_uuid = _uuid_or_none(credit_note_id)
+    if note_uuid is None:
+        return jsonify({"error": "Credit note not found"}), 404
+    org_id = UUID(g.org_id)
+    return _credit_note_call(lambda svc: _credit_note_body(svc.void(org_id, note_uuid, _actor())))
+
+
 # --- invoice items (spec sales_without_xero, decision 5, SALES-NX-ITEMS) ---------------------------
 
 
