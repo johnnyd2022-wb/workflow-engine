@@ -12,7 +12,8 @@ new pipeline (docs: .agents/reports/ci/pipeline-health-2026-11.md).
 
 A cancelled pipeline is passed over the same way, but only behind a newer one that is still to
 finish: scripts/main_queue.py cancels queued pipelines the newest one covers. With nothing newer
-to decide, a cancelled pipeline still blocks.
+to decide, a cancelled pipeline still blocks. Cancelling a failing main pipeline by hand while a
+newer one is queued therefore hides that failure until the newer one finishes.
 """
 
 import json

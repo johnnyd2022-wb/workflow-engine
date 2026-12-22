@@ -17,6 +17,7 @@ class GitLab:
     def __init__(self, *statuses):
         self.runs = [{"id": i, "sha": f"sha{i}", "status": status} for i, status in enumerate(statuses, 1)]
         self.jobs, self.pulse, self.diverged, self.cancelled = {}, set(), set(), []
+        self.retried = set()  # queued again, after having run
         self.starts = None  # starts just after the list was read
 
     def __call__(self, path, method="GET"):
@@ -40,7 +41,9 @@ class GitLab:
             self.runs[number - 1]["status"] = "canceled"
         elif "/jobs" in path:
             return [{"name": name} for name in self.jobs.get(number, [])]
-        return self.runs[number - 1] | {"before_sha": f"sha{number - 1}"}
+        run = self.runs[number - 1]
+        started = None if run["status"] == "waiting_for_resource" and number not in self.retried else "2026-12-22"
+        return run | {"before_sha": f"sha{number - 1}", "started_at": started}
 
 
 @pytest.fixture
@@ -95,6 +98,15 @@ def test_a_run_the_newest_does_not_contain_stays(gitlab):
 def test_nothing_is_cancelled_when_the_queue_moved_meanwhile(gitlab, started):
     fake = gitlab("success", W, W)
     fake.starts = started
+    queue.main([])
+    assert fake.cancelled == []
+
+
+@pytest.mark.parametrize("retried", [2, 3])
+def test_a_retried_run_is_neither_cancelled_nor_relied_on(gitlab, retried):
+    """It looks queued while its deploy may be running, and cancelling it would hide that it failed."""
+    fake = gitlab("running", W, W)
+    fake.retried = {retried}
     queue.main([])
     assert fake.cancelled == []
 

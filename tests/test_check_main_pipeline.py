@@ -163,6 +163,7 @@ def test_pipelines_a_newer_queued_one_covers_are_passed_over(monkeypatch):
     covered = ["waiting_for_resource", "canceled", "canceled", "running"]
     assert _walk(monkeypatch, [*covered, "success"])[0] == 0
     assert _walk(monkeypatch, [*covered, "failed", "success"])[0] == 1
+    assert _walk(monkeypatch, [*covered, "skipped", "success"])[0] == 1
     many = ["running"] + ["canceled"] * (check_main_pipeline.MAX_WALK + 5)
     assert _walk(monkeypatch, [*many, "success"])[0] == 0
 

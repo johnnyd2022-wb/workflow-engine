@@ -29,6 +29,14 @@ def glab(path: str, method: str = "GET"):
     return json.loads(subprocess.run(command, capture_output=True, text=True, timeout=40, check=True).stdout)
 
 
+def untouched(run: dict) -> bool:
+    """Still queued, and never started. Retrying one job of an old pipeline queues it again while its deploy or
+    tests may already be running, and cancelling it would also hide that it failed. started_at survives a retry.
+    """
+    now = glab(f"pipelines/{run['id']}")
+    return now["status"] == QUEUED and now["started_at"] is None
+
+
 def why_keep(run: dict) -> str | None:
     """What only this pipeline would do, or None when a newer one covers it."""
     # The CI jobs are in a child pipeline that does not exist yet. A job here is one that runs for this merge
@@ -65,8 +73,8 @@ def main(argv: list[str]) -> int:
             continue
         # Read again: the newest may have been cancelled, or this one may have started, since the list was read.
         # This one last, because cancelling also stops a pipeline that is running.
-        if any(glab(f"pipelines/{r['id']}")["status"] != QUEUED for r in (newest, run)):
-            print(f"kept {run['id']} ({run['sha'][:8]}): the queue moved")
+        if not (untouched(newest) and untouched(run)):
+            print(f"kept {run['id']} ({run['sha'][:8]}): it or {newest['id']} has started, or left the queue")
             continue
         if not dry:
             glab(f"pipelines/{run['id']}/cancel", method="POST")

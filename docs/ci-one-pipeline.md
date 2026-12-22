@@ -42,7 +42,7 @@ A main pipeline takes about 35 minutes, so a run of merges can queue for hours. 
 pipeline holds the code of all the older ones, so `scripts/main_queue.py` cancels the older ones
 every two minutes. It leaves alone:
 
-- a pipeline that has started, and the nightly and Renovate schedules
+- a pipeline that has ever started, a retried one included, and the nightly and Renovate schedules
 - one with a job of its own, such as `terraform_cloudflare_apply`: that job only applies the MR it
   was reviewed in
 - one that changes `services/pulse`, which `pulse_go` checks on main only when it changed
@@ -62,8 +62,7 @@ A cancelled pipeline also leaves out, for its commit:
 - a performance and a test-impact sample.
 
 Don't cancel the newest queued pipeline by hand: the ones it covered are already cancelled. If you
-do, start a new pipeline on main. Retrying an old main pipeline while a newer one is queued has no
-effect: the retry is cancelled.
+do, start a new pipeline on main.
 
 When a pipeline that covers several merges fails, any of them can be the cause:
 `journalctl --user -u main-queue` lists what each one covered.
