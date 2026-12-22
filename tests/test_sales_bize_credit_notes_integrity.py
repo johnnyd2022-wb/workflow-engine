@@ -589,6 +589,27 @@ def test_re_running_matching_after_a_pack_size_change_keeps_a_biz_e_sale_at_its_
     assert _stock_total(db, shop) == after_sale
 
 
+def test_a_sale_matched_only_after_a_pack_size_change_takes_the_size_it_was_approved_at(db, shop):  # noqa: F811
+    """Approved with too little stock, so no batch says what size it sold at: only the invoice line does.
+    Matching it later, after the pack size was edited, takes the six bottles sold, not two."""
+    from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
+
+    mapping = db.get(ProductMapping, shop.mapping.id)
+    _set_pack_size(db, mapping, 3)
+    start = _stock_total(db, shop)
+    first = _sold(shop, quantity=8, unit_amount="30.00")
+    second = _sold(shop, quantity=2, unit_amount="30.00")
+    assert _stock_total(db, shop) == start - 24
+    assert _allocated_units(db, shop, second) == 0, "not enough stock left to match it"
+    assert shop.client.post(f"/api/crm/invoices/{first['id']}/void").status_code == 200
+    _set_pack_size(db, db.get(ProductMapping, shop.mapping.id), 1)
+
+    SalesTraceabilityService(db).reconcile_org(shop.org_id)
+    db.commit()
+    assert _allocated_units(db, shop, second) == 6
+    assert _stock_total(db, shop) == start - 6
+
+
 def test_a_money_only_credit_is_allowed_on_an_invoice_with_a_product_at_two_pack_sizes(db, shop):  # noqa: F811
     """The two-pack-size refusal is for a credit that returns that product; a price adjustment with
     no stock coming back needs no pack size (!852 re-check)."""
