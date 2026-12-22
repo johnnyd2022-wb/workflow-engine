@@ -139,20 +139,21 @@ Call Status, Priority, Date of Last Contact, Next Follow-Up Date, Converted (Y/N
 
 ## Known limitations (don't relitigate these — they're settled)
 
-- **CSV upload only.** Uploading a binary `.xlsx` via `base64Content` to this Drive
+- **Publish CSV by default.** It has worked every time. For several tabs in one sheet, Excel
+  2003 XML via `textContent` with `contentMimeType: application/vnd.ms-excel` also worked
+  (2026-10-12, 100 rows). Uploading a binary `.xlsx` via `base64Content` to this Drive
   connector is unreliable — it silently corrupts on some payloads (`"not a valid base64
   string"` despite a verified local round-trip) and outright fails on others
   (`"Request contains an invalid argument"`), even at moderate file sizes (~15-18KB
-  base64). CSV via `textContent` has worked every time. Don't spend a session re-trying
-  the xlsx path — publish CSV and say so.
+  base64). Don't spend a session re-trying the xlsx path.
 - **No native dropdowns/checkboxes on these sheets.** CSV import can't carry Google
   Sheets data validation. If the founder wants a dropdown-formatted master template, that
   is a one-time, manually maintained sheet — the contractor pastes new real rows into it
   with *Paste special → Values only*, which keeps the destination's existing dropdowns
   intact. This skill does not attempt to recreate that formatting on every run.
-- **This skill cannot edit an existing Google Sheet's cells** — only create new files, or
-  rename/move them (Drive MCP `update_file` supports title/parent only). Every run
-  publishes a *new* sheet; it never appends to a prior one directly.
+- **Every run publishes a new sheet** and never appends to an earlier one, because contractors
+  may be working in it. The Drive connector can't edit cells anyway; a Google Sheets
+  connector may be able to, but use it only when the founder asks to change a sheet.
 
 ## Decision rules
 
@@ -186,9 +187,9 @@ Call Status, Priority, Date of Last Contact, Next Follow-Up Date, Converted (Y/N
 - **Founder-named region:** "build me a bottle-store list for Waikato" → skip the
   recommendation step, check coverage, research, publish, log.
 - **No region given:** founder says "what's next region for the contractors" → read
-  coverage log (Auckland covered, Wellington excluded), research current NZ affluent-
-  region data, recommend (e.g. Otago/Queenstown for tourist-premium spend, or Canterbury
-  for scale), confirm with founder, then run the full workflow.
+  coverage log for what is covered by region *and* segment, research current NZ affluent-
+  region data, recommend a gap (e.g. bars in Queenstown, if only its bottle stores are
+  covered), confirm with founder, then run the full workflow.
 
 ## Handoffs
 
