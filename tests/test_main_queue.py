@@ -20,6 +20,7 @@ class GitLab:
         self.retried = set()  # queued again, after having run
         self.lanes = {}  # deployed: (ci_main, ci_main_tests, the full suite's child pipeline)
         self.finished = set()
+        self.job_status = "created"
         self.starts = None  # starts just after the list was read
 
     def __call__(self, path, method="GET"):
@@ -42,7 +43,7 @@ class GitLab:
             self.cancelled.append(number)
             self.runs[number - 1]["status"] = "canceled"
         elif "/jobs" in path:
-            return [{"name": name, "status": "created"} for name in self.jobs.get(number, [])]
+            return [{"name": name, "status": self.job_status} for name in self.jobs.get(number, [])]
         elif path.endswith("/bridges"):
             first, suite, child = self.lanes.get(number, (W, "created", None))
             return [
@@ -147,6 +148,17 @@ def test_a_deployed_run_in_any_other_state_is_left_alone(gitlab, lanes, why, whi
     fake.lanes = {2: DEPLOYED, 3: DEPLOYED} | {which: lanes}
     queue.main([])
     assert fake.cancelled == [], why
+
+
+@pytest.mark.parametrize(
+    ("apply", "cancelled"), [("created", []), ("running", []), ("failed", []), ("canceled", []), ("success", [2])]
+)
+def test_only_a_successful_terraform_apply_lets_a_deployed_run_go(gitlab, apply, cancelled):
+    """GitLab calls the pipeline waiting even when its apply failed, and a cancelled one no longer shows it."""
+    fake = gitlab("running", W, W)
+    fake.lanes, fake.jobs, fake.job_status = {2: DEPLOYED, 3: DEPLOYED}, {2: ["terraform_cloudflare_apply"]}, apply
+    queue.main([])
+    assert fake.cancelled == cancelled
 
 
 def test_a_deployed_run_that_finished_once_or_still_has_a_job_is_left_alone(gitlab):

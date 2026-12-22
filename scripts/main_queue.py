@@ -20,7 +20,7 @@ import sys
 
 PROJECT = "projects/whistlebird%2Fworkflow-engine"
 QUEUED = "waiting_for_resource"
-FINISHED = {"success", "failed", "canceled", "skipped", "manual"}
+NOTHING_TO_SEE = {"success", "skipped", "manual"}
 # ci/pipeline.yml checks these on main only when they changed since the previous merge, so a later pipeline
 # would miss them. tests/test_main_queue.py keeps this in step with the pipeline.
 CHECKED_ONLY_WHEN_CHANGED = ("services/pulse",)
@@ -44,8 +44,8 @@ def only_full_suite_left(run: dict) -> bool:
     now = glab(f"pipelines/{run['id']}")
     if now["status"] != QUEUED or now["finished_at"] is not None:
         return False  # finished once: a retry, and cancelling it could hide that it failed
-    if any(job["status"] not in FINISHED for job in glab(f"pipelines/{run['id']}/jobs?per_page=100")):
-        return False  # a Terraform apply still to run
+    if any(job["status"] not in NOTHING_TO_SEE for job in glab(f"pipelines/{run['id']}/jobs?per_page=100")):
+        return False  # a Terraform apply still to run, or one that failed: cancelling would hide it
     lanes = {bridge["name"]: bridge for bridge in glab(f"pipelines/{run['id']}/bridges")}
     first, suite = lanes.get("ci_main"), lanes.get("ci_main_tests")
     return bool(
