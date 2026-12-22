@@ -28,6 +28,7 @@ function load() {
       return { ok: true, status: 201, json: async () => ({ invoice: { id: 'i1' } }) };
     },
     console,
+    FormData,
   });
   vm.runInContext(SRC, context);
   return { api: window.CRMAPI, sent };
