@@ -33,6 +33,7 @@ from app.core.db.repositories.organisation_repo import OrganisationRepository
 from app.core.db.repositories.trusted_device_repo import TrustedDeviceRepository
 from app.core.db.repositories.user_repo import EmailConflictError, UserRepository
 from app.core.security.auth_service import AuthService
+from app.core.security.org_access import end_org_sessions
 from app.core.security.org_manager import OrgManager
 from app.core.security.people import (
     PeopleError,
@@ -191,12 +192,24 @@ def create_organisation(
 def set_organisation_status(db: Session, org_id, status: OrganisationStatus, *, actor: str) -> Organisation:
     """Suspend an organisation (its people can no longer sign in) or make it active again."""
     org = get_organisation(db, org_id)
+    with unscoped():
+        # Read again under the lock: an admin may be closing the account right now, and suspending over
+        # that would leave a closure that can be neither erased nor cancelled.
+        held = (
+            db.query(Organisation).filter(Organisation.id == org.id).populate_existing().with_for_update().one_or_none()
+        )
+    if held is None:  # erased while we waited for the lock
+        raise AdminOperationError(f"Organisation not found: {org_id}")
     if OrganisationStatus.CLOSING in (org.status, status):
         # ACCOUNT-CLOSE: a closure is ended only by cancelling it, which also closes its record.
         raise AdminOperationError("This organisation is closing. Cancel the closure instead.")
     if org.status == status:
         return org
     before = org.status
+    if status == OrganisationStatus.SUSPENDED:
+        # SUSPENDED-ORG-LOCKOUT: every session ends with the status change (one commit), and stays
+        # ended if the organisation is reactivated later.
+        end_org_sessions(db, org.id)
     with unscoped():
         org = OrganisationRepository(db).update_org(org.id, status=status)
     if status == OrganisationStatus.SUSPENDED:

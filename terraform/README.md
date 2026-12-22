@@ -11,7 +11,7 @@ Docker build context, including the test, admin and production images.
 
 ## Requirements and secrets
 
-Install Terraform >= 1.5 and < 2.0, Python 3, KeePassXC CLI, Docker and Docker
+Install Terraform >= 1.7 and < 2.0, Python 3, KeePassXC CLI, Docker and Docker
 Compose v2 with `up --wait` support. The Cloudflare provider is pinned to 5.27.0,
 the latest registry release when this directory was created. Commit
 `cloudflare/.terraform.lock.hcl` when changing the provider version.
@@ -143,16 +143,24 @@ Each timeout is the longest any route had before they were made the same. Non-HT
 
 The tunnel also serves `inventory.whistlebird.co.nz`, `test-inventory.whistlebird.co.nz`
 and `access.whistlebird.co.nz`. They are in `routes` so their tunnel routes are kept, with
-the same origin settings as everything else, but their DNS records and Access applications
-are managed outside this root. Tunnel configuration is managed as a whole: a hostname
+the same origin settings as everything else, but their DNS records are managed in the
+dashboard. `terraform/cloudflare/whistlebird.tf` manages four of the older Access
+applications (RDP, crm, and the test inventory with its crm), including which policies each
+uses. They accept Google only. The two crm applications use the module's Founder access
+policy. RDP and the test inventory use one of their own, which lets in the same group and keeps
+each application's shorter session. The playwright policy stays in the dashboard, as do the other
+two applications, Whistlebird Inventory and Whistlebird Inventory Delete. `crm.whistlebird.co.nz`
+is not routed by this root.
+
+Tunnel configuration is managed as a whole: a hostname
 removed from `routes` stops being served. `www.biz-e.app` has an old parked-page `A` record
 that is not managed here.
 
 ### State
 
 The tunnel, its configuration, the DNS records, the Access applications and the Founder
-access policy were created in the dashboard and imported; no import blocks are kept in the
-configuration. Keep the backend volume backed up. On an empty backend, import them again
+access policy were created in the dashboard and imported. Import blocks are kept only for the
+applications in `whistlebird.tf`; once imported they do nothing. Keep the backend volume backed up. On an empty backend, import them again
 with `./terraform/tf.py import` before applying.
 
 The API token needs Cloudflare Tunnel Write, DNS Write and **Access: Apps and Policies

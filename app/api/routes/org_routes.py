@@ -98,6 +98,10 @@ def update_org():
 
     if not g.current_org:
         return jsonify({"error": "Organisation not found"}), 404
+    if data.status is not None:
+        # SUSPENDED-ORG-LOCKOUT: suspension is Biz-E staff's call (the admin site), never the organisation's own.
+        error = "Only Biz-E support can change an organisation's status."
+        return jsonify({"error": error, "code": "status_managed_by_staff"}), 403
 
     db = db_session()
     try:

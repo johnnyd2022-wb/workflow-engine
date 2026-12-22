@@ -481,15 +481,22 @@ def select(paths: list[str]) -> dict[str, Any]:
     }
 
 
+def _uses_live_server(test: str) -> bool:
+    path = REPO_ROOT / test
+    return path.is_file() and "pytest.mark.live_server" in path.read_text(encoding="utf-8")
+
+
+def runs_alone(target: str) -> bool:
+    """Browser and live-server tests share one server and its database, so parallel workers cannot run them."""
+    test = target.split("::", 1)[0]
+    return test.startswith("tests/e2e") or _uses_live_server(test)
+
+
 def runtime_requirements(targets: list[str]) -> dict[str, bool]:
     """Requirements of the final targets, including a narrowed TIA selection."""
     tests = {target.split("::", 1)[0] for target in targets}
     needs_e2e = any(test.startswith("tests/e2e/") for test in tests)
-    needs_server = needs_e2e or any(
-        path.is_file() and "pytest.mark.live_server" in path.read_text(encoding="utf-8")
-        for test in tests
-        for path in [REPO_ROOT / test]
-    )
+    needs_server = needs_e2e or any(_uses_live_server(test) for test in tests)
     return {
         "needs_browser": needs_e2e,
         "needs_server": needs_server,
@@ -542,7 +549,20 @@ def main() -> int:
     parser.add_argument(
         "--targets-file", type=Path, help="Read final pytest targets, one per line, for runtime requirements."
     )
+    parser.add_argument(
+        "--group",
+        choices=("alone", "parallel"),
+        help="With --targets-file: print the targets that must run one at a time, or the rest.",
+    )
     args = parser.parse_args()
+    if args.group and not args.targets_file:
+        parser.error("--group needs --targets-file")
+
+    if args.group:
+        for target in args.targets_file.read_text().splitlines():
+            if target.strip() and runs_alone(target.strip()) == (args.group == "alone"):
+                print(target.strip())
+        return 0
 
     if args.fast_eligible and not fast_requested():
         print("Normal CI: ci::fast requires an opted-in merge request.")
