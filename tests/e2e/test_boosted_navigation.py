@@ -26,7 +26,7 @@ import pytest
 from playwright.sync_api import Error as PlaywrightError
 
 from app.ui.page_registry import PAGES
-from tests.e2e.conftest import PageProbe
+from tests.e2e.conftest import PageProbe, org_features
 
 pytestmark = pytest.mark.e2e
 
@@ -76,18 +76,12 @@ _BOOSTED_CLICK_JS = """(path) => {
 
 @pytest.fixture(scope="module", autouse=True)
 def _compliant_subscription(e2e_user):
-    from app.core.db import db_session
-    from app.core.db.repositories.feature_subscription_repo import FeatureSubscriptionRepository
-    from app.features.compliant.service import ComplianceService
-
-    FeatureSubscriptionRepository(db_session()).grant(e2e_user["org_id"], "compliant")
-    # Production -> Purchases / Costs / Purchase rules are for orgs with live cost.
-    FeatureSubscriptionRepository(db_session()).grant(e2e_user["org_id"], "costing")
-    # Sales -> Excise is only for orgs running the NZ Alcohol module.
-    ComplianceService(db_session()).upsert_profile(
-        e2e_user["org_id"], {"enabled": True, "industry_module": "nz_alcohol"}
-    )
-    db_session().commit()
+    # costing: Production -> Purchases / Costs / Purchase rules are for orgs with live cost.
+    # nz_alcohol: Sales -> Excise is only for orgs running the NZ Alcohol module.
+    with org_features(
+        e2e_user["org_id"], "compliant", "costing", profile={"enabled": True, "industry_module": "nz_alcohol"}
+    ):
+        yield
 
 
 def _errors(page) -> list[str]:

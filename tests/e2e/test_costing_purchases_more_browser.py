@@ -163,13 +163,30 @@ def test_record_dialog_focuses_first_field_and_cancel_and_escape_return_focus(ma
 def test_historical_run_can_return_to_the_new_purchase_list(manager, page, app_url, db):
     _org_with_purchases(db, manager, ["40"])
     _open_purchases(page, app_url)
-    page.route("**/api/core/costing/purchases/historical-run", lambda route: route.fulfill(json={"documents": 0}))
+    # The Xero sync worker runs it (!794): the POST queues a request (202) and the page polls that request
+    # until it is done, so the dialog stays open, saying it is loading, until the second poll.
+    run_id = str(uuid4())
+    queued = {"request_id": run_id, "kind": "historical_purchases", "status": "queued", "result": None, "error": None}
+    polls = []
+
+    def status(route):
+        polls.append(route.request.url)
+        done = {"status": "done", "result": {"documents": 0}} if len(polls) > 1 else {"status": "running"}
+        route.fulfill(json={**queued, **done})
+
+    page.route(
+        "**/api/core/costing/purchases/historical-run",
+        lambda route: route.fulfill(status=202, json={"queued": True, "created": True, **queued}),
+    )
+    page.route(f"**/api/core/costing/purchases/historical-run/{run_id}", status)
     page.locator("[data-history-open]").click()
     dialog = page.locator("[data-history-dialog]")
     dialog.locator('[name="from"]').fill("2026-01-01")
     dialog.locator('[name="to"]').fill("2026-01-31")
     dialog.get_by_role("button", name="Load purchases").click()
+    expect(dialog.get_by_role("button", name="Loading from Xero…")).to_be_disabled()
     expect(dialog).to_be_hidden()
+    assert len(polls) == 2
     expect(page.locator("[data-purchases-history]")).to_be_visible()
     expect(page.locator("[data-history-range]")).to_contain_text("Earlier purchases")
     page.locator("[data-history-exit]").click()
