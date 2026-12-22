@@ -313,10 +313,11 @@
       </dialog>
 
       <main id="page-content" class="page-content">
-        {# A boosted navigation swaps only #page-content, so the page's own CSS and scripts (which a
+        {# An in-app navigation swaps only #page-content, so the page's own CSS and scripts (which a
            full load puts in <head> and at the end of <body>) must travel inside it. htmx runs
-           swapped-in scripts in order. See docs/ux-overhaul-plan.md (1.3). #}
-        {% set boosted = request.headers.get('HX-Boosted') == 'true' %}
+           swapped-in scripts in order. See docs/ux-overhaul-plan.md (1.3). A clicked link sends
+           HX-Boosted; htmx.ajax() into #page-content (the back arrow, finishing a step) doesn't. #}
+        {% set boosted = request.headers.get('HX-Boosted') == 'true' or request.headers.get('HX-Target') == 'page-content' %}
         {% if boosted %}<div hidden data-page-assets>{{ self.head_extras() }}</div>{% endif %}
         {# Which main tab this page is under; sidebar-v2.js reads it after a boosted swap. #}
         <div hidden data-nav-section="{{ active_section or '' }}"></div>
