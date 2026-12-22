@@ -101,3 +101,32 @@ test('the list ignores an answer that a newer search has overtaken', async () =>
   assert.deepEqual(Array.from(page.invoices, (i) => i.id), ['new']);
   assert.equal(page.countWords, '1 invoice');
 });
+
+const settings = (over) => async () => ({ settings: { ready_to_approve: true, next_invoice_number: 'BZ-0007', ...over } });
+
+test('approving after leaving GST says the amount it will become, from the settings as they are now', async () => {
+  const { s } = sheet({ getInvoiceSettings: settings({ gst_registered: false }) });
+  s.mode = 'view';
+  s.settings = { ready_to_approve: true, gst_registered: true };
+  s.invoice = { id: 'i', source: 'bize', status: 'DRAFT', sub_total: 100, total_tax: 15, total: 115, currency_code: 'NZD' };
+  await s.ask('approve');
+  assert.match(s.confirmText, /for \$100\.00\. The \$15\.00 GST comes off/);
+  assert.doesNotMatch(s.confirmText, /115/);
+
+  const still = sheet({ getInvoiceSettings: settings({ gst_registered: true }) }).s;
+  still.invoice = s.invoice;
+  await still.ask('approve');
+  assert.match(still.confirmText, /for \$115\.00\. Stock/);
+});
+
+test('a reference Xero can’t take is said before it is dropped', async () => {
+  const { s, events, context } = sheet({ getInvoiceDestination: async () => ({ destination: { issue_invoices_in: 'xero', customer: {} } }) });
+  s.pageCustomerId = 'c1';
+  s.form.reference = 'PO 12';
+  let asked = '';
+  context.window.confirm = (words) => { asked = words; return false; };
+  await s.continueInXero();
+  assert.match(asked, /PO 12/);
+  assert.equal(s.mode, 'edit');
+  assert.deepEqual(events, []);
+});

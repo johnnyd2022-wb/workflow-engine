@@ -16,7 +16,7 @@ from app.features.crm.models.xero_invoice import XeroInvoice
 from tests import test_sales_bize_invoices as invoices
 from tests.e2e import test_crm_contact_sync_ui as contact_sync_ui
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- fixture re-export
-from tests.test_sales_invoice_routing import _connect
+from tests.test_sales_invoice_routing import _choose, _connect, _xero_customer
 
 pytestmark = pytest.mark.e2e
 
@@ -41,9 +41,10 @@ def page(sales_page):
 
 
 def _write(page, *, description, quantity, price, line=1):
-    page.get_by_label(f"Description, line {line}").fill(description)
-    page.get_by_label(f"Quantity, line {line}").fill(str(quantity))
-    page.get_by_label(f"Unit price, line {line}").fill(str(price))
+    sheet = page.locator("[data-invoice-sheet]")  # a customer's page also holds the Xero form
+    sheet.get_by_label(f"Description, line {line}").fill(description)
+    sheet.get_by_label(f"Quantity, line {line}").fill(str(quantity))
+    sheet.get_by_label(f"Unit price, line {line}").fill(str(price))
 
 
 def _row(page, text):
@@ -153,3 +154,67 @@ def test_a_customers_page_opens_the_same_sheet_for_them(page, shop):
     _write(page, description="Tasting", quantity=1, price="20")
     page.locator("[data-invoice-save]").click()
     expect(page.locator("[data-invoice-notice]")).to_have_text("Draft saved.")
+
+
+def _the_xero_form_has(page, *, description, quantity, price, gst):
+    form = page.locator(".cd-invoice-sheet")  # not the Biz-E sheet, which has the same title and is closing
+    expect(form).to_be_visible()
+    expect(form.get_by_label("Quantity, line 1")).to_have_value(quantity)
+    expect(form.get_by_label("Unit price, line 1")).to_have_value(price)
+    line = page.evaluate("() => Alpine.$data(document.querySelector('.customer-page')).invoiceForm.line_items[0]")
+    assert (line["description"], line["tax_type"]) == (description, gst)
+
+
+@pytest.mark.parametrize("start", ["invoices", "customer"])
+def test_lines_typed_for_biz_e_go_along_when_the_invoice_is_switched_to_xero(page, shop, db, start):
+    _connect(db, shop)
+    assert _choose(shop, "ask").status_code == 200
+    known = _xero_customer(db, shop)
+    if start == "invoices":
+        page.goto(PAGE)
+        page.locator("[data-new-invoice]").click()
+        page.locator("[data-invoice-customer-search]").fill("Xero Store")
+        page.locator(".iv-results button").first.click()
+    else:
+        page.goto(f"https://crm.test/crm/customers/{known.id}")
+        page.get_by_role("button", name="New invoice").first.click()
+    page.get_by_role("radio", name=re.compile("^Biz-E")).check()
+    _write(page, description="Barrel share", quantity=3, price="42.5")
+    page.get_by_role("radio", name=re.compile("^Xero")).check()
+    page.get_by_role("dialog").get_by_role("button", name="Continue").click()
+    page.wait_for_url(f"**/crm/customers/{known.id}")
+    _the_xero_form_has(page, description="Barrel share", quantity="3", price="42.5", gst="OUTPUT2")
+
+
+def test_a_customers_page_opened_before_xero_was_connected_says_so_and_carries_on(page, shop, db):
+    known = _xero_customer(db, shop)
+    page.goto(f"https://crm.test/crm/customers/{known.id}")
+    page.get_by_role("button", name="New invoice").first.click()
+    _write(page, description="Barrel share", quantity=3, price="42.5")
+    _connect(db, shop)
+    page.locator("[data-invoice-save]").click()  # refused: invoices go to Xero now
+    expect(page.locator("[data-invoice-stale]")).to_contain_text("What you typed comes with you")
+    expect(page.locator("[data-invoice-save]")).to_be_hidden()
+    page.locator("[data-invoice-reload]").click()
+    _the_xero_form_has(page, description="Barrel share", quantity="3", price="42.5", gst="OUTPUT2")
+    assert db.query(XeroInvoice).filter(XeroInvoice.org_id == shop.org_id).count() == 0
+
+
+def test_an_invoices_page_opened_before_xero_was_connected_offers_a_reload(page, shop, db):
+    page.goto(PAGE)
+    expect(page.locator("[data-new-invoice]")).to_be_visible()
+    _connect(db, shop)
+    page.locator("[data-new-invoice]").click()
+    expect(page.locator("[data-invoice-stale]")).to_contain_text("Reload it to choose")
+    page.locator("[data-invoice-reload]").click()
+    expect(page.locator("[data-invoice-destination-prompt]")).to_be_visible()
+
+
+def test_the_keyboard_goes_into_the_sheet_and_escape_closes_it(page, shop):
+    page.goto(PAGE)
+    page.locator("[data-new-invoice]").click()
+    expect(page.get_by_role("dialog")).to_be_focused()
+    expect(page.locator("[data-invoice-customer-search]")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.get_by_role("dialog")).to_be_hidden()
+    expect(page.locator("[data-new-invoice]")).to_be_focused()

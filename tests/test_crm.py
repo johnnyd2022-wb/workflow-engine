@@ -2698,6 +2698,10 @@ class TestCustomersPageXeroButtons:
     def _client_as(self, db, org, role):
         from app.api.app_factory import create_app
         from app.core.db.models.user import UserRole
+        from app.features.crm.models.xero_tenant import XeroTenant
+
+        # Connected: without it nobody gets the Xero wording and sync line (SALES-NX-INVOICE-UI, spec AC11a).
+        db.add(XeroTenant(org_id=org.id, xero_tenant_id=str(uuid4()), is_connected=True))
 
         email = f"crm_{role}_{uuid4()}@test.com"
         UserRepository(db).create_user(

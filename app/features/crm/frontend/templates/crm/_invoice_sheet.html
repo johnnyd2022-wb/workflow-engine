@@ -5,10 +5,12 @@
      data-can-record="{{ 'true' if can('sales.record') else 'false' }}"
      data-can-approve="{{ 'true' if can('sales.invoice.approve') else 'false' }}"
      data-can-manage="{{ 'true' if can('sales.manage') else 'false' }}"
+     data-xero-connected="{{ 'true' if xero_connected else 'false' }}"
      data-customer-id="{{ invoice_customer_id or '' }}"
-     @crm-invoice-new.window="openNew($event.detail)" @crm-invoice-open.window="openInvoice($event.detail)">
+     @crm-invoice-new.window="openNew($event.detail)" @crm-invoice-open.window="openInvoice($event.detail)"
+     @keydown.escape.window="onEscape()">
   <div class="crm-task-sheet-overlay" x-show="isOpen" x-cloak @click.self="close()">
-    <section class="crm-task-sheet iv-sheet" role="dialog" aria-modal="true" aria-labelledby="iv-sheet-title" :aria-busy="loading ? 'true' : 'false'">
+    <section class="crm-task-sheet iv-sheet" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="iv-sheet-title" :aria-busy="loading ? 'true' : 'false'">
       <header class="crm-task-sheet__header">
         <div class="iv-sheet__heading">
           <h2 class="crm-task-sheet__title" id="iv-sheet-title" x-text="title">Invoice</h2>
@@ -133,6 +135,8 @@
             </div>
             {% endif %}
 
+            <p class="iv-alert iv-alert--warn" role="alert" x-show="pageIsStale" x-cloak x-text="staleMessage" data-invoice-stale></p>
+
             <div class="iv-write" x-show="showLines">
               <div class="iv-grid">
                 <label class="iv-field"><span>Invoice date</span><input class="crm-form-input" type="date" x-model="form.invoice_date" @change="suggestDueDate()"></label>
@@ -206,7 +210,8 @@
           <div class="iv-actions">
             <span class="iv-actions__total" x-show="showLines">Total <strong x-text="money(total, formCurrency)"></strong></span>
             <button type="button" class="crm-btn crm-btn--secondary" :disabled="saving" @click="cancelEdit()">Cancel</button>
-            <button type="submit" form="iv-form" class="crm-btn crm-btn--primary" x-show="!isXero" :disabled="saving || !where" x-text="saving ? 'Saving…' : (invoice ? 'Save changes' : 'Save draft')" data-invoice-save></button>
+            <button type="submit" form="iv-form" class="crm-btn crm-btn--primary" x-show="!isXero && !pageIsStale" :disabled="saving || !where" x-text="saving ? 'Saving…' : (invoice ? 'Save changes' : 'Save draft')" data-invoice-save></button>
+            <button type="button" class="crm-btn crm-btn--primary" x-show="pageIsStale" @click="reloadPage()" data-invoice-reload>Reload page</button>
             {% if xero_connected %}
             <button type="button" class="crm-btn crm-btn--primary" x-show="isXero" :disabled="saving" @click="continueInXero()">Continue</button>
             {% endif %}

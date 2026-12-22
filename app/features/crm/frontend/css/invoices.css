@@ -50,6 +50,7 @@
 
 /* The sheet */
 #page-content .iv-sheet { width: min(760px, 100vw); height: auto; max-height: min(92vh, 860px); }
+#page-content .iv-sheet:focus { outline: none; }
 #page-content .iv-sheet__heading { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-width: 0; }
 #page-content .iv-sheet .crm-task-sheet__header { padding-inline: 24px; }
 #page-content .iv-sheet .crm-btn { min-height: 38px; font-family: inherit; font-size: 14px; }

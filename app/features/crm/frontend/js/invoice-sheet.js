@@ -2,14 +2,14 @@
    void or delete it. One component, on the Invoices page and on a customer's page. A page opens it with
    a window event:
 
-     crm-invoice-new      detail {customer: {id, name} | null, lines: []}
+     crm-invoice-new      detail {customer: {id, name} | null, lines: [], invoice_date, due_date, reference}
      crm-invoice-open     detail {id}
 
    and hears back:
 
      crm-invoice-changed  something was saved, so lists reload
-     crm-invoice-in-xero  detail {customer}: the invoice is issued in Xero, so the customer page's own
-                          Xero form takes over (another page goes to the customer first)
+     crm-invoice-in-xero  detail {customer, typed}: the invoice is issued in Xero, so the customer page's own
+                          Xero form takes over with what was typed (another page goes to the customer first)
 */
 
 const INVOICE_GST_RATE = 0.15;
@@ -63,6 +63,21 @@ function newInvoiceLine(values = {}) {
   };
 }
 
+// What was typed, handed to the customer's page when the invoice carries on there. Read once.
+const INVOICE_CARRY_KEY = 'crm-invoice-carry';
+
+function keepInvoiceForCustomerPage(typed) {
+  try { window.sessionStorage.setItem(INVOICE_CARRY_KEY, JSON.stringify(typed)); return true; } catch (_) { return false; }
+}
+
+function takeInvoiceForCustomerPage(customerId) {
+  try {
+    const typed = JSON.parse(window.sessionStorage.getItem(INVOICE_CARRY_KEY) || 'null');
+    window.sessionStorage.removeItem(INVOICE_CARRY_KEY);
+    return typed?.customer_id === customerId ? typed : null;
+  } catch (_) { return null; }
+}
+
 function blankInvoiceForm() {
   return { customer: null, invoice_date: invoiceToday(), due_date: '', reference: '', lines: [newInvoiceLine()] };
 }
@@ -85,6 +100,7 @@ function crmInvoiceSheet() {
   let requestKey = '';     // one per opened form or confirmation, the same on every retry of it
   let openedAs = '';       // the form as it was opened, to know if anything was typed
   let root = null;         // $root is lost once the button that was clicked leaves the page
+  let openedFrom = null;   // what had the cursor before the sheet, to put it back
   let badField = null;     // the line field problem() refused, to put the cursor there
   let searchTurn = 0;
   let openTurn = 0;
@@ -114,6 +130,7 @@ function crmInvoiceSheet() {
     customerError: '',
     newCustomer: { open: false, name: '', email: '', saving: false },
     pageCustomerId: '',
+    pageHasXero: false,    // the server put the Xero choices and form on this page
     canRecord: false,
     canApprove: false,
     canManage: false,
@@ -126,6 +143,7 @@ function crmInvoiceSheet() {
       this.canApprove = d.canApprove === 'true';
       this.canManage = d.canManage === 'true';
       this.pageCustomerId = d.customerId || '';
+      this.pageHasXero = d.xeroConnected === 'true';
     },
 
     // ── opening and closing ──────────────────────────────────────
@@ -137,12 +155,14 @@ function crmInvoiceSheet() {
       this.retry = () => this.openNew(detail);
       this.form = { ...blankInvoiceForm(), customer };
       if (lines.length) this.form.lines = lines;
+      for (const field of ['invoice_date', 'due_date', 'reference']) if (detail?.[field]) this.form[field] = detail[field];
+      this.dueTyped = Boolean(detail?.due_date);
       try {
         await this.loadFormData(customer?.id);
         if (turn !== openTurn) return;
         const issued = this.destination.issue_invoices_in;
         this.where = issued === 'ask' ? '' : issued;
-        if (issued === 'xero' && customer) {
+        if (issued === 'xero' && customer && !this.pageIsStale) {
           await this.continueInXero();
           return;
         }
@@ -154,7 +174,8 @@ function crmInvoiceSheet() {
       if (turn !== openTurn) return;
       openedAs = this.snapshot();
       if (customer) await this.suggestDueDate();
-      openedAs = this.snapshot();
+      // Lines carried in from another form aren't saved anywhere, so closing asks first.
+      openedAs = lines.length ? 'carried' : this.snapshot();
     },
 
     async openInvoice(detail) {
@@ -179,6 +200,8 @@ function crmInvoiceSheet() {
 
     reset(mode) {
       openTurn += 1;
+      if (!this.isOpen) openedFrom = document.activeElement;
+      this.$nextTick(() => root.querySelector('[role="dialog"]')?.focus({ preventScroll: true }));
       requestKey = crypto.randomUUID();
       openedAs = '';
       Object.assign(this, {
@@ -212,6 +235,15 @@ function crmInvoiceSheet() {
       openTurn += 1;
       this.mode = '';
       this.confirming = '';
+      if (openedFrom?.isConnected) openedFrom.focus({ preventScroll: true });
+    },
+
+    // Another sheet can be open on top of this one (linking a customer to Xero): Escape is that one's.
+    onEscape() {
+      const at = document.activeElement;
+      if (!this.isOpen || (at && at !== document.body && !root.contains(at))) return;
+      if (this.confirming) { if (!this.saving) this.confirming = ''; return; }
+      this.close();
     },
 
     // Leaving the form: back to the invoice it came from, or out.
@@ -255,14 +287,28 @@ function crmInvoiceSheet() {
     },
 
     // ── confirmations ────────────────────────────────────────────
-    ask(action) {
+    async ask(action) {
       this.error = '';
       this.notice = '';
       this.stockNote = '';
       requestKey = crypto.randomUUID();
       this.paidOn = invoiceToday();
+      if (action === 'approve') await this.refreshSettings();
       this.confirming = action;
     },
+
+    // Approving uses the invoice details as they are now, which may have changed since this was opened.
+    async refreshSettings() {
+      const turn = openTurn;
+      try {
+        const fresh = (await CRMAPI.getInvoiceSettings()).settings;
+        if (turn === openTurn && fresh) this.settings = fresh;
+      } catch (_) { /* what was loaded with the invoice still stands */ }
+    },
+
+    // Approving takes GST off a draft written while the business was registered, if it no longer is.
+    get losesGst() { return this.settings.gst_registered === false && Number(this.invoice?.total_tax) > 0; },
+    get approvedTotal() { return this.losesGst ? this.invoice.sub_total : this.invoice?.total; },
 
     get confirmTitle() {
       return {
@@ -274,7 +320,7 @@ function crmInvoiceSheet() {
     get confirmText() {
       const inv = this.invoice;
       return {
-        approve: `It becomes ${this.settings.next_invoice_number || 'the next number'} for ${this.money(inv?.total, inv?.currency_code)}. Stock comes off for products that are matched to your batches.`,
+        approve: `It becomes ${this.settings.next_invoice_number || 'the next number'} for ${this.money(this.approvedTotal, inv?.currency_code)}.${this.losesGst ? ` The ${this.money(inv?.total_tax, inv?.currency_code)} GST comes off, because you aren’t GST registered.` : ''} Stock comes off for products that are matched to your batches.`,
         'mark-paid': `Mark ${this.money(inv?.amount_due, inv?.currency_code)} from ${inv?.contact_name || 'this customer'} as received. Once it is paid, the invoice can't be edited or voided.`,
         void: 'It stays in your records as void, nothing is owed on it, and its stock goes back to the batches it came from. This can’t be undone.',
         delete: 'It has no number yet, so nothing is kept. This can’t be undone.',
@@ -398,6 +444,17 @@ function crmInvoiceSheet() {
         return Number(this.invoice.total_tax) > 0;
       }
       return this.settings.gst_registered !== false;
+    },
+
+    // Xero was connected after this page was made, so its Xero choices and form aren't here.
+    get pageIsStale() {
+      const issued = this.destination.issue_invoices_in;
+      return this.mode === 'edit' && !this.invoice && !this.pageHasXero && Boolean(issued) && issued !== 'bize';
+    },
+    get staleMessage() {
+      if (!this.pageIsStale) return '';
+      const kept = this.filledLines().length ? ' What you typed comes with you.' : '';
+      return `Xero has been connected since you opened this page. Reload it to choose where this invoice goes.${kept}`;
     },
 
     get isXero() { return !this.invoice && this.where === 'xero'; },
@@ -574,12 +631,40 @@ function crmInvoiceSheet() {
       } finally {
         this.saving = false;
       }
-      this.mode = '';
+      const reference = this.form.reference.trim();
+      if (reference && !window.confirm(`Invoices made here for Xero have no reference, so “${reference}” won’t be carried over. Everything else will. Continue?`)) return;
+      const typed = this.typed();
       if (this.pageCustomerId === customer.id) {
-        window.dispatchEvent(new CustomEvent('crm-invoice-in-xero', { detail: { customer } }));
+        this.mode = '';
+        window.dispatchEvent(new CustomEvent('crm-invoice-in-xero', { detail: { customer, typed } }));
       } else {
-        window.location.assign(`/crm/customers/${encodeURIComponent(customer.id)}?new_invoice=xero`);
+        this.goToCustomer('xero');
       }
+    },
+
+    typed() {
+      const f = this.form;
+      return {
+        customer_id: f.customer?.id, invoice_date: f.invoice_date, due_date: this.dueTyped ? f.due_date : '', reference: f.reference.trim(),
+        lines: this.filledLines().map((l) => ({
+          item_id: l.item_id, product_mapping_id: l.product_mapping_id, description: l.description.trim(),
+          quantity: String(l.quantity), unit_amount: String(l.unit_amount), gst: this.gstRegistered && l.gst === true,
+        })),
+      };
+    },
+
+    // The customer's page picks the invoice up: 'xero' for its Xero form, '1' to ask where it goes.
+    goToCustomer(how) {
+      if (!keepInvoiceForCustomerPage(this.typed()) && this.filledLines().length) {
+        this.error = 'What you typed can’t be carried over in this browser. Copy it before you go on.';
+        return;
+      }
+      window.location.assign(`/crm/customers/${encodeURIComponent(this.form.customer.id)}?new_invoice=${how}`);
+    },
+
+    reloadPage() {
+      if (this.form.customer) this.goToCustomer('1');
+      else window.location.reload();
     },
 
     // ── saving ───────────────────────────────────────────────────

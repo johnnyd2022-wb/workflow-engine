@@ -168,10 +168,13 @@ function crmCustomerDetail(contactId) {
         await this.$nextTick();
         this.drawCustomerAnalyticsCharts();
       }
-      // Sent here from the Invoices page to write this customer's invoice for Xero.
-      if (!this.error && this.canRecordReturns && new URLSearchParams(window.location.search).get('new_invoice') === 'xero') {
+      // Sent here by the invoice sheet to carry on with this customer's invoice, and what was typed so far.
+      const wanted = new URLSearchParams(window.location.search).get('new_invoice');
+      if (!this.error && this.canRecordReturns && (wanted === 'xero' || wanted === '1')) {
         window.history.replaceState(window.history.state, '', window.location.pathname);
-        await this.openInvoiceModal();
+        const typed = takeInvoiceForCustomerPage(this.contactId);
+        if (wanted === 'xero') await this.openInvoiceModal(typed);
+        else this.newInvoice(typed || {});
       }
     },
 
@@ -643,9 +646,9 @@ function crmCustomerDetail(contactId) {
 
     // The shared sheet asks where this invoice is issued (Biz-E or Xero) and shows the Biz-E form itself.
     // For Xero it answers with crm-invoice-in-xero, which opens the form below.
-    newInvoice(lines = []) {
+    newInvoice(typed = {}) {
       window.dispatchEvent(new CustomEvent('crm-invoice-new', {
-        detail: { customer: { id: this.contactId, name: this.customer?.name || '' }, lines },
+        detail: { ...typed, customer: { id: this.contactId, name: this.customer?.name || '' } },
       }));
     },
 
@@ -667,8 +670,16 @@ function crmCustomerDetail(contactId) {
       } catch (_) { /* the figures catch up on the next visit */ }
     },
 
-    async openInvoiceModal() {
+    async openInvoiceModal(typed = null) {
       this.resetInvoiceForm();
+      if (typed?.invoice_date) this.invoiceForm.invoice_date = typed.invoice_date;
+      if (typed?.due_date) this.invoiceForm.due_date = typed.due_date;
+      if (typed?.lines?.length) {
+        this.invoiceForm.line_items = typed.lines.map((line) => ({
+          ...blankInvoiceLine(), description: line.description, quantity: line.quantity === '' ? null : Number(line.quantity),
+          unit_amount: line.unit_amount === '' ? null : Number(line.unit_amount), tax_type: line.gst ? 'OUTPUT2' : 'NONE',
+        }));
+      }
       if (!this.lineItemOptions.length) await this.loadLineItemOptions();
       this.showInvoiceModal = true;
     },
@@ -929,10 +940,13 @@ function crmCustomerDetail(contactId) {
         if (e.body?.code === 'invoice_destination_changed') {
           // Issued in Biz-E now: carry what was typed over to that form.
           this.closeInvoiceModal();
-          this.newInvoice(line_items.map((row) => ({
-            description: row.description, quantity: String(row.quantity), unit_amount: String(row.unit_amount),
-            gst: invoiceLineTaxable(row.tax_type) !== false,
-          })));
+          this.newInvoice({
+            invoice_date: this.invoiceForm.invoice_date, due_date: this.invoiceForm.due_date,
+            lines: line_items.map((row) => ({
+              description: row.description, quantity: String(row.quantity), unit_amount: String(row.unit_amount),
+              gst: invoiceLineTaxable(row.tax_type) !== false,
+            })),
+          });
         }
       } finally {
         this.creatingInvoice = false;
