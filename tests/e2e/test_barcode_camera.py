@@ -8,12 +8,15 @@ cdn.jsdelivr.net. The enforced script policy (`script-src 'self' 'nonce-…'`, G
 that, so on those browsers a scan could never decode.
 
 Chromium can be given a fake camera, and `--use-file-for-fake-video-capture` makes the
-camera show a video we generate here: a still EAN-13 barcode. No binary fixture is
-committed. These tests use a context WITHOUT `bypass_csp`, so the page runs under the
-policy the app ships.
+camera show a video we generate here: a still EAN-13 barcode on a plain background, as over
+a clean bench (the scanner once rated a frame by its top-left corner alone, and a blank corner
+stopped it). No binary fixture is committed. These tests use a context WITHOUT `bypass_csp`,
+so the page runs under the policy the app ships.
 """
 
 from __future__ import annotations
+
+import random
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -30,7 +33,6 @@ WIDTH, HEIGHT = 640, 480
 MODULE_PX = 4  # 95 modules * 4px = 380px of bars, centred, with a wide quiet zone either side
 BAR_TOP, BAR_BOTTOM = 120, 360
 FRAMES = 10
-TEXTURE_W, TEXTURE_H = 160, 120  # the corner inventory-barcode-spa.js getFrameQualityScore() samples
 
 BARCODE = "5901234123457"  # a valid EAN-13 (check digit 7)
 
@@ -45,26 +47,28 @@ def _ean13_modules(code: str) -> str:
     return "101" + left + "01010" + right + "101"
 
 
-def write_barcode_y4m(path, code: str) -> None:
-    """A short YUV4MPEG2 video of `code` as black bars on white; Chromium plays it as the camera."""
+def write_barcode_y4m(
+    path, code: str, *, module_px=MODULE_PX, bars=(BAR_TOP, BAR_BOTTOM), ink=16, paper=235, blur_px=0, noise=0
+) -> None:
+    """A short YUV4MPEG2 video of `code` as bars of `ink` on `paper`; Chromium plays it as the camera."""
     modules = _ean13_modules(code)
-    x0 = (WIDTH - len(modules) * MODULE_PX) // 2
-    white_row = bytes([235]) * WIDTH
-    bar_row = bytearray(white_row)
+    x0 = (WIDTH - len(modules) * module_px) // 2
+    paper_row = bytes([paper]) * WIDTH
+    bar_row = [paper] * WIDTH
     for i, m in enumerate(modules):
         if m == "1":
-            start = x0 + i * MODULE_PX
-            bar_row[start : start + MODULE_PX] = bytes([16]) * MODULE_PX
+            start = x0 + i * module_px
+            bar_row[start : start + module_px] = [ink] * module_px
+    if blur_px:  # out of focus: average the neighbours, twice, so no hard edge is left
+        for _ in range(2):
+            window = [bar_row[max(0, x - blur_px) : x + blur_px + 1] for x in range(WIDTH)]
+            bar_row = [sum(near) // len(near) for near in window]
     y_plane = bytearray()
     for row in range(HEIGHT):
-        line = bytearray(bar_row if BAR_TOP <= row < BAR_BOTTOM else white_row)
-        if row < TEXTURE_H:
-            # The scanner rates frame quality by the pixel variance of the frame's top-left
-            # TEXTURE_W x TEXTURE_H corner and skips a flat frame. A real camera is never flat
-            # there (sensor noise, scene), so give this feed a checkerboard patch to match.
-            for col in range(TEXTURE_W):
-                line[col] = 16 if ((row // 8) + (col // 8)) % 2 else 235
-        y_plane += line
+        y_plane += bytes(bar_row) if bars[0] <= row < bars[1] else paper_row
+    if noise:  # a grainy sensor in poor light
+        rng = random.Random(1)
+        y_plane = bytes(level + rng.randint(-noise, noise) for level in y_plane)
     chroma = bytes([128]) * (WIDTH // 2 * HEIGHT // 2)
     frame = b"FRAME\n" + bytes(y_plane) + chroma + chroma
     header = f"YUV4MPEG2 W{WIDTH} H{HEIGHT} F10:1 Ip A1:1 C420jpeg\n".encode()
@@ -78,22 +82,24 @@ def test_the_generated_barcode_is_a_valid_ean13():
     assert modules[45:50] == "01010"
 
 
-@pytest.fixture(scope="module")
-def camera_browser(playwright, tmp_path_factory):
-    """Chromium whose camera is a still EAN-13 barcode, with the permission prompt auto-accepted."""
+def _launch_with_camera(playwright, tmp_path_factory, **picture):
     video = tmp_path_factory.mktemp("barcode-camera") / "barcode.y4m"
-    write_barcode_y4m(video, BARCODE)
-    browser = playwright.chromium.launch(
+    write_barcode_y4m(video, BARCODE, **picture)
+    return playwright.chromium.launch(
         args=[
             "--use-fake-device-for-media-stream",
             "--use-fake-ui-for-media-stream",
             f"--use-file-for-fake-video-capture={video}",
         ]
     )
-    try:
-        yield browser
-    finally:
-        browser.close()
+
+
+@pytest.fixture(scope="module")
+def camera_browser(playwright, tmp_path_factory):
+    """Chromium whose camera is a still EAN-13 barcode, with the permission prompt auto-accepted."""
+    browser = _launch_with_camera(playwright, tmp_path_factory)
+    yield browser
+    browser.close()
 
 
 def _scan_page(camera_browser, storage_state_path, app_url, init_script: str) -> Page:
@@ -155,3 +161,60 @@ def test_camera_scan_uses_the_native_detector_when_the_browser_has_one(camera_br
         expect(page.locator("#barcode-continue-btn")).to_be_enabled()
     finally:
         page.context.close()
+
+
+@pytest.mark.parametrize(
+    "picture",
+    [
+        pytest.param({"module_px": 2, "bars": (210, 250), "ink": 185}, id="small and faint"),
+        pytest.param({"bars": (228, 252)}, id="between the rows the frame check samples"),
+        pytest.param({"ink": 34, "paper": 45}, id="dim"),
+    ],
+)
+def test_camera_scan_confirms_a_hard_but_readable_label(
+    playwright, tmp_path_factory, storage_state_path, app_url, picture
+):
+    """The decoder reads each of these, so the page must let it, and five matching reads must be enough."""
+    browser = _launch_with_camera(playwright, tmp_path_factory, **picture)
+    try:
+        page = _scan_page(browser, storage_state_path, app_url, "delete window.BarcodeDetector;")
+        page.goto("/core/inventory/add/barcode")
+        _expect_scanned(page, BARCODE)
+    finally:
+        browser.close()
+
+
+@pytest.mark.parametrize(
+    ("picture", "rest_ms"),
+    [
+        pytest.param({"blur_px": 20}, 900, id="badly blurred"),
+        pytest.param({"bars": (0, 0), "paper": 60, "noise": 9}, 300, id="blank but grainy"),
+    ],
+)
+def test_an_unreadable_picture_does_not_keep_the_phone_busy(
+    playwright, tmp_path_factory, storage_state_path, app_url, picture, rest_ms
+):
+    """Decoding is slow on a phone. After a miss the page rests before the next attempt."""
+    slow_miss = """
+    window.__calls = [];
+    window.BarcodeDetector = class {
+      detect(canvas) {
+        const call = { width: canvas.width, start: performance.now() };
+        window.__calls.push(call);
+        return new Promise((done) => setTimeout(() => { call.end = performance.now(); done([]); }, 150));
+      }
+    };
+    """
+    browser = _launch_with_camera(playwright, tmp_path_factory, **picture)
+    try:
+        page = _scan_page(browser, storage_state_path, app_url, slow_miss)
+        page.goto("/core/inventory/add/barcode")
+        expect(page.locator("#barcode-camera-viewport")).to_be_visible()
+        page.wait_for_timeout(5000)
+        calls = page.evaluate("window.__calls")
+        # Each attempt tries the full frame, then two smaller copies.
+        rests = [b["start"] - a["end"] for a, b in zip(calls, calls[1:], strict=False) if b["width"] == WIDTH]
+        assert rests, f"expected at least two attempts, saw {calls}"
+        assert min(rests) >= rest_ms, rests
+    finally:
+        browser.close()
