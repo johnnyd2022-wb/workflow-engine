@@ -37,6 +37,10 @@ class MatchingModeChangeError(Exception):
         self.current, self.wanted = current, wanted
 
 
+class MappingInUseError(Exception):
+    """A product named on a Biz-E invoice line can be turned off, not deleted."""
+
+
 class CRMService:
     def __init__(self, db: Session):
         self.db = db
@@ -567,6 +571,9 @@ class CRMService:
         if not inv:
             self._log_access_denied(org_id=org_id, ref_kind="invoice_id", ref_id=invoice_id)
             raise ValueError("Invoice not found")
+        if inv.source == "bize":
+            # Printed in Biz-E (SALES-NX-PRINT); never sent to Xero, which has never seen it.
+            raise ValueError("This invoice was issued in Biz-E and isn't in Xero.")
         if not inv.xero_invoice_id:
             raise ValueError("Invoice is missing Xero invoice id")
         status = (inv.status or "").strip().upper()
@@ -591,6 +598,8 @@ class CRMService:
         if not inv:
             self._log_access_denied(org_id=org_id, ref_kind="invoice_id", ref_id=invoice_id)
             raise ValueError("Invoice not found")
+        if inv.source == "bize":
+            raise ValueError("This invoice was issued in Biz-E and isn't in Xero.")
         if not inv.xero_invoice_id:
             raise ValueError("Invoice is missing Xero invoice id")
         status = (inv.status or "").strip().upper()
@@ -867,7 +876,14 @@ class CRMService:
         unmapped_rows: list[dict] = []
         for row in rows:
             mapping = SalesTraceabilityService._find_mapping(
-                SimpleNamespace(description=row["description"], item_code=row["item_code"]), mappings, strict
+                SimpleNamespace(
+                    description=row["description"],
+                    item_code=row["item_code"],
+                    product_mapping_id=row.get("product_mapping_id"),
+                    source=row.get("source"),
+                ),
+                mappings,
+                strict,
             )
             if mapping is None:
                 unmapped_revenue += Decimal(str(row["total_revenue"]))
@@ -1078,7 +1094,14 @@ class CRMService:
         unmapped: list[dict] = []
         for row in raw_rows:
             match = SalesTraceabilityService._find_mapping(
-                SimpleNamespace(description=row["description"], item_code=row["item_code"]), mappings, strict
+                SimpleNamespace(
+                    description=row["description"],
+                    item_code=row["item_code"],
+                    product_mapping_id=row.get("product_mapping_id"),
+                    source=row.get("source"),
+                ),
+                mappings,
+                strict,
             )
             entry = {
                 "item_code": row["item_code"],
@@ -1440,6 +1463,15 @@ class CRMService:
         if not m:
             self._log_access_denied(org_id=org_id, ref_kind="product_mapping_id", ref_id=mapping_id)
             return False
+        from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
+
+        on_invoice = (
+            self.db.query(XeroInvoiceLineItem.id)
+            .filter(XeroInvoiceLineItem.org_id == org_id, XeroInvoiceLineItem.product_mapping_id == m.id)
+            .first()
+        )
+        if on_invoice is not None:
+            raise MappingInUseError()
         payload = _mapping_event_snapshot(m)
         self.mapping_repo.delete(m)
         self._emit_event(
@@ -1613,6 +1645,11 @@ def _serialise_invoice(inv, with_line_items: bool = False, db=None) -> dict:
         "fully_paid_on_date": inv.fully_paid_on_date.isoformat() if inv.fully_paid_on_date else None,
         "contact_id": str(inv.contact_id) if inv.contact_id else None,
         "last_synced_at": inv.last_synced_at.isoformat() if inv.last_synced_at else None,
+        # "xero" or "bize" (spec sales_without_xero): a Biz-E invoice is never in Xero.
+        "source": getattr(inv, "source", None) or "xero",
+        "authorised_at": inv.authorised_at.isoformat() if getattr(inv, "authorised_at", None) else None,
+        "voided_at": inv.voided_at.isoformat() if getattr(inv, "voided_at", None) else None,
+        "paid_marked_at": inv.paid_marked_at.isoformat() if getattr(inv, "paid_marked_at", None) else None,
     }
     if with_line_items and db:
         from app.features.crm.repositories.xero_invoice_repo import XeroInvoiceRepository
@@ -1632,6 +1669,8 @@ def _serialise_line_item(li) -> dict:
         "line_amount": float(li.line_amount) if li.line_amount is not None else None,
         "account_code": li.account_code,
         "tax_type": li.tax_type,
+        "tax_amount": float(li.tax_amount) if li.tax_amount is not None else None,
+        "product_mapping_id": str(li.product_mapping_id) if getattr(li, "product_mapping_id", None) else None,
         "discount_rate": float(li.discount_rate) if li.discount_rate is not None else None,
         "tracking": li.tracking,
     }
