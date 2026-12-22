@@ -1,4 +1,4 @@
-"""uv_audit blocks a merge request only on advisories it introduces; main blocks on any."""
+"""uv_audit blocks a merge request only on advisories it introduces; main blocks on any with a fix."""
 
 import json
 import re
@@ -142,3 +142,38 @@ def test_an_accepted_advisory_is_only_ignored_until_a_fix_exists():
     ignoring = [arg for arg in gate.AUDIT if "ignore" in arg]
     assert ignoring == [f"--ignore-until-fixed={advisory}" for advisory in sorted(gate.ACCEPTED_UNTIL_FIXED)]
     assert all(re.fullmatch(r"GHSA(-[0-9a-z]{4}){3}", advisory) for advisory in gate.ACCEPTED_UNTIL_FIXED)
+
+
+def _main_audit(monkeypatch, tmp_path, *vulnerabilities):
+    report = {
+        "summary": {"audited_packages": 9},
+        "vulnerabilities": [{"dependency": {"name": p}, "id": i} | extra for p, i, extra in vulnerabilities],
+        "adverse_statuses": [],
+    }
+    monkeypatch.setattr(gate, "audit", lambda _project: (1, report))
+    return gate.main(["--out", str(tmp_path / "out.json")])
+
+
+def test_main_only_warns_while_no_fix_exists(monkeypatch, tmp_path, capsys):
+    assert _main_audit(monkeypatch, tmp_path, ("pillow", "GHSA-1", {"fix_versions": []})) == gate.WARN
+    assert "UNFIXED  pillow: GHSA-1" in capsys.readouterr().out
+
+
+def test_main_blocks_once_a_fix_exists_or_the_report_does_not_say(monkeypatch, tmp_path):
+    unfixed = ("pillow", "GHSA-1", {"fix_versions": []})
+    assert _main_audit(monkeypatch, tmp_path, ("pillow", "GHSA-1", {"fix_versions": ["13.0.1"]})) == 1
+    assert _main_audit(monkeypatch, tmp_path, unfixed, ("jwt", "GHSA-2", {"fix_versions": ["3"]})) == 1
+    assert _main_audit(monkeypatch, tmp_path, ("pillow", "GHSA-1", {})) == 1
+
+
+def test_an_mr_cannot_introduce_an_advisory_that_has_no_fix(run, monkeypatch):
+    monkeypatch.setattr(gate, "unfixed", lambda report: gate.findings(report))
+    assert run([("pillow", "GHSA-1")], []) == 1
+
+
+def test_the_job_keeps_the_warning_exit_code():
+    """Found 2026-12-22: the runner's default bash wrapper turned exit 3 into 1, so the warning always blocked."""
+    from pathlib import Path
+
+    job = (Path(__file__).parents[1] / "ci/pipeline.yml").read_text().split("\nuv_audit:\n")[1].split("\n\n#")[0]
+    assert 'FF_USE_NEW_BASH_EVAL_STRATEGY: "true"' in job and "exit_codes: [3]" in job

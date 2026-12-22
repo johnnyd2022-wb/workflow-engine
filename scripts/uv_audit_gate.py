@@ -6,8 +6,10 @@ including ones that never touched a dependency, until a bump merged and each was
 of 33 uv_audit failures from 2026-10-20 to 11-02 were MRs, see
 .agents/reports/ci/pipeline-health-2026-11.md). Now:
 
-* main (no merge-request base): any advisory fails, except one in ACCEPTED_UNTIL_FIXED. main is the release
-  gate, and Event Factory routes a red main uv_audit to dependency-update.
+* main (no merge-request base): an advisory with a fixed version to upgrade to fails, and Event Factory
+  routes the red uv_audit to dependency-update. One with no fix yet is a warning (exit 3), since nobody
+  can act on it; scripts/main_watch.py files it on the board (founder decision, 2026-12-22, WB
+  MAIN-STAYS-GREEN). Once a fix is out, uv reports it and main goes red.
 * merge request: the target branch's lockfile at the merge base is audited too. An advisory
   that is also present there was not introduced by this MR, so it is a warning (exit 3,
   which the job allows as a failure) that names the advisories; one the MR adds fails (exit
@@ -58,6 +60,15 @@ def findings(report: dict) -> set[tuple[str, str]]:
     for s in report.get("adverse_statuses", []):
         keys.add((s.get("dependency", {}).get("name", "?"), f"status:{s.get('status', '?')}"))
     return keys
+
+
+def unfixed(report: dict) -> set[tuple[str, str]]:
+    """Advisories no release fixes yet. Every entry for the pair must say so; unknown counts as fixed."""
+    fixes: dict[tuple[str, str], bool] = {}
+    for v in report.get("vulnerabilities", []):
+        key = (v.get("dependency", {}).get("name", "?"), v.get("id", "?"))
+        fixes[key] = fixes.get(key, False) or v.get("fix_versions") != []
+    return {key for key, fixed in fixes.items() if not fixed}
 
 
 def distrust(code: int, report: dict) -> str | None:
@@ -126,8 +137,11 @@ def main(argv=None) -> int:
     if head:
         print(json.dumps(report, indent=2))
     base = None
+    waiting = set()
     if not a.base:
-        result, introduced, existing = (1 if head else 0), head, set()
+        waiting = head & unfixed(report)
+        introduced, existing = head - waiting, set()
+        result = 1 if introduced else WARN if waiting else 0
     else:
         base = base_findings(a.base) if head else set()
         if head and base is not None and deps_changed(a.base):
@@ -142,8 +156,12 @@ def main(argv=None) -> int:
         print(f"NEW      {pkg}: {vid}")
     for pkg, vid in sorted(existing):
         print(f"EXISTING {pkg}: {vid}  (already on the target branch; dependency-update owns it)")
+    for pkg, vid in sorted(waiting):
+        print(f"UNFIXED  {pkg}: {vid}  (no fixed version yet)")
     if result == 0:
         print(f"uv audit: no known vulnerabilities in {report['summary'].get('audited_packages', '?')} packages")
+    elif result == WARN and waiting:
+        print("uv audit: nothing above has a fixed version yet, so main is not blocked (warning).")
     elif result == WARN:
         print("uv audit: every advisory above is already on the target branch, so this MR is not blocked (warning).")
     elif a.base and base is None:
