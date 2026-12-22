@@ -384,13 +384,18 @@ def test_settings_groups_account_security_and_organisation_in_cards(browser, app
         page.goto("/core/settings")
         expect(page.get_by_role("heading", name="Settings", exact=True)).to_be_visible()
         # Plan 2.5: sites and people are Settings tabs now, not cards in an Organisation category.
+        # AI assistants joined the row in !720.
         # GL-P07 A1 (!597): Sites shows only for a business with the multi_site subscription.
         row = page.get_by_role("tablist", name="Settings pages")
-        expect(row.get_by_role("tab")).to_have_text(["Account", "People", "Integrations", "Task settings"])
+        expect(row.get_by_role("tab")).to_have_text(
+            ["Account", "People", "Integrations", "AI assistants", "Task settings"]
+        )
         FeatureSubscriptionRepository(db).grant(UUID(workspace_user["org_id"]), "multi_site")
         db.commit()
         page.reload()
-        expect(row.get_by_role("tab")).to_have_text(["Account", "People", "Sites", "Integrations", "Task settings"])
+        expect(row.get_by_role("tab")).to_have_text(
+            ["Account", "People", "Sites", "Integrations", "AI assistants", "Task settings"]
+        )
         expect(row.get_by_role("tab", name="Sites", exact=True)).to_have_attribute("href", "/core/sites")
         expect(row.get_by_role("tab", name="People", exact=True)).to_have_attribute("href", "/core/people")
         headings = page.locator(".settings-overview .workspace-card h2").all_inner_texts()
@@ -403,7 +408,7 @@ def test_settings_groups_account_security_and_organisation_in_cards(browser, app
         # One category at a time, under the Settings tab row.
         categories = page.get_by_role("navigation", name="Account sections", exact=True)
         expect(categories.get_by_role("link")).to_have_text(
-            ["Profile", "Security and sign-in", "Preferences", "Your records"]
+            ["Profile", "Security and sign-in", "Preferences", "Your records", "Close account"]
         )
         expect(page.locator("[data-settings-group]:visible")).to_have_count(1)
         account = page.locator('[data-settings-group="account"]').bounding_box()
@@ -445,7 +450,10 @@ def sales_history(workspace_user, db):
                     invoice_type="ACCREC",
                     status="AUTHORISED",
                     date=today - timedelta(days=age),
-                    total=1000 * (14 - index),
+                    # Sales figures are ex GST (!825), so the ranking reads sub_total, never total.
+                    sub_total=1000 * (14 - index),
+                    total_tax=150 * (14 - index),
+                    total=1150 * (14 - index),
                 )
             )
     task_only = XeroContact(
