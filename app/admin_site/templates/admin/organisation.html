@@ -160,6 +160,8 @@
     <p class="workspace-caption">Automatic invoices are switched off: Biz-E's own organisation is not set in the configuration.</p>
     {% elif not billing.ready %}
     <p class="workspace-caption">Invoices can't be made yet: fill in the invoice details in Biz-E's own organisation (Sales settings).</p>
+    {% elif billing.missed %}
+    <p class="workspace-caption" role="alert"><strong>No invoice was made on {{ billing.row.next_invoice_on.strftime('%-d %B %Y') }}.</strong> The hourly run retries by itself. If this stays, look for billing_invoice_failed in the worker's log, or choose a new date.</p>
     {% else %}
     <p class="workspace-caption">Each invoice is made automatically on the next invoice date, for the period ahead. Clear the date to stop.</p>
     {% endif %}

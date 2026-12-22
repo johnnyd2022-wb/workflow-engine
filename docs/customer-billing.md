@@ -23,10 +23,14 @@ logo. While the ID is empty nobody is invoiced. The staff page says when either 
 - A period is invoiced once: `org_billing_invoices` is keyed on customer and period, and the invoice, its number
   and the next date are saved in one transaction.
 - Missed runs are caught up, up to three periods. Further behind than that is treated as a wrong date: nothing is
-  made and `billing_too_far_behind` is logged.
+  made and `billing_invoice_failed` (`TooFarBehindError`) is logged. The staff page shows when a date has passed
+  with no invoice.
 - Due date: the issuer's default due days, else the 20th of the following month.
-- A suspended customer isn't billed for periods that start while suspended. A closing one waits, and carries on
-  if the account is reopened.
+- While a customer is suspended its next invoice date waits. When it is active again, a new period starts within
+  a day and is invoiced then. Nothing is refunded for a period already invoiced. A closing customer keeps its date, and
+  carries on from it if the account is reopened.
+- A period whose invoice was voided isn't invoiced again automatically: make the replacement by hand in Biz-E's own
+  organisation, for the same contact, and the customer sees it.
 - Payments are marked by hand on the invoice in Biz-E's own organisation, as for any Biz-E invoice.
 - A customer only ever reads the invoices of its own contact there (`service._linked_invoices`). No request can
   set that contact.

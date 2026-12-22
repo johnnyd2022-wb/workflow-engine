@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from uuid import uuid4
@@ -197,8 +197,43 @@ def test_a_closed_or_suspended_customer_is_not_invoiced(world, db, status):
     result = issue.issue_due(db, DAY)
     assert (result.issued, result.failed) == ([], [])
     kept = service.get_billing(db, world.a).next_invoice_on
-    # Closing waits in case it is reopened; a suspended month isn't charged for later.
-    assert kept == (DAY if status == OrganisationStatus.CLOSING else date(2027, 2, 28))
+    # Closing waits in case it is reopened; suspended time isn't charged for later.
+    assert kept == (DAY if status == OrganisationStatus.CLOSING else DAY + timedelta(days=1))
+
+
+def _set_status(db, org_id, status):
+    with unscoped():
+        db.query(Organisation).filter(Organisation.id == org_id).update({"status": status})
+    db.commit()
+
+
+@pytest.mark.parametrize("days", [1, 45])
+def test_a_suspension_costs_only_the_days_it_lasted_even_on_a_yearly_plan(world, db, days):
+    """Review of !902: a one-day suspension on the invoice day used to skip the whole year's fee."""
+    service.set_plan(
+        db, world.a, plan_name="Compliance", price=Decimal("3000"), period="year", next_invoice_on=DAY, today=DAY
+    )
+    _set_status(db, world.a, OrganisationStatus.SUSPENDED)
+    for day in range(days):
+        assert issue.issue_due(db, DAY + timedelta(days=day)).issued == []
+    _set_status(db, world.a, OrganisationStatus.ACTIVE)
+    back = DAY + timedelta(days=days)
+    assert len(issue.issue_due(db, back).issued) == 1
+    db.rollback()
+    with unscoped():
+        [record] = db.query(OrgBillingInvoice).filter(OrgBillingInvoice.org_id == world.a).all()
+        assert record.period_start == back
+    assert service.get_billing(db, world.a).next_invoice_on == back.replace(year=back.year + 1)
+
+
+def test_a_long_suspension_first_seen_late_waits_and_is_not_a_failure(world, db):
+    _plan(db, world.a)
+    _set_status(db, world.a, OrganisationStatus.SUSPENDED)
+    late = DAY + timedelta(days=200)
+    result = issue.issue_due(db, late)
+    assert (result.issued, result.failed) == ([], [])
+    _set_status(db, world.a, OrganisationStatus.ACTIVE)
+    assert len(issue.issue_due(db, late + timedelta(days=1)).issued) == 1
 
 
 def test_nothing_is_invoiced_without_a_date_or_an_issuer(world, db, monkeypatch):

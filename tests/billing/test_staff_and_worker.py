@@ -125,3 +125,14 @@ def test_the_periods_do_not_overlap(world, db):
         (date(2027, 2, 28), date(2027, 3, 30)),
         (date(2027, 3, 31), date(2027, 4, 29)),
     ]
+
+
+def test_staff_see_when_a_date_passed_with_no_invoice(world, db, staff):
+    _plan(db, world.a)
+    row = service.locked_billing(db, world.a)
+    row.next_invoice_on = date(2020, 1, 31)
+    db.commit()
+    assert b"No invoice was made on 31 January 2020" in staff.get(f"/organisations/{world.a}").data
+    row.next_invoice_on = service.nz_today()  # today's run may still be to come
+    db.commit()
+    assert b"No invoice was made" not in staff.get(f"/organisations/{world.a}").data

@@ -297,8 +297,17 @@ def billing_view(db: Session, org_id) -> dict:
             and details.gst_registered is not None
             and (not details.gst_registered or (details.gst_number or "").strip())
         )
+    row = billing.get_billing(db, org.id)
     return {
-        "row": billing.get_billing(db, org.id),
+        "row": row,
+        # The hourly run should have moved this date on: something stopped it, and only its log says what.
+        "missed": bool(
+            ready
+            and org.status == OrganisationStatus.ACTIVE
+            and row is not None
+            and row.next_invoice_on is not None
+            and row.next_invoice_on < billing.nz_today()
+        ),
         "plans": PLANS,
         "invoices": billing.list_invoices(db, org.id),
         "is_issuer": issuer == org.id,

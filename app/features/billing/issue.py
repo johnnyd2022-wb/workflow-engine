@@ -5,7 +5,8 @@ transaction makes the invoice in Biz-E's own organisation, numbers it, records t
 date on: a crash leaves all of it or none, and ``org_billing_invoices``' key refuses a second invoice for a
 period. Invoices are for the period ahead. A run that was missed is caught up, one invoice for each period.
 
-- Suspended: not billed for the periods that start while it is, since nobody can use the account.
+- Suspended: the next date waits, a day at a time, so nothing is charged for the time nobody can use the
+  account. The first run after it is active again starts a new period from that day.
 - Closing: waits. If it is reopened, billing carries on from the same date.
 """
 
@@ -21,7 +22,7 @@ from sqlalchemy.orm import Session
 from app.core.db.models.organisation import Organisation, OrganisationStatus
 from app.core.security.tenant_scope import tenant_scope, unscoped
 from app.features.billing.models import OrgBilling, OrgBillingInvoice
-from app.features.billing.service import get_billing, issuer_org_id, locked_billing, nz_today
+from app.features.billing.service import issuer_org_id, locked_billing, nz_today
 from app.observability import get_logger
 
 logger = get_logger(__name__)
@@ -84,6 +85,17 @@ def _contact(db: Session, issuer: UUID, org: Organisation, row: OrgBilling):
     return contact
 
 
+class TooFarBehindError(Exception):
+    """The next invoice date is so old that it is probably wrong."""
+
+
+def _periods_behind(row: OrgBilling, today: date) -> int:
+    behind, start = 0, row.next_invoice_on
+    while start <= today:
+        behind, start = behind + 1, next_period(start, row.period, row.billing_day)
+    return behind
+
+
 def _issue_one(db: Session, issuer: UUID, org_id: UUID, today: date) -> UUID | None:
     """One period for one customer, committed. None when there is nothing (more) to do."""
     from app.features.crm.services.bize_invoices import BizeInvoiceService
@@ -95,13 +107,15 @@ def _issue_one(db: Session, issuer: UUID, org_id: UUID, today: date) -> UUID | N
     if start is None or start > today or org.status == OrganisationStatus.CLOSING:
         db.rollback()
         return None
-    following = next_period(start, row.period, row.billing_day)
     if org.status != OrganisationStatus.ACTIVE:
-        while row.next_invoice_on <= today:
-            row.next_invoice_on = next_period(row.next_invoice_on, row.period, row.billing_day)
+        row.next_invoice_on = today + timedelta(days=1)
+        row.billing_day = row.next_invoice_on.day
         db.commit()
-        logger.info("billing_skipped_not_active", org_id=str(org_id), next_invoice_on=row.next_invoice_on.isoformat())
+        logger.info("billing_waits_not_active", org_id=str(org_id), next_invoice_on=row.next_invoice_on.isoformat())
         return None
+    if _periods_behind(row, today) > MAX_CATCH_UP:
+        raise TooFarBehindError
+    following = next_period(start, row.period, row.billing_day)
 
     record = OrgBillingInvoice(org_id=org_id, period_start=start, period_end=following - timedelta(days=1))
     with tenant_scope(org_id):
@@ -139,14 +153,6 @@ def _issue_one(db: Session, issuer: UUID, org_id: UUID, today: date) -> UUID | N
     return invoice_id
 
 
-def _periods_behind(db: Session, org_id: UUID, today: date) -> int:
-    row, behind = get_billing(db, org_id), 0
-    start = row.next_invoice_on
-    while start is not None and start <= today:
-        behind, start = behind + 1, next_period(start, row.period, row.billing_day)
-    return behind
-
-
 def issue_due(db: Session, today: date | None = None) -> RunResult:
     """Every invoice due by ``today`` (New Zealand's date). One customer's failure never stops the rest."""
     result = RunResult()
@@ -165,10 +171,6 @@ def issue_due(db: Session, today: date | None = None) -> RunResult:
     db.rollback()
     for org_id in due:
         try:
-            if _periods_behind(db, org_id, today) > MAX_CATCH_UP:
-                logger.error("billing_too_far_behind", org_id=str(org_id))
-                result.failed.append(org_id)
-                continue
             while (invoice_id := _issue_one(db, issuer, org_id, today)) is not None:
                 result.issued.append(invoice_id)
         except Exception as exc:  # noqa: BLE001 -- nothing of this customer's invoice was kept; the next run retries
