@@ -20,8 +20,10 @@ from the list fails the run.
 """
 
 import re
+import time
 
 import pytest
+from playwright.sync_api import Error as PlaywrightError
 
 from app.ui.page_registry import PAGES
 from tests.e2e.conftest import PageProbe
@@ -140,6 +142,19 @@ def _same_page(full, other, how):
     )
 
 
+def _becomes_the_same_page(page, full, how, timeout=15):
+    """``_same_page``, given time to load. Back reloads the page after the browser already calls the old one
+    idle, so one look after a fixed pause failed on a busy CI runner. Whatever still differs at the end fails."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return _same_page(full, page.evaluate(_SNAPSHOT_JS), how)
+        except (AssertionError, PlaywrightError):  # PlaywrightError: the page was replaced while we looked
+            if time.monotonic() > deadline:
+                raise
+        page.wait_for_timeout(250)
+
+
 @pytest.mark.parametrize("path", list(_params()))
 def test_boosted_click_renders_the_same_page_as_a_full_load(logged_in_page, path):
     """Reached once, reached again (its scripts run a second time in the same window), and
@@ -155,18 +170,18 @@ def test_boosted_click_renders_the_same_page_as_a_full_load(logged_in_page, path
     _settle(page)
     before = len(_errors(page))
     _boost(page, path)
-    _same_page(full, page.evaluate(_SNAPSHOT_JS), "first boosted visit")
+    _becomes_the_same_page(page, full, "first boosted visit")
 
     # A second visit catches what a first cannot: a run-once flag on window, a top-level
     # const declared again, a component reading state the last visit left behind.
     _boost(page, "/core/dashboard")
     _boost(page, path)
-    _same_page(full, page.evaluate(_SNAPSHOT_JS), "second boosted visit")
+    _becomes_the_same_page(page, full, "second boosted visit")
 
     _boost(page, "/core/settings")
     page.go_back()
     _settle(page)
-    _same_page(full, page.evaluate(_SNAPSHOT_JS), "back after a boosted visit")
+    _becomes_the_same_page(page, full, "back after a boosted visit")
 
     unexpected = sorted({e for e in _errors(page)[before:] if e not in full_errors})
     assert not unexpected, "console errors only after boosted navigation:\n  - " + "\n  - ".join(unexpected)
