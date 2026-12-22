@@ -422,7 +422,9 @@ def test_customer_portal_passkey_with_strict_csp(browser, passkey_url, person):
         page.get_by_label("Password").fill(PASSWORD)
         page.get_by_role("button", name="Sign in", exact=True).click()
         page.locator("summary").click()
-        with page.expect_response("**/portal/api/passkeys/register") as registered:
+        # Adding a passkey reloads the page. Wait for that: a Sign out clicked on the old page raced the reload,
+        # which then replaced the sign-in page with the signed-in one (failed in CI on !879).
+        with page.expect_navigation(), page.expect_response("**/portal/api/passkeys/register") as registered:
             page.get_by_role("button", name="Add a passkey").click()
         assert registered.value.ok
         page.get_by_role("button", name="Sign out").click()
