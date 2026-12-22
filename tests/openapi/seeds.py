@@ -41,6 +41,10 @@ class Showcase:
     ids: dict = field(default_factory=dict)
     token_headers: dict = field(default_factory=dict)
 
+    def __post_init__(self):
+        # Read now: a request closes the session, and the admin cannot be re-read after that.
+        self.admin_email = self.admin.email
+
     def _client(self):
         client = self.app.test_client()
         client.environ_base["wsgi.url_scheme"] = "https"
@@ -54,7 +58,7 @@ class Showcase:
 
     @property
     def session_client(self):
-        return login(self.app, self.admin.email)
+        return login(self.app, self.admin_email)
 
 
 SEEDS: dict[str, Callable[[Showcase], Call]] = {
