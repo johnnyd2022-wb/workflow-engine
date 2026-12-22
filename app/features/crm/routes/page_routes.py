@@ -1,6 +1,6 @@
 """CRM page routes — serve HTML SPA pages."""
 
-from flask import Blueprint, abort, g, render_template
+from flask import Blueprint, abort, g, make_response, render_template
 
 from app.core.security.permissions import requires_auth
 from app.observability import get_logger
@@ -62,7 +62,23 @@ def crm_configuration():
         and has_permission(getattr(g, "current_user", None), "costs.view", "costs.manage")
         and org_has_feature(db_session, UUID(str(g.org_id)), "costing")
     )
-    return render_template("crm/configuration.html", active_page="crm", show_purchase_rules=show_rules)
+    # Invoice details (SALES-NX-PRINT): for an org that issues invoices in Biz-E, or has set them up.
+    show_invoice_details = False
+    if getattr(g, "org_id", None):
+        from app.features.crm.models.sales_invoice import SalesInvoiceSettings
+        from app.features.crm.services.bize_invoices import issues_in_bize
+
+        org_id = UUID(str(g.org_id))
+        session = db_session()
+        show_invoice_details = issues_in_bize(session, org_id) or (
+            session.query(SalesInvoiceSettings.id).filter(SalesInvoiceSettings.org_id == org_id).first() is not None
+        )
+    return render_template(
+        "crm/configuration.html",
+        active_page="crm",
+        show_purchase_rules=show_rules,
+        show_invoice_details=show_invoice_details,
+    )
 
 
 @page_bp.route("/crm/matching", methods=["GET"])
@@ -81,3 +97,42 @@ def crm_excise():
     if not nz_alcohol_active(db_session(), getattr(g, "org_id", None)):
         abort(404)
     return render_template("crm/excise.html", active_page="crm", crm_heading="Excise")
+
+
+@page_bp.route("/crm/invoices/<invoice_id>/print", methods=["GET"])
+@requires_auth
+def print_invoice(invoice_id: str):
+    """A Biz-E invoice as a printable A4 page (SALES-NX-PRINT): the same document as its PDF."""
+    from uuid import UUID
+
+    from app.core.db import db_session
+    from app.features.crm.services.bize_invoices import InvoiceNotFoundError
+    from app.features.crm.services.invoice_document import build_invoice_document, money_with_symbol
+
+    try:
+        invoice_uuid = UUID(invoice_id)
+    except ValueError:
+        abort(404)
+    session = db_session()
+    try:
+        document = build_invoice_document(session, UUID(str(g.org_id)), invoice_uuid)
+    except InvoiceNotFoundError:
+        abort(404)
+    from app.features.crm.models.xero_invoice import XeroInvoice
+
+    contact_id = (
+        session.query(XeroInvoice.contact_id)
+        .filter(XeroInvoice.org_id == UUID(str(g.org_id)), XeroInvoice.id == invoice_uuid)
+        .scalar()
+    )
+    response = make_response(
+        render_template(
+            "crm/invoice_print.html",
+            doc=document,
+            invoice_id=str(invoice_uuid),
+            back_url=f"/crm/customers/{contact_id}" if contact_id else "/crm/customers",
+            money=money_with_symbol,
+        )
+    )
+    response.headers["Cache-Control"] = "private, no-store"
+    return response

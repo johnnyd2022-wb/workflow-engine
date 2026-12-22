@@ -793,13 +793,88 @@ def delete_invoice_item(item_id: str):
     return _invoice_item_call(action)
 
 
+@api_bp.route("/api/crm/invoice-settings/logo", methods=["GET"])
+@requires_auth
+def get_invoice_logo():
+    """The org's invoice logo, served as the type its bytes were sniffed as (never guessed again)."""
+    from app.features.crm.services.bize_invoices import BizeInvoiceService
+
+    settings = BizeInvoiceService(db_session()).settings(UUID(g.org_id))
+    if settings is None or not settings.logo or settings.logo_mime not in {"image/png", "image/jpeg"}:
+        return jsonify({"error": "No logo"}), 404
+    response = send_file(BytesIO(settings.logo), mimetype=settings.logo_mime, max_age=0)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Content-Disposition"] = "inline"
+    return response
+
+
+@api_bp.route("/api/crm/invoice-settings/logo", methods=["PUT"])
+@requires_auth
+def upload_invoice_logo():
+    """AC15: PNG or JPEG, 512 KB at most, judged by its bytes. Sent as multipart field ``logo``."""
+    from app.features.crm.services.bize_invoices import LOGO_MAX_BYTES, serialise_settings, set_logo
+
+    # Refuse an oversized body before parsing it; the multipart wrapper adds a little on top.
+    if request.content_length is not None and request.content_length > LOGO_MAX_BYTES + 16 * 1024:
+        return jsonify({"error": "The logo must be 512 KB or smaller"}), 413
+    upload = request.files.get("logo")
+    if upload is None:
+        return jsonify({"error": "Choose a PNG or JPEG file for the logo"}), 400
+    content = upload.stream.read(LOGO_MAX_BYTES + 1)
+    org_id = UUID(g.org_id)
+    return _bize_invoice_call(lambda svc: {"settings": serialise_settings(set_logo(svc.db, org_id, content))})
+
+
+@api_bp.route("/api/crm/invoice-settings/logo", methods=["DELETE"])
+@requires_auth
+def delete_invoice_logo():
+    from app.features.crm.services.bize_invoices import clear_logo, serialise_settings
+
+    org_id = UUID(g.org_id)
+    return _bize_invoice_call(lambda svc: {"settings": serialise_settings(clear_logo(svc.db, org_id))})
+
+
+def _bize_invoice_pdf(invoice_uuid: UUID, org_id: UUID, inline: bool):
+    """A Biz-E invoice's PDF, drawn here (SALES-NX-PRINT); None when it isn't one of this org's."""
+    from app.features.crm.services.bize_invoices import BizeInvoiceService, InvoiceNotFoundError
+    from app.features.crm.services.invoice_document import build_invoice_document
+    from app.features.crm.services.invoice_pdf import render_invoice_pdf
+
+    session = db_session()
+    try:
+        document = build_invoice_document(session, org_id, invoice_uuid)
+    except InvoiceNotFoundError:
+        return None
+    settings = BizeInvoiceService(session).settings(org_id)
+    pdf = render_invoice_pdf(document, settings.logo if settings is not None and document.has_logo else None)
+    response = send_file(
+        BytesIO(pdf), mimetype="application/pdf", as_attachment=not inline, download_name=document.filename
+    )
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
 @api_bp.route("/api/crm/invoices/<invoice_id>/pdf", methods=["GET"])
 @requires_auth
 def get_invoice_pdf(invoice_id: str):
+    invoice_uuid = _invoice_uuid(invoice_id)
+    if invoice_uuid is None:
+        return jsonify({"error": "Invoice not found"}), 404
     org_id = UUID(g.org_id)
     inline = str(request.args.get("inline") or "").strip().lower() in {"1", "true", "yes"}
+    local = _bize_invoice_pdf(invoice_uuid, org_id, inline)
+    if local is not None:
+        return local
+    from app.features.crm.models.xero_invoice import XeroInvoice
+
+    exists = (
+        db_session().query(XeroInvoice.id).filter(XeroInvoice.org_id == org_id, XeroInvoice.id == invoice_uuid).first()
+    )
+    if exists is None:  # AC9: another org's invoice is not found, never "bad request"
+        return jsonify({"error": "Invoice not found"}), 404
     try:
-        pdf_bytes, filename = _crm_service().get_invoice_pdf(UUID(invoice_id), org_id)
+        pdf_bytes, filename = _crm_service().get_invoice_pdf(invoice_uuid, org_id)
     except Exception as e:  # noqa: BLE001 - every Xero failure gets an answer the page can show
         return _xero_failure(e, "invoice_pdf")
     return send_file(
@@ -813,9 +888,12 @@ def get_invoice_pdf(invoice_id: str):
 @api_bp.route("/api/crm/invoices/<invoice_id>/view-url", methods=["GET"])
 @requires_auth
 def get_invoice_view_url(invoice_id: str):
+    invoice_uuid = _invoice_uuid(invoice_id)
+    if invoice_uuid is None:
+        return jsonify({"error": "Invoice not found"}), 404
     org_id = UUID(g.org_id)
     try:
-        view_url = _crm_service().get_invoice_view_url(UUID(invoice_id), org_id)
+        view_url = _crm_service().get_invoice_view_url(invoice_uuid, org_id)
     except Exception as e:  # noqa: BLE001 - every Xero failure gets an answer the page can show
         return _xero_failure(e, "invoice_view_url")
     return jsonify({"view_url": view_url}), 200

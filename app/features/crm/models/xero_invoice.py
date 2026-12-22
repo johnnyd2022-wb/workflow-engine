@@ -4,6 +4,7 @@ import uuid
 
 from sqlalchemy import (
     TIMESTAMP,
+    Boolean,
     CheckConstraint,
     Column,
     Date,
@@ -52,6 +53,10 @@ class XeroInvoice(TenantScoped, Base):
     authorised_at = Column(TIMESTAMP(timezone=True), nullable=True)
     authorised_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     voided_at = Column(TIMESTAMP(timezone=True), nullable=True)
+    # The issuer's GST registration and number as they were when the invoice was approved, so a
+    # reprint says what the issued invoice said. NULL until approved (and on Xero invoices).
+    issuer_gst_registered = Column(Boolean, nullable=True)
+    issuer_gst_number = Column(String(20), nullable=True)
     # Marked paid by hand (founder decision 4); the invoice is read-only after.
     paid_marked_at = Column(TIMESTAMP(timezone=True), nullable=True)
     paid_marked_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
