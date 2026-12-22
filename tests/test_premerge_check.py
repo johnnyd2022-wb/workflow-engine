@@ -134,6 +134,7 @@ def test_a_terraform_file_moved_away_still_counts(tmp_path):
     archive.mkdir()
     premerge.git("init", "-q", cwd=tmp_path)
     (stack / "old.tf").write_text("old\n" * 20)
+    (stack / "kept.tf").write_text("kept\n")
     base = commit("base")
     (stack / "old.tf").rename(archive / "old.tf")
     head = commit("the MR moves it")
