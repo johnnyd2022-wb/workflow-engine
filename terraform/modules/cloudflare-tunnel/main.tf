@@ -93,7 +93,7 @@ resource "cloudflare_zero_trust_access_identity_provider" "email_code" {
   lifecycle {
     precondition {
       condition     = length(local.accept_any_login) == 0
-      error_message = "These Access applications accept every login method, so they would accept the emailed code too: ${join(", ", local.accept_any_login)}. In the Cloudflare dashboard, set each to Google only."
+      error_message = "These Access applications accept every login method, so they would accept the emailed code too: ${join(", ", local.accept_any_login)}. Set allowed_idps to Google on each: in terraform/cloudflare/whistlebird.tf if it is there, otherwise in the Cloudflare dashboard."
     }
   }
 }
