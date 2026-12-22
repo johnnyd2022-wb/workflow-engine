@@ -333,7 +333,15 @@ class XeroInvoiceRepository:
             q = q.filter(XeroInvoiceLineItem.description == description)
         if item_code:
             q = q.filter(XeroInvoiceLineItem.item_code == item_code)
-        row = q.order_by(XeroInvoice.date.desc().nulls_last(), XeroInvoice.updated_at.desc().nulls_last()).first()
+        # The newest invoice, then its first matching line in the order it lists them: one product at two
+        # prices on one invoice always suggests the same one (wb SALES-LAST-PRICE-TIE).
+        row = q.order_by(
+            XeroInvoice.date.desc().nulls_last(),
+            XeroInvoice.updated_at.desc().nulls_last(),
+            XeroInvoice.id.desc(),
+            XeroInvoiceLineItem.created_at.asc(),
+            XeroInvoiceLineItem.id.asc(),
+        ).first()
         if not row:
             return None
         return {

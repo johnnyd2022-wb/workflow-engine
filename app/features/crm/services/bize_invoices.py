@@ -84,12 +84,13 @@ class InvoiceConflictError(InvoiceError):
 
 @contextmanager
 def _returns_conflict():
-    """A return recorded after this action's own check (another connection) is a 409, not a 500."""
-    from app.features.crm.services.sales_traceability_service import ReturnedSaleLineError
+    """A return recorded, or a sale line re-matched, after this action's own check (another
+    connection) is a 409, not a 500."""
+    from app.features.crm.services.sales_traceability_service import ReturnedSaleLineError, SaleLinesChangedError
 
     try:
         yield
-    except ReturnedSaleLineError as exc:
+    except (ReturnedSaleLineError, SaleLinesChangedError) as exc:
         raise InvoiceConflictError(str(exc)) from None
 
 
@@ -568,7 +569,7 @@ class BizeInvoiceService:
         approved invoice the lines whose product or quantity changed, and lines removed, give their
         stock back and are matched again, under the org's sync lock as approving is. Editing an approved
         invoice moves stock, so it needs ``can_approve`` (founder, 2026-12-22)."""
-        from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
+        from app.features.crm.services.sales_traceability_service import SalesTraceabilityService, require_held
 
         self._invoice(org_id, invoice_id)
         approved = self._invoice(org_id, invoice_id).status == "AUTHORISED"
@@ -619,6 +620,8 @@ class BizeInvoiceService:
             invoice.issuer_gst_registered, invoice.issuer_gst_number = issued_gst_registration(
                 invoice, self.lines(org_id, invoice.id), self.settings(org_id)
             )
+        if approved and redated and "line_items" not in data:
+            self._lock_sale_lines(invoice)
         if "line_items" in data:
             before = {row.xero_line_item_id for row in self.lines(org_id, invoice.id)}
             lines = self._parse_lines(org_id, data.get("line_items"), invoice)
@@ -632,9 +635,13 @@ class BizeInvoiceService:
                         "A customer return is recorded against a line you changed. Its product and "
                         "quantity can't change, and it can't be removed."
                     )
+                # Every sale line this edit may undo, before any batch moves (wb SALES-NX-LOCK-ORDER):
+                # a new date can undo any line of the invoice, not only the ones changed.
+                held = self._lock_sale_lines(invoice, None if redated else changed)
                 with _returns_conflict():
                     for key in sorted(changed):
                         existing = traceability._line_allocations(org_id, invoice.xero_invoice_id, key)
+                        require_held(existing, held)
                         traceability._reverse_allocations(existing, invoice=invoice)
             self._write_lines(invoice, lines)
             if approved:
@@ -681,6 +688,19 @@ class BizeInvoiceService:
             or (stored[line.id].tax_type or NO_GST) != line.tax_type
             for line in lines
         )
+
+    def _lock_sale_lines(self, invoice: XeroInvoice, keys: set[str] | None = None) -> set[UUID]:
+        """Lock the sale lines of these lines (all of the invoice's with None), in id order, before any
+        stock moves. Every writer takes sale lines, then batches (wb XERO-VOID-AFTER-RETURN); locking a
+        later line after an earlier line's batch can deadlock with a return being recorded."""
+        from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
+
+        if keys is None:
+            keys = {row.xero_line_item_id for row in self.lines(invoice.org_id, invoice.id)}
+        with _returns_conflict():
+            return SalesTraceabilityService(self.db).lock_invoice_lines(
+                invoice.org_id, {(invoice.xero_invoice_id, key) for key in keys}
+            )
 
     def _changed_keys(self, invoice: XeroInvoice, lines: list[_Line]) -> set[str]:
         """Keys of stored lines that ``lines`` removes or changes the product or quantity of."""
