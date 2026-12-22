@@ -114,6 +114,7 @@ schemas:
             tax_type: {type: [string, "null"], description: "On a Biz-E line GST15 adds 15% GST and NONE adds none; a Xero line keeps Xero's tax type."}
             tax_amount: {type: [number, "null"]}
             product_mapping_id: {type: [string, "null"], description: "The Biz-E product the line sells; null for free text."}
+            invoice_item_id: {type: [string, "null"], description: "The invoice item the line was picked from, if any."}
             discount_rate: {type: [number, "null"]}
             tracking: {type: [array, object, "null"]}
   BizeInvoiceWrite:
@@ -135,6 +136,7 @@ schemas:
             unit_amount: {type: [number, string], description: "Ex GST, up to 4 decimal places."}
             gst: {type: boolean, description: "true adds 15% GST; false adds none. Left out, a kept line keeps its GST and a new line adds GST."}
             product_mapping_id: {type: [string, "null"], format: uuid, description: "The product whose stock the line takes; omit for a free-text line."}
+            invoice_item_id: {type: string, format: uuid, description: "Pick the line from an invoice item: a new line takes the item's description, price, GST and product for what it leaves out; a kept line still naming its item keeps what it was saved with."}
   MatchingSummary:
     type: object
     description: What stock matching did when the invoice was approved or edited (counts by outcome; empty for a draft).
@@ -160,6 +162,35 @@ schemas:
       default_due_days: {type: [integer, "null"]}
       has_logo: {type: boolean}
       ready_to_approve: {type: boolean, description: "A legal name and a GST answer (and number when registered) are set."}
+  InvoiceItem:
+    type: object
+    description: A line a Biz-E invoice can pick (founder decision 5). Lines already on invoices keep what they were written with.
+    required: [id, code, description, unit_price, gst, archived, invoice_count]
+    properties:
+      id: {type: string, format: uuid}
+      code: {type: string, description: "Unique in the organisation, case ignored."}
+      description: {type: string}
+      unit_price: {type: string, description: "Ex GST, as a decimal string to the cent or more places."}
+      gst: {type: boolean, description: "true adds 15% GST."}
+      product_mapping_id: {type: [string, "null"], description: "The Biz-E product whose stock a line takes; null for none."}
+      product_name: {type: [string, "null"]}
+      archived: {type: boolean, description: "An archived item stays on its lines but no new line can pick it."}
+      archived_at: {type: [string, "null"]}
+      invoice_count: {type: integer, description: "Invoices with a line picked from it."}
+  InvoiceItemWrite:
+    type: object
+    properties:
+      code: {type: string}
+      description: {type: string}
+      unit_price: {type: [string, number], description: "Ex GST, up to 4 decimal places."}
+      gst: {type: boolean}
+      product:
+        type: [object, "null"]
+        description: "{product_mapping_id} for an active product, {source_output_id} for a final product (its mapping is made if it has none), or null for no product."
+        properties:
+          product_mapping_id: {type: string, format: uuid}
+          source_output_id: {type: string, format: uuid}
+      archived: {type: boolean, description: "Edit only: archive (true) or restore (false)."}
 operations:
   crm_crm_api_get_org_invoices:
     summary: List sales invoices
@@ -420,6 +451,119 @@ operations:
     errors: [400, 409]
     response:
       description: The saved settings.
+      schema:
+        type: object
+        required: [settings]
+        properties:
+          settings: {$ref: "#/components/schemas/InvoiceSettings"}
+    x-bize:
+      kind: record
+  crm_crm_api_list_invoice_items:
+    summary: List invoice items
+    description: The items Biz-E invoice lines can pick from Sales settings, by code. Archived items only with include_archived.
+    parameters:
+      - name: include_archived
+        in: query
+        description: 1 to list archived items too.
+        schema: {type: string, enum: ["0", "1", "true", "false"]}
+    response:
+      description: The items.
+      schema:
+        type: object
+        required: [items]
+        properties:
+          items:
+            type: array
+            items: {$ref: "#/components/schemas/InvoiceItem"}
+    x-bize:
+      kind: list
+  crm_crm_api_create_invoice_item:
+    summary: Create an invoice item
+    description: Add an item to Sales settings. Needs sales.manage. A code already used in the organisation is a 409. Send an Idempotency-Key header.
+    request_body:
+      required: true
+      schema: {$ref: "#/components/schemas/InvoiceItemWrite"}
+    errors: [400, 409]
+    response:
+      status: 201
+      description: The new item.
+      schema:
+        type: object
+        required: [item]
+        properties:
+          item: {$ref: "#/components/schemas/InvoiceItem"}
+    x-bize:
+      kind: record
+  crm_crm_api_update_invoice_item:
+    summary: Edit an invoice item
+    description: Change an item's fields, or archive or restore it. Invoices already written keep their lines as they were. Needs sales.manage.
+    request_body:
+      required: true
+      schema: {$ref: "#/components/schemas/InvoiceItemWrite"}
+    errors: [400, 404, 409]
+    response:
+      description: The saved item.
+      schema:
+        type: object
+        required: [item]
+        properties:
+          item: {$ref: "#/components/schemas/InvoiceItem"}
+    x-bize:
+      kind: record
+  crm_crm_api_delete_invoice_item:
+    summary: Delete an invoice item
+    description: Delete an item no invoice uses; an item on an invoice is archived instead. Needs sales.manage.
+    errors: [404]
+    response:
+      description: Whether it was deleted or archived; item is the archived item, or null once deleted.
+      schema:
+        type: object
+        required: [deleted, archived, item]
+        properties:
+          deleted: {type: boolean}
+          archived: {type: boolean}
+          item:
+            oneOf:
+              - {$ref: "#/components/schemas/InvoiceItem"}
+              - {type: "null"}
+    x-bize:
+      kind: record
+  crm_crm_api_get_invoice_logo:
+    summary: Get the invoice logo
+    description: The PNG or JPEG printed at the top of this organisation's Biz-E invoices, served as the type its bytes were checked as.
+    errors: [404]
+    response:
+      media_type: image/*
+      description: The logo, served as image/png or image/jpeg (whichever its bytes were checked as), never cached.
+      schema: {type: string, format: binary}
+    x-bize:
+      kind: record
+  crm_crm_api_upload_invoice_logo:
+    summary: Upload the invoice logo
+    description: Replace the logo on Biz-E invoices. PNG or JPEG, 512 KB at most, judged by its bytes, sent as the multipart field logo.
+    request_body:
+      required: true
+      media_type: multipart/form-data
+      schema:
+        type: object
+        required: [logo]
+        properties:
+          logo: {type: string, contentMediaType: application/octet-stream, description: "A PNG or JPEG file."}
+    errors: [400, 413]
+    response:
+      description: The settings with has_logo true.
+      schema:
+        type: object
+        required: [settings]
+        properties:
+          settings: {$ref: "#/components/schemas/InvoiceSettings"}
+    x-bize:
+      kind: record
+  crm_crm_api_delete_invoice_logo:
+    summary: Remove the invoice logo
+    description: Biz-E invoices print without a logo from now on.
+    response:
+      description: The settings with has_logo false.
       schema:
         type: object
         required: [settings]

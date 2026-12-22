@@ -64,7 +64,7 @@ PERMISSIONS: dict[str, str] = {
     # matching mode decides whether waiting sales take stock, so it also needs inventory.adjust
     # (checked in the traceability-config route).
     "sales.manage": (
-        "Connect Xero and sync, map products, configure sales traceability "
+        "Connect Xero and sync, map products, set up invoice items, configure sales traceability "
         "(a sync applies authorised sales to stock; changing the matching mode also needs inventory.adjust)"
     ),
     # Live cost (roadmap 8.1, spec .agents/specs/live-cogs.md). Entering a price changes no
@@ -489,6 +489,19 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("crm.crm_api.mark_invoice_paid", None, "sales.record"),
     ("crm.crm_api.get_invoice_settings", _READ, "sales.view"),
     ("crm.crm_api.update_invoice_settings", None, "sales.manage"),
+    # Invoice items (decision 5): anyone who sees Sales can read them (the invoice form picks lines
+    # from them); setting them up is sales.manage.
+    ("crm.crm_api.list_invoice_items", _READ, "sales.view"),
+    ("crm.crm_api.create_invoice_item", None, "sales.manage"),
+    ("crm.crm_api.update_invoice_item", None, "sales.manage"),
+    ("crm.crm_api.delete_invoice_item", None, "sales.manage"),
+    # Print and PDF (SALES-NX-PRINT): anyone who can see sales can print; the logo is a setting.
+    ("crm.crm_pages.print_invoice", _READ, "sales.view"),
+    ("crm.crm_api.get_invoice_pdf", _READ, "sales.view"),
+    ("crm.crm_api.get_invoice_view_url", _READ, "sales.view"),
+    ("crm.crm_api.get_invoice_logo", _READ, "sales.view"),
+    ("crm.crm_api.upload_invoice_logo", None, "sales.manage"),
+    ("crm.crm_api.delete_invoice_logo", None, "sales.manage"),
     ("tastings.*", _READ, "sales.view"),
     ("tastings.*", None, "sales.record"),
     ("crm.*", _READ, "sales.view"),

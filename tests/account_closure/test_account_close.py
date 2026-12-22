@@ -373,6 +373,50 @@ def test_ac7_a_closing_admin_can_only_reopen_read_status_or_export(world, db):
     assert admin.get("/api/core/export/records.zip").status_code == 200
 
 
+def test_suspending_as_the_account_closes_leaves_the_closure_alone(world, db):
+    from app.core.db import SessionLocal
+
+    with unscoped():
+        stale = db.get(Organisation, world.org_id)
+    assert stale.status == OrganisationStatus.ACTIVE  # what staff read just before the customer closed it
+    with SessionLocal() as other, unscoped():
+        other.query(Organisation).filter(Organisation.id == world.org_id).update({"status": OrganisationStatus.CLOSING})
+        other.commit()
+    with pytest.raises(ops.AdminOperationError, match="closing"):
+        ops.set_organisation_status(db, world.org_id, OrganisationStatus.SUSPENDED, actor="test")
+    db.rollback()
+    assert _status(db, world.org_id) == OrganisationStatus.CLOSING
+
+
+@pytest.mark.parametrize("who", ["admin", "member"])
+def test_closing_during_the_second_factor_lets_only_an_admin_finish(world, db, who):
+    user, secret = getattr(world, who), world.secret
+    if who == "member":
+        secret = pyotp.random_base32()
+        user.totp_secret, user.two_factor_enabled = secret, True
+        db.commit()
+    waiting = _client(world.app)
+    started = waiting.post("/auth/login", json={"email": user.email, "password": PASSWORD})
+    assert started.get_json().get("requires_2fa"), started.data
+    with unscoped():
+        db.query(Organisation).filter(Organisation.id == world.org_id).update({"status": OrganisationStatus.CLOSING})
+    now = datetime.now(UTC)
+    db.add(
+        OrgClosure(
+            org_id=world.org_id,
+            status="closing",
+            closed_by_user_id=world.admin.id,
+            closed_at=now,
+            grace_until=now + timedelta(days=30),
+        )
+    )
+    db.commit()
+
+    finished = waiting.post("/auth/verify-2fa", json={"token": pyotp.TOTP(secret).now()})
+    assert finished.status_code == (200 if who == "admin" else 401), finished.data
+    assert waiting.get("/api/core/processes").status_code == (403 if who == "admin" else 401)
+
+
 # --- AC8, AC9: reopen, the grace period, closing twice ---------------------------------------------------
 
 

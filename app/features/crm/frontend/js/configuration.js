@@ -11,6 +11,35 @@ function summariseSync(xero) {
   };
 }
 
+// Product names a person can tell apart: two mappings for one product (a bottle and a case of 6)
+// get what differs added. Mirrors invoice_items.product_labels on the server.
+function productLabels(mappings) {
+  const groups = {};
+  mappings.forEach((m) => {
+    const key = (m.biz_e_product_name || '').trim().toLowerCase();
+    (groups[key] = groups[key] || []).push(m);
+  });
+  const labels = {};
+  Object.values(groups).forEach((group) => {
+    group.forEach((m) => {
+      let label = (m.biz_e_product_name || '').trim();
+      if (group.length > 1) {
+        const units = Number(m.units_per_line || 1);
+        const sameUnits = group.filter((o) => Number(o.units_per_line || 1) === units).length;
+        let extra = units > 1 ? `${units} per line` : 'single';
+        if (sameUnits > 1) extra += `, matches “${m.xero_description_pattern}”`;
+        label = `${label} (${extra})`;
+      }
+      labels[m.id] = label;
+    });
+  });
+  return labels;
+}
+
+function emptyItemDraft() {
+  return { id: null, original_code: '', code: '', description: '', unit_price: '', gst: true, product_key: '', invoice_count: 0 };
+}
+
 function crmConfiguration() {
   return {
     loading: true,
@@ -52,6 +81,7 @@ function crmConfiguration() {
     // Each settings section edits its own draft and saves only itself, so one section's Save can
     // never carry another section's unsaved edits (all three used to send the whole form).
     draft: {
+      invoice: {},
       matching: { mode: 'fifo', review_days: 7, strict: true },
       customers: { sync: false },
       revenue: { target: '', obfuscate: false },
@@ -63,7 +93,31 @@ function crmConfiguration() {
     editing: {},
     showMappingDialog: false,
 
+    // Invoice items (spec sales_without_xero, decision 5).
+    items: [],
+    itemsFailed: false,
+    itemQuery: '',
+    showArchived: false,
+    showItemDialog: false,
+    showDeleteItemModal: false,
+    itemDraft: emptyItemDraft(),
+    itemOriginal: null,
+    itemError: null,
+    itemNote: '',
+    savingItem: false,
+    deletingItem: false,
+    restoringId: null,
+
+    // Invoice details (SALES-NX-PRINT): shown only for an org that issues invoices in Biz-E.
+    invoiceEnabled: false,
+    invoiceLoaded: false,
+    invoiceSettings: {},
+    logoBusy: false,
+    logoError: '',
+    logoVersion: 0,
+
     async init() {
+      this.invoiceEnabled = this.$el.dataset.invoiceDetails === 'true';
       this.loading = true;
       this.error = null;
       this.loadFailed = false;
@@ -111,15 +165,123 @@ function crmConfiguration() {
       } finally {
         this.loading = false;
       }
-      await this.loadContactSync();
+      await Promise.all([this.loadContactSync(), this.loadItems()]);
       this.resetDraft('customers');
+      if (this.invoiceEnabled) await this.loadInvoiceSettings();
+    },
+
+    // --- invoice details --------------------------------------------------------------------
+
+    async loadInvoiceSettings() {
+      try {
+        const data = await CRMAPI.getInvoiceSettings();
+        this.invoiceSettings = (data && data.settings) || {};
+        this.invoiceLoaded = true;
+        this.resetDraft('invoice');
+      } catch (e) {
+        this.sectionError = { ...this.sectionError, invoice: e.message || 'Invoice details could not load.' };
+      }
+    },
+
+    get logoUrl() {
+      return `/api/crm/invoice-settings/logo?v=${this.logoVersion}`;
+    },
+
+    get nextInvoiceNumber() {
+      const draft = this.draft.invoice || {};
+      const next = Number(draft.next_number);
+      if (!Number.isInteger(next) || next < 1) return this.invoiceSettings.next_invoice_number || '';
+      return `${draft.number_prefix || ''}${String(next).padStart(4, '0')}`;
+    },
+
+    invoicePayload() {
+      const d = this.draft.invoice;
+      const saved = this.invoiceSettings;
+      const body = {
+        legal_name: d.legal_name || null,
+        trading_name: d.trading_name || null,
+        address: d.address || null,
+        email: d.email || null,
+        phone: d.phone || null,
+        payment_instructions: d.payment_instructions || null,
+        footer_note: d.footer_note || null,
+        default_due_days: d.default_due_days === '' || d.default_due_days == null ? null : Number(d.default_due_days),
+      };
+      if (d.gst === 'yes' || d.gst === 'no') body.gst_registered = d.gst === 'yes';
+      body.gst_number = d.gst === 'yes' ? (d.gst_number || null) : null;
+      // Numbering is sent only when it changed: once an invoice is approved it can't.
+      if ((d.number_prefix || '') !== (saved.number_prefix || '')) body.number_prefix = d.number_prefix || '';
+      if (Number(d.next_number) !== Number(saved.next_number)) body.next_number = Number(d.next_number);
+      return body;
+    },
+
+    async saveInvoiceSettings() {
+      try {
+        const data = await CRMAPI.updateInvoiceSettings(this.invoicePayload());
+        this.invoiceSettings = (data && data.settings) || this.invoiceSettings;
+        return true;
+      } catch (e) {
+        this.error = e.message || 'Could not save the invoice details.';
+        return false;
+      }
+    },
+
+    async uploadLogo(event) {
+      const input = event.target;
+      const file = input.files && input.files[0];
+      if (!file) return;
+      this.logoError = '';
+      if (file.size > 512 * 1024) {
+        this.logoError = 'The logo must be 512 KB or smaller.';
+        input.value = '';
+        return;
+      }
+      this.logoBusy = true;
+      try {
+        const data = await CRMAPI.uploadInvoiceLogo(file);
+        this.invoiceSettings = { ...this.invoiceSettings, ...((data && data.settings) || {}) };
+        this.logoVersion += 1;
+      } catch (e) {
+        this.logoError = e.message || 'The logo could not be uploaded.';
+      } finally {
+        this.logoBusy = false;
+        input.value = '';
+      }
+    },
+
+    async removeLogo() {
+      this.logoBusy = true;
+      this.logoError = '';
+      try {
+        const data = await CRMAPI.deleteInvoiceLogo();
+        this.invoiceSettings = { ...this.invoiceSettings, ...((data && data.settings) || {}), has_logo: false };
+      } catch (e) {
+        this.logoError = e.message || 'The logo could not be removed.';
+      } finally {
+        this.logoBusy = false;
+      }
     },
 
     // --- sections -------------------------------------------------------------------------
 
     savedValues(name) {
       const t = this.traceConfig;
+      const inv = this.invoiceSettings || {};
       return {
+        invoice: {
+          legal_name: inv.legal_name || '',
+          trading_name: inv.trading_name || '',
+          gst: inv.gst_registered === true ? 'yes' : (inv.gst_registered === false ? 'no' : ''),
+          gst_number: inv.gst_number || '',
+          address: inv.address || '',
+          email: inv.email || '',
+          phone: inv.phone || '',
+          payment_instructions: inv.payment_instructions || '',
+          footer_note: inv.footer_note || '',
+          default_due_days: inv.default_due_days == null ? '' : inv.default_due_days,
+          number_prefix: inv.number_prefix || '',
+          next_number: inv.next_number == null ? 1 : inv.next_number,
+        },
         matching: { mode: t.mode, review_days: Number(t.review_days), strict: t.strict },
         customers: { sync: this.contactSync.sync_contacts_to_xero === true },
         revenue: { target: t.revenue_baseline_target_mtd, obfuscate: t.obfuscate_sales_figures === true },
@@ -138,11 +300,12 @@ function crmConfiguration() {
     },
 
     get dirtySections() {
-      return ['matching', 'customers', 'revenue', 'tasks'].filter((name) => this.isDirty(name));
+      const names = this.invoiceLoaded ? ['invoice', 'matching', 'customers', 'revenue', 'tasks'] : ['matching', 'customers', 'revenue', 'tasks'];
+      return names.filter((name) => this.isDirty(name));
     },
 
     get dirtyWords() {
-      const names = { matching: 'matching', customers: 'customers', revenue: 'revenue', tasks: 'tasks' };
+      const names = { invoice: 'invoice details', matching: 'matching', customers: 'customers', revenue: 'revenue', tasks: 'tasks' };
       const list = this.dirtySections.map((name) => names[name]);
       if (list.length <= 1) return list.join('');
       return `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`;
@@ -155,7 +318,9 @@ function crmConfiguration() {
       this.note = { ...this.note, [name]: '' };
       const draft = this.draft[name];
       let ok;
-      if (name === 'customers') {
+      if (name === 'invoice') {
+        ok = await this.saveInvoiceSettings();
+      } else if (name === 'customers') {
         ok = await this.saveContactSyncDefault(draft.sync === true);
       } else {
         const overrides = {
@@ -460,6 +625,179 @@ function crmConfiguration() {
         this.error = e.message || 'Failed to delete mapping.';
       } finally {
         this.deletingMapping = false;
+      }
+    },
+
+    // --- invoice items -----------------------------------------------------------------------
+
+    async loadItems() {
+      this.itemsFailed = false;
+      try {
+        const data = await CRMAPI.getInvoiceItems(true);
+        this.items = data?.items || [];
+      } catch (_) {
+        this.itemsFailed = true;
+      }
+    },
+
+    get activeItems() {
+      return this.items.filter((item) => !item.archived);
+    },
+
+    get archivedItems() {
+      return this.items.filter((item) => item.archived);
+    },
+
+    get shownItems() {
+      const q = this.itemQuery.trim().toLowerCase();
+      if (!q) return this.activeItems;
+      return this.activeItems.filter((item) => `${item.code} ${item.description} ${item.product_name || ''}`.toLowerCase().includes(q));
+    },
+
+    money(value) {
+      const n = Number(value);
+      if (!Number.isFinite(n)) return '';
+      const places = String(value).includes('.') ? Math.max(2, String(value).split('.')[1].length) : 2;
+      return `$${n.toLocaleString('en-NZ', { minimumFractionDigits: 2, maximumFractionDigits: places })}`;
+    },
+
+    invoiceWords(count) {
+      return `${count} invoice${count === 1 ? '' : 's'}`;
+    },
+
+    // Products to pick: the org's active products ("m:<id>"), then final products with no product
+    // mapping yet ("o:<output id>"; saving makes one).
+    get mappedProducts() {
+      const active = this.mappings.filter((m) => m.is_active !== false);
+      const labels = productLabels(active);
+      return active
+        .map((m) => ({ key: `m:${m.id}`, label: labels[m.id] }))
+        .sort((a, b) => a.label.localeCompare(b.label));
+    },
+
+    get unmappedProducts() {
+      const mapped = new Set(this.mappings.filter((m) => m.is_active !== false && m.biz_e_source_output_id).map((m) => m.biz_e_source_output_id));
+      const rows = this.finalProducts.filter((p) => p.source_output_id && !mapped.has(p.source_output_id));
+      const seen = new Set();
+      const unique = rows.filter((p) => (seen.has(p.source_output_id) ? false : seen.add(p.source_output_id)));
+      const counts = {};
+      unique.forEach((p) => { const k = p.name.toLowerCase(); counts[k] = (counts[k] || 0) + 1; });
+      return unique
+        .map((p) => ({
+          key: `o:${p.source_output_id}`,
+          label: counts[p.name.toLowerCase()] > 1 && p.source_step_name ? `${p.name} (${p.source_step_name})` : p.name,
+        }))
+        .sort((a, b) => a.label.localeCompare(b.label));
+    },
+
+    get itemDraftComplete() {
+      const d = this.itemDraft;
+      return String(d.code).trim() !== '' && String(d.description).trim() !== '' && String(d.unit_price).trim() !== '' && Number(d.unit_price) >= 0;
+    },
+
+    openItemDialog(item = null) {
+      this.itemError = null;
+      this.itemNote = '';
+      this.itemDraft = item
+        ? {
+          id: item.id,
+          original_code: item.code,
+          code: item.code,
+          description: item.description,
+          unit_price: item.unit_price,
+          gst: item.gst,
+          product_key: item.product_mapping_id ? `m:${item.product_mapping_id}` : '',
+          invoice_count: item.invoice_count || 0,
+        }
+        : emptyItemDraft();
+      this.itemOriginal = { ...this.itemDraft };
+      this.showItemDialog = true;
+      this.$nextTick(() => document.getElementById(item ? 'ss-item-description' : 'ss-item-code')?.focus());
+    },
+
+    closeItemDialog() {
+      if (this.savingItem) return;
+      this.showItemDialog = false;
+    },
+
+    productPayload(key) {
+      if (!key) return null;
+      const [kind, id] = [key.slice(0, 1), key.slice(2)];
+      return kind === 'm' ? { product_mapping_id: id } : { source_output_id: id };
+    },
+
+    async saveItem() {
+      if (this.savingItem || !this.itemDraftComplete) return;
+      this.savingItem = true;
+      this.itemError = null;
+      const d = this.itemDraft;
+      const body = {
+        code: String(d.code).trim(),
+        description: String(d.description).trim(),
+        unit_price: String(d.unit_price).trim(),
+        gst: d.gst === true,
+      };
+      // On an edit, the product goes only when it changed: an item keeps a product since turned off.
+      if (!d.id || d.product_key !== this.itemOriginal.product_key) body.product = this.productPayload(d.product_key);
+      try {
+        const { item } = d.id ? await CRMAPI.updateInvoiceItem(d.id, body) : await CRMAPI.createInvoiceItem(body);
+        const others = this.items.filter((i) => i.id !== item.id);
+        this.items = [...others, item].sort((a, b) => a.code.toLowerCase().localeCompare(b.code.toLowerCase()));
+        if (body.product && body.product.source_output_id) {
+          // A product mapping was made for it: show it with the others.
+          const mappings = await CRMAPI.getProductMappings().catch(() => null);
+          if (mappings?.product_mappings) this.mappings = mappings.product_mappings;
+        }
+        this.showItemDialog = false;
+        this.itemNote = d.id ? `Saved ${item.code}.` : `Added ${item.code}.`;
+      } catch (e) {
+        this.itemError = e.message || 'Could not save the item.';
+      } finally {
+        this.savingItem = false;
+      }
+    },
+
+    openDeleteItemModal() {
+      this.showDeleteItemModal = true;
+    },
+
+    closeDeleteItemModal() {
+      if (this.deletingItem) return;
+      this.showDeleteItemModal = false;
+    },
+
+    async confirmDeleteItem() {
+      const d = this.itemDraft;
+      if (!d.id || this.deletingItem) return;
+      this.deletingItem = true;
+      try {
+        const result = await CRMAPI.deleteInvoiceItem(d.id);
+        this.items = result.archived
+          ? this.items.map((i) => (i.id === d.id ? result.item : i))
+          : this.items.filter((i) => i.id !== d.id);
+        this.showDeleteItemModal = false;
+        this.showItemDialog = false;
+        this.itemNote = result.archived ? `Archived ${d.original_code}.` : `Deleted ${d.original_code}.`;
+      } catch (e) {
+        this.showDeleteItemModal = false;
+        this.itemError = e.message || 'Could not remove the item.';
+      } finally {
+        this.deletingItem = false;
+      }
+    },
+
+    async restoreItem(item) {
+      if (this.restoringId) return;
+      this.restoringId = item.id;
+      this.itemNote = '';
+      try {
+        const { item: restored } = await CRMAPI.updateInvoiceItem(item.id, { archived: false });
+        this.items = this.items.map((i) => (i.id === item.id ? restored : i));
+        this.itemNote = `Restored ${restored.code}.`;
+      } catch (e) {
+        this.itemNote = e.message || 'Could not restore the item.';
+      } finally {
+        this.restoringId = null;
       }
     },
 
