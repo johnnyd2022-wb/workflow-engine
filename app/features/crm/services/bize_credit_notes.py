@@ -59,6 +59,7 @@ from app.features.crm.services.bize_invoices import (
     _decimal,
     _text,
     _uuid,
+    issued_gst_registration,
     line_amounts,
     money,
 )
@@ -116,7 +117,7 @@ class _CreditLine:
     unit_amount: Decimal
     tax_type: str
     product_mapping_id: UUID | None
-    gst: bool = False  # what was chosen; ``tax_type`` is what the org's GST registration allows
+    gst: bool = False  # what was chosen; ``tax_type`` is what the invoice's GST registration allows
 
 
 GST_CHOICES = "gst_chosen"  # raw_fields key: {line_key: bool}, the GST each line was asked for
@@ -182,6 +183,16 @@ class BizeCreditNoteService:
         if lock:
             query = query.with_for_update().populate_existing()
         return query.one_or_none()
+
+    def _charged_gst(self, invoice: XeroInvoice) -> bool:
+        """Whether this invoice was issued under a GST registration (wb SALES-NX-CREDIT-GST). A credit
+        gives back GST exactly when its invoice could charge it, whatever the settings say now."""
+        lines = (
+            self.db.query(XeroInvoiceLineItem)
+            .filter(XeroInvoiceLineItem.org_id == invoice.org_id, XeroInvoiceLineItem.invoice_id == invoice.id)
+            .all()
+        )
+        return issued_gst_registration(invoice, lines, self._settings(invoice.org_id))[0]
 
     @staticmethod
     def _creditable(invoice: XeroInvoice) -> None:
@@ -255,8 +266,7 @@ class BizeCreditNoteService:
             raise InvoiceError("At least one line item is required")
         if len(rows) > MAX_LINES:
             raise InvoiceError(f"A credit note can have at most {MAX_LINES} lines")
-        settings = self._settings(invoice.org_id)
-        registered = None if settings is None else settings.gst_registered
+        registered = self._charged_gst(invoice)
         products = self._invoice_products(invoice)
         out: list[_CreditLine] = []
         for idx, row in enumerate(rows):
@@ -292,7 +302,7 @@ class BizeCreditNoteService:
                 gst = product[2] != NO_GST if product is not None else True
             if not isinstance(gst, bool):
                 raise InvoiceError(f"line_items[{idx}].gst must be true or false")
-            tax_type = GST if gst and registered is not False else NO_GST  # F3
+            tax_type = GST if gst and registered else NO_GST  # F3
             if sum(line_amounts(quantity, unit_amount, GST)) > MAX_LINE_TOTAL:
                 raise InvoiceError(f"line_items[{idx}]: quantity times unit price is too large")
             out.append(_CreditLine(description, quantity, unit_amount, tax_type, mapping_id, gst))
@@ -382,8 +392,8 @@ class BizeCreditNoteService:
                 )
             )
         self.db.flush()
-        # The choice is kept apart from the tax worked out now: approving re-applies it to the GST
-        # registration as it is then, so a choice made while unregistered isn't lost (!852 review).
+        # The choice is kept apart from the tax worked out now, and approving applies it again
+        # (!852 review).
         note.raw_fields = {**(note.raw_fields or {}), GST_CHOICES: chosen}
         self._set_totals(note)
 
@@ -564,14 +574,15 @@ class BizeCreditNoteService:
                     + "; ".join(stale)
                     + ". Edit the draft and save it again, then approve."
                 )
-            # Freeze totals against the settings as they are now (F3: no GST unless registered),
-            # applying each line's own GST choice, which a change of registration never erased.
+            # Freeze totals against the registration the invoice was issued under (F3: no GST unless
+            # registered then), applying each line's own GST choice.
+            registered = self._charged_gst(invoice)
             chosen = (note.raw_fields or {}).get(GST_CHOICES) or {}
             for row in rows:
                 wanted = chosen.get(row.line_key)
                 if wanted is None:
                     wanted = (row.tax_type or NO_GST) != NO_GST
-                row.tax_type = GST if wanted and settings.gst_registered else NO_GST
+                row.tax_type = GST if wanted and registered else NO_GST
                 amount, tax = line_amounts(
                     Decimal(str(row.quantity)), Decimal(str(row.unit_amount)), row.tax_type or NO_GST
                 )
