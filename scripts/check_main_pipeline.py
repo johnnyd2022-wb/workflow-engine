@@ -9,6 +9,11 @@ main mid-pipeline is not main red. When the newest main commit's pipeline is sti
 the newest commit whose main pipeline has finished, and that one decides. Before this, every
 merge request whose pipeline started while main was building failed here and needed a whole
 new pipeline (docs: .agents/reports/ci/pipeline-health-2026-11.md).
+
+A cancelled pipeline is passed over the same way, but only behind a newer one that is still to
+finish: scripts/main_queue.py cancels queued pipelines the newest one covers. With nothing newer
+to decide, a cancelled pipeline still blocks. Cancelling a failing main pipeline by hand while a
+newer one is queued therefore hides that failure until the newer one finishes.
 """
 
 import json
@@ -21,8 +26,10 @@ from urllib.parse import quote, urlsplit
 FIX_LABEL = "fixes-main"
 # Statuses that mean "not decided yet". Anything else is a finished verdict.
 IN_PROGRESS = {"created", "waiting_for_resource", "preparing", "pending", "running", "scheduled"}
-# How many first-parent commits to walk back past in-progress or pipeline-less commits.
+# How many first-parent commits to walk back past in-progress or pipeline-less commits, and past those
+# plus the cancelled ones (a busy day leaves many of those in a row).
 MAX_WALK = 10
+MAX_COMMITS = 60
 
 
 class GateError(Exception):
@@ -80,7 +87,9 @@ def main() -> int:
     base_path = parsed.path.rstrip("/")
 
     ref = target
-    for step in range(MAX_WALK + 1):
+    undecided = 0
+    newer_to_come = False
+    for step in range(MAX_COMMITS):
         try:
             commit = _commit(server_host, parsed.port, base_path, project_id, ref, job_token)
         except GateError as exc:
@@ -96,13 +105,19 @@ def main() -> int:
             if step:
                 print(f"{target} head is still building; its newest finished pipeline is green, so this gate passes.")
             return 0
-        if status is not None and status not in IN_PROGRESS:
+        if status in IN_PROGRESS:
+            newer_to_come = True
+        elif status is not None and not (status == "canceled" and newer_to_come):
             return _blocked(target)
+        if status != "canceled":
+            undecided += 1
+            if undecided > MAX_WALK:
+                break
         parents = commit.get("parent_ids") or []
         if not parents:
             break
         ref = parents[0]
-    print(f"No finished {target} pipeline in the last {MAX_WALK + 1} commits.", file=sys.stderr)
+    print(f"No finished {target} pipeline in the last {step + 1} commits.", file=sys.stderr)
     return _blocked(target)
 
 

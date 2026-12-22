@@ -142,7 +142,6 @@ def test_main_mid_pipeline_is_judged_by_the_newest_finished_pipeline(monkeypatch
 @pytest.mark.parametrize("head", ["running", None])
 def test_main_mid_pipeline_after_a_red_pipeline_still_blocks(monkeypatch, head):
     assert _walk(monkeypatch, [head, "failed", "success"])[0] == 1
-    assert _walk(monkeypatch, [head, "running", "canceled", "success"])[0] == 1
     assert _walk(monkeypatch, [head, "failed"], "fixes-main")[0] == 0
 
 
@@ -157,3 +156,24 @@ def test_walk_is_bounded_and_fails_closed(monkeypatch):
     code, requested = _walk(monkeypatch, chain)
     assert code == 1
     assert len(requested) == check_main_pipeline.MAX_WALK + 1
+
+
+def test_pipelines_a_newer_queued_one_covers_are_passed_over(monkeypatch):
+    """What scripts/main_queue.py leaves behind: the newest finished pipeline still decides."""
+    covered = ["waiting_for_resource", "canceled", "canceled", "running"]
+    assert _walk(monkeypatch, [*covered, "success"])[0] == 0
+    assert _walk(monkeypatch, [*covered, "failed", "success"])[0] == 1
+    assert _walk(monkeypatch, [*covered, "skipped", "success"])[0] == 1
+    many = ["running"] + ["canceled"] * (check_main_pipeline.MAX_WALK + 5)
+    assert _walk(monkeypatch, [*many, "success"])[0] == 0
+
+
+def test_a_cancelled_pipeline_with_nothing_newer_to_decide_blocks(monkeypatch):
+    assert _walk(monkeypatch, ["canceled", "success"])[0] == 1
+    assert _walk(monkeypatch, [None, "canceled", "success"])[0] == 1
+
+
+def test_the_walk_past_cancelled_pipelines_is_bounded(monkeypatch):
+    code, requested = _walk(monkeypatch, ["running"] + ["canceled"] * 100 + ["success"])
+    assert code == 1
+    assert len(requested) == check_main_pipeline.MAX_COMMITS
