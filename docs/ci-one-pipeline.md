@@ -51,6 +51,20 @@ every two minutes. It leaves alone:
 don't see a cancelled pipeline's changes. They already ran on those changes, and had to pass, in
 each merge request.
 
+`main_green` passes over a cancelled main pipeline while a newer one is still to finish, so the
+newest finished one decides (`scripts/check_main_pipeline.py`).
+
+A cancelled pipeline also leaves out, for its commit:
+
+- the `test-<sha>` and `prod-<sha>` images. Deploy the commit of a pipeline that ran.
+- the CI image, if its inputs changed and then changed again in a newer merge. Set `CI_IMAGE_TAG`
+  only to a tag that `ci_image_build` says it built.
+- a performance and a test-impact sample.
+
+Don't cancel the newest queued pipeline by hand: the ones it covered are already cancelled. If you
+do, start a new pipeline on main. Retrying an old main pipeline while a newer one is queued has no
+effect: the retry is cancelled.
+
 When a pipeline that covers several merges fails, any of them can be the cause:
 `journalctl --user -u main-queue` lists what each one covered.
 

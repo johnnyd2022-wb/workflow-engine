@@ -27,7 +27,8 @@ class GitLab:
                 self.runs[self.starts - 1]["status"] = "running"
             return listed
         if path.startswith("repository/commits?"):
-            sha = int(re.search(r"\.\.sha(\d+)&path=services/pulse", path)[1])
+            before, sha = map(int, re.search(r"=sha(\d+)\.\.sha(\d+)&path=services/pulse", path).groups())
+            assert before == sha - 1, "must cover the whole merge"
             return [{"id": "c"}] if sha in self.pulse else []
         if path.startswith("repository/merge_base?"):
             older, newer = re.findall(r"sha(\d+)", path)
@@ -52,7 +53,7 @@ def gitlab(monkeypatch):
     return start
 
 
-W = queue.QUEUED
+W = "waiting_for_resource"
 
 
 def test_only_the_newest_queued_run_is_left_and_a_started_one_is_never_touched(gitlab):
@@ -103,6 +104,17 @@ def test_dry_run_only_says_what_it_would_do(gitlab, capsys):
     queue.main(["--dry-run"])
     assert fake.cancelled == []
     assert "would cancel 2" in capsys.readouterr().out
+
+
+def test_glab_sends_the_method(monkeypatch):
+    sent = []
+
+    class Done:
+        stdout = "{}"
+
+    monkeypatch.setattr(queue.subprocess, "run", lambda command, **_: sent.append(command) or Done)
+    queue.glab("pipelines/1/cancel", method="POST")
+    assert sent == [["glab", "api", "-X", "POST", f"{queue.PROJECT}/pipelines/1/cancel"]]
 
 
 def test_every_path_main_checks_only_when_changed_is_known():

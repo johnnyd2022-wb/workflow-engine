@@ -63,8 +63,9 @@ def main(argv: list[str]) -> int:
         if reason:
             print(f"kept {run['id']} ({run['sha'][:8]}): {reason}")
             continue
-        # Read again: it may have started, or the newest may have been cancelled, since the list was read.
-        if any(glab(f"pipelines/{r['id']}")["status"] != QUEUED for r in (run, newest)):
+        # Read again: the newest may have been cancelled, or this one may have started, since the list was read.
+        # This one last, because cancelling also stops a pipeline that is running.
+        if any(glab(f"pipelines/{r['id']}")["status"] != QUEUED for r in (newest, run)):
             print(f"kept {run['id']} ({run['sha'][:8]}): the queue moved")
             continue
         if not dry:
