@@ -105,7 +105,9 @@ def terraform_files(ref: str, cwd: Path) -> dict[str, str]:
 
 def stale_plan(tree: Path, main: str, head: str) -> str | None:
     """Call after ``join``. The MR's plan was made from its own files, so the joined ones must be the same."""
-    if not any(map(PLANNED.fullmatch, git("diff", "--name-only", f"{main}...{head}", cwd=tree).splitlines())):
+    if not any(
+        map(PLANNED.fullmatch, git("diff", "--name-only", "--no-renames", f"{main}...{head}", cwd=tree).splitlines())
+    ):
         return None  # no plan ran
     planned = terraform_files(head, tree)
     joined = terraform_files(git("write-tree", cwd=tree), tree)

@@ -122,6 +122,28 @@ def test_the_terraform_files_are_the_ones_the_apply_job_compares():
     assert premerge.terraform_files(ref, premerge.REPO) == ci.config_blobs(Api(), ref)
 
 
+def test_a_terraform_file_moved_away_still_counts(tmp_path):
+    def commit(message):
+        premerge.git("add", "-A", cwd=tmp_path)
+        who = ("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false")
+        premerge.git(*who, "commit", "-qm", message, cwd=tmp_path)
+        return premerge.git("rev-parse", "HEAD", cwd=tmp_path)
+
+    stack, archive = tmp_path / "terraform/cloudflare", tmp_path / "archive"
+    stack.mkdir(parents=True)
+    archive.mkdir()
+    premerge.git("init", "-q", cwd=tmp_path)
+    (stack / "old.tf").write_text("old\n" * 20)
+    base = commit("base")
+    (stack / "old.tf").rename(archive / "old.tf")
+    head = commit("the MR moves it")
+    premerge.git("checkout", "-q", "--detach", base, cwd=tmp_path)
+    (stack / "dns.tf").write_text("dns\n")
+    main = commit("main adds another")
+    assert premerge.join(tmp_path, head) is None
+    assert "dns.tf" in premerge.stale_plan(tmp_path, main, head)
+
+
 def test_a_plan_is_expected_for_every_path_that_runs_one():
     rules = yaml.safe_load((premerge.REPO / "terraform/ci.yml").read_text())
     [changes] = [rule["changes"] for rule in rules["terraform_cloudflare_plan"]["rules"] if "changes" in rule]
