@@ -6,7 +6,7 @@ including ones that never touched a dependency, until a bump merged and each was
 of 33 uv_audit failures from 2026-10-20 to 11-02 were MRs, see
 .agents/reports/ci/pipeline-health-2026-11.md). Now:
 
-* main (no merge-request base): any advisory fails, exactly as before. main is the release
+* main (no merge-request base): any advisory fails, except one in ACCEPTED_UNTIL_FIXED. main is the release
   gate, and Event Factory routes a red main uv_audit to dependency-update.
 * merge request: the target branch's lockfile at the merge base is audited too. An advisory
   that is also present there was not introduced by this MR, so it is a warning (exit 3,
@@ -26,7 +26,17 @@ import tempfile
 from pathlib import Path
 
 WARN = 3
-AUDIT = ["uv", "audit", "--frozen", "--output-format", "json", "--preview-features", "audit-command,json-output"]
+# Advisories the founder has accepted, and only while no fixed version exists: once one does, uv reports
+# the advisory again and main goes red until we upgrade. Adding one needs the founder's sign-off.
+ACCEPTED_UNTIL_FIXED = {
+    # Pillow, moderate: ImageMath division can crash on a crafted image. Nothing here uses ImageMath.
+    # Signed off 2026-12-22 (WB SEC-PILLOW-137940).
+    "GHSA-rr9w-vmjp-9cg9",
+}
+AUDIT = [
+    *("uv", "audit", "--frozen", "--output-format", "json", "--preview-features", "audit-command,json-output"),
+    *(f"--ignore-until-fixed={advisory}" for advisory in sorted(ACCEPTED_UNTIL_FIXED)),
+]
 INPUTS = ("pyproject.toml", "uv.lock")
 
 
