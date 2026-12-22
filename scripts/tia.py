@@ -189,6 +189,12 @@ def _ids(cur, table: str, column: str, values) -> dict[str, int]:
     return dict(cur.fetchall())
 
 
+def failures(results: dict[str, list], exit_status: int) -> int:
+    """How many tests failed. At least 1 when pytest failed outside a test (a crashed worker, a collection
+    error): main_lane.py reads 0 as "this commit passed the full suite"."""
+    return max(sum(outcome == "failed" for outcome, _ in results.values()), int(exit_status != 0))
+
+
 def record(args) -> int:
     from psycopg2.extras import execute_values  # noqa: PLC0415
 
@@ -209,7 +215,7 @@ def record(args) -> int:
     with conn, conn.cursor() as cur:
         test_ids = _ids(cur, "tests", "nodeid", list(results) + [t for t, _ in lines])
         file_ids = _ids(cur, "files", "path", [f for _, f in lines])
-        failed = sum(1 for outcome, _ in results.values() if outcome == "failed")
+        failed = failures(results, args.exit_status)
         cur.execute(
             "INSERT INTO tia.runs (sha, ref, pipeline_id, tests, failed) VALUES (%s, %s, %s, %s, %s) RETURNING id",
             (args.sha, args.ref, args.pipeline_id, len(results), failed),
@@ -490,6 +496,7 @@ def main(argv=None) -> int:
     rec.add_argument("--sha", required=True)
     rec.add_argument("--ref", default="main")
     rec.add_argument("--pipeline-id", type=int)
+    rec.add_argument("--exit-status", type=int, default=0, help="pytest's own exit status")
     rec.add_argument("--root", default=str(ROOT), help="checkout the tests ran in (coverage paths are relative to it)")
     rec.set_defaults(func=record)
     sel = sub.add_parser("select")

@@ -76,7 +76,8 @@ def _run_test_step(tmp_path, targets, *, exits=None):
     """The job's own last script step, with ``uv`` replaced by a recorder. Returns (exit code, pytest runs)."""
     text = (ROOT / "ci" / "pipeline.yml").read_text()
     job = text[text.index("\nrelevant_tests:") : text.index("\n  after_script:", text.index("\nrelevant_tests:"))]
-    step = textwrap.dedent(job[job.rindex("    - |\n") + len("    - |\n") :])
+    head = "    - &targets_run |\n"
+    step = textwrap.dedent(job[job.index(head) + len(head) :])
     (tmp_path / "relevant-pytest-targets").write_text("\n".join(targets) + "\n")
     cases = " ".join(f"{group}) exit {code};;" for group, code in (exits or {}).items())
     stub = tmp_path / "bin" / "uv"

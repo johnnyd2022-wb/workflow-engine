@@ -11,7 +11,8 @@ oldest first.
 ```
 .gitlab-ci.yml (parent)                         ci/pipeline.yml (child: every CI job)
   ci_mr    trigger, resource_group ci-mr   ──►    ruff, relevant_tests, mr_e2e, semgrep-sast, …
-  ci_main  trigger, resource_group ci-main ──►    unit_tests, …, docker_build_publish, deploy_test, …
+  ci_main  trigger, resource_group ci-main ──►    affected_tests, …, docker_build_publish, deploy_test, …
+  ci_main_tests  … group ci-main-tests     ──►    unit_tests, after ci_main (docs/main-fast-lane.md)
   terraform_cloudflare_plan / _apply (terraform/ci.yml, unchanged)
 ```
 
@@ -21,7 +22,7 @@ oldest first.
   "Pipelines must succeed", `main_green` (`scripts/check_main_pipeline.py`) and
   `merge-queue.sh` see the child's result.
 - `ci_mr` takes merge-request pipelines and branch pipelines for branches with no MR yet.
-  `ci_main` takes main: merges (tests → build → `deploy_test`) and schedules (the nightly
+  `ci_main` takes main: merges (affected tests → build → `deploy_test`) and schedules (the nightly
   E2E run and Renovate). A long nightly run therefore holds up a merge's deploy until it ends.
 - A waiting pipeline shows its trigger job as "Waiting for resource: ci-mr".
 - **Superseded MR pipelines leave the queue.** `workflow:auto_cancel:on_new_commit:
@@ -38,9 +39,9 @@ oldest first.
 
 ## When several merges are waiting on main
 
-A main pipeline takes about 35 minutes, so a run of merges can queue for hours. The newest queued
-pipeline holds the code of all the older ones, so `scripts/main_queue.py` cancels the older ones
-every two minutes. It leaves alone:
+A run of merges can queue for a long time. The newest queued pipeline holds the code of all the
+older ones, so `scripts/main_queue.py` cancels the older ones every two minutes. It does the same for
+deployed pipelines that wait for the full suite. In the deploy queue it leaves alone:
 
 - a pipeline that has ever started, a retried one included, and the nightly and Renovate schedules
 - one with a job of its own, such as `terraform_cloudflare_apply`: that job only applies the MR it
@@ -62,7 +63,8 @@ A cancelled pipeline also leaves out, for its commit:
 - a performance and a test-impact sample.
 
 Don't cancel the newest queued pipeline by hand: the ones it covered are already cancelled. If you
-do, start a new pipeline on main.
+do, retry that same pipeline: one started from the web isn't a push pipeline, so `main_green` and
+`main_queue.py` don't see it.
 
 When a pipeline that covers several merges fails, any of them can be the cause:
 `journalctl --user -u main-queue` lists what each one covered.
@@ -120,7 +122,7 @@ its own. So in `ci/pipeline.yml`:
 | `$CI_COMMIT_BEFORE_SHA` | `$BIZE_COMMIT_BEFORE_SHA` |
 | `changes: [paths]` | `changes: {compare_to: $CI_MERGE_REQUEST_DIFF_BASE_SHA, paths: [...]}`. Without `compare_to`, `changes` is always true in a child |
 
-Never give a child job the `ci-mr` or `ci-main` resource group: under `oldest_first` it would
+Never give a child job the `ci-mr`, `ci-main` or `ci-main-tests` resource group: under `oldest_first` it would
 wait on its own parent forever. Terraform stays in the parent because its rules read
 `CI_PIPELINE_SOURCE`.
 
@@ -132,7 +134,8 @@ used them:
 ```bash
 glab api -X PUT "projects/76311154/resource_groups/ci-mr"   -f process_mode=oldest_first
 glab api -X PUT "projects/76311154/resource_groups/ci-main" -f process_mode=oldest_first
-glab api "projects/76311154/resource_groups" | python3 -m json.tool   # check: both oldest_first
+glab api -X PUT "projects/76311154/resource_groups/ci-main-tests" -f process_mode=oldest_first
+glab api "projects/76311154/resource_groups" | python3 -m json.tool   # check: all oldest_first
 ```
 
 "Auto-cancel redundant pipelines" is a project setting (Settings → CI/CD → General pipelines). It

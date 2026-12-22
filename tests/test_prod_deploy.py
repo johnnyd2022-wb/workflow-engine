@@ -33,7 +33,9 @@ if command == "uv":
     rc = int(scenario == "secrets")
     out = "fixture-only-session-key-at-least-32-chars"
 elif command == "python3":
-    if scenario == "secrets":
+    if "check_main_tested.py" in a[0]:
+        rc = int(scenario == "untested")
+    elif scenario == "secrets":
         rc = 1
     else:
         out = "\n".join("export " + k + "=fixture-only" for k in (
@@ -213,6 +215,17 @@ def test_checkout_guard_precedes_secrets_and_docker(deploy, dirty):
     assert deploy.result.returncode != 0
     assert deploy.calls == []
     deploy.assert_old_serving()
+
+
+def test_production_is_refused_until_the_full_suite_has_passed(deploy):
+    """main deploys to test first, so its newest commit may not be fully tested. The test script doesn't ask."""
+    deploy.run("untested")
+    if deploy.kind == "prod":
+        assert deploy.result.returncode != 0
+        assert not any(call[0] == "docker" for call in deploy.calls), deploy.calls
+        deploy.assert_old_serving()
+    else:
+        assert deploy.result.returncode == 0, deploy.result.stderr
 
 
 def test_untracked_files_are_left_in_place_and_excluded_from_build(deploy):

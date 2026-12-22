@@ -12,7 +12,7 @@ This flow decouples them: CI builds and pushes one immutable, SHA-addressed imag
 *that exact image* and never rebuilds. "Ship what was tested" is enforceable because the
 deploy step is a `docker pull <sha>`, not a second build that could silently diverge.
 
-## The pipeline (all `main`-only, after CI's `test`/`security`/`migrations` stages pass)
+## The pipeline (all `main`-only, after main's blocking checks pass, see main-fast-lane.md)
 
 ```
 docker_build_publish          build+push $CI_REGISTRY_IMAGE/app:test-<sha> and :prod-<sha>,

@@ -110,7 +110,10 @@ def test_pushes_to_main_and_merge_requests_still_block():
     for running in (push, mr):
         assert not set(NIGHTLY_JOBS) & set(running)
         assert not any(running[name] for name in ("ruff", "semgrep", "gitleaks", "migration_reversibility", "pulse_go"))
-    assert push["unit_tests"] is False and push["deploy_test"] is False
+    assert push["affected_tests"] is False and push["deploy_test"] is False
+    # The full suite blocks in main's second lane (tests/test_ci_main_lanes.py).
+    lane = {"CI_COMMIT_REF_NAME": "main", "BIZE_PIPELINE_SOURCE": "push", "BIZE_COMMIT_BEFORE_SHA": "a" * 40}
+    assert _pipeline(**lane, BIZE_LANE="tests")["unit_tests"] is False
     assert mr["relevant_tests"] is False and mr["mr_e2e"] is False
 
 

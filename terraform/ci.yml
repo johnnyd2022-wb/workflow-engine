@@ -41,6 +41,7 @@ terraform_cloudflare_plan:
 terraform_cloudflare_apply:
   extends: .terraform_cloudflare
   stage: deploy
+  needs: [ci_main]
   tags: [terraform-apply]
   interruptible: false
   environment:

@@ -11,6 +11,10 @@ after building, before starting the database or taking a backup, and rejects a c
 commit even if that commit is now current main. Treat tracked files as read-only during
 a deployment; Git checking cannot prevent a concurrent editor.
 
+Before any of that it checks that main's pipeline for the commit has passed, full test suite included
+(`scripts/check_main_tested.py`, `docs/main-fast-lane.md`). A merge that has only just reached the
+test site is refused until then.
+
 The deployment is still a **human action**. Nothing in this change deploys production.
 For an isolated checkout, a human can use:
 
