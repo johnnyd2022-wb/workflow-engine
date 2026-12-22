@@ -400,6 +400,12 @@ class XeroSyncService:
                         for key in SYNCED_FIELDS:
                             fields.pop(key, None)
                         name = existing.name
+                    elif existing is not None and existing.xero_kept_fields:
+                        # Edited here while this customer isn't sent to Xero (contact_service).
+                        for key in existing.xero_kept_fields:
+                            fields.pop(key, None)
+                        if "name" in existing.xero_kept_fields:
+                            name = existing.name
                     if existing is not None and existing.source == "bize" and self._is_linked(org_id, existing.id):
                         # Linked by a person: a detail Xero leaves empty doesn't erase the one Biz-E holds.
                         fields = {k: v for k, v in fields.items() if v is not None or k not in ADOPTED}

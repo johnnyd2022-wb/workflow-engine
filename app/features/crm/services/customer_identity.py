@@ -54,6 +54,8 @@ REFERENCES: tuple[tuple[str, str], ...] = (
     ("cca_destinations", "contact_id"),
     ("contract_customers", "crm_contact_id"),
 )
+# Moves on its own (app/features/billing/contacts.py): the row belongs to the billed customer's organisation.
+BILLING = "org_billing"
 
 # What the customer takes from its Xero contact. An empty Xero value never replaces one Biz-E holds.
 ADOPTED = (
@@ -166,7 +168,13 @@ def _match_body(contact: XeroContact, verdict: dict | None) -> dict:
 
 def _rank(item: tuple[XeroContact, dict]) -> tuple:
     contact, verdict = item
-    return (verdict["strength"] != "strong", len(verdict["against"]), -len(verdict["same"]), contact.name.casefold())
+    return (
+        verdict["strength"] != "strong",
+        len(verdict["against"]),
+        -len(verdict["same"]),
+        contact.name.casefold(),
+        contact.id,
+    )
 
 
 class CustomerIdentityService:
@@ -213,6 +221,26 @@ class CustomerIdentityService:
             )
             .all()
         )
+
+    @staticmethod
+    def _by_detail(copies: list[XeroContact]) -> dict[tuple[str, str], list[XeroContact]]:
+        """Contacts by each detail ``compare`` matches on, so a customer is compared only with those that
+        share one, not with every contact."""
+        index: dict[tuple[str, str], list[XeroContact]] = {}
+        for contact in copies:
+            for name, key, _yes, _no in _CHECKS:
+                if value := key(getattr(contact, name)):
+                    index.setdefault((name, value), []).append(contact)
+        return index
+
+    @staticmethod
+    def _sharing(customer: XeroContact, index) -> list[XeroContact]:
+        found = {
+            contact.id: contact
+            for name, key, _yes, _no in _CHECKS
+            for contact in index.get((name, key(getattr(customer, name))), ())
+        }
+        return list(found.values())
 
     def _suggest(self, customer, copies, separated) -> list[tuple[XeroContact, dict]]:
         found = []
@@ -278,7 +306,8 @@ class CustomerIdentityService:
             .all()
         )
         separated = self.links.separated(org_id)
-        suggested = [(c, self._suggest(c, copies, separated)) for c in customers]
+        index = self._by_detail(copies)
+        suggested = [(c, self._suggest(c, self._sharing(c, index), separated)) for c in customers]
         wanted: dict[UUID, int] = {}
         for _, found in suggested:
             for other, verdict in found:
@@ -309,11 +338,15 @@ class CustomerIdentityService:
     # Deciding
     # ------------------------------------------------------------------
 
-    def _lock(self, org_id: UUID) -> None:
+    def _lock(self, org_id: UUID, *contact_ids: UUID) -> dict[UUID, UUID]:
+        """Take the org's sync lock. Returns the customer organisation each contact is billed as, if any."""
+        from app.features.billing.contacts import lock_billed
         from app.features.xero_sync.services.org_lock import take_org_transaction_lock
 
+        billed = lock_billed(self.db, org_id, contact_ids)
         if not take_org_transaction_lock(self.db, org_id, LOCK_WAIT_MS):
             raise IdentityConflictError("A Xero sync is running. Try again in a moment.", "sync_running")
+        return billed
 
     def link(
         self,
@@ -325,7 +358,7 @@ class CustomerIdentityService:
         actor_id: UUID | None = None,
     ) -> XeroContact:
         """Join a synced Xero contact to a customer. Sending the same pair again changes nothing."""
-        self._lock(org_id)
+        billed = self._lock(org_id, contact_id, xero_customer_id)
         customer = self._customer(org_id, contact_id, lock=True)
         already = self.links.for_folded(org_id, xero_customer_id)
         if already is not None:
@@ -352,16 +385,23 @@ class CustomerIdentityService:
                 "details_differ",
                 against=verdict["against"],
             )
-        self._fold(org_id, customer, other, evidence=verdict, actor_id=actor_id)
+        self._fold(org_id, customer, other, billed=billed, evidence=verdict, actor_id=actor_id)
         self.db.commit()
         return customer
 
-    def _fold(self, org_id: UUID, customer: XeroContact, other: XeroContact, *, evidence, actor_id) -> CustomerLink:
+    def _fold(
+        self, org_id: UUID, customer: XeroContact, other: XeroContact, *, billed: dict[UUID, UUID], evidence, actor_id
+    ) -> CustomerLink:
         """Move everything that names ``other`` to ``customer`` and remove ``other``. The caller commits."""
         if self._cca_link(org_id, customer.id) and self._cca_link(org_id, other.id):
             raise IdentityConflictError(
                 "Both customers have a controlled area for excise transfers. Remove one of them first.",
                 "cca_destination_conflict",
+            )
+        if customer.id in billed and other.id in billed:
+            raise IdentityConflictError(
+                "Both customers are billed for a Biz-E plan of their own, so they can't be one customer.",
+                "billing_conflict",
             )
         tenant_id, xero_id, folded_id = other.xero_tenant_id, other.xero_contact_id, other.id
         moved: dict[str, list[str]] = {}
@@ -369,6 +409,11 @@ class CustomerIdentityService:
             ids = self._move(table, column, org_id, folded_id, customer.id)
             if ids:
                 moved[table] = ids
+        if folded_id in billed:
+            from app.features.billing.contacts import point_at
+
+            point_at(self.db, billed[folded_id], folded_id, customer.id)
+            moved[BILLING] = [str(billed[folded_id])]
         before = _row(customer)
         folded = _row(other)
         adopted = {key: getattr(other, key) for key in ADOPTED if getattr(other, key) not in (None, "", [], {})}
@@ -381,7 +426,7 @@ class CustomerIdentityService:
             setattr(customer, key, value)
         customer.xero_updated_at, customer.last_synced_at = updated_at, synced_at
         # An earlier attempt to create this customer in Xero no longer matters: it is there.
-        customer.xero_push_status = customer.xero_push_error = None
+        customer.xero_push_status = customer.xero_push_error = customer.xero_kept_fields = None
         customer.updated_at = utc_now()
         self._forget_separation(org_id, customer.id, tenant_id, xero_id)
         link = CustomerLink(
@@ -417,11 +462,13 @@ class CustomerIdentityService:
         )
         if copy is None:
             return False
-        self._lock(org_id)
+        billed = self._lock(org_id, customer.id, copy.id)
         customer = self._customer(org_id, customer.id, lock=True)
         copy = self._customer(org_id, copy.id, lock=True)
+        if xero_id_in(self.db, customer, copy.xero_tenant_id):
+            raise IdentityConflictError("This customer was linked to another Xero contact meanwhile.", "already_linked")
         evidence = {"strength": "strong", "same": ["Created in Xero from this customer"], "against": []}
-        self._fold(org_id, customer, copy, evidence=evidence, actor_id=actor_id)
+        self._fold(org_id, customer, copy, billed=billed, evidence=evidence, actor_id=actor_id)
         return True
 
     def keep_separate(
@@ -450,15 +497,17 @@ class CustomerIdentityService:
         self.db.commit()
 
     def unlink(self, org_id: UUID, contact_id: UUID, *, actor_id: UUID | None = None) -> XeroContact:
-        """Undo the latest link: put the Xero contact back as a customer of its own, with its records.
+        """Undo the link to the connected Xero organisation, or else the latest one: put the Xero contact back as a customer of its own, with its records.
 
         Every Xero invoice, credit note and return of that contact goes with it, including those that came
         in after the link. Notes and tasks added since stay with this customer."""
-        self._lock(org_id)
+        self._lock(org_id, contact_id)
         customer = self._customer(org_id, contact_id, lock=True)
-        link = next((ln for ln in self.links.for_contact(org_id, contact_id) if ln.folded_contact_id), None)
-        if link is None:
+        tenant = self._tenant(org_id)
+        links = [ln for ln in self.links.for_contact(org_id, contact_id) if ln.folded_contact_id]
+        if not links:
             raise IdentityConflictError("There is no link to undo for this customer.", "not_linked")
+        link = next((ln for ln in links if tenant and ln.xero_tenant_id == tenant.xero_tenant_id), links[0])
         snapshot = link.snapshot or {}
         folded_id, tenant_id, xero_id = link.folded_contact_id, link.xero_tenant_id, link.xero_contact_id
         before, after = snapshot.get("before") or {}, snapshot.get("after") or {}
@@ -471,12 +520,13 @@ class CustomerIdentityService:
             if customer.source != "bize" and customer.xero_contact_id is None:
                 raise IdentityConflictError("This customer came from Xero, so it can't be left without a contact.")
         now = _row(customer)
-        for key in ADOPTED:
+        for key in (*ADOPTED, "is_customer", "is_supplier"):
             # Put back what the link changed, unless somebody or Xero has changed it since.
             if now.get(key) == after.get(key):
                 setattr(customer, key, _value(key, before.get(key)))
         customer.xero_push_status = before.get("xero_push_status")
         customer.xero_push_error = before.get("xero_push_error")
+        customer.xero_kept_fields = before.get("xero_kept_fields")
         customer.last_synced_at = _value("last_synced_at", before.get("last_synced_at"))
         customer.xero_updated_at = _value("xero_updated_at", before.get("xero_updated_at"))
         customer.updated_at = utc_now()
@@ -489,11 +539,12 @@ class CustomerIdentityService:
         for table, column in REFERENCES:
             self._move(table, column, org_id, customer.id, folded_id, only=(link.moved or {}).get(table) or [])
         self._return_xero_records(org_id, customer.id, folded_id, tenant_id, xero_id)
+        for value in (link.moved or {}).get(BILLING) or []:
+            self._return_billing(org_id, UUID(value), customer.id, folded_id)
         self._emit(org_id, "crm_contact.unlinked_from_xero", customer.id, {"customer_id": str(folded_id)}, actor_id)
         # The copy goes back as it was when it was folded; a full sync brings it up to date.
         from app.features.xero_sync.services.queue import enqueue_sync_quietly
 
-        tenant = self._tenant(org_id)
         if tenant is not None and tenant.xero_tenant_id == tenant_id:
             enqueue_sync_quietly(self.db, org_id, "full", triggered_by="customer_unlink")
         self.db.commit()
@@ -553,6 +604,15 @@ class CustomerIdentityService:
             .execution_options(synchronize_session=False)
         )
         self.db.expire_all()
+
+    def _return_billing(self, org_id: UUID, billed_org_id: UUID, customer_id: UUID, folded_id: UUID) -> None:
+        """Give a billed customer its contact back, with the plan invoices made since the link: it sees the
+        invoices of its contact."""
+        from app.features.billing.contacts import invoice_ids, point_at
+
+        if point_at(self.db, billed_org_id, customer_id, folded_id):
+            made = [str(value) for value in invoice_ids(self.db, billed_org_id)]
+            self._move("xero_invoices", "contact_id", org_id, customer_id, folded_id, only=made)
 
     def _forget_separation(self, org_id, contact_id, tenant_id, xero_id) -> None:
         self.db.query(CustomerLink).filter(

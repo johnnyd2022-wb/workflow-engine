@@ -27,7 +27,11 @@ from app.core.backend.event_writer import EventWriter
 from app.core.utils.time import utc_now
 from app.features.crm.models.sales_traceability_config import SalesTraceabilityConfig
 from app.features.crm.models.xero_contact import XeroContact
-from app.features.crm.repositories.customer_link_repo import set_xero_identity, xero_id_in
+from app.features.crm.repositories.customer_link_repo import (
+    CustomerLinkRepository,
+    set_xero_identity,
+    xero_id_in,
+)
 from app.features.crm.repositories.xero_contact_repo import XeroContactRepository
 from app.features.crm.repositories.xero_tenant_repo import XeroTenantRepository
 from app.features.crm.repositories.xero_token_repo import XeroTokenRepository
@@ -113,7 +117,7 @@ class ContactSyncService:
                     XeroContact.org_id == org_id,
                     XeroContact.source == "bize",
                     XeroContact.sync_to_xero.is_(None),
-                    XeroContact.xero_contact_id.is_(None),
+                    XeroContact.xero_contact_id.is_(None) | XeroContact.xero_kept_fields.isnot(None),
                 )
                 .order_by(XeroContact.name)
                 .all()
@@ -174,7 +178,7 @@ class ContactSyncService:
         self._emit(org_id, "crm_contact.created", "crm_contact", contact.id, _snapshot(contact), None, actor_id)
         self.db.commit()
         if self.effective_sync(contact):
-            self._push(org_id, contact, actor_id=actor_id)
+            contact = self._push_and_reload(org_id, contact, actor_id=actor_id)
         return contact, self.describe(contact)
 
     def update_contact(
@@ -182,8 +186,9 @@ class ContactSyncService:
     ) -> tuple[XeroContact, dict[str, Any], dict[str, Any]]:
         """Save edited details; send the changed ones to Xero when this contact syncs.
         Returns the contact, its Xero state, and the fields that changed."""
-        contact = self._get(org_id, contact_id)
         fields = _clean_fields(data, require_name=False)
+        # Locked: linking this customer to a Xero contact (customer_identity) can't remove it meanwhile.
+        contact = self._get(org_id, contact_id, lock=True)
         if "addresses" in data:
             fields["addresses"] = _clean_addresses(data["addresses"], contact.addresses)
         if "name" in fields and fields["name"].casefold() != (contact.name or "").casefold():
@@ -191,7 +196,11 @@ class ContactSyncService:
         before = _snapshot(contact)
         # Xero is behind on more than this edit when it has never had the contact, or a send
         # failed (or never finished): send everything then, or the pull undoes what it missed.
-        send_all = not contact.xero_contact_id or contact.xero_push_status in ("pending", "failed")
+        send_all = (
+            not contact.xero_contact_id
+            or contact.xero_push_status in ("pending", "failed")
+            or bool(contact.xero_kept_fields)
+        )
         changed = {key: value for key, value in fields.items() if _current(contact, key) != value}
         for key, value in changed.items():
             setattr(contact, key, value)
@@ -209,9 +218,13 @@ class ContactSyncService:
             if self.effective_sync(contact):
                 # Marked before the send so a pull that lands mid-send keeps these edits.
                 contact.xero_push_status = "pending"
+            elif contact.xero_contact_id:
+                # It isn't sent, so Xero still has the old details: the next pull must not bring them back.
+                contact.xero_kept_fields = sorted({*(contact.xero_kept_fields or []), *changed})
         self.db.commit()
         if changed and self.effective_sync(contact):
-            self._push(org_id, contact, fields=None if send_all else list(changed), actor_id=actor_id)
+            fields_to_send = None if send_all else list(changed)
+            contact = self._push_and_reload(org_id, contact, fields=fields_to_send, actor_id=actor_id)
         return contact, self.describe(contact), changed
 
     def set_contact_sync(
@@ -220,7 +233,7 @@ class ContactSyncService:
         """A Biz-E contact's own Xero sync choice; None follows the Sales default."""
         if choice is not None and not isinstance(choice, bool):
             raise ValueError("sync_to_xero must be true, false or null")
-        contact = self._get(org_id, contact_id)
+        contact = self._get(org_id, contact_id, lock=True)
         if contact.source != "bize":
             raise ValueError("Contacts from Xero always stay in step with Xero")
         before = contact.sync_to_xero
@@ -236,15 +249,16 @@ class ContactSyncService:
                 actor_id,
             )
         self.db.commit()
-        if self.effective_sync(contact) and (not contact.xero_contact_id or contact.xero_push_status == "failed"):
-            self._push(org_id, contact, actor_id=actor_id)
+        behind = not contact.xero_contact_id or contact.xero_push_status == "failed" or contact.xero_kept_fields
+        if self.effective_sync(contact) and behind:
+            contact = self._push_and_reload(org_id, contact, actor_id=actor_id)
         return contact, self.describe(contact)
 
     def retry(self, org_id: UUID, contact_id: UUID, *, actor_id: UUID | None = None):
         contact = self._get(org_id, contact_id)
         if not self.effective_sync(contact):
             raise ValueError("Turn on Xero sync for this contact first")
-        self._push(org_id, contact, actor_id=actor_id)
+        contact = self._push_and_reload(org_id, contact, actor_id=actor_id)
         return contact, self.describe(contact)
 
     def needs_link(self, contact: XeroContact) -> bool:
@@ -261,9 +275,10 @@ class ContactSyncService:
         tenant = self.tenant_repo.get_connected(org_id)
         if tenant is not None and xero_id_in(self.db, contact, tenant.xero_tenant_id):
             return contact, None
-        if self._push(org_id, contact, actor_id=actor_id, new_in=tenant.xero_tenant_id if tenant else None):
-            return contact, None
-        return contact, contact.xero_push_error
+        contact = self._push_and_reload(
+            org_id, contact, actor_id=actor_id, new_in=tenant.xero_tenant_id if tenant else None
+        )
+        return contact, contact.xero_push_error if contact.xero_push_status == "failed" else None
 
     # ------------------------------------------------------------------
     # The Xero connection
@@ -284,6 +299,12 @@ class ContactSyncService:
     # ------------------------------------------------------------------
     # Internals
     # ------------------------------------------------------------------
+
+    def _push_and_reload(self, org_id: UUID, contact: XeroContact, **options) -> XeroContact:
+        """Send it, and return the customer as it is now: it may have been linked to another meanwhile."""
+        contact_id = contact.id
+        self._push(org_id, contact, **options)
+        return self._get(org_id, contact_id)
 
     def _push(
         self,
@@ -344,6 +365,12 @@ class ContactSyncService:
                 error = _extract_exception_error_message(exc) or "Xero could not be reached."
                 logger.warning("crm_contact_xero_push_failed", org_id=str(org_id), contact_id=str(contact.id))
 
+        # The request can take seconds. Read the row again, locked: somebody may have linked it meanwhile.
+        if self._find(org_id, contact.id, lock=True) is None:
+            # Folded into another customer, with every edit saved before the request. Nothing to record here.
+            self.db.expunge(contact)
+            self.db.commit()
+            return error is None
         if error is None and result is not None and not xero_id:
             error = self._record_created(org_id, contact, tenant.xero_tenant_id, str(result.contact_id), actor_id)
         if error is None and result is not None:
@@ -351,6 +378,8 @@ class ContactSyncService:
                 contact.xero_updated_at = result.updated_date_utc
             contact.xero_push_status = "synced"
             contact.xero_push_error = None
+            if fields is None:
+                contact.xero_kept_fields = None
             contact.xero_pushed_at = utc_now()
             contact.last_synced_at = contact.xero_pushed_at
             event = "crm_contact.sent_to_xero"
@@ -373,10 +402,21 @@ class ContactSyncService:
     def _record_created(self, org_id, contact, tenant_id, xero_contact_id, actor_id) -> str | None:
         """Keep the id Xero gave a contact it just made. A sync may have brought that contact in already
         (the reply came late, or this is a retry): then that copy is folded into this customer. Returns
-        the reason when neither can be done now; a retry gets the same contact back from Xero."""
+        the reason when neither can be done now; a retry gets the same contact back from Xero.
+
+        Somebody may have linked the customer to another contact while Xero was making this one. Their link
+        stands: ``contact`` was read again under its row lock, which linking takes too. The new contact is
+        then a spare in Xero, and the log and the customer's history say which."""
         from app.features.crm.services.customer_identity import CustomerIdentityService, IdentityError
 
         busy = "Xero has this customer, but a sync is running. Try again in a moment."
+        linked = xero_id_in(self.db, contact, tenant_id)
+        if linked is not None:
+            if linked != xero_contact_id:
+                logger.warning("crm_contact_spare_in_xero", org_id=str(org_id), contact_id=str(contact.id))
+                payload = {"spare_xero_contact_id": xero_contact_id}
+                self._emit(org_id, "crm_contact.spare_in_xero", "crm_contact", contact.id, payload, None, actor_id)
+            return None
         try:
             if CustomerIdentityService(self.db).adopt_created(org_id, contact, xero_contact_id, actor_id=actor_id):
                 return None
@@ -392,8 +432,23 @@ class ContactSyncService:
     def _config(self, org_id: UUID) -> SalesTraceabilityConfig | None:
         return self.db.query(SalesTraceabilityConfig).filter(SalesTraceabilityConfig.org_id == org_id).first()
 
-    def _get(self, org_id: UUID, contact_id: UUID) -> XeroContact:
-        contact = self.contact_repo.get_by_id(contact_id, org_id)
+    def _find(self, org_id: UUID, contact_id: UUID, *, lock: bool = False) -> XeroContact | None:
+        if not lock:
+            return self.contact_repo.get_by_id(contact_id, org_id)
+        return (
+            self.db.query(XeroContact)
+            .filter(XeroContact.org_id == org_id, XeroContact.id == contact_id)
+            .with_for_update()
+            .populate_existing()
+            .one_or_none()
+        )
+
+    def _get(self, org_id: UUID, contact_id: UUID, *, lock: bool = False) -> XeroContact:
+        """The customer; an id that was folded into another customer (a page left open) finds that one."""
+        contact = self._find(org_id, contact_id, lock=lock)
+        if contact is None:
+            link = CustomerLinkRepository(self.db).for_folded(org_id, contact_id)
+            contact = self._find(org_id, link.contact_id, lock=lock) if link is not None else None
         if contact is None:
             logger.warning(
                 "access_denied",

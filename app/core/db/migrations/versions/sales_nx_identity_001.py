@@ -1,13 +1,14 @@
 """One customer history when connecting Xero (SALES-NX-IDENTITY).
 
 New ``crm_customer_links``: which Xero contact a Sales customer is, per Xero organisation, with what is
-needed to undo a link. Additive, and no rows are written, so nothing changes for an existing org.
+needed to undo a link. New ``xero_contacts.xero_kept_fields``: details edited in Biz-E that a sync must not
+overwrite. Additive, and no rows are written, so nothing changes for an existing org.
 
 The downgrade refuses while any customer is linked: the table holds the only record of what an undo must
 put back, and of the contacts a customer was in earlier Xero organisations.
 
 Revision ID: sales_nx_identity_001
-Revises: sales_nx_credits_003
+Revises: billing_001
 """
 
 import sqlalchemy as sa
@@ -15,7 +16,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 revision = "sales_nx_identity_001"
-down_revision = "sales_nx_credits_003"
+down_revision = "billing_001"
 branch_labels = None
 depends_on = None
 
@@ -28,6 +29,7 @@ def _fk(target, ondelete):
 
 def upgrade():
     uuid = UUID(as_uuid=True)
+    op.add_column("xero_contacts", sa.Column("xero_kept_fields", JSONB, nullable=True))
     op.create_table(
         "crm_customer_links",
         sa.Column("id", uuid, primary_key=True),
@@ -73,3 +75,4 @@ def downgrade():
             "to undo those links. Undo them first."
         )
     op.drop_table("crm_customer_links")
+    op.drop_column("xero_contacts", "xero_kept_fields")

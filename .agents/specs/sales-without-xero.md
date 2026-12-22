@@ -319,6 +319,9 @@ unmapped in stock matching, manual assignment and every report, whatever its des
   in Xero never erases a Biz-E detail. One contact per Xero organisation per customer; a contact in an earlier
   Xero organisation stays recorded in `crm_customer_links`. Linking needs `sales.record`, undoing
   `sales.manage`. Both take the org's Xero sync lock, so they never run beside a sync (409 `sync_running`).
+  An edit to a linked customer that isn't sent to Xero is kept: the pull skips the details named in
+  `xero_contacts.xero_kept_fields` until they are sent. A contact billed for a Biz-E plan takes its billing
+  with it (`app/features/billing/contacts.py`); two billed contacts are never joined (409 `billing_conflict`).
 - **Retries**: the key is required on create (see "Invoice routing"). An `Idempotency-Key` replays only for the same route target (invoice or customer id)
   and body; the same key sent for another invoice is 409, never the first invoice's answer.
 - **Sizes**: a line over 10^12 (with GST) or an invoice over 10^13 is a 400 naming the line or the

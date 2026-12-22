@@ -21,7 +21,8 @@ from app.features.crm.models.xero_contact import XeroContact
 from app.features.crm.models.xero_credit_note import XeroCreditNote
 from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.sales_calendar import sales_today
-from app.features.crm.services import customer_identity
+from app.features.crm.services import customer_identity, xero_api_client
+from app.features.crm.services.bize_invoices import BizeInvoiceService
 from app.features.crm.services.contact_service import ContactSyncService
 from app.features.crm.services.customer_identity import REFERENCES, compare
 from app.features.crm.services.sales_returns import _customer_identity
@@ -259,7 +260,8 @@ def test_every_column_that_names_a_customer_moves_with_it(db):
                WHERE c.contype = 'f' AND c.confrelid = 'xero_contacts'::regclass"""
         )
     )
-    assert {tuple(row) for row in found} - {("crm_customer_links", "contact_id")} == set(REFERENCES)
+    elsewhere = {("crm_customer_links", "contact_id"), ("org_billing", "issuer_contact_id")}  # billing/contacts.py
+    assert {tuple(row) for row in found} - elsewhere == set(REFERENCES)
 
 
 # --- undoing ------------------------------------------------------------------------------------
@@ -480,3 +482,198 @@ def test_a_xero_only_organisation_is_left_exactly_as_it_was(db, shop, xero):
     sync(db, shop.org_id)
     assert db.query(CustomerLink).filter_by(org_id=shop.org_id).count() == 0
     assert db.query(SalesInvoiceRouting).filter_by(org_id=shop.org_id).count() == 0
+
+
+# --- review of !907 -----------------------------------------------------------------------------
+
+
+def _elsewhere(action):
+    """Run ``action(service)`` on a connection of its own, as another request would."""
+    from sqlalchemy.orm import Session
+
+    from app.core.db import engine
+    from app.features.crm.services.customer_identity import CustomerIdentityService
+
+    with Session(engine) as other:
+        action(CustomerIdentityService(other))
+
+
+def test_a_link_made_while_xero_creates_the_customer_stands(db, shop, xero, linked_up, monkeypatch):
+    real = xero_api_client.XeroAPIClient.create_contact
+
+    def linked_meanwhile(client, fields, *, idempotency_key=None):
+        made = real(client, fields, idempotency_key=idempotency_key)
+        _elsewhere(lambda service: service.link(shop.org_id, linked_up.customer_id, linked_up.copy_id))
+        return made
+
+    monkeypatch.setattr(xero_api_client.XeroAPIClient, "create_contact", linked_meanwhile)
+    resp = shop.client.post(f"/api/crm/customers/{linked_up.customer_id}/xero-create", json={"confirm_new": True})
+    assert resp.status_code == 200, resp.get_json()
+    (customer,) = _customers(db, shop.org_id)
+    assert customer.xero_contact_id == linked_up.remote.contact_id
+
+
+def test_editing_a_contact_while_it_is_linked_answers_with_the_customer(db, shop, linked_up, monkeypatch):
+    real = xero_api_client.XeroAPIClient.update_contact
+
+    def linked_meanwhile(client, contact_id, fields):
+        _elsewhere(lambda service: service.link(shop.org_id, linked_up.customer_id, linked_up.copy_id))
+        return real(client, contact_id, fields)
+
+    monkeypatch.setattr(xero_api_client.XeroAPIClient, "update_contact", linked_meanwhile)
+    resp = shop.client.patch(f"/api/crm/customers/{linked_up.copy_id}", json={"first_name": "Sam"})
+    assert resp.status_code == 200, resp.get_json()
+    (customer,) = _customers(db, shop.org_id)
+    assert (customer.id, customer.first_name) == (linked_up.customer_id, "Sam")
+
+
+def test_undo_is_for_the_connected_xero_organisation(db, shop, xero, linked_up, monkeypatch):
+    assert _link(shop, linked_up.customer_id, linked_up.copy_id).status_code == 200
+    second = ScriptedXero(name="Second").install(monkeypatch)
+    theirs = remote_contact("Corner Store Two", email_address="two@corner.example")
+    second.contacts.append(theirs)
+    second.connect(db, shop.org_id)
+    sync(db, shop.org_id)
+    copy = db.query(XeroContact).filter_by(org_id=shop.org_id, xero_contact_id=theirs.contact_id).one().id
+    assert _link(shop, linked_up.customer_id, copy).status_code == 200
+    xero.install(monkeypatch).connect(db, shop.org_id)
+    sync(db, shop.org_id)
+
+    assert shop.client.delete(f"/api/crm/customers/{linked_up.customer_id}/xero-link").status_code == 200
+    db.expire_all()
+    customer = db.get(XeroContact, linked_up.customer_id)
+    assert customer.name == "Corner Store"
+    assert customer.xero_contact_id == theirs.contact_id, "the other organisation's link stays"
+    assert db.get(XeroContact, linked_up.copy_id).xero_contact_id == linked_up.remote.contact_id
+
+
+def test_an_edit_kept_in_biz_e_survives_a_sync_until_it_is_sent(db, shop, xero, linked_up):
+    assert _link(shop, linked_up.customer_id, linked_up.copy_id).status_code == 200
+    url = f"/api/crm/customers/{linked_up.customer_id}"
+    assert shop.client.patch(url, json={"email_address": "new@corner.example"}).status_code == 200
+    linked_up.remote.first_name = "Alex"
+    sync(db, shop.org_id)
+    (customer,) = _customers(db, shop.org_id)
+    assert customer.email_address == "new@corner.example"
+    assert customer.first_name == "Alex", "a detail nobody changed here still comes from Xero"
+
+    # Sending customers to Xero again sends the edit, and Xero's details win from then on.
+    assert shop.client.put(f"{url}/xero-sync", json={"sync_to_xero": True}).status_code == 200
+    db.expire_all()
+    assert db.get(XeroContact, linked_up.customer_id).xero_kept_fields is None
+    linked_up.remote.email_address = "later@corner.example"
+    sync(db, shop.org_id)
+    assert _customers(db, shop.org_id)[0].email_address == "later@corner.example"
+
+
+def test_undo_restores_customer_and_supplier_flags(db, shop, linked_up):
+    db.get(XeroContact, linked_up.customer_id).is_customer = False
+    db.get(XeroContact, linked_up.copy_id).is_supplier = True
+    db.commit()
+    assert _link(shop, linked_up.customer_id, linked_up.copy_id).status_code == 200
+    db.expire_all()
+    linked = db.get(XeroContact, linked_up.customer_id)
+    assert (linked.is_customer, linked.is_supplier) == (True, True)
+    assert shop.client.delete(f"/api/crm/customers/{linked_up.customer_id}/xero-link").status_code == 200
+    db.expire_all()
+    customer = db.get(XeroContact, linked_up.customer_id)
+    assert (customer.is_customer, customer.is_supplier) == (False, False)
+
+
+def test_the_review_compares_only_customers_that_share_a_detail(db, shop, xero, linked_up, monkeypatch):
+    for number in range(40):
+        db.add(XeroContact(org_id=shop.org_id, source="bize", name=f"Shop {number}"))
+        db.add(
+            XeroContact(
+                org_id=shop.org_id,
+                source="xero",
+                name=f"Bar {number}",
+                xero_contact_id=str(uuid4()),
+                xero_tenant_id=xero.tenant_id,
+            )
+        )
+    db.commit()
+    real, calls = customer_identity.compare, []
+    monkeypatch.setattr(customer_identity, "compare", lambda a, b: calls.append(1) or real(a, b))
+    body = shop.client.get("/api/crm/customer-matches").get_json()
+    assert [row["name"] for row in body["customers"]] == ["Corner Store"]
+    assert len(calls) == 1
+
+
+# --- customers billed for a Biz-E plan ----------------------------------------------------------
+
+
+@pytest.fixture
+def billed(db):
+    """``billed(contact_id)``: another organisation, billed as that contact."""
+    from app.core.db.models.organisation import Organisation
+    from app.core.security.tenant_scope import tenant_scope
+    from app.features.billing.models import OrgBilling
+
+    made = []
+
+    def make(contact_id):
+        org = Organisation(name=f"Billed {uuid4().hex[:8]}")
+        db.add(org)
+        db.flush()
+        made.append(org.id)
+        with tenant_scope(org.id):
+            db.add(OrgBilling(org_id=org.id, issuer_contact_id=contact_id))
+            db.commit()
+        return org.id
+
+    yield make
+    db.rollback()
+    for org_id in made:
+        db.execute(text("DELETE FROM organisations WHERE id = :id"), {"id": org_id})
+    db.commit()
+
+
+def _billed_as(db, org_id):
+    return db.execute(text("SELECT issuer_contact_id FROM org_billing WHERE org_id = :id"), {"id": org_id}).scalar()
+
+
+def test_a_billed_contact_keeps_its_customer_through_link_and_undo(db, shop, linked_up, billed):
+    org_id = billed(linked_up.copy_id)
+    other = billed(None)
+    assert _link(shop, linked_up.customer_id, linked_up.copy_id).status_code == 200
+    assert _billed_as(db, org_id) == linked_up.customer_id
+    # A plan invoice made since the link belongs to the billed customer; another Biz-E invoice doesn't.
+    body = {
+        "invoice_date": sales_today().isoformat(),
+        "line_items": [{"description": "Plan", "quantity": "1", "unit_amount": "10"}],
+    }
+    drafts = BizeInvoiceService(db)
+    plan, own = (drafts.create_draft(shop.org_id, linked_up.customer_id, body, None).id for _ in range(2))
+    db.execute(
+        text(
+            "INSERT INTO org_billing_invoices (org_id, period_start, period_end, invoice_id, created_at)"
+            " VALUES (:org, '2026-12-01', '2026-12-31', :invoice, now())"
+        ),
+        {"org": org_id, "invoice": plan},
+    )
+    db.commit()
+
+    assert shop.client.delete(f"/api/crm/customers/{linked_up.customer_id}/xero-link").status_code == 200
+    db.expire_all()
+    assert _billed_as(db, org_id) == linked_up.copy_id
+    assert _billed_as(db, other) is None
+    assert db.get(XeroInvoice, plan).contact_id == linked_up.copy_id
+    assert db.get(XeroInvoice, own).contact_id == linked_up.customer_id
+
+
+def test_two_billed_customers_are_never_joined(db, shop, linked_up, billed):
+    first, second = billed(linked_up.customer_id), billed(linked_up.copy_id)
+    resp = _link(shop, linked_up.customer_id, linked_up.copy_id)
+    assert (resp.status_code, resp.get_json()["code"]) == (409, "billing_conflict")
+    assert (_billed_as(db, first), _billed_as(db, second)) == (linked_up.customer_id, linked_up.copy_id)
+    assert len(_customers(db, shop.org_id)) == 2
+
+
+def test_another_organisation_cannot_reach_a_billing_row(db, shop, linked_up, billed):
+    from app.features.billing.contacts import lock_billed
+
+    org_id = billed(linked_up.copy_id)
+    assert lock_billed(db, shop.org_id, [linked_up.copy_id]) == {linked_up.copy_id: org_id}
+    assert lock_billed(db, org_id, [linked_up.copy_id]) == {}
+    db.rollback()
