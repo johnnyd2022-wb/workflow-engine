@@ -430,18 +430,23 @@ relevant_tests:
       # used to keep the whole selection in one process, which took !890 past the hour.
       python3 scripts/select_relevant_tests.py --targets-file /tmp/pytest-args --group alone > /tmp/pytest-alone
       python3 scripts/select_relevant_tests.py --targets-file /tmp/pytest-args --group parallel > /tmp/pytest-parallel
-      PYTEST_STATUS=0
+      ALONE_STATUS=5 PARALLEL_STATUS=5 # pytest's "no tests collected"
       if [ -s /tmp/pytest-alone ]; then
         # Perf E2E records Flask signals in pytest's process. The dedicated mr_e2e and
         # tastings_e2e jobs already use this supported in-process TLS fixture.
-        E2E_ALLOW_TEST_INPROCESS=1 ENVIRONMENT=test uv run pytest @/tmp/pytest-alone -v || PYTEST_STATUS=$?
+        E2E_ALLOW_TEST_INPROCESS=1 ENVIRONMENT=test uv run pytest @/tmp/pytest-alone -v && ALONE_STATUS=0 || ALONE_STATUS=$?
       fi
       if [ -s /tmp/pytest-parallel ]; then
         PARALLEL=""
         if grep -qx 'tests/' /tmp/pytest-parallel || [ "$(wc -l < /tmp/pytest-parallel)" -gt 50 ]; then PARALLEL="-n 6"; fi
-        ENVIRONMENT=test uv run pytest @/tmp/pytest-parallel -v $PARALLEL || PYTEST_STATUS=$?
+        ENVIRONMENT=test uv run pytest @/tmp/pytest-parallel -v $PARALLEL && PARALLEL_STATUS=0 || PARALLEL_STATUS=$?
       fi
-      exit "$PYTEST_STATUS"
+      # A group can hold only a changed helper file, with no tests in it. That is fine when the
+      # other group ran and passed; it is not when nothing ran at all.
+      if [ "$ALONE_STATUS" -eq 5 ]; then exit "$PARALLEL_STATUS"; fi
+      if [ "$PARALLEL_STATUS" -eq 5 ]; then exit "$ALONE_STATUS"; fi
+      if [ "$ALONE_STATUS" -ne 0 ]; then exit "$ALONE_STATUS"; fi
+      exit "$PARALLEL_STATUS"
   after_script:
     - |
       if python3 scripts/select_relevant_tests.py --targets-file /tmp/relevant-pytest-targets --needs-server; then

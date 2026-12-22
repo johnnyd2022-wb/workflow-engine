@@ -72,19 +72,20 @@ def test_job_runtime_gates_follow_the_final_tia_targets(tmp_path):
         assert result.returncode == (1 if "--needs-node" in gate else 0), result.stderr
 
 
-def _run_test_step(tmp_path, targets, *, failing=""):
+def _run_test_step(tmp_path, targets, *, exits=None):
     """The job's own last script step, with ``uv`` replaced by a recorder. Returns (exit code, pytest runs)."""
     text = (ROOT / "ci" / "pipeline.yml").read_text()
     job = text[text.index("\nrelevant_tests:") : text.index("\n  after_script:", text.index("\nrelevant_tests:"))]
     step = textwrap.dedent(job[job.rindex("    - |\n") + len("    - |\n") :])
     (tmp_path / "relevant-pytest-targets").write_text("\n".join(targets) + "\n")
+    cases = " ".join(f"{group}) exit {code};;" for group, code in (exits or {}).items())
     stub = tmp_path / "bin" / "uv"
     stub.parent.mkdir()
     # Called as: uv run pytest @<file> -v [-n 6]
     stub.write_text(
         f"""#!/bin/bash
 echo "$(basename "$3") ${{*:5}}" >> {tmp_path}/runs
-[ "$(basename "$3")" != "{failing}" ]
+case "$(basename "$3")" in {cases} *) exit 0;; esac
 """
     )
     stub.chmod(0o755)
@@ -116,7 +117,7 @@ def test_one_browser_test_does_not_make_the_rest_run_one_at_a_time(tmp_path):
 
 @pytest.mark.parametrize("failing", ["pytest-alone", "pytest-parallel"])
 def test_a_failure_in_either_group_fails_the_job_and_both_still_run(tmp_path, failing):
-    code, runs = _run_test_step(tmp_path, [BROWSER, *MANY], failing=failing)
+    code, runs = _run_test_step(tmp_path, [BROWSER, *MANY], exits={failing: 1})
 
     assert code == 1
     assert len(runs) == 2
@@ -128,3 +129,17 @@ def test_the_full_suite_still_runs_on_six_workers(tmp_path):
 
 def test_a_small_selection_stays_in_one_process(tmp_path):
     assert _run_test_step(tmp_path, ["tests/test_crm.py"]) == (0, {"pytest-parallel": (["tests/test_crm.py"], "")})
+
+
+@pytest.mark.parametrize(
+    ("alone", "parallel", "expected"),
+    [(0, 5, 0), (5, 0, 0), (5, 5, 5), (1, 5, 1), (5, 1, 1), (2, 1, 2)],
+)
+def test_a_group_with_no_tests_passes_only_when_the_other_ran_and_passed(tmp_path, alone, parallel, expected):
+    """pytest exits 5 when it collects nothing, e.g. a changed helper such as tests/live_csrf.py."""
+    exits = {"pytest-alone": alone, "pytest-parallel": parallel}
+    assert _run_test_step(tmp_path, [BROWSER, "tests/live_csrf.py"], exits=exits)[0] == expected
+
+
+def test_a_lone_target_with_no_tests_still_fails(tmp_path):
+    assert _run_test_step(tmp_path, ["tests/live_csrf.py"], exits={"pytest-parallel": 5})[0] == 5
