@@ -6,8 +6,9 @@ the state, nonce and PKCE verifier are in the app's. So the app's flows mark the
 and the browser answers a marked return with a page that opens the same address in the app, where the
 ordinary callback route checks everything as usual.
 
-The browser gains nothing from this: it holds a one-time code that is useless without the app's
-session. The address names the app's package, so another app can't claim it.
+The browser already holds the one-time code, as in any OAuth return. Google's is useless without the
+app's session (PKCE, nonce). Xero's flow has only ``state``, which stops someone else's answer being
+accepted here but does not tie the code to the app, so the page is never cached and sends no referrer. The address names the app's package, so another app can't claim it.
 """
 
 import re

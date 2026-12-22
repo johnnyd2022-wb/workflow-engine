@@ -143,7 +143,8 @@ def create_app():
 
     # CRITICAL: HTTPS Enforcement - Redirect all HTTP traffic to HTTPS
     # This ensures all connections are encrypted, preventing man-in-the-middle attacks.
-    # Registered first, so nothing answers, or reads the session, over plain HTTP.
+    # Registered before the blueprints and the session and access checks, so none of them answers
+    # over plain HTTP. Only the rate limiter is earlier.
     @app.before_request
     def force_https():
         """Redirect HTTP requests to HTTPS to ensure encrypted connections"""
