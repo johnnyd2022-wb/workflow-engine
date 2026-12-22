@@ -1,0 +1,4 @@
+<resources><style name="App" parent="@android:style/Theme.Material.NoActionBar">
+    <item name="android:windowBackground">@color/shell</item>
+    <item name="android:windowSplashScreenBackground" xmlns:tools="http://schemas.android.com/tools" tools:targetApi="31">@color/shell</item>
+</style><color name="shell">#0B1220</color></resources>
