@@ -17,6 +17,7 @@ from sqlalchemy import MetaData, func, select
 
 from app.core.db.models.audit_log import AuditLog
 from app.core.db.models.organisation import Organisation
+from app.core.db.models.user import User
 from app.core.db.repositories.organisation_repo import OrganisationRepository
 from app.core.db.repositories.process_repo import ProcessRepository
 from tests import org_purge
@@ -103,6 +104,28 @@ def test_purge_removes_an_org_and_everything_it_owns_and_nothing_else(db):
         assert _org_row_counts(db, neighbour_id) == neighbour_before
     finally:
         purge_orgs(db, [doomed_id, neighbour_id])
+
+
+def test_rows_that_appear_during_a_purge_are_deleted_too(db, monkeypatch):
+    """A delete can fire a trigger that writes, so the purge looks again before the org itself goes."""
+    org = OrganisationFactory()
+    user = UserFactory(org_id=org.id)
+    db.commit()
+    org_id, user_id = org.id, user.id
+    real, asked = org_purge._Plan.occupied, []
+
+    def late(self, session, org_ids):
+        asked.append(True)
+        found = real(self, session, org_ids)
+        return [table for table in found if table.name != "users"] if len(asked) == 1 else found
+
+    # The first look misses the user, as if the row were written while the rest was being deleted.
+    monkeypatch.setattr(org_purge._Plan, "occupied", late)
+    db.add(AuditLog(org_id=org_id, user_id=None, action="purge-test", entity="organisation"))
+    db.commit()
+    assert purge_orgs(db, [org_id]) == 1
+    assert db.query(User).filter(User.id == user_id).count() == 0
+    assert len(asked) == 3
 
 
 def test_purge_by_name_finds_orgs_a_server_process_created(db):
