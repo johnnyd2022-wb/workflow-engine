@@ -92,7 +92,7 @@ reviews: no change | <notable new review themes>
 
 ## Decision rules
 
-- Weekly, not daily — competitor movement in this category (small-manufacturer SaaS) is
+- Weekly, not daily — competitor movement in this category (SaaS for manufacturers) is
   slow; daily checks would just generate noise against the same unchanged pages.
 - A pricing change or a feature landing in Biz-E's core differentiator (configurable
   process graph, traceability, compliance) is signal; a blog post or a UI refresh is
