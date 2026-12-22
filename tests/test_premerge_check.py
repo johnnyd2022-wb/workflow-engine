@@ -1,5 +1,6 @@
 """premerge_check finds what breaks when an MR meets the newest main, and never calls "could not check" a pass."""
 
+import importlib.util
 import os
 import subprocess
 import sys
@@ -70,6 +71,53 @@ def test_two_good_branches_with_two_migration_heads_clash(repo):
 def test_a_conflict_names_the_file(repo):
     tree, _, conflicting = repo
     assert premerge.join(tree, conflicting) == "conflicts with main in shared.txt"
+
+
+@pytest.mark.parametrize(
+    ("ours", "theirs", "clash"),
+    [
+        ("terraform/cloudflare/dns.tf", "terraform/cloudflare/access.tf", True),
+        ("terraform/ci.py", ".gitlab-ci.yml", True),
+        ("terraform/cloudflare/dns.tf", "terraform/cloudflare/notes.md", False),
+        ("app.py", "terraform/cloudflare/access.tf", False),
+        ("terraform/cloudflare/dns.tf", "app.py", False),
+    ],
+)
+def test_a_terraform_plan_made_before_main_changed_is_out_of_date(tmp_path, ours, theirs, clash):
+    def commit(name):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(name)
+        premerge.git("add", "-A", cwd=tmp_path)
+        who = ("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false")
+        premerge.git(*who, "commit", "-qm", name, cwd=tmp_path)
+        return premerge.git("rev-parse", "HEAD", cwd=tmp_path)
+
+    premerge.git("init", "-q", cwd=tmp_path)
+    base = commit("README")
+    head = commit(ours)
+    premerge.git("checkout", "-q", "--detach", base, cwd=tmp_path)
+    main = commit(theirs)
+    assert premerge.join(tmp_path, head) is None
+    found = premerge.stale_plan(tmp_path, main, head)
+    assert (found is not None) is clash
+    if clash:
+        assert theirs in found and ours not in found
+
+
+def test_the_terraform_files_are_the_ones_the_apply_job_compares():
+    """terraform/ci.py keeps the same list twice; a third copy here must not drift from it."""
+    spec = importlib.util.spec_from_file_location("terraform_ci", premerge.REPO / "terraform/ci.py")
+    ci = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ci)
+    ref = premerge.git("rev-parse", "HEAD")
+    tree = [line.split("\t") for line in premerge.git("ls-tree", "-r", ref).splitlines()]
+
+    class Api:
+        def all(self, path):
+            return [{"path": path, "type": "blob", "id": meta.split()[2]} for meta, path in tree]
+
+    assert premerge.terraform_files(ref, premerge.REPO) == ci.config_blobs(Api(), ref)
 
 
 def test_pytest_results_become_clashes_only_when_a_test_failed(tmp_path):
