@@ -2,14 +2,13 @@
 
 Run `scripts/run_prod.sh` from current `origin/main` with clean tracked files. The
 script fetches main itself and refuses staged or unstaged tracked changes, unavailable
-origin, or a different commit. Detached HEAD at current main is allowed. Untracked and
-ignored local files may remain in the checkout: the image is built from `git archive`
-of the approved commit in a private temporary directory, so those files cannot enter
-the image. The temporary directory is removed after the build. The script neither
-checks out, resets, nor stashes the operator's work. It checks tracked files again
-after building, before starting the database or taking a backup, and rejects a changed
-commit even if that commit is now current main. Treat tracked files as read-only during
-a deployment; Git checking cannot prevent a concurrent editor.
+origin, or a different commit. Detached HEAD at current main is allowed. Nothing is built here:
+the app and MCP server run the images CI built from that commit and promoted once they had passed on
+test (`docs/deploy-registry-cd.md`), so local files can't enter them. The script neither checks out,
+resets, nor stashes the operator's work. It checks tracked files again after fetching the images,
+before starting the database or taking a backup, and rejects a changed commit even if that commit is
+now current main. Treat tracked files as read-only during a deployment; Git checking cannot prevent a
+concurrent editor.
 
 Before any of that it checks that main's pipeline for the commit has passed, full test suite included
 (`scripts/check_main_tested.py`, `docs/main-fast-lane.md`). A merge that has only just reached the
@@ -33,7 +32,7 @@ cross-host deployment lock. Do not run other deployment tooling concurrently.
 
 ## Backup and migration
 
-Secrets come from KeePassXC. A failed secret export, image build, database startup,
+Secrets come from KeePassXC. A failed secret export, a missing image, database startup,
 `pg_dump`, or archive listing aborts the deployment. A custom-format dump is taken
 **every time**, including for a database without Alembic metadata. It is saved under
 `~/db-backups/workflow-engine-prod/` (override with `PROD_DB_BACKUP_DIR`) with a unique
@@ -47,7 +46,7 @@ recovery and backup processes.
 
 ## Candidate and handover
 
-The old app keeps serving through the build, backup, migrations, and candidate check.
+The old app keeps serving through the image check, backup, migrations, and candidate check.
 The candidate uses the same new image, configuration, network, and upload volumes as
 the replacement, with no published host port and no restart policy. Its internal HTTPS
 health endpoint checks application startup and database connectivity. Each probe has a

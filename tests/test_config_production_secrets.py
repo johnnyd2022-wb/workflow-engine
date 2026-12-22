@@ -10,7 +10,6 @@ behaviour so a tracked-file fallback can never quietly return.
 from __future__ import annotations
 
 import configparser
-import re
 from pathlib import Path
 
 import pytest
@@ -121,12 +120,8 @@ def test_both_production_spellings_count_as_production(environment, expected):
     assert _config(environment).is_production is expected
 
 
-def test_production_image_and_run_script_use_the_config_file_name():
+def test_the_production_run_script_uses_the_config_file_name():
     """``ENVIRONMENT`` picks ``app/config/<name>.ini``; only ``prod.ini`` exists."""
-    dockerfile = (REPO_ROOT / "Dockerfile.multi").read_text()
-    # Docker accepts the stage keyword in any case ("as" or "AS").
-    production_stage = re.split(r"(?im)^FROM[^\n]+\s+AS\s+production[^\S\n]*$", dockerfile, maxsplit=1)[1]
-    assert "ENV ENVIRONMENT=prod\n" in production_stage
     assert "ENVIRONMENT=prod" in (REPO_ROOT / "scripts" / "run_prod.sh").read_text()
     assert (REPO_ROOT / "app" / "config" / "prod.ini").is_file()
     assert not (REPO_ROOT / "app" / "config" / "production.ini").exists()

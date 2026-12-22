@@ -101,9 +101,8 @@ def test_s4_an_explicit_storage_uri_still_wins(monkeypatch):
 def test_s4_the_images_tell_the_app_how_many_workers_gunicorn_runs():
     """The app (and `docker exec ... workflow mcp enable`) reads WEB_CONCURRENCY; the images must set it."""
     dockerfile = (ROOT / "Dockerfile.multi").read_text()
-    for stage in ("AS test", "AS production"):
-        body = dockerfile.split(stage, 1)[1].split("\nFROM ", 1)[0]
-        assert "ENV WEB_CONCURRENCY=2" in body, stage
+    body = dockerfile.split("AS app", 1)[1].split("\nFROM ", 1)[0]
+    assert "ENV WEB_CONCURRENCY=2" in body
     assert 'os.environ.setdefault("WEB_CONCURRENCY"' in (ROOT / "gunicorn.conf.py").read_text()
 
 
