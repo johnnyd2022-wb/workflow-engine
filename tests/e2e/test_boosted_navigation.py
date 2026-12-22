@@ -172,6 +172,27 @@ def test_boosted_click_renders_the_same_page_as_a_full_load(logged_in_page, path
     assert not unexpected, "console errors only after boosted navigation:\n  - " + "\n  - ".join(unexpected)
 
 
+# Pages the app opens from code, not from a link: after a step, the back arrow, CRM actions.
+@pytest.mark.parametrize("path", ["/core/flows", "/core/planner/board", "/crm/customers"])
+def test_navigation_from_code_renders_the_same_page_as_a_full_load(logged_in_page, path):
+    """`htmx.ajax()` sends no HX-Boosted header, so these pages used to arrive without their styles."""
+    page = logged_in_page
+    page.goto(path)
+    _settle(page)
+    full = page.evaluate(_SNAPSHOT_JS)
+
+    page.goto("/core/settings")
+    _settle(page)
+    page.evaluate(
+        """(path) => htmx.ajax('GET', path,
+             {target: '#page-content', swap: 'innerHTML', select: '#page-content', pushURL: true})""",
+        path,
+    )
+    page.wait_for_url(f"**{path}")
+    _settle(page)
+    _same_page(full, page.evaluate(_SNAPSHOT_JS), "navigated from code")
+
+
 def test_registry_paths_are_distinct_from_assets():
     assert all(re.fullmatch(r"/[a-z0-9/_-]*", page.path) for page in PAGES)
 
