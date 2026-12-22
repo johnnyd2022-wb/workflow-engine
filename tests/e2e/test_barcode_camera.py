@@ -8,9 +8,10 @@ cdn.jsdelivr.net. The enforced script policy (`script-src 'self' 'nonce-…'`, G
 that, so on those browsers a scan could never decode.
 
 Chromium can be given a fake camera, and `--use-file-for-fake-video-capture` makes the
-camera show a video we generate here: a still EAN-13 barcode. No binary fixture is
-committed. These tests use a context WITHOUT `bypass_csp`, so the page runs under the
-policy the app ships.
+camera show a video we generate here: a still EAN-13 barcode on a plain background, as over
+a clean bench (the scanner once rated a frame by its top-left corner alone, and a blank corner
+stopped it). No binary fixture is committed. These tests use a context WITHOUT `bypass_csp`,
+so the page runs under the policy the app ships.
 """
 
 from __future__ import annotations
@@ -30,7 +31,6 @@ WIDTH, HEIGHT = 640, 480
 MODULE_PX = 4  # 95 modules * 4px = 380px of bars, centred, with a wide quiet zone either side
 BAR_TOP, BAR_BOTTOM = 120, 360
 FRAMES = 10
-TEXTURE_W, TEXTURE_H = 160, 120  # the corner inventory-barcode-spa.js getFrameQualityScore() samples
 
 BARCODE = "5901234123457"  # a valid EAN-13 (check digit 7)
 
@@ -57,14 +57,7 @@ def write_barcode_y4m(path, code: str) -> None:
             bar_row[start : start + MODULE_PX] = bytes([16]) * MODULE_PX
     y_plane = bytearray()
     for row in range(HEIGHT):
-        line = bytearray(bar_row if BAR_TOP <= row < BAR_BOTTOM else white_row)
-        if row < TEXTURE_H:
-            # The scanner rates frame quality by the pixel variance of the frame's top-left
-            # TEXTURE_W x TEXTURE_H corner and skips a flat frame. A real camera is never flat
-            # there (sensor noise, scene), so give this feed a checkerboard patch to match.
-            for col in range(TEXTURE_W):
-                line[col] = 16 if ((row // 8) + (col // 8)) % 2 else 235
-        y_plane += line
+        y_plane += bar_row if BAR_TOP <= row < BAR_BOTTOM else white_row
     chroma = bytes([128]) * (WIDTH // 2 * HEIGHT // 2)
     frame = b"FRAME\n" + bytes(y_plane) + chroma + chroma
     header = f"YUV4MPEG2 W{WIDTH} H{HEIGHT} F10:1 Ip A1:1 C420jpeg\n".encode()

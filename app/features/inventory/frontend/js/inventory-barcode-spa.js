@@ -51,10 +51,13 @@
   }
 
   function getFrameQualityScore(canvas) {
-    var ctx = canvas.getContext('2d');
-    var w = Math.min(canvas.width, 160);
-    var h = Math.min(canvas.height, 120);
-    var data = ctx.getImageData(0, 0, w, h).data;
+    // Score the whole frame, shrunk. Its top-left corner alone is blank over a plain bench.
+    var small = document.createElement('canvas');
+    small.width = 160;
+    small.height = 120;
+    var ctx = small.getContext('2d');
+    ctx.drawImage(canvas, 0, 0, small.width, small.height);
+    var data = ctx.getImageData(0, 0, small.width, small.height).data;
     var sum = 0, sumSq = 0, n = 0;
     for (var i = 0; i < data.length; i += 4) {
       var g = (data[i] + data[i + 1] + data[i + 2]) / 3;
