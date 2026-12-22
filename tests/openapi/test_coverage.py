@@ -242,12 +242,18 @@ def test_a_documented_operation_names_its_success_response(full_doc):
         if "204" in success:
             assert status == "documented" and success["204"]["description"], oid
             assert "200" not in success and "content" not in success["204"], oid
-        elif "image/webp" in success["200"].get("content", {}):
-            assert status == "documented", oid
-            assert success["200"]["content"]["image/webp"]["schema"] == {"type": "string", "format": "binary"}, oid
+            continue
+        # One success code: 200, or 201 for a route that creates (overlay `response.status`).
+        codes = [code for code in ("200", "201") if code in success]
+        assert len(codes) == 1, (oid, sorted(success))
+        content = success[codes[0]].get("content", {})
+        images = [media for media in content if media.startswith("image/")]
+        if images:
+            assert status == "documented" and images == list(content), oid
+            assert content[images[0]]["schema"] == {"type": "string", "format": "binary"}, oid
             assert not op["x-bize"]["mcp"], oid
         else:
-            assert (status == "documented") == (response_schema(op) is not None), oid
+            assert (status == "documented") == (response_schema(op, codes[0]) is not None), oid
 
 
 @pytest.mark.parametrize("oid", sorted(FIRST_WAVE))

@@ -9,7 +9,6 @@ first commit (spec .agents/specs/xero_sync.md, round 1 G3).
 from __future__ import annotations
 
 import time
-import zlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -35,19 +34,13 @@ from app.features.xero_sync.repositories.sync_request_repo import (
     XeroSyncRequestRepository,
 )
 from app.features.xero_sync.services import metrics
+from app.features.xero_sync.services.org_lock import _LOCK_NAMESPACE, org_lock_key  # noqa: F401 -- re-exported
 from app.observability import get_logger, start_span
 
 logger = get_logger(__name__)
 
 MAX_ATTEMPTS = 3
 RETRY_BACKOFF = (timedelta(minutes=1), timedelta(minutes=5))
-# Lock namespace: the first key of a two-key advisory lock, so it can't collide with other features' locks.
-_LOCK_NAMESPACE = 0x58534E43  # "XSNC"
-
-
-def org_lock_key(org_id: UUID) -> int:
-    """The second advisory-lock key for an org: a stable signed 32-bit number."""
-    return zlib.crc32(org_id.bytes) - (1 << 31)
 
 
 @contextmanager
