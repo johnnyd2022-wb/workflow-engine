@@ -28,7 +28,11 @@ def test_the_health_check_calls_the_port_of_the_environment_it_runs_in(tmp_path,
         assert done.returncode == 1 and not done.stdout
     else:
         assert done.returncode == 0 and done.stdout.split()[-1] == f"https://localhost:{port}/healthcheck"
-        assert f"port = {port}\n" in (ROOT / f"app/config/{environment}.ini").read_text()
+        # The committed file: CI's test job rewrites the port in its working copy (ci/setup_database.sh).
+        config = subprocess.run(
+            ["git", "show", f"HEAD:app/config/{environment}.ini"], cwd=ROOT, capture_output=True, text=True, check=True
+        )
+        assert f"port = {port}\n" in config.stdout
 
 
 def test_the_app_image_is_built_once_and_names_no_environment():
