@@ -473,3 +473,18 @@ def test_a_price_only_round_trip_keeps_a_no_gst_line_free_of_gst(db, shop):
     assert resp.status_code == 200, resp.get_json()
     taxes = [line["tax_type"] for line in resp.get_json()["invoice"]["line_items"]]
     assert taxes == [bize_invoices.NO_GST, bize_invoices.GST]
+
+
+def test_the_screen_lists_lines_in_the_order_entered_however_the_database_stores_them(db, shop):
+    """Editing a line rewrites its row, so an unsorted read could show the lines in another order than the
+    printed invoice and stock matching, which both sort them."""
+    lines = [_line(shop, quantity=1, unit_amount=f"{n}.00") for n in (10, 20, 30)]
+    invoice = _draft(shop, lines=lines)
+    # The first line's row is now the newest one in the table, its place on the invoice unchanged.
+    first = db.get(XeroInvoiceLineItem, UUID(invoice["line_items"][0]["id"]))
+    for description in ("x" * 500, "y" * 500):
+        first.description = description
+        db.commit()
+
+    page = shop.client.get(f"/api/crm/invoices/{invoice['id']}").get_json()["invoice"]
+    assert [line["unit_amount"] for line in page["line_items"]] == [10, 20, 30]
