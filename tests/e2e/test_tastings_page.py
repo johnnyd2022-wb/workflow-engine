@@ -10,27 +10,33 @@ import pytest
 from playwright.sync_api import expect
 
 from tests.e2e import test_perf_budgets as perf
-from tests.e2e.conftest import assert_clean_page, attach_probe
+from tests.e2e.conftest import assert_clean_page, attach_probe, org_features
 
 pytestmark = pytest.mark.e2e
 NZ = ZoneInfo("Pacific/Auckland")
 
 
+NZ_ALCOHOL = {"enabled": True, "industry_module": "nz_alcohol"}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def compliance_for_these_tests(e2e_user):
+    """On while this file runs only: the org is the whole session's."""
+    with org_features(e2e_user["org_id"], "compliant", profile=NZ_ALCOHOL):
+        yield
+
+
 @pytest.fixture(scope="session")
 def tasting_world(e2e_user):
     from app.core.db import db_session
-    from app.core.db.repositories.feature_subscription_repo import FeatureSubscriptionRepository
     from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
     from app.features.compliant.models.excise import ExciseRate
-    from app.features.compliant.service import ComplianceService
     from app.features.tastings.services import tasting_service
     from tests.factories import InventoryItemFactory
 
     db = db_session()
     org_id = UUID(str(e2e_user["org_id"]))
     user_id = UUID(str(e2e_user["user_id"]))
-    FeatureSubscriptionRepository(db).grant(org_id, "compliant")
-    ComplianceService(db).upsert_profile(org_id, {"enabled": True, "industry_module": "nz_alcohol"})
     from tests.product_outputs import output_for
 
     # The product, by identity (NAMEID-EXCISE): the lot and its Customs profile share the output id.
@@ -86,8 +92,9 @@ def tasting_world(e2e_user):
         "rep_id": str(user_id),
         "allocations": [{"source_item_id": str(item.id), "quantity": "1"}],
     }
-    event = tasting_service.save_event(db, org_id, user_id, data)
-    db.commit()
+    with org_features(org_id, "compliant", profile=NZ_ALCOHOL):
+        event = tasting_service.save_event(db, org_id, user_id, data)
+        db.commit()
     result = {
         "org_id": str(org_id),
         "rep_id": str(user_id),

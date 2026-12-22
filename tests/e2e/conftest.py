@@ -29,6 +29,8 @@ Design decisions worth not re-deriving (spec D1-D5):
 
 from __future__ import annotations
 
+import contextlib
+import copy
 import os
 import re
 import socket
@@ -271,6 +273,58 @@ def e2e_user(app_url) -> dict:
         session.query(Organisation).filter(Organisation.id == org_id).delete(synchronize_session=False)
         session.commit()
         db_session.remove()
+
+
+def _row_snapshot(row) -> dict | None:
+    from sqlalchemy import inspect
+
+    if row is None:
+        return None
+    return {c.key: copy.deepcopy(getattr(row, c.key)) for c in inspect(type(row)).column_attrs}
+
+
+def _row_restore(db, row, saved: dict | None) -> None:
+    if row is None:
+        return
+    if saved is None:
+        db.delete(row)
+        return
+    for key, value in saved.items():
+        setattr(row, key, value)
+
+
+@contextlib.contextmanager
+def org_features(org_id, *features: str, profile: dict | None = None):
+    """Switch features (and optionally the compliance profile) on for an org, then put every row back.
+
+    `e2e_user`'s org is shared by the whole session. A feature left on changes what later files see:
+    the CSV template gains a Total Paid column with "costing", and Home does more work with
+    "compliant" on. Rows are restored exactly, even when switching one on fails part-way.
+    """
+    from app.core.db import db_session
+    from app.core.db.repositories.feature_subscription_repo import FeatureSubscriptionRepository
+    from app.features.compliant.service import ComplianceService
+
+    db = db_session()
+    subscriptions, service = FeatureSubscriptionRepository(db), ComplianceService(db)
+    saved = {key: _row_snapshot(subscriptions.get(org_id, key)) for key in features}
+    saved_profile = _row_snapshot(service.get_profile(org_id)) if profile else None
+    try:
+        for key in features:
+            subscriptions.grant(org_id, key)
+        if profile:
+            service.upsert_profile(org_id, profile)
+        db.commit()
+        yield
+    finally:
+        db = db_session()  # a test may have removed the scoped session meanwhile
+        db.rollback()
+        subscriptions, service = FeatureSubscriptionRepository(db), ComplianceService(db)
+        for key, row in saved.items():
+            _row_restore(db, subscriptions.get(org_id, key), row)
+        if profile:
+            _row_restore(db, service.get_profile(org_id), saved_profile)
+        db.commit()
 
 
 def purge_org(session, org_id, user_id) -> None:
