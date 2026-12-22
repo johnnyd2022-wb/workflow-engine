@@ -195,7 +195,11 @@ def set_organisation_status(db: Session, org_id, status: OrganisationStatus, *, 
     with unscoped():
         # Read again under the lock: an admin may be closing the account right now, and suspending over
         # that would leave a closure that can be neither erased nor cancelled.
-        db.query(Organisation).filter(Organisation.id == org.id).populate_existing().with_for_update().one()
+        held = (
+            db.query(Organisation).filter(Organisation.id == org.id).populate_existing().with_for_update().one_or_none()
+        )
+    if held is None:  # erased while we waited for the lock
+        raise AdminOperationError(f"Organisation not found: {org_id}")
     if OrganisationStatus.CLOSING in (org.status, status):
         # ACCOUNT-CLOSE: a closure is ended only by cancelling it, which also closes its record.
         raise AdminOperationError("This organisation is closing. Cancel the closure instead.")
