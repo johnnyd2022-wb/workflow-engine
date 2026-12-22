@@ -632,3 +632,50 @@ def test_ac_ov05b_completion_date_is_the_nz_date(world, db):
     row.completed_at = datetime(2026, 10, 31, 23, 30, tzinfo=ZoneInfo("UTC"))  # 12:30 on 1 Nov in NZ
     db.commit()
     assert D(lot_cost(db, org.id, batch["gin"].id)["unit_cost"]) == D("5.500000")
+
+
+def test_a_delete_receipt_saved_before_keys_were_bound_still_replays_an_identical_retry(world, db):
+    """!845 rollout: the deployed overhead-rate and rule deletes reply ``{"deleted": true}``, which
+    names no record. A receipt the old code saved hashed the body alone; an identical retry after the
+    deploy must replay it, not answer 409 "different request"."""
+    import hashlib
+
+    from app.core.db.models.api_idempotency_key import ApiIdempotencyKey
+
+    client, org = world["client"], world["org"]
+    rate = _rate(client, "Rent", "per_litre", "0.40")
+    other = _rate(client, "Power", "per_litre", "0.10")
+    rule = client.post(
+        f"{API}/rules",
+        json={"payee_pattern": "Moore Wilson", "match_type": "contains", "treatment": "not_stock"},
+    )
+    assert rule.status_code == 201, rule.get_json()
+    targets = [f"{API}/overhead-rates/{rate['id']}", f"{API}/rules/{rule.get_json()['id']}"]
+
+    for url in targets:
+        key = {"Idempotency-Key": f"del-{uuid4()}"}
+        first = client.delete(url, headers=key)
+        assert first.status_code == 200, first.get_json()
+        # Rewrite the receipt as the code before the binding stored it: a hash of the body alone.
+        receipt = (
+            db.query(ApiIdempotencyKey)
+            .filter(ApiIdempotencyKey.org_id == org.id, ApiIdempotencyKey.http_status == 200)
+            .order_by(ApiIdempotencyKey.created_at.desc())
+            .first()
+        )
+        receipt.payload_hash = hashlib.sha256(b"").hexdigest()
+        db.commit()
+
+        retry = client.delete(url, headers=key)
+        assert retry.status_code == 200, (url, retry.get_json())
+        assert retry.headers.get("Idempotent-Replay") == "true"
+        assert retry.get_json() == {"deleted": True}
+
+    # A receipt saved after the deploy stays bound to its record: the same key for another rate is
+    # a 409 and that rate is still there.
+    key = {"Idempotency-Key": f"del-{uuid4()}"}
+    second = _rate(client, "Water", "per_litre", "0.05")
+    assert client.delete(f"{API}/overhead-rates/{second['id']}", headers=key).status_code == 200
+    reused = client.delete(f"{API}/overhead-rates/{other['id']}", headers=key)
+    assert reused.status_code == 409, reused.get_json()
+    assert any(r["id"] == other["id"] for r in client.get(f"{API}/overhead-rates").get_json()["rates"])

@@ -276,7 +276,12 @@ def _customer_identity(
             XeroContact,
             (XeroContact.id == XeroInvoice.contact_id)
             & (XeroContact.org_id == org_id)
-            & ((XeroContact.xero_tenant_id == XeroInvoice.xero_tenant_id) | XeroContact.xero_tenant_id.is_(None)),
+            # A Biz-E invoice has no Xero connection: its contact is the one it names.
+            & (
+                (XeroContact.xero_tenant_id == XeroInvoice.xero_tenant_id)
+                | XeroContact.xero_tenant_id.is_(None)
+                | XeroInvoice.xero_tenant_id.is_(None)
+            ),
         )
         .filter(XeroInvoice.org_id == org_id, XeroInvoice.xero_invoice_id.in_(invoice_ids))
     )

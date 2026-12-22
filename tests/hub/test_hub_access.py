@@ -137,7 +137,7 @@ def test_ac3_mcp_tokens_never_reach_hub(hub):
 
 
 # Where a cut-off person's Hub page goes: a session the server ended goes to sign in.
-PAGE_REDIRECT = {"deactivate": "/", "access_expires": "/"}
+PAGE_REDIRECT = {"deactivate": "/", "access_expires": "/", "org_suspended": "/"}
 
 
 def _ok(c):
@@ -207,9 +207,8 @@ def test_ac4_cut_off_is_immediate(hub, how, platform_admin):
         hub.orgs["a"].status = OrganisationStatus.SUSPENDED
         hub.db.commit()
 
-    expected = {"deactivate": 401, "access_expires": 401, "hub_switched_off": 404}.get(how, 403)
-    if how == "org_suspended":
-        expected = (401, 403)
+    # A suspended organisation's sessions end outright (SUSPENDED-ORG-LOCKOUT), like a deactivated account's.
+    expected = {"deactivate": 401, "access_expires": 401, "org_suspended": 401, "hub_switched_off": 404}.get(how, 403)
     status = _ok(c)
     assert status in (expected if isinstance(expected, tuple) else (expected,)), (how, status)
     page = c.get("/hub", headers={"Accept": "text/html"})

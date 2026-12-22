@@ -521,7 +521,10 @@ class XeroSyncService:
 
         # FIFO reconciles the entire local invoice view in date order. Commit the invoice
         # writes and their stock allocations together, in the caller's phase commit.
-        allocation_summary = SalesTraceabilityService(self.db).reconcile_org(org_id, sync_job_id=sync_job_id)
+        # Only invoices that came from Xero: a sync never moves stock for a Biz-E invoice (founder decision 1).
+        allocation_summary = SalesTraceabilityService(self.db).reconcile_org(
+            org_id, sync_job_id=sync_job_id, source="xero"
+        )
         result.sales_allocated = allocation_summary.get("allocated", 0)
         result.sales_unmapped = allocation_summary.get("unmapped", 0)
         result.sales_insufficient_stock = allocation_summary.get("insufficient_stock", 0)
