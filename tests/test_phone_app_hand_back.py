@@ -111,3 +111,18 @@ def test_the_address_cannot_be_pointed_at_another_app(world):
     _, query, intent = _address(response)
     assert query["code"] == code and intent == "scheme=bize;package=nz.bize.app;end"
     assert b"nz.evil;" not in response.data
+
+
+@pytest.mark.parametrize("path", ["/auth/google/callback", "/crm/xero/callback"])
+def test_the_answer_is_only_handed_back_over_https(world, monkeypatch, path):
+    app, _, _, _ = world
+    monkeypatch.setitem(app.config, "ENFORCE_HTTPS", True)
+    answer = {"state": "a" * 43 + ".app", "code": "one-time"}
+    chrome = app.test_client()
+
+    plain = chrome.get(path, query_string=answer, base_url="http://localhost")
+    assert plain.status_code == 301 and b"intent:" not in plain.data
+    assert plain.location.startswith(f"https://localhost{path}?") and _query(plain.location) == answer
+
+    assert _address(chrome.get(path, query_string=answer, headers=HTTPS))[0] == path
+    assert _address(chrome.get(path, query_string=answer, base_url="https://localhost"))[0] == path

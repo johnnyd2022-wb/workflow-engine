@@ -141,6 +141,32 @@ def create_app():
         except Exception:
             logger.exception("Failed to initialize OpenTelemetry auto-instrumentors")
 
+    # CRITICAL: HTTPS Enforcement - Redirect all HTTP traffic to HTTPS
+    # This ensures all connections are encrypted, preventing man-in-the-middle attacks.
+    # Registered first, so nothing answers, or reads the session, over plain HTTP.
+    @app.before_request
+    def force_https():
+        """Redirect HTTP requests to HTTPS to ensure encrypted connections"""
+        if not app.config.get("ENFORCE_HTTPS", True):
+            return
+        # Skip for healthcheck and static files
+        # CRITICAL: Check if endpoint is None before calling methods on it
+        if request.endpoint is None:
+            return  # Skip if no endpoint (e.g., Chrome DevTools requests)
+
+        if request.endpoint in ("healthcheck", "static", "serve_ui_shared") or (
+            request.endpoint and request.endpoint.endswith(".static")
+        ):
+            return
+
+        # Check if request is not secure (HTTP instead of HTTPS)
+        if not request.is_secure:
+            # Check for X-Forwarded-Proto header (used by reverse proxies like nginx)
+            if request.headers.get("X-Forwarded-Proto") != "https":
+                # Redirect to HTTPS version of the same URL
+                url = request.url.replace("http://", "https://", 1)
+                return redirect(url, code=301)
+
     # Register multi-tenant blueprints
     from app.features.phone_app.hand_back import hand_back_bp
 
@@ -557,31 +583,6 @@ def create_app():
     from app.api.error_pages import register_error_pages
 
     register_error_pages(app)  # GL-C04: 404/500 say how to get help, with a reference
-
-    # CRITICAL: HTTPS Enforcement - Redirect all HTTP traffic to HTTPS
-    # This ensures all connections are encrypted, preventing man-in-the-middle attacks
-    @app.before_request
-    def force_https():
-        """Redirect HTTP requests to HTTPS to ensure encrypted connections"""
-        if not app.config.get("ENFORCE_HTTPS", True):
-            return
-        # Skip for healthcheck and static files
-        # CRITICAL: Check if endpoint is None before calling methods on it
-        if request.endpoint is None:
-            return  # Skip if no endpoint (e.g., Chrome DevTools requests)
-
-        if request.endpoint in ("healthcheck", "static", "serve_ui_shared") or (
-            request.endpoint and request.endpoint.endswith(".static")
-        ):
-            return
-
-        # Check if request is not secure (HTTP instead of HTTPS)
-        if not request.is_secure:
-            # Check for X-Forwarded-Proto header (used by reverse proxies like nginx)
-            if request.headers.get("X-Forwarded-Proto") != "https":
-                # Redirect to HTTPS version of the same URL
-                url = request.url.replace("http://", "https://", 1)
-                return redirect(url, code=301)
 
     # CRITICAL: Security Headers - Add security headers to all responses
     # These headers protect against various attack vectors (XSS, clickjacking, MIME sniffing, etc.)
