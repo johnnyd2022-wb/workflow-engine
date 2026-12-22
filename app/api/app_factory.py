@@ -142,6 +142,9 @@ def create_app():
             logger.exception("Failed to initialize OpenTelemetry auto-instrumentors")
 
     # Register multi-tenant blueprints
+    from app.features.phone_app.hand_back import hand_back_bp
+
+    app.register_blueprint(hand_back_bp)
     app.register_blueprint(auth_bp)
     app.register_blueprint(invite_bp)
     from app.features.google_sign_in.oidc import setup_google_oidc

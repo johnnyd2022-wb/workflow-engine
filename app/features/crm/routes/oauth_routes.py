@@ -14,6 +14,7 @@ from app.core.db import db_session
 from app.core.security.permissions import requires_auth
 from app.core.utils.emit_event import emit_event
 from app.features.crm.services.xero_oauth_service import XeroOAuthService
+from app.features.phone_app.hand_back import mark_state
 from app.features.xero_sync.services.queue import (
     XeroSyncDisabledError,
     enqueue_sync,
@@ -53,7 +54,7 @@ def xero_auth():
         )
         return redirect("/core/integrations?error=xero_not_configured")
 
-    state = XeroOAuthService.generate_state()
+    state = mark_state(XeroOAuthService.generate_state())
     session[_XERO_STATE_SESSION_KEY] = state
 
     auth_url = service.build_auth_url(state)
@@ -84,7 +85,7 @@ def xero_auth_url():
         redirect_uri=redirect_uri,
     )
 
-    state = XeroOAuthService.generate_state()
+    state = mark_state(XeroOAuthService.generate_state())
     session[_XERO_STATE_SESSION_KEY] = state
 
     service = XeroOAuthService(db_session())
