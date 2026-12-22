@@ -1274,6 +1274,7 @@ cd_e2e:
   script:
     - |
       set -euo pipefail
+      ci/assert_on_test.sh "$CI_REGISTRY_IMAGE" "$CI_COMMIT_SHORT_SHA"
       CD_E2E_CONTAINER="workflow-cd-e2e-${CI_JOB_ID}"
       # Not --network host: Chromium aborts in-flight requests with net::ERR_NETWORK_CHANGED
       # whenever another job on this Docker engine creates or removes a network, because with
@@ -1307,6 +1308,8 @@ cd_e2e:
           uv run playwright install --with-deps chromium
           uv run pytest -p no:cacheprovider tests/e2e/test_smoke.py tests/e2e/test_mcp_smoke.py -v
         '
+      # Still the same ones: nothing was deployed or rolled back while the browser was looking.
+      ci/assert_on_test.sh "$CI_REGISTRY_IMAGE" "$CI_COMMIT_SHORT_SHA"
   needs: ["deploy_test"]
   rules:
     - *nightly_never
@@ -1324,7 +1327,7 @@ promote_test_stable:
   image: docker:27
   script:
     - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
-    - docker pull "$CI_REGISTRY_IMAGE/app:test-$CI_COMMIT_SHORT_SHA"
+    - ci/assert_on_test.sh "$CI_REGISTRY_IMAGE" "$CI_COMMIT_SHORT_SHA"
     - docker tag "$CI_REGISTRY_IMAGE/app:test-$CI_COMMIT_SHORT_SHA" "$CI_REGISTRY_IMAGE/app:test-stable"
     - docker push "$CI_REGISTRY_IMAGE/app:test-stable"
     # The images that were just deployed to test and opened in a browser become the ones production may run. No
@@ -1332,7 +1335,6 @@ promote_test_stable:
     - |
       set -eu
       for image in app mcp; do
-        docker pull "$CI_REGISTRY_IMAGE/$image:test-$CI_COMMIT_SHORT_SHA"
         docker tag "$CI_REGISTRY_IMAGE/$image:test-$CI_COMMIT_SHORT_SHA" "$CI_REGISTRY_IMAGE/$image:prod-$CI_COMMIT_SHORT_SHA"
         docker push "$CI_REGISTRY_IMAGE/$image:prod-$CI_COMMIT_SHORT_SHA"
       done

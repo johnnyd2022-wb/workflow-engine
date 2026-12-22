@@ -121,6 +121,6 @@ mcp_status=0
 MCP_IMAGE="$MCP_IMAGE" bash "$repo_root/scripts/run_mcp.sh" prod || mcp_status=$?
 if [ "$mcp_status" -ne 0 ]; then
     echo "The app is up and was left as deployed, but the MCP server is not (exit $mcp_status)." >&2
-    echo "Fix the cause and run: scripts/run_mcp.sh prod (it reads VALKEY_PASSWORD from KeePassXC)" >&2
+    echo "Fix the cause and run: MCP_IMAGE=$MCP_IMAGE scripts/run_mcp.sh prod (it reads VALKEY_PASSWORD from KeePassXC)" >&2
     exit "$mcp_status"
 fi

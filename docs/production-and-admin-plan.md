@@ -39,7 +39,7 @@ Status: `[x]` done, `[~]` started, `[ ]` to do. "Owner" is who has to act next.
 | [x] | **Backups on a schedule.** `scripts/prod_backup.sh` runs daily at 18:10 from cron (installed as `~/biz-e_db_backups.sh`): a full dump of production, restored into the database `workflow-engine-restored` beside production (replacing the previous day's copy) and checked against the live one, then uploaded to the Google Drive folder `biz-e_db_backups`. Only the latest dump stays on this machine. Log: `~/db-backups/biz-e_db_backups.log`. | done |
 | [~] | **Google sign-in in production.** Switched on in `prod.ini`; `run_prod.sh` passes production's own Google client from KeePassXC (`workflow-engine/GOOGLE_CLIENT_ID_PROD` and `workflow-engine/GOOGLE_CLIENT_SECRET_PROD`, value in the password field). The client needs the redirect URI `https://biz-e.app/auth/google/callback`. Then deploy. | Johnny (client and entries), then deploy |
 | [ ] | **Back up the admin documents volume.** Backup failure alerting is deliberately left for later. | Claude |
-| [ ] | **Deploy production from CI** rather than by hand: a manual `deploy_prod` job that pulls the `prod-<sha>` image `main` already builds. Today `run_prod.sh` builds from the checkout. | Claude |
+| [ ] | **Deploy production from CI** rather than by hand: a manual `deploy_prod` job that runs `run_prod.sh`, which already uses the `prod-<sha>` image promoted from test. | Claude |
 | [ ] | **Secrets to AWS Parameter Store** at go-live; `run_prod.sh` then reads from there instead of KeePassXC. | Johnny to provision, Claude to wire |
 
 ### What production looks like now

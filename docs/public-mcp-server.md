@@ -135,8 +135,8 @@ listens on 8030 and its health check is `/healthz`. `scripts/run_mcp.sh [test|pr
 * **Deploy scripts.** `scripts/deploy_test_simple.sh` (CD: `<app-image> <mcp-image>`) and `scripts/run_prod.sh`
   call it once the app is healthy. A failure exits 4 from the first and non-zero from the second, and never
   rolls the app back.
-* **CI.** `docker_build_publish` pushes `mcp:test-<sha>` and `mcp:prod-<sha>` (the same bytes under two tags);
-  `deploy_test` runs the test container from the first; `cd_e2e` runs `tests/e2e/test_mcp_smoke.py` against it.
+* **CI.** `docker_build_publish` pushes `mcp:test-<sha>`; `deploy_test` runs the test container from it; `cd_e2e` runs
+  `tests/e2e/test_mcp_smoke.py` against it; `promote_test_stable` then gives the same image its `prod-<sha>` tag.
 * **Tunnel.** `terraform/cloudflare/main.tf` routes `mcp-test.biz-e.app` and `mcp.biz-e.app` to the two
   loopback ports. The tunnel module puts the founders' Cloudflare Access application in front of every
   `biz-e.app` hostname, so these two are founders-only until Access is changed for them.

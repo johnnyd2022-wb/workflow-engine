@@ -52,3 +52,32 @@ def test_only_the_job_after_the_browser_check_makes_production_tags():
     promote = _script("promote_test_stable")
     assert "docker build" not in promote
     assert "for image in app mcp; do" in promote
+
+
+@pytest.mark.parametrize(
+    ("running", "ok"),
+    [
+        ({"workflow-engine-test": "sha256:app", "workflow-engine-mcp-test": "sha256:mcp"}, True),
+        ({"workflow-engine-test": "sha256:rolled-back", "workflow-engine-mcp-test": "sha256:mcp"}, False),
+        ({"workflow-engine-test": "sha256:app", "workflow-engine-mcp-test": "sha256:older"}, False),
+        ({"workflow-engine-mcp-test": "sha256:mcp"}, False),
+    ],
+)
+def test_the_check_passes_only_when_test_runs_this_commits_images(tmp_path, running, ok):
+    images = {"reg/app:test-abc": "sha256:app", "reg/mcp:test-abc": "sha256:mcp"}
+    cases = "\n".join(f'"{name}") echo "{value}" ;;' for name, value in {**images, **running}.items())
+    docker = tmp_path / "docker"
+    docker.write_text(f'#!/bin/bash\ncase "${{@: -1}}" in\n{cases}\n*) exit 1 ;;\nesac\n')
+    docker.chmod(0o755)
+    command = ["bash", str(ROOT / "ci/assert_on_test.sh"), "reg", "abc"]
+    done = subprocess.run(command, env={"PATH": f"{tmp_path}:/usr/bin:/bin"}, capture_output=True, text=True)
+    assert (done.returncode == 0) is ok, done.stderr
+
+
+def test_a_retried_job_cannot_promote_an_image_that_is_not_on_test():
+    """After a rollback, a retried cd_e2e would test the old app and promote_test_stable would tag the new one."""
+    check = 'ci/assert_on_test.sh "$CI_REGISTRY_IMAGE" "$CI_COMMIT_SHORT_SHA"'
+    browser, promote = _script("cd_e2e"), _script("promote_test_stable")
+    assert browser.index(check) < browser.index("uv run pytest") < browser.rindex(check)
+    assert promote.index(check) < promote.index("docker tag")
+    assert "docker pull" not in promote  # a pull could swap in other bytes after the check

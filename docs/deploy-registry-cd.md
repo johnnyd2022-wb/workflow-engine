@@ -77,6 +77,8 @@ trusts without knowing what SHA it actually is. Every deploy pulls a specific, i
 `ENVIRONMENT`: every `docker run` passes it, and it picks the config file, the port and the port the
 health check calls. `promote_test_stable` runs only after `cd_e2e` has passed. It gives those same
 images their `prod-<sha>` tags, so a `prod-` tag means "this image ran on test and passed there".
+`cd_e2e` and `promote_test_stable` both check that the test site is running exactly those images
+(`ci/assert_on_test.sh`), so retrying a job after a rollback or a rebuild can't promote another one.
 
 `scripts/run_prod.sh` builds nothing. It needs main's pipeline for the commit to have passed, full
 suite included (`docs/main-fast-lane.md`), then takes `app:prod-<sha>` and `mcp:prod-<sha>`, checks
@@ -164,16 +166,11 @@ Visibility → Container Registry). `CI_REGISTRY`, `CI_REGISTRY_USER`,
 `CI_REGISTRY_PASSWORD`, and `CI_REGISTRY_IMAGE` are then auto-populated by GitLab for every
 job — no separate token needed for the registry itself, unlike Renovate/Socket.
 
-## Production deploy is deliberately untouched
+## Production is not deployed by CI
 
-`docker_build_publish` also builds and pushes `:prod-<sha>` on every main merge, so the
-artifact is there — but nothing in this pipeline auto-deploys it. Production still goes
-through `scripts/git_workflow.sh prod` (build-locally, tag, manual trigger), per the existing
-`deploy-runner` skill flow. Auto-deploying test on every green merge was an explicit decision;
-auto-deploying *production* the same way is a materially bigger risk call that needs its own
-explicit sign-off, not a side effect of this change. Wiring `:prod-stable` promotion the same
-way test does it is the natural next step whenever that sign-off happens — the registry side
-is already in place for it.
+Nothing in this pipeline deploys production; a person runs `scripts/run_prod.sh`
+(`docs/production-deploy.md`). Deploying test on every merge was an explicit decision. Doing the same
+for production is a much bigger risk and needs its own explicit sign-off.
 
 ## Local dev is unaffected
 
