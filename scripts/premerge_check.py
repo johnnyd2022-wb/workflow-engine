@@ -77,7 +77,9 @@ def tips(mr: int) -> tuple[str, str]:
 
 def join(tree: Path, head: str) -> str | None:
     """Merge the MR into the worktree at main. Returns the clash, or None."""
-    out = run("git", "merge", "--no-commit", "--no-ff", head, cwd=tree)
+    # Git insists on a name even though nothing is committed, and a CI runner has none.
+    who = ("-c", "user.name=premerge", "-c", "user.email=premerge@localhost")
+    out = run("git", *who, "merge", "--no-commit", "--no-ff", head, cwd=tree)
     if out.returncode:
         files = git("diff", "--name-only", "--diff-filter=U", cwd=tree).split()
         if not files:

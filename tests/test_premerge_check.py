@@ -10,6 +10,18 @@ import pytest
 from scripts import premerge_check as premerge
 
 
+@pytest.fixture(autouse=True)
+def _a_machine_with_no_git_identity(monkeypatch):
+    """As in CI: git has no name or email to fall back on."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "user.useConfigOnly")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "true")
+    for name in ("EMAIL", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.delenv(name, raising=False)
+
+
 def _migration(tree, revision, down):
     path = tree / "migrations/versions" / f"{revision}.py"
     path.parent.mkdir(parents=True, exist_ok=True)
