@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Turn raw venue research (CSV) into the standard call-list schema, sorted and deduped.
+
+Input CSV (from web research) must have a name column ("Store Name" or "Bar Name"),
+"Address", "Priority" (High/Medium/Low), "Suburb", and either "Phone" or "Phone Number".
+"Source Note" is optional but strongly recommended for spot-checking.
+
+Output CSV matches the fixed 15-column call-list template used for every sheet this
+skill publishes, sorted High -> Medium -> Low, then Suburb, then name, and deduped on
+(name, address) case-insensitively.
+
+Usage:
+    python3 format_call_list.py raw.csv --region Auckland --type "Liquor Store" > out.csv
+    python3 format_call_list.py raw_bars.csv --region Auckland --type "Bar/Restaurant" > out.csv
+
+If the raw CSV has a per-row type column (e.g. "Store Type"), that value wins over
+--type. --type is only the default for rows that don't specify one.
+
+Prints a summary (row count, priority breakdown, blank-phone rows) to stderr so the
+skill can quote it in its report without re-deriving it.
+"""
+import argparse
+import csv
+import sys
+
+OUTPUT_HEADERS = [
+    "Store Name", "Store Type", "Address", "Region", "Contact Name", "Phone",
+    "Email", "Website", "Source", "Call Status", "Priority",
+    "Date of Last Contact", "Next Follow-Up Date", "Converted (Y/N)", "Notes",
+]
+
+PRIORITY_RANK = {"High": 0, "Medium": 1, "Low": 2}
+
+NAME_KEYS = ["Store Name", "Bar Name", "Name", "Venue Name"]
+PHONE_KEYS = ["Phone", "Phone Number"]
+TYPE_KEYS = ["Store Type", "Type"]
+
+
+def first_present(row, keys):
+    for k in keys:
+        if k in row and row[k]:
+            return row[k]
+    return ""
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("raw_csv")
+    ap.add_argument("--region", required=True, help="Region value for every row, e.g. Auckland")
+    ap.add_argument("--type", default="Liquor Store", help="Default Store Type when the raw CSV has none per-row")
+    ap.add_argument("--source-default", default="Directory/List", help="Value for the Source column (lead-gen channel, not the research note)")
+    args = ap.parse_args()
+
+    with open(args.raw_csv, newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        raw_rows = [r for r in reader if first_present(r, NAME_KEYS)]
+
+    seen = set()
+    rows = []
+    for r in raw_rows:
+        name = first_present(r, NAME_KEYS).strip()
+        address = r.get("Address", "").strip()
+        key = (name.lower(), address.lower())
+        if key in seen:
+            continue
+        seen.add(key)
+        rows.append(r)
+
+    dupes = len(raw_rows) - len(rows)
+
+    priority_rank_fn = lambda r: (
+        PRIORITY_RANK.get(r.get("Priority", "").strip(), 3),
+        r.get("Suburb", "").strip(),
+        first_present(r, NAME_KEYS).strip(),
+    )
+    rows.sort(key=priority_rank_fn)
+
+    writer = csv.writer(sys.stdout)
+    writer.writerow(OUTPUT_HEADERS)
+
+    priority_counts = {"High": 0, "Medium": 0, "Low": 0, "": 0}
+    blank_phone = []
+
+    for r in rows:
+        name = first_present(r, NAME_KEYS).strip()
+        store_type = first_present(r, TYPE_KEYS) or args.type
+        address = r.get("Address", "").strip()
+        phone = first_present(r, PHONE_KEYS).strip()
+        priority = r.get("Priority", "").strip()
+        suburb = r.get("Suburb", "").strip()
+        source_note = r.get("Source Note", "").strip()
+
+        priority_counts[priority if priority in priority_counts else ""] += 1
+        if not phone:
+            blank_phone.append(name)
+
+        notes_bits = []
+        if suburb:
+            notes_bits.append(f"Suburb: {suburb}")
+        if source_note:
+            notes_bits.append(f"Source: {source_note}")
+        notes = " | ".join(notes_bits)
+
+        writer.writerow([
+            name, store_type, address, args.region, "", phone, "", "",
+            args.source_default, "Not Contacted", priority, "", "", "", notes,
+        ])
+
+    print(f"rows_written={len(rows)} duplicates_dropped={dupes}", file=sys.stderr)
+    print(f"priority_breakdown={dict(priority_counts)}", file=sys.stderr)
+    if blank_phone:
+        print(f"blank_phone_count={len(blank_phone)}", file=sys.stderr)
+        for n in blank_phone:
+            print(f"  - {n}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()
