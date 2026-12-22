@@ -1,0 +1,14 @@
+# Throwaway: does exit code 3 reach allow_failure on our runner?
+stages: [test]
+.t: &t
+  stage: test
+  image: python:3.14-alpine
+  allow_failure: {exit_codes: [3]}
+  script:
+    - echo start
+    - |
+      X=1
+      python3 -c "import sys; sys.exit(3)"
+as_now: {<<: *t}
+new_eval: {<<: *t, variables: {FF_USE_NEW_BASH_EVAL_STRATEGY: "true"}}
+with_after: {<<: *t, after_script: ["true"]}
