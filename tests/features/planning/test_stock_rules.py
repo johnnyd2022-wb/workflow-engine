@@ -57,7 +57,13 @@ def gin(db, demand_world, monkeypatch):
     ready = datetime.now(UTC) + timedelta(days=14)
     lot(60, extra_data={"ready_date_actual": ready.isoformat()})
     lot(20, extra_data={"on_hold": True})
-    lot(50, extra_data={"contract_customer_id": "an-old-customer"})
+    # Written to the table: the app refuses to save a lot in this old form once its stock guard is on.
+    old = lot(50)
+    table = InventoryItem.__table__
+    db.execute(
+        table.update().where(table.c.id == old.id).values(extra_data={"contract_customer_id": "an-old-customer"})
+    )
+    db.expire(old)
     lot(10, location_id=breakage.id)
     lot(25, site_id=shop.id)
     lot(15, extra_data={"library_stock": True})
