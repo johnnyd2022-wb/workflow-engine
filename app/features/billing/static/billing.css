@@ -1,0 +1,43 @@
+/* BILLING-INVOICES: Settings > Billing. */
+#page-content .bl-stack { display: grid; gap: 16px; }
+#page-content .bl-stack [hidden] { display: none !important; }
+#page-content .bl-status, #page-content .bl-muted { margin: 0; color: var(--ui-text-muted); font-size: 14px; line-height: 1.5; }
+#page-content .bl-notice { max-width: 640px; box-sizing: border-box; padding: 14px 16px; border-radius: 12px;
+  background: rgb(180 83 9 / 10%); color: #92400e;
+  font-size: 14px; line-height: 1.5; }
+html[data-spa-theme="dark"] #page-content .bl-notice { background: rgb(251 191 36 / 12%); color: #fcd34d; }
+#page-content .bl-plan { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 24px; }
+#page-content .bl-plan__name { margin: 0; font-size: 18px; font-weight: 600; color: var(--ui-text); overflow-wrap: anywhere; }
+#page-content .bl-plan__price { margin: 0; color: var(--ui-text); font-size: 16px; font-weight: 600; }
+#page-content .bl-plan__price small { color: var(--ui-text-muted); font-size: 14px; font-weight: 400; }
+#page-content .bl-plan__next { flex-basis: 100%; margin: 4px 0 0; color: var(--ui-text-muted); font-size: 14px; }
+#page-content .bl-invoices { list-style: none; margin: 0; padding: 0; }
+#page-content .bl-invoice { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center;
+  gap: 4px 20px; padding: 14px 0; border-top: 1px solid var(--ui-border); }
+#page-content .bl-invoice:first-child { border-top: 0; padding-top: 0; }
+#page-content .bl-invoice__number { display: block; font-weight: 600; color: var(--ui-text); overflow-wrap: anywhere; }
+#page-content .bl-invoice__dates { display: block; color: var(--ui-text-muted); font-size: 13px; }
+#page-content .bl-invoice__total { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--ui-text); text-align: right; }
+#page-content .bl-chip { justify-self: start; min-width: 68px; padding: 3px 10px; border-radius: 999px; font-size: 13px;
+  text-align: center; background: rgb(15 23 42 / 6%); color: var(--ui-text-muted); }
+#page-content .bl-chip--paid { background: rgb(22 101 52 / 10%); color: #166534; }
+#page-content .bl-chip--overdue { background: rgb(180 83 9 / 12%); color: #92400e; }
+html[data-spa-theme="dark"] #page-content .bl-chip { background: rgb(255 255 255 / 8%); }
+html[data-spa-theme="dark"] #page-content .bl-chip--paid { background: rgb(74 222 128 / 14%); color: #86efac; }
+html[data-spa-theme="dark"] #page-content .bl-chip--overdue { background: rgb(251 191 36 / 14%); color: #fcd34d; }
+#page-content .bl-pay { margin-top: 12px; padding: 14px 16px; border-radius: 12px; background: rgb(15 23 42 / 4%); }
+html[data-spa-theme="dark"] #page-content .bl-pay { background: rgb(255 255 255 / 5%); }
+#page-content .bl-pay h3 { margin: 0 0 6px; font-size: 14px; color: var(--ui-text); }
+#page-content .bl-pay p { margin: 0; font-size: 14px; line-height: 1.5; }
+#page-content .bl-pay [data-bl-pay-text] { white-space: pre-line; color: var(--ui-text); overflow-wrap: anywhere; }
+#page-content .bl-form { display: grid; gap: 14px; margin: 0; }
+#page-content .bl-field { display: grid; gap: 6px; font-size: 14px; font-weight: 600; color: var(--ui-text); }
+#page-content .bl-field .form-input { width: 100%; max-width: 420px; box-sizing: border-box; font-weight: 400; }
+#page-content .bl-form-message { margin: 0; font-size: 14px; color: var(--ui-text-muted); }
+#page-content .bl-form-message:empty { display: none; }
+#page-content .bl-form-message[data-error] { color: #b42318; }
+html[data-spa-theme="dark"] #page-content .bl-form-message[data-error] { color: #fda29b; }
+@media (max-width: 720px) {
+  #page-content .bl-invoice { grid-template-columns: minmax(0, 1fr) auto; }
+  #page-content .bl-invoice .workspace-button { justify-self: end; }
+}

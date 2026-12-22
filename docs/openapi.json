@@ -6677,6 +6677,199 @@
         }
       }
     },
+    "/api/core/billing": {
+      "get": {
+        "description": "For an administrator. Overdue invoices come first, then the newest.",
+        "operationId": "billing_get_billing",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "contact": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "how_to_pay": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "invoices": {
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "plan": {
+                      "additionalProperties": true,
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "plan",
+                    "contact",
+                    "how_to_pay",
+                    "invoices"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The plan is null until one is set. Amounts are decimal strings; totals include GST."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "The organisation's Biz-E plan and the invoices issued to it",
+        "tags": [
+          "platform"
+        ],
+        "x-bize": {
+          "domain": "platform",
+          "mcp": false,
+          "permission": "settings.manage",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/core/billing/contact": {
+      "put": {
+        "operationId": "billing_set_contact",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "email": {
+                    "description": "Empty to use the first administrator's email.",
+                    "maxLength": 255,
+                    "type": "string"
+                  },
+                  "name": {
+                    "maxLength": 255,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "email"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "contact": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "contact"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The contact as saved."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Change who Biz-E's invoices are addressed to",
+        "tags": [
+          "platform"
+        ],
+        "x-bize": {
+          "domain": "platform",
+          "mcp": false,
+          "permission": "settings.manage",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/core/billing/invoices/{invoice_id}/pdf": {
+      "get": {
+        "operationId": "billing_invoice_pdf",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "invoice_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request succeeded. The response body is not described yet."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Download one of the organisation's Biz-E invoices as a PDF",
+        "tags": [
+          "platform"
+        ],
+        "x-bize": {
+          "domain": "platform",
+          "mcp": false,
+          "permission": "settings.manage",
+          "schema_status": "skeleton"
+        }
+      }
+    },
     "/api/core/cases": {
       "get": {
         "operationId": "operational_cases_operational_cases_api_list_cases",

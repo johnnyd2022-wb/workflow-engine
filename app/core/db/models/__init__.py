@@ -72,6 +72,7 @@ __all__ = [
 
 # Register the module, not its class: CRMTask may itself be the first model imported.
 from app.features.account_closure import models as _account_closure_models  # noqa: F401,E402
+from app.features.billing import models as _billing_models  # noqa: F401,E402
 from app.features.crm.models import crm_task as _crm_task_models  # noqa: F401,E402
 from app.features.hub import models as _hub_models  # noqa: F401,E402
 from app.features.mcp_oauth import models as _mcp_oauth_models  # noqa: F401,E402

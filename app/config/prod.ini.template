@@ -145,3 +145,8 @@ stale_after_minutes = 180
 rp_id = biz-e.app
 rp_name = Biz-E
 origins = https://biz-e.app
+
+[billing]
+# Biz-E's own organisation (its ID), where customers' invoices are made from their plans. Empty: no customer
+# is invoiced and Settings > Billing shows no invoices. Its invoice details must be filled in first.
+issuer_org_id =

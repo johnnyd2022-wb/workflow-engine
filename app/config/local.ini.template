@@ -136,3 +136,8 @@ stale_after_minutes = 180
 rp_id = localhost
 rp_name = Biz-E
 origins = https://localhost:8005, http://localhost:8005
+
+[billing]
+# Biz-E's own organisation (its ID), where customers' invoices are made from their plans. Empty: no customer
+# is invoiced and Settings > Billing shows no invoices. Its invoice details must be filled in first.
+issuer_org_id =
