@@ -143,3 +143,11 @@ def test_a_group_with_no_tests_passes_only_when_the_other_ran_and_passed(tmp_pat
 
 def test_a_lone_target_with_no_tests_still_fails(tmp_path):
     assert _run_test_step(tmp_path, ["tests/live_csrf.py"], exits={"pytest-parallel": 5})[0] == 5
+
+
+def test_workers_that_ran_nothing_fail_the_job(tmp_path):
+    """With -n, pytest exits 5 (not 4) when any target is stale, and runs none of the others."""
+    code, runs = _run_test_step(tmp_path, [BROWSER, *MANY], exits={"pytest-parallel": 5})
+
+    assert runs["pytest-parallel"][1] == "-n 6"
+    assert code == 1

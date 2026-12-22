@@ -440,6 +440,8 @@ relevant_tests:
         PARALLEL=""
         if grep -qx 'tests/' /tmp/pytest-parallel || [ "$(wc -l < /tmp/pytest-parallel)" -gt 50 ]; then PARALLEL="-n 6"; fi
         ENVIRONMENT=test uv run pytest @/tmp/pytest-parallel -v $PARALLEL && PARALLEL_STATUS=0 || PARALLEL_STATUS=$?
+        # On workers, pytest also exits 5 when one target no longer exists, having run none of them.
+        if [ -n "$PARALLEL" ] && [ "$PARALLEL_STATUS" -eq 5 ]; then PARALLEL_STATUS=1; fi
       fi
       # A group can hold only a changed helper file, with no tests in it. That is fine when the
       # other group ran and passed; it is not when nothing ran at all.
