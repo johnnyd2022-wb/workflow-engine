@@ -12,6 +12,7 @@ Two-connection tests hold one transaction open on a real PostgreSQL connection w
 
 from __future__ import annotations
 
+import importlib
 import threading
 from datetime import timedelta
 from decimal import Decimal
@@ -19,6 +20,7 @@ from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
+from sqlalchemy import text
 
 from app.core.db import db_session
 from app.core.db.models.inventory_item import InventoryItem
@@ -589,6 +591,40 @@ def test_re_running_matching_after_a_pack_size_change_keeps_a_biz_e_sale_at_its_
     assert _stock_total(db, shop) == after_sale
 
 
+@pytest.mark.parametrize(
+    ("recorded", "expected"),
+    [((3,), 3), ((None,), 1), ((3, 6), 1)],
+    ids=["the size it sold at", "no size recorded: the mapping's", "two sizes recorded: the mapping's"],
+)
+def test_the_migration_backfills_the_size_a_line_sold_at_not_the_mappings_edited_one(db, shop, recorded, expected):  # noqa: F811
+    """Approved before invoice lines recorded a size, then edited from 3 to 1. Stamping 1 made the next
+    re-match take two bottles for the six sold, and put four back in stock."""
+    from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
+    from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
+
+    migration = importlib.import_module("app.core.db.migrations.versions.sales_nx_credits_003")
+    invoice, row_id, after_sale = _two_cases_sold_then_shrunk(db, shop)
+    allocations = db.query(SalesFifoAllocation).filter(
+        SalesFifoAllocation.org_id == shop.org_id, SalesFifoAllocation.xero_invoice_id == invoice["xero_invoice_id"]
+    )
+    rows = allocations.order_by(SalesFifoAllocation.id).all()
+    assert len(rows) >= len(recorded), "the sale must span a batch for each recorded size"
+    for index, row in enumerate(rows):
+        row.units_per_line = recorded[min(index, len(recorded) - 1)]
+    db.get(XeroInvoiceLineItem, row_id).units_per_line = None
+    db.commit()
+
+    db.execute(text(migration.BACKFILL))
+    db.commit()
+    db.expire_all()
+    assert db.get(XeroInvoiceLineItem, row_id).units_per_line == expected
+    if recorded == (3,):
+        SalesTraceabilityService(db).reconcile_org(shop.org_id)
+        db.commit()
+        assert _allocated_units(db, shop, invoice) == 6
+        assert _stock_total(db, shop) == after_sale
+
+
 def test_a_sale_matched_only_after_a_pack_size_change_takes_the_size_it_was_approved_at(db, shop):  # noqa: F811
     """Approved with too little stock, so no batch says what size it sold at: only the invoice line does.
     Matching it later, after the pack size was edited, takes the six bottles sold, not two."""
@@ -608,6 +644,25 @@ def test_a_sale_matched_only_after_a_pack_size_change_takes_the_size_it_was_appr
     db.commit()
     assert _allocated_units(db, shop, second) == 6
     assert _stock_total(db, shop) == start - 6
+
+
+def test_the_matching_queue_asks_for_the_bottles_sold_not_todays_pack_size(db, shop):  # noqa: F811
+    """A sale still waiting for stock, whose pack size was edited from 3 to 1 since: six bottles, not two."""
+    _set_pack_size(db, db.get(ProductMapping, shop.mapping.id), 3)
+    _sold(shop, quantity=8, unit_amount="30.00")
+    waiting = _sold(shop, quantity=2, unit_amount="30.00")
+    assert _allocated_units(db, shop, waiting) == 0, "not enough stock left to match it"
+    _set_pack_size(db, db.get(ProductMapping, shop.mapping.id), 1)
+
+    queue = shop.client.get("/api/crm/matching").get_json()
+    asked = {
+        name: row["quantity"]
+        for name, rows in queue.items()
+        if isinstance(rows, list)
+        for row in rows
+        if row.get("invoice_id") == waiting["xero_invoice_id"]
+    }
+    assert asked and set(asked.values()) == {"6"}, asked
 
 
 def test_a_money_only_credit_is_allowed_on_an_invoice_with_a_product_at_two_pack_sizes(db, shop):  # noqa: F811

@@ -728,7 +728,6 @@ operations:
           credit_note: {$ref: "#/components/schemas/BizeCreditNote"}
     x-bize:
       kind: record
-  # ---- skeleton summaries: generated starting points, replace as a route is documented ----
   crm_crm_api_list_invoice_items:
     summary: List invoice items
     description: The items Biz-E invoice lines can pick from Sales settings, by code. Archived items only with include_archived.
