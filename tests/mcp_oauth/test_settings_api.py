@@ -29,6 +29,7 @@ def test_a_new_org_is_off_with_no_roles(world, db):
     body = world.session("admin").get("/api/core/mcp/settings").get_json()
     assert body["enabled"] is False
     assert body["allowed_roles"] == []
+    assert body["share_customer_contacts"] is False
     keys = {r["key"] for r in body["roles"]}
     assert keys == {f"builtin:{r.value}" for r in UserRole}
     labels = {r["key"]: r["label"] for r in body["roles"]}
@@ -74,6 +75,32 @@ def test_ac22_admin_saves_the_settings_and_an_audit_row_is_written(world, db):
     assert len(audit) == 1
     assert audit[0].user_id == world.users["admin"].id
     assert audit[0].meta_data["enabled"] is True
+
+
+def test_contact_sharing_is_admin_only_scoped_audited_and_preserved_by_older_clients(world, db):
+    from app.core.db.models.audit_log import AuditLog
+    from app.features.mcp_oauth.services.settings_service import shares_customer_contacts
+
+    url = "/api/core/mcp/settings"
+    old = {"enabled": True, "allowed_roles": ["builtin:admin"]}
+    share = {**old, "share_customer_contacts": True}
+    assert world.session("member").put(url, json=share).status_code == 403
+    assert not shares_customer_contacts(db, world.org.id)
+    session = world.session("admin")
+    assert session.put(url, json=share).get_json()["share_customer_contacts"] is True
+    assert session.put(url, json=old).get_json()["share_customer_contacts"] is True
+    db.expire_all()
+    assert shares_customer_contacts(db, world.org.id)
+    assert not shares_customer_contacts(db, world.other_org.id)
+    assert session.put(url, json={**old, "share_customer_contacts": False}).status_code == 200
+    rows = (
+        db.query(AuditLog)
+        .filter_by(org_id=world.org.id, action="mcp_settings_updated")
+        .order_by(AuditLog.timestamp)
+        .all()
+    )
+    assert [row.meta_data["share_customer_contacts"] for row in rows] == [True, True, False]
+    assert all(row.user_id == world.users["admin"].id and row.timestamp for row in rows)
 
 
 def test_ac22_saving_replaces_the_role_list_and_can_turn_it_off(world, db):
@@ -143,6 +170,8 @@ def test_ac22_bad_bodies_are_400(world):
         {"enabled": True, "allowed_roles": [f"custom:{uuid4()}"]},  # no such role
         {"enabled": True, "allowed_roles": ["admin"]},  # not a key
         {"enabled": "yes", "allowed_roles": []},
+        {"enabled": True, "allowed_roles": [], "share_customer_contacts": "true"},
+        {"enabled": True, "allowed_roles": [], "share_customer_contacts": None},
         {"enabled": True, "allowed_roles": "builtin:admin"},
         {"enabled": True, "allowed_roles": [1]},
         {"allowed_roles": []},

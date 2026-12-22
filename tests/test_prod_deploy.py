@@ -296,14 +296,17 @@ def test_first_deploy_failure_removes_failed_app(deploy):
     assert set(deploy.state["containers"]) == {f"{deploy.app_name}-db", f"valkey-{deploy.kind}"}
 
 
+# Only run_prod.sh deploys the MCP server.
+only_prod = pytest.mark.parametrize("deploy", ["prod"], indirect=True)
+
+
 def _mcp_runs(deploy):
     return [c for c in deploy.calls if c[:2] == ["docker", "run"] and "workflow-engine-mcp" in " ".join(c)]
 
 
+@only_prod
 def test_prod_starts_the_mcp_server_after_the_app_is_healthy(deploy):
     """Public MCP 8.2d: the app is deployed and checked first; the MCP server is the last step."""
-    if deploy.kind != "prod":
-        pytest.skip("only run_prod.sh deploys the MCP server")
     deploy.run()
     assert deploy.result.returncode == 0, deploy.result.stderr
     mcp = deploy.state["containers"]["workflow-engine-mcp"]
@@ -320,9 +323,8 @@ def test_prod_starts_the_mcp_server_after_the_app_is_healthy(deploy):
     assert [b[b.index("--target") + 1] for b in builds] == ["production", "mcp"]
 
 
+@only_prod
 def test_an_mcp_failure_fails_the_deploy_but_never_rolls_the_app_back(deploy):
-    if deploy.kind != "prod":
-        pytest.skip("only run_prod.sh deploys the MCP server")
     deploy.run("mcp_health")
     assert deploy.result.returncode != 0
     assert "the MCP server is not" in deploy.result.stderr
@@ -335,9 +337,8 @@ def test_an_mcp_failure_fails_the_deploy_but_never_rolls_the_app_back(deploy):
     assert not any("-candidate-" in n for n in deploy.state["containers"])
 
 
+@only_prod
 def test_an_mcp_failure_keeps_the_previous_mcp_container_serving(deploy):
-    if deploy.kind != "prod":
-        pytest.skip("only run_prod.sh deploys the MCP server")
     deploy.run("mcp_health", extra={"workflow-engine-mcp": {"running": True, "image": "old-mcp"}})
     assert deploy.result.returncode != 0
     assert deploy.state["containers"]["workflow-engine-mcp"] == {"running": True, "image": "old-mcp"}

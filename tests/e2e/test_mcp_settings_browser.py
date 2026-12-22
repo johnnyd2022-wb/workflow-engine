@@ -171,10 +171,26 @@ def test_a_failed_save_shows_the_error_and_keeps_what_was_typed(world, page):
     assert world.settings() == (False, [])
 
 
-def test_access_settings_has_only_the_org_switch(world, page):
+def test_customer_contact_sharing_is_off_by_default_and_saves_independently(world, page):
+    page.set_viewport_size(PHONE)
     _open(page, world.admin)
-    expect(page.get_by_role("switch", name=SWITCH_NAME)).to_be_visible()
-    expect(page.get_by_role("region", name="Access").get_by_role("switch")).to_have_count(1)
+    access = page.get_by_role("switch", name=SWITCH_NAME)
+    sharing = page.get_by_role("switch", name="Share customer contact details with AI assistants")
+    save = page.get_by_role("button", name="Save changes")
+    expect(page.get_by_role("region", name="Access").get_by_role("switch")).to_have_count(2)
+    expect(sharing).to_be_enabled()
+    expect(sharing).not_to_be_checked()
+    expect(page.locator("[data-ai-privacy]")).to_contain_text("Personally identifiable information")
+    _no_sideways_scroll(page, "privacy setting")
+    for enabled in (True, False):
+        sharing.set_checked(enabled)
+        save.click()
+        expect(page.locator("[data-ai-status]")).to_contain_text("Saved")
+        page.reload()
+        expect(sharing).to_be_enabled()
+        expect(sharing).to_be_checked(checked=enabled)
+        expect(access).not_to_be_checked()
+        expect(save).to_be_disabled()
 
 
 # --- AC34 -----------------------------------------------------------------------------------------

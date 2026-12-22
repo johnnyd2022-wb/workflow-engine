@@ -1316,8 +1316,22 @@ def _finished_estimates(
     current: dict,
     year_lodgements: list[ExciseLodgement],
 ):
-    """Yield (period end, due date, duty) for finished entries still to be lodged."""
-    from app.features.tastings.services.excise_adapter import add_frozen_adjustments
+    """Yield (period end, due date, duty) for finished entries still to be lodged.
+
+    A late adjustment not yet carried shows on every unlodged later draft, because whichever is
+    lodged first carries it. Over the year it is one amount, so it is counted once: in the
+    earliest unlodged entry after the period it belongs to, for its own licence.
+    """
+    from app.features.tastings.services.excise_adapter import add_frozen_adjustments, frozen_adjustment_duty
+
+    counted: set[tuple] = set()
+
+    def first_time(adjustment: dict, licence: str | None) -> bool:
+        key = (licence, adjustment["belongs_to"], adjustment["reference"], adjustment["date"], adjustment["quantity"])
+        if key in counted:
+            return False
+        counted.add(key)
+        return True
 
     periods = []
     start = period_for(today, frequency)[0]
@@ -1330,14 +1344,16 @@ def _finished_estimates(
     # Licence allocation depends on the register in force on each removal date.
     # Keep using the full draft for that path and when no batching is possible.
     if current["per_cca"] or len(periods) < 2 or current["status"] == "lodged":
-        for start, end in periods:
+        # Oldest first, so a repeated adjustment stays in the entry that would carry it first.
+        for start, end in reversed(periods):
             for d in entries(session, org_id, start, frequency, today=today):
                 if d["status"] != "lodged":
-                    yield (
-                        end,
-                        date.fromisoformat(d["due"]),
-                        (d.get("entry") or {}).get("total_duty") or d.get("total_duty"),
-                    )
+                    duty = (d.get("entry") or {}).get("total_duty") or d.get("total_duty")
+                    licence = (d.get("cca") or {}).get("id")
+                    repeated = [a for a in d.get("adjustments") or [] if not first_time(a, licence)]
+                    if repeated and duty is not None:
+                        duty = _s(Decimal(str(duty)) - sum(map(frozen_adjustment_duty, repeated), Decimal("0")))
+                    yield end, date.fromisoformat(d["due"]), duty
         return
 
     lodged = {lg.period_start for lg in year_lodgements if lg.licence_id is None}
@@ -1354,12 +1370,12 @@ def _finished_estimates(
 
     profiles = ProductProfiles(session, org_id)
     rates = session.query(ExciseRate).filter(ExciseRate.org_id == org_id).all()
-    for start, end in pending:
+    for start, end in reversed(pending):
         # Rates, levy and rounding still apply independently to each entry.
         result = _period_lines(session, buckets[start], start, profiles, rates)
         # _late_adjustments excludes amounts carried in ANY lodged snapshot.
         # The current draft contains the same pending set, with a later cutoff.
-        adjustments = [a for a in current["adjustments"] if a["belongs_to"] < start.isoformat()]
+        adjustments = [a for a in current["adjustments"] if a["belongs_to"] < start.isoformat() and first_time(a, None)]
         add_frozen_adjustments(result, adjustments)
         yield end, entry_due(end), result["entry"].get("total_duty") or result["total_duty"]
 

@@ -73,6 +73,8 @@ def _deploy(
     env = {
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "FLASK_SECRET_KEY": "x" * 40,
+        "XERO_TOKEN_ENCRYPTION_KEY": "k" * 44,
+        "BACKUP_CODE_ENCRYPTION_KEY": "b" * 44,
         "GOOGLE_CLIENT_ID": "id",
         "GOOGLE_CLIENT_SECRET": "secret",
         "POSTGRES_PASSWORD": "leak-canary-77c1",

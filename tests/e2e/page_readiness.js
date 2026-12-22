@@ -118,7 +118,9 @@ globalThis.observeBizeReadiness = function (notify, timeout = 15000) {
   }
 
   function usable(node) {
-    if (!visible(node) || node.matches(':disabled, [aria-disabled="true"], [aria-busy="true"], [data-loading]')) return false;
+    // A result inside a region still marked busy (Hub's main, for example) is not final yet.
+    if (!visible(node) || node.matches(':disabled, [aria-disabled="true"], [data-loading]') ||
+      node.closest('[aria-busy="true"]')) return false;
     if (node.matches('input, textarea, select, svg')) return true;
     const text = node.textContent.trim();
     return text && !/^(?:loading\b|please wait\b|—$|…$|could not load\b|failed to load\b)/i.test(text);

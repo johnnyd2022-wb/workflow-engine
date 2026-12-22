@@ -166,6 +166,7 @@ class SalesTraceabilityService:
                 SalesFifoAllocation.tasting_allocation_id,
                 SalesFifoAllocation.status,
                 SalesFifoAllocation.review_due_at,
+                SalesFifoAllocation.units_per_line,
             )
             .filter(SalesFifoAllocation.org_id == org_id)
             .all()
@@ -230,12 +231,17 @@ class SalesTraceabilityService:
         quantity = _positive_quantity(line.quantity)
         if match is None or quantity is None or match.biz_e_source_output_id is None:
             return True
-        quantity = quantity * int(getattr(match, "units_per_line", None) or 1)
+        quantity, size = _sold_units(quantity, match, existing)
         if any(a.product_mapping_id != match.id for a in existing):
             return False
         if sum((parse_stored_quantity_to_decimal(a.quantity) for a in existing), Decimal("0")) != quantity:
+            # A line whose size was never recorded is held for the owner, not re-matched.
+            return _size_unknown(existing, match, quantity)
+        if not {outputs.get(a.inventory_item_id) for a in existing} <= {match.biz_e_source_output_id, None}:
             return False
-        return {outputs.get(a.inventory_item_id) for a in existing} <= {match.biz_e_source_output_id, None}
+        # Same bottles, but now a sale at another size (or a size never recorded): the sale lines
+        # are written (their size, no stock), so they are locked with the rest.
+        return not _needs_size(existing, size)
 
     def _holds(self, allocations) -> bool:
         """Inside a sync: are all these sale lines among those it locked up front? A line that
@@ -311,8 +317,9 @@ class SalesTraceabilityService:
                 if not existing:
                     summary["invalid_quantity"] += 1
                 continue
-            # Plan 1.2: a "Case of 6" line takes 6 stock units per quantity.
-            quantity = quantity * int(getattr(match, "units_per_line", None) or 1)
+            # Plan 1.2: a "Case of 6" line takes 6 stock units per quantity, at the size its sale
+            # was matched at while Xero's quantity is unchanged (wb XERO-PACK-SIZE-RESYNC).
+            quantity, size = _sold_units(quantity, match, existing)
             if match.biz_e_source_output_id is None:
                 # NAMEID-FIFO: a mapping that names a product but not its workflow output can't
                 # say whose stock to take. Never guess by name: the line waits in review (reason
@@ -321,7 +328,22 @@ class SalesTraceabilityService:
                     summary["needs_product"] += 1
                 continue
             if self._matches_existing(existing, match, quantity):
+                if _needs_size(existing, size):
+                    # The same bottles at another size (Xero's quantity and the pack size changed
+                    # together), or a size never recorded: no stock moves, but the line is now a
+                    # sale at this size, so a later size edit leaves it be (Codex on !874).
+                    if not self._holds(existing):
+                        summary["deferred"] += 1
+                        continue
+                    _record_size(existing, size)
+                    summary["size_recorded"] += 1
                 summary["already_allocated"] += 1
+                continue
+            if _size_unknown(existing, match, quantity):
+                # Sold before sizes were recorded, and its bottles don't agree with the size now:
+                # nothing proves which size it sold at, so nothing moves. The matching queue lists
+                # it (allocation_mismatch, size_unknown) for the owner to choose its batches.
+                summary["size_unknown"] += 1
                 continue
             if not self._holds(existing):
                 summary["deferred"] += 1
@@ -359,6 +381,8 @@ class SalesTraceabilityService:
                     returned=returned,
                     keep_returned=True,
                 )
+            # What the line keeps is now part of a sale at this size.
+            _record_size(existing, size)
             if quantity == kept:
                 # Every unit the line still sells already came back on the sale lines kept.
                 self.db.flush()
@@ -398,6 +422,7 @@ class SalesTraceabilityService:
             # (one sale line per batch per invoice line), so its returns still count against it.
             created = self._onto_kept(org_id, invoice, line_key, match, existing, returned, consumed)
             presold = any(a.presold for a in created)
+            _record_size(created, size)
             for allocation in created:
                 if strategy == "hybrid" and (review or presold):
                     allocation.status = "pending_review"
@@ -518,7 +543,8 @@ class SalesTraceabilityService:
         quantity = _positive_quantity(line.quantity)
         if quantity is None:
             raise ValueError("This line has no quantity")
-        return invoice, line, match, quantity * int(getattr(match, "units_per_line", None) or 1)
+        needed, _size = _sold_units(quantity, match, self._line_allocations(org_id, invoice_id, line_key))
+        return invoice, line, match, needed
 
     def confirm_line(self, org_id: UUID, invoice_id: str, line_key: str) -> int:
         allocations = self._line_allocations(org_id, invoice_id, line_key)
@@ -604,10 +630,13 @@ class SalesTraceabilityService:
                 raise ValueError(f"That batch isn't {match.biz_e_product_name}")
             rows.append(row)
         created = self._onto_kept(org_id, invoice, line_key, match, existing, returned, rows)
+        # The size ``needed`` was worked out at (wb XERO-PACK-SIZE-RESYNC): line quantity x size.
+        size = int(needed / _positive_quantity(_line.quantity))
         for allocation in dict.fromkeys([*created, *(a for a in existing if returned.get(a.id))]):
             # The owner chose these batches: nothing left to review.
             allocation.status = "confirmed"
             allocation.review_due_at = None
+            allocation.units_per_line = size
             self.db.add(allocation)
         self.db.flush()
         return created
@@ -761,16 +790,20 @@ class SalesTraceabilityService:
             .all()
         )
         allocated: dict[tuple[str, str], Decimal] = defaultdict(Decimal)
-        for invoice_id, line_key, amount in (
+        allocation_rows: dict[tuple[str, str], list] = defaultdict(list)
+        for row in (
             self.db.query(
                 SalesFifoAllocation.xero_invoice_id,
                 SalesFifoAllocation.xero_line_key,
                 SalesFifoAllocation.quantity,
+                SalesFifoAllocation.product_mapping_id,
+                SalesFifoAllocation.units_per_line,
             )
             .filter(SalesFifoAllocation.org_id == org_id)
             .all()
         ):
-            allocated[(invoice_id, line_key)] += Decimal(str(amount))
+            allocated[(row.xero_invoice_id, row.xero_line_key)] += Decimal(str(row.quantity))
+            allocation_rows[(row.xero_invoice_id, row.xero_line_key)].append(row)
         invoices = (
             self.db.query(XeroInvoice)
             .filter(XeroInvoice.org_id == org_id)
@@ -839,7 +872,10 @@ class SalesTraceabilityService:
                 if existing is not None:
                     # Removing a mapping does not undo historical allocations, but an
                     # allocation for only part of an otherwise valid line is a gap.
-                    if match is None or quantity is None or existing == quantity * int(match.units_per_line or 1):
+                    if match is None or quantity is None:
+                        continue
+                    needed, _size = _sold_units(quantity, match, allocation_rows[(invoice.xero_invoice_id, line_key)])
+                    if existing == needed:
                         continue
                     rows.append(
                         {
@@ -850,9 +886,12 @@ class SalesTraceabilityService:
                             "description": line.description,
                             "item_code": line.item_code,
                             "product_name": match.biz_e_product_name,
-                            "quantity": f"{(quantity * int(match.units_per_line or 1)).normalize():f}",
+                            "quantity": f"{needed.normalize():f}",
                             "available": f"{existing.normalize():f}",
                             "reason": "allocation_mismatch",
+                            "size_unknown": _size_unknown(
+                                allocation_rows[(invoice.xero_invoice_id, line_key)], match, needed
+                            ),
                         }
                     )
                     if len(rows) >= limit:
@@ -966,7 +1005,7 @@ class SalesTraceabilityService:
         """The matching-queue fields for a line the sync holds because of its returns, or None."""
         if not existing or match is None or quantity is None or match.biz_e_source_output_id is None:
             return None
-        needed = quantity * int(getattr(match, "units_per_line", None) or 1)
+        needed, _size = _sold_units(quantity, match, existing)
         if self._matches_existing(existing, match, needed):
             return None
         kind = self._return_conflict(existing, match, needed, strategy, returned)
@@ -1328,6 +1367,53 @@ def _kept(existing, returned: dict) -> Decimal:
     )
 
 
+def _sold_units(quantity: Decimal, match: ProductMapping, existing) -> tuple[Decimal, int]:
+    """Stock units a line of ``quantity`` takes, and the pack size that makes them.
+
+    A line already matched under this mapping keeps the size its sale lines recorded while Xero's
+    quantity for it is unchanged (their units are still quantity x that size): a re-sync after the
+    mapping's pack size is edited leaves a past sale on the batches it took (wb
+    XERO-PACK-SIZE-RESYNC). Any other line, including one whose quantity changed in Xero, is
+    matched afresh at the mapping's size now. ``existing`` rows need ``quantity``,
+    ``product_mapping_id`` and ``units_per_line``.
+    """
+    size = int(getattr(match, "units_per_line", None) or 1)
+    recorded = {getattr(a, "units_per_line", None) for a in existing}
+    if existing and len(recorded) == 1 and all(a.product_mapping_id == match.id for a in existing):
+        (was,) = recorded
+        if was is not None and was != size:
+            sold = sum((parse_stored_quantity_to_decimal(a.quantity) for a in existing), Decimal("0"))
+            if sold == quantity * was:
+                return quantity * was, int(was)
+    return quantity * size, size
+
+
+def _needs_size(existing, size: int) -> bool:
+    """Some warehouse sale line of this line isn't recorded at ``size``."""
+    return any(
+        getattr(a, "tasting_allocation_id", None) is None and getattr(a, "units_per_line", None) != size
+        for a in existing
+    )
+
+
+def _size_unknown(existing, match: ProductMapping, needed: Decimal) -> bool:
+    """A line matched under this mapping before sizes were recorded (none of its sale lines has one)
+    whose bottles don't agree with ``needed`` at the size now. The pack size may have been edited
+    since it was matched, so re-matching it could put back bottles the customer holds: it is held
+    for the owner instead (Codex on !874)."""
+    rows = [a for a in existing if getattr(a, "tasting_allocation_id", None) is None]
+    if not rows or any(a.product_mapping_id != match.id or a.units_per_line is not None for a in rows):
+        return False
+    return sum((parse_stored_quantity_to_decimal(a.quantity) for a in rows), Decimal("0")) != needed
+
+
+def _record_size(allocations, size: int) -> None:
+    """These sale lines are (now) part of a sale matched at ``size``."""
+    for allocation in allocations:
+        if allocation.tasting_allocation_id is None:
+            allocation.units_per_line = size
+
+
 def _positive_quantity(raw: Any) -> Decimal | None:
     try:
         quantity = Decimal(str(raw))
@@ -1359,8 +1445,13 @@ def append_sales_to_dag(
     db: Session,
     org_id: UUID,
     inventory_item_ids: set[str],
+    *,
+    contact_details: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Return terminal sale nodes and exact inventory-batch allocation edges.
+
+    ``contact_details`` adds each customer's email, phone and street address, for the signed-in Sourcemap
+    page's recall mode or assistants whose organisation opted in. Off by default.
 
     Sales are deliberately virtual DAG nodes: the persisted fact remains the durable
     ``SalesFifoAllocation`` row, while a grouped node represents the customer-facing
@@ -1451,9 +1542,6 @@ def append_sales_to_dag(
                     if contact
                     else None
                 ),
-                "customer_email": contact.email_address if contact else None,
-                "customer_phone": contact.phone_number if contact else None,
-                "customer_address": _contact_address(contact),
                 "item_code": line.item_code if line else None,
                 "xero_invoice_id": invoice_external_id,
                 "xero_line_key": line_key,
@@ -1467,6 +1555,12 @@ def append_sales_to_dag(
                 ),
             }
         )
+        if contact_details:
+            sale_nodes[-1].update(
+                customer_email=contact.email_address if contact else None,
+                customer_phone=contact.phone_number if contact else None,
+                customer_address=_contact_address(contact),
+            )
         for allocation in line_allocations:
             sale_edges.append(
                 {

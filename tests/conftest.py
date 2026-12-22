@@ -10,6 +10,7 @@ This file also owns the live-server gate (see the `live_server` marker below), w
 owned by the suite-warden skill.
 """
 
+import base64
 import os
 import secrets
 import socket
@@ -29,6 +30,10 @@ track_created_orgs()
 # In-process tests need no deployment secret or KeePassXC database. All app
 # instances in this pytest process share one private, ephemeral signing key.
 os.environ.setdefault("FLASK_SECRET_KEY", secrets.token_urlsafe(48))
+# Likewise the keys that seal Xero tokens and 2FA backup codes: throwaway keys for this run, never
+# the KeePassXC ones that guard the real rows in the shared test database.
+os.environ.setdefault("XERO_TOKEN_ENCRYPTION_KEY", secrets.token_urlsafe(48))
+os.environ.setdefault("BACKUP_CODE_ENCRYPTION_KEY", base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())
 # OAuth-enabled app startup needs configuration even when provider verification
 # is mocked. Isolated tests must not depend on a customer's live Google client.
 os.environ.setdefault("GOOGLE_CLIENT_ID", "pytest.apps.googleusercontent.com")
