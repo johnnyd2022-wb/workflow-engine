@@ -1,6 +1,6 @@
 """CRM page routes — serve HTML SPA pages."""
 
-from flask import Blueprint, abort, g, make_response, render_template
+from flask import Blueprint, abort, g, make_response, redirect, render_template, url_for
 
 from app.core.security.permissions import requires_auth
 from app.observability import get_logger
@@ -25,6 +25,17 @@ def crm_customers():
 @page_bp.route("/crm/customers/<contact_id>", methods=["GET"])
 @requires_auth
 def crm_customer_detail(contact_id: str):
+    from uuid import UUID
+
+    from app.core.db import db_session
+    from app.features.crm.services.customer_identity import CustomerIdentityService
+
+    try:
+        current = CustomerIdentityService(db_session()).current_id(g.current_org_id, UUID(contact_id))
+    except ValueError:
+        current = None
+    if current is not None:  # linked to another customer since this address was saved
+        return redirect(url_for("crm.crm_pages.crm_customer_detail", contact_id=current))
     return render_template("crm/customer_detail.html", active_page="crm", contact_id=contact_id)
 
 

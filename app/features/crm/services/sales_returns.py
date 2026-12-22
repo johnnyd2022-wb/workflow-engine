@@ -281,17 +281,31 @@ def _customer_identity(
     session: Session, org_id: UUID, invoice_id: str | None, note: XeroCreditNote | None
 ) -> tuple[UUID | None, str | None]:
     """Resolve agreeing customer references from the credit and its original sale."""
+    from app.features.crm.models.customer_link import LINKED, CustomerLink
     from app.features.crm.models.xero_contact import XeroContact
     from app.features.crm.models.xero_invoice import XeroInvoice
+    from app.features.crm.repositories.customer_link_repo import CustomerLinkRepository
 
     invoice_ids = {str(value) for value in (note.allocated_invoice_ids or [])} if note else set()
     if invoice_id:
         invoice_ids.add(invoice_id)
     query = (
         session.query(
-            XeroInvoice.xero_contact_id, XeroContact.id, XeroContact.xero_contact_id, XeroInvoice.xero_tenant_id
+            XeroInvoice.xero_contact_id,
+            XeroContact.id,
+            # A linked customer may be a different contact now, in another Xero organisation: the one
+            # that counts is its contact in the sale's organisation (SALES-NX-IDENTITY).
+            func.coalesce(CustomerLink.xero_contact_id, XeroContact.xero_contact_id),
+            XeroInvoice.xero_tenant_id,
         )
         .select_from(XeroInvoice)
+        .outerjoin(
+            CustomerLink,
+            (CustomerLink.org_id == org_id)
+            & (CustomerLink.contact_id == XeroInvoice.contact_id)
+            & (CustomerLink.xero_tenant_id == XeroInvoice.xero_tenant_id)
+            & (CustomerLink.status == LINKED),
+        )
         .outerjoin(
             XeroContact,
             (XeroContact.id == XeroInvoice.contact_id)
@@ -301,6 +315,7 @@ def _customer_identity(
                 (XeroContact.xero_tenant_id == XeroInvoice.xero_tenant_id)
                 | XeroContact.xero_tenant_id.is_(None)
                 | XeroInvoice.xero_tenant_id.is_(None)
+                | CustomerLink.id.isnot(None)
             ),
         )
         .filter(XeroInvoice.org_id == org_id, XeroInvoice.xero_invoice_id.in_(invoice_ids))
@@ -325,6 +340,9 @@ def _customer_identity(
             )
             .scalar()
         )
+        if found is None:
+            linked = CustomerLinkRepository(session).customer_by_xero_id(org_id, remote_id)
+            found = linked.id if linked is not None else None
         if found is not None:
             local_ids.add(found)
     if len(remote_ids) > 1 or len(local_ids) > 1:

@@ -3,6 +3,27 @@
 # Format and rules: app/api/openapi/overlay.py. Documented operations come first; below the marker are
 # generated one-line summaries that keep tests/openapi/test_coverage.py green until a route is documented.
 schemas:
+  CustomerMatch:
+    type: object
+    description: A Xero contact that may be a customer, with the reasons for and against.
+    required: [id, name, strength, same, against]
+    properties:
+      id: {type: string, format: uuid, description: "Send it as `xero_customer_id` to link."}
+      name: {type: string}
+      email_address: {type: [string, "null"]}
+      phone_number: {type: [string, "null"]}
+      account_number: {type: [string, "null"]}
+      tax_number: {type: [string, "null"]}
+      archived: {type: boolean}
+      strength: {type: [string, "null"], enum: [strong, possible, null]}
+      same: {type: array, items: {type: string}}
+      against: {type: array, items: {type: string}}
+  LinkedCustomer:
+    type: object
+    required: [customer, xero_sync]
+    properties:
+      customer: {type: object, description: "The customer, as GET /api/crm/customers/{contact_id} returns it."}
+      xero_sync: {type: object, description: "Whether it is in Xero and Biz-E sends its changes there."}
   MonthlySales:
     type: object
     additionalProperties: false
@@ -369,6 +390,118 @@ operations:
       outside_text: []
       concepts: [sales.xero_invoices]
       related_operations: [crm_crm_api_get_org_invoices, costing_margins_report]
+  crm_crm_identity_review_customer_matches:
+    summary: List customers that may already be in Xero
+    description: >-
+      Every customer that isn't in the connected Xero organisation yet and has a likely match there, with the
+      reasons for and against. `clear` means one strong match that no other customer has. Nothing is linked.
+    response:
+      description: The customers with a likely match.
+      schema:
+        type: object
+        required: [xero_connected, customers, unmatched]
+        properties:
+          xero_connected: {type: boolean}
+          tenant_name: {type: [string, "null"]}
+          unmatched: {type: integer, description: Customers not in Xero that nothing there looks like.}
+          customers:
+            type: array
+            items:
+              type: object
+              required: [id, name, clear, matches]
+              properties:
+                id: {type: string, format: uuid}
+                name: {type: string}
+                email_address: {type: [string, "null"]}
+                clear: {type: boolean}
+                matches: {type: array, items: {$ref: "#/components/schemas/CustomerMatch"}}
+  crm_crm_identity_get_customer_matches:
+    summary: Find a customer's Xero contact
+    description: >-
+      The Xero contacts one customer may be, best first. With `search`, every unlinked Xero contact whose name
+      or email contains it.
+    parameters:
+      - name: search
+        in: query
+        description: Part of a name or email, up to 200 characters.
+        schema: {type: string, maxLength: 200}
+    errors: [404]
+    response:
+      description: The likely matches, or the search results.
+      schema:
+        type: object
+        required: [customer, xero_connected, linked, can_undo, matches]
+        properties:
+          customer: {type: object}
+          xero_connected: {type: boolean}
+          tenant_name: {type: [string, "null"]}
+          linked: {type: boolean, description: This customer already has a contact in the connected organisation.}
+          can_undo: {type: boolean}
+          matches: {type: array, items: {$ref: "#/components/schemas/CustomerMatch"}}
+  crm_crm_identity_link_customer:
+    summary: Link a customer to its Xero contact
+    description: >-
+      Confirms that a Xero contact is this customer. The customer keeps its id and takes over the synced copy's
+      invoices, credit notes, notes and tasks. Sending the same pair again changes nothing. 409 `details_differ`
+      when their GST or account numbers differ, unless `confirm_differences` is true; 409 `already_linked`; 409
+      `sync_running` while a Xero sync runs.
+    request_body:
+      required: true
+      schema:
+        type: object
+        required: [xero_customer_id]
+        properties:
+          xero_customer_id: {type: string, format: uuid}
+          confirm_differences: {type: boolean, default: false}
+    errors: [404, 409]
+    response:
+      description: The customer after linking.
+      schema:
+        $ref: "#/components/schemas/LinkedCustomer"
+  crm_crm_identity_unlink_customer:
+    summary: Undo a customer's Xero link
+    description: >-
+      Puts the Xero contact back as a customer of its own, with its Xero invoices, credits and returns. Invoices
+      made in Biz-E stay with this customer. Needs sales.manage.
+    errors: [404, 409]
+    response:
+      description: The customer without that Xero contact.
+      schema:
+        $ref: "#/components/schemas/LinkedCustomer"
+  crm_crm_identity_keep_customers_separate:
+    summary: Say a suggested Xero contact is a different customer
+    request_body:
+      required: true
+      schema:
+        type: object
+        required: [xero_customer_id]
+        properties:
+          xero_customer_id: {type: string, format: uuid}
+    errors: [404]
+    response:
+      description: Recorded.
+      schema:
+        type: object
+        required: [ok]
+        properties:
+          ok: {type: boolean}
+  crm_crm_identity_create_customer_in_xero:
+    summary: Create a customer in Xero
+    description: >-
+      Creates this customer in the connected Xero organisation. 409 `possible_matches` (with the matches) while
+      Xero has a contact that may be them, unless `confirm_new` is true. Safe to retry: a second contact is
+      never made.
+    request_body:
+      required: true
+      schema:
+        type: object
+        properties:
+          confirm_new: {type: boolean, default: false}
+    errors: [404, 409]
+    response:
+      description: The customer, now in Xero.
+      schema:
+        $ref: "#/components/schemas/LinkedCustomer"
   crm_crm_api_get_invoice_destination:
     summary: See where new invoices are issued
     description: >-

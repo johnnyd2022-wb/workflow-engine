@@ -312,6 +312,13 @@ unmapped in stock matching, manual assignment and every report, whatever its des
   change the date of an invoice with one. Other lines still edit and re-match.
 - **Credited invoices**: an approved credit note also limits edit and void (C3) and changes what
   mark-paid records (C4). Accepted 2026-12-22.
+- **R4a** Linking (`app/features/crm/services/customer_identity.py`). Someone confirms that a synced Xero
+  contact is a Biz-E customer; nothing is joined automatically, and a name alone is only a "possible" match.
+  The Biz-E customer keeps its id, and everything naming the synced copy moves to it (`REFERENCES` lists the
+  columns; a test fails when a new foreign key to `xero_contacts` is missing). Xero's details win, but a blank
+  in Xero never erases a Biz-E detail. One contact per Xero organisation per customer; a contact in an earlier
+  Xero organisation stays recorded in `crm_customer_links`. Linking needs `sales.record`, undoing
+  `sales.manage`. Both take the org's Xero sync lock, so they never run beside a sync (409 `sync_running`).
 - **Retries**: the key is required on create (see "Invoice routing"). An `Idempotency-Key` replays only for the same route target (invoice or customer id)
   and body; the same key sent for another invoice is 409, never the first invoice's answer.
 - **Sizes**: a line over 10^12 (with GST) or an invoice over 10^13 is a 400 naming the line or the

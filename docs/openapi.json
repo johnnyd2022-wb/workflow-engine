@@ -593,6 +593,77 @@
         ],
         "type": "string"
       },
+      "CustomerMatch": {
+        "description": "A Xero contact that may be a customer, with the reasons for and against.",
+        "properties": {
+          "account_number": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "against": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "email_address": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Send it as `xero_customer_id` to link.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "phone_number": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "same": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "strength": {
+            "enum": [
+              "strong",
+              "possible",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tax_number": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "strength",
+          "same",
+          "against"
+        ],
+        "type": "object"
+      },
       "ExcisePeriodSettings": {
         "additionalProperties": true,
         "properties": {
@@ -2342,6 +2413,23 @@
           "next_invoice_number",
           "has_logo",
           "ready_to_approve"
+        ],
+        "type": "object"
+      },
+      "LinkedCustomer": {
+        "properties": {
+          "customer": {
+            "description": "The customer, as GET /api/crm/customers/{contact_id} returns it.",
+            "type": "object"
+          },
+          "xero_sync": {
+            "description": "Whether it is in Xero and Biz-E sends its changes there.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "customer",
+          "xero_sync"
         ],
         "type": "object"
       },
@@ -20577,6 +20665,103 @@
         }
       }
     },
+    "/api/crm/customer-matches": {
+      "get": {
+        "description": "Every customer that isn't in the connected Xero organisation yet and has a likely match there, with the reasons for and against. `clear` means one strong match that no other customer has. Nothing is linked.",
+        "operationId": "crm_crm_identity_review_customer_matches",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "customers": {
+                      "items": {
+                        "properties": {
+                          "clear": {
+                            "type": "boolean"
+                          },
+                          "email_address": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "matches": {
+                            "items": {
+                              "$ref": "#/components/schemas/CustomerMatch"
+                            },
+                            "type": "array"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "clear",
+                          "matches"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "tenant_name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "unmatched": {
+                      "description": "Customers not in Xero that nothing there looks like.",
+                      "type": "integer"
+                    },
+                    "xero_connected": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "xero_connected",
+                    "customers",
+                    "unmatched"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The customers with a likely match."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List customers that may already be in Xero",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.view",
+          "schema_status": "documented"
+        }
+      }
+    },
     "/api/crm/customers": {
       "get": {
         "operationId": "crm_crm_api_list_customers",
@@ -21142,6 +21327,386 @@
           "mcp": false,
           "permission": "sales.record",
           "schema_status": "skeleton"
+        }
+      }
+    },
+    "/api/crm/customers/{contact_id}/xero-create": {
+      "post": {
+        "description": "Creates this customer in the connected Xero organisation. 409 `possible_matches` (with the matches) while Xero has a contact that may be them, unless `confirm_new` is true. Safe to retry: a second contact is never made.",
+        "operationId": "crm_crm_identity_create_customer_in_xero",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contact_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "confirm_new": {
+                    "default": false,
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkedCustomer"
+                }
+              }
+            },
+            "description": "The customer, now in Xero."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Create a customer in Xero",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.record",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/crm/customers/{contact_id}/xero-link": {
+      "delete": {
+        "description": "Puts the Xero contact back as a customer of its own, with its Xero invoices, credits and returns. Invoices made in Biz-E stay with this customer. Needs sales.manage.",
+        "operationId": "crm_crm_identity_unlink_customer",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contact_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkedCustomer"
+                }
+              }
+            },
+            "description": "The customer without that Xero contact."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Undo a customer's Xero link",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.manage",
+          "schema_status": "documented"
+        }
+      },
+      "post": {
+        "description": "Confirms that a Xero contact is this customer. The customer keeps its id and takes over the synced copy's invoices, credit notes, notes and tasks. Sending the same pair again changes nothing. 409 `details_differ` when their GST or account numbers differ, unless `confirm_differences` is true; 409 `already_linked`; 409 `sync_running` while a Xero sync runs.",
+        "operationId": "crm_crm_identity_link_customer",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contact_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "confirm_differences": {
+                    "default": false,
+                    "type": "boolean"
+                  },
+                  "xero_customer_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "xero_customer_id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkedCustomer"
+                }
+              }
+            },
+            "description": "The customer after linking."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Link a customer to its Xero contact",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.record",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/crm/customers/{contact_id}/xero-matches": {
+      "get": {
+        "description": "The Xero contacts one customer may be, best first. With `search`, every unlinked Xero contact whose name or email contains it.",
+        "operationId": "crm_crm_identity_get_customer_matches",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contact_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Part of a name or email, up to 200 characters.",
+            "in": "query",
+            "name": "search",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "can_undo": {
+                      "type": "boolean"
+                    },
+                    "customer": {
+                      "type": "object"
+                    },
+                    "linked": {
+                      "description": "This customer already has a contact in the connected organisation.",
+                      "type": "boolean"
+                    },
+                    "matches": {
+                      "items": {
+                        "$ref": "#/components/schemas/CustomerMatch"
+                      },
+                      "type": "array"
+                    },
+                    "tenant_name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "xero_connected": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "customer",
+                    "xero_connected",
+                    "linked",
+                    "can_undo",
+                    "matches"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The likely matches, or the search results."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Find a customer's Xero contact",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.view",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/crm/customers/{contact_id}/xero-separate": {
+      "post": {
+        "operationId": "crm_crm_identity_keep_customers_separate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contact_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "xero_customer_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "xero_customer_id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Recorded."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Say a suggested Xero contact is a different customer",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.record",
+          "schema_status": "documented"
         }
       }
     },

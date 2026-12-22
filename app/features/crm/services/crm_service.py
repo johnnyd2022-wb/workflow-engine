@@ -14,6 +14,7 @@ from app.core.db.models.inventory_item import InventoryItem, InventoryType
 from app.core.db.models.step import Step
 from app.core.services.product_identity import label_outputs, mapped_products, mapping_products
 from app.features.crm.repositories.crm_task_repo import CRMNoteRepository, CRMTaskRepository
+from app.features.crm.repositories.customer_link_repo import xero_id_in
 from app.features.crm.repositories.product_mapping_repo import ProductMappingRepository
 from app.features.crm.repositories.sales_traceability_repo import SalesTraceabilityConfigRepository
 from app.features.crm.repositories.xero_contact_repo import XeroContactRepository
@@ -191,7 +192,12 @@ class CRMService:
         sync = ContactSyncService(self.db)
         return {
             "customer": {**_serialise_contact(contact), **_serialise_last_contact(last_contact.get(contact.id))},
-            "xero_sync": {**sync.describe(contact), "default": sync.sync_default(org_id)},
+            "xero_sync": {
+                **sync.describe(contact),
+                "default": sync.sync_default(org_id),
+                # Xero is connected and doesn't have this customer: offer to link them (SALES-NX-IDENTITY).
+                "needs_link": sync.needs_link(contact),
+            },
             "xero_connection": sync.connection(org_id),
             "recent_invoices": [_serialise_invoice(i, with_line_items=True, db=self.db) for i in invoices],
             "notes": [_serialise_note(n) for n in notes],
@@ -480,7 +486,8 @@ class CRMService:
             if not contact:
                 self._log_access_denied(org_id=org_id, ref_kind="contact_id", ref_id=contact_id)
                 raise ValueError("Customer not found")
-            if not contact.xero_contact_id:
+            contact_xero_id = xero_id_in(self.db, contact, expected_tenant_id)
+            if not contact_xero_id:
                 raise ValueError("Customer is missing Xero contact id")
 
             invoice_date_raw = data.get("invoice_date")
@@ -535,7 +542,7 @@ class CRMService:
             from app.features.xero_sync.services.queue import enqueue_sync_quietly
 
             created = XeroAPIClient(self.db, org_id, expected_tenant_id=expected_tenant_id).create_invoice(
-                contact_xero_id=contact.xero_contact_id,
+                contact_xero_id=contact_xero_id,
                 invoice_date=invoice_date,
                 due_date=due_date,
                 line_items=line_items,

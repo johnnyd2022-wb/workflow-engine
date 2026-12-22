@@ -501,6 +501,11 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("crm.crm_api.void_credit_note", None, "sales.invoice.approve"),  # founder, 2026-12-22
     # Where new invoices are issued (founder decision 9, SALES-NX-ROUTING): changing it needs manage.
     ("crm.crm_api.get_invoice_destination", _READ, "sales.view"),
+    # One customer history across Biz-E and Xero (SALES-NX-IDENTITY). Joining two customers or creating
+    # one in Xero is recording work; undoing a join moves records apart again, so it is sales.manage.
+    ("crm.crm_identity.*", _READ, "sales.view"),
+    ("crm.crm_identity.unlink_customer", None, "sales.manage"),
+    ("crm.crm_identity.*", None, "sales.record"),
     ("crm.crm_api.update_invoice_destination", None, "sales.manage"),
     # Invoice items (decision 5): anyone who sees Sales can read them (the invoice form picks lines
     # from them); setting them up is sales.manage.

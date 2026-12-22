@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.db.column_values import assign_changed
 from app.core.utils.time import utc_now
 from app.features.crm.models.xero_contact import XeroContact
+from app.features.crm.repositories.customer_link_repo import CustomerLinkRepository, set_xero_identity
 from app.features.crm.sales_calendar import SALES_TZ, sales_today
 
 
@@ -23,16 +24,12 @@ class XeroContactRepository:
         name: str,
         **fields,
     ) -> XeroContact:
-        contact = (
-            self.db.query(XeroContact)
-            .filter(
-                XeroContact.org_id == org_id,
-                XeroContact.xero_contact_id == xero_contact_id,
-            )
-            .first()
-        )
+        contact = self.get_by_xero_id(xero_contact_id, org_id)
 
         if contact:
+            if contact.xero_contact_id != xero_contact_id:
+                # Linked in this Xero organisation, but last seen in another one (SALES-NX-IDENTITY).
+                set_xero_identity(self.db, contact, xero_tenant_id, xero_contact_id)
             # Only a real change is written (spec xero_sync AC5): an unchanged contact issues no UPDATE.
             if assign_changed(contact, {"xero_tenant_id": xero_tenant_id, "name": name, **fields}):
                 contact.last_synced_at = utc_now()
@@ -61,6 +58,7 @@ class XeroContactRepository:
         )
 
     def get_by_xero_id(self, xero_contact_id: str, org_id: UUID) -> XeroContact | None:
+        """The customer this Xero contact is: the row that names it, else the one linked to it."""
         return (
             self.db.query(XeroContact)
             .filter(
@@ -68,7 +66,7 @@ class XeroContactRepository:
                 XeroContact.org_id == org_id,
             )
             .first()
-        )
+        ) or CustomerLinkRepository(self.db).customer_by_xero_id(org_id, xero_contact_id)
 
     def list_paginated(
         self,

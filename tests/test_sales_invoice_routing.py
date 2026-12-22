@@ -720,7 +720,7 @@ def test_a_biz_e_only_customer_needs_linking_before_a_xero_invoice(db, shop, xer
     assert state["customer"]["link_required"] is True
     assert state["customer"]["code"] == "customer_link_required"
     actions = {a["action"]: a for a in state["customer"]["actions"]}
-    assert actions["link_xero_contact"]["available"] is False, "linking arrives with SALES-NX-IDENTITY"
+    assert actions["link_xero_contact"]["available"] is True, "SALES-NX-IDENTITY"
     assert actions["issue_in_bize"]["available"] is True, "an admin can switch to Biz-E"
     assert _state(shop, customer_id=str(customer.id))["customer"]["link_required"] is False
 

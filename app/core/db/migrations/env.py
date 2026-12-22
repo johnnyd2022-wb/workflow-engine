@@ -28,8 +28,21 @@ from app.features.crm.models.xero_tenant import XeroTenant
 from app.features.crm.models.xero_oauth_token import XeroOAuthToken
 from app.features.crm.models.xero_pending_connection import XeroPendingConnection  # noqa: F401
 from app.features.crm.models.xero_contact import XeroContact
-from app.features.contract_manufacturing.models.portal import PortalApproval, PortalDocument, PortalInvite, PortalMessage, PortalPrincipal, PortalPublication, PortalSession  # noqa: F401
-from app.features.contract_manufacturing.models import ContractCustomer, ContractOrder, ContractOrderLine, ContractOrderExecution
+from app.features.contract_manufacturing.models.portal import (
+    PortalApproval,
+    PortalDocument,
+    PortalInvite,
+    PortalMessage,
+    PortalPrincipal,
+    PortalPublication,
+    PortalSession,
+)  # noqa: F401
+from app.features.contract_manufacturing.models import (
+    ContractCustomer,
+    ContractOrder,
+    ContractOrderLine,
+    ContractOrderExecution,
+)
 from app.features.contract_manufacturing.models.material_receipt import ContractMaterialReceipt  # noqa: F401
 from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
@@ -38,6 +51,7 @@ from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
 from app.features.crm.models.sales_return import SalesReturn
 from app.features.crm.models.sales_invoice import SalesInvoiceSettings  # noqa: F401
 from app.features.crm.models.sales_invoice_routing import SalesInvoiceRouting  # noqa: F401
+from app.features.crm.models.customer_link import CustomerLink  # noqa: F401
 from app.features.crm.models.sales_invoice_item import SalesInvoiceItem  # noqa: F401
 from app.features.recalls.models import Recall, RecallContact
 from app.features.crm.models.xero_sync_job import XeroSyncJob
@@ -66,7 +80,19 @@ from app.features.planning.models import PlanningDemand
 from app.features.planning.batch_models import PlanningBatch, PlanningWorkflowSetting
 from app.features.planning.capacity_models import PlanningCapacitySetting
 from app.features.planning.forecast_models import PlanningMaterialAssessment, PlanningMaterialBatchAssessment
-from app.features.costing.models import CostFlow, CostingSettings, LotCostEntry, OverheadRate, PurchaseAllocation, PurchaseDocument, PurchaseLine, PurchaseRule, StockValueLine, StockValueMovement, StockValueSnapshot  # noqa: F401
+from app.features.costing.models import (
+    CostFlow,
+    CostingSettings,
+    LotCostEntry,
+    OverheadRate,
+    PurchaseAllocation,
+    PurchaseDocument,
+    PurchaseLine,
+    PurchaseRule,
+    StockValueLine,
+    StockValueMovement,
+    StockValueSnapshot,
+)  # noqa: F401
 from app.features.crm.models.xero_account import XeroAccount  # noqa: F401
 from app.features.mcp_oauth import models as _mcp_oauth_models  # noqa: F401
 from app.features.hub import models as _hub_models  # noqa: F401
@@ -126,13 +152,12 @@ def run_migrations_online() -> None:
     """
     # Create engine directly from URL to avoid ConfigParser issues
     from sqlalchemy import create_engine
+
     url = config_obj.attributes.get("sqlalchemy.url") or config_obj.get_main_option("sqlalchemy.url")
     connectable = create_engine(url, poolclass=pool.NullPool, connect_args=postgres_options(config))
 
     with connectable.connect() as connection:
-        context.configure(
-            connection=connection, target_metadata=target_metadata
-        )
+        context.configure(connection=connection, target_metadata=target_metadata)
 
         with context.begin_transaction():
             if connection.dialect.name == "postgresql":

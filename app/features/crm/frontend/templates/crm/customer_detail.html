@@ -11,8 +11,9 @@
 {% block content %}
 <script src="{{ url_for('crm.serve_crm_js', filename='customer-detail.js') }}" defer data-alpine-component="crmCustomerDetail"></script>
 <link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='customer-detail.css') }}">
+{% include "crm/_customer_link_sheet.html" %}
 {# Alpine calls init() itself; an x-init="init()" here loaded the customer twice. #}
-<div class="max-content crm-root workspace-overview customer-page" x-data="crmCustomerDetail('{{ contact_id }}')" @xero-synced.window="afterXeroSync()" data-can-record-returns="{{ 'true' if can('sales.record') else 'false' }}"
+<div class="max-content crm-root workspace-overview customer-page" x-data="crmCustomerDetail('{{ contact_id }}')" @xero-synced.window="afterXeroSync()" @customer-linked="init()" data-can-record-returns="{{ 'true' if can('sales.record') else 'false' }}"
      :aria-busy="loading ? 'true' : 'false'" aria-busy="true">
 
   {# Loading #}
@@ -206,6 +207,10 @@
             </div>
             {% endif %}
             <p style="margin:0; font-size:.78rem; color:var(--text-secondary,#6b7280);" role="status" x-text="syncMessage"></p>
+            {# SALES-NX-IDENTITY: join this customer to its Xero contact, or undo that. #}
+            <template x-if="xeroSync.source === 'bize' || xeroSync.needs_link">
+              <crm-customer-link data-xero-link :customer-id="customer.id" :customer-name="customer.name" can-link="{{ 'true' if can('sales.record') else 'false' }}" can-undo="{{ 'true' if can('sales.manage') else 'false' }}"></crm-customer-link>
+            </template>
           </div>
         </div>
 

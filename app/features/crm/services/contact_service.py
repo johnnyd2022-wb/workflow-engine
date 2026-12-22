@@ -20,12 +20,14 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.backend.event_writer import EventWriter
 from app.core.utils.time import utc_now
 from app.features.crm.models.sales_traceability_config import SalesTraceabilityConfig
 from app.features.crm.models.xero_contact import XeroContact
+from app.features.crm.repositories.customer_link_repo import set_xero_identity, xero_id_in
 from app.features.crm.repositories.xero_contact_repo import XeroContactRepository
 from app.features.crm.repositories.xero_tenant_repo import XeroTenantRepository
 from app.features.crm.repositories.xero_token_repo import XeroTokenRepository
@@ -245,6 +247,24 @@ class ContactSyncService:
         self._push(org_id, contact, actor_id=actor_id)
         return contact, self.describe(contact)
 
+    def needs_link(self, contact: XeroContact) -> bool:
+        """Xero is connected, and this customer has no contact in that Xero organisation."""
+        tenant = self.tenant_repo.get_connected(contact.org_id)
+        return tenant is not None and not xero_id_in(self.db, contact, tenant.xero_tenant_id)
+
+    def create_in_xero(
+        self, org_id: UUID, contact_id: UUID, *, actor_id: UUID | None = None
+    ) -> tuple[XeroContact, str | None]:
+        """Send this one customer to Xero because somebody asked (SALES-NX-IDENTITY), whatever its own sync
+        choice, which stays as it is. Returns the contact and, when it didn't get there, why."""
+        contact = self._get(org_id, contact_id)
+        tenant = self.tenant_repo.get_connected(org_id)
+        if tenant is not None and xero_id_in(self.db, contact, tenant.xero_tenant_id):
+            return contact, None
+        if self._push(org_id, contact, actor_id=actor_id, new_in=tenant.xero_tenant_id if tenant else None):
+            return contact, None
+        return contact, contact.xero_push_error
+
     # ------------------------------------------------------------------
     # The Xero connection
     # ------------------------------------------------------------------
@@ -266,10 +286,19 @@ class ContactSyncService:
     # ------------------------------------------------------------------
 
     def _push(
-        self, org_id: UUID, contact: XeroContact, *, fields: list[str] | None = None, actor_id: UUID | None = None
+        self,
+        org_id: UUID,
+        contact: XeroContact,
+        *,
+        fields: list[str] | None = None,
+        actor_id: UUID | None = None,
+        new_in: str | None = None,
     ) -> bool:
         """Send the contact to Xero: create it, or send the given fields (all editable fields when
-        none are given, as after a failed send). Records the outcome; never raises."""
+        none are given, as after a failed send). Records the outcome; never raises.
+
+        ``new_in``: a customer known in another Xero organisation is created in this one only when
+        somebody asked for that; an ordinary edit never does it."""
         from app.features.crm.services.xero_api_client import (
             XeroAPIClient,
             XeroInsufficientScopeError,
@@ -279,22 +308,32 @@ class ContactSyncService:
 
         tenant = self.tenant_repo.get_connected(org_id)
         error: str | None = None
-        result = None
+        result = xero_id = None
         if tenant is None:
             error = "Xero is not connected. Connect Xero in Sales settings, then try again."
         elif not self.connection(org_id)["can_write_contacts"]:
             error = "The Xero connection only allows reading contacts. Reconnect Xero, then try again."
+        elif (
+            contact.xero_contact_id
+            and new_in != tenant.xero_tenant_id
+            and not xero_id_in(self.db, contact, tenant.xero_tenant_id)
+        ):
+            error = "This customer is in another Xero organisation. Link them to a contact in the connected one."
         else:
+            xero_id = xero_id_in(self.db, contact, tenant.xero_tenant_id)
             payload = {key: getattr(contact, key) or "" for key in (fields or EDITABLE_FIELDS)}
             if fields is None or "addresses" in fields:
                 payload["addresses"] = _addresses(contact.addresses)
             payload["name"] = contact.name
             try:
-                client = XeroAPIClient(self.db, org_id)
-                if contact.xero_contact_id:
-                    result = client.update_contact(contact.xero_contact_id, payload)
+                client = XeroAPIClient(self.db, org_id, expected_tenant_id=tenant.xero_tenant_id)
+                if xero_id:
+                    result = client.update_contact(xero_id, payload)
                 else:
-                    result = client.create_contact(payload, idempotency_key=f"bize-contact-{contact.id}")
+                    key = f"bize-contact-{contact.id}"
+                    if contact.xero_contact_id:  # already in another Xero organisation
+                        key = f"{key}-{tenant.xero_tenant_id}"
+                    result = client.create_contact(payload, idempotency_key=key)
             except XeroInsufficientScopeError:
                 error = "The Xero connection only allows reading contacts. Reconnect Xero, then try again."
             except XeroTokenExpiredError:
@@ -305,10 +344,9 @@ class ContactSyncService:
                 error = _extract_exception_error_message(exc) or "Xero could not be reached."
                 logger.warning("crm_contact_xero_push_failed", org_id=str(org_id), contact_id=str(contact.id))
 
+        if error is None and result is not None and not xero_id:
+            error = self._record_created(org_id, contact, tenant.xero_tenant_id, str(result.contact_id), actor_id)
         if error is None and result is not None:
-            if not contact.xero_contact_id:
-                contact.xero_contact_id = str(result.contact_id)
-                contact.xero_tenant_id = tenant.xero_tenant_id
             if getattr(result, "updated_date_utc", None):
                 contact.xero_updated_at = result.updated_date_utc
             contact.xero_push_status = "synced"
@@ -331,6 +369,25 @@ class ContactSyncService:
         )
         self.db.commit()
         return error is None
+
+    def _record_created(self, org_id, contact, tenant_id, xero_contact_id, actor_id) -> str | None:
+        """Keep the id Xero gave a contact it just made. A sync may have brought that contact in already
+        (the reply came late, or this is a retry): then that copy is folded into this customer. Returns
+        the reason when neither can be done now; a retry gets the same contact back from Xero."""
+        from app.features.crm.services.customer_identity import CustomerIdentityService, IdentityError
+
+        busy = "Xero has this customer, but a sync is running. Try again in a moment."
+        try:
+            if CustomerIdentityService(self.db).adopt_created(org_id, contact, xero_contact_id, actor_id=actor_id):
+                return None
+            with self.db.begin_nested():
+                set_xero_identity(self.db, contact, tenant_id, xero_contact_id)
+        except IdentityError as exc:
+            return busy if exc.code == "sync_running" else exc.message
+        except IntegrityError:  # a sync brought it in between the check and the save
+            self.db.refresh(contact)
+            return busy
+        return None
 
     def _config(self, org_id: UUID) -> SalesTraceabilityConfig | None:
         return self.db.query(SalesTraceabilityConfig).filter(SalesTraceabilityConfig.org_id == org_id).first()

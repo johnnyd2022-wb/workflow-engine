@@ -29,7 +29,7 @@ The rules (WB SALES-NX-ROUTING, transition brief of 2026-12-16):
 - A change touches no existing invoice. Biz-E drafts started before a switch to Xero stay editable,
   approvable and deletable in Biz-E (decision 3), and Xero's own drafts stay in Xero.
 - A customer that exists only in Biz-E has no Xero contact, so Xero can't take an invoice for them.
-  Until customer identity (SALES-NX-IDENTITY) links them, that state is reported up front
+  Until somebody links them (``customer_identity``) or creates them there, that is reported up front
   (``link_required``). A create is refused with ``customer_link_required``: never a bare 400 from
   Xero, and never a second customer made in Xero.
 """
@@ -165,10 +165,13 @@ def contact_link_required(db: Session, org_id: UUID, contact_id: UUID) -> bool |
     contact = db.query(XeroContact).filter(XeroContact.org_id == org_id, XeroContact.id == contact_id).one_or_none()
     if contact is None:
         return None
-    return not (contact.xero_contact_id or "").strip()
+    from app.features.crm.repositories.customer_link_repo import xero_id_in
+
+    # A contact in another Xero organisation doesn't count: the connected one doesn't know it.
+    return not xero_id_in(db, contact, connected_tenant_id(db, org_id))
 
 
-def _link_required_state(can_manage: bool) -> dict:
+def _link_required_state(contact_id: UUID, can_manage: bool) -> dict:
     return {
         "link_required": True,
         "code": LINK_REQUIRED,
@@ -177,8 +180,21 @@ def _link_required_state(can_manage: bool) -> dict:
             "their Xero contact, or issue invoices in Biz-E from Sales settings."
         ),
         "actions": [
-            # Customer identity (SALES-NX-IDENTITY) builds the link. Until then it isn't offered.
-            {"action": "link_xero_contact", "available": False},
+            {
+                "action": "link_xero_contact",
+                "available": True,
+                "method": "POST",
+                "url": f"/api/crm/customers/{contact_id}/xero-link",
+                "matches_url": f"/api/crm/customers/{contact_id}/xero-matches",
+                "permission": "sales.record",
+            },
+            {
+                "action": "create_xero_contact",
+                "available": True,
+                "method": "POST",
+                "url": f"/api/crm/customers/{contact_id}/xero-create",
+                "permission": "sales.record",
+            },
             {
                 "action": "issue_in_bize",
                 "available": can_manage,
@@ -225,7 +241,7 @@ def describe(db: Session, org_id: UUID, *, contact_id: UUID | None = None, can_m
         if link_required is None:
             state["customer"] = None
         elif effective in (XERO, ASK) and link_required:
-            state["customer"] = {"id": str(contact_id), **_link_required_state(bool(can_manage))}
+            state["customer"] = {"id": str(contact_id), **_link_required_state(contact_id, bool(can_manage))}
         else:
             state["customer"] = {"id": str(contact_id), "link_required": False}
     return state
@@ -256,7 +272,7 @@ def check_create(db: Session, org_id: UUID, contact_id: UUID, expected: object, 
             )
         effective = expected
     if effective == XERO and contact_link_required(db, org_id, contact_id):
-        state = _link_required_state(can_manage)
+        state = _link_required_state(contact_id, can_manage)
         raise DestinationConflictError(state["message"], LINK_REQUIRED, actions=state["actions"])
     return effective
 

@@ -9,12 +9,14 @@ from uuid import UUID, uuid4
 from sqlalchemy.orm import Session
 
 from app.core.backend.event_writer import EventWriter
+from app.features.crm.repositories.customer_link_repo import CustomerLinkRepository
 from app.features.crm.repositories.xero_contact_repo import XeroContactRepository
 from app.features.crm.repositories.xero_credit_note_repo import XeroCreditNoteRepository
 from app.features.crm.repositories.xero_invoice_repo import XeroInvoiceRepository
 from app.features.crm.repositories.xero_sync_job_repo import XeroSyncJobRepository
 from app.features.crm.repositories.xero_tenant_repo import XeroTenantRepository
 from app.features.crm.services.contact_service import SYNCED_FIELDS
+from app.features.crm.services.customer_identity import ADOPTED
 from app.features.crm.services.xero_api_client import XeroAPIClient, XeroRateLimitedError
 from app.features.crm.services.xero_oauth_service import XeroConnectionChangedError, XeroTokenExpiredError
 from app.observability import get_logger, start_span
@@ -398,6 +400,9 @@ class XeroSyncService:
                         for key in SYNCED_FIELDS:
                             fields.pop(key, None)
                         name = existing.name
+                    if existing is not None and existing.source == "bize" and self._is_linked(org_id, existing.id):
+                        # Linked by a person: a detail Xero leaves empty doesn't erase the one Biz-E holds.
+                        fields = {k: v for k, v in fields.items() if v is not None or k not in ADOPTED}
                     stored = self.contact_repo.upsert(
                         org_id=org_id,
                         xero_contact_id=xero_contact_id,
@@ -421,6 +426,9 @@ class XeroSyncService:
         # Flush after all contacts so FK lookups work for invoices
         self.db.flush()
         return result
+
+    def _is_linked(self, org_id: UUID, contact_id: UUID) -> bool:
+        return bool(CustomerLinkRepository(self.db).for_contact(org_id, contact_id))
 
     # ------------------------------------------------------------------
     # Internal: invoices
