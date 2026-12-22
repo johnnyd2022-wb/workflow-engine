@@ -894,12 +894,14 @@ uv_audit:
   image: $CI_REGISTRY_IMAGE/ci:$CI_IMAGE_TAG
   variables:
     GIT_DEPTH: 0  # the gate reads the target branch's lockfile at the MR's diff base
+    # Without this the runner's bash wrapper turns the gate's exit 3 into 1, and the warning blocks.
+    FF_USE_NEW_BASH_EVAL_STRATEGY: "true"
   script:
     - *install_uv
     - uv sync --extra dev
     # On an MR, an advisory already on the target branch is a warning (exit 3), not a
-    # block; one the MR introduces still fails. On main every advisory fails, except any the
-    # founder accepted until a fix is out (ACCEPTED_UNTIL_FIXED in the script).
+    # block; one the MR introduces still fails. On main an advisory with a fixed version fails;
+    # one with no fix yet is a warning too.
     - |
       TARGET=""
       if [ -n "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-}" ] && git fetch -q origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"; then

@@ -181,8 +181,8 @@ before merge. Missing, edited, reopened or incorrectly resolved threads stop
 apply. It makes a fresh
 plan against the shared PostgreSQL state and applies only if the configuration
 and planned changes match the reviewed MR plan. Direct pushes, expired/missing
-artifacts, superseded main commits, missing plan reviews and differing plans fail
-closed. Replan and approve a new MR if those checks fail. Other MRs do not trigger
+artifacts, newer Terraform files on main, missing plan reviews and differing plans fail
+closed. Another MR merging first is fine if it left the Terraform files alone. Replan and approve a new MR if those checks fail. Other MRs do not trigger
 Terraform jobs unless they change the Terraform configuration or CI integration.
 
 Both jobs share a GitLab resource group, and the backend also takes PostgreSQL
