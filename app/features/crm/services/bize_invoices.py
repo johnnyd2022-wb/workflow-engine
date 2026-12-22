@@ -172,6 +172,9 @@ class _Line:
     unit_amount: Decimal
     tax_type: str
     product_mapping_id: UUID | None
+    # The invoice item it was picked from (decision 5), and that item's code, kept on the line.
+    invoice_item_id: UUID | None = None
+    item_code: str | None = None
 
 
 def line_amounts(quantity: Decimal, unit_amount: Decimal, tax_type: str) -> tuple[Decimal, Decimal]:
@@ -231,22 +234,91 @@ class BizeInvoiceService:
 
     # parsing lines
 
+    def _items(self, org_id: UUID, rows: list, saved: dict[UUID, XeroInvoiceLineItem]) -> dict[int, Any]:
+        """The invoice item each line names (``invoice_item_id``), by line index. Only this org's
+        items; an archived one only on a line that already had it (an edit keeps it, a new line
+        can't pick it). The items are read FOR SHARE until the save commits, so deleting or
+        archiving one (FOR UPDATE) waits for it: the delete then sees the new line and archives,
+        or, if it went first, the line gets "item not found", never a foreign-key error."""
+        from app.features.crm.models.sales_invoice_item import SalesInvoiceItem
+
+        wanted = {
+            idx: _uuid(row.get("invoice_item_id"), f"line_items[{idx}].invoice_item_id")
+            for idx, row in enumerate(rows)
+            if isinstance(row, dict)
+        }
+        wanted = {idx: item_id for idx, item_id in wanted.items() if item_id is not None}
+        if not wanted:
+            return {}
+        found = {
+            item.id: item
+            for item in self.db.query(SalesInvoiceItem)
+            .filter(SalesInvoiceItem.org_id == org_id, SalesInvoiceItem.id.in_(set(wanted.values())))
+            .with_for_update(read=True)
+        }
+        kept = {line_id: row.invoice_item_id for line_id, row in saved.items()}
+        out = {}
+        for idx, item_id in wanted.items():
+            item = found.get(item_id)
+            if item is None:
+                # Another org's item, or one deleted: never say which.
+                logger.warning("access_denied", org_id=str(org_id), ref_kind="invoice_item_id", ref_id=str(item_id))
+                raise InvoiceError(f"line_items[{idx}]: item not found")
+            if item.archived_at is not None:
+                line_id = _uuid(rows[idx].get("id"), f"line_items[{idx}].id")
+                if line_id is None or kept.get(line_id) != item.id:
+                    raise InvoiceError(f"line_items[{idx}]: the item {item.code} is archived")
+            out[idx] = item
+        return out
+
     def _parse_lines(self, org_id: UUID, rows: Any, invoice: XeroInvoice | None = None) -> list[_Line]:
-        """Validate the lines sent. On an edit (``invoice``), a kept line (its ``id``) that leaves
-        ``gst`` out keeps the GST it was saved with, so a price-only round trip never adds GST."""
+        """Validate the lines sent. A line naming an invoice item (``invoice_item_id``) takes from it
+        whatever it leaves blank: description, unit price, GST and product (decision 5). On an edit
+        (``invoice``), a kept line (its ``id``) still naming the item it was saved with takes those
+        blanks, and its code, from its saved row instead: the catalog fills only a new line or an
+        item change, so editing the item never rewrites a line already on an invoice. A kept line
+        that leaves ``gst`` out keeps the GST it was saved with."""
         if not isinstance(rows, list) or not rows:
             raise InvoiceError("At least one line item is required")
         if len(rows) > MAX_LINES:
             raise InvoiceError(f"An invoice can have at most {MAX_LINES} lines")
         registered = self._gst_registered(org_id)
-        saved_tax = {row.id: row.tax_type for row in self.lines(org_id, invoice.id)} if invoice is not None else {}
-        wanted_ids = set()
-        parsed: list[tuple[dict, UUID | None]] = []
         for idx, row in enumerate(rows):
             if not isinstance(row, dict):
                 raise InvoiceError(f"line_items[{idx}] must be an object")
+        saved = {row.id: row for row in self.lines(org_id, invoice.id)} if invoice is not None else {}
+        items = self._items(org_id, rows, saved)
+        wanted_ids = set()
+        parsed: list[tuple[dict, UUID | None]] = []
+        codes: dict[int, str | None] = {}
+        for idx, row in enumerate(rows):
+            item = items.get(idx)
+            prior = saved.get(_uuid(row.get("id"), f"line_items[{idx}].id"))
+            if item is not None:
+                if prior is not None and prior.invoice_item_id == item.id:
+                    # The snapshot the line was written with (cross-review !846 #1).
+                    defaults = {
+                        "description": prior.description,
+                        "unit_amount": None if prior.unit_amount is None else str(prior.unit_amount),
+                        "gst": prior.tax_type != NO_GST,
+                        "product_mapping_id": str(prior.product_mapping_id) if prior.product_mapping_id else None,
+                    }
+                    codes[idx] = prior.item_code
+                else:
+                    defaults = {
+                        "description": item.description,
+                        "unit_amount": str(item.unit_price),
+                        "gst": bool(item.gst),
+                        "product_mapping_id": str(item.product_mapping_id) if item.product_mapping_id else None,
+                    }
+                    codes[idx] = item.code
+                row = {**row}
+                for key, value in defaults.items():
+                    if row.get(key) in (None, ""):
+                        row[key] = value
+            elif prior is not None and row.get("gst") is None:
+                row = {**row, "gst": prior.tax_type != NO_GST}
             mapping_id = _uuid(row.get("product_mapping_id"), f"line_items[{idx}].product_mapping_id")
-            _uuid(row.get("id"), f"line_items[{idx}].id")
             if mapping_id is not None:
                 wanted_ids.add(mapping_id)
             parsed.append((row, mapping_id))
@@ -272,6 +344,11 @@ class BizeInvoiceService:
                     logger.warning(
                         "access_denied", org_id=str(org_id), ref_kind="product_mapping_id", ref_id=str(mapping_id)
                     )
+                    if idx in items and items[idx].product_mapping_id == mapping_id:
+                        raise InvoiceError(
+                            f"line_items[{idx}]: the product of item {items[idx].code} is turned off. "
+                            "Choose another product for the line or the item."
+                        )
                     raise InvoiceError(f"line_items[{idx}]: product not found")
             description = _text(row.get("description"), f"line_items[{idx}].description", 4000)
             if description is None and mapping is not None:
@@ -284,10 +361,7 @@ class BizeInvoiceService:
             unit_amount = _decimal(row.get("unit_amount"), f"line_items[{idx}].unit_amount", places=4)
             if unit_amount < 0:
                 raise InvoiceError(f"line_items[{idx}].unit_amount can't be negative")
-            gst = row.get("gst")
-            if gst is None:
-                line_id = _uuid(row.get("id"), f"line_items[{idx}].id")
-                gst = saved_tax[line_id] != NO_GST if line_id in saved_tax else True
+            gst = row.get("gst", True)
             if not isinstance(gst, bool):
                 raise InvoiceError(f"line_items[{idx}].gst must be true or false")
             # F3: an org that isn't GST registered charges no GST on any line.
@@ -304,6 +378,8 @@ class BizeInvoiceService:
                     unit_amount,
                     tax_type,
                     mapping_id,
+                    items[idx].id if idx in items else None,
+                    codes.get(idx),
                 )
             )
         if sum((sum(line_amounts(ln.quantity, ln.unit_amount, GST)) for ln in out), Decimal("0")) > MAX_INVOICE_TOTAL:
@@ -332,6 +408,8 @@ class BizeInvoiceService:
             amount, tax = line_amounts(line.quantity, line.unit_amount, line.tax_type)
             values = {
                 "product_mapping_id": line.product_mapping_id,
+                "invoice_item_id": line.invoice_item_id,
+                "item_code": line.item_code,
                 "description": line.description,
                 "quantity": line.quantity,
                 "unit_amount": line.unit_amount,

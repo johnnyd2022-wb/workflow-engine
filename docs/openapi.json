@@ -145,6 +145,13 @@
                   "format": "uuid",
                   "type": "string"
                 },
+                "invoice_item_id": {
+                  "description": "The invoice item the line was picked from, if any.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "item_code": {
                   "type": [
                     "string",
@@ -307,6 +314,11 @@
                 },
                 "id": {
                   "description": "Edit only: the saved line this row keeps.",
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "invoice_item_id": {
+                  "description": "Pick the line from an invoice item: a new line takes the item's description, price, GST and product for what it leaves out; a kept line still naming its item keeps what it was saved with.",
                   "format": "uuid",
                   "type": "string"
                 },
@@ -1899,6 +1911,109 @@
           "total",
           "line_items"
         ],
+        "type": "object"
+      },
+      "InvoiceItem": {
+        "description": "A line a Biz-E invoice can pick (founder decision 5). Lines already on invoices keep what they were written with.",
+        "properties": {
+          "archived": {
+            "description": "An archived item stays on its lines but no new line can pick it.",
+            "type": "boolean"
+          },
+          "archived_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code": {
+            "description": "Unique in the organisation, case ignored.",
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "gst": {
+            "description": "true adds 15% GST.",
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "invoice_count": {
+            "description": "Invoices with a line picked from it.",
+            "type": "integer"
+          },
+          "product_mapping_id": {
+            "description": "The Biz-E product whose stock a line takes; null for none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "product_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unit_price": {
+            "description": "Ex GST, as a decimal string to the cent or more places.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "code",
+          "description",
+          "unit_price",
+          "gst",
+          "archived",
+          "invoice_count"
+        ],
+        "type": "object"
+      },
+      "InvoiceItemWrite": {
+        "properties": {
+          "archived": {
+            "description": "Edit only: archive (true) or restore (false).",
+            "type": "boolean"
+          },
+          "code": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "gst": {
+            "type": "boolean"
+          },
+          "product": {
+            "description": "{product_mapping_id} for an active product, {source_output_id} for a final product (its mapping is made if it has none), or null for no product.",
+            "properties": {
+              "product_mapping_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "source_output_id": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "unit_price": {
+            "description": "Ex GST, up to 4 decimal places.",
+            "type": [
+              "string",
+              "number"
+            ]
+          }
+        },
         "type": "object"
       },
       "InvoiceSettings": {
@@ -20573,6 +20688,291 @@
           "mcp": false,
           "permission": "sales.view",
           "schema_status": "skeleton"
+        }
+      }
+    },
+    "/api/crm/invoice-items": {
+      "get": {
+        "description": "The items Biz-E invoice lines can pick from Sales settings, by code. Archived items only with include_archived.",
+        "operationId": "crm_crm_api_list_invoice_items",
+        "parameters": [
+          {
+            "description": "1 to list archived items too.",
+            "in": "query",
+            "name": "include_archived",
+            "schema": {
+              "enum": [
+                "0",
+                "1",
+                "true",
+                "false"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "items": {
+                      "items": {
+                        "$ref": "#/components/schemas/InvoiceItem"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The items."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List invoice items",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "kind": "list",
+          "mcp": false,
+          "permission": "sales.view",
+          "schema_status": "documented"
+        }
+      },
+      "post": {
+        "description": "Add an item to Sales settings. Needs sales.manage. A code already used in the organisation is a 409. Send an Idempotency-Key header.",
+        "operationId": "crm_crm_api_create_invoice_item",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvoiceItemWrite"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "item": {
+                      "$ref": "#/components/schemas/InvoiceItem"
+                    }
+                  },
+                  "required": [
+                    "item"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The new item."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Create an invoice item",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "kind": "record",
+          "mcp": false,
+          "permission": "sales.manage",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/crm/invoice-items/{item_id}": {
+      "delete": {
+        "description": "Delete an item no invoice uses; an item on an invoice is archived instead. Needs sales.manage.",
+        "operationId": "crm_crm_api_delete_invoice_item",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "archived": {
+                      "type": "boolean"
+                    },
+                    "deleted": {
+                      "type": "boolean"
+                    },
+                    "item": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InvoiceItem"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "deleted",
+                    "archived",
+                    "item"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Whether it was deleted or archived; item is the archived item, or null once deleted."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Delete an invoice item",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "kind": "record",
+          "mcp": false,
+          "permission": "sales.manage",
+          "schema_status": "documented"
+        }
+      },
+      "patch": {
+        "description": "Change an item's fields, or archive or restore it. Invoices already written keep their lines as they were. Needs sales.manage.",
+        "operationId": "crm_crm_api_update_invoice_item",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvoiceItemWrite"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "item": {
+                      "$ref": "#/components/schemas/InvoiceItem"
+                    }
+                  },
+                  "required": [
+                    "item"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The saved item."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Edit an invoice item",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "kind": "record",
+          "mcp": false,
+          "permission": "sales.manage",
+          "schema_status": "documented"
         }
       }
     },
