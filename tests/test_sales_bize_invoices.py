@@ -669,10 +669,13 @@ def test_a_product_on_a_biz_e_line_cannot_be_deleted_and_matching_uses_the_line_
     assert SalesTraceabilityService._find_mapping(unpicked, [other], True) is other
 
 
-def test_xero_only_invoice_actions_refuse_a_biz_e_invoice_without_calling_xero(shop, xero_calls):
+def test_pdf_and_view_of_a_biz_e_invoice_are_made_in_biz_e_without_calling_xero(shop, xero_calls):
+    # SALES-NX-PRINT: Biz-E draws the PDF and serves the print page; Xero is never asked.
     invoice = _draft(shop)
-    assert shop.client.get(f"/api/crm/invoices/{invoice['id']}/pdf").status_code == 400
-    assert shop.client.get(f"/api/crm/invoices/{invoice['id']}/view-url").status_code == 400
+    pdf = shop.client.get(f"/api/crm/invoices/{invoice['id']}/pdf")
+    assert pdf.status_code == 200 and pdf.data[:5] == b"%PDF-"
+    view = shop.client.get(f"/api/crm/invoices/{invoice['id']}/view-url")
+    assert view.status_code == 200 and view.get_json()["view_url"] == f"/crm/invoices/{invoice['id']}/print"
     assert xero_calls == []
 
 
@@ -821,3 +824,21 @@ def test_custom_roles_that_record_sales_are_granted_invoice_approve_and_downgrad
             }
         finally:
             transaction.rollback()
+
+
+def test_erasing_a_closed_account_removes_its_biz_e_invoices(db, shop):
+    """ACCOUNT-CLOSE: the erase walks the live schema, so the native-invoice tables go with the rest."""
+    from app.features.account_closure import erase
+
+    invoice = _draft(shop)
+    assert shop.client.post(f"/api/crm/invoices/{invoice['id']}/approve").status_code == 200
+    db.expire_all()
+    before = erase.org_row_counts(db, erase.live_schema(db), shop.org_id)
+    assert {"xero_invoices", "sales_invoice_settings", "sales_fifo_allocations"} <= {
+        t.removeprefix("crm_") for t in before
+    }, sorted(before)
+    try:
+        erase.delete_org(db, shop.org_id)
+        assert erase.org_row_counts(db, erase.live_schema(db), shop.org_id) == {}
+    finally:
+        db.rollback()  # the fixture removes the org itself

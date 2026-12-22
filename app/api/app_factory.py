@@ -67,11 +67,13 @@ def create_app():
     # Publicly reachable test deployments must never fall back to a known development key.
     app.secret_key = config.session_secret_key
 
-    # Xero tokens at rest are sealed under a deployment secret in production. Resolve it now so a
-    # missing key stops startup: inside XeroOAuthService.decrypt the error would be swallowed into
-    # XeroTokenExpiredError, and _refresh_token would then invalidate every stored token.
+    # Xero tokens and 2FA backup codes at rest are sealed under deployment secrets in every environment
+    # (the environment, else KeePassXC on local and test). Resolve them now so a missing key stops
+    # startup: inside XeroOAuthService.decrypt the error would be swallowed into XeroTokenExpiredError,
+    # and _refresh_token would then invalidate every stored token.
     if config.crm_enabled:
         config.xero_token_secret
+    config.backup_code_encryption_key
 
     # Configure session cookies for production security
     # CRITICAL: Always use Secure=True (HTTPS is used in both local dev and production)
@@ -194,6 +196,9 @@ def create_app():
     from app.features.data_export.routes import bp as data_export_bp
 
     app.register_blueprint(data_export_bp)
+    from app.features.account_closure.routes import bp as account_closure_bp
+
+    app.register_blueprint(account_closure_bp)  # ACCOUNT-CLOSE
     # GL-P03: product recall cases (on operational cases).
     from app.features.recalls.routes import bp as recalls_bp
 

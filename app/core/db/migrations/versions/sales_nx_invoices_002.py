@@ -35,7 +35,7 @@ def upgrade():
 
 def downgrade():
     op.execute(
-        sa.text("UPDATE org_roles SET permissions = permissions - CAST(:perm AS text) WHERE permissions ? :perm").bindparams(
-            perm=PERMISSION
-        )
+        sa.text(
+            "UPDATE org_roles SET permissions = permissions - CAST(:perm AS text) WHERE permissions ? :perm"
+        ).bindparams(perm=PERMISSION)
     )

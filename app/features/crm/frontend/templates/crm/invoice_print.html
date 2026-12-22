@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en-NZ">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>{{ doc.title }} {{ doc.number or "(draft)" }} · {{ doc.business_name }}</title>
+  <link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='invoice-print.css') }}">
+  <script src="{{ url_for('crm.serve_crm_js', filename='invoice-print.js') }}" defer></script>
+</head>
+<body class="ip-body">
+  {# Not printed: how to get back, print, or download the same document as a PDF. #}
+  <nav class="ip-toolbar" aria-label="Invoice actions">
+    <a class="ip-button ip-button--quiet" href="{{ back_url }}">Back to customer</a>
+    <span class="ip-toolbar__spacer"></span>
+    <a class="ip-button" href="/api/crm/invoices/{{ invoice_id }}/pdf" data-download-pdf>Download PDF</a>
+    <button type="button" class="ip-button ip-button--primary" data-print-invoice>Print</button>
+  </nav>
+
+  <main class="ip-sheet" data-invoice-document data-status="{{ doc.status | lower }}">
+    {% if doc.stamp %}<div class="ip-stamp ip-stamp--{{ doc.status | lower }}" aria-hidden="true">{{ doc.stamp }}</div>{% endif %}
+
+    <header class="ip-head">
+      <div>
+        <h1 class="ip-title">{{ doc.title }}</h1>
+        {% if doc.stamp %}<p class="ip-status">{{ doc.stamp }}</p>{% endif %}
+      </div>
+      {% if doc.has_logo %}<img class="ip-logo" src="/api/crm/invoice-settings/logo" alt="{{ doc.business_name }}">{% endif %}
+    </header>
+
+    <section class="ip-parties">
+      <div class="ip-bill-to" data-bill-to>
+        <h2>Bill to</h2>
+        <p>{{ doc.customer_name }}{% for line in doc.customer_address %}<br>{{ line }}{% endfor %}</p>
+        {% if doc.customer_email or doc.customer_phone %}
+        <p>{% if doc.customer_email %}{{ doc.customer_email }}{% endif %}{% if doc.customer_email and doc.customer_phone %}<br>{% endif %}{% if doc.customer_phone %}{{ doc.customer_phone }}{% endif %}</p>
+        {% endif %}
+      </div>
+      <div class="ip-from" data-from>
+        <p>
+          <strong>{{ doc.business_name }}</strong>
+          {% if doc.legal_name %}<br>{{ doc.legal_name }}{% endif %}
+          {% for line in doc.business_address %}<br>{{ line }}{% endfor %}
+          {% if doc.business_email %}<br>{{ doc.business_email }}{% endif %}
+          {% if doc.business_phone %}<br>{{ doc.business_phone }}{% endif %}
+        </p>
+        {% if doc.gst_number %}<p data-gst-number>GST: {{ doc.gst_number }}</p>{% endif %}
+      </div>
+    </section>
+
+    <dl class="ip-facts">
+      <div><dt>Amount due</dt><dd>{{ money(doc.amount_due, doc.currency) }}</dd></div>
+      <div><dt>Issue date</dt><dd>{{ doc.issue_date }}</dd></div>
+      <div><dt>Due date</dt><dd>{{ doc.due_date or "—" }}</dd></div>
+      <div><dt>Invoice number</dt><dd data-invoice-number>{{ doc.number or "Draft" }}</dd></div>
+      {% if doc.reference %}<div><dt>Reference</dt><dd>{{ doc.reference }}</dd></div>{% endif %}
+    </dl>
+
+    <table class="ip-lines">
+      <thead>
+        <tr>
+          <th scope="col">Description</th>
+          <th scope="col" class="num">Quantity</th>
+          <th scope="col" class="num">Price</th>
+          {% if doc.show_gst %}<th scope="col" class="num">GST</th>{% endif %}
+          <th scope="col" class="num">Amount</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for line in doc.lines %}
+        <tr data-line>
+          <td>{% if line.item_code %}<span class="ip-code">{{ line.item_code }}</span> {% endif %}{{ line.description }}</td>
+          <td class="num">{{ line.quantity }}</td>
+          <td class="num">{{ line.unit_price }}</td>
+          {% if doc.show_gst %}<td class="num">{{ line.gst }}</td>{% endif %}
+          <td class="num">{{ line.amount }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    <div class="ip-foot">
+      <div class="ip-pay">
+        {% if doc.payment_instructions %}
+        <h2>How to pay</h2>
+        <p>{% for line in doc.payment_instructions %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</p>
+        {% endif %}
+      </div>
+      <table class="ip-totals" data-totals>
+        <tr><th scope="row">Subtotal</th><td>{{ doc.subtotal }}</td></tr>
+        {% if doc.show_gst %}<tr><th scope="row">Total GST 15%</th><td>{{ doc.gst_total }}</td></tr>{% endif %}
+        <tr class="ip-totals__total"><th scope="row">Total</th><td>{{ doc.total }}</td></tr>
+        {% if doc.amount_paid %}<tr><th scope="row">Less amount paid</th><td>{{ doc.amount_paid }}</td></tr>{% endif %}
+        <tr class="ip-totals__due"><th scope="row">Amount due</th><td>{{ money(doc.amount_due, doc.currency) }}</td></tr>
+      </table>
+    </div>
+
+    {% if doc.footer_note %}
+    <footer class="ip-note"><p>{% for line in doc.footer_note %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</p></footer>
+    {% endif %}
+  </main>
+</body>
+</html>

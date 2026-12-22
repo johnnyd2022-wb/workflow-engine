@@ -10,7 +10,7 @@ Biz-E invoices are never sent to Xero (founder decision 1, 2026-12-16): no push 
 Additive only. Downgrade refuses while any Biz-E invoice exists.
 
 Revision ID: sales_nx_invoices_001
-Revises: hub_product_001
+Revises: account_close_001
 """
 
 import sqlalchemy as sa
@@ -18,7 +18,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import UUID
 
 revision = "sales_nx_invoices_001"
-down_revision = "hub_product_001"
+down_revision = "account_close_001"
 branch_labels = None
 depends_on = None
 

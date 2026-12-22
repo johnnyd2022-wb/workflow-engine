@@ -8,7 +8,7 @@ Practicality · clarity · operational control · compliance confidence · flexi
 chaos · traceability · user ownership · low-bureaucracy implementation · **built by
 someone who actually runs a regulated manufacturing business**.
 
-Brand line: **"The flexible operating system for small manufacturers."**
+Brand line: **"The flexible operating system for manufacturers."** (founder, 2026-12-08: never describe customers as "small")
 Product promise: **"Build the process your business actually uses, then track every input,
 output, and compliance step from source to sale."**
 
@@ -22,7 +22,7 @@ output, and compliance step from source to sale."**
 
 ## ICP language (talk like the customer)
 
-Small regulated manufacturers and founder/operators who are "still running the whole
+Regulated manufacturers and founder/operators who are "still running the whole
 operation in spreadsheets," dread audit prep, can't see current stock/WIP at a glance, and
 can't easily delegate because the process lives in their head.
 

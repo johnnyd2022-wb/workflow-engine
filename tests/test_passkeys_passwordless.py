@@ -554,10 +554,11 @@ def strict_limits(test):
     return test
 
 
-skip_when_relaxed = pytest.mark.skipif(
-    __import__("app.api.routes.auth_routes", fromlist=["x"]).USE_RELAXED_AUTH_RATE_LIMITS,
-    reason="limits are relaxed in this process; test_pl10_the_strict_limit_tests_pass_at_production_rates runs this",
-)
+def only_at_production_rates(test):
+    """Define this test only in a process with the real limits; the relaxed one leaves it to that child process."""
+    from app.api.routes import auth_routes
+
+    return None if auth_routes.USE_RELAXED_AUTH_RATE_LIMITS else test
 
 
 @strict_limits
@@ -590,8 +591,8 @@ def test_pl10_passwordless_routes_are_limited_on_the_client():
     assert auth_routes.SECOND_FACTOR_RATE_LIMIT == "5 per minute;20 per hour"
 
 
+@only_at_production_rates
 @strict_limits
-@skip_when_relaxed
 def test_pl10_the_sixth_verify_in_a_minute_from_one_client_is_refused(world):
     from app.api.routes.auth_routes import limiter
 
@@ -603,8 +604,8 @@ def test_pl10_the_sixth_verify_in_a_minute_from_one_client_is_refused(world):
     limiter.reset()
 
 
+@only_at_production_rates
 @strict_limits
-@skip_when_relaxed
 def test_pl10_successful_sign_ins_do_not_use_up_the_limit(world):
     """Security audit passwordless F2: one office address, many people signing in, no lock-out."""
     from app.api.routes.auth_routes import limiter

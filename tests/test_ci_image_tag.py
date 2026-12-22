@@ -36,7 +36,8 @@ def test_tag_matches_the_shell_pipeline_the_build_job_uses():
     ).stdout.strip()
     assert ci_image_tag.image_tag() == shell
     assert (
-        "cat ci/Dockerfile.ci pyproject.toml uv.lock | sha256sum | cut -c1-16" in (ROOT / "ci" / "pipeline.yml").read_text()
+        "cat ci/Dockerfile.ci pyproject.toml uv.lock | sha256sum | cut -c1-16"
+        in (ROOT / "ci" / "pipeline.yml").read_text()
     )
 
 
@@ -77,6 +78,7 @@ def test_python_jobs_fall_back_cleanly_on_a_bare_image():
             continue
         for command in ("apt-get update", "apt-get install", "deb.nodesource.com"):
             if command in stripped:
-                assert 'test -n "${CI_PREBUILT:-}" || ' in stripped, line
+                # A tool the image does not have is guarded by looking for the tool itself.
+                assert 'test -n "${CI_PREBUILT:-}" || ' in stripped or stripped.startswith("command -v rg || "), line
     assert 'pip install "uv==${UV_VERSION}"' in ci_part
     assert "--with-deps chromium" not in ci_part

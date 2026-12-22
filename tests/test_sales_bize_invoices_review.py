@@ -19,6 +19,7 @@ from sqlalchemy import text
 
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from app.features.crm.models.xero_invoice import XeroInvoice
+from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from app.features.crm.models.xero_tenant import XeroTenant
 from app.features.crm.services import bize_invoices, sales_returns
 from tests import test_sales_bize_invoices as invoices
@@ -354,8 +355,9 @@ def test_rerun_matching_keeps_a_returned_line_and_still_rematches_the_other_line
     returned_key = f"bize:{invoice['line_items'][0]['id']}"
     returned_before = [a for a in _allocations(db, shop.org_id) if a[1] == returned_key]
     db.expire_all()
-    mapping = db.get(type(shop.mapping), shop.mapping.id)
-    mapping.units_per_line = 2  # each line now needs 2 units: neither earlier match fits
+    # Each line now needs 2 units: neither earlier match fits. (A new pack size leaves past sales alone.)
+    for line in db.query(XeroInvoiceLineItem).filter(XeroInvoiceLineItem.invoice_id == UUID(invoice["id"])):
+        line.quantity = 2
     db.commit()
 
     summary = SalesTraceabilityService(db).reconcile_org(shop.org_id)

@@ -36,7 +36,7 @@ channels. Two businesses, distinct audiences — don't blur them.
 
 ## Biz-E
 
-### 1. Small regulated manufacturers (distilleries, breweries, wineries, food, supplements, cosmetics)
+### 1. Regulated manufacturers (distilleries, breweries, wineries, food, supplements, cosmetics)
 - **Needs:** better than spreadsheets · affordable · flexible · self-configurable ·
   audit/compliance support · inventory traceability · production visibility · accounting
   integration.
@@ -56,7 +56,7 @@ channels. Two businesses, distinct audiences — don't blur them.
   process records.
 
 ### 5. Accountants / advisors / consultants (future channel)
-- Could recommend Biz-E to small manufacturers with weak operational systems, and help
+- Could recommend Biz-E to manufacturers with weak operational systems, and help
   implement workflows.
 
 See also: `brand-whistlebird.md`, `brand-bize.md`, `offers-pricing.md`.

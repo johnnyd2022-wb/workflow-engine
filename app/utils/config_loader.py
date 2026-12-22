@@ -1,4 +1,5 @@
 import configparser
+import hashlib
 import os
 import sys
 from pathlib import Path
@@ -15,9 +16,22 @@ LOGGER = get_logger(__name__)
 # credentials, or a `prod` deploy would silently read the tracked config file.
 PRODUCTION_ENVIRONMENTS = frozenset({"prod", "production"})
 
-# Public development fallback for ``[app] secret_key``. Fine locally; never acceptable as a
-# production secret, which is why production paths reject it by name.
-DEV_SECRET_KEY = "dev-secret-key-change-in-production"
+# Keys that were once committed to this repository (the old development fallbacks for the session key,
+# the Xero token key and the 2FA backup-code key). They are public, so no environment accepts one as a
+# current key. A deployment may still name one as a *previous* key (``<NAME>_PREVIOUS``) while stored
+# values are re-encrypted with ``workflow rotate-encryption-keys``. Kept as SHA-256 digests so the values
+# themselves are no longer in the source.
+RETIRED_KEY_DIGESTS = frozenset(
+    {
+        "78a6c76148cb9a58742db50123c5c63dde01cdcadb51683eaad0dc44ae9569b9",
+        "0c12d4de7dcc875ee8fda14372d6edaa123f0c835d3c977d26b63a34d569f21b",
+    }
+)
+
+
+def is_retired_key(value: str) -> bool:
+    """True when ``value`` is one of the keys that used to be committed to this repository."""
+    return hashlib.sha256(value.encode("utf-8")).hexdigest() in RETIRED_KEY_DIGESTS
 
 
 class Config:
@@ -208,7 +222,7 @@ class Config:
                 entry = get_keepass_entry(entry_name=entry_name)
                 value = self._clean_config_secret(entry.get("Password")) if entry else ""
                 self._session_keepass_key = value
-        if len(value.encode("utf-8")) < 32 or value in {"PROTECTED", "dev-secret-key-change-in-production"}:
+        if len(value.encode("utf-8")) < 32 or value == "PROTECTED" or is_retired_key(value):
             raise RuntimeError(
                 "A strong session-signing key is required. Set FLASK_SECRET_KEY to a random secret of at least "
                 "32 bytes, or provision the configured KeePassXC entry for local/test."
@@ -371,24 +385,72 @@ class Config:
     def xero_redirect_uri(self) -> str:
         return self._clean_config_secret(os.getenv("XERO_REDIRECT_URI") or self.get("xero", "redirect_uri", ""))
 
+    def _encryption_key(self, env_name: str, entry_setting: str) -> str:
+        """A data-encryption key: ``env_name`` from the environment, else (local and test only) KeePassXC.
+
+        Never a tracked config file, and never a built-in default. The KeePassXC entry is named by
+        ``[app] <entry_setting>`` (default ``workflow-engine/<env_name>_<ENV>``). Local and test share the
+        ``workflow-engine-test`` database, so ``local.ini`` names the ``_TEST`` entries: both must open the
+        same stored values. A missing, short or retired key stops the caller with an error naming the key.
+        """
+        value = self._clean_config_secret(os.getenv(env_name))
+        if not value and not self._is_production_env and self.environment in {"local", "test"}:
+            entry = self.get("app", entry_setting, f"workflow-engine/{env_name}_{self.environment.upper()}")
+            value = self._keepass_secret(entry)
+        if value == "PROTECTED" or len(value.encode("utf-8")) < 32 or is_retired_key(value):
+            where = (
+                "from the deployment secret store; it is never read from a tracked config file"
+                if self._is_production_env
+                else f"or provision the KeePassXC entry named by [app] {entry_setting} (scripts/test_secrets.py init)"
+            )
+            raise RuntimeError(
+                f"A strong {env_name} is required: set it to a random secret of at least 32 bytes {where}."
+            )
+        return value
+
+    def _previous_keys(self, env_name: str) -> tuple[str, ...]:
+        """Keys that still open stored values but never seal new ones (``<env_name>_PREVIOUS``), for rotation."""
+        value = self._clean_config_secret(os.getenv(f"{env_name}_PREVIOUS"))
+        return (value,) if value else ()
+
+    def _keepass_secret(self, entry_name: str) -> str:
+        """An entry's password from KeePassXC, read once per process ("" when absent)."""
+        cache = getattr(self, "_keepass_secret_cache", None)
+        if cache is None:
+            cache = self._keepass_secret_cache = {}
+        if entry_name not in cache:
+            try:
+                from scripts.local_secrets import get_keepass_entry
+
+                entry = get_keepass_entry(entry_name=entry_name)
+            except Exception:
+                entry = {}
+            cache[entry_name] = self._clean_config_secret(entry.get("Password")) if entry else ""
+        return cache[entry_name]
+
     @property
     def xero_token_secret(self) -> str:
-        """Secret the Xero OAuth tokens at rest are encrypted under.
+        """Secret the Xero OAuth tokens at rest are sealed under (``XERO_TOKEN_ENCRYPTION_KEY``).
 
-        Production takes it from ``XERO_TOKEN_ENCRYPTION_KEY`` only -- never a tracked config
-        file -- and refuses a missing or publicly-known value. local/test keep the historical
-        ``[app] secret_key`` / development fallback so tokens already stored there keep decrypting.
+        Production reads the environment only. Local and test read the environment, else KeePassXC
+        (``[app] keepass_xero_token_key_entry``). Every environment refuses a missing, weak or retired key.
         """
-        if self._is_production_env:
-            value = self._clean_config_secret(os.getenv("XERO_TOKEN_ENCRYPTION_KEY"))
-            if len(value.encode("utf-8")) < 32 or value == DEV_SECRET_KEY:
-                raise RuntimeError(
-                    "A strong Xero token encryption key is required in production. Set "
-                    "XERO_TOKEN_ENCRYPTION_KEY to a random secret of at least 32 bytes from the "
-                    "deployment secret store; it is never read from a tracked config file."
-                )
-            return value
-        return self.get("app", "secret_key", DEV_SECRET_KEY)
+        return self._encryption_key("XERO_TOKEN_ENCRYPTION_KEY", "keepass_xero_token_key_entry")
+
+    @property
+    def xero_token_previous_secrets(self) -> tuple[str, ...]:
+        """Older Xero token keys that still open stored tokens during a rotation."""
+        return self._previous_keys("XERO_TOKEN_ENCRYPTION_KEY")
+
+    @property
+    def backup_code_encryption_key(self) -> str:
+        """Key the 2FA backup codes are sealed under (``BACKUP_CODE_ENCRYPTION_KEY``), resolved like the Xero key."""
+        return self._encryption_key("BACKUP_CODE_ENCRYPTION_KEY", "keepass_backup_code_key_entry")
+
+    @property
+    def backup_code_previous_keys(self) -> tuple[str, ...]:
+        """Older backup-code keys that still open stored codes during a rotation."""
+        return self._previous_keys("BACKUP_CODE_ENCRYPTION_KEY")
 
     @property
     def sender_email(self) -> str:

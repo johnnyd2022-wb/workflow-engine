@@ -50,16 +50,24 @@ class XeroOAuthService:
         self.pending_repo = XeroPendingConnectionRepository(db)
 
     # ------------------------------------------------------------------
-    # Encryption helpers — Fernet key derived from config.xero_token_secret
-    # (XERO_TOKEN_ENCRYPTION_KEY in production; see Config.xero_token_secret)
+    # Encryption helpers — Fernet keys derived from config.xero_token_secret
+    # (XERO_TOKEN_ENCRYPTION_KEY; see Config.xero_token_secret). New tokens are
+    # sealed under the current key; a previous key (XERO_TOKEN_ENCRYPTION_KEY_PREVIOUS,
+    # set only during `workflow rotate-encryption-keys`) still opens older ones.
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _fernet():
+    def fernet_for(secret: str):
         from cryptography.fernet import Fernet
 
-        key = hashlib.sha256(config.xero_token_secret.encode()).digest()
-        return Fernet(base64.urlsafe_b64encode(key))
+        return Fernet(base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest()))
+
+    @classmethod
+    def _fernet(cls):
+        from cryptography.fernet import MultiFernet
+
+        secrets_ = (config.xero_token_secret, *config.xero_token_previous_secrets)
+        return MultiFernet([cls.fernet_for(secret) for secret in secrets_])
 
     @classmethod
     def encrypt(cls, plaintext: str) -> str:
@@ -68,6 +76,11 @@ class XeroOAuthService:
     @classmethod
     def decrypt(cls, ciphertext: str) -> str:
         return cls._fernet().decrypt(ciphertext.encode()).decode()
+
+    @classmethod
+    def rotate(cls, ciphertext: str) -> str:
+        """Re-seal a stored value under the current key (raises InvalidToken when no configured key opens it)."""
+        return cls._fernet().rotate(ciphertext.encode()).decode()
 
     # ------------------------------------------------------------------
     # OAuth2 authorization URL
@@ -269,11 +282,28 @@ class XeroOAuthService:
     # Disconnect
     # ------------------------------------------------------------------
 
-    def disconnect(self, org_id: UUID) -> None:
+    def _refresh_tokens(self, org_id: UUID) -> list[str]:
+        """Every refresh token Biz-E holds for the org: the active connection's and, mid-way through a
+        first connection with several Xero organisations, the pending selection's. Distinct, in order."""
+        tokens = []
         token_record = self.token_repo.get(org_id)
         if token_record:
             try:
-                refresh_token = self.decrypt(token_record.refresh_token_encrypted)
+                tokens.append(self.decrypt(token_record.refresh_token_encrypted))
+            except Exception as exc:
+                logger.warning("xero_revocation_failed", org_id=str(org_id), error_type=type(exc).__name__)
+        pending = self.pending_repo.for_org(org_id)
+        if pending is not None:
+            try:
+                tokens.append(json.loads(self.decrypt(pending.credentials_encrypted))["refresh_token"])
+            except Exception as exc:
+                logger.warning("xero_revocation_failed", org_id=str(org_id), error_type=type(exc).__name__)
+        return list(dict.fromkeys(t for t in tokens if t))
+
+    def disconnect(self, org_id: UUID) -> None:
+        # Revoke at Xero every refresh token held (active and pending), best effort, then forget them all.
+        for refresh_token in self._refresh_tokens(org_id):
+            try:
                 requests.post(
                     XERO_REVOKE_URL,
                     data={"token": refresh_token},

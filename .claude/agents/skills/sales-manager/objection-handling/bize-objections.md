@@ -30,9 +30,9 @@ unshipped feature — say "in progress." Prices from `context/offers-pricing.md`
 > QuickBooks Online and MYOB are on the radar. Happy to flag you when Xero ships.
 
 ## "We're too small for this."
-> Small is exactly the fit. Big ERPs are overkill and overpriced for a distillery or
-> brewery your size — Biz-E is built for small regulated manufacturers who've outgrown
-> spreadsheets but don't want enterprise bloat.
+> You're exactly who it's for. Big ERPs are overkill and overpriced for most distilleries
+> and breweries. Biz-E is built for regulated manufacturers who've outgrown spreadsheets
+> but don't want enterprise bloat.
 
 ## "How do I know it actually works for a distillery?"
 > It's built by someone who runs one. Whistlebird is a real, award-winning NZ distillery —

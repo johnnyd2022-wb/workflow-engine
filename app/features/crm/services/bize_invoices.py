@@ -171,6 +171,9 @@ class _Line:
     unit_amount: Decimal
     tax_type: str
     product_mapping_id: UUID | None
+    # The invoice item it was picked from (decision 5), and that item's code, kept on the line.
+    invoice_item_id: UUID | None = None
+    item_code: str | None = None
 
 
 def line_amounts(quantity: Decimal, unit_amount: Decimal, tax_type: str) -> tuple[Decimal, Decimal]:
@@ -224,28 +227,103 @@ class BizeInvoiceService:
             .all()
         )
 
-    def _gst_registered(self, org_id: UUID) -> bool | None:
+    def _gst_registered(self, org_id: UUID, invoice: XeroInvoice | None = None) -> bool | None:
+        """Whether lines may charge GST. A draft (or a new invoice) follows the settings as they are
+        now; an issued invoice follows the registration it was approved under, for its whole life, so
+        an edit after a settings change can neither drop the GST it charged nor add GST it couldn't
+        (review-nx !847)."""
         settings = self.settings(org_id)
+        if invoice is not None and (invoice.status or "DRAFT").upper() != "DRAFT":
+            return issued_gst_registration(invoice, self.lines(org_id, invoice.id), settings)[0]
         return None if settings is None else settings.gst_registered
 
     # parsing lines
 
+    def _items(self, org_id: UUID, rows: list, saved: dict[UUID, XeroInvoiceLineItem]) -> dict[int, Any]:
+        """The invoice item each line names (``invoice_item_id``), by line index. Only this org's
+        items; an archived one only on a line that already had it (an edit keeps it, a new line
+        can't pick it). The items are read FOR SHARE until the save commits, so deleting or
+        archiving one (FOR UPDATE) waits for it: the delete then sees the new line and archives,
+        or, if it went first, the line gets "item not found", never a foreign-key error."""
+        from app.features.crm.models.sales_invoice_item import SalesInvoiceItem
+
+        wanted = {
+            idx: _uuid(row.get("invoice_item_id"), f"line_items[{idx}].invoice_item_id")
+            for idx, row in enumerate(rows)
+            if isinstance(row, dict)
+        }
+        wanted = {idx: item_id for idx, item_id in wanted.items() if item_id is not None}
+        if not wanted:
+            return {}
+        found = {
+            item.id: item
+            for item in self.db.query(SalesInvoiceItem)
+            .filter(SalesInvoiceItem.org_id == org_id, SalesInvoiceItem.id.in_(set(wanted.values())))
+            .with_for_update(read=True)
+        }
+        kept = {line_id: row.invoice_item_id for line_id, row in saved.items()}
+        out = {}
+        for idx, item_id in wanted.items():
+            item = found.get(item_id)
+            if item is None:
+                # Another org's item, or one deleted: never say which.
+                logger.warning("access_denied", org_id=str(org_id), ref_kind="invoice_item_id", ref_id=str(item_id))
+                raise InvoiceError(f"line_items[{idx}]: item not found")
+            if item.archived_at is not None:
+                line_id = _uuid(rows[idx].get("id"), f"line_items[{idx}].id")
+                if line_id is None or kept.get(line_id) != item.id:
+                    raise InvoiceError(f"line_items[{idx}]: the item {item.code} is archived")
+            out[idx] = item
+        return out
+
     def _parse_lines(self, org_id: UUID, rows: Any, invoice: XeroInvoice | None = None) -> list[_Line]:
-        """Validate the lines sent. On an edit (``invoice``), a kept line (its ``id``) that leaves
-        ``gst`` out keeps the GST it was saved with, so a price-only round trip never adds GST."""
+        """Validate the lines sent. A line naming an invoice item (``invoice_item_id``) takes from it
+        whatever it leaves blank: description, unit price, GST and product (decision 5). On an edit
+        (``invoice``), a kept line (its ``id``) still naming the item it was saved with takes those
+        blanks, and its code, from its saved row instead: the catalog fills only a new line or an
+        item change, so editing the item never rewrites a line already on an invoice. A kept line
+        that leaves ``gst`` out keeps the GST it was saved with."""
         if not isinstance(rows, list) or not rows:
             raise InvoiceError("At least one line item is required")
         if len(rows) > MAX_LINES:
             raise InvoiceError(f"An invoice can have at most {MAX_LINES} lines")
-        registered = self._gst_registered(org_id)
-        saved_tax = {row.id: row.tax_type for row in self.lines(org_id, invoice.id)} if invoice is not None else {}
-        wanted_ids = set()
-        parsed: list[tuple[dict, UUID | None]] = []
+        registered = self._gst_registered(org_id, invoice)
         for idx, row in enumerate(rows):
             if not isinstance(row, dict):
                 raise InvoiceError(f"line_items[{idx}] must be an object")
+        saved = {row.id: row for row in self.lines(org_id, invoice.id)} if invoice is not None else {}
+        items = self._items(org_id, rows, saved)
+        wanted_ids = set()
+        parsed: list[tuple[dict, UUID | None]] = []
+        codes: dict[int, str | None] = {}
+        for idx, row in enumerate(rows):
+            item = items.get(idx)
+            prior = saved.get(_uuid(row.get("id"), f"line_items[{idx}].id"))
+            if item is not None:
+                if prior is not None and prior.invoice_item_id == item.id:
+                    # The snapshot the line was written with (cross-review !846 #1).
+                    defaults = {
+                        "description": prior.description,
+                        "unit_amount": None if prior.unit_amount is None else str(prior.unit_amount),
+                        "gst": prior.tax_type != NO_GST,
+                        "product_mapping_id": str(prior.product_mapping_id) if prior.product_mapping_id else None,
+                    }
+                    codes[idx] = prior.item_code
+                else:
+                    defaults = {
+                        "description": item.description,
+                        "unit_amount": str(item.unit_price),
+                        "gst": bool(item.gst),
+                        "product_mapping_id": str(item.product_mapping_id) if item.product_mapping_id else None,
+                    }
+                    codes[idx] = item.code
+                row = {**row}
+                for key, value in defaults.items():
+                    if row.get(key) in (None, ""):
+                        row[key] = value
+            elif prior is not None and row.get("gst") is None:
+                row = {**row, "gst": prior.tax_type != NO_GST}
             mapping_id = _uuid(row.get("product_mapping_id"), f"line_items[{idx}].product_mapping_id")
-            _uuid(row.get("id"), f"line_items[{idx}].id")
             if mapping_id is not None:
                 wanted_ids.add(mapping_id)
             parsed.append((row, mapping_id))
@@ -271,6 +349,11 @@ class BizeInvoiceService:
                     logger.warning(
                         "access_denied", org_id=str(org_id), ref_kind="product_mapping_id", ref_id=str(mapping_id)
                     )
+                    if idx in items and items[idx].product_mapping_id == mapping_id:
+                        raise InvoiceError(
+                            f"line_items[{idx}]: the product of item {items[idx].code} is turned off. "
+                            "Choose another product for the line or the item."
+                        )
                     raise InvoiceError(f"line_items[{idx}]: product not found")
             description = _text(row.get("description"), f"line_items[{idx}].description", 4000)
             if description is None and mapping is not None:
@@ -283,10 +366,7 @@ class BizeInvoiceService:
             unit_amount = _decimal(row.get("unit_amount"), f"line_items[{idx}].unit_amount", places=4)
             if unit_amount < 0:
                 raise InvoiceError(f"line_items[{idx}].unit_amount can't be negative")
-            gst = row.get("gst")
-            if gst is None:
-                line_id = _uuid(row.get("id"), f"line_items[{idx}].id")
-                gst = saved_tax[line_id] != NO_GST if line_id in saved_tax else True
+            gst = True if row.get("gst") is None else row["gst"]
             if not isinstance(gst, bool):
                 raise InvoiceError(f"line_items[{idx}].gst must be true or false")
             # F3: an org that isn't GST registered charges no GST on any line.
@@ -303,6 +383,8 @@ class BizeInvoiceService:
                     unit_amount,
                     tax_type,
                     mapping_id,
+                    items[idx].id if idx in items else None,
+                    codes.get(idx),
                 )
             )
         if sum((sum(line_amounts(ln.quantity, ln.unit_amount, GST)) for ln in out), Decimal("0")) > MAX_INVOICE_TOTAL:
@@ -331,6 +413,8 @@ class BizeInvoiceService:
             amount, tax = line_amounts(line.quantity, line.unit_amount, line.tax_type)
             values = {
                 "product_mapping_id": line.product_mapping_id,
+                "invoice_item_id": line.invoice_item_id,
+                "item_code": line.item_code,
                 "description": line.description,
                 "quantity": line.quantity,
                 "unit_amount": line.unit_amount,
@@ -484,6 +568,12 @@ class BizeInvoiceService:
         if returned and "invoice_date" in data and invoice.date != original_date:
             # A new date can re-match every line (go-live), putting back stock a return already put back.
             raise InvoiceConflictError("Customer returns are recorded against this invoice, so its date can't change")
+        if approved and invoice.issuer_gst_registered is None:
+            # Approved before the registration was kept on the invoice: fix it now, from what the
+            # invoice charged, so this edit and every later print read the same registration.
+            invoice.issuer_gst_registered, invoice.issuer_gst_number = issued_gst_registration(
+                invoice, self.lines(org_id, invoice.id), self.settings(org_id)
+            )
         if "line_items" in data:
             lines = self._parse_lines(org_id, data.get("line_items"), invoice)
             if approved:
@@ -601,6 +691,10 @@ class BizeInvoiceService:
             invoice.status = "AUTHORISED"
             invoice.authorised_at = utc_now()
             invoice.authorised_by = actor_id
+            invoice.issuer_gst_registered = bool(settings.gst_registered)
+            invoice.issuer_gst_number = (
+                ((settings.gst_number or "").strip() or None) if settings.gst_registered else None
+            )
             self.db.flush()
             summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice)
             self._emit(invoice, "crm_invoice.approved", actor_id, matching=summary)
@@ -728,6 +822,92 @@ class BizeInvoiceService:
         settings.updated_at = utc_now()
         self.db.commit()
         return settings
+
+
+def issued_gst_registration(
+    invoice: XeroInvoice, lines: list[XeroInvoiceLineItem], settings: SalesInvoiceSettings | None
+) -> tuple[bool, str | None]:
+    """``(registered, GST number)`` an issued invoice was approved under: its own snapshot, never the
+    settings as they are now. Editing (which GST a line may charge) and printing (title, GST number,
+    GST column) both read this, so the lines, totals, HTML and PDF always agree.
+
+    An invoice approved before the snapshot was kept (both NULL) falls back to the settings, except
+    that GST it actually charged always counts as registered."""
+    if invoice.issuer_gst_registered is not None:
+        registered = bool(invoice.issuer_gst_registered)
+        return registered, (invoice.issuer_gst_number if registered else None)
+    registered = bool(settings and settings.gst_registered)
+    charged = bool(Decimal(str(invoice.total_tax or 0))) or any(line.tax_type == GST for line in lines)
+    number = ((settings.gst_number or "").strip() or None) if settings is not None else None
+    if registered or charged:
+        return True, number
+    return False, None
+
+
+# --- logo (SALES-NX-PRINT, AC15) ---------------------------------------------------------------
+
+LOGO_MAX_BYTES = 512 * 1024
+# What the bytes must start with: the file's name and declared type are never trusted.
+_LOGO_SIGNATURES: tuple[tuple[bytes, str], ...] = (
+    (b"\x89PNG\r\n\x1a\n", "image/png"),
+    (b"\xff\xd8\xff", "image/jpeg"),
+)
+LOGO_MAX_PIXELS = 4000  # a side; keeps a decompression bomb out of the PDF renderer
+
+
+class LogoTooLargeError(InvoiceError):
+    status = 413
+
+
+def sniff_logo(content: bytes) -> str:
+    """The logo's real type, from its bytes: PNG or JPEG that actually decodes, else 400."""
+    if len(content) > LOGO_MAX_BYTES:
+        raise LogoTooLargeError("The logo must be 512 KB or smaller")
+    if not content:
+        raise InvoiceError("Choose a PNG or JPEG file for the logo")
+    for signature, mime in _LOGO_SIGNATURES:
+        if content.startswith(signature):
+            from io import BytesIO
+
+            from PIL import Image, UnidentifiedImageError
+
+            try:
+                # verify() checks the structure (a PNG's chunks and checksums) but not every JPEG
+                # scan, so a JPEG cut short passes it. Decode the pixels too, once the size is known
+                # to be in bounds: a damaged image is refused here, not when a PDF draws it.
+                with Image.open(BytesIO(content)) as image:
+                    width, height = image.size
+                    image.verify()
+                if not (0 < width <= LOGO_MAX_PIXELS and 0 < height <= LOGO_MAX_PIXELS):
+                    raise InvoiceError(f"The logo must be at most {LOGO_MAX_PIXELS} pixels on each side")
+                with Image.open(BytesIO(content)) as image:
+                    image.load()
+            except (UnidentifiedImageError, OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+                break
+            return mime
+    raise InvoiceError("The logo must be a PNG or JPEG image")
+
+
+def set_logo(db: Session, org_id: UUID, content: bytes) -> SalesInvoiceSettings:
+    mime = sniff_logo(content)
+    service = BizeInvoiceService(db)
+    settings = service.settings(org_id, lock=True)
+    if settings is None:
+        settings = SalesInvoiceSettings(org_id=org_id)
+        db.add(settings)
+    settings.logo, settings.logo_mime = content, mime
+    settings.updated_at = utc_now()
+    db.commit()
+    return settings
+
+
+def clear_logo(db: Session, org_id: UUID) -> SalesInvoiceSettings | None:
+    settings = BizeInvoiceService(db).settings(org_id, lock=True)
+    if settings is not None and settings.logo is not None:
+        settings.logo, settings.logo_mime = None, None
+        settings.updated_at = utc_now()
+    db.commit()
+    return settings
 
 
 def serialise_settings(settings: SalesInvoiceSettings | None) -> dict:

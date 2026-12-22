@@ -7,8 +7,8 @@ string ``dev-secret-key-change-in-production`` that sits in this repository. Any
 database dump could decrypt every org's Xero refresh token.
 
 These tests pin the fix: production takes the key from ``XERO_TOKEN_ENCRYPTION_KEY`` only (never
-a tracked file), fails at startup when it is absent or weak, and local/test keep the historical
-derivation so tokens already stored there keep decrypting.
+a tracked file) and fails at startup when it is absent or weak. Local and test no longer fall back to
+the public key either: tests/test_encryption_keys.py covers them (WB TEST-KEYS-KEEPASS).
 """
 
 from __future__ import annotations
@@ -70,15 +70,6 @@ def test_production_reads_the_key_from_the_environment(environment, monkeypatch)
     assert _config(environment, ini_secret="from-the-ini-file").xero_token_secret == key
 
 
-@pytest.mark.parametrize("environment", ["local", "test"])
-def test_local_and_test_keep_the_historical_derivation(environment, monkeypatch):
-    """[REGRESSION] Tokens already stored in local/test DBs were sealed under these values."""
-    monkeypatch.delenv("XERO_TOKEN_ENCRYPTION_KEY", raising=False)
-
-    assert _config(environment).xero_token_secret == DEV_DEFAULT
-    assert _config(environment, ini_secret="configured-in-ini").xero_token_secret == "configured-in-ini"
-
-
 def test_service_seals_production_tokens_under_the_injected_key_not_the_public_one(monkeypatch):
     from app.features.crm.services import xero_oauth_service
     from app.features.crm.services.xero_oauth_service import XeroOAuthService
@@ -93,16 +84,6 @@ def test_service_seals_production_tokens_under_the_injected_key_not_the_public_o
     assert _fernet_from(key).decrypt(sealed.encode()) == b"xero-refresh-token"
     with pytest.raises(InvalidToken):
         _fernet_from(DEV_DEFAULT).decrypt(sealed.encode())
-
-
-def test_service_still_opens_tokens_sealed_under_the_historical_local_key(monkeypatch):
-    from app.features.crm.services import xero_oauth_service
-    from app.features.crm.services.xero_oauth_service import XeroOAuthService
-
-    monkeypatch.setattr(xero_oauth_service, "config", _config("local"))
-    stored_earlier = _fernet_from(DEV_DEFAULT).encrypt(b"stored-before-the-fix").decode()
-
-    assert XeroOAuthService.decrypt(stored_earlier) == "stored-before-the-fix"
 
 
 def test_production_app_refuses_to_start_without_a_token_key(monkeypatch):

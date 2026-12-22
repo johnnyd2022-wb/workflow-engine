@@ -8,7 +8,7 @@ The downgrade refuses while any org has made a choice. Dropping the choice would
 that chose Biz-E back to issuing in Xero.
 
 Revision ID: sales_nx_routing_001
-Revises: sales_nx_invoices_002
+Revises: sales_nx_print_001
 """
 
 import sqlalchemy as sa
@@ -16,7 +16,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import UUID
 
 revision = "sales_nx_routing_001"
-down_revision = "sales_nx_invoices_002"
+down_revision = "sales_nx_print_001"
 branch_labels = None
 depends_on = None
 

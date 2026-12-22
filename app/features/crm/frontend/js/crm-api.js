@@ -5,17 +5,25 @@ window.CRMAPI = (function () {
     return document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
   }
 
+  function requestBody(body) {
+    if (body == null) return undefined;
+    if (typeof body === 'string' || body instanceof FormData) return body;
+    return JSON.stringify(body);
+  }
+
   async function request(endpoint, options = {}) {
     const method = (options.method || 'GET').toUpperCase();
     const mutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
-    const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+    // A FormData body (a file upload) lets the browser set the multipart Content-Type and boundary.
+    const multipart = options.body instanceof FormData;
+    const headers = { ...(multipart ? {} : { 'Content-Type': 'application/json' }), ...(options.headers || {}) };
     if (mutating) headers['X-CSRFToken'] = csrfToken();
 
     const res = await fetch(`/api/crm${endpoint}`, {
       ...options,
       method,
       headers,
-      body: options.body != null ? (typeof options.body === 'string' ? options.body : JSON.stringify(options.body)) : undefined,
+      body: requestBody(options.body),
     });
 
     if (!res.ok) {
@@ -134,6 +142,17 @@ window.CRMAPI = (function () {
     return `/api/crm/invoices/${encodeURIComponent(invoiceId)}/pdf${qs}`;
   }
 
+  // ── Invoice details (who Biz-E invoices are from) ─────────────
+  async function getInvoiceSettings() { return request('/invoice-settings'); }
+  async function updateInvoiceSettings(data) { return request('/invoice-settings', { method: 'PUT', body: data }); }
+  // The logo goes as multipart: request() leaves the Content-Type to the browser for FormData.
+  async function uploadInvoiceLogo(file) {
+    const form = new FormData();
+    form.append('logo', file);
+    return request('/invoice-settings/logo', { method: 'PUT', body: form });
+  }
+  async function deleteInvoiceLogo() { return request('/invoice-settings/logo', { method: 'DELETE' }); }
+
   // ── Notes ─────────────────────────────────────────────────────
   async function createNote(contactId, content) {
     return request(`/customers/${contactId}/notes`, { method: 'POST', body: { content } });
@@ -218,14 +237,21 @@ window.CRMAPI = (function () {
   async function createProductMappings(data)  { return request('/product-mappings/bulk', { method: 'POST', body: data }); }
   async function updateProductMapping(id, data){ return request(`/product-mappings/${id}`, { method: 'PUT', body: data }); }
   async function deleteProductMapping(id)     { return request(`/product-mappings/${id}`, { method: 'DELETE' }); }
+  // Invoice items (Sales settings): code, description, unit price, GST, optional product.
+  async function getInvoiceItems(includeArchived = false) { return request(`/invoice-items${includeArchived ? '?include_archived=1' : ''}`); }
+  async function createInvoiceItem(data)      { return request('/invoice-items', { method: 'POST', body: data }); }
+  async function updateInvoiceItem(id, data)  { return request(`/invoice-items/${id}`, { method: 'PATCH', body: data }); }
+  async function deleteInvoiceItem(id)        { return request(`/invoice-items/${id}`, { method: 'DELETE' }); }
 
   return {
     request, csrfToken, navigate,
     getXeroStatus, getXeroAuthUrl, triggerSync, disconnectXero,
     getCustomers, getCustomer, createCustomer, importCustomers, updateCustomer, setCustomerXeroSync, retryCustomerXeroSync, getContactSyncSettings, updateContactSyncSettings, getCustomerInvoices, getOrgInvoices, getCustomerLineItemOptions, getOrgLineItemOptions, getCustomerLineItemPricing, getCustomerInvoiceDefaults, getCustomerAnalytics, createCustomerInvoice, getInvoiceViewUrl, invoicePdfUrl,
+    getInvoiceSettings, updateInvoiceSettings, uploadInvoiceLogo, deleteInvoiceLogo,
     createNote, updateNote, deleteNote,
     getTasks, createTask, updateTask, deleteTask, getTaskLanes, createTaskLane, updateTaskLane, reorderTaskLanes, deleteTaskLane, assignTaskLane,
     customerRevenueNote, getMonthlySales, getCustomerBreakdown, getProductSalesByStore, getRankings, getChurnRisk, getCustomerContact, getOverview, getPendingReturns, recordCreditNoteLineNoReturn, recordCustomerReturn, getReturnPlaces, getCustomerReturns, getReturnableSaleLines, getTraceabilityConfig, updateTraceabilityConfig, getOrgUsers,
     getProductMappings, getFinalProducts, createProductMapping, createProductMappings, updateProductMapping, deleteProductMapping,
+    getInvoiceItems, createInvoiceItem, updateInvoiceItem, deleteInvoiceItem,
   };
 })();
