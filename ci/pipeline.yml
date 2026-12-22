@@ -24,12 +24,12 @@ stages:
   - &if_schedule
     if: $BIZE_PIPELINE_SOURCE == "schedule"
   - &nightly_never
-    if: $E2E_NIGHTLY == "1"
+    if: $BIZE_PIPELINE_SOURCE == "schedule" && $E2E_NIGHTLY == "1"
     when: never
   # Before *if_main in every main job the nightly also runs. main_green reads the schedule pipeline as
   # main's, so nothing in it may block: the push pipeline already gated this commit.
   - &nightly_advisory
-    if: $E2E_NIGHTLY == "1"
+    if: $BIZE_PIPELINE_SOURCE == "schedule" && $E2E_NIGHTLY == "1"
     allow_failure: true
 
 # Each step is skipped when the pre-built image already provides it (CI_PREBUILT is set

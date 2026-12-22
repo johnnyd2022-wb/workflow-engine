@@ -12,7 +12,7 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-NIGHTLY = '$E2E_NIGHTLY == "1"'
+NIGHTLY = '$BIZE_PIPELINE_SOURCE == "schedule" && $E2E_NIGHTLY == "1"'
 NIGHTLY_JOBS = ("nightly_e2e", "nightly_unit")
 
 
@@ -50,7 +50,7 @@ def test_other_scheduled_jobs_skip_the_nightly_pipeline():
 def test_nightly_jobs_run_only_on_their_schedule_and_only_warn():
     for name in NIGHTLY_JOBS:
         body = _jobs()[name]
-        assert '$BIZE_PIPELINE_SOURCE == "schedule"' in body and NIGHTLY in body
+        assert NIGHTLY in body
         # Warn-only until the first green nightly: a red schedule pipeline is main's head pipeline,
         # which main_green would read as "main is red" and block every MR on it.
         assert "allow_failure: true" in body
@@ -112,6 +112,21 @@ def test_pushes_to_main_and_merge_requests_still_block():
         assert not any(running[name] for name in ("ruff", "semgrep", "gitleaks", "migration_reversibility", "pulse_go"))
     assert push["unit_tests"] is False and push["deploy_test"] is False
     assert mr["relevant_tests"] is False and mr["mr_e2e"] is False
+
+
+def test_the_nightly_flag_changes_nothing_outside_the_schedule():
+    """The parent forwards every pipeline variable, so a push, MR or manual run can carry the flag."""
+    for source, extra in (("push", {}), ("web", {}), ("merge_request_event", {"CI_MERGE_REQUEST_IID": "1"})):
+        variables = {
+            "CI_COMMIT_REF_NAME": "x" if extra else "main",
+            "BIZE_PIPELINE_SOURCE": source,
+            "BIZE_COMMIT_BEFORE_SHA": "a" * 40,
+            **extra,
+        }
+        plain = _pipeline(**variables)
+        # uv_audit may fail on exit code 3 alone; the flag must not widen that.
+        assert plain["uv_audit"] == {"exit_codes": [3]}
+        assert _pipeline(**variables, E2E_NIGHTLY="1") == plain
 
 
 def _pytest_commands(name: str) -> list[str]:
