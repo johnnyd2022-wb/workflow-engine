@@ -35,7 +35,7 @@ def glab(path: str, raw: bool = False):
 
 
 def newest_finished() -> dict | None:
-    runs = glab("pipelines?ref=main&source=push&per_page=10")
+    runs = glab("pipelines?ref=main&source=push&per_page=50")  # a busy day queues and cancels many
     return next((run for run in runs if run["status"] in ("success", "failed")), None)
 
 
