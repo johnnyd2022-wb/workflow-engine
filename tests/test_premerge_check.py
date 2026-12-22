@@ -1,7 +1,9 @@
 """premerge_check finds what breaks when an MR meets the newest main, and never calls "could not check" a pass."""
 
+import os
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -76,12 +78,13 @@ def pair(monkeypatch, tmp_path):
     monkeypatch.setattr(premerge, "tips", lambda _mr: ("a" * 40, "b" * 40))
 
 
-@pytest.mark.parametrize(("clashes", "code"), [([], 0), (["2 migration heads"], 1)])
-def test_the_answer_is_remembered_for_that_pair(pair, monkeypatch, clashes, code):
-    monkeypatch.setattr(premerge, "check", lambda _main, _head: clashes)
-    assert premerge.main(["12"]) == code
-    monkeypatch.setattr(premerge, "check", lambda *_: pytest.fail("checked twice"))
-    assert premerge.main(["!12"]) == code
+def test_only_a_pass_is_remembered(pair, monkeypatch):
+    answers = [["2 migration heads"], []]
+    monkeypatch.setattr(premerge, "check", lambda _main, _head: answers.pop(0))
+    assert premerge.main(["12"]) == 1
+    assert premerge.main(["12"]) == 0
+    assert premerge.main(["!12"]) == 0  # a third check would have no answer left
+    assert not answers
 
 
 def test_a_check_that_could_not_run_is_not_a_pass_and_is_not_remembered(pair, monkeypatch, tmp_path):
@@ -91,6 +94,47 @@ def test_a_check_that_could_not_run_is_not_a_pass_and_is_not_remembered(pair, mo
     monkeypatch.setattr(premerge, "check", broken)
     assert premerge.main(["12"]) == 2
     assert not list(tmp_path.iterdir())
+
+
+@pytest.fixture
+def stubbed(repo, monkeypatch, tmp_path_factory):
+    """check() on the small repo, without uv or a real test suite."""
+    tree, head, _ = repo
+    temp = tmp_path_factory.mktemp("temp")
+    monkeypatch.setattr(premerge.tempfile, "tempdir", str(temp))
+    monkeypatch.setattr(premerge, "REPO", tree)
+    real = premerge.run
+
+    def run(*cmd, **kwargs):
+        if cmd[0] == "uv":
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return real(*(sys.executable if str(c).endswith(".venv/bin/python") else c for c in cmd), **kwargs)
+
+    monkeypatch.setattr(premerge, "run", run)
+    # git() defaults to the real repo, so point it at the small one.
+    monkeypatch.setattr(premerge.git, "__defaults__", None)
+    monkeypatch.setattr(premerge.git, "__kwdefaults__", {"cwd": tree})
+    monkeypatch.setattr(premerge, "pytest", lambda _tree, _python, what, *_: what if "load" in what else None)
+    return tree, head, temp
+
+
+def test_check_merges_reports_every_clash_and_cleans_up(stubbed):
+    tree, head, temp = stubbed
+    clashes = premerge.check(premerge.git("rev-parse", "HEAD"), head)
+    assert "2 migration heads" in clashes[0]
+    assert clashes[1:] == ["tests that no longer load"]
+    assert not list(temp.iterdir()) and len(premerge.git("worktree", "list").splitlines()) == 1
+
+
+def test_a_tree_left_by_a_killed_run_is_swept_after_an_hour(stubbed):
+    _, _, temp = stubbed
+    for name, age in (("premerge-old", 7200), ("premerge-running", 60)):
+        premerge.git("worktree", "add", "-q", "--detach", str(temp / name / "tree"), "HEAD")
+        when = time.time() - age
+        os.utime(temp / name, (when, when))
+    premerge.sweep()
+    assert [left.name for left in temp.iterdir()] == ["premerge-running"]
+    assert "premerge-old" not in premerge.git("worktree", "list")
 
 
 def test_every_consistency_test_exists():

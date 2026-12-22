@@ -10,7 +10,7 @@ throwaway worktree and checks that:
 * every test file still loads;
 * the tests that compare the whole codebase with a written list still pass (CONSISTENCY).
 
-It takes about a minute, touches no database, and remembers its answer for that pair of commits.
+It takes about a minute, touches no database, and remembers a pass for that pair of commits.
 
     python3 scripts/premerge_check.py <mr>
 
@@ -19,12 +19,14 @@ Exit 0: fine together. 1: they clash (says how). 2: could not check, which is no
 
 from __future__ import annotations
 
-import json
 import os
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -108,6 +110,14 @@ def pytest(tree: Path, python: str, what: str, *args) -> str | None:
     return f"{what}: " + ", ".join(dict.fromkeys(bad[:5]))
 
 
+def sweep() -> None:
+    """Remove trees a killed run left behind. None is in use after an hour."""
+    for left in Path(tempfile.gettempdir()).glob("premerge-*"):
+        if left.is_dir() and time.time() - left.stat().st_mtime > 3600:
+            run("git", "worktree", "remove", "--force", str(left / "tree"), cwd=REPO)
+            shutil.rmtree(left, ignore_errors=True)
+
+
 def check(main: str, head: str) -> list[str]:
     with tempfile.TemporaryDirectory(prefix="premerge-") as tmp:
         tree = Path(tmp) / "tree"
@@ -135,15 +145,18 @@ def main(argv: list[str]) -> int:
         print(__doc__, file=sys.stderr)
         return 2
     mr = int(argv[0].lstrip("!"))
+    # Stopped part way, still take the temporary worktree away: turn the signal into a normal exit.
+    for stop in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(stop, lambda *_: sys.exit(2))
     try:
+        sweep()
         base, head = tips(mr)
-        known = CACHE / f"{base}-{head}.json"
-        if known.exists():
-            clashes = json.loads(known.read_text())
-        else:
-            clashes = check(base, head)
+        # Only a pass is remembered: a clash is worth checking again, and an empty file can't be half written.
+        passed = CACHE / f"{base}-{head}.ok"
+        clashes = [] if passed.exists() else check(base, head)
+        if not clashes:
             CACHE.mkdir(parents=True, exist_ok=True)
-            known.write_text(json.dumps(clashes))
+            passed.touch()
     except CheckError as error:
         print(f"could not check !{mr} with main: {error}")
         return 2
