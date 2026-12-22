@@ -567,7 +567,7 @@
     async function followHistoricalRun(requestId) {
       var deadline = Date.now() + 10 * 60 * 1000;
       while (Date.now() < deadline) {
-        var run = await call(API + '/purchases/historical-run/' + encodeURIComponent(requestId));
+        var run = await call(API + '/historical-run/' + encodeURIComponent(requestId));
         if (run.status === 'done') return run;
         if (run.status === 'failed') {
           var err = new Error(run.error || 'Loading purchases from Xero failed.');
