@@ -838,7 +838,8 @@ uv_audit:
     - *install_uv
     - uv sync --extra dev
     # On an MR, an advisory already on the target branch is a warning (exit 3), not a
-    # block; one the MR introduces still fails. On main every advisory fails as before.
+    # block; one the MR introduces still fails. On main every advisory fails, except any the
+    # founder accepted until a fix is out (ACCEPTED_UNTIL_FIXED in the script).
     - |
       TARGET=""
       if [ -n "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-}" ] && git fetch -q origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"; then
