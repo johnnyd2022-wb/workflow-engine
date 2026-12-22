@@ -132,7 +132,7 @@ All of this lives in the module's `locals`; change it there and it changes every
 | | Setting |
 | --- | --- |
 | Who gets in | The "Founder access" policy: the founders Access group (the group itself is managed in the Cloudflare dashboard). |
-| How they sign in | Google, with the provider chooser skipped. Hosts in `choose_sign_in` offer every login method in the account instead, on a page to choose from. Login methods are added in the Cloudflare dashboard: the API token here can't see or manage them. |
+| How they sign in | Google, with the provider chooser skipped. Hosts in `email_code_hosts` also offer a code emailed by Cloudflare, on a page to choose from, to the addresses in `founder_emails`. |
 | Access session | 730 hours. |
 | Origin | No TLS verification (origins use a self-signed certificate), HTTP/2 to origin, connect timeout 1800s, TLS timeout 600s, keep-alive 1800s, TCP keep-alive 600s, 600 keep-alive connections. |
 
@@ -156,7 +156,8 @@ configuration. Keep the backend volume backed up. On an empty backend, import th
 with `./terraform/tf.py import` before applying.
 
 The API token needs Cloudflare Tunnel Write, DNS Write and **Access: Apps and Policies
-Write**. Origin addresses resolve from the cloudflared connector on this machine.
+Write** and **Access: Organizations, Identity Providers, and Groups Write** (for the emailed
+code login). Origin addresses resolve from the cloudflared connector on this machine.
 
 ## GitLab CI on the local runner
 

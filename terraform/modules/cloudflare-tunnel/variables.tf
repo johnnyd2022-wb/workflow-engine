@@ -49,13 +49,21 @@ variable "public_paths" {
   }
 }
 
-variable "choose_sign_in" {
+variable "email_code_hosts" {
   description = <<-EOT
-    Hostnames that offer every sign-in method set up in the Cloudflare account, on a page to choose
-    from, instead of going straight to Google. For a client Google refuses to sign in, such as the
-    phone app's embedded browser. Who gets in does not change: still only the founders group.
+    Hostnames where a founder can sign in with a code Cloudflare emails them, as well as with
+    Google. For a client Google refuses to sign in, such as the phone app's embedded browser.
     The host must be published by this module.
   EOT
   type        = list(string)
   default     = []
+}
+
+variable "founder_emails" {
+  description = "Addresses allowed into email_code_hosts, on top of the founders Access group."
+  type        = list(string)
+  validation {
+    condition     = length(var.founder_emails) > 0 && alltrue([for a in var.founder_emails : can(regex("^[^@\\s]+@[^@\\s]+$", a))])
+    error_message = "List at least one founder, each as a full email address."
+  }
 }

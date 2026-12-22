@@ -14,7 +14,7 @@ locals {
   # Who gets in, and how they sign in: the same for every published site.
   access_session    = "730h"
   founders_group    = "1ddc91a4-287b-488c-8d7e-529479a9ea64" # Access group, managed in the dashboard
-  identity_provider = "d64aecc5-00f5-439f-a87a-ce249fe4c347" # Google: the one sign-in method offered, except on var.choose_sign_in
+  identity_provider = "d64aecc5-00f5-439f-a87a-ce249fe4c347" # Google: the one sign-in method offered, except on var.email_code_hosts
 
   hostnames = sort(keys(var.routes))
   # Hostnames in this root's zone: the apex and anything under it.
@@ -68,14 +68,27 @@ resource "cloudflare_zero_trust_access_application" "this" {
   domain           = each.value
   destinations     = [{ type = "public", uri = each.value }]
   session_duration = local.access_session
-  # One sign-in method, so skip the chooser. Hosts in var.choose_sign_in offer every method
-  # the account has (null means all of them) and so need the chooser.
-  allowed_idps               = contains(var.choose_sign_in, each.value) ? null : [local.identity_provider]
-  auto_redirect_to_identity  = !contains(var.choose_sign_in, each.value)
+  # One sign-in method, so skip the chooser. Hosts in var.email_code_hosts offer two.
+  allowed_idps = concat(
+    [local.identity_provider],
+    contains(var.email_code_hosts, each.value) ? [cloudflare_zero_trust_access_identity_provider.email_code.id] : [],
+  )
+  auto_redirect_to_identity  = !contains(var.email_code_hosts, each.value)
   http_only_cookie_attribute = true
   enable_binding_cookie      = false
   options_preflight_bypass   = false
-  policies                   = [{ id = cloudflare_zero_trust_access_policy.founders.id, precedence = 1 }]
+  policies = concat(
+    [{ id = cloudflare_zero_trust_access_policy.founders.id, precedence = 1 }],
+    contains(var.email_code_hosts, each.value) ? [{ id = cloudflare_zero_trust_access_policy.founder_emails.id, precedence = 2 }] : [],
+  )
+}
+
+# Cloudflare emails a one-time code to the address typed in, if a policy lets that address in.
+resource "cloudflare_zero_trust_access_identity_provider" "email_code" {
+  account_id = var.account_id
+  name       = "Emailed code"
+  type       = "onetimepin"
+  config     = {}
 }
 
 # Paths that skip Access (var.public_paths): their own application, more specific than the
@@ -110,6 +123,15 @@ resource "cloudflare_zero_trust_access_policy" "founders" {
   decision         = "allow"
   session_duration = "168h"
   include          = [{ group = { id = local.founders_group } }]
+}
+
+# The founders by address, for var.email_code_hosts only.
+resource "cloudflare_zero_trust_access_policy" "founder_emails" {
+  account_id       = var.account_id
+  name             = "Founder emails"
+  decision         = "allow"
+  session_duration = "168h"
+  include          = [for address in var.founder_emails : { email = { email = address } }]
 }
 
 resource "cloudflare_dns_record" "this" {

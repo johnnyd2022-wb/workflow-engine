@@ -34,7 +34,8 @@ module "tunnel" {
 
   # The Android app shows the test site in an embedded browser, where Google refuses to sign
   # anyone in. Cloudflare's emailed code works there. Test only.
-  choose_sign_in = ["test.biz-e.app"]
+  email_code_hosts = ["test.biz-e.app"]
+  founder_emails   = ["johnny@whistlebird.co.nz", "niko@whistlebird.co.nz"] # as in app/admin_site/settings.py
 
   # What an AI assistant calls by itself, with no browser to pass Access (public MCP 8.2; founder,
   # 17 Nov 2026). Each still has its own sign-in: MCP and the OAuth token/registration endpoints
