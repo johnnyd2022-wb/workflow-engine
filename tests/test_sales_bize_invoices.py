@@ -142,7 +142,9 @@ def _line(shop, quantity=3, unit_amount="10.00", **extra):
 
 def _draft(shop, lines=None, client=None, **fields):
     body = {"invoice_date": sales_today().isoformat(), "line_items": lines or [_line(shop)], **fields}
-    resp = (client or shop.client).post(f"/api/crm/customers/{shop.contact.id}/invoices", json=body)
+    resp = (client or shop.client).post(
+        f"/api/crm/customers/{shop.contact.id}/invoices", json=body, headers={"Idempotency-Key": str(uuid4())}
+    )
     assert resp.status_code == 201, resp.get_json()
     return resp.get_json()["invoice"]
 
@@ -237,6 +239,7 @@ def test_lines_validate_and_keep_their_order(shop):
     bad = shop.client.post(
         f"/api/crm/customers/{shop.contact.id}/invoices",
         json={"invoice_date": sales_today().isoformat(), "line_items": [_line(shop, quantity=0)]},
+        headers={"Idempotency-Key": str(uuid4())},
     )
     assert bad.status_code == 400
     for line in (
@@ -247,6 +250,7 @@ def test_lines_validate_and_keep_their_order(shop):
         resp = shop.client.post(
             f"/api/crm/customers/{shop.contact.id}/invoices",
             json={"invoice_date": sales_today().isoformat(), "line_items": [line]},
+            headers={"Idempotency-Key": str(uuid4())},
         )
         assert resp.status_code == 400, line
     lines = [{"description": f"Line {n}", "quantity": 1, "unit_amount": "1"} for n in range(6)]
@@ -467,7 +471,13 @@ def test_ac9_another_org_gets_404_for_every_action_and_cannot_use_this_orgs_prod
                 {"line_items": [{"description": "x", "quantity": 1, "unit_amount": 1}]},
             ),
         ):
-            resp = getattr(stranger, method)(path, json=body) if body is not None else getattr(stranger, method)(path)
+            # Every write sends a key, so the refusal is the one under test, not a missing key.
+            key = {"Idempotency-Key": str(uuid4())}
+            resp = (
+                getattr(stranger, method)(path, json=body, headers=key)
+                if body is not None
+                else getattr(stranger, method)(path, headers=key)
+            )
             assert resp.status_code == 404, (method, path, resp.get_json())
 
         # The service's own org filter, without the request's global tenant filter behind it.
@@ -489,6 +499,7 @@ def test_ac9_another_org_gets_404_for_every_action_and_cannot_use_this_orgs_prod
         resp = stranger.post(
             f"/api/crm/customers/{their_contact.id}/invoices",
             json={"line_items": [{"product_mapping_id": str(shop.mapping.id), "quantity": 1, "unit_amount": 1}]},
+            headers={"Idempotency-Key": str(uuid4())},
         )
         assert resp.status_code == 400 and "product not found" in resp.get_json()["error"]
         db.expire_all()
@@ -524,7 +535,13 @@ def test_ac10_view_only_users_can_read_but_not_change_and_settings_need_manage(d
         ("post", f"{base}/mark-paid", {"confirm": True}),
         ("put", "/api/crm/invoice-settings", {"legal_name": "x"}),
     ):
-        resp = getattr(viewer, method)(path, json=body) if body is not None else getattr(viewer, method)(path)
+        # Every write sends a key, so the refusal is the one under test, not a missing key.
+        key = {"Idempotency-Key": str(uuid4())}
+        resp = (
+            getattr(viewer, method)(path, json=body, headers=key)
+            if body is not None
+            else getattr(viewer, method)(path, headers=key)
+        )
         assert resp.status_code == 403, (method, path)
 
     # Founder decision 7: approving needs its own permission. A role that can record sales but not
@@ -605,6 +622,7 @@ def test_settings_validate_and_numbering_locks_once_an_invoice_is_approved(db, f
                 "due_date": (sales_today() + timedelta(days=7)).isoformat(),
                 "line_items": [{"description": "Freight", "quantity": 1, "unit_amount": "5"}],
             },
+            headers={"Idempotency-Key": str(uuid4())},
         ).get_json()["invoice"]
         assert (
             admin.post(f"/api/crm/invoices/{made['id']}/approve").get_json()["invoice"]["invoice_number"] == "INV-0120"

@@ -70,13 +70,13 @@ def test_the_uv_lock_resolves_the_mcp_extra():
 # --- CI ------------------------------------------------------------------------------------------
 
 
-def test_docker_build_publish_builds_and_pushes_both_mcp_images():
+def test_docker_build_publish_builds_the_mcp_image_once():
     job = _job("docker_build_publish")
     assert "--target mcp" in job
-    for tag in ("mcp:test-$CI_COMMIT_SHORT_SHA", "mcp:prod-$CI_COMMIT_SHORT_SHA"):
-        assert f'"$CI_REGISTRY_IMAGE/{tag}"' in job
-        assert f'docker push "$CI_REGISTRY_IMAGE/{tag}"' in job
-    # Still only on main, as the app images are.
+    assert '-t "$CI_REGISTRY_IMAGE/mcp:test-$CI_COMMIT_SHORT_SHA"' in job
+    assert 'docker push "$CI_REGISTRY_IMAGE/mcp:test-$CI_COMMIT_SHORT_SHA"' in job
+    # Its production tag comes from promote_test_stable (tests/test_one_image.py).
+    # Still only on main, as the app image is.
     assert "- *if_main" in job
 
 

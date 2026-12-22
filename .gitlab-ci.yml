@@ -3,10 +3,11 @@
 # trigger job holds a resource group until the whole child has finished:
 #
 #   ci_mr    resource group ci-mr    merge-request pipelines (and branches with no MR yet)
-#   ci_main  resource group ci-main  main: pushes/merges (test, build, deploy_test) and schedules
+#   ci_main  resource group ci-main  main: pushes/merges (affected tests, build, deploy_test) and schedules
+#   ci_main_tests  group ci-main-tests  main again, after ci_main: the full suite (docs/main-fast-lane.md)
 #
-# so the self-hosted runner, which is CPU-bound, runs at most one MR pipeline and one main pipeline
-# at a time. The rest wait in GitLab ("Waiting for resource") and start oldest first: both groups
+# so the self-hosted runner, which is CPU-bound, runs at most one MR pipeline, one main deploy and one full
+# main test run at a time. The rest wait in GitLab ("Waiting for resource") and start oldest first: the groups
 # need process_mode=oldest_first, which is set through the API, not here (see the doc).
 # `strategy: mirror` gives the trigger job (and so this pipeline, the MR's head pipeline that
 # "Pipelines must succeed" and main_green read) exactly the child's status: a failing child job
@@ -74,7 +75,7 @@ default:
 
 # Terraform stays in the parent: its rules read CI_PIPELINE_SOURCE, which a child pipeline cannot
 # see, and it is light (a plan or an apply against Cloudflare, no tests). terraform_cloudflare_apply
-# is in the deploy stage, so it still waits for the child (stage test) to pass on main.
+# needs ci_main, so it still waits for main's tests and deploy, but not for the full suite after them.
 include:
 - local: terraform/ci.yml
 
@@ -112,5 +113,22 @@ ci_main:
   interruptible: false
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: never
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+# main's second run of the child: the full suite, once ci_main has deployed to test. It has its own queue, so
+# it never holds up the next deploy. main is green only when this has passed too.
+ci_main_tests:
+  extends: .ci_child
+  resource_group: ci-main-tests
+  interruptible: false
+  needs: [ci_main]
+  variables:
+    BIZE_LANE: tests
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: never
+    # nightly_unit runs the same tests.
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $E2E_NIGHTLY == "1"
       when: never
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH

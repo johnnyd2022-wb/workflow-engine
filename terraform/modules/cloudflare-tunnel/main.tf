@@ -14,7 +14,7 @@ locals {
   # Who gets in, and how they sign in: the same for every published site.
   access_session    = "730h"
   founders_group    = "1ddc91a4-287b-488c-8d7e-529479a9ea64" # Access group, managed in the dashboard
-  identity_provider = "d64aecc5-00f5-439f-a87a-ce249fe4c347" # the one sign-in method offered
+  identity_provider = "d64aecc5-00f5-439f-a87a-ce249fe4c347" # Google: the one sign-in method offered, except on var.email_code_hosts
 
   hostnames = sort(keys(var.routes))
   # Hostnames in this root's zone: the apex and anything under it.
@@ -62,18 +62,53 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "this" {
 resource "cloudflare_zero_trust_access_application" "this" {
   for_each = local.published
 
-  account_id                 = var.account_id
-  name                       = each.value
-  type                       = "self_hosted"
-  domain                     = each.value
-  destinations               = [{ type = "public", uri = each.value }]
-  session_duration           = local.access_session
-  allowed_idps               = [local.identity_provider]
-  auto_redirect_to_identity  = true # one sign-in method, so skip the chooser
+  account_id       = var.account_id
+  name             = each.value
+  type             = "self_hosted"
+  domain           = each.value
+  destinations     = [{ type = "public", uri = each.value }]
+  session_duration = local.access_session
+  # One sign-in method, so skip the chooser. Hosts in var.email_code_hosts offer two.
+  allowed_idps = concat(
+    [local.identity_provider],
+    contains(var.email_code_hosts, each.value) ? [cloudflare_zero_trust_access_identity_provider.email_code.id] : [],
+  )
+  auto_redirect_to_identity  = !contains(var.email_code_hosts, each.value)
   http_only_cookie_attribute = true
   enable_binding_cookie      = false
   options_preflight_bypass   = false
-  policies                   = [{ id = cloudflare_zero_trust_access_policy.founders.id, precedence = 1 }]
+  policies = contains(var.email_code_hosts, each.value) ? [
+    { id = cloudflare_zero_trust_access_policy.founders_google.id, precedence = 1 },
+    { id = cloudflare_zero_trust_access_policy.founder_emails.id, precedence = 2 },
+  ] : [{ id = cloudflare_zero_trust_access_policy.founders.id, precedence = 1 }]
+}
+
+# Cloudflare emails a one-time code to the address typed in, if a policy lets that address in.
+resource "cloudflare_zero_trust_access_identity_provider" "email_code" {
+  account_id = var.account_id
+  name       = "Emailed code"
+  type       = "onetimepin"
+  config     = {}
+
+  lifecycle {
+    precondition {
+      condition     = length(local.accept_any_login) == 0
+      error_message = "These Access applications accept every login method, so they would accept the emailed code too: ${join(", ", local.accept_any_login)}. Set allowed_idps to Google on each: in terraform/cloudflare/whistlebird.tf if it is there, otherwise in the Cloudflare dashboard."
+    }
+  }
+}
+
+# Every Access application in the account, including those this module does not manage.
+data "cloudflare_zero_trust_access_applications" "all" {
+  account_id = var.account_id
+}
+
+locals {
+  # Lets people in, but names no login method, which Cloudflare reads as "all of them".
+  accept_any_login = sort([
+    for app in data.cloudflare_zero_trust_access_applications.all.result : "${app.name} (${app.domain})"
+    if length(coalesce(app.allowed_idps, [])) == 0 && anytrue([for p in coalesce(app.policies, []) : p.decision == "allow"])
+  ])
 }
 
 # Paths that skip Access (var.public_paths): their own application, more specific than the
@@ -108,6 +143,26 @@ resource "cloudflare_zero_trust_access_policy" "founders" {
   decision         = "allow"
   session_duration = "168h"
   include          = [{ group = { id = local.founders_group } }]
+}
+
+# The two ways into var.email_code_hosts. Each needs its own login method, so the group only ever
+# lets in a Google sign-in, and the emailed code only ever works for var.founder_emails.
+resource "cloudflare_zero_trust_access_policy" "founders_google" {
+  account_id       = var.account_id
+  name             = "Founder access (Google)"
+  decision         = "allow"
+  session_duration = "168h"
+  include          = [{ group = { id = local.founders_group } }]
+  require          = [{ login_method = { id = local.identity_provider } }]
+}
+
+resource "cloudflare_zero_trust_access_policy" "founder_emails" {
+  account_id       = var.account_id
+  name             = "Founder emails"
+  decision         = "allow"
+  session_duration = "168h"
+  include          = [for address in var.founder_emails : { email = { email = address } }]
+  require          = [{ login_method = { id = cloudflare_zero_trust_access_identity_provider.email_code.id } }]
 }
 
 resource "cloudflare_dns_record" "this" {

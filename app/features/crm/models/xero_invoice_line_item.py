@@ -2,7 +2,19 @@
 
 import uuid
 
-from sqlalchemy import TIMESTAMP, Column, ForeignKey, ForeignKeyConstraint, Index, Numeric, String, Text, text
+from sqlalchemy import (
+    TIMESTAMP,
+    CheckConstraint,
+    Column,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 import app.features.crm.models.product_mapping  # noqa: F401 -- registers the "product_mappings" table
@@ -16,6 +28,7 @@ from app.core.utils.time import utc_now
 class XeroInvoiceLineItem(TenantScoped, Base):
     __tablename__ = "xero_invoice_line_items"
     __table_args__ = (
+        CheckConstraint("units_per_line >= 1", name="ck_xero_invoice_line_items_units_per_line_positive"),
         # A line can only name its own org's product (spec sales_without_xero, AC9).
         ForeignKeyConstraint(
             ["org_id", "product_mapping_id"],
@@ -49,6 +62,11 @@ class XeroInvoiceLineItem(TenantScoped, Base):
     xero_line_item_id = Column(String(100), nullable=True)
     # The product a Biz-E line sells, picked by the user; matching uses it before any text rule.
     product_mapping_id = Column(UUID(as_uuid=True), nullable=True)
+    # Biz-E lines only: stock units in one sold unit (a case of 3 is 3), fixed when the invoice is
+    # approved, and again only when an edit matches the line's sale again. A credit of this line
+    # inherits it, so editing the mapping's pack size never changes what a credit of an existing
+    # sale brings back (!852 review). None on a draft, an unmapped line, or a Xero line.
+    units_per_line = Column(Integer, nullable=True)
     # The invoice item a Biz-E line was picked from, if any (it pre-filled the line; the line keeps
     # its own description, price, GST and product, which may since have been changed).
     invoice_item_id = Column(UUID(as_uuid=True), nullable=True)

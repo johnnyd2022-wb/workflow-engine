@@ -33,7 +33,9 @@ if command == "uv":
     rc = int(scenario == "secrets")
     out = "fixture-only-session-key-at-least-32-chars"
 elif command == "python3":
-    if scenario == "secrets":
+    if "check_main_tested.py" in a[0]:
+        rc = int(scenario == "untested")
+    elif scenario == "secrets":
         rc = 1
     else:
         out = "\n".join("export " + k + "=fixture-only" for k in (
@@ -57,6 +59,23 @@ elif command == "docker":
         if scenario == "commit_during_build":
             subprocess.run(["git", "commit", "--allow-empty", "-m", "new"], check=True, capture_output=True)
             subprocess.run(["git", "push", "origin", "main"], check=True, capture_output=True)
+    elif op == "pull":
+        rc = int(scenario == "build")  # production's counterpart of a failed build: CI promoted no image
+    elif a[:2] == ["image", "inspect"]:
+        name = "mcp" if "/mcp:prod-" in a[-1] else "app"
+        if "-f" not in a:
+            rc = int(scenario in ("build", "not_here"))
+        elif "revision" in a[a.index("-f") + 1]:
+            out = subprocess.run(["git", "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+            if scenario == f"wrong_{name}_commit": out = "0" * 40
+        else:
+            out = f"sha256:tested-{name}"
+            # The last thing before the second checkout check, as the end of a build is for the test script.
+            if name == "mcp" and scenario == "build_signal": os.kill(os.getppid(), signal.SIGTERM)
+            if name == "mcp" and scenario == "edit_during_build": pathlib.Path("tracked").write_text("changed")
+            if name == "mcp" and scenario == "commit_during_build":
+                subprocess.run(["git", "commit", "--allow-empty", "-m", "new"], check=True, capture_output=True)
+                subprocess.run(["git", "push", "origin", "main"], check=True, capture_output=True)
     elif op == "inspect" or a[:2] == ["container", "inspect"]:
         container = s["containers"].get(a[-1])
         rc = int(container is None)
@@ -102,6 +121,9 @@ state_path.write_text(json.dumps(s))
 if out: print(out)
 sys.exit(rc)
 """
+
+
+NEW_IMAGE = {"prod": "sha256:tested-app", "test": "workflow-engine:test-"}
 
 
 def git(repo, *args):
@@ -215,13 +237,27 @@ def test_checkout_guard_precedes_secrets_and_docker(deploy, dirty):
     deploy.assert_old_serving()
 
 
+def test_production_is_refused_until_the_full_suite_has_passed(deploy):
+    """main deploys to test first, so its newest commit may not be fully tested. The test script doesn't ask."""
+    deploy.run("untested")
+    if deploy.kind == "prod":
+        assert deploy.result.returncode != 0
+        assert not any(call[0] == "docker" for call in deploy.calls), deploy.calls
+        deploy.assert_old_serving()
+    else:
+        assert deploy.result.returncode == 0, deploy.result.stderr
+
+
 def test_untracked_files_are_left_in_place_and_excluded_from_build(deploy):
     local_file = deploy.repo / "untracked"
     local_file.write_text("local report or secret must not enter Docker")
     deploy.run()
     assert deploy.result.returncode == 0, deploy.result.stderr
-    assert deploy.state["build_snapshot_clean"]
     assert local_file.read_text() == "local report or secret must not enter Docker"
+    if deploy.kind == "prod":
+        assert "build_context" not in deploy.state  # nothing is built, so nothing can enter
+        return
+    assert deploy.state["build_snapshot_clean"]
     assert not Path(deploy.state["build_context"]).exists()
 
 
@@ -249,7 +285,7 @@ def test_pre_cutover_failures_leave_old_app_untouched(deploy, scenario):
         assert not any(c[:2] == ["docker", "run"] for c in deploy.calls)
         assert not list((deploy.home / f"db-backups/{deploy.app_name}").glob("*.dump"))
     if scenario == "build_signal":
-        assert not Path(deploy.state["build_context"]).exists()
+        assert "build_context" not in deploy.state or not Path(deploy.state["build_context"]).exists()
 
 
 @pytest.mark.parametrize(
@@ -267,7 +303,7 @@ def test_success_backs_up_then_migrates_and_checks_candidate_before_stopping(dep
     deploy.run(existing=existing)
     assert deploy.result.returncode == 0, deploy.result.stderr
     app = deploy.state["containers"][deploy.app_name]
-    assert app["running"] and app["image"].startswith(f"workflow-engine:{deploy.kind}-")
+    assert app["running"] and app["image"].startswith(NEW_IMAGE[deploy.kind])
     previous = {name: c for name, c in deploy.state["containers"].items() if "-previous-" in name}
     assert len(previous) == int(existing)
     if existing:
@@ -296,7 +332,7 @@ def test_first_deploy_failure_removes_failed_app(deploy):
     assert set(deploy.state["containers"]) == {f"{deploy.app_name}-db", f"valkey-{deploy.kind}"}
 
 
-# Only run_prod.sh deploys the MCP server.
+# Only run_prod.sh deploys the MCP server, and only it runs images that CI built.
 only_prod = pytest.mark.parametrize("deploy", ["prod"], indirect=True)
 
 
@@ -310,7 +346,7 @@ def test_prod_starts_the_mcp_server_after_the_app_is_healthy(deploy):
     deploy.run()
     assert deploy.result.returncode == 0, deploy.result.stderr
     mcp = deploy.state["containers"]["workflow-engine-mcp"]
-    assert mcp["running"] and mcp["image"].startswith("workflow-engine:mcp-prod-")
+    assert mcp["running"] and mcp["image"] == "sha256:tested-mcp"
     calls = deploy.calls
     app_live = next(i for i, c in enumerate(calls) if c[:2] == ["docker", "run"] and "127.0.0.1:8010:8000" in c)
     first_mcp = next(
@@ -318,9 +354,30 @@ def test_prod_starts_the_mcp_server_after_the_app_is_healthy(deploy):
     )
     assert app_live < first_mcp
     assert "127.0.0.1:8031:8030" in next(c for c in _mcp_runs(deploy) if "-p" in c)
-    # Built from the commit the app was built from, as a build of the `mcp` target.
-    builds = [c for c in calls if c[:2] == ["docker", "build"]]
-    assert [b[b.index("--target") + 1] for b in builds] == ["production", "mcp"]
+
+
+@only_prod
+@pytest.mark.parametrize("scenario", ["ok", "not_here"])
+def test_production_runs_the_images_ci_promoted_and_builds_nothing(deploy, scenario):
+    """The migrations, the app and the MCP server all run the image that passed on test, by image ID."""
+    deploy.run(scenario)
+    assert deploy.result.returncode == 0, deploy.result.stderr
+    calls = deploy.calls
+    assert not any(c[:2] == ["docker", "build"] for c in calls)
+    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=deploy.repo, capture_output=True, text=True).stdout[:8]
+    registry = "registry.gitlab.com/whistlebird/workflow-engine"
+    wanted = [f"{registry}/app:prod-{sha}", f"{registry}/mcp:prod-{sha}"]
+    assert [c[2] for c in calls if c[:2] == ["docker", "pull"]] == (wanted if scenario == "not_here" else [])
+    assert "sha256:tested-app" in next(c for c in calls if "alembic" in c)
+
+
+@only_prod
+@pytest.mark.parametrize("name", ["app", "mcp"])
+def test_an_image_from_another_commit_never_reaches_production(deploy, name):
+    deploy.run(f"wrong_{name}_commit")
+    assert deploy.result.returncode != 0 and "was built from" in deploy.result.stderr
+    assert not any(c[:2] == ["docker", "run"] for c in deploy.calls)
+    deploy.assert_old_serving()
 
 
 @only_prod
@@ -330,7 +387,7 @@ def test_an_mcp_failure_fails_the_deploy_but_never_rolls_the_app_back(deploy):
     assert "the MCP server is not" in deploy.result.stderr
     # The new app is serving, and the old app was not restored in its place.
     app = deploy.state["containers"][deploy.app_name]
-    assert app["running"] and app["image"].startswith("workflow-engine:prod-")
+    assert app["running"] and app["image"] == NEW_IMAGE["prod"]
     assert "Restoring previous app" not in deploy.result.stderr
     assert not any(c[:2] == ["docker", "rename"] and c[-1] == deploy.app_name for c in deploy.calls)
     assert "workflow-engine-mcp" not in deploy.state["containers"]
@@ -342,7 +399,7 @@ def test_an_mcp_failure_keeps_the_previous_mcp_container_serving(deploy):
     deploy.run("mcp_health", extra={"workflow-engine-mcp": {"running": True, "image": "old-mcp"}})
     assert deploy.result.returncode != 0
     assert deploy.state["containers"]["workflow-engine-mcp"] == {"running": True, "image": "old-mcp"}
-    assert deploy.state["containers"][deploy.app_name]["image"].startswith("workflow-engine:prod-")
+    assert deploy.state["containers"][deploy.app_name]["image"] == NEW_IMAGE["prod"]
 
 
 def test_deploy_lock_is_shared_across_worktrees(deploy):

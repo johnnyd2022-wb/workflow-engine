@@ -253,12 +253,12 @@ def test_an_org_that_disconnected_xero_issues_invoices_in_biz_e(db, shop, xero_c
 def test_a_line_or_invoice_too_large_to_store_is_a_400_naming_it(db, shop):
     url = f"/api/crm/customers/{shop.contact.id}/invoices"
     huge = _line(shop, quantity=1_000_000_000, unit_amount="1000000000")
-    resp = shop.client.post(url, json={"line_items": [huge]})
+    resp = shop.client.post(url, json={"line_items": [huge]}, headers={"Idempotency-Key": str(uuid4())})
     assert resp.status_code == 400, resp.get_json()
     assert "line_items[0]" in resp.get_json()["error"]
 
     big = _line(shop, quantity=800, unit_amount="1000000000")  # 9.2e11 with GST: fits, 200 of them do not
-    resp = shop.client.post(url, json={"line_items": [big] * 200})
+    resp = shop.client.post(url, json={"line_items": [big] * 200}, headers={"Idempotency-Key": str(uuid4())})
     assert resp.status_code == 400, resp.get_json()
     assert "total" in resp.get_json()["error"]
     assert db.query(XeroInvoice).filter(XeroInvoice.org_id == shop.org_id).count() == 0
@@ -401,7 +401,12 @@ def test_a_body_only_receipt_never_replays_on_an_invoice_route(db, shop):
     second = _draft(shop, lines=[_line(shop, quantity=1)])
     key = {"Idempotency-Key": f"approve-{uuid4()}"}
     _approve(shop, first["id"], **key)
-    receipt = db.query(ApiIdempotencyKey).filter(ApiIdempotencyKey.org_id == shop.org_id).one()
+    # The approve's receipt: each draft's create left its own (the create route requires a key).
+    receipt = (
+        db.query(ApiIdempotencyKey)
+        .filter(ApiIdempotencyKey.org_id == shop.org_id, ApiIdempotencyKey.key.like("crm_invoice_approve:%"))
+        .one()
+    )
     receipt.payload_hash = hashlib.sha256(b"").hexdigest()
     db.commit()
 
@@ -442,7 +447,7 @@ def test_a_number_with_more_digits_than_decimal_holds_is_a_400(db, shop):
     url = f"/api/crm/customers/{shop.contact.id}/invoices"
     for field in ("unit_amount", "quantity"):
         line = _line(shop, **{field: "100000000000000000000000000000"})
-        resp = shop.client.post(url, json={"line_items": [line]})
+        resp = shop.client.post(url, json={"line_items": [line]}, headers={"Idempotency-Key": str(uuid4())})
         assert resp.status_code == 400, (field, resp.status_code)
         assert f"line_items[0].{field} is too large" == resp.get_json()["error"]
     assert db.query(XeroInvoice).filter(XeroInvoice.org_id == shop.org_id).count() == 0

@@ -127,8 +127,12 @@ window.CRMAPI = (function () {
     const qs = new URLSearchParams(params).toString();
     return request(`/customers/${contactId}/analytics${qs ? '?' + qs : ''}`);
   }
-  async function createCustomerInvoice(contactId, data) {
-    return request(`/customers/${contactId}/invoices`, { method: 'POST', body: data });
+  // idempotencyKey is required by the server: one per invoice, the same on every retry of it.
+  async function createCustomerInvoice(contactId, data, idempotencyKey) {
+    if (!idempotencyKey) throw new Error('createCustomerInvoice needs an idempotency key');
+    return request(`/customers/${contactId}/invoices`, {
+      method: 'POST', body: data, headers: { 'Idempotency-Key': idempotencyKey },
+    });
   }
   async function getInvoiceViewUrl(invoiceId) {
     return request(`/invoices/${invoiceId}/view-url`);

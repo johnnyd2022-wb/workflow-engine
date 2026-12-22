@@ -1,10 +1,25 @@
-"""Xero accounts-receivable credit notes synced into the CRM."""
+"""Accounts-receivable credit notes: synced in from Xero, or issued in Biz-E (spec sales_without_xero,
+SALES-NX-CREDITS)."""
 
 import uuid
 
-from sqlalchemy import TIMESTAMP, Column, Date, Numeric, String, UniqueConstraint
+from sqlalchemy import (
+    TIMESTAMP,
+    CheckConstraint,
+    Column,
+    Date,
+    ForeignKey,
+    Index,
+    Numeric,
+    String,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
+import app.core.db.models.user  # noqa: F401 -- registers the actor FK target
+import app.features.crm.models.xero_contact  # noqa: F401 -- registers the customer FK target
+import app.features.crm.models.xero_invoice  # noqa: F401 -- registers the credited invoice FK target
 from app.core.db.models.models import Base
 from app.core.db.models.tenant_mixin import TenantScoped
 from app.core.utils.time import utc_now
@@ -15,11 +30,38 @@ class XeroCreditNote(TenantScoped, Base):
     __table_args__ = (
         UniqueConstraint("org_id", "id", name="uq_xero_credit_notes_org_id"),
         UniqueConstraint("org_id", "xero_credit_note_id", name="uq_xero_credit_notes_org_xero"),
+        CheckConstraint("source IN ('xero', 'bize')", name="ck_xero_credit_notes_source"),
+        # Only a credit note issued in Biz-E may have no Xero connection.
+        CheckConstraint(
+            "source = 'bize' OR xero_tenant_id IS NOT NULL", name="ck_xero_credit_notes_tenant_unless_bize"
+        ),
+        # Biz-E numbers are unique per org (F2); Xero's own numbers are Xero's business.
+        Index(
+            "uq_xero_credit_notes_org_bize_number",
+            "org_id",
+            "number",
+            unique=True,
+            postgresql_where=text("source = 'bize' AND number IS NOT NULL"),
+        ),
+        Index("ix_xero_credit_notes_invoice_id", "invoice_id", postgresql_where=text("invoice_id IS NOT NULL")),
     )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     xero_credit_note_id = Column(String(100), nullable=False)
-    xero_tenant_id = Column(String(100), nullable=False)
+    xero_tenant_id = Column(String(100), nullable=True)
+    # "xero": synced in from Xero; the Xero sync reads and writes only these. "bize": issued in Biz-E,
+    # never sent to Xero and never touched by a sync (founder decision 1, 2026-12-16). A Biz-E note's
+    # ``xero_credit_note_id`` is its permanent key 'bize:<id>'.
+    source = Column(String(10), nullable=False, default="xero", server_default="xero")
+    # A Biz-E note's customer and the Biz-E invoice it credits (a Xero note has neither: its customer is
+    # ``xero_contact_id`` and its invoices ``allocated_invoice_ids``). ``allocated_invoice_ids`` of a
+    # Biz-E note holds that invoice's sale key, so customer returns find the sale line as for Xero's.
+    contact_id = Column(UUID(as_uuid=True), ForeignKey("xero_contacts.id", ondelete="SET NULL"), nullable=True)
+    invoice_id = Column(UUID(as_uuid=True), ForeignKey("xero_invoices.id"), nullable=True)
+    reference = Column(String(255), nullable=True)
+    authorised_at = Column(TIMESTAMP(timezone=True), nullable=True)
+    authorised_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    voided_at = Column(TIMESTAMP(timezone=True), nullable=True)
     number = Column(String(100), nullable=True)
     # Display only. The customer is ``xero_contact_id`` (Xero's ContactID), never this name.
     contact = Column(String(255), nullable=True)

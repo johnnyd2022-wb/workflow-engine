@@ -178,7 +178,7 @@ function crmOverview() {
     returnForm(item) {
       // A form marked stale (its return was just recorded) is rebuilt from the reloaded line.
       if (!this.returnForms[item.line_id] || this.returnForms[item.line_id].stale) {
-        const left = Math.max(Number(item.quantity || 0) - Number(item.returned || 0), 0);
+        const left = Math.max(Number(item.units ?? item.quantity ?? 0) - Number(item.returned || 0), 0);
         const today = new Date().toLocaleDateString('en-CA');
         this.returnForms[item.line_id] = { quantity: left ? String(left) : '', condition: 'resaleable', received_on: today, note: '', location_id: '', contact_id: '' };
       }
@@ -191,7 +191,7 @@ function crmOverview() {
     placeLabel(place) { return place.in_bond ? `${place.name} (in bond)` : `${place.name} (duty paid)`; },
 
     hasReturned(item) { return Number(item.returned || 0) > 0; },
-    returnedHint(item) { return `${Number(item.returned || 0)} of ${Number(item.quantity || 0)} already back`; },
+    returnedHint(item) { return `${Number(item.returned || 0)} of ${Number(item.units ?? item.quantity ?? 0)} already back`; },
     creditLineSummary(item) {
       const qty = item.quantity ? ` · Qty ${Number(item.quantity)}` : '';
       return `${item.date || 'Date not recorded'} · ${item.description || item.item_code || 'Credit line'}${qty}`;

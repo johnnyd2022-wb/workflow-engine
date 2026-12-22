@@ -48,3 +48,22 @@ variable "public_paths" {
     error_message = "Each public path is host/path, e.g. test.biz-e.app/oauth/token or mcp.biz-e.app/.well-known/*."
   }
 }
+
+variable "email_code_hosts" {
+  description = <<-EOT
+    Hostnames where a founder can sign in with a code Cloudflare emails them, as well as with
+    Google. For a client Google refuses to sign in, such as the phone app's embedded browser.
+    The host must be published by this module.
+  EOT
+  type        = list(string)
+  default     = []
+}
+
+variable "founder_emails" {
+  description = "Addresses that can use the emailed code on email_code_hosts. Separate from the founders Access group."
+  type        = list(string)
+  validation {
+    condition     = length(var.founder_emails) > 0 && alltrue([for a in var.founder_emails : can(regex("^[^@\\s]+@[^@\\s]+$", a))])
+    error_message = "List at least one founder, each as a full email address."
+  }
+}

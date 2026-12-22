@@ -1,4 +1,4 @@
-# Multi-stage Dockerfile for test and production
+# Multi-stage Dockerfile: the app (one image for test and production), the admin site and the MCP server
 FROM python:3.14-bookworm AS base
 
 LABEL maintainer="johnny@whistlebird.co.nz"
@@ -29,17 +29,17 @@ COPY . .
 FROM base AS web
 RUN uv run --no-sync python -m scripts.compress_public_assets
 
-# Test environment stage
-FROM web AS test
-ENV ENVIRONMENT=test
+# The app. Test and production run this same image: CI builds it once, tests it on test, and only then gives it
+# its production tag (docs/deploy-registry-cd.md). So it holds no ENVIRONMENT; every `docker run` passes
+# `-e ENVIRONMENT=test` or `prod`, which picks app/config/<name>.ini and with it the port.
+FROM web AS app
 # gunicorn.conf.py reads it; the app reads it too (app/api/ratelimit_store.py), so `docker exec ... workflow`
 # knows how many workers share the rate limits (design review S4).
 ENV WEB_CONCURRENCY=2
-EXPOSE 8001
-
-# Optional healthcheck
+EXPOSE 8000 8001
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
-    CMD curl -f -k https://localhost:8001/healthcheck || exit 1
+    CMD case "$ENVIRONMENT" in prod) port=8000 ;; test) port=8001 ;; *) exit 1 ;; esac; \
+        curl -f -k "https://localhost:$port/healthcheck" || exit 1
 CMD ["uv", "run", "gunicorn", "--config", "gunicorn.conf.py", "app.app:app"]
 
 # Admin site stage (admin.biz-e.app): the same code and dependencies, a different app.
@@ -64,16 +64,3 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
     CMD curl -fs http://127.0.0.1:8030/healthz || exit 1
 # --no-sync: the environment is complete as built; starting must never reach for the network.
 CMD ["uv", "run", "--no-sync", "uvicorn", "bize_mcp.server:app", "--host", "0.0.0.0", "--port", "8030"]
-
-# Production environment stage
-FROM web AS production
-# `prod` selects app/config/prod.ini, the same name scripts/run_prod.sh uses.
-ENV ENVIRONMENT=prod
-# gunicorn.conf.py reads it; the app reads it too (app/api/ratelimit_store.py), so `docker exec ... workflow`
-# knows how many workers share the rate limits (design review S4).
-ENV WEB_CONCURRENCY=2
-EXPOSE 8000
-EXPOSE 443
-HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
-    CMD curl -f -k https://localhost:8000/healthcheck || exit 1
-CMD ["uv", "run", "gunicorn", "--config", "gunicorn.conf.py", "app.app:app"]

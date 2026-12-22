@@ -15,6 +15,10 @@ from pathlib import Path
 
 from app.utils.config_loader import config as app_config
 
+# Web workers open their database connections with statement and lock time limits
+# (app/core/db/web_timeouts.py). Set here, in the master, so every forked worker inherits it.
+os.environ.setdefault("BIZE_PROCESS_ROLE", "web")
+
 _app_dir = Path(__file__).parent / "app"
 _cert_file = _app_dir / "tls" / "app_cert.pem"
 _key_file = _app_dir / "tls" / "app_cert.key"

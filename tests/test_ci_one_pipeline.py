@@ -28,19 +28,22 @@ def _resolved(config: dict, name: str) -> dict:
     job = dict(config[name])
     parent = job.pop("extends", None)
     if parent:
-        return {**_resolved(config, parent), **job}
+        base = _resolved(config, parent)
+        # GitLab merges hashes such as `variables` key by key; everything else replaces the parent's.
+        merged = {k: {**base[k], **v} for k, v in job.items() if isinstance(v, dict) and isinstance(base.get(k), dict)}
+        return {**base, **job, **merged}
     return job
 
 
-def test_the_parent_holds_only_the_two_queue_triggers_and_terraform():
+def test_the_parent_holds_only_the_queue_triggers_and_terraform():
     parent = _load(".gitlab-ci.yml")
-    assert set(_jobs(parent)) == {"ci_mr", "ci_main"}
+    assert set(_jobs(parent)) == {"ci_mr", "ci_main", "ci_main_tests"}
     assert parent["include"] == [{"local": "terraform/ci.yml"}]
 
 
 def test_each_trigger_holds_its_queue_until_the_child_finishes_and_mirrors_its_status():
     parent = _load(".gitlab-ci.yml")
-    for name, group in (("ci_mr", "ci-mr"), ("ci_main", "ci-main")):
+    for name, group in (("ci_mr", "ci-mr"), ("ci_main", "ci-main"), ("ci_main_tests", "ci-main-tests")):
         job = _resolved(parent, name)
         assert job["resource_group"] == group
         # mirror: the trigger job (and so the MR's head pipeline) takes the child's exact status,
@@ -50,8 +53,9 @@ def test_each_trigger_holds_its_queue_until_the_child_finishes_and_mirrors_its_s
         # Schedule variables (E2E_NIGHTLY) only reach the child with pipeline_variables.
         assert job["trigger"]["forward"]["pipeline_variables"] is True
         assert job["variables"]["BIZE_PIPELINE_SOURCE"] == "$CI_PIPELINE_SOURCE"
-        # Before the deploy stage, so terraform_cloudflare_apply still waits for the child on main.
         assert parent["stages"].index(job["stage"]) < parent["stages"].index("deploy")
+    # Applied after main's tests and deploy, without waiting for the full suite that follows them.
+    assert _load("terraform/ci.yml")["terraform_cloudflare_apply"]["needs"] == ["ci_main"]
 
 
 def test_a_superseded_mr_pipeline_leaves_the_queue_but_main_never_does():
@@ -97,7 +101,7 @@ def test_every_child_changes_rule_names_its_base():
 def test_the_child_never_takes_a_queue_lock_itself():
     """A child job in the parent's resource group would deadlock under oldest_first."""
     text = (ROOT / "ci" / "pipeline.yml").read_text()
-    assert not re.search(r"resource_group:\s*ci-(mr|main)\b", text)
+    assert not re.search(r"resource_group:\s*ci-(mr|main|main-tests)\b", text)
 
 
 def test_the_deploy_chain_is_never_interrupted_mid_deploy():

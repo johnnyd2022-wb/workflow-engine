@@ -91,14 +91,23 @@ test('Invoices tab fetches paginated history instead of stopping at five recent 
 
 // --- CRM-INVOICE-UX (founder, 2026-12-08): the New invoice sheet is draft only and always shows its totals ---
 
-function makeInvoicePage() {
+function makeInvoicePage({ fail = [], alert = null } = {}) {
   const sent = [];
+  let uuids = 0;
   const context = vm.createContext({
-    CRMAPI: { createCustomerInvoice: async (id, body) => { sent.push({ id, body }); return {}; } },
+    CRMAPI: {
+      createCustomerInvoice: async (id, body, key) => {
+        sent.push({ id, body, key });
+        const error = fail.shift();
+        if (error) throw error;
+        return {};
+      },
+    },
+    crypto: { randomUUID: () => `uuid-${++uuids}` },
     document: { getElementById: () => null, querySelector: () => null },
     window: { dispatchEvent: () => {} },
     CustomEvent: class { constructor(name) { this.type = name; } },
-    alert: (message) => { throw new Error(`unexpected alert: ${message}`); },
+    alert: alert || ((message) => { throw new Error(`unexpected alert: ${message}`); }),
     console,
   });
   vm.runInContext(SRC, context);
@@ -184,4 +193,30 @@ test('an open invoice line reads as one sentence on a phone', () => {
   );
   assert.equal(page.taxTypeLabel('SOMETHINGNEW'), 'SOMETHINGNEW');
   assert.equal(page.taxTypeLabel(null), '—');
+});
+
+// --- !848 review: a resubmit after a lost reply must reach the server as the same request ---
+
+test('every submit of one opened invoice sheet sends the same Idempotency-Key; a new sheet gets a new one', async () => {
+  const alerts = [];
+  const lost = new Error('Xero could not be reached. Try again in a moment.');
+  const { page, sent } = makeInvoicePage({ fail: [lost], alert: (m) => alerts.push(m) });
+  page.lineItemOptions = [{ description: 'Harbour Gin 700 mL' }];
+  await page.openInvoiceModal();
+  Object.assign(page.invoiceForm.line_items[0], { description: 'Harbour Gin 700 mL', quantity: 2, unit_amount: 42.5 });
+
+  await page.submitInvoice(); // the reply is lost: the sheet stays open with the same form
+  assert.deepEqual(alerts, [lost.message]);
+  assert.equal(page.showInvoiceModal, true);
+  await page.submitInvoice(); // the person presses Save draft again
+  assert.equal(sent.length, 2);
+  assert.ok(sent[0].key, 'the create carries an Idempotency-Key');
+  assert.equal(sent[1].key, sent[0].key, 'a resubmit of the same sheet is the same request');
+  assert.equal(page.showInvoiceModal, false);
+
+  await page.openInvoiceModal();
+  Object.assign(page.invoiceForm.line_items[0], { description: 'Harbour Gin 700 mL', quantity: 1, unit_amount: 42.5 });
+  await page.submitInvoice();
+  assert.equal(sent.length, 3);
+  assert.notEqual(sent[2].key, sent[0].key, 'a newly opened sheet is a new invoice');
 });

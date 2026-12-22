@@ -2450,6 +2450,7 @@ class TestXeroFailuresOnInvoiceRoutes:
         resp = app_client.post(
             f"/api/crm/customers/{contact.id}/invoices",
             json={"invoice_date": "2026-10-01", "line_items": [self.LINE]},
+            headers={"Idempotency-Key": str(uuid4())},
         )
 
         assert resp.status_code == 400
@@ -2490,6 +2491,7 @@ class TestXeroFailuresOnInvoiceRoutes:
         resp = app_client.post(
             f"/api/crm/customers/{contact.id}/invoices",
             json={"invoice_date": "2026-10-01", "line_items": [self.LINE]},
+            headers={"Idempotency-Key": str(uuid4())},
         )
 
         assert resp.status_code == 401
@@ -2508,6 +2510,7 @@ class TestXeroFailuresOnInvoiceRoutes:
         resp = app_client.post(
             f"/api/crm/customers/{contact.id}/invoices",
             json={"invoice_date": "2026-10-01", "invoice_status": "AUTHORISED", "line_items": [self.LINE]},
+            headers={"Idempotency-Key": str(uuid4())},
         )
 
         assert resp.status_code == 400

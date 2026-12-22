@@ -70,7 +70,9 @@ def _item(store, client=None, **fields):
 
 def _invoice(store, lines, client=None):
     body = {"invoice_date": sales_today().isoformat(), "line_items": lines}
-    return (client or store.client).post(f"/api/crm/customers/{store.contact.id}/invoices", json=body)
+    return (client or store.client).post(
+        f"/api/crm/customers/{store.contact.id}/invoices", json=body, headers={"Idempotency-Key": str(uuid4())}
+    )
 
 
 # --- the item itself ----------------------------------------------------------------------------
@@ -333,6 +335,7 @@ def test_another_org_cannot_see_change_or_use_this_orgs_items(db, store, flask_a
         resp = stranger.post(
             f"/api/crm/customers/{their_contact.id}/invoices",
             json={"line_items": [{"invoice_item_id": gin["id"], "quantity": 1}]},
+            headers={"Idempotency-Key": str(uuid4())},
         )
         assert resp.status_code == 400 and "item not found" in resp.get_json()["error"]
         resp = stranger.post(

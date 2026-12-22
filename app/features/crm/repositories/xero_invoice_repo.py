@@ -30,19 +30,23 @@ _LINE_KEYS = (
 )
 
 
+def note_customer(contact):
+    """Join condition: ``contact`` is the customer of the credit note. A Xero note names its customer
+    by Xero ContactID (``xero_contacts.xero_contact_id``); a Biz-E note by ``contact_id``. Never by name.
+    Each kind leaves the other column empty, so a note matches one customer at most."""
+    return (contact.xero_contact_id == XeroCreditNote.xero_contact_id) | (contact.id == XeroCreditNote.contact_id)
+
+
 def _has_customer():
     """``(invoice, credit note)`` expressions: the document has a contact here (revenue_basis's
-    ``without_customer`` is the rest). A credit note's customer is its Xero ContactID's contact."""
+    ``without_customer`` is the rest). A credit note's customer is ``note_customer``'s."""
     from sqlalchemy import exists
 
     from app.features.crm.models.xero_contact import XeroContact
 
     return (
         exists().where(XeroContact.org_id == XeroInvoice.org_id, XeroContact.id == XeroInvoice.contact_id),
-        exists().where(
-            XeroContact.org_id == XeroCreditNote.org_id,
-            XeroContact.xero_contact_id == XeroCreditNote.xero_contact_id,
-        ),
+        exists().where(XeroContact.org_id == XeroCreditNote.org_id, note_customer(XeroContact)),
     )
 
 
@@ -229,10 +233,10 @@ class XeroInvoiceRepository:
         return revenue.as_json()
 
     def get_line_items(self, invoice_id: UUID, org_id: UUID) -> list[XeroInvoiceLineItem]:
-        """The lines in the order they were entered, as matching and the printed invoice read them."""
         return (
             self.db.query(XeroInvoiceLineItem)
             .filter(XeroInvoiceLineItem.invoice_id == invoice_id, XeroInvoiceLineItem.org_id == org_id)
+            # Lines in the order entered: without this an update to a line can reorder them on screen.
             .order_by(XeroInvoiceLineItem.created_at.asc(), XeroInvoiceLineItem.id.asc())
             .all()
         )
@@ -511,8 +515,8 @@ class XeroInvoiceRepository:
         """Invoice and credit-note lines grouped by ``key(line)`` into ``LineRevenue`` (the X1 rule).
 
         Authorised and paid sales invoices and credit notes dated in [start, end). A credit note belongs
-        to a customer through its Xero ContactID (``xero_contacts.xero_contact_id``), never its contact
-        name. ``by_customer`` (or ``contact_id``) leaves out documents with no known customer. Each line
+        to a customer through its Xero ContactID (``xero_contacts.xero_contact_id``), or a Biz-E note
+        through its ``contact_id``; never its contact name. ``by_customer`` (or ``contact_id``) leaves out documents with no known customer. Each line
         passed to ``key`` carries ``contact_id``, ``contact_name``, ``item_code``, ``description``,
         ``product_mapping_id`` (the product a Biz-E line names; None otherwise), ``source`` ('xero' or
         'bize': a Biz-E line with no product is revenue only, never matched by its words) and
@@ -592,9 +596,7 @@ class XeroInvoiceRepository:
                     quantity=row.quantity,
                 )
 
-        note_contact = (XeroContact.org_id == XeroCreditNote.org_id) & (
-            XeroContact.xero_contact_id == XeroCreditNote.xero_contact_id
-        )
+        note_contact = (XeroContact.org_id == XeroCreditNote.org_id) & note_customer(XeroContact)
         q = (
             self.db.query(
                 XeroCreditNote.id.label("document_id"),
@@ -607,6 +609,8 @@ class XeroInvoiceRepository:
                 XeroCreditNoteLine.item_code,
                 XeroCreditNoteLine.description,
                 XeroCreditNoteLine.line_amount,
+                XeroCreditNoteLine.product_mapping_id,
+                XeroCreditNote.source,
             )
             .join(
                 XeroCreditNoteLine,
@@ -648,8 +652,10 @@ class XeroInvoiceRepository:
                     contact_name=row.contact_name,
                     item_code=row.item_code,
                     description=row.description,
-                    product_mapping_id=None,
-                    source="xero",  # credit notes come only from Xero
+                    # A Biz-E credit line names its product as a Biz-E invoice line does; a Xero
+                    # credit line is grouped by its words, as it always has been.
+                    product_mapping_id=row.product_mapping_id if row.source == "bize" else None,
+                    source=row.source,
                 )
                 add(line, ex_gst=ex_gst if known else None, inc_gst=inc_gst, currency=row.currency, credit=True)
         return groups
@@ -842,8 +848,8 @@ class XeroInvoiceRepository:
         end_date: date | None = None,
     ) -> list[dict]:
         """One customer's monthly invoice revenue, oldest first, by the same rule. A credit note comes
-        off the customer its Xero ContactID names (``xero_contacts.xero_contact_id``), in its own month;
-        a customer with no Xero ContactID has no credit notes."""
+        off the customer its Xero ContactID names (``xero_contacts.xero_contact_id``), or a Biz-E note's
+        ``contact_id`` names, in its own month."""
         from app.features.crm.models.xero_contact import XeroContact
 
         filters = [XeroInvoice.contact_id == contact_id]
@@ -852,7 +858,12 @@ class XeroInvoiceRepository:
             .filter(XeroContact.org_id == org_id, XeroContact.id == contact_id)
             .scalar()
         )
-        credit_filters = [XeroCreditNote.xero_contact_id == xero_contact_id]
+        # A Biz-E credit note names its customer; a Xero one, its Xero ContactID. Never ``== None``:
+        # that would read as IS NULL and take every other customer's Biz-E credit too.
+        mine = XeroCreditNote.contact_id == contact_id
+        if xero_contact_id is not None:
+            mine = mine | (XeroCreditNote.xero_contact_id == xero_contact_id)
+        credit_filters = [mine]
         if start_date:
             filters.append(XeroInvoice.date >= start_date)
             credit_filters.append(XeroCreditNote.date >= start_date)
@@ -863,7 +874,6 @@ class XeroInvoiceRepository:
             org_id,
             lambda day: day.strftime("%Y-%m"),
             *filters,
-            credits=xero_contact_id is not None,
             credit_filters=tuple(credit_filters),
         )
         return [{"month": month, **buckets[month].as_json()} for month in sorted(buckets)]
@@ -877,7 +887,7 @@ class XeroInvoiceRepository:
         descending: bool = True,
     ) -> list[dict]:
         """Per-customer invoice revenue by the X1 rule (``RevenueTotal``): ex GST, base currency, the
-        customer's credit notes (matched by Xero ContactID) taken off. ``total`` is a 2-dp float, as this
+        customer's credit notes (matched by Xero ContactID, or a Biz-E note's ``contact_id``) taken off. ``total`` is a 2-dp float, as this
         has always returned; ``invoiced_inc_gst`` keeps the old figure (Xero totals, every currency)."""
         from app.features.crm.models.xero_contact import XeroContact
         from app.features.crm.services.sales_sources import RevenueTotal
@@ -916,11 +926,7 @@ class XeroInvoiceRepository:
                 XeroCreditNote.currency,
                 XeroCreditNote.raw_fields,
             )
-            .join(
-                XeroContact,
-                (XeroContact.org_id == XeroCreditNote.org_id)
-                & (XeroContact.xero_contact_id == XeroCreditNote.xero_contact_id),
-            )
+            .join(XeroContact, (XeroContact.org_id == XeroCreditNote.org_id) & note_customer(XeroContact))
             .filter(
                 XeroCreditNote.org_id == org_id,
                 XeroCreditNote.status.in_(["AUTHORISED", "PAID"]),

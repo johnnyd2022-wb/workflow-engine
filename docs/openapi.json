@@ -46,6 +46,231 @@
       }
     },
     "schemas": {
+      "BizeCreditNote": {
+        "description": "A credit note issued in Biz-E against a Biz-E invoice (source bize), never sent to Xero. Its status is DRAFT, AUTHORISED (approved and numbered: its ex-GST amount comes off revenue and its product lines wait in pending returns) or VOIDED. Money is GST exclusive per line; totals are numbers in its currency.",
+        "properties": {
+          "authorised_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "contact": {
+            "description": "The customer's name, for display.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "contact_id": {
+            "description": "The invoice's customer.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "currency": {
+            "type": "string"
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "invoice_id": {
+            "description": "The Biz-E invoice it credits.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "line_items": {
+            "items": {
+              "properties": {
+                "description": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "line_amount": {
+                  "description": "Ex GST.",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "product_mapping_id": {
+                  "description": "The product credited (a return may follow); null for an amount-only adjustment.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "quantity": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "tax_amount": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "tax_type": {
+                  "description": "GST15 adds 15% GST; NONE adds none.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "unit_amount": {
+                  "description": "Ex GST.",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "number": {
+            "description": "Given at approval, such as CN-0001; null on a draft.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reference": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "enum": [
+              "xero",
+              "bize"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "DRAFT",
+              "AUTHORISED",
+              "PAID",
+              "VOIDED",
+              "DELETED"
+            ],
+            "type": "string"
+          },
+          "sub_total": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "total": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "total_tax": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "voided_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "xero_credit_note_id": {
+            "description": "Its permanent key, bize:<id> for a Biz-E credit note.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "source",
+          "line_items"
+        ],
+        "type": "object"
+      },
+      "BizeCreditNoteWrite": {
+        "description": "A draft credit note to create, or the fields of one to change. Omitted fields keep their value on an edit.",
+        "properties": {
+          "date": {
+            "description": "Default today; not before the invoice's date.",
+            "format": "date",
+            "type": "string"
+          },
+          "line_items": {
+            "description": "Replaces the draft's lines.",
+            "items": {
+              "properties": {
+                "description": {
+                  "description": "Default the invoice line's description for a product.",
+                  "maxLength": 4000,
+                  "type": "string"
+                },
+                "gst": {
+                  "description": "true adds 15% GST; false adds none. Left out, a product credits at the GST it was sold at.",
+                  "type": "boolean"
+                },
+                "product_mapping_id": {
+                  "description": "A product on the invoice; omit for an amount-only adjustment.",
+                  "format": "uuid",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "quantity": {
+                  "type": [
+                    "number",
+                    "string"
+                  ]
+                },
+                "unit_amount": {
+                  "description": "Ex GST, up to 4 decimal places.",
+                  "type": [
+                    "number",
+                    "string"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "reference": {
+            "maxLength": 255,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "BizeInvoice": {
         "description": "One sales invoice with its line items. A Biz-E invoice (source bize) is issued here and never sent to Xero; its status is DRAFT, AUTHORISED (approved and numbered), PAID (marked by hand, then read-only) or VOIDED. Money is GST exclusive per line; totals are numbers in the invoice's currency.",
         "properties": {
@@ -2028,6 +2253,9 @@
           "configured": {
             "type": "boolean"
           },
+          "credit_note_prefix": {
+            "type": "string"
+          },
           "default_due_days": {
             "type": [
               "integer",
@@ -2066,6 +2294,13 @@
               "string",
               "null"
             ]
+          },
+          "next_credit_note": {
+            "description": "The number the next approved Biz-E credit note gets, such as CN-0001.",
+            "type": "string"
+          },
+          "next_credit_note_number": {
+            "type": "integer"
           },
           "next_invoice_number": {
             "description": "The number the next approved invoice gets, such as BZ-0001.",
@@ -19954,6 +20189,279 @@
         }
       }
     },
+    "/api/crm/credit-notes/{credit_note_id}": {
+      "delete": {
+        "description": "Delete a credit note that is still a draft. An approved one is voided instead (409).",
+        "operationId": "crm_crm_api_delete_credit_note",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "credit_note_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "ok": {
+                      "const": true,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The draft is gone."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Delete a Biz-E draft credit note",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "kind": "record",
+          "mcp": false,
+          "permission": "sales.record",
+          "schema_status": "documented"
+        }
+      },
+      "get": {
+        "description": "One credit note issued in Biz-E, with its lines. A Xero credit note answers 409.",
+        "operationId": "crm_crm_api_get_credit_note",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "credit_note_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "credit_note": {
+                      "$ref": "#/components/schemas/BizeCreditNote"
+                    }
+                  },
+                  "required": [
+                    "credit_note"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The credit note."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Get a Biz-E credit note",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "kind": "record",
+          "mcp": false,
+          "permission": "sales.view",
+          "schema_status": "documented"
+        }
+      },
+      "patch": {
+        "description": "Change a draft credit note; sent lines replace its lines, within the same limits as drafting. An approved one is voided and issued again instead (409). Send an Idempotency-Key header.",
+        "operationId": "crm_crm_api_update_credit_note",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "credit_note_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BizeCreditNoteWrite"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "credit_note": {
+                      "$ref": "#/components/schemas/BizeCreditNote"
+                    }
+                  },
+                  "required": [
+                    "credit_note"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The saved draft."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Edit a Biz-E draft credit note",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "kind": "record",
+          "mcp": false,
+          "permission": "sales.record",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/crm/credit-notes/{credit_note_id}/approve": {
+      "post": {
+        "description": "Give the draft the next gapless credit-note number (CN-0001) and make it count: its ex-GST amount comes off revenue, it comes off the invoice's amount due, and its product lines wait in pending returns. It moves no stock; recording the return does. Needs the sales.invoice.approve permission and invoice settings ready to approve (409), and must still fit the invoice's limits (400). Send an Idempotency-Key header.",
+        "operationId": "crm_crm_api_approve_credit_note",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "credit_note_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "credit_note": {
+                      "$ref": "#/components/schemas/BizeCreditNote"
+                    }
+                  },
+                  "required": [
+                    "credit_note"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The approved credit note."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Approve a Biz-E credit note",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "kind": "record",
+          "mcp": false,
+          "permission": "sales.invoice.approve",
+          "schema_status": "documented"
+        }
+      }
+    },
     "/api/crm/credit-notes/{credit_note_id}/lines/{line_id}/no-return": {
       "post": {
         "operationId": "crm_crm_api_record_credit_note_line_no_return",
@@ -20001,6 +20509,71 @@
           "mcp": false,
           "permission": "sales.record",
           "schema_status": "skeleton"
+        }
+      }
+    },
+    "/api/crm/credit-notes/{credit_note_id}/void": {
+      "post": {
+        "description": "Void an approved credit note: its credit stops counting and its lines leave pending returns. Refused (409) once a return is recorded against it, or while its invoice is marked paid. Needs the sales.invoice.approve permission. Send an Idempotency-Key header.",
+        "operationId": "crm_crm_api_void_credit_note",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "credit_note_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "credit_note": {
+                      "$ref": "#/components/schemas/BizeCreditNote"
+                    }
+                  },
+                  "required": [
+                    "credit_note"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The voided credit note."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Void a Biz-E credit note",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "kind": "record",
+          "mcp": false,
+          "permission": "sales.invoice.approve",
+          "schema_status": "documented"
         }
       }
     },
@@ -20342,6 +20915,7 @@
         }
       },
       "post": {
+        "description": "Make a draft invoice where the organisation issues invoices: in Biz-E, or in Xero when Xero is connected and chosen (founder decision 9). Send `destination` from GET /api/crm/invoice-destination; if it changed since, the request is refused (409 `invoice_destination_changed`) rather than issued somewhere else. It is required when the organisation chose to be asked each time (400 `invoice_destination_required`). The Idempotency-Key header is required: a unique value for this invoice, sent again unchanged on every retry of it. Without one the request is refused (400 `idempotency_key_required`) before anything is routed or written. A create Xero may have made (a 5xx, a timeout, a lost reply; answered 502) keeps its key bound to Xero: the retry with the same key goes back to Xero with the same Xero idempotency key, whatever the destination is now, and is never issued in Biz-E instead. It goes only to the Xero organisation it was first sent to: while that one isn't connected the retry is refused (409 `xero_outcome_unknown`) and the key stays held. If the connected organisation changes during a first attempt, nothing is sent (409 `xero_connection_changed`). Reusing a key for a different body is a 409.",
         "operationId": "crm_crm_api_create_customer_invoice",
         "parameters": [
           {
@@ -20351,17 +20925,79 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "1 to 128 characters, unique to this invoice. Send the same value on every retry of the same request, so a retry after a lost reply returns the first answer instead of making a second invoice.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/BizeInvoiceWrite"
+                  },
+                  {
+                    "properties": {
+                      "destination": {
+                        "description": "Where the page said the invoice would be issued.",
+                        "enum": [
+                          "bize",
+                          "xero"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
-          "200": {
-            "description": "The request succeeded. The response body is not described yet."
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "invoice": {
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "invoice"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The draft invoice, in Biz-E or as Xero returned it."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         },
         "security": [
@@ -20369,16 +21005,17 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Create customer invoice",
+        "summary": "Create a draft invoice for a customer",
         "tags": [
           "sales"
         ],
         "x-bize": {
           "domain": "sales",
           "feature": "crm",
+          "kind": "record",
           "mcp": false,
           "permission": "sales.record",
-          "schema_status": "skeleton"
+          "schema_status": "documented"
         }
       }
     },
@@ -20688,6 +21325,349 @@
           "mcp": false,
           "permission": "sales.view",
           "schema_status": "skeleton"
+        }
+      }
+    },
+    "/api/crm/invoice-destination": {
+      "get": {
+        "description": "Whether \"New invoice\" creates a Xero draft or a Biz-E invoice, and why (founder decision 9). The org's choice applies; with none, Xero while Xero is connected and Biz-E otherwise. Expired Xero credentials keep Xero as the destination and set xero_reconnect_required. With customer_id, also whether that customer exists only in Biz-E and so must be linked to a Xero contact before a Xero invoice.",
+        "operationId": "crm_crm_api_get_invoice_destination",
+        "parameters": [
+          {
+            "description": "A customer of this organisation; adds the customer block.",
+            "in": "query",
+            "name": "customer_id",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "destination": {
+                    "can_change": true,
+                    "choices": [
+                      "xero",
+                      "bize",
+                      "ask"
+                    ],
+                    "connect_prompt": true,
+                    "default": "xero",
+                    "issue_invoices_in": "xero",
+                    "open_bize_drafts": 0,
+                    "preference": null,
+                    "reason": "default_connected",
+                    "xero_connected": true,
+                    "xero_reconnect_required": false
+                  }
+                },
+                "schema": {
+                  "properties": {
+                    "destination": {
+                      "properties": {
+                        "can_change": {
+                          "description": "The caller holds sales.manage.",
+                          "type": "boolean"
+                        },
+                        "choices": {
+                          "items": {
+                            "enum": [
+                              "xero",
+                              "bize",
+                              "ask"
+                            ],
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "connect_prompt": {
+                          "description": "Xero is connected and nobody has said whether it becomes the default. Saving a choice answers it.",
+                          "type": "boolean"
+                        },
+                        "customer": {
+                          "properties": {
+                            "actions": {
+                              "items": {
+                                "additionalProperties": true,
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "code": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            "link_required": {
+                              "type": "boolean"
+                            },
+                            "message": {
+                              "type": "string"
+                            }
+                          },
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "default": {
+                          "enum": [
+                            "xero",
+                            "bize"
+                          ],
+                          "type": "string"
+                        },
+                        "issue_invoices_in": {
+                          "description": "Where the next invoice is issued; ask means each create must send destination.",
+                          "enum": [
+                            "xero",
+                            "bize",
+                            "ask"
+                          ],
+                          "type": "string"
+                        },
+                        "open_bize_drafts": {
+                          "description": "Biz-E drafts already started; they stay in Biz-E.",
+                          "type": "integer"
+                        },
+                        "preference": {
+                          "description": "The org's choice; null is the default.",
+                          "enum": [
+                            "xero",
+                            "bize",
+                            "ask",
+                            null
+                          ],
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "reason": {
+                          "enum": [
+                            "preference",
+                            "default_connected",
+                            "xero_not_connected"
+                          ],
+                          "type": "string"
+                        },
+                        "xero_connected": {
+                          "type": "boolean"
+                        },
+                        "xero_reconnect_required": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "issue_invoices_in",
+                        "preference",
+                        "default",
+                        "reason",
+                        "xero_connected",
+                        "choices",
+                        "can_change"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "destination"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The destination state."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "See where new invoices are issued",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.view",
+          "schema_status": "documented"
+        }
+      },
+      "put": {
+        "description": "Set issue_invoices_in to xero, bize, ask (each invoice says which), or null for the default. Needs sales.manage. Xero and ask can only be chosen while Xero is connected (409 xero_not_connected). Only new invoices are affected; no existing invoice changes.",
+        "operationId": "crm_crm_api_update_invoice_destination",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "destination": {
+                      "properties": {
+                        "can_change": {
+                          "description": "The caller holds sales.manage.",
+                          "type": "boolean"
+                        },
+                        "choices": {
+                          "items": {
+                            "enum": [
+                              "xero",
+                              "bize",
+                              "ask"
+                            ],
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "connect_prompt": {
+                          "description": "Xero is connected and nobody has said whether it becomes the default. Saving a choice answers it.",
+                          "type": "boolean"
+                        },
+                        "customer": {
+                          "properties": {
+                            "actions": {
+                              "items": {
+                                "additionalProperties": true,
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "code": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            "link_required": {
+                              "type": "boolean"
+                            },
+                            "message": {
+                              "type": "string"
+                            }
+                          },
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "default": {
+                          "enum": [
+                            "xero",
+                            "bize"
+                          ],
+                          "type": "string"
+                        },
+                        "issue_invoices_in": {
+                          "description": "Where the next invoice is issued; ask means each create must send destination.",
+                          "enum": [
+                            "xero",
+                            "bize",
+                            "ask"
+                          ],
+                          "type": "string"
+                        },
+                        "open_bize_drafts": {
+                          "description": "Biz-E drafts already started; they stay in Biz-E.",
+                          "type": "integer"
+                        },
+                        "preference": {
+                          "description": "The org's choice; null is the default.",
+                          "enum": [
+                            "xero",
+                            "bize",
+                            "ask",
+                            null
+                          ],
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "reason": {
+                          "enum": [
+                            "preference",
+                            "default_connected",
+                            "xero_not_connected"
+                          ],
+                          "type": "string"
+                        },
+                        "xero_connected": {
+                          "type": "boolean"
+                        },
+                        "xero_reconnect_required": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "issue_invoices_in",
+                        "preference",
+                        "default",
+                        "reason",
+                        "xero_connected",
+                        "choices",
+                        "can_change"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "destination"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The destination state after the change."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Choose where new invoices are issued",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.manage",
+          "schema_status": "documented"
         }
       }
     },
@@ -21041,6 +22021,9 @@
                       "null"
                     ]
                   },
+                  "credit_note_prefix": {
+                    "type": "string"
+                  },
                   "default_due_days": {
                     "maximum": 365,
                     "minimum": 0,
@@ -21079,6 +22062,10 @@
                       "string",
                       "null"
                     ]
+                  },
+                  "next_credit_note_number": {
+                    "minimum": 1,
+                    "type": "integer"
                   },
                   "next_number": {
                     "minimum": 1,
@@ -21875,6 +22862,150 @@
           "kind": "record",
           "mcp": false,
           "permission": "sales.invoice.approve",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/crm/invoices/{invoice_id}/credit-notes": {
+      "get": {
+        "description": "Every credit note issued in Biz-E against this Biz-E invoice, drafts and voids included, oldest first.",
+        "operationId": "crm_crm_api_list_invoice_credit_notes",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "invoice_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "credit_notes": {
+                      "items": {
+                        "$ref": "#/components/schemas/BizeCreditNote"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "credit_notes"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The credit notes."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List a Biz-E invoice's credit notes",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "kind": "record",
+          "mcp": false,
+          "permission": "sales.view",
+          "schema_status": "documented"
+        }
+      },
+      "post": {
+        "description": "Draft a credit note against an approved or paid Biz-E invoice (409 otherwise, and for a Xero invoice). Credit can't pass the invoice total less the credit notes already approved against it, and a product can't be credited for more units than the invoice sold (400). A draft counts nowhere. Send an Idempotency-Key header.",
+        "operationId": "crm_crm_api_create_invoice_credit_note",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "invoice_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BizeCreditNoteWrite"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "credit_note": {
+                      "$ref": "#/components/schemas/BizeCreditNote"
+                    }
+                  },
+                  "required": [
+                    "credit_note"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The draft credit note."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Draft a credit note against a Biz-E invoice",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "kind": "record",
+          "mcp": false,
+          "permission": "sales.record",
           "schema_status": "documented"
         }
       }

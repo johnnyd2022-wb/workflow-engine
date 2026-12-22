@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex">
+  <title>Back to the app · biz-e</title>
+  <style>
+    body { margin:0; padding:24px; font:16px/1.5 system-ui,sans-serif; background:#f4f6f5; color:#16211e; }
+    main { margin:10vh auto; max-width:26rem; padding:24px; background:white; border:1px solid #d9e0dd; border-radius:12px; }
+    h1 { margin-top:0; font-size:1.5rem; }
+    a { display:block; padding:14px; border-radius:8px; background:#1d6b58; color:white; text-align:center; text-decoration:none; }
+  </style>
+</head>
+<body><main>
+  <h1>Almost done</h1>
+  <p>Go back to the Biz-E app to finish.</p>
+  <a id="open-app" href="{{ address }}">Open Biz-E</a>
+</main>
+<script nonce="{{ csp_nonce() }}">location.href = document.getElementById('open-app').href;</script>
+</body>
+</html>

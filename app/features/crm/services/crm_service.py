@@ -454,7 +454,17 @@ class CRMService:
         self.db.commit()
         return updated
 
-    def create_customer_invoice(self, contact_id: UUID, org_id: UUID, data: dict) -> dict:
+    def create_customer_invoice(
+        self,
+        contact_id: UUID,
+        org_id: UUID,
+        data: dict,
+        *,
+        request_token: str | None = None,
+        expected_tenant_id: str | None = None,
+    ) -> dict:
+        """``expected_tenant_id``: the Xero organisation this create belongs to. If another one is
+        connected by the time it is sent, nothing is sent (``XeroConnectionChangedError``)."""
         from datetime import date
 
         rows = data.get("line_items") or []
@@ -524,11 +534,12 @@ class CRMService:
             from app.features.crm.services.xero_api_client import XeroAPIClient
             from app.features.xero_sync.services.queue import enqueue_sync_quietly
 
-            created = XeroAPIClient(self.db, org_id).create_invoice(
+            created = XeroAPIClient(self.db, org_id, expected_tenant_id=expected_tenant_id).create_invoice(
                 contact_xero_id=contact.xero_contact_id,
                 invoice_date=invoice_date,
                 due_date=due_date,
                 line_items=line_items,
+                request_token=request_token,
             )
 
             xero_invoice_id = str(getattr(created, "invoice_id", "") or "")

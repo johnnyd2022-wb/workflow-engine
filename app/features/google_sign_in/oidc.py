@@ -6,6 +6,7 @@ from authlib.integrations.flask_client import OAuth
 from flask import current_app, request
 
 from app.features.google_sign_in.service import ISSUERS, GoogleSignInError, validate_verified_claims
+from app.features.phone_app.hand_back import is_state
 
 
 def setup_google_oidc(app, config):
@@ -53,9 +54,9 @@ def google_client():
 
 
 def callback_state() -> str | None:
-    """Read the state created with token_urlsafe(32) on either sign-in surface."""
+    """Read the state created with token_urlsafe(32) on either sign-in surface, marked or not for the phone app."""
     states = request.args.getlist("state")
-    if len(states) != 1 or len(states[0]) != 43 or not states[0].isascii():
+    if len(states) != 1 or not is_state(states[0]):
         return None
     return states[0]
 

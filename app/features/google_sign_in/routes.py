@@ -23,6 +23,7 @@ from app.features.google_sign_in.oidc import callback_state, exchange_verified_i
 from app.features.google_sign_in.service import PROVIDER, GoogleSignInError, assert_account_available, resolve_identity
 from app.features.mcp_oauth.services import pending_authorization
 from app.features.passkeys.routes.pending_login import revoke_pending_login, start_pending_login
+from app.features.phone_app.hand_back import mark_state
 from app.features.session_revocation.services.session_ids import cut_streams, end_user_sessions
 from app.observability import get_logger
 from app.utils.request_validation import InvalidInputError, JsonInput, read_form, read_json
@@ -73,7 +74,7 @@ def _begin(mode, *, user=None, invite_token=None):
     for key in list(session):
         if key.startswith("_state_google_"):
             session.pop(key, None)
-    state = secrets.token_urlsafe(32)
+    state = mark_state(secrets.token_urlsafe(32))
     nonce = secrets.token_urlsafe(32)
     flow = {"mode": mode, "state": state, "nonce": nonce, "created_at": time.time()}
     if user is not None:

@@ -244,11 +244,11 @@ class SalesTraceabilityService:
                     continue
                 for index, line in enumerate(line_items[invoice.id]):
                     existing = lines_of.get((line.xero_line_item_id or f"position:{index + 1}").strip())
-                    if existing and not self._line_stands(line, existing, mappings, strict, outputs):
+                    if existing and not self._line_stands(invoice, line, existing, mappings, strict, outputs):
                         changing.update(a.id for a in existing)
         return self.lock_sale_lines(org_id, changing)
 
-    def _line_stands(self, line, existing, mappings, strict, outputs) -> bool:
+    def _line_stands(self, invoice, line, existing, mappings, strict, outputs) -> bool:
         """``_reconcile_invoice``'s verdict on a line with sale lines: True when it leaves them be."""
         if any(a.tasting_allocation_id for a in existing):
             return True
@@ -256,7 +256,7 @@ class SalesTraceabilityService:
         quantity = _positive_quantity(line.quantity)
         if match is None or quantity is None or match.biz_e_source_output_id is None:
             return True
-        quantity, size = _sold_units(quantity, match, existing)
+        quantity, size = _line_units(invoice, line, quantity, match, existing)
         if any(a.product_mapping_id != match.id for a in existing):
             return False
         if sum((parse_stored_quantity_to_decimal(a.quantity) for a in existing), Decimal("0")) != quantity:
@@ -274,14 +274,28 @@ class SalesTraceabilityService:
         return self._held is None or all(a.id in self._held for a in allocations)
 
     def _reconcile_invoice(
-        self, org_id: UUID, invoice: XeroInvoice, *, sync_job_id: UUID | None = None
+        self,
+        org_id: UUID,
+        invoice: XeroInvoice,
+        *,
+        sync_job_id: UUID | None = None,
+        only: frozenset[str] | None = None,
     ) -> dict[str, int]:
+        """Match the invoice's lines to batches. With ``only``, just those lines are matched, reversed
+        or counted, and every other line's stock stays exactly as it is: a Biz-E edit passes the lines
+        whose product or quantity it changed, so an edit never moves another line's stock, whatever
+        changed around the sale since (go-live, free stock, pack size) (!852 review)."""
         line_items = (
             self.db.query(XeroInvoiceLineItem)
             .filter(XeroInvoiceLineItem.org_id == org_id, XeroInvoiceLineItem.invoice_id == invoice.id)
             .order_by(XeroInvoiceLineItem.created_at.asc(), XeroInvoiceLineItem.id.asc())
             .all()
         )
+        keys = [(line.xero_line_item_id or f"position:{index + 1}").strip() for index, line in enumerate(line_items)]
+        if only is not None:
+            picked = [(key, line) for key, line in zip(keys, line_items, strict=True) if key in only]
+            keys = [key for key, _line in picked]
+            line_items = [line for _key, line in picked]
         active_sale = (invoice.invoice_type or "").upper() == _SALE_INVOICE_TYPE and (
             invoice.status or ""
         ).upper() in _SALE_STATUSES
@@ -298,7 +312,13 @@ class SalesTraceabilityService:
         # made before the go-live date was set is undone.
         go_live = self._go_live_date(org_id)
         if go_live is not None and invoice.date is not None and invoice.date < go_live:
-            restored = self._reverse_invoice_allocations(org_id, invoice.xero_invoice_id)
+            if only is None:
+                restored = self._reverse_invoice_allocations(org_id, invoice.xero_invoice_id)
+            else:
+                restored = sum(
+                    self._reverse_allocations(self._line_allocations(org_id, invoice.xero_invoice_id, key))
+                    for key in keys
+                )
             summary = {"before_go_live": len(line_items)}
             if restored is None:
                 summary["deferred"] = 1
@@ -322,8 +342,7 @@ class SalesTraceabilityService:
             else None
         )
         summary = defaultdict(int)
-        for index, line in enumerate(line_items):
-            line_key = (line.xero_line_item_id or f"position:{index + 1}").strip()
+        for line_key, line in zip(keys, line_items, strict=True):
             match = self._find_mapping(line, mappings, strict)
             existing = self._line_allocations(org_id, invoice.xero_invoice_id, line_key)
             if any(a.tasting_allocation_id for a in existing):
@@ -344,7 +363,7 @@ class SalesTraceabilityService:
                 continue
             # Plan 1.2: a "Case of 6" line takes 6 stock units per quantity, at the size its sale
             # was matched at while Xero's quantity is unchanged (wb XERO-PACK-SIZE-RESYNC).
-            quantity, size = _sold_units(quantity, match, existing)
+            quantity, size = _line_units(invoice, line, quantity, match, existing)
             if match.biz_e_source_output_id is None:
                 # NAMEID-FIFO: a mapping that names a product but not its workflow output can't
                 # say whose stock to take. Never guess by name: the line waits in review (reason
@@ -580,7 +599,8 @@ class SalesTraceabilityService:
         quantity = _positive_quantity(line.quantity)
         if quantity is None:
             raise ValueError("This line has no quantity")
-        needed, _size = _sold_units(quantity, match, self._line_allocations(org_id, invoice_id, line_key))
+        existing = self._line_allocations(org_id, invoice_id, line_key)
+        needed, _size = _line_units(invoice, line, quantity, match, existing)
         return invoice, line, match, needed
 
     def confirm_line(self, org_id: UUID, invoice_id: str, line_key: str) -> int:
@@ -888,7 +908,13 @@ class SalesTraceabilityService:
                 quantity = _positive_quantity(line.quantity)
                 existing = allocated.get((invoice.xero_invoice_id, line_key))
                 conflict = self._returned_conflict_row(
-                    with_returns.get((invoice.xero_invoice_id, line_key)), returned, match, quantity, strategy
+                    invoice,
+                    line,
+                    with_returns.get((invoice.xero_invoice_id, line_key)),
+                    returned,
+                    match,
+                    quantity,
+                    strategy,
                 )
                 if conflict is not None:
                     # Held by the sync (wb XERO-EDIT-AFTER-RETURN): listed by what is wrong, not by
@@ -916,7 +942,8 @@ class SalesTraceabilityService:
                     # allocation for only part of an otherwise valid line is a gap.
                     if match is None or quantity is None:
                         continue
-                    needed, _size = _sold_units(quantity, match, allocation_rows[(invoice.xero_invoice_id, line_key)])
+                    sold = allocation_rows[(invoice.xero_invoice_id, line_key)]
+                    needed, _size = _line_units(invoice, line, quantity, match, sold)
                     if existing == needed:
                         continue
                     rows.append(
@@ -963,11 +990,11 @@ class SalesTraceabilityService:
                 available = Decimal("0")
                 if match is not None and match.biz_e_source_output_id is None:
                     product_name = match.biz_e_product_name
-                    needed = quantity * int(match.units_per_line or 1)
+                    needed, _size = _line_units(invoice, line, quantity, match, [])
                     reason = "needs_product"
                 elif match is not None:
                     product_name = match.biz_e_product_name
-                    needed = quantity * int(match.units_per_line or 1)
+                    needed, _size = _line_units(invoice, line, quantity, match, [])
                     stock_key = match.biz_e_source_output_id
                     if stock_key not in stock_cache:
                         available = Decimal("0")
@@ -1043,11 +1070,11 @@ class SalesTraceabilityService:
         returned = self._returned_by_allocation(org_id, [a for group in by_line.values() for a in group])
         return by_line, returned
 
-    def _returned_conflict_row(self, existing, returned, match, quantity, strategy) -> dict | None:
+    def _returned_conflict_row(self, invoice, line, existing, returned, match, quantity, strategy) -> dict | None:
         """The matching-queue fields for a line the sync holds because of its returns, or None."""
         if not existing or match is None or quantity is None or match.biz_e_source_output_id is None:
             return None
-        needed, _size = _sold_units(quantity, match, existing)
+        needed, _size = _line_units(invoice, line, quantity, match, existing)
         if self._matches_existing(existing, match, needed):
             return None
         kind = self._return_conflict(existing, match, needed, strategy, returned)
@@ -1127,7 +1154,7 @@ class SalesTraceabilityService:
                         "description": line.description,
                         "product_name": match.biz_e_product_name,
                         **_product_ref(match),
-                        "quantity": f"{(quantity * int(match.units_per_line or 1)).normalize():f}",
+                        "quantity": f"{_line_units(inv, line, quantity, match, [])[0].normalize():f}",
                     }
                 )
                 if len(out) >= limit:
@@ -1446,6 +1473,20 @@ def _is_presold(db, org_id: UUID, item_id: UUID, invoice_date: date | None) -> b
     item = _own_row(db, InventoryItem, org_id, item_id)
     made = _made_on(db, item) if item is not None else None
     return made is not None and made > invoice_date
+
+
+def _line_units(
+    invoice: XeroInvoice, line: XeroInvoiceLineItem, quantity: Decimal, match: ProductMapping, existing
+) -> tuple[Decimal, int]:
+    """Stock units ``line`` takes, and the pack size that makes them.
+
+    A Biz-E invoice line records its pack size when the invoice is approved (and again only when an
+    edit matches its sale afresh), so it is always matched at that size (!852 review), even where its
+    quantity changed. Any other line follows its sale lines (``_sold_units``)."""
+    if invoice.source == "bize" and line.units_per_line is not None:
+        size = int(line.units_per_line)
+        return quantity * size, size
+    return _sold_units(quantity, match, existing)
 
 
 def _kept(existing, returned: dict) -> Decimal:

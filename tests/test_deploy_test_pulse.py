@@ -217,7 +217,7 @@ def test_a_listening_pulse_with_a_long_log_is_still_seen_as_listening(tmp_path):
     assert "not listening" not in out.stderr
 
 
-_BUILD_OF = {"pulse": "services/pulse/Dockerfile", "app": "--target test"}  # a `docker build` argument naming it
+_BUILD_OF = {"pulse": "services/pulse/Dockerfile", "app": "--target app"}  # a `docker build` argument naming it
 
 
 def _build_publish(tmp_path, fail_build_of):
@@ -247,6 +247,7 @@ def _build_publish(tmp_path, fail_build_of):
         "CI_REGISTRY_USER": "ci",
         "CI_REGISTRY_PASSWORD": "pw",
         "CI_REGISTRY_IMAGE": "registry.example/we",
+        "CI_COMMIT_SHA": "abcdef",
         "CI_COMMIT_SHORT_SHA": "abc",
     }
     out = subprocess.run(["bash", "-c", script], cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)

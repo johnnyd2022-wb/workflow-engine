@@ -19,8 +19,15 @@ stages:
 .rules:
   - &if_mr
     if: $CI_MERGE_REQUEST_IID
+  # main starts this file twice (docs/main-fast-lane.md): once to test what changed and deploy, and then,
+  # with BIZE_LANE=tests, only for the jobs that take long: the full suite and the performance baseline.
   - &if_main
-    if: $CI_COMMIT_REF_NAME == $CI_DEFAULT_BRANCH && $CI_MERGE_REQUEST_IID == null
+    if: $CI_COMMIT_REF_NAME == $CI_DEFAULT_BRANCH && $CI_MERGE_REQUEST_IID == null && $BIZE_LANE != "tests"
+  - &if_main_tests
+    if: $CI_COMMIT_REF_NAME == $CI_DEFAULT_BRANCH && $CI_MERGE_REQUEST_IID == null && $BIZE_LANE == "tests"
+  - &tests_lane_never
+    if: $BIZE_LANE == "tests"
+    when: never
   - &if_schedule
     if: $BIZE_PIPELINE_SOURCE == "schedule"
   - &nightly_never
@@ -75,6 +82,7 @@ sast:
 # child, not the parent, so its ~8 cores count against the one-pipeline-at-a-time lock.
 semgrep-sast:
   rules:
+    - *tests_lane_never
     - if: $SAST_DISABLED == "true" || $SAST_DISABLED == "1"
       when: never
     - if: $CI_MERGE_REQUEST_IID
@@ -93,6 +101,7 @@ lockfile_consistency:
   rules:
     - *nightly_never
     - *if_mr
+    - *tests_lane_never
     - *if_schedule
   allow_failure: true
 
@@ -116,6 +125,7 @@ renovate:
     - renovate
   rules:
     - *nightly_never
+    - *tests_lane_never
     - *if_schedule
   allow_failure: true
 
@@ -246,6 +256,7 @@ pulse_go:
     # A child pipeline has no push event of its own, so `changes:` needs an explicit base. On main
     # that is the parent's before-SHA (forwarded as BIZE_COMMIT_BEFORE_SHA); with none (a new ref or
     # a schedule) the job runs rather than being silently skipped.
+    - *tests_lane_never
     - if: $CI_COMMIT_REF_NAME == $CI_DEFAULT_BRANCH && $CI_MERGE_REQUEST_IID == null && $BIZE_COMMIT_BEFORE_SHA =~ /^[0-9a-f]{40}$/ && $BIZE_COMMIT_BEFORE_SHA != "0000000000000000000000000000000000000000"
       changes:
         compare_to: $BIZE_COMMIT_BEFORE_SHA
@@ -388,14 +399,14 @@ relevant_tests:
         echo "Test impact analysis: no recorded test executes the changed code."
         exit 0
       fi
-    - |
+    - &targets_database |
       if python3 scripts/select_relevant_tests.py --targets-file /tmp/relevant-pytest-targets --needs-database; then
         test -n "${CI_PREBUILT:-}" || apt-get update -o Acquire::AllowInsecureRepositories=true -qq
         test -n "${CI_PREBUILT:-}" || apt-get install -y -qq postgresql-client curl openssl ca-certificates
         chmod +x ci/*.sh
         ./ci/setup_database.sh
       fi
-    - |
+    - &targets_node |
       if python3 scripts/select_relevant_tests.py --targets-file /tmp/relevant-pytest-targets --needs-node; then
         test -n "${CI_PREBUILT:-}" || apt-get update -o Acquire::AllowInsecureRepositories=true -qq
         test -n "${CI_PREBUILT:-}" || apt-get install -y -qq curl ca-certificates
@@ -403,7 +414,7 @@ relevant_tests:
         test -n "${CI_PREBUILT:-}" || apt-get install -y -qq nodejs
       fi
   script:
-    - |
+    - &targets_browser |
       if python3 scripts/select_relevant_tests.py --targets-file /tmp/relevant-pytest-targets --needs-browser; then
         for attempt in 1 2 3; do
           uv run playwright install $(test -n "${CI_PREBUILT:-}" || echo --with-deps) chromium && break
@@ -411,7 +422,7 @@ relevant_tests:
           sleep "$((attempt * 15))"
         done
       fi
-    - |
+    - &targets_server |
       if python3 scripts/select_relevant_tests.py --targets-file /tmp/relevant-pytest-targets --needs-server; then
         # Share the isolated signing key with pytest too: browser expiry tests
         # sign stale sessions which the separately started server must accept.
@@ -420,7 +431,7 @@ relevant_tests:
         export BACKUP_CODE_ENCRYPTION_KEY="${BACKUP_CODE_ENCRYPTION_KEY:-$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')}"
         ./ci/setup_server.sh
       fi
-    - |
+    - &targets_run |
       # One target per line; @file keeps parametrised test IDs with spaces intact. Do not split on
       # spaces here: tia.py writes node IDs such as "...[wildflower-Whistlebird Gin 44% - ...]".
       sed '/^$/d' < /tmp/relevant-pytest-targets > /tmp/pytest-args
@@ -577,7 +588,7 @@ perf_baseline:
   allow_failure: true
   rules:
     - *nightly_advisory
-    - *if_main
+    - *if_main_tests
 
 # A broad relevant_tests fallback intentionally skips E2E. Keep Tastings' subscribed
 # stock/calendar/performance journeys blocking even when this feature changes shared
@@ -733,8 +744,9 @@ nightly_unit:
     - if: $BIZE_PIPELINE_SOURCE == "schedule" && $E2E_NIGHTLY == "1"
   allow_failure: true
 
-# The exhaustive suite is the post-merge release gate. It runs before the build/deploy
-# stages on main; merge requests run selected regressions and browser smoke above.
+# The exhaustive suite. On main it runs right after the deploy to test, in its own queue: main is only green, and
+# production can only be deployed (scripts/check_main_tested.py), once it has passed. Merge requests run
+# selected regressions and browser smoke above.
 unit_tests:
   stage: test
   image: $CI_REGISTRY_IMAGE/ci:$CI_IMAGE_TAG
@@ -775,26 +787,53 @@ unit_tests:
     # ENVIRONMENT=test their conftest intentionally skips, so this complete Python
     # suite does not download Chromium or start an unused local server.
   script:
-    # The full suite stays the release gate, on 6 workers with a cloned test database each
-    # (tests/xdist_db.py). It also records which lines each test executes (coverage contexts +
-    # scripts/tia_probe.py) so MR pipelines can run only affected tests.
-    # Recording never blocks: the job's result is pytest's alone.
-    - >
-      ENVIRONMENT=test PYTHONPATH=scripts TIA_PROBE_OUT=tia-probe.json
-      uv run pytest tests/ -v -n 6 -p tia_probe
-      --cov --cov-config=ci/tia.coveragerc --cov-context=test --cov-report=
-      || PYTEST_STATUS=$?
-    - >
-      uv run python scripts/tia.py record --coverage .coverage --probe tia-probe.json
-      --sha "$CI_COMMIT_SHA" --ref "$CI_COMMIT_REF_NAME" --pipeline-id "$CI_PIPELINE_ID"
-      || echo "tia: recording failed; selection keeps using the previous run"
-    # Accuracy check: did any MR merged since the last run skip a test that fails here?
-    - >
-      uv run python scripts/tia.py escapes
-      || echo "tia: selection escapes above (see docs/test-impact-analysis.md)"
-    - exit "${PYTEST_STATUS:-0}"
+    - |
+      # The first lane runs everything itself when a change can affect everything.
+      if uv run python scripts/main_lane.py passed --sha "$CI_COMMIT_SHA"; then exit 0; fi
+    # On 6 workers with a cloned test database each (tests/xdist_db.py). It also records which lines each
+    # test executes (coverage contexts + scripts/tia_probe.py), so MR pipelines and main's first lane can run
+    # only affected tests, and whether this commit passed. Recording never blocks: the job's result is
+    # pytest's alone.
+    - &full_suite |
+      if [ -z "${TARGETED:-}" ]; then
+        ENVIRONMENT=test PYTHONPATH=scripts TIA_PROBE_OUT=tia-probe.json \
+          uv run pytest tests/ -v -n 6 -p tia_probe \
+          --cov --cov-config=ci/tia.coveragerc --cov-context=test --cov-report= \
+          || PYTEST_STATUS=$?
+        uv run python scripts/tia.py record --coverage .coverage --probe tia-probe.json \
+          --sha "$CI_COMMIT_SHA" --ref "$CI_COMMIT_REF_NAME" --pipeline-id "$CI_PIPELINE_ID" \
+          --exit-status "${PYTEST_STATUS:-0}" \
+          || echo "tia: recording failed; selection keeps using the previous run"
+        # Accuracy check: did any MR merged since the last run skip a test that fails here?
+        uv run python scripts/tia.py escapes \
+          || echo "tia: selection escapes above (see docs/test-impact-analysis.md)"
+        exit "${PYTEST_STATUS:-0}"
+      fi
   rules:
     - *nightly_never # nightly_unit runs the same tests there
+    - *if_main_tests
+  allow_failure: false
+
+# What main runs before it builds and deploys: the tests affected by everything since the last commit that
+# passed the full suite, or the full suite itself (scripts/main_lane.py says which, and why).
+affected_tests:
+  extends: relevant_tests
+  before_script:
+    - *install_uv
+    - uv sync --extra dev --extra mcp
+    - uv run python scripts/main_lane.py targets --head "$CI_COMMIT_SHA" --out /tmp/relevant-pytest-targets
+    - if [ ! -s /tmp/relevant-pytest-targets ]; then echo "No test is affected."; exit 0; fi
+    - *targets_database
+    - *targets_node
+  script:
+    - if [ "$(cat /tmp/relevant-pytest-targets)" != "tests/" ]; then TARGETED=1; fi
+    # The full suite, recorded, so the second lane does not run it again. Ends the job.
+    - *full_suite
+    - *targets_browser
+    - *targets_server
+    - *targets_run
+  rules:
+    - *nightly_never
     - *if_main
   allow_failure: false
 
@@ -1059,6 +1098,24 @@ migration_reversibility:
 docker_build_publish:
   stage: build
   interruptible: false
+  # Every blocking job, by name, so the slow advisory scans (semgrep-sast) don't hold up the deploy.
+  # tests/test_ci_main_lanes.py fails when a new blocking job is missing here.
+  needs:
+    - ruff
+    - backend_size
+    - cache_graph
+    - data_stores
+    - feature_index_routes
+    - openapi_current
+    - affected_tests
+    - semgrep
+    - semgrep_observability
+    - semgrep_learned_rules
+    - gitleaks
+    - uv_audit
+    - migration_reversibility
+    - job: pulse_go # only when services/pulse changed
+      optional: true
   # The existing host-Docker shell runner also owns the downstream test deployment.
   # The ordinary Docker executor is unprivileged and cannot start docker:dind.
   tags:
@@ -1077,18 +1134,16 @@ docker_build_publish:
       export DOCKER_CONFIG="$CI_DOCKER_CONFIG_DIR"
       trap 'rm -rf -- "$CI_DOCKER_CONFIG_DIR"' EXIT
       printf '%s' "$CI_REGISTRY_PASSWORD" | docker login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
-      docker build --target test -f Dockerfile.multi -t "$CI_REGISTRY_IMAGE/app:test-$CI_COMMIT_SHORT_SHA" .
+      # One app image and one MCP image, for test and for production. promote_test_stable gives them their
+      # production tags once they have passed on test; scripts/run_prod.sh checks the commit label.
+      COMMIT_LABEL="org.opencontainers.image.revision=$CI_COMMIT_SHA"
+      docker build --target app --label "$COMMIT_LABEL" -f Dockerfile.multi \
+        -t "$CI_REGISTRY_IMAGE/app:test-$CI_COMMIT_SHORT_SHA" .
       docker push "$CI_REGISTRY_IMAGE/app:test-$CI_COMMIT_SHORT_SHA"
-      docker build --target production -f Dockerfile.multi -t "$CI_REGISTRY_IMAGE/app:prod-$CI_COMMIT_SHORT_SHA" .
-      docker push "$CI_REGISTRY_IMAGE/app:prod-$CI_COMMIT_SHORT_SHA"
-      # The public MCP server (8.2d): one target, so test and prod run the same bytes under two tags.
-      docker build --target mcp -f Dockerfile.multi \
-        -t "$CI_REGISTRY_IMAGE/mcp:test-$CI_COMMIT_SHORT_SHA" \
-        -t "$CI_REGISTRY_IMAGE/mcp:prod-$CI_COMMIT_SHORT_SHA" .
+      docker build --target mcp --label "$COMMIT_LABEL" -f Dockerfile.multi \
+        -t "$CI_REGISTRY_IMAGE/mcp:test-$CI_COMMIT_SHORT_SHA" .
       docker push "$CI_REGISTRY_IMAGE/mcp:test-$CI_COMMIT_SHORT_SHA"
-      docker push "$CI_REGISTRY_IMAGE/mcp:prod-$CI_COMMIT_SHORT_SHA"
-      # Pulse, the real-time service (services/pulse/README.md): its own Go image, one build under two tags like
-      # MCP. deploy_test starts pulse-test from the test tag; nothing deploys the prod tag yet.
+      # Pulse, the real-time service (services/pulse/README.md): its own Go image, one build under two tags. deploy_test starts pulse-test from the test tag; nothing deploys the prod tag yet.
       # Optional like pulse-test itself: a failed Pulse build or push (a Go or gcr.io base-image outage, a broken
       # Dockerfile) must not stop the app deploying. deploy_test then fails to pull it and leaves pulse-test as it is.
       if docker build -f services/pulse/Dockerfile \
@@ -1219,6 +1274,7 @@ cd_e2e:
   script:
     - |
       set -euo pipefail
+      ci/assert_on_test.sh "$CI_REGISTRY_IMAGE" "$CI_COMMIT_SHORT_SHA"
       CD_E2E_CONTAINER="workflow-cd-e2e-${CI_JOB_ID}"
       # Not --network host: Chromium aborts in-flight requests with net::ERR_NETWORK_CHANGED
       # whenever another job on this Docker engine creates or removes a network, because with
@@ -1252,6 +1308,8 @@ cd_e2e:
           uv run playwright install --with-deps chromium
           uv run pytest -p no:cacheprovider tests/e2e/test_smoke.py tests/e2e/test_mcp_smoke.py -v
         '
+      # Still the same ones: nothing was deployed or rolled back while the browser was looking.
+      ci/assert_on_test.sh "$CI_REGISTRY_IMAGE" "$CI_COMMIT_SHORT_SHA"
   needs: ["deploy_test"]
   rules:
     - *nightly_never
@@ -1269,9 +1327,17 @@ promote_test_stable:
   image: docker:27
   script:
     - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
-    - docker pull "$CI_REGISTRY_IMAGE/app:test-$CI_COMMIT_SHORT_SHA"
+    - ci/assert_on_test.sh "$CI_REGISTRY_IMAGE" "$CI_COMMIT_SHORT_SHA"
     - docker tag "$CI_REGISTRY_IMAGE/app:test-$CI_COMMIT_SHORT_SHA" "$CI_REGISTRY_IMAGE/app:test-stable"
     - docker push "$CI_REGISTRY_IMAGE/app:test-stable"
+    # The images that were just deployed to test and opened in a browser become the ones production may run. No
+    # other job makes a prod- tag for them, and scripts/run_prod.sh also needs the full suite to have passed.
+    - |
+      set -eu
+      for image in app mcp; do
+        docker tag "$CI_REGISTRY_IMAGE/$image:test-$CI_COMMIT_SHORT_SHA" "$CI_REGISTRY_IMAGE/$image:prod-$CI_COMMIT_SHORT_SHA"
+        docker push "$CI_REGISTRY_IMAGE/$image:prod-$CI_COMMIT_SHORT_SHA"
+      done
   needs: ["cd_e2e"]
   rules:
     - *nightly_never
@@ -1298,6 +1364,7 @@ rollback_test_on_failure:
   needs: ["cd_e2e"]
   rules:
     - *nightly_never
+    - *tests_lane_never
     - if: $CI_COMMIT_REF_NAME == $CI_DEFAULT_BRANCH && $CI_MERGE_REQUEST_IID == null
       when: on_failure
   tags:
