@@ -1159,7 +1159,14 @@ def get_matching_candidates():
     if output_id is None:
         return jsonify({"error": "source_output_id is required"}), 400
     try:
-        batches = _traceability().lot_candidates(UUID(g.org_id), output_id, site_id=request.args.get("site_id"))
+        # For one sale line, its batches also offer the units choosing again frees (Change batch).
+        batches = _traceability().lot_candidates(
+            UUID(g.org_id),
+            output_id,
+            site_id=request.args.get("site_id"),
+            invoice_id=(request.args.get("invoice_id") or "").strip() or None,
+            line_key=(request.args.get("line_key") or "").strip() or None,
+        )
     except ValueError as error:
         db_session.rollback()
         return jsonify({"error": str(error)}), 400

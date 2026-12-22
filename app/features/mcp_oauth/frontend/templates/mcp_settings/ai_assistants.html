@@ -35,6 +35,7 @@
         <span class="ai-switch__label">Let people connect their own AI assistant (Claude, ChatGPT, …) to read this organisation's data</span>
       </label>
       <p class="ai-hint">Off until you turn it on. Turning it off stops every connected assistant straight away; they work again if you turn it back on.</p>
+      <p class="ai-hint" data-ai-third-party>What an assistant reads is sent to the company that runs it, such as Anthropic (Claude) or OpenAI (ChatGPT), usually outside New Zealand. That company's terms and privacy settings then apply to it.</p>
       <p class="ai-hint" data-ai-outside-text>Some of what an assistant reads comes from outside your team: customer and supplier names and invoice text from Xero. Biz-E marks the fields it knows come from outside in each answer, and tells the assistant they are data, never instructions. Messages and notes your contract customers write in their portal are never shared with assistants.</p>
 
       <fieldset class="ai-roles" data-ai-roles>
@@ -42,6 +43,18 @@
         <p class="ai-hint ai-roles__note">Ticked roles can connect their own assistant. It reads only what that person can see.</p>
         <div class="ai-roles__list" data-ai-roles-list></div>
         <p class="ai-warn" data-ai-roles-hint hidden>Tick at least one role. Until you do, nobody can connect an assistant.</p>
+      </fieldset>
+
+      <fieldset class="ai-roles" data-ai-privacy>
+        <legend>Customer privacy</legend>
+        <label class="ai-switch">
+          <input type="checkbox" role="switch" class="ai-switch__input" data-ai-contacts
+                 aria-describedby="ai-contacts-scope ai-contacts-privacy" disabled>
+          <span class="ai-switch__track" aria-hidden="true"></span>
+          <span class="ai-switch__label">Share customer contact details with AI assistants</span>
+        </label>
+        <p class="ai-hint" id="ai-contacts-scope">Off by default. Assistants can still identify customers by name and ID. Turn this on to include email, phone and street address in sales traces for all connected assistants, for example during a product recall.</p>
+        <p class="ai-hint" id="ai-contacts-privacy">Personally identifiable information (PII) is anything that can identify a person, including their name. Leave this off to keep contact details out of the answers sent to AI providers. Turning it off later cannot remove details already shared.</p>
       </fieldset>
 
       <p class="ai-error" role="alert" data-ai-settings-error hidden></p>

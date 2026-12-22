@@ -24,8 +24,13 @@ stages:
   - &if_schedule
     if: $BIZE_PIPELINE_SOURCE == "schedule"
   - &nightly_never
-    if: $E2E_NIGHTLY == "1"
+    if: $BIZE_PIPELINE_SOURCE == "schedule" && $E2E_NIGHTLY == "1"
     when: never
+  # Before *if_main in every main job the nightly also runs. main_green reads the schedule pipeline as
+  # main's, so nothing in it may block: the push pipeline already gated this commit.
+  - &nightly_advisory
+    if: $BIZE_PIPELINE_SOURCE == "schedule" && $E2E_NIGHTLY == "1"
+    allow_failure: true
 
 # Each step is skipped when the pre-built image already provides it (CI_PREBUILT is set
 # inside that image), and still works on a bare python image.
@@ -128,6 +133,7 @@ ruff:
     - uv run ruff format --check app/ bize_mcp/
   rules:
     - *if_mr
+    - *nightly_advisory
     - *if_main
   allow_failure: false
 
@@ -150,6 +156,7 @@ backend_size:
       python3 scripts/check_backend_size.py --base "$BASE_REF" --head "$CI_COMMIT_SHA"
   rules:
     - *if_mr
+    - *nightly_advisory
     - *if_main
   allow_failure: false
 
@@ -183,6 +190,7 @@ cache_graph:
       - cache-graph.dot
   rules:
     - *if_mr
+    - *nightly_advisory
     - *if_main
   allow_failure: false
 
@@ -222,8 +230,8 @@ pulse_go:
       - .cache/pulse/pulse-ci
     expire_in: 1 day
   rules:
-    - if: $E2E_NIGHTLY == "1"
-      when: never
+    # nightly_e2e needs the binary.
+    - *nightly_advisory
     - if: $CI_MERGE_REQUEST_IID
       changes:
         compare_to: $CI_MERGE_REQUEST_DIFF_BASE_SHA
@@ -266,6 +274,7 @@ ci_image_current:
     - python3 scripts/ci_image_tag.py --check
   rules:
     - *if_mr
+    - *nightly_advisory
     - *if_main
   allow_failure: true
 
@@ -287,6 +296,7 @@ data_stores:
     - python3 scripts/agent_launch.py --check
   rules:
     - *if_mr
+    - *nightly_advisory
     - *if_main
   allow_failure: false
 
@@ -303,6 +313,7 @@ feature_index_routes:
     - uv run python scripts/check_feature_index_routes.py
   rules:
     - *if_mr
+    - *nightly_advisory
     - *if_main
   allow_failure: false
 
@@ -321,6 +332,7 @@ openapi_current:
     - uv run python scripts/check_openapi.py
   rules:
     - *if_mr
+    - *nightly_advisory
     - *if_main
   allow_failure: false
 
@@ -404,6 +416,8 @@ relevant_tests:
         # Share the isolated signing key with pytest too: browser expiry tests
         # sign stale sessions which the separately started server must accept.
         export FLASK_SECRET_KEY="${FLASK_SECRET_KEY:-$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')}"
+        export XERO_TOKEN_ENCRYPTION_KEY="${XERO_TOKEN_ENCRYPTION_KEY:-$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')}"
+        export BACKUP_CODE_ENCRYPTION_KEY="${BACKUP_CODE_ENCRYPTION_KEY:-$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')}"
         ./ci/setup_server.sh
       fi
     - |
@@ -548,6 +562,7 @@ perf_baseline:
   # red main: main_green would otherwise hold every MR until someone fixed it.
   allow_failure: true
   rules:
+    - *nightly_advisory
     - *if_main
 
 # A broad relevant_tests fallback intentionally skips E2E. Keep Tastings' subscribed
@@ -646,10 +661,12 @@ pulse_e2e:
         - ci/pipeline.yml
   allow_failure: false
 
-# Nightly: every E2E file against main, not just the ones a diff touches. relevant_tests
-# only runs an E2E file when its inputs change and main's cd_e2e runs only the smoke file,
-# so the other ~75 files could rot unseen until an unrelated MR touched them and went red
-# (.agents/reports/ci/pipeline-health-2026-11.md). Started by the "nightly-e2e" pipeline
+# Nightly: every test in the repo against main, with nothing skipped. relevant_tests only runs an
+# E2E file when its inputs change, main's cd_e2e runs only the smoke files, and unit_tests skips
+# what needs a browser, a running server or ripgrep, so those could rot unseen until an unrelated
+# MR touched them and went red (.agents/reports/ci/pipeline-health-2026-11.md). These jobs provide
+# every dependency, and `-p forbid_skips` (scripts/forbid_skips.py) fails them on any skip.
+# `-m ""` lifts pyproject's "not quarantined" filter. Started by the "nightly-e2e" pipeline
 # schedule (variable E2E_NIGHTLY=1); the deploy chain opts out of that pipeline above.
 # allow_failure for now: the schedule pipeline is main's head pipeline while it runs, so a red
 # one would make main_green block every MR on tests nobody has run in weeks. Flip to false
@@ -657,8 +674,47 @@ pulse_e2e:
 nightly_e2e:
   extends: mr_e2e
   timeout: 2h
+  needs:
+    - job: pulse_go
+      artifacts: true
+  variables:
+    PULSE_BINARY: $CI_PROJECT_DIR/.cache/pulse/pulse-ci
+    PULSE_E2E_REQUIRED: "1"
+    E2E_ALLOW_TEST_INPROCESS: "1"
+    PYTHONPATH: scripts
   script:
-    - E2E_ALLOW_TEST_INPROCESS=1 ENVIRONMENT=test uv run pytest tests/e2e/ -v -p no:cacheprovider
+    - uv sync --extra dev --extra mcp # test_mcp_smoke.py starts its own MCP server
+    - >
+      uv run pytest tests/e2e/ -v -n 4 -m "" -p no:cacheprovider -p forbid_skips
+      --ignore=tests/e2e/test_page_load_audit.py || STATUS=$?
+    # On its own: PAGE_LOAD_AUDIT=1 also makes other E2E files measure as they go. One sample shows every page loads.
+    - >
+      PAGE_LOAD_AUDIT=1 PAGE_LOAD_SAMPLES=1 PAGE_LOAD_LABEL=nightly
+      uv run pytest tests/e2e/test_page_load_audit.py -v -m "" -p no:cacheprovider -p forbid_skips || STATUS=$?
+    - exit "${STATUS:-0}"
+  rules:
+    - if: $BIZE_PIPELINE_SOURCE == "schedule" && $E2E_NIGHTLY == "1"
+  allow_failure: true
+
+# The rest of the nightly: everything outside tests/e2e/, with the
+# tests kept beside scripts/ and terraform/. Replaces unit_tests in that pipeline.
+nightly_unit:
+  extends: unit_tests
+  script:
+    # tests/test_findings_index.py; not in the CI image, so checked for rather than guarded by CI_PREBUILT.
+    - command -v rg || { apt-get update -qq; command -v rg || apt-get install -y -qq ripgrep; }
+    - >
+      PYTHONPATH=scripts uv run pytest tests/ scripts/tests/ terraform/tests/ -v -n 6 -m "" -p forbid_skips --ignore=tests/e2e
+      --ignore=tests/test_2fa_totp_optimized.py --ignore=tests/test_login_2fa_flow.py || STATUS=$?
+    # The live_server files drive a running app over HTTPS. Not on workers: the server has one database.
+    - ./ci/setup_server.sh
+    - >
+      PYTHONPATH=scripts uv run pytest tests/test_2fa_totp_optimized.py tests/test_login_2fa_flow.py
+      -v -m "" -p forbid_skips || STATUS=$?
+    - exit "${STATUS:-0}"
+  after_script:
+    - ./ci/cleanup_server.sh
+    - sh ci/factory_event.sh || true
   rules:
     - if: $BIZE_PIPELINE_SOURCE == "schedule" && $E2E_NIGHTLY == "1"
   allow_failure: true
@@ -724,6 +780,7 @@ unit_tests:
       || echo "tia: selection escapes above (see docs/test-impact-analysis.md)"
     - exit "${PYTEST_STATUS:-0}"
   rules:
+    - *nightly_never # nightly_unit runs the same tests there
     - *if_main
   allow_failure: false
 
@@ -738,6 +795,7 @@ semgrep:
     - semgrep --config .semgrep/rules/ app/ bize_mcp/ --include="*.py" --include="*.js" --error
   rules:
     - *if_mr
+    - *nightly_advisory
     - *if_main
   allow_failure: false
 
@@ -749,6 +807,7 @@ semgrep_observability:
     - semgrep --config .semgrep/rules/observability.yml app/ --include="*.py" --severity ERROR --error
   rules:
     - *if_mr
+    - *nightly_advisory
     - *if_main
   allow_failure: false
 
@@ -756,8 +815,8 @@ semgrep_observability:
 # prove it fires on its vulnerable fixture and stays silent on the fixed one. An untested
 # learned rule is decorative — green in the config while catching nothing. This gate makes
 # "write the rule, prove it catches the bug" (security-audit §3) mechanical, not a promise.
-# Since PERF-SQLPROF-SEMGREP it also proves the Python rules in .semgrep/rules/performance.yml
-# and the advisory rules in .semgrep/advisory/ (TESTED_RULE_FILES in the script): two of the
+# Since PERF-SQLPROF-SEMGREP it also proves the rules in .semgrep/rules/performance.yml (Python and
+# JavaScript) and the advisory rules in .semgrep/advisory/ (TESTED_RULE_FILES in the script): two of the
 # performance rules had silently gone to zero findings before anyone noticed.
 # The semgrep image is pinned here and in the two jobs above: a new semgrep release can
 # change what a rule matches, and `latest` would change the gate under everyone at once.
@@ -769,6 +828,7 @@ semgrep_learned_rules:
     - python3 scripts/rule_candidates.py verify
   rules:
     - *if_mr
+    - *nightly_advisory
     - *if_main
   allow_failure: false
 
@@ -785,6 +845,7 @@ semgrep_perf_advisory:
     - semgrep --config .semgrep/advisory/ app/ bize_mcp/ --include="*.py"
   rules:
     - *if_mr
+    - *nightly_advisory
     - *if_main
   allow_failure: true
 
@@ -816,6 +877,7 @@ gitleaks:
       gitleaks detect --source . --no-banner --log-opts="$RANGE"
   rules:
     - *if_mr
+    - *nightly_advisory
     - *if_main
   allow_failure: false
 
@@ -836,7 +898,8 @@ uv_audit:
     - *install_uv
     - uv sync --extra dev
     # On an MR, an advisory already on the target branch is a warning (exit 3), not a
-    # block; one the MR introduces still fails. On main every advisory fails as before.
+    # block; one the MR introduces still fails. On main every advisory fails, except any the
+    # founder accepted until a fix is out (ACCEPTED_UNTIL_FIXED in the script).
     - |
       TARGET=""
       if [ -n "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-}" ] && git fetch -q origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"; then
@@ -851,6 +914,7 @@ uv_audit:
     expire_in: 30 days
   rules:
     - *if_mr
+    - *nightly_advisory
     - *if_main
   allow_failure:
     exit_codes: [3]
@@ -899,6 +963,7 @@ socket_security:
     when: always
     expire_in: 30 days
   rules:
+    - *nightly_advisory
     - *if_main
   # Soak first: behavioural heuristics can flag a legitimate package (a false positive
   # is a judgement call, not a wrong-vs-right CVE match), same reasoning pip_audit
@@ -951,6 +1016,7 @@ migration_reversibility:
     - ENVIRONMENT=test uv run alembic upgrade head
   rules:
     - *if_mr
+    - *nightly_advisory
     - *if_main
   allow_failure: false
 

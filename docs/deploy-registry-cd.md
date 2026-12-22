@@ -94,17 +94,25 @@ tags and downstream deployment gates. A resource group serialises image builds
 across pipelines, and registry credentials use a temporary private Docker config
 removed on exit.
 
-The deployment runner starts shell jobs as `gitlab-runner`. After recreating its
-container, ensure that user belongs to the mounted socket's numeric group:
+The deployment runner starts shell jobs as `gitlab-runner`. Run setup after
+recreating its container or if Docker Desktop resets the socket on restart.
+Run these commands from the WSL host where the socket belongs to the Docker
+group. Verify that the host GID is nonzero and belongs to that group first.
 
 ```bash
-docker cp scripts/setup_runner_docker_access.sh gitlab-runner:/tmp/setup_runner_docker_access.sh
-docker exec gitlab-runner bash /tmp/setup_runner_docker_access.sh
+stat -c '%G %g %a' /var/run/docker.sock
+docker exec -i --env HOST_DOCKER_GID="$(stat -c %g /var/run/docker.sock)" gitlab-runner \
+  bash -s < scripts/setup_runner_docker_access.sh
 docker exec --user gitlab-runner --env DOCKER_API_VERSION=1.43 gitlab-runner docker version
 ```
 
-The setup adds that user to the socket's group and verifies access; it does not
-change socket permissions or restart running jobs. This is host Docker access,
+Docker Desktop can expose a root:root socket with mode 0755 inside the
+container even when the WSL socket is root:docker 0660. In that case setup
+uses the supplied host GID to restore the Docker group and mode 0660 on the
+mounted socket. This affects the underlying socket and any other containers
+sharing it. For a nonzero socket group, setup leaves permissions alone.
+It adds the runner to the socket group and verifies access in a fresh session
+without restarting jobs. This is host Docker access,
 which grants control of host containers: keep the runner scoped to trusted jobs.
 The ordinary MR jobs retain the Docker executor without a host socket mount.
 Group membership is in the runner container's writable layer, so rerun setup

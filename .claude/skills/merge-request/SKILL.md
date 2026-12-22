@@ -19,7 +19,7 @@ verify mode reporting `GATE ...: pass` for every gate that applies. If any stage
 `findings-open`, that is the front door's problem to resolve first — refuse and say why,
 don't open an MR to buy time.
 
-## 1. Write the MR description from artifacts, not narration
+## 1. Fill the default MR template from the evidence
 
 Source material, all of it already on disk:
 - `.agents/specs/<slug>.md` — description, ACs, out-of-scope (for `fix-bug`, there is no
@@ -29,44 +29,24 @@ Source material, all of it already on disk:
 - `.agents/reports/<slug>/rounds.md` if a patch loop ran — worth a line if anything
   survived more than one round
 
-Template:
+Start from `.gitlab/merge_request_templates/Default.md` every time, including CLI
+descriptions. Fill it using `.agents/autonomy.md`.
 
-```markdown
-## Summary
-<one paragraph, from the spec's Description>
-
-## Acceptance criteria
-- AC1: <statement> — tests/test_<slug>.py::test_ac1_...
-- AC2: ...
-
-## Verification
-| Stage | Verdict | Report |
-|---|---|---|
-| unit/integration | pass | tests/test_<slug>.py |
-| security-audit | clean/patched | .agents/reports/<slug>/security.md |
-| e2e-playwright | pass (3/3 flake-checked) | .agents/reports/<slug>/e2e.md |
-| migration-safety | pass / skipped (no data model changes) | ... |
-| observability | instrumented | .agents/reports/<slug>/observability.md |
-| ci-gate | GATE lint: pass, GATE unit: pass, ... | |
-
-## Out of scope
-<from spec, if any — also fold in any deprioritized findings from a capped
-`herdr-multi-agent-collab` review: if `.herdr-collab/log.md` has a "session capped at 3
-rounds" entry for this work, its unresolved-findings list belongs here, ranked by
-severity, not silently dropped>
-
-## Waived stages
-<state any the user explicitly waived, per new-feature's rules — never silent>
-```
-
-For `fix-bug`, swap the ACs table for: symptom, root cause, repro test (name it —
-reviewers should be able to run it), fix summary, chain subset run.
+- Choose the decision heading and write the plain-English summary when required.
+- Under **Outcome**, summarise the change, assumptions, acceptance criteria with
+  named tests, and out-of-scope work. Rank any outstanding findings from a capped
+  review in `.herdr-collab/log.md` by severity. For `fix-bug`, give the symptom,
+  root cause, named repro test and fix instead of acceptance criteria.
+- Under **Before and after**, paste verified `upload --pairs` tables for UI/UX
+  MRs only. Otherwise write "No UI change" and point to the tests.
+- Under **Verification**, list each stage run, verdict, report link, findings and
+  fixes. Explain skipped stages and list any explicit user waivers.
 
 ## 2. Push and open
 
 ```bash
 git push -u origin <branch>
-glab mr create --fill --assignee johnnyd2022 \
+glab mr create --assignee johnnyd2022 \
   --title "<type>: <slug summary>" --description-file <(cat <<'EOF'
 <the assembled description>
 EOF
@@ -169,6 +149,7 @@ When a reviewer comments (`glab api projects/:id/merge_requests/:iid/discussions
 
 ## Handoffs
 
+- ← **golive-ux** after tier verification and WB evidence capture.
 - ← **new-feature / review-feature / fix-bug**: final step of each, called once every
   gate is green.
 - → **new-feature / review-feature / fix-bug**: real CI failures or substantive review

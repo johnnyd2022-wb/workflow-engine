@@ -51,6 +51,7 @@ ROOTS = {
     "deploy-runner",
     "dependency-update",
     "page-design",
+    "golive-ux",
     # autonomous watchers — a schedule invokes these
     "prod-sentinel",
     "security-audit",
@@ -73,6 +74,8 @@ ROOTS = {
     # same shape: scripts/findings_sweep_run.py launches it from findings-sweep.timer,
     # so its only inbound edge is a timer the graph cannot see
     "findings-sweep",
+    # same shape: scripts/code_scout_run.py launches it from code-scout.timer (08:15)
+    "code-scout",
     # user- or schedule-invoked test coverage authoring (test-evaluator is NOT a root:
     # it only ever runs when a caller hands it a batch, so its reachability is proven by
     # inbound edges, not by declaration)

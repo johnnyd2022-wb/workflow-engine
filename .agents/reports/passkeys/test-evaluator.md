@@ -71,19 +71,19 @@ Baseline: `tests/test_passkeys.py` 60 passed on the private DB (`PYTEST_XDIST_WO
    which conflicts with the test's `FOR UPDATE`. By then the passkey is already deleted and committed. So the
    test proves nothing about F3. Two possible fixes: hold the user row with `FOR NO KEY UPDATE`, which still
    conflicts with the route's `FOR UPDATE` but not with the FK check; or assert, while the worker is blocked, that
-   both passkeys still exist.
+   both passkeys still exist. → the test now asserts both passkeys still exist while the removal is blocked (`still_there == 2`) (verified 2026-12-19 by findings-sweep)
 2. **test_ac8_another_users_passkey_cannot_finish_your_sign_in**: uses only bob in the other org. Removing the
    `org_id`/`user_id` filters from `PasskeyRepository.get_by_credential_for_user` stays green, because the
    ambient `tenant_scope(user_org_id)` hides bob's row. Nothing protects the explicit `user_id` binding: a
    same-org colleague's passkey completing your pending sign-in goes undetected. AC8 is primarily that case
-   ("…including across orgs"). Fix: add a same-org case (alice's pending sign-in, admin's passkey → 401).
+   ("…including across orgs"). Fix: add a same-org case (alice's pending sign-in, admin's passkey → 401). → `test_ac8_a_colleagues_passkey_cannot_finish_your_sign_in` covers the same-org case (verified 2026-12-19 by findings-sweep)
 3. **test_ac4_a_challenge_issued_to_someone_else_is_rejected**: the same shape as finding 2. It swaps in bob's
    (other-org) challenge, so dropping `user_id ==` (and even `org_id ==`) from `ChallengeRepository.consume`
-   stays green. Fix: swap a same-org user's challenge (alice ↔ admin).
+   stays green. Fix: swap a same-org user's challenge (alice ↔ admin). → `test_ac4_a_colleagues_challenge_is_rejected` covers the same-org case (verified 2026-12-19 by findings-sweep)
 4. **test_ac10_passkey_writes_need_a_csrf_token**: the catch-all asserts above. CSRF-exempting the two sign-in
    routes, or register and rename, stays green. Only register/options (and delete) actually pin CSRF. Fix:
-   assert `== 400` and `code == "csrf"` per path.
-5. Minor: the AC9/AC18 rate strings are not asserted, and challenge `purpose` binding is untested (see Static).
+   assert `== 400` and `code == "csrf"` per path. → each path now asserts `400` and code `csrf` (the sign-in routes: `400`) (verified 2026-12-19 by findings-sweep)
+5. Minor: the AC9/AC18 rate strings are not asserted, and challenge `purpose` binding is untested (see Static). → fixed by findings-sweep 2026-12-15 (`test_ac9_passkey_routes_are_limited_on_the_pending_account`, `test_ac4_a_register_challenge_cannot_finish_a_sign_in`, `test_ac4_a_sign_in_challenge_cannot_register_a_passkey`).
 
 Not findings: the `credential_in_use` and `get_for_user` org-only mutants survive because the behaviour is held
 by the DB UNIQUE constraint or is an equivalent mutant.
@@ -135,8 +135,8 @@ batch: the changed and new tests in `tests/test_passkeys.py` (62 collected, 62 p
 All four round-1 findings are closed: each mutation that slipped past in round 1 now turns its test red.
 
 Still open from round 1 (minor gaps, not validity faults; they don't block):
-- the AC9/AC18 rate strings are not asserted;
-- binding a challenge to its purpose is untested;
+- the AC9/AC18 rate strings are not asserted; → fixed by findings-sweep 2026-12-15
+- binding a challenge to its purpose is untested; → fixed by findings-sweep 2026-12-15
 - AC18 has no test of its own;
 - the AC12 recent-sign-in branch for an account with no password is untested.
 

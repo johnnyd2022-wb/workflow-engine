@@ -810,9 +810,7 @@ class TestAddStepOrderConnectionsTenantIsolation:
         finally:
             clear_org_synthetic_data(db, org_a.id)
             clear_org_synthetic_data(db, org_b.id)
-            db.query(Organisation).filter(Organisation.id.in_([org_a.id, org_b.id])).delete(
-                synchronize_session=False
-            )
+            db.query(Organisation).filter(Organisation.id.in_([org_a.id, org_b.id])).delete(synchronize_session=False)
             db.commit()
 
 
@@ -917,3 +915,40 @@ class TestFindImpactedByExpiredRaw:
             clear_org_synthetic_data(db, org.id)
             db.query(Organisation).filter(Organisation.id == org.id).delete(synchronize_session=False)
             db.commit()
+
+
+def test_evidence_lineage_matches_full_backward_trace_with_two_queries(db, synthetic_org):
+    graph = build_branching_dag(db, synthetic_org)
+    roots = [graph["f1_id"], graph["w2_id"], graph["f1_id"], uuid4()]
+    full = DAGTracer(synthetic_org, db).traverse(roots, "backward", include_quantity_filter=False)
+    db.expire_all()
+    with QueryCounter(db) as queries:
+        nodes, edges = DAGTracer(synthetic_org, db).backward_lineage(roots)
+    assert {str(uid) for uid in nodes} == {node["id"] for node in full.nodes}
+    assert len(edges) == len(full.edges) > 0
+    assert sorted(map(str, edges)) == sorted(map(str, full.edges))
+    assert queries.count == 2
+
+
+def test_evidence_lineage_ignores_foreign_roots_and_foreign_input_references(db, synthetic_org):
+    from app.core.db.models.execution_step import ExecutionStep
+    from app.core.db.models.organisation import Organisation
+    from app.core.db.repositories.organisation_repo import OrganisationRepository
+
+    other_id = OrganisationRepository(db).create_org(f"Other {uuid4()}").id
+    try:
+        own = build_linear_dag(db, synthetic_org)
+        other = build_linear_dag(db, other_id)
+        step = db.get(ExecutionStep, db.get(InventoryItem, own["f1_id"]).source_execution_step_id)
+        step.actual_inputs = [*step.actual_inputs, {"inventory_item_id": str(other["f1_id"])}]
+        db.flush()
+        tracer = DAGTracer(synthetic_org, db)
+        assert tracer.backward_lineage([other["f1_id"]]) == (set(), [])
+        nodes, edges = tracer.backward_lineage([own["f1_id"], other["f1_id"]])
+        assert nodes == {own["r1_id"], own["w1_id"], own["f1_id"]}
+        assert len(edges) == 2
+        assert all(e["execution_id"] == str(own["execution_id"]) for e in edges)
+    finally:
+        clear_org_synthetic_data(db, other_id)
+        db.query(Organisation).filter(Organisation.id == other_id).delete()
+        db.commit()

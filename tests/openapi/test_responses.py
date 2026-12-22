@@ -46,6 +46,17 @@ def test_ac37_the_real_response_validates_against_the_documented_schema(showcase
         assert _present(body, dotted), f"{oid}: the seed did not produce {dotted}, so it proves nothing about it"
 
 
+def test_an_assistant_can_find_the_stocktake_it_is_asked_to_reconcile(showcase_world, full_doc):
+    """The reconciliation takes a stocktake id, so an assistant operation has to give one out."""
+    world: Showcase = showcase_world
+    assert "stocktake_list_stocktakes" in mcp_operations(full_doc)
+    listed = world.token_client.get(by_id(full_doc)["stocktake_list_stocktakes"][0], headers=world.token_headers)
+    assert listed.status_code == 200, listed.get_data(as_text=True)[:400]
+    (stocktake,) = listed.get_json()["stocktakes"]
+    path = by_id(full_doc)["stocktake_get_stocktake_reconciliation"][0].format(stocktake_id=stocktake["id"])
+    assert world.token_client.get(path, headers=world.token_headers).status_code == 200
+
+
 def test_ac37_a_session_gets_the_same_body_as_a_token(showcase_world, full_doc):
     world: Showcase = showcase_world
     url = by_id(full_doc)["core_list_inventory"][0]

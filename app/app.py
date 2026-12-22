@@ -18,7 +18,7 @@ from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 
-from flask import make_response, redirect, render_template, request, send_file, url_for
+from flask import g, make_response, redirect, render_template, request, send_file, url_for
 
 from app.api.app_factory import create_app
 from app.core.security.permissions import requires_auth
@@ -84,9 +84,12 @@ log_feature_status()
 
 @app.route("/")
 def index():
-    """Render sign-in feature flags and a CSRF token bound to this browser's session."""
-    response = make_response(render_template("landing.html"))
-    # This page contains a session-specific token and must not be reused by a cache.
+    """Send signed-in visitors Home after the normal session checks."""
+    if g.auth_via == "session":
+        response = redirect(url_for("core.dashboard"))
+    else:
+        response = make_response(render_template("landing.html"))
+    # Both the redirect and the landing page's CSRF token depend on this session.
     response.headers["Cache-Control"] = "no-store"
     return response
 

@@ -1,11 +1,13 @@
 """Opt-in paired browser navigation measurements on the seeded test app."""
 
 import os
+from uuid import UUID, uuid4
 
 import pytest
 
 from app.core.db import db_session
 from app.core.db.repositories.feature_subscription_repo import FeatureSubscriptionRepository
+from app.features.compliant.service import ComplianceService
 from tests.e2e import sql_sweep
 from tests.e2e.page_load_audit import measure_page
 from tests.e2e.test_mobile_page_audit import (
@@ -24,6 +26,11 @@ pytestmark = [
         reason="set PAGE_LOAD_AUDIT=1 to collect browser metrics (or SQL_SWEEP=1: uv run workflow perf sweep)",
     ),
 ]
+# The landing page of each main tab (Home, Production, Compliance, Sales, Settings).
+# PAGE_LOAD_SCOPE=main measures only these; sub-pages wait for the UI refactor.
+MAIN_PAGES = ["/core/dashboard", "/core", "/compliant", "/crm", "/core/settings"]
+MAIN_ONLY = os.environ.get("PAGE_LOAD_SCOPE") == "main"
+not_main = pytest.mark.skipif(MAIN_ONLY, reason="PAGE_LOAD_SCOPE=main measures the main tab landing pages only")
 APP_ROUTES = [
     *APP_PAGES,
     "/core/costing/costs",
@@ -77,21 +84,18 @@ def sql_sweep_run(page_audit_server_metrics, e2e_user, request):
     The api suite runs here at module teardown, not as a test: pytest-randomly shuffles tests, and the replay
     must come after every page has been visited (it replays what they fired) and must not share their collector.
     """
-    if not sql_sweep.ENABLED:
-        yield
-        return
-    if os.environ.get("E2E_BASE_URL"):
-        pytest.fail("the SQL sweep profiles the in-process app; unset E2E_BASE_URL")
-    from uuid import UUID
-
-    db = db_session()
+    dataset = os.environ.get("SQL_SWEEP_DATASET" if sql_sweep.ENABLED else "PAGE_LOAD_DATASET", "fixture")
+    if os.environ.get("E2E_BASE_URL") and (sql_sweep.ENABLED or dataset == "10x"):
+        pytest.fail("SQL sweeps and seeded browser audits require the in-process app")
     org_id = UUID(e2e_user["org_id"])
-    dataset = os.environ.get("SQL_SWEEP_DATASET", "fixture")
     if dataset == "10x":
         from scripts.perf_cache_baseline import seed_rows
 
-        seed_rows(db, org_id, 10)
-    db_session.remove()
+        seed_rows(db_session(), org_id, 10)
+        db_session.remove()
+    if not sql_sweep.ENABLED:
+        yield
+        return
     from app.app import app
     from scripts.sql_sweep import page_routes
 
@@ -116,6 +120,7 @@ def sql_sweep_run(page_audit_server_metrics, e2e_user, request):
             print(f"\nSQL sweep results: {path}")
 
 
+@not_main
 @pytest.mark.parametrize("route", PUBLIC_PAGES)
 def test_public_page_load(browser, app_url, route):
     measure_page(browser, app_url, route)
@@ -124,15 +129,34 @@ def test_public_page_load(browser, app_url, route):
 @pytest.fixture(scope="module")
 def costing_access(e2e_user):
     db = db_session()
-    FeatureSubscriptionRepository(db).grant(e2e_user["org_id"], "costing")
+    org_id = e2e_user["org_id"]
+    FeatureSubscriptionRepository(db).grant(org_id, "costing")
+    service = ComplianceService(db)
+    before = service.get_profile(org_id)
+    saved = None if before is None else {"enabled": before.enabled, "settings": dict(before.settings or {})}
+    # Exercise the wine workspace as well as NP3, instead of timing a disabled-module notice.
+    # Keep the profile's other settings, and put it back afterwards for later e2e modules.
+    settings = {**(saved or {}).get("settings", {}), "alcohol_product_types": ["wine", "spirits"]}
+    service.upsert_profile(org_id, {"enabled": True, "settings": settings})
+    db.commit()
+    yield
+    if saved is None:
+        profile = service.get_profile(org_id)
+        if profile is not None:
+            db.delete(profile)
+    else:
+        service.upsert_profile(org_id, saved)
     db.commit()
 
 
-@pytest.mark.parametrize("route", APP_ROUTES)
+@pytest.mark.parametrize("route", MAIN_PAGES if MAIN_ONLY else APP_ROUTES)
 def test_app_page_load(browser, app_url, storage_state_path, costing_access, route):
-    measure_page(browser, app_url, route, storage_state_path)
+    # Notifications always passes a source. A bare visit only displays a validation error.
+    target = f"{route}?source_entity_id={uuid4()}" if route == "/core/cases/new" else route
+    measure_page(browser, app_url, target, storage_state_path, label=route)
 
 
+@not_main
 @pytest.mark.parametrize(
     ("label", "index", "suffix"),
     [
@@ -149,6 +173,7 @@ def test_seeded_detail_page_load(browser, app_url, storage_state_path, mobile_de
     measure_page(browser, app_url, f"{prefix}{mobile_detail_records[index]}{suffix}", state, label=label)
 
 
+@not_main
 @pytest.mark.parametrize(
     ("label", "path"),
     [
@@ -160,6 +185,7 @@ def test_compliance_control_page_load(browser, app_url, storage_state_path, labe
     measure_page(browser, app_url, path, storage_state_path, label=label)
 
 
+@not_main
 def test_record_page_load(browser, app_url, storage_state_path, mobile_detail_records):  # noqa: F811
     _, _, _, execution, step, inventory, _ = mobile_detail_records
     measure_page(
@@ -178,6 +204,7 @@ def test_record_page_load(browser, app_url, storage_state_path, mobile_detail_re
     )
 
 
+@not_main
 def test_wizard_page_load(browser, app_url, storage_state_path):
     routes = {
         f"/core/flows/create/{step}": ""
@@ -208,6 +235,7 @@ def hub_access(e2e_user):
     db.commit()
 
 
+@not_main
 @pytest.mark.parametrize("route", HUB_ROUTES)
 def test_hub_page_load(browser, app_url, storage_state_path, hub_access, route):
     measure_page(browser, app_url, route, storage_state_path)

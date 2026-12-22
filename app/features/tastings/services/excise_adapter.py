@@ -145,27 +145,42 @@ def add_cca_rows(db, org_id, start, end, groups, unresolved):
         group["observed_excise_duty"] = str(Decimal(group["observed_excise_duty"]) + Decimal(fact["duty"]))
 
 
-def add_frozen_adjustments(current, adjustments):
-    """Carry the original duty/levy/GST into the open entry, never reprice it."""
+def _frozen_adjustment_entry(adjustment):
+    """The entry an adjustment's frozen basis makes on its own, or None when it has no basis."""
     from datetime import date
 
     from app.features.compliant.modules.nz_alcohol.excise import entry_lines
 
+    fact = adjustment.get("frozen_basis")
+    if not fact:
+        return None
+    removal = SimpleNamespace(
+        frozen_basis=fact, occurred_on=date.fromisoformat(adjustment["date"]), reference=adjustment["reference"]
+    )
+    temporary = {
+        "entry": entry_lines([], [], date.fromisoformat(fact["rate_date"])),
+        "lines": [],
+        "problems": [],
+        "total_lal": "0",
+        "total_duty": "0",
+    }
+    add_frozen_lines(temporary, [removal])
+    return temporary
+
+
+def frozen_adjustment_duty(adjustment) -> Decimal:
+    """What one carried adjustment adds to an entry's total duty (0 when it carries no frozen basis)."""
+    temporary = _frozen_adjustment_entry(adjustment)
+    return Decimal(temporary["entry"]["total_duty"]) if temporary else Decimal("0")
+
+
+def add_frozen_adjustments(current, adjustments):
+    """Carry the original duty/levy/GST into the open entry, never reprice it."""
     for adjustment in adjustments:
-        fact = adjustment.get("frozen_basis")
-        if not fact:
+        temporary = _frozen_adjustment_entry(adjustment)
+        if temporary is None:
             continue
-        removal = SimpleNamespace(
-            frozen_basis=fact, occurred_on=date.fromisoformat(adjustment["date"]), reference=adjustment["reference"]
-        )
-        temporary = {
-            "entry": entry_lines([], [], date.fromisoformat(fact["rate_date"])),
-            "lines": [],
-            "problems": [],
-            "total_lal": "0",
-            "total_duty": "0",
-        }
-        add_frozen_lines(temporary, [removal])
+        fact = adjustment["frozen_basis"]
         row = temporary["entry"]["lines"][0]
         row["line"] = len(current["entry"]["lines"]) + 1
         row["belongs_to"] = adjustment["belongs_to"]

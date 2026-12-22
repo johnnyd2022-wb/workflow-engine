@@ -23,8 +23,8 @@ systemd timer (daily)
        │     └─ record `no-findings`, spawn nothing, exit 0 ← a quiet week costs nothing
        └─ otherwise, mint lease_id, create the worktree, reserve on disk BEFORE spawning:
             ├─ PHASE author → detached systemd-run unit
-            │    └─ codex exec -m gpt-5.6-sol --sandbox workspace-write
-            │         -c model_reasoning_effort=high -c approval_policy=never --cd <worktree>
+            │    └─ codex exec --yolo -m gpt-5.6-sol
+            │         -c model_reasoning_effort=high --cd <worktree>
             │         ├─ reads digest.json (never a transcript)
             │         ├─ resolves ≤3 evidence pointers per finding via `session_sweep.py show`
             │         ├─ edits the SKILL.md files whose instructions allowed the waste
@@ -65,8 +65,7 @@ on a *separate quota pool* from the Claude subscription every interactive sessio
 so the expensive half of the sweep costs nothing the founder was going to use. The effort
 is set explicitly to `high` because **`gpt-5.6-sol` defaults to `low`**, and an unset
 effort ships a shallow review that still looks like a review (`.agents/autonomy.md`, Token
-discipline). Verified live: codex reports `approval: never`, `sandbox: workspace-write
-(network access enabled)`, `reasoning effort: high`.
+discipline). It runs with `--yolo`: no approval prompts and no sandbox.
 
 **The findings index is what makes the weekly Opus review affordable.** Without it, review
 means re-reading the digest and re-deriving the author's reasoning — paying Opus rates for
@@ -76,11 +75,10 @@ falsify it*. Opus reads one hunk and answers one question per finding. The index
 committed (unlike the digest), so next week's sweep inherits this week's reasoning instead
 of rediscovering it.
 
-**The worktree is created by the script, not the agent — and that is a security property.**
+**The worktree is created by the script, not the agent.**
 `ensure_worktree()` cuts it off a fresh `origin/main` and passes it as codex's `--cd`.
-Under `--sandbox workspace-write` the cwd *is* the writable root, so an author run is
-structurally unable to write into `main` or another skill's checkout. That is a syscall
-sandbox, not an instruction the model is asked to follow.
+The author runs without a sandbox, so staying inside that worktree is an instruction in the
+skill (step A0), not something the OS enforces.
 
 **The timer is daily; the state is weekly.** A week that was quota-held or crashed retries
 tomorrow rather than waiting seven days for its next chance. A week that succeeded is inert
@@ -233,9 +231,8 @@ exactly like a clean week.
 **Confirmed live on this machine:** `scripts/session_sweep.py` against the real transcript
 store — 23 sessions, 2,892 tool calls, 39 transcripts → a 42KB digest in 0.3s, surfacing a
 real recurring `glab` flag failure (×3), a stale-path failure (×3), a 31× re-read of one
-file in a single session, and 22 house-rule hits. Codex accepted the exact flag combination
-the watcher builds (`approval: never`, `sandbox: workspace-write (network access enabled)`,
-`reasoning effort`) on a real `codex exec` run. `session_sweep_watch.py --dry-run` built
+file in a single session, and 22 house-rule hits. Codex accepted `exec --yolo`
+(`approval: never`, `sandbox: danger-full-access`) on a real run. `session_sweep_watch.py --dry-run` built
 the digest and selected the author phase without spawning.
 
 **Confirmed via deterministic tests (62 in `tests/test_session_sweep.py`):** every house

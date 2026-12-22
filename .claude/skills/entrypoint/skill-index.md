@@ -5,8 +5,8 @@ Cached, categorized roster of every registered skill in `.claude/skills/`. This 
 directory on every run (see SKILL.md, Step 0). Hand-edits are fine but will be preserved
 only if the skill still exists; rows for deleted skills get pruned, new skills get added.
 
-last_synced: 2026-11-10
-skill_count: 56
+last_synced: 2026-12-22
+skill_count: 58
 
 ## Wiring
 
@@ -42,6 +42,7 @@ calendar-planner
 ci-gate
 community-triage
 competitor-watch
+code-scout
 compliance-project-assistant
 content-producer
 crm-updater
@@ -57,6 +58,7 @@ entrypoint
 finance-advisor
 findings-sweep
 fix-bug
+golive-ux
 herdr-multi-agent-collab
 html-review
 js-review
@@ -104,6 +106,7 @@ worktree-sweep
 | "Review/audit/harden an existing feature", "is X solid", "check X before launch" | `review-feature` |
 | "This is broken", a bug report, stack trace, request_id, regression | `fix-bug` |
 | Any of the three above, unnamed, while `.agents/workflow-mode.json` is `lean` | `lean-change` (tiered: one implementer, one consolidated review) |
+| WB GL-UX-*, "go-live UX", "apply the exemplar to this page" | `golive-ux` for the approved rollout. Use `page-design` for ordinary design work and alternatives. |
 | "Make this page cleaner / slick", "redesign <page>", "this page is cluttered", "UX pass on <page>" | `page-design` (research, plan, screenshot loop; also chained by `new-feature` / `review-feature` when a page is built or reshaped) |
 | A CVE/uv-audit finding, "bump this dependency" | `dependency-update` |
 | "Deploy this", "ship to prod/test", "roll this back" | `deploy-runner` (technical) → hands off to `release-manager` |
@@ -136,7 +139,8 @@ worktree-sweep
 | "Anything broken in prod", scheduled error sweep, post-deploy watch | `prod-sentinel` |
 | A request arriving as a top-level `@claude` mention in Slack, triaged to `fix-bug`/`new-feature` | `slack-watcher` (driven by `scripts/slack_watch.py`, not invoked by hand) |
 | An open MR GitLab reports as conflicted; "resolve the conflicts on MR !N" | `mr-conflict-resolver` (driven by `scripts/mr_conflict_watch.py`, not invoked by hand) |
-| "Work the findings index", "what debt do we owe", scheduled sweep of documented follow-ups/known bugs | `findings-sweep` (driven by `scripts/findings_sweep_run.py` on a daily timer) |
+| "Work the board findings", "fix what the scout found", scheduled fixing of `SCOUT-` tasks on the WB board | `findings-sweep` (driven by `scripts/findings_sweep_run.py` on a daily timer, 09:15) |
+| "Scout for problems", "look for new bugs in <area>", scheduled search for new security, bug, UX and performance problems | `code-scout` (driven by `scripts/code_scout_run.py` on a daily timer, 08:15; files at most three WB tasks) |
 | Weekly security sweep that remediates, not just reports | `security-audit` (§6) |
 | Scheduled suite-health check | `suite-warden` |
 | Scheduled core-flow coverage sweep, filling test gaps | `test-author` |

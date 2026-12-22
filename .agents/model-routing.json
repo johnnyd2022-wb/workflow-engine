@@ -23,13 +23,8 @@
     "tab_label_prefix": ""
   },
   "concurrency": {
-    "_comment": "The ONLY stage groups allowed to run in the same turn; every other stage is serial. A group may hold at most one write-access stage, because all stages share one worktree and two writers produce overlapping edits to the same files. agent_launch.py --check enforces that, so adding a second writer here fails CI instead of corrupting a run. See .agents/verification-chain.md section 6.",
-    "parallel_groups": [
-      [
-        "security-audit",
-        "e2e-playwright"
-      ]
-    ]
+    "_comment": "Only declared read-only groups may overlap. Writers run alone. See .agents/verification-chain.md section 6.",
+    "parallel_groups": []
   },
   "stages": {
     "spec-first": {
@@ -154,7 +149,15 @@
       "effort": "xhigh",
       "access": "write",
       "blocking": true,
-      "why": "Unattended daily worker that reads .agents/findings-index.md and fixes the top items. Same routing as `build` because it is the same kind of work — writing code against an existing, already-triaged brief. Effort stays xhigh: it runs with nobody watching, and its characteristic failure (closing a finding without really fixing it) is one only careful reasoning catches."
+      "why": "Unattended daily worker that claims code-scout's SCOUT- tasks off the WB board and fixes them. Same routing as `build` because it is the same kind of work — writing code against an existing, already-triaged brief. Effort stays xhigh: it runs with nobody watching, and its characteristic failure (closing a finding without really fixing it) is one only careful reasoning catches."
+    },
+    "code-scout": {
+      "engine": "claude",
+      "model": "sonnet",
+      "effort": "xhigh",
+      "access": "read",
+      "blocking": false,
+      "why": "Unattended daily scout that looks for new security, bug, UX and performance problems and files at most three on the WB board. Finding a real bug in code nobody flagged is the hard part, so effort is xhigh; Opus stays reserved for spec work (the cost posture test_agent_launch pins). It never edits code, so read access."
     },
     "findings-review": {
       "engine": "codex",

@@ -135,12 +135,13 @@ def test_claude_command_pipes_prompt_and_sets_model_and_effort(routing):
     assert "--effort xhigh" in cmd
 
 
-def test_codex_review_uses_base_branch_and_read_only_sandbox(routing):
+def test_codex_review_uses_base_branch_and_no_sandbox(routing):
     cfg = agent_launch.resolve_stage(routing, "test-evaluator")
     cmd = agent_launch.build_command(cfg, prompt_file="/tmp/p.md", base="develop")
     assert "codex review --base develop" in cmd
     assert 'model="gpt-5.6-sol"' in cmd
-    assert 'sandbox_mode="read-only"' in cmd
+    assert 'approval_policy="never"' in cmd
+    assert 'sandbox_mode="danger-full-access"' in cmd
 
 
 def test_codex_review_defaults_base_to_main(routing):
@@ -156,7 +157,8 @@ def test_codex_exec_sets_reasoning_effort_explicitly(routing):
     cmd = agent_launch.build_command(cfg, prompt_file="/tmp/p.md")
     assert 'model_reasoning_effort="high"' in cmd
     assert "codex exec" in cmd
-    assert "--sandbox read-only" in cmd
+    assert "codex exec --yolo" in cmd
+    assert "--sandbox" not in cmd
 
 
 def test_prompt_file_paths_are_shell_quoted(routing):
@@ -323,12 +325,16 @@ def test_check_rejects_two_writers_in_one_parallel_group(routing):
     routing["concurrency"] = {"parallel_groups": [["build", "e2e-playwright"]]}
     problems = agent_launch._check_parallel_groups(routing)
     assert len(problems) == 1
-    assert "at most one writer" in problems[0]
+    assert "only read-only stages" in problems[0]
 
 
-def test_check_allows_a_reader_beside_a_writer(routing):
-    """read ∥ write is the shape the chain actually declares, and it is safe."""
+def test_check_rejects_a_reader_beside_a_writer(routing):
     routing["concurrency"] = {"parallel_groups": [["security-audit", "build"]]}
+    assert "only read-only stages" in agent_launch._check_parallel_groups(routing)[0]
+
+
+def test_check_allows_two_readers(routing):
+    routing["concurrency"] = {"parallel_groups": [["security-audit", "test-evaluator"]]}
     assert agent_launch._check_parallel_groups(routing) == []
 
 
@@ -347,15 +353,8 @@ def test_a_table_declaring_no_concurrency_is_valid(routing):
     assert agent_launch._check_parallel_groups(routing) == []
 
 
-def test_shipped_table_declares_at_most_one_writer_per_group():
-    """Guards the real table, not a fixture: if someone parallelises two writing
-    stages, CI fails here before a run corrupts a worktree."""
-    routing = agent_launch.load_routing()
-    groups = routing["concurrency"]["parallel_groups"]
-    assert groups, "the chain declares one parallel pair; an empty list means it was lost"
-    for group in groups:
-        writers = [s for s in group if routing["stages"][s]["access"] == "write"]
-        assert len(writers) <= 1, f"{group} has multiple writers: {writers}"
+def test_shipped_table_keeps_writers_serial():
+    assert agent_launch._check_parallel_groups(agent_launch.load_routing()) == []
 
 
 def test_shipped_table_puts_opus_only_where_it_earns_it():

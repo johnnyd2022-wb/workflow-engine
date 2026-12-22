@@ -87,6 +87,15 @@ restate them here:
   `tests/conftest.py` and `tests/factories.py`.
 - `.agents/verification-chain.md` — how every code change is verified, and by which engine.
 
+Use `.gitlab/merge_request_templates/Default.md` for every MR, including CLI submissions.
+Only UI/UX changes and significant core logic changes (financial calculations, business
+rules, regulatory interpretation, access or feature removal) need Johnny's approval.
+Lead those MRs with **FOUNDER REVIEW REQUIRED** and a short plain-English summary
+of what changes for users or numbers, why, the risk and your recommendation.
+For non-UI work write "No UI change" and point to tests. Claude reviews Codex's code
+and Codex reviews Claude's. After review, green CI and any required approval, only
+Sauron merges. Follow `.agents/autonomy.md`.
+
 Code rules that are easy to break:
 
 - New feature code goes in `app/features/<slug>/{routes,services,repositories,models,frontend}/`.
@@ -102,6 +111,31 @@ Code rules that are easy to break:
 - `inventory_items.quantity` writes go through `app/core/domain/inventory_quantity_guard.py`
   with a reason. No external I/O, HTTP or publishing inside that transaction. Do side
   effects after commit.
+
+## Tracking lives on the WB board, not in md files
+
+Founder rule, 2026-12-21. Markdown in this repo holds **context the code needs**: how
+something works, conventions, architecture, runbooks, and specs that a reader of the code
+relies on. It does **not** hold tracking or planning about working on the code. That lives
+on the WB board (Postgres `bize_dev`, schema `work`, CLI `wb`; protocol in
+`~/.local/share/bize-collab/PROTOCOL.md`):
+
+| What | Where |
+|---|---|
+| Tasks, bugs, follow-ups, todos | `work.tasks` (`wb show`, `wb set`, `wb log`) |
+| Briefs, plans, specs for work in progress | `work.doc_sections` (`wb doc <task> [section]`) |
+| Readiness and quality assessments, scores | `work.assessments` and `work.assessment_items` |
+| Review findings and decisions | MR threads, plus `wb log <task> <agent> finding\|decision` |
+| Performance results | the metrics tables (`scripts/metrics_db.py`) |
+| Things parked for later | `work.review_later` |
+
+- Don't add new tracking md files (reports, checklists, status logs, assessment write-ups,
+  sweep results) under `.agents/` or `docs/`, and don't add progress sections to docs.
+- The existing md trackers (`docs/source-to-sale-plan.md`, `docs/go-live-checklist.md`,
+  `.agents/findings-index.md`, `.agents/reports/`) are moving onto the board (task
+  `TRACKING-TO-BOARD`). Until each one moves, keep it accurate when your MR delivers an
+  item, but put anything new on the board.
+- A skill or script that writes a tracking md file is out of date: point it at the board.
 
 ## Working alongside other agents
 
@@ -203,7 +237,7 @@ session ends, a new sign-in included, records it (`tests/test_admin_sign_out_rev
 
 **Database sessions**: Scoped per request; cleaned up in `teardown_appcontext`. All queries are multi-tenant filtered by `org_id`.
 
-**Secrets**: Local dev uses KeePassXC CLI (`scripts/local_secrets.py`). CI/CD uses env vars (`POSTGRES_USER`, `POSTGRES_PASSWORD`).
+**Secrets**: Local dev uses KeePassXC CLI (`scripts/local_secrets.py`). CI/CD uses env vars (`POSTGRES_USER`, `POSTGRES_PASSWORD`). Xero tokens and 2FA backup codes at rest are sealed with `XERO_TOKEN_ENCRYPTION_KEY` and `BACKUP_CODE_ENCRYPTION_KEY`: the environment, else (local and test, which share one database) the KeePassXC `_TEST` entries (`scripts/test_secrets.py`). There is no built-in fallback; pytest and CI use throwaway keys. Change a key with `workflow rotate-encryption-keys` (`app/core/security/key_rotation.py`).
 
 ### Frontend
 
@@ -213,8 +247,10 @@ Settled UI decisions: the sidebar tabs are **Home / Production / Compliance / Sa
 (Hub, the cross-business Producer Hub, shows only for entitled orgs with its rollout switch on; it alone
 uses the Hub-scoped glass look in `app/features/hub/frontend/static/hub-glass.css`).
 "Core" and "Compliant" are plan names for pricing, never tab labels. The left rail
-collapses to 80px. Page redesigns use the `page-design` skill, which builds three styles,
-with Style 1 matching Home's board layout.
+collapses to 80px.
+
+Use `golive-ux` for WB GL-UX rollout work. Its exemplar gate does not block
+small UI bug fixes or copy fixes outside the rollout.
 
 ### Any UI or UX change: look at it in a real browser, then iterate
 
@@ -265,15 +301,17 @@ and a clean diff don't show that a page works or looks right. Only a browser doe
    add or update a test in `tests/e2e/` (see the `e2e-playwright` skill). It must fail on
    the old code and pass on the new. CI runs only the e2e files your diff touches, so run
    it locally and say so in the MR.
-6. **Put screenshots in the MR.** Upload them with `ui_shots.py upload`, because `glab`
-   can't send multipart. Include before and after for a change, or all three styles for a
-   redesign, at desktop, laptop and mobile.
-7. **Purge afterwards** with `ui_shots.py purge`. The seeded org lives in the shared test
-   DB and breaks tests that count rows unscoped.
+6. **For UI/UX MRs**, use `scripts/ui_shots.py upload --pairs` per page or flow.
+   Supply before then after for mobile, laptop and desktop (six viewport PNGs at
+   CSS pixel scale). Paste the table in the MR and verify the uploads. Include all
+   three styles when exploring alternatives.
+7. **Purge afterwards** with `ui_shots.py purge` against your isolated test database.
+   The seeded org breaks tests that count rows unscoped. Remove only your fixtures.
 
-The bar is the founder's: "room to breathe", simple, polished, "almost too easy". For a
-new page or a redesign, use the `page-design` skill. For a small tweak, follow steps 1–7
-directly.
+The founder's bar is "Room to breathe, simple, polished, almost too easy".
+Outside GL-UX, use `page-design` for new pages and redesigns. It builds three styles,
+with Style 1 matching Home’s board layout. For a small tweak,
+follow steps 1–7 directly.
 
 ### System-finding module boundary
 
@@ -286,9 +324,10 @@ Tests use a real PostgreSQL instance (not mocks). The test suite covers executio
 ### Product plan
 
 `docs/source-to-sale-plan.md` is the product roadmap: a checklist with stable item IDs
-(e.g. `1.3`, `4.7c`). Before starting product work, check whether it covers the change;
-when an MR delivers an item, tick it in the same MR with the MR number. Don't reopen its
-"Decisions already made" without the founder.
+(e.g. `1.3`, `4.7c`). Before starting product work, check whether it covers the change.
+It is moving onto the board (`TRACKING-TO-BOARD`); until then, when an MR delivers an
+item, tick it in the same MR with the MR number. Don't reopen its "Decisions already
+made" without the founder.
 
 ## Observability
 

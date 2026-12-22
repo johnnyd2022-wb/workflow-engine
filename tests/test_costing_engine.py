@@ -1511,3 +1511,33 @@ def test_estimate_history_breaks_same_date_ties_by_creation_time_then_id(world, 
     result = engine.lot(target.id)
     assert result["estimate_from"]["inventory_item_id"] == str(winner.id)
     assert D(result["unit_cost"]) == D("20")
+
+
+def test_prime_reuses_only_matching_owned_lots(world, db):
+    from app.features.costing.engine import CostEngine
+    from tests.dag_traversal_helpers import QueryCounter
+
+    org, _ = world
+    other = new_org(db)
+    try:
+        local = lot(db, org.id, "Juniper", 2, "kg")
+        second = lot(db, org.id, "Coriander", 3, "kg")
+        foreign = lot(db, other.id, "Private", 5, "kg")
+        price(db, org.id, local.id, "16", "2")
+        ids = [local.id, second.id, foreign.id]
+        plain = CostEngine(db, org.id)
+        with QueryCounter(db) as base:
+            plain.prime(ids[:2])
+        reused = CostEngine(db, org.id)
+        with QueryCounter(db) as fast:
+            reused.prime(ids[:2], loaded_lots={local.id: local, second.id: second})
+        assert fast.count == base.count - 1
+        assert reused.lot(local.id) == plain.lot(local.id)
+
+        mixed = CostEngine(db, org.id)
+        mixed.prime(ids, loaded_lots={local.id: second, foreign.id: foreign})
+        assert mixed.lot(local.id) == plain.lot(local.id)
+        assert mixed._get_lot(second.id) is second
+        assert mixed._get_lot(foreign.id) is None
+    finally:
+        purge(db, other)

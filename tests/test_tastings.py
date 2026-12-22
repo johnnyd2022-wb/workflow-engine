@@ -195,6 +195,9 @@ def test_late_backdated_removal_keeps_lodged_snapshot_and_identity(db, world):
     assert len(octdraft["adjustments"]) == 1
     assert octdraft["adjustments"][0]["reference"].startswith("tasting-stock:")
     assert octdraft["adjustments"][0]["belongs_to"] == "2026-09-01"
+    # Only October carries this frozen adjustment among the finished draft periods.
+    position = excise.position(db, org.id, None, today=date(2026, 11, 2))
+    assert position["year"]["estimated_duty"] == octdraft["entry"]["total_duty"]
 
 
 @pytest.mark.parametrize(
@@ -638,3 +641,71 @@ def test_a_tasting_reads_the_pack_size_of_its_lots_own_output(db, world):
     ]
     assert removal.frozen_basis["profile_id"] == str(profile.id)
     assert (removal.frozen_basis["pack_volume_ml"], removal.frozen_basis["litres"]) == ("700", "1.4000")  # 2 x 700 mL
+
+
+def _late_september_tasting(db, world):
+    """September lodged nil, then a 25 September tasting recorded late: one frozen 28.00 adjustment."""
+    org, rep, *_ = world
+    excise.lodge(
+        db, org.id, date(2026, 9, 1), "monthly", date(2026, 10, 15), "NIL-REF", rep.id, today=date(2026, 10, 20)
+    )
+    db.commit()
+    dispatched(db, world, actual_date="2026-09-25")
+    return org
+
+
+def test_a_late_adjustment_counts_once_in_the_year_with_several_unlodged_periods(db, world):
+    """EXCISE-LATE-ONCE: October and November are both unlodged on 2 December. Each draft shows the
+    September adjustment (whichever is lodged first carries it), but the year's duty counts it once."""
+    org = _late_september_tasting(db, world)
+    today = date(2026, 12, 2)
+    octdraft = excise.draft(db, org.id, date(2026, 10, 1), "monthly", today=today)
+    novdraft = excise.draft(db, org.id, date(2026, 11, 1), "monthly", today=today)
+    # The drafts themselves are unchanged: both still offer the adjustment for lodging.
+    assert [a["belongs_to"] for a in octdraft["adjustments"]] == ["2026-09-01"]
+    assert [a["belongs_to"] for a in novdraft["adjustments"]] == ["2026-09-01"]
+    assert octdraft["entry"]["total_duty"] == novdraft["entry"]["total_duty"] == "28.00"
+    position = excise.position(db, org.id, None, today=today)
+    assert position["year"]["estimated_duty"] == "28.00"
+    assert position["year"]["lodged_duty"] == "0.00"
+    assert position["year"]["duty"] == "28.00"
+    assert position["unlodged_periods"] == 11  # every month but September, with no reminder start
+
+
+def test_a_late_adjustment_counts_once_when_each_entry_is_drafted_in_full(db, world):
+    """The per-entry path (per-CCA, or a current period already recorded) dedupes the same way."""
+    from app.features.compliant.models.excise import ExciseLodgement
+
+    org = _late_september_tasting(db, world)
+    today = date(2026, 12, 2)
+    # A current period already on record sends the estimate down the full-draft path.
+    db.add(
+        ExciseLodgement(
+            org_id=org.id,
+            period_start=date(2026, 12, 1),
+            period_end=date(2026, 12, 31),
+            lodged_on=today,
+            nil_return=True,
+            snapshot={"lines": [], "adjustments": [], "entry": {"total_duty": "0.00"}, "total_duty": "0"},
+        )
+    )
+    db.commit()
+    assert excise.draft(db, org.id, date(2026, 12, 1), "monthly", today=today)["status"] == "lodged"
+    position = excise.position(db, org.id, None, today=today)
+    assert position["year"]["estimated_duty"] == "28.00"
+    assert position["unlodged_periods"] == 11  # every month but September, with no reminder start
+
+
+def test_a_lodged_late_adjustment_stays_in_its_snapshot_and_leaves_the_estimate(db, world):
+    """Lodging October carries the adjustment into its immutable snapshot; November no longer offers it."""
+    org = _late_september_tasting(db, world)
+    rep = world[1]
+    today = date(2026, 12, 2)
+    excise.lodge(db, org.id, date(2026, 10, 1), "monthly", today, "OCT", rep.id, today=today)
+    db.commit()
+    novdraft = excise.draft(db, org.id, date(2026, 11, 1), "monthly", today=today)
+    assert novdraft["adjustments"] == []
+    position = excise.position(db, org.id, None, today=today)
+    assert position["year"]["lodged_duty"] == "28.00"
+    assert position["year"]["estimated_duty"] == "0.00"
+    assert position["year"]["duty"] == "28.00"
