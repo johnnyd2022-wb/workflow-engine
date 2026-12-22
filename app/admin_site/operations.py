@@ -192,6 +192,10 @@ def create_organisation(
 def set_organisation_status(db: Session, org_id, status: OrganisationStatus, *, actor: str) -> Organisation:
     """Suspend an organisation (its people can no longer sign in) or make it active again."""
     org = get_organisation(db, org_id)
+    with unscoped():
+        # Read again under the lock: an admin may be closing the account right now, and suspending over
+        # that would leave a closure that can be neither erased nor cancelled.
+        db.query(Organisation).filter(Organisation.id == org.id).populate_existing().with_for_update().one()
     if OrganisationStatus.CLOSING in (org.status, status):
         # ACCOUNT-CLOSE: a closure is ended only by cancelling it, which also closes its record.
         raise AdminOperationError("This organisation is closing. Cancel the closure instead.")
