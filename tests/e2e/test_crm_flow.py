@@ -262,4 +262,4 @@ def test_invoice_actions_404_cleanly_for_unknown_invoice(logged_in_page):
     assert pdf.status == 400, f"expected 400, got {pdf.status}: {pdf.text()}"
 
     view_url = logged_in_page.request.get(f"/api/crm/invoices/{fake_id}/view-url")
-    assert view_url.status == 400, f"expected 400, got {view_url.status}: {view_url.text()}"
+    assert view_url.status == 404, f"expected 404, got {view_url.status}: {view_url.text()}"
