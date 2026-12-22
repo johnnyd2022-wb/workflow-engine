@@ -48,3 +48,14 @@ variable "public_paths" {
     error_message = "Each public path is host/path, e.g. test.biz-e.app/oauth/token or mcp.biz-e.app/.well-known/*."
   }
 }
+
+variable "choose_sign_in" {
+  description = <<-EOT
+    Hostnames that offer every sign-in method set up in the Cloudflare account, on a page to choose
+    from, instead of going straight to Google. For a client Google refuses to sign in, such as the
+    phone app's embedded browser. Who gets in does not change: still only the founders group.
+    The host must be published by this module.
+  EOT
+  type        = list(string)
+  default     = []
+}

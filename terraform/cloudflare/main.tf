@@ -32,6 +32,10 @@ module "tunnel" {
     "access.whistlebird.co.nz"         = "rdp://host.docker.internal:3389"
   }
 
+  # The Android app shows the test site in an embedded browser, where Google refuses to sign
+  # anyone in. Cloudflare's emailed code works there. Test only.
+  choose_sign_in = ["test.biz-e.app"]
+
   # What an AI assistant calls by itself, with no browser to pass Access (public MCP 8.2; founder,
   # 17 Nov 2026). Each still has its own sign-in: MCP and the OAuth token/registration endpoints
   # are bearer- or PKCE-protected and rate limited. /oauth/authorize (the approve screen) opens in

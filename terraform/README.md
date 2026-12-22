@@ -132,7 +132,7 @@ All of this lives in the module's `locals`; change it there and it changes every
 | | Setting |
 | --- | --- |
 | Who gets in | The "Founder access" policy: the founders Access group (the group itself is managed in the Cloudflare dashboard). |
-| How they sign in | One identity provider, with the provider chooser skipped. |
+| How they sign in | Google, with the provider chooser skipped. Hosts in `choose_sign_in` offer every login method in the account instead, on a page to choose from. Login methods are added in the Cloudflare dashboard: the API token here can't see or manage them. |
 | Access session | 730 hours. |
 | Origin | No TLS verification (origins use a self-signed certificate), HTTP/2 to origin, connect timeout 1800s, TLS timeout 600s, keep-alive 1800s, TCP keep-alive 600s, 600 keep-alive connections. |
 

@@ -14,7 +14,7 @@ locals {
   # Who gets in, and how they sign in: the same for every published site.
   access_session    = "730h"
   founders_group    = "1ddc91a4-287b-488c-8d7e-529479a9ea64" # Access group, managed in the dashboard
-  identity_provider = "d64aecc5-00f5-439f-a87a-ce249fe4c347" # the one sign-in method offered
+  identity_provider = "d64aecc5-00f5-439f-a87a-ce249fe4c347" # Google: the one sign-in method offered, except on var.choose_sign_in
 
   hostnames = sort(keys(var.routes))
   # Hostnames in this root's zone: the apex and anything under it.
@@ -62,14 +62,16 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "this" {
 resource "cloudflare_zero_trust_access_application" "this" {
   for_each = local.published
 
-  account_id                 = var.account_id
-  name                       = each.value
-  type                       = "self_hosted"
-  domain                     = each.value
-  destinations               = [{ type = "public", uri = each.value }]
-  session_duration           = local.access_session
-  allowed_idps               = [local.identity_provider]
-  auto_redirect_to_identity  = true # one sign-in method, so skip the chooser
+  account_id       = var.account_id
+  name             = each.value
+  type             = "self_hosted"
+  domain           = each.value
+  destinations     = [{ type = "public", uri = each.value }]
+  session_duration = local.access_session
+  # One sign-in method, so skip the chooser. Hosts in var.choose_sign_in offer every method
+  # the account has (null means all of them) and so need the chooser.
+  allowed_idps               = contains(var.choose_sign_in, each.value) ? null : [local.identity_provider]
+  auto_redirect_to_identity  = !contains(var.choose_sign_in, each.value)
   http_only_cookie_attribute = true
   enable_binding_cookie      = false
   options_preflight_bypass   = false
