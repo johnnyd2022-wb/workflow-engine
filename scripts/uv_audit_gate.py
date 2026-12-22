@@ -9,7 +9,8 @@ of 33 uv_audit failures from 2026-10-20 to 11-02 were MRs, see
 * main (no merge-request base): an advisory with a fixed version to upgrade to fails, and Event Factory
   routes the red uv_audit to dependency-update. One with no fix yet is a warning (exit 3), since nobody
   can act on it; scripts/main_watch.py files it on the board (founder decision, 2026-12-22, WB
-  MAIN-STAYS-GREEN). Once a fix is out, uv reports it and main goes red.
+  MAIN-STAYS-GREEN). Once the database names a fixed version, main goes red. A few entries never name
+  one, so the board task is what brings those back up.
 * merge request: the target branch's lockfile at the merge base is audited too. An advisory
   that is also present there was not introduced by this MR, so it is a warning (exit 3,
   which the job allows as a failure) that names the advisories; one the MR adds fails (exit
@@ -63,12 +64,14 @@ def findings(report: dict) -> set[tuple[str, str]]:
 
 
 def unfixed(report: dict) -> set[tuple[str, str]]:
-    """Advisories no release fixes yet. Every entry for the pair must say so; unknown counts as fixed."""
-    fixes: dict[tuple[str, str], bool] = {}
-    for v in report.get("vulnerabilities", []):
-        key = (v.get("dependency", {}).get("name", "?"), v.get("id", "?"))
-        fixes[key] = fixes.get(key, False) or v.get("fix_versions") != []
-    return {key for key, fixed in fixes.items() if not fixed}
+    """Advisories no release is recorded as fixing. One flaw often has several entries (GHSA, PYSEC), linked
+    by alias, and only some name the fix: any that does counts for all. A report that doesn't say counts as fixed."""
+    entries = [
+        (v.get("dependency", {}).get("name", "?"), v.get("id", "?"), set(v.get("aliases") or []), v.get("fix_versions"))
+        for v in report.get("vulnerabilities", [])
+    ]
+    fixed = {(package, name) for package, i, aliases, fix in entries if fix != [] for name in aliases | {i}}
+    return {(package, i) for package, i, aliases, _ in entries if not fixed & {(package, n) for n in aliases | {i}}}
 
 
 def distrust(code: int, report: dict) -> str | None:

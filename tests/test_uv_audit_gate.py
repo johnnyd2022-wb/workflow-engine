@@ -166,6 +166,15 @@ def test_main_blocks_once_a_fix_exists_or_the_report_does_not_say(monkeypatch, t
     assert _main_audit(monkeypatch, tmp_path, ("pillow", "GHSA-1", {})) == 1
 
 
+def test_a_fix_named_by_one_entry_counts_for_its_aliases(monkeypatch, tmp_path):
+    """As uv reports paramiko 4.0.0: the PYSEC entry names no fix, its GHSA alias does."""
+    pysec = ("paramiko", "PYSEC-1", {"aliases": ["CVE-1", "GHSA-1"], "fix_versions": []})
+    ghsa = ("paramiko", "GHSA-1", {"aliases": ["CVE-1"], "fix_versions": ["5.0.0"]})
+    report = {"vulnerabilities": [{"dependency": {"name": p}, "id": i} | extra for p, i, extra in (pysec, ghsa)]}
+    assert gate.unfixed(report) == set()
+    assert _main_audit(monkeypatch, tmp_path, pysec, ghsa) == 1
+
+
 def test_an_mr_cannot_introduce_an_advisory_that_has_no_fix(run, monkeypatch):
     monkeypatch.setattr(gate, "unfixed", lambda report: gate.findings(report))
     assert run([("pillow", "GHSA-1")], []) == 1

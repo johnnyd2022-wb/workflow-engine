@@ -51,8 +51,11 @@ def failed_jobs(pipeline: int) -> list[dict]:
 def decide(state: dict, run: dict, blocking: list[str], now: float) -> tuple[dict, str | None]:
     """(new state, what to tell Johnny). State holds only the current red spell."""
     if run["status"] == "success":
+        if run["id"] < state.get("red_run", 0):
+            return state, None  # the red one is being retried, so this is an older pass
         return {}, "Main is green again." if state.get("red_since") else None
     since = state.get("red_since", now)
+    state = state | {"red_run": run["id"]}
     if now - state.get("told_at", 0) < REMIND_HOURS * 3600:
         return state, None
     hours = round((now - since) / 3600)
@@ -60,7 +63,7 @@ def decide(state: dict, run: dict, blocking: list[str], now: float) -> tuple[dic
     message += (
         f"{', '.join(blocking) or 'see the pipeline'} failed. No MR can merge until it is fixed. {run['web_url']}"
     )
-    return {"red_since": since, "told_at": now}, message
+    return state | {"red_since": since, "told_at": now}, message
 
 
 def unfixed_advisories(trace: str) -> list[tuple[str, str]]:
@@ -84,15 +87,21 @@ def notify(message: str) -> None:
     )
     subprocess.run(
         [
-            *("systemd-run", "--user", "--collect", f"--unit=main-watch-notify-{uuid.uuid4().hex[:8]}"),
+            # --wait, so a session that could not start or sign in counts as not told and is tried again.
+            *("systemd-run", "--user", "--collect", "--wait", f"--unit=main-watch-notify-{uuid.uuid4().hex[:8]}"),
             *("--property=RuntimeMaxSec=180", f"--working-directory={REPO}", f"--setenv=PATH={PATH}", "--"),
             *("claude", "-p", prompt, "--permission-mode", "auto"),
         ],
         check=True,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=200,
     )
+
+
+def save(state: dict) -> None:
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    STATE.write_text(json.dumps(state))
 
 
 def main(argv: list[str]) -> int:
@@ -104,22 +113,21 @@ def main(argv: list[str]) -> int:
     jobs = failed_jobs(run["id"]) if run["id"] != state.get("seen") or run["status"] == "failed" else []
     blocking = sorted({job["name"] for job in jobs if not job["allow_failure"]})
     spell, message = decide({k: v for k, v in state.items() if k != "seen"}, run, blocking, time.time())
-    advisories = [
-        found
-        for job in jobs
-        if job["name"] == "uv_audit"
-        for found in unfixed_advisories(glab(f"jobs/{job['id']}/trace", raw=True))
-    ]
-    print(f"main {run['id']} {run['status']}: {message or 'nothing to say'}; waiting on fixes: {advisories or 'none'}")
-    if dry:
-        return 0
-    for package, advisory in advisories:
-        file_advisory(package, advisory)
-    if message:
+    print(f"main {run['id']} {run['status']}: {message or 'nothing to say'}")
+    if message and not dry:
         notify(message)
-    # Saved last, so a failed notification is tried again on the next run.
-    STATE.parent.mkdir(parents=True, exist_ok=True)
-    STATE.write_text(json.dumps(spell | {"seen": run["id"]}))
+    # Saved only once he has been told, so a failed notification is tried again on the next run. The board
+    # comes after both: when it is down, he still hears about main.
+    if not dry:
+        save(spell | {"seen": state.get("seen")})
+    for job in jobs:
+        if job["name"] == "uv_audit":
+            for package, advisory in unfixed_advisories(glab(f"jobs/{job['id']}/trace", raw=True)):
+                print(f"waiting for a fix: {package} {advisory}")
+                if not dry:
+                    file_advisory(package, advisory)
+    if not dry:
+        save(spell | {"seen": run["id"]})
     return 0
 
 
