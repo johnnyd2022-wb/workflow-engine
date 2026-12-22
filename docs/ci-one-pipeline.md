@@ -26,7 +26,7 @@ oldest first.
 - A waiting pipeline shows its trigger job as "Waiting for resource: ci-mr".
 - **Superseded MR pipelines leave the queue.** `workflow:auto_cancel:on_new_commit:
   interruptible` plus `interruptible: true` on `ci_mr` cancel an older pipeline for the same
-  MR, whether it is running or still waiting. main is never auto-cancelled (`ci_main` is
+  MR, whether it is running or still waiting. GitLab never auto-cancels main (`ci_main` is
   `interruptible: false` and main's workflow rule sets `on_new_commit: none`). The child needs
   its own `workflow:` doing the same: GitLab judges each older pipeline on the ref, child
   pipelines included, by that pipeline's own `on_new_commit`, so without it a main child
@@ -35,6 +35,62 @@ oldest first.
   `rollback_test_on_failure`) and `terraform_cloudflare_apply` are `interruptible: false`.
 - `pytest -n` is capped at 8 per job (it is 6 today). `tests/test_ci_one_pipeline.py` pins this
   and the rest of the design.
+
+## When several merges are waiting on main
+
+A main pipeline takes about 35 minutes, so a run of merges can queue for hours. The newest queued
+pipeline holds the code of all the older ones, so `scripts/main_queue.py` cancels the older ones
+every two minutes. It leaves alone:
+
+- a pipeline that has started, and the nightly and Renovate schedules
+- one with a job of its own, such as `terraform_cloudflare_apply`: that job only applies the MR it
+  was reviewed in
+- one that changes `services/pulse`, which `pulse_go` checks on main only when it changed
+
+`gitleaks`, `backend_size` and `cache_graph` compare with the previous merge too, so on main they
+don't see a cancelled pipeline's changes. They already ran on those changes, and had to pass, in
+each merge request.
+
+When a pipeline that covers several merges fails, any of them can be the cause:
+`journalctl --user -u main-queue` lists what each one covered.
+
+GitLab's `on_new_commit: conservative` looks like it does this, but don't use it on main. It only
+counts ordinary jobs as started, not trigger jobs, so it would cancel `ci_main` in mid-test.
+
+It runs on the runner's machine. `~/.config/systemd/user/main-queue.service`:
+
+```ini
+[Unit]
+Description=Cancel main pipelines that a newer queued one covers
+Documentation=file:///home/johnny/workflow-engine/docs/ci-one-pipeline.md
+ConditionPathExists=/home/johnny/workflow-engine/scripts/main_queue.py
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/johnny/workflow-engine
+Environment=PATH=/home/johnny/.local/bin:/usr/local/bin:/usr/bin:/bin:/snap/bin
+ExecStart=/home/johnny/.local/bin/python3 scripts/main_queue.py
+TimeoutStartSec=100
+```
+
+`~/.config/systemd/user/main-queue.timer`:
+
+```ini
+[Unit]
+Description=Tidy main's pipeline queue every two minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+
+[Install]
+WantedBy=timers.target
+```
+
+```bash
+systemctl --user daemon-reload && systemctl --user enable --now main-queue.timer
+systemctl --user disable --now main-queue.timer   # to test and deploy every merge again
+```
 
 ## Writing jobs in the child
 
