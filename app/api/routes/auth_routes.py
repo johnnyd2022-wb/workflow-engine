@@ -494,6 +494,14 @@ def login():
             log_action("login_access_expired", "user", user.id, {"ip_address": ip_address}, user.org_id, user.id)
             return jsonify({"error": "Your access to this organisation has ended.", "code": "access_expired"}), 401
 
+        # ACCOUNT-CLOSE: a closed account refuses sign-in, except its admins during the grace period.
+        from app.features.account_closure.routes import sign_in_refusal
+
+        refused = sign_in_refusal(db, user)
+        if refused is not None:
+            log_action("login_account_closed", "user", user.id, {"ip_address": ip_address}, user.org_id, user.id)
+            return refused
+
         # Check if 2FA is enabled
         if user.two_factor_enabled:
             # Check for trusted device - following Google/AWS/Azure patterns

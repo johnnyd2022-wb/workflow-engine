@@ -331,6 +331,11 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("people_pages.*", None, "users.manage"),
     ("initialize", None, "settings.manage"),
     ("data_export.*", None, "settings.manage"),  # GL-P10: every record, admins only
+    # ACCOUNT-CLOSE: the routes also require the built-in admin role and a fresh second factor; the
+    # closed-account page and the status read are for whoever a closing organisation still lets in.
+    ("account_closure.closed_page", _READ, SIGNED_IN),
+    ("account_closure.closure_status", _READ, SIGNED_IN),
+    ("account_closure.*", None, "settings.manage"),
     # Guarded by the route itself: demo org only, local/test environments only.
     ("core.reset_demo_db_route", None, SIGNED_IN),
     # --- go-live stocktake (plan 1.3)

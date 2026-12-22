@@ -25,4 +25,4 @@ prioritisation via `skills/bize-product-manager/`); this file is the lightweight
 
 ## Competitors to watch
 Distillx5 · CraftedERP · Orchestrated. Edge: user-configurable process graph, compliance
-focus, small-business fit, low implementation overhead, real distillery experience.
+focus, founder/operator fit, low implementation overhead, real distillery experience.

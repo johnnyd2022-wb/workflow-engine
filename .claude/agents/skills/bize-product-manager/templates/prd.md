@@ -9,7 +9,7 @@
 **Evidence:** {{discovery notes / support requests / competitor gap}}
 
 ## Target user
-{{Which ICP from context/audiences.md — e.g. founder/operator of a small distillery}}
+{{Which ICP from context/audiences.md — e.g. founder/operator of a distillery}}
 
 ## Goal & success metrics
 - **Goal:** {{outcome, not output}}

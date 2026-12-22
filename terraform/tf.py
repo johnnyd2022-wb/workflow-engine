@@ -70,7 +70,7 @@ def main():
     db_commands = {"db-up", "db-stop", "db-status"}
     offline_commands = {"fmt", "validate", "version"}
     if options.command not in db_commands and not shutil.which("terraform"):
-        raise RuntimeError("Install Terraform >= 1.5 and < 2.0 and add it to PATH.")
+        raise RuntimeError("Install Terraform >= 1.7 and < 2.0 and add it to PATH.")
 
     if options.command not in offline_commands:
         secrets = Secrets()

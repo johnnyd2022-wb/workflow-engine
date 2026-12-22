@@ -2,7 +2,7 @@
 name: community-triage
 description: >-
   Daily scan of target subreddits for threads matching Biz-E's angles (spreadsheet
-  chaos, audit prep pain, traceability, compliance reporting for small regulated
+  chaos, audit prep pain, traceability, compliance reporting for regulated
   manufacturers). Scores fit, flags sub-rule risk, drafts replies for the top 2-3 in
   Content Producer's voice, logs everything to a report file for Marketing Director.
   Use for a daily community scan, "check the subreddits", or when the founder wants

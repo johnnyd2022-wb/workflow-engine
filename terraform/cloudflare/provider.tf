@@ -1,5 +1,5 @@
 terraform {
-  required_version = ">= 1.5.0, < 2.0.0"
+  required_version = ">= 1.7.0, < 2.0.0" # 1.7 for for_each in import blocks
 
   required_providers {
     cloudflare = {
