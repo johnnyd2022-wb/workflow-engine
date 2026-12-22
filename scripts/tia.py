@@ -496,7 +496,7 @@ def main(argv=None) -> int:
     rec.add_argument("--sha", required=True)
     rec.add_argument("--ref", default="main")
     rec.add_argument("--pipeline-id", type=int)
-    rec.add_argument("--exit-status", type=int, default=0, help="pytest's own exit status")
+    rec.add_argument("--exit-status", type=int, required=True, help="pytest's own exit status")
     rec.add_argument("--root", default=str(ROOT), help="checkout the tests ran in (coverage paths are relative to it)")
     rec.set_defaults(func=record)
     sel = sub.add_parser("select")
