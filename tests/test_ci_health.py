@@ -1,5 +1,7 @@
 """scripts/ci_health.py's classifier: the cause names the report ranks by must be stable."""
 
+import subprocess
+
 import pytest
 
 from scripts import ci_health
@@ -139,3 +141,38 @@ def test_a_failed_parent_pipeline_reports_its_child_pipelines_failed_jobs(monkey
     monkeypatch.setattr(ci_health, "gl", gl)
     names = [j["name"] for j in ci_health.failed_jobs_with_children(10)]
     assert names == ["terraform_cloudflare_plan", "relevant_tests", "main_green"]
+
+
+def _docker_says(monkeypatch, *answers):
+    calls = []
+
+    def run(cmd, input, **_):  # noqa: A002 -- subprocess.run's own name
+        calls.append(input)
+        return subprocess.CompletedProcess(cmd, 0, answers[len(calls) - 1], "")
+
+    monkeypatch.delenv("BIZE_METRICS_PASSWORD", raising=False)
+    monkeypatch.setattr(ci_health.subprocess, "run", run)
+    return calls
+
+
+def test_a_lost_answer_is_read_again_and_an_empty_one_is_believed(monkeypatch):
+    end = ci_health.SQL_DONE + "\n"
+    calls = _docker_says(monkeypatch, "", "a\t1\n", f"a\t1\nb\t2\n{end}")
+    assert ci_health.run_sql("SELECT 1", fetch_rows=True) == [["a", "1"], ["b", "2"]]
+    assert len(calls) == 3
+    calls = _docker_says(monkeypatch, end)
+    assert ci_health.run_sql("SELECT 1", fetch_rows=True) == []
+    assert len(calls) == 1
+
+
+def test_a_write_with_no_answer_is_reported_and_never_repeated(monkeypatch):
+    calls = _docker_says(monkeypatch, "")
+    with pytest.raises(RuntimeError, match="lost the database's answer"):
+        ci_health.run_sql("INSERT INTO t VALUES (1)")
+    assert len(calls) == 1
+
+
+def test_an_answer_that_never_arrives_fails_instead_of_reading_as_no_rows(monkeypatch):
+    _docker_says(monkeypatch, *[""] * 4)
+    with pytest.raises(RuntimeError, match="lost the database's answer"):
+        ci_health.run_sql("SELECT 1", fetch_rows=True)

@@ -80,6 +80,10 @@ images their `prod-<sha>` tags, so a `prod-` tag means "this image ran on test a
 `cd_e2e` and `promote_test_stable` both check that the test site is running exactly those images
 (`ci/assert_on_test.sh`), so retrying a job after a rollback or a rebuild can't promote another one.
 
+`rollback_test_on_failure` (`ci/roll_back_test.sh`) does nothing when test no longer runs this commit's app, so
+retrying an old pipeline can't undo a newer deploy. Once it has succeeded GitLab doesn't run it again: if you
+retry `deploy_test` and `cd_e2e` and the browser tests fail again, retry the rollback by hand.
+
 `scripts/run_prod.sh` builds nothing. It needs main's pipeline for the commit to have passed, full
 suite included (`docs/main-fast-lane.md`), then takes `app:prod-<sha>` and `mcp:prod-<sha>`, checks
 their commit label and runs them by image ID. CI uses this machine's Docker, so the images are
