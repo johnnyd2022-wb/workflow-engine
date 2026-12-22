@@ -113,6 +113,7 @@ def _organisation_page(org_id, *, notice=None, error=None, secret=None, secret_l
             users=ops.list_users(db, org.id),
             overview=ops.organisation_overview(db, org.id),
             closure=ops.open_closure(db, org.id),
+            billing=ops.billing_view(db, org.id),
             notes=ops.list_notes(db, org.id),
             documents=ops.list_documents(db, org.id),
             is_locked=ops.is_locked,
@@ -239,6 +240,25 @@ def set_status(org_id):
             raise ops.AdminOperationError("Type the organisation's name exactly to suspend it.")
         ops.set_organisation_status(db, org.id, status, actor=g.admin_email)
         return {"notice": f"{org.name} is now {status.value}."}
+
+    return _act(org_id, action)
+
+
+@admin_bp.route("/organisations/<org_id>/billing", methods=["POST"])
+def set_billing(org_id):
+    def action(db, org):
+        row = ops.set_billing(
+            db,
+            org.id,
+            plan_name=_field("plan_name"),
+            price=_field("price"),
+            period=_field("period"),
+            next_invoice_on=_field("next_invoice_on"),
+            actor=g.admin_email,
+        )
+        if row.next_invoice_on is None:
+            return {"notice": f"Billing saved. {org.name} is not invoiced automatically."}
+        return {"notice": f"Billing saved. {org.name}'s next invoice is on {row.next_invoice_on:%-d %B %Y}."}
 
     return _act(org_id, action)
 

@@ -347,6 +347,7 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("account_closure.closed_page", _READ, SIGNED_IN),
     ("account_closure.closure_status", _READ, SIGNED_IN),
     ("account_closure.*", None, "settings.manage"),
+    ("billing.*", None, "settings.manage"),  # what the business pays Biz-E: admins only
     # Guarded by the route itself: demo org only, local/test environments only.
     ("core.reset_demo_db_route", None, SIGNED_IN),
     # --- go-live stocktake (plan 1.3)
