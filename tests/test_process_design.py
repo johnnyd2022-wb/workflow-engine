@@ -914,7 +914,8 @@ def _run_two_writers(target):
     def runner(tag: str):
         session = SessionLocal()
         try:
-            session.execute(text("SET lock_timeout = '15s'"))
+            # LOCAL: a plain SET outlives the session on its pooled connection and reaches later tests.
+            session.execute(text("SET LOCAL lock_timeout = '15s'"))
             barrier.wait(timeout=10)
             outcomes[tag] = target(tag, session)
         except Exception as exc:  # pragma: no cover - surfaced via the assertion below
