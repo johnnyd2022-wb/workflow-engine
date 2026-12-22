@@ -60,7 +60,7 @@ variable "email_code_hosts" {
 }
 
 variable "founder_emails" {
-  description = "Addresses allowed into email_code_hosts, on top of the founders Access group."
+  description = "Addresses that can use the emailed code on email_code_hosts. Separate from the founders Access group."
   type        = list(string)
   validation {
     condition     = length(var.founder_emails) > 0 && alltrue([for a in var.founder_emails : can(regex("^[^@\\s]+@[^@\\s]+$", a))])

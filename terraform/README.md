@@ -131,8 +131,8 @@ All of this lives in the module's `locals`; change it there and it changes every
 
 | | Setting |
 | --- | --- |
-| Who gets in | The "Founder access" policy: the founders Access group (the group itself is managed in the Cloudflare dashboard). |
-| How they sign in | Google, with the provider chooser skipped. Hosts in `email_code_hosts` also offer a code emailed by Cloudflare, on a page to choose from, to the addresses in `founder_emails`. |
+| Who gets in | The "Founder access" policy: the founders Access group (the group itself is managed in the Cloudflare dashboard). On hosts in `email_code_hosts` the group only counts with a Google sign-in, and the addresses in `founder_emails` can also use the emailed code. **To remove someone from those hosts, take them out of both.** |
+| How they sign in | Google, with the provider chooser skipped. Hosts in `email_code_hosts` also offer a code emailed by Cloudflare, on a page to choose from. The code is a login method for the whole Cloudflare account, so every Access application must list its `allowed_idps`: one that lists none accepts it. |
 | Access session | 730 hours. |
 | Origin | No TLS verification (origins use a self-signed certificate), HTTP/2 to origin, connect timeout 1800s, TLS timeout 600s, keep-alive 1800s, TCP keep-alive 600s, 600 keep-alive connections. |
 
