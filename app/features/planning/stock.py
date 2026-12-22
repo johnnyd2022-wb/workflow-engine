@@ -14,7 +14,6 @@ site.
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
-from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
 from sqlalchemy import String as SAString
@@ -22,12 +21,10 @@ from sqlalchemy import and_, cast, or_, select
 
 from app.core.db.models.execution import Execution, ExecutionStatus
 from app.core.db.models.inventory_item import InventoryItem, InventoryType
-from app.core.utils.unit_conversion import convert_quantity_decimal
+from app.core.services import stock_availability
 from app.features.planning.batch_models import PlanningBatch
 from app.features.planning.engine import StockKey, Supply
 from app.features.planning.models import PlanningDemand, PlanningLotLink
-
-HOLD_FLAGS = ("on_hold", "quarantined", "in_transit")
 
 # Which availability rule planning counts stock by (design review X3: each response says which
 # rule it used). "Usable": the lot can be used for this demand, from its Ready Date on.
@@ -40,30 +37,15 @@ AVAILABILITY_RULE = {
         "isn't known counts from today, as it can be used now."
     ),
 }
+# The same rule by its shared name (app/core/services/stock_availability.py). Responses send both;
+# ``availability_rule`` is the older one.
+STILL_COUNTING = (stock_availability.WRITE_OFF_PLACES,)
+STOCK_RULE = stock_availability.describe(stock_availability.USABLE, still_counting=STILL_COUNTING)
 LIVE_EXECUTION = (ExecutionStatus.PENDING, ExecutionStatus.IN_PROGRESS)
 
 
 def stock_key(output_id, unit, site, owner_id=None) -> StockKey:
     return StockKey(str(output_id), unit, str(site.id) if site else None, str(owner_id) if owner_id else None)
-
-
-def _at_site(column, site):
-    """A single-site business keeps NULL sites; with sites on, default-site rows were backfilled,
-    but a NULL row is still treated as the default site's rather than dropped."""
-    if site is None:
-        return column.is_(None)
-    if site.is_default:
-        return or_(column == site.id, column.is_(None))
-    return column == site.id
-
-
-def _held(item) -> bool:
-    extra = item.extra_data
-    if extra is None:
-        return False
-    if not isinstance(extra, dict):
-        return True
-    return any(extra.get(flag) for flag in HOLD_FLAGS) or "contract_customer_id" in extra
 
 
 def demand_owners(db, org_id: UUID, demands) -> dict[UUID, UUID | None]:
@@ -93,37 +75,13 @@ def _ready_day(instant: datetime) -> date:
     return instant.astimezone().date()
 
 
-def _ready_dates(db, org_id: UUID, items) -> dict:
-    """{lot id: (ready instant or None (usable now), known)}."""
-    from sqlalchemy.orm import joinedload
-
-    from app.core.db.models.execution_step import ExecutionStep
-    from app.features.compliance_checks.checks.output_ready_date_check import resolve_lot_ready_instant
-
-    step_ids = {item.source_execution_step_id for item in items if item.source_execution_step_id}
-    steps = {}
-    if step_ids:
-        steps = {
-            row.id: row
-            for row in db.query(ExecutionStep)
-            .filter(ExecutionStep.org_id == org_id, ExecutionStep.id.in_(step_ids))
-            .options(joinedload(ExecutionStep.step))
-            .all()
-        }
-    ready = {}
-    for item in items:
-        ready[item.id] = resolve_lot_ready_instant(db, item, execution_step=steps.get(item.source_execution_step_id))
-    return ready
-
-
 def on_hand(db, org_id: UUID, output_id: UUID, unit: str, site, owner_id, *, today: date):
     """(supplies, reasons). Each lot is one supply, ready on its Ready Date (today if it has
     none or it has passed), expiring on its expiry date."""
-    from app.core.services.lot_holds import held_lot_ids_subquery
-    from app.features.planning.material_adapter import _pending_inputs
-
-    query = db.query(InventoryItem).filter(
-        InventoryItem.org_id == org_id,
+    lots, reasons = stock_availability.lots(
+        db,
+        org_id,
+        stock_availability.USABLE,
         or_(
             InventoryItem.source_output_id == output_id,
             and_(
@@ -137,39 +95,19 @@ def on_hand(db, org_id: UUID, output_id: UUID, unit: str, site, owner_id, *, tod
                 ),
             ),
         ),
-        InventoryItem.quantity > 0,
-        _at_site(InventoryItem.site_id, site),
-        # A lot under a quality hold (GL-P02) can't be sold or used until it is released.
-        InventoryItem.id.notin_(held_lot_ids_subquery(org_id)),
+        stock_availability.at_site(InventoryItem.site_id, site),
+        unit=unit,
+        as_of=today,
+        owner_id=owner_id,
+        still_counting=STILL_COUNTING,
     )
-    query = query.filter(
-        InventoryItem.contract_customer_id == owner_id
-        if owner_id is not None
-        else InventoryItem.contract_customer_id.is_(None)
-    )
-    items = [
-        item
-        for item in query.order_by(InventoryItem.id).all()
-        if not _held(item)
-        and (item.expiry_date is None or item.expiry_date >= today)
-        and not (item.source_output_id is None and (item.extra_data or {}).get("library_stock"))
-    ]
-    pending = _pending_inputs(db, org_id, [item.id for item in items])
-    ready_at = _ready_dates(db, org_id, items)
     key = stock_key(output_id, unit, site, owner_id)
-    supplies, reasons = [], []
-    for item in items:
-        try:
-            quantity = convert_quantity_decimal(Decimal(item.quantity), item.unit, unit)
-            for used, used_unit in pending.get(str(item.id), ()):
-                quantity -= convert_quantity_decimal(Decimal(str(used)), used_unit, unit)
-        except (TypeError, ValueError, InvalidOperation):
-            reasons.append(f"{item.name} is recorded in {item.unit}, which can't be counted as {unit}")
+    supplies = []
+    for lot in lots:
+        item, quantity, instant = lot.item, lot.quantity, lot.ready_at
+        if item.source_output_id is None and (item.extra_data or {}).get("library_stock"):
             continue
-        if quantity <= 0:
-            continue
-        instant, known = ready_at[item.id]
-        if not known:
+        if not lot.ready_known:
             # The output has a ready-date rule but this lot's date isn't known. Execution lets it be
             # used now and the inventory list shows it as usable, so it counts from today, and says so.
             shown = format(quantity.normalize(), "f")

@@ -89,6 +89,8 @@ def serialize(offer: HubOffer, profile, *, mine: bool, listing=None, editor=Fals
             data["quantity_available"] = int(qty) if qty == int(qty) else float(qty)
         elif offer.stock_visibility == "status":
             data["availability"] = "Sold out" if qty <= 0 else "Low stock" if qty <= 5 else "In stock"
+        if data["availability"] is not None:
+            data["stock_rule"] = core_bridge.STOCK_RULE
         if listing.image:
             data["image_url"] = f"/api/hub/offers/{offer.id}/image"
         if data["state"] != "live":
