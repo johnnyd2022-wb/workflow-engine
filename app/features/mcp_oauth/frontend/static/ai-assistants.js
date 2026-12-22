@@ -43,7 +43,7 @@
     var myId = root.getAttribute('data-user-id');
     var q = function (sel) { return root.querySelector(sel); };
     var els = {
-      sw: q('[data-ai-switch]'),
+      sw: q('[data-ai-switch]'), contacts: q('[data-ai-contacts]'),
       rolesBox: q('[data-ai-roles]'), rolesList: q('[data-ai-roles-list]'),
       rolesHint: q('[data-ai-roles-hint]'), save: q('[data-ai-save]'), status: q('[data-ai-status]'),
       settingsError: q('[data-ai-settings-error]'),
@@ -54,7 +54,7 @@
       dialogPerson: q('[data-ai-dialog-person]'), dialogError: q('[data-ai-dialog-error]'),
       cancel: q('[data-ai-dialog-cancel]'), confirm: q('[data-ai-dialog-confirm]')
     };
-    var saved = { enabled: false, roles: [] };
+    var saved = { enabled: false, contacts: false, roles: [] };
     var roleChoices = [];
     var grants = [];
     var revoking = null;
@@ -76,7 +76,10 @@
       Array.prototype.forEach.call(els.rolesList.querySelectorAll('input[type=checkbox]'), function (c) { c.disabled = !on || busy; });
       els.rolesBox.classList.toggle('is-off', !on);
       els.rolesHint.hidden = !(on && ticked().length === 0);
-      var dirty = els.sw.checked !== saved.enabled || !sameRoles(ticked(), saved.roles);
+      els.sw.disabled = busy;
+      els.contacts.disabled = busy;
+      var dirty = els.sw.checked !== saved.enabled || els.contacts.checked !== saved.contacts ||
+        !sameRoles(ticked(), saved.roles);
       els.save.disabled = !dirty || busy;
     }
 
@@ -104,11 +107,11 @@
 
     function applySettings(data) {
       saved = {
-        enabled: !!data.enabled, roles: (data.allowed_roles || []).slice().sort()
+        enabled: !!data.enabled, contacts: data.share_customer_contacts === true, roles: (data.allowed_roles || []).slice().sort()
       };
       roleChoices = data.roles || [];
       els.sw.checked = saved.enabled;
-      els.sw.disabled = false;
+      els.contacts.checked = saved.contacts;
       renderRoles();
       syncSettings();
     }
@@ -126,9 +129,10 @@
       els.status.textContent = '';
       syncSettings();
       els.save.textContent = 'Saving…';
-      call('PUT', SETTINGS, {
-        enabled: els.sw.checked, allowed_roles: ticked()
-      })
+      var changes = { enabled: els.sw.checked, allowed_roles: ticked() };
+      // A role-only save from an older tab must not overwrite another admin's privacy choice.
+      if (els.contacts.checked !== saved.contacts) changes.share_customer_contacts = els.contacts.checked;
+      call('PUT', SETTINGS, changes)
         .then(function (data) {
           busy = false;
           applySettings(data);
@@ -272,6 +276,7 @@
     els.url.addEventListener('focus', function () { els.url.select(); });
 
     if (canManage) {
+      els.contacts.addEventListener('change', function () { els.status.textContent = ''; syncSettings(); });
       els.sw.addEventListener('change', function () { els.status.textContent = ''; syncSettings(); });
       els.rolesList.addEventListener('change', function () { els.status.textContent = ''; syncSettings(); });
       els.save.addEventListener('click', saveSettings);

@@ -196,6 +196,52 @@ resolve_valkey_password() {
     export VALKEY_PASSWORD
 }
 
+# retired_key VALUE: true when VALUE is one of the keys that used to be committed to this repository
+# (app/utils/config_loader.py RETIRED_KEY_DIGESTS). Compared by SHA-256 so the values are not in the source.
+retired_key() {
+    local digest
+    digest="$(printf '%s' "$1" | sha256sum | cut -c1-64)"
+    [ "$digest" = 78a6c76148cb9a58742db50123c5c63dde01cdcadb51683eaad0dc44ae9569b9 ] ||
+        [ "$digest" = 0c12d4de7dcc875ee8fda14372d6edaa123f0c835d3c977d26b63a34d569f21b ]
+}
+
+# resolve_encryption_keys test: export the keys that seal Xero tokens and 2FA backup codes at rest
+# (XERO_TOKEN_ENCRYPTION_KEY, BACKUP_CODE_ENCRYPTION_KEY) and list them, by name, in ENCRYPTION_KEY_ARGS
+# for the app's `docker run`. Each comes from NAME, else NAME_TEST (CD: a protected CI/CD variable), else
+# KeePassXC workflow-engine/NAME_TEST (a deploy from this host with KeePassXC unlocked). NAME_PREVIOUS (or
+# NAME_PREVIOUS_TEST), when set, is passed too: an old key that still opens stored values while
+# `workflow rotate-encryption-keys` re-seals them. Returns 1, naming the key, when one is missing, short or
+# retired, so call it before anything touches the running app. Never prints a key.
+resolve_encryption_keys() {
+    local target=$1 root name scoped value previous
+    local suffix="${target^^}"
+    root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+    ENCRYPTION_KEY_ARGS=()
+    for name in XERO_TOKEN_ENCRYPTION_KEY BACKUP_CODE_ENCRYPTION_KEY; do
+        scoped="${name}_${suffix}"
+        value="${!name:-${!scoped:-}}"
+        if [ -z "$value" ] && { [ -t 0 ] || [ -n "${KEEPASS_PASSWORD:-}" ]; }; then
+            value="$(cd "$root" && python3 -c 'import sys; sys.path.insert(0, "scripts"); from local_secrets import get_keepass_entry; print(get_keepass_entry(entry_name=sys.argv[1]).get("Password", "").strip())' "workflow-engine/$scoped" 2>/dev/null || true)"
+        fi
+        if [ "$value" = PROTECTED ] || [ "${#value}" -lt 32 ] || retired_key "$value"; then
+            echo "A strong $name is required before deploying $target: set $scoped (a protected CI/CD variable) or run scripts/test_secrets.py init." >&2
+            return 1
+        fi
+        printf -v "$name" '%s' "$value"
+        export "${name?}"
+        ENCRYPTION_KEY_ARGS+=(-e "$name")
+        scoped="${name}_PREVIOUS_${suffix}"
+        previous="${name}_PREVIOUS"
+        value="${!previous:-${!scoped:-}}"
+        if [ -n "$value" ]; then
+            printf -v "$previous" '%s' "$value"
+            export "${previous?}"
+            ENCRYPTION_KEY_ARGS+=(-e "$previous")
+        fi
+    done
+    unset value
+}
+
 # resolve_be_cache_password TARGET: export BE_CACHE_PASSWORD for be-cache (docs/be-cache.md) if it can be
 # found; leaves it empty otherwise. Never prints it. Separate from VALKEY_PASSWORD on purpose.
 #   test:  BE_CACHE_PASSWORD, else BE_CACHE_PASSWORD_TEST (CI), else KeePassXC workflow-engine/BE_CACHE_PASSWORD_TEST

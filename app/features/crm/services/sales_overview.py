@@ -50,25 +50,32 @@ def sales_overview_analytics(session, org_id: UUID, *, today: date) -> dict:
 
     service = CRMService(session)
     repo = service.invoice_repo
-    previous_start, month_start, next_start = _month_starts(today)
-    by_month = repo.monthly_revenue_between(org_id, previous_start, next_start)
+    previous_start, month_start, _next_start = _month_starts(today)
+    # One pass over the invoices and credit notes gives every month, so this month, last month, the
+    # trend and the all-time basis below share it (same figures as the separate calls, fewer queries).
+    by_month, ranking_revenue = repo.monthly_revenue_and_basis(org_id)
     current = by_month.get(month_start.strftime("%Y-%m"))
     previous = by_month.get(previous_start.strftime("%Y-%m"))
-    top_products, unmapped_products, unmapped_products_count = service._top_mapped_products(org_id, limit=200)
+    # The matching settings and mappings, read once for both product rankings.
+    rules = service._mapping_rules(org_id)
+    top_products, unmapped_products, unmapped_products_count = service._top_mapped_products(
+        org_id, limit=200, rules=rules
+    )
     return {
         "current_month_revenue": current.revenue if current else None,
         "current_month_invoice_count": current.invoice_count if current else 0,
         "previous_month_revenue": previous.revenue if previous else None,
         "outstanding": repo.outstanding_receivables(org_id),
-        "monthly_trend": sorted(repo.monthly_sales_totals(org_id, months=6), key=lambda row: row["month"] or ""),
+        # monthly_sales_totals(months=6): the six newest months with sales, oldest first here.
+        "monthly_trend": [{"month": month, **by_month[month].as_json()} for month in sorted(by_month)[-6:]],
         "top_products": top_products,
         "unmapped_products": unmapped_products,
         "unmapped_products_count": unmapped_products_count,
         "top_customers": repo.customer_sales_breakdown(org_id, top_n=200),
         "product_sales_summary": repo.product_sales_summary(org_id),
         # The all-time rule figures top customers and products add up to, with what they couldn't add.
-        "ranking_revenue": repo.revenue_basis(org_id),
+        "ranking_revenue": ranking_revenue,
         "authorised_customer_count": repo.authorised_customer_count(org_id),
         "contact_completeness": service.contact_repo.contact_completeness_for_org(org_id),
-        "top_customers_by_product": service._top_customers_by_product(org_id, limit=50),
+        "top_customers_by_product": service._top_customers_by_product(org_id, limit=50, rules=rules),
     }

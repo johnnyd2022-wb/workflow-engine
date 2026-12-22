@@ -45,6 +45,18 @@
         <p class="ai-warn" data-ai-roles-hint hidden>Tick at least one role. Until you do, nobody can connect an assistant.</p>
       </fieldset>
 
+      <fieldset class="ai-roles" data-ai-privacy>
+        <legend>Customer privacy</legend>
+        <label class="ai-switch">
+          <input type="checkbox" role="switch" class="ai-switch__input" data-ai-contacts
+                 aria-describedby="ai-contacts-scope ai-contacts-privacy" disabled>
+          <span class="ai-switch__track" aria-hidden="true"></span>
+          <span class="ai-switch__label">Share customer contact details with AI assistants</span>
+        </label>
+        <p class="ai-hint" id="ai-contacts-scope">Off by default. Assistants can still identify customers by name and ID. Turn this on to include email, phone and street address in sales traces for all connected assistants, for example during a product recall.</p>
+        <p class="ai-hint" id="ai-contacts-privacy">Personally identifiable information (PII) is anything that can identify a person, including their name. Leave this off to keep contact details out of the answers sent to AI providers. Turning it off later cannot remove details already shared.</p>
+      </fieldset>
+
       <p class="ai-error" role="alert" data-ai-settings-error hidden></p>
       <div class="ai-actions">
         <button type="button" class="workspace-button workspace-button--primary" data-ai-save disabled>Save changes</button>
