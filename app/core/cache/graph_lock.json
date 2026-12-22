@@ -59,7 +59,7 @@
       }
     },
     "sales_overview_analytics": {
-      "fingerprint": "8ec0d0506f2a7e2ce092f24b76bae7dd286ed076a3c5839bfdddbef5efbcad60",
+      "fingerprint": "206131b695d3b9e77a2d0abef8a285e2697a8a12e7988e491cfb9d9c77d05a71",
       "reviewed": {
         "dispatch: .add(...) on an unknown receiver; app candidates that touch data: OperationalCaseEventRepository.add, OperationalCaseLinkRepository.add @ CRMService._rank_product_rows": {
           "calls": [
@@ -102,7 +102,9 @@
             "row.get('invoice_count', 0)",
             "row.get('invoice_ids', ())",
             "row.get('invoiced_inc_gst')",
-            "row.get('invoiced_inc_gst', 0.0)"
+            "row.get('invoiced_inc_gst', 0.0)",
+            "row.get('product_mapping_id')",
+            "row.get('source')"
           ],
           "reason": "The receiver is an in-memory dictionary returned by the invoice repository's declared query.",
           "targets": []
@@ -116,7 +118,7 @@
           "reason": "The receiver is an in-memory dictionary produced by _rank_product_rows.",
           "targets": []
         },
-        "dispatch: .update(...) on an unknown receiver; app candidates that touch data: CRMNoteRepository.update, CRMTaskRepository.update, ProductMappingRepository.update @ CRMService._rank_product_rows": {
+        "dispatch: .update(...) on an unknown receiver; app candidates that touch data: CRMNoteRepository.update, CRMTaskRepository.update, ProductMappingRepository.update, BizeInvoiceService.update @ CRMService._rank_product_rows": {
           "calls": [
             "product['_invoices'].update(row.get('invoice_ids', ()))"
           ],
