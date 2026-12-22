@@ -15,6 +15,51 @@ ci = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ci)
 
 
+class CurrentMainTests(unittest.TestCase):
+    """Any merge landing first used to fail the apply; only newer Terraform files should."""
+
+    OURS = {".gitlab-ci.yml": "a", "terraform/ci.py": "b", "terraform/cloudflare/main.tf": "c", "app/x.py": "d"}
+
+    def check(self, newer):
+        trees = {"ours": self.OURS, "newer": newer}
+        api = Mock()
+        api.fetch.return_value = {"id": "newer"}
+
+        def tree(path):
+            query = dict(part.split("=") for part in path.split("?")[1].split("&"))
+            inside = query.get("path")
+            return [
+                {"path": name, "id": blob, "type": "blob"}
+                for name, blob in trees[query["ref"]].items()
+                if (name.startswith("terraform/") if inside else "/" not in name)
+            ]
+
+        api.all.side_effect = tree
+        with patch.dict(os.environ, {"CI_DEFAULT_BRANCH": "main", "CI_COMMIT_SHA": "ours"}):
+            ci.check_current_main(api)
+
+    def test_an_unrelated_merge_does_not_stop_the_apply(self):
+        self.check(self.OURS | {"app/x.py": "changed", "terraform/README.md": "changed"})
+
+    def test_newer_terraform_files_stop_it(self):
+        for change in (
+            {"terraform/cloudflare/main.tf": "changed"},
+            {"terraform/modules/new/main.tf": "added"},
+            {".gitlab-ci.yml": "changed"},
+            {"terraform/ci.py": "changed"},
+        ):
+            with self.subTest(change), self.assertRaisesRegex(ci.GateError, "Newer Terraform"):
+                self.check(self.OURS | change)
+
+    def test_a_deleted_file_stops_it(self):
+        with self.assertRaisesRegex(ci.GateError, "Newer Terraform"):
+            self.check({k: v for k, v in self.OURS.items() if k != "terraform/cloudflare/main.tf"})
+
+    def test_an_unreadable_tree_stops_it(self):
+        with self.assertRaisesRegex(ci.GateError, "Could not read"):
+            self.check({})
+
+
 class ReviewTests(unittest.TestCase):
     def setUp(self):
         self.env = patch.dict(os.environ, {"CI_DEFAULT_BRANCH": "main", "CI_PROJECT_ID": "1"})
