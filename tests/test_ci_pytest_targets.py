@@ -10,9 +10,13 @@ These run the job's own shell lines (with /tmp redirected), so a rewrite of them
 same contract.
 """
 
+import os
 import re
 import subprocess
+import textwrap
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = "/tmp/relevant-pytest-targets"
@@ -62,9 +66,65 @@ def test_job_runtime_gates_follow_the_final_tia_targets(tmp_path):
         "tests/test_ci_health.py\ntests/e2e/test_session_expiry.py::test_expiry[with spaces]\n"
     )
     gates = [line.strip()[3:-6] for line in job.splitlines() if "--needs-" in line]
-    assert len(gates) == 6  # database, Node, browser, server, E2E, cleanup
+    assert len(gates) == 5  # database, Node, browser, server, cleanup
     for gate in gates:
-        result = subprocess.run(
-            ["bash", "-c", gate.replace("/tmp/", f"{tmp_path}/")], cwd=ROOT, capture_output=True
-        )
+        result = subprocess.run(["bash", "-c", gate.replace("/tmp/", f"{tmp_path}/")], cwd=ROOT, capture_output=True)
         assert result.returncode == (1 if "--needs-node" in gate else 0), result.stderr
+
+
+def _run_test_step(tmp_path, targets, *, failing=""):
+    """The job's own last script step, with ``uv`` replaced by a recorder. Returns (exit code, pytest runs)."""
+    text = (ROOT / "ci" / "pipeline.yml").read_text()
+    job = text[text.index("\nrelevant_tests:") : text.index("\n  after_script:", text.index("\nrelevant_tests:"))]
+    step = textwrap.dedent(job[job.rindex("    - |\n") + len("    - |\n") :])
+    (tmp_path / "relevant-pytest-targets").write_text("\n".join(targets) + "\n")
+    stub = tmp_path / "bin" / "uv"
+    stub.parent.mkdir()
+    # Called as: uv run pytest @<file> -v [-n 6]
+    stub.write_text(
+        f"""#!/bin/bash
+echo "$(basename "$3") ${{*:5}}" >> {tmp_path}/runs
+[ "$(basename "$3")" != "{failing}" ]
+"""
+    )
+    stub.chmod(0o755)
+    done = subprocess.run(
+        ["bash", "-ec", step.replace("/tmp/", f"{tmp_path}/")],
+        cwd=ROOT,
+        env={**os.environ, "PATH": f"{stub.parent}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+    )
+    runs = {}
+    for line in (tmp_path / "runs").read_text().splitlines():
+        name, _, options = line.partition(" ")
+        runs[name] = ((tmp_path / name).read_text().splitlines(), options.strip())
+    return done.returncode, runs
+
+
+MANY = [f"tests/test_crm.py::test_{n}" for n in range(60)]
+BROWSER = "tests/e2e/test_session_expiry.py::test_expiry[with spaces]"
+LIVE = "tests/test_login_2fa_flow.py"
+
+
+def test_one_browser_test_does_not_make_the_rest_run_one_at_a_time(tmp_path):
+    code, runs = _run_test_step(tmp_path, [BROWSER, *MANY, LIVE])
+
+    assert code == 0
+    assert runs == {"pytest-alone": ([BROWSER, LIVE], ""), "pytest-parallel": (MANY, "-n 6")}
+
+
+@pytest.mark.parametrize("failing", ["pytest-alone", "pytest-parallel"])
+def test_a_failure_in_either_group_fails_the_job_and_both_still_run(tmp_path, failing):
+    code, runs = _run_test_step(tmp_path, [BROWSER, *MANY], failing=failing)
+
+    assert code == 1
+    assert len(runs) == 2
+
+
+def test_the_full_suite_still_runs_on_six_workers(tmp_path):
+    assert _run_test_step(tmp_path, ["tests/"]) == (0, {"pytest-parallel": (["tests/"], "-n 6")})
+
+
+def test_a_small_selection_stays_in_one_process(tmp_path):
+    assert _run_test_step(tmp_path, ["tests/test_crm.py"]) == (0, {"pytest-parallel": (["tests/test_crm.py"], "")})
