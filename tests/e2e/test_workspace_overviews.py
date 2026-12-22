@@ -402,7 +402,7 @@ def test_settings_groups_account_security_and_organisation_in_cards(browser, app
         expected = ["Account information", "Password", "Two-factor authentication", "Session settings"]
         assert [heading for heading in headings if heading in expected] == expected
         assert "Appearance" in headings
-        assert headings[-1] == "Download all your records"
+        assert headings[-2:] == ["Download all your records", "Close this account"]  # Close account: !878
         assert "Notification preferences" not in headings
         assert "Manage sites" not in headings
         # One category at a time, under the Settings tab row.
