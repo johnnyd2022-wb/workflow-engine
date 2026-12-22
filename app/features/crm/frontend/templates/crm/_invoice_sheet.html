@@ -1,0 +1,218 @@
+{#- The Biz-E invoice sheet (SALES-NX-INVOICE-UI), a bottom sheet: see, write, approve, mark paid, void or
+    delete an invoice. Component and window events: js/invoice-sheet.js. Include it once per page, with
+    xero_connected set; `invoice_customer_id` on a customer's own page. One root element. -#}
+<div x-data="crmInvoiceSheet()" data-invoice-sheet
+     data-can-record="{{ 'true' if can('sales.record') else 'false' }}"
+     data-can-approve="{{ 'true' if can('sales.invoice.approve') else 'false' }}"
+     data-can-manage="{{ 'true' if can('sales.manage') else 'false' }}"
+     data-customer-id="{{ invoice_customer_id or '' }}"
+     @crm-invoice-new.window="openNew($event.detail)" @crm-invoice-open.window="openInvoice($event.detail)">
+  <div class="crm-task-sheet-overlay" x-show="isOpen" x-cloak @click.self="close()">
+    <section class="crm-task-sheet iv-sheet" role="dialog" aria-modal="true" aria-labelledby="iv-sheet-title" :aria-busy="loading ? 'true' : 'false'">
+      <header class="crm-task-sheet__header">
+        <div class="iv-sheet__heading">
+          <h2 class="crm-task-sheet__title" id="iv-sheet-title" x-text="title">Invoice</h2>
+          <span class="crm-badge" x-show="mode === 'view' && invoice && invoice.status !== 'DRAFT'" :class="statusClass(invoice)" x-text="statusWords(invoice)" data-invoice-status></span>
+        </div>
+        <button type="button" class="crm-btn crm-btn--ghost iv-sheet__close" aria-label="Close invoice" @click="close()">&times;</button>
+      </header>
+
+      <div class="crm-task-sheet__body iv-sheet__body">
+        <div class="iv-loading" role="status" x-show="loading"><span class="crm-skeleton"></span><span class="crm-skeleton"></span><span class="crm-skeleton"></span><span>Loading…</span></div>
+        <div class="iv-alert iv-alert--bad" role="alert" x-show="loadError" x-cloak>
+          <span x-text="loadError"></span>
+          <button type="button" class="crm-btn crm-btn--secondary crm-btn--sm" @click="retry()">Try again</button>
+        </div>
+
+        {# ── Confirm: approve, paid, void, delete ── #}
+        <template x-if="confirming">
+          <div class="iv-confirm" data-invoice-confirm>
+            <h3 x-text="confirmTitle"></h3>
+            <template x-if="confirming === 'approve' && !readyToApprove">
+              <div class="iv-alert iv-alert--warn">
+                <span>Before you approve your first invoice, add your business name and whether you’re GST registered. They print on every invoice.</span>
+                {% if can('sales.manage') %}
+                <a class="crm-btn crm-btn--secondary crm-btn--sm" href="/crm/configuration#invoice-details">Add invoice details</a>
+                {% else %}
+                <span>Ask someone who manages Sales settings to add them.</span>
+                {% endif %}
+              </div>
+            </template>
+            <template x-if="confirming !== 'approve' || readyToApprove"><p x-text="confirmText"></p></template>
+            <label class="iv-field iv-field--short" x-show="confirming === 'mark-paid'">
+              <span>Paid on</span>
+              <input class="crm-form-input" type="date" x-model="paidOn">
+            </label>
+          </div>
+        </template>
+
+        {# ── See an invoice ── #}
+        <template x-if="mode === 'view' && invoice && !loading && !confirming">
+          <div class="iv-view">
+            <p class="iv-alert iv-alert--good" role="status" x-show="notice" x-text="notice" data-invoice-notice></p>
+            <p class="iv-alert iv-alert--warn" x-show="stockNote" data-invoice-stock-note><span x-text="stockNote"></span> <a href="/crm/matching">Review batch matching</a></p>
+            <p class="iv-alert" x-show="waitingForApprover" x-cloak>Someone with permission to approve invoices needs to approve this before it goes to the customer.</p>
+            <div class="iv-who">
+              <strong x-text="invoice.contact_name || 'No customer'"></strong>
+              <span x-show="invoice.reference" x-text="'Reference ' + invoice.reference"></span>
+            </div>
+            <dl class="iv-facts">
+              <div><dt>Invoice date</dt><dd x-text="date(invoice.date)"></dd></div>
+              <div><dt>Due</dt><dd x-text="invoice.due_date ? date(invoice.due_date) : 'Not set'"></dd></div>
+              <div x-show="invoice.status === 'PAID'"><dt>Paid on</dt><dd x-text="date(invoice.fully_paid_on_date)"></dd></div>
+              <div x-show="invoice.status === 'AUTHORISED'"><dt>To pay</dt><dd x-text="money(invoice.amount_due, invoice.currency_code)"></dd></div>
+            </dl>
+            <ul class="iv-lines" aria-label="Invoice lines">
+              <template x-for="line in invoice.line_items || []" :key="line.id">
+                <li>
+                  <span class="iv-lines__what" x-text="line.description || 'No description'"></span>
+                  <strong x-text="money(line.line_amount, invoice.currency_code)"></strong>
+                  <small x-text="lineSummary(line)"></small>
+                </li>
+              </template>
+            </ul>
+            <dl class="iv-totals" data-invoice-totals>
+              <div><dt>Subtotal</dt><dd x-text="money(invoice.sub_total, invoice.currency_code)"></dd></div>
+              <div x-show="showsGst"><dt>GST</dt><dd x-text="money(invoice.total_tax, invoice.currency_code)"></dd></div>
+              <div class="iv-totals__grand"><dt>Total</dt><dd x-text="money(invoice.total, invoice.currency_code)"></dd></div>
+            </dl>
+            <p class="iv-hint" x-show="!isBize">{% if xero_connected %}This invoice is in Xero. Change, approve or void it there; it updates here after the next sync.{% else %}This invoice came from Xero, which is no longer connected, so it can only be read here.{% endif %}</p>
+          </div>
+        </template>
+
+        {# ── Write an invoice ── #}
+        <template x-if="mode === 'edit' && !loading && !loadError">
+          <form class="iv-form" id="iv-form" @submit.prevent="save()" hx-boost="false" novalidate data-invoice-form>
+            <p class="iv-alert iv-alert--warn" x-show="isApproved" x-cloak>This invoice is already approved. If you change a product or quantity, its stock is matched again. Send your customer the new copy.</p>
+
+            <div class="iv-block" data-invoice-customer>
+              <span class="iv-label" id="iv-customer-label">Customer</span>
+              <template x-if="form.customer">
+                <div class="iv-chosen">
+                  <strong x-text="form.customer.name"></strong>
+                  <button type="button" class="iv-link" @click="changeCustomer()">Change</button>
+                </div>
+              </template>
+              <template x-if="!form.customer && !newCustomer.open">
+                <div class="iv-picker">
+                  <input class="crm-form-input" type="search" data-invoice-customer-search aria-labelledby="iv-customer-label" placeholder="Search by name or email" autocomplete="off"
+                         x-model="customerQuery" @input="onCustomerInput()" @keydown.enter.prevent="searchCustomers()">
+                  <p class="iv-hint" role="status" x-show="customerSearching">Searching…</p>
+                  <ul class="iv-results" x-show="customerResults.length > 0">
+                    <template x-for="c in customerResults" :key="c.id">
+                      <li><button type="button" @click="chooseCustomer(c)"><span x-text="c.name"></span><small x-text="c.email_address || ''"></small></button></li>
+                    </template>
+                  </ul>
+                  <p class="iv-hint" x-show="customerSearched && !customerResults.length">No customer found.</p>
+                  <button type="button" class="iv-link iv-picker__new" @click="startNewCustomer()" x-text="customerQuery.trim() ? 'Add “' + customerQuery.trim() + '” as a new customer' : 'Add a new customer'"></button>
+                </div>
+              </template>
+              <template x-if="!form.customer && newCustomer.open">
+                <div class="iv-new-customer">
+                  <label class="iv-field"><span>Name</span><input class="crm-form-input" data-invoice-new-customer-name maxlength="255" x-model="newCustomer.name" @keydown.enter.prevent="saveNewCustomer()"></label>
+                  <label class="iv-field"><span>Email (optional)</span><input class="crm-form-input" type="email" maxlength="255" x-model="newCustomer.email" @keydown.enter.prevent="saveNewCustomer()"></label>
+                  <div class="iv-row">
+                    <button type="button" class="crm-btn crm-btn--secondary crm-btn--sm" @click="newCustomer.open = false">Back</button>
+                    <button type="button" class="crm-btn crm-btn--primary crm-btn--sm" :disabled="newCustomer.saving" @click="saveNewCustomer()" x-text="newCustomer.saving ? 'Saving…' : 'Save customer'"></button>
+                  </div>
+                </div>
+              </template>
+              <p class="iv-problem" role="alert" x-show="customerError" x-text="customerError"></p>
+            </div>
+
+            {% if xero_connected %}
+            <fieldset class="iv-block iv-where" x-show="asksWhere" data-invoice-where>
+              <legend class="iv-label">Where should this invoice be issued?</legend>
+              <label class="iv-choice"><input type="radio" name="iv-where" value="bize" x-model="where"><span><strong>Biz-E</strong><small>Approve, print and send it from here. It isn’t copied to Xero.</small></span></label>
+              <label class="iv-choice"><input type="radio" name="iv-where" value="xero" x-model="where"><span><strong>Xero</strong><small>Saved to Xero as a draft, for you to approve there.</small></span></label>
+            </fieldset>
+            <p class="iv-hint" x-show="isXero && !asksWhere">Your invoices are issued in Xero. Choose a customer, then fill in the invoice.</p>
+            <div class="iv-alert iv-alert--warn" role="alert" x-show="linkMessage" x-cloak>
+              <span x-text="linkMessage"></span>
+              {% if can('sales.manage') %}<a class="crm-btn crm-btn--secondary crm-btn--sm" href="/crm/configuration#issue-invoices">Sales settings</a>{% endif %}
+            </div>
+            {% endif %}
+
+            <div class="iv-write" x-show="showLines">
+              <div class="iv-grid">
+                <label class="iv-field"><span>Invoice date</span><input class="crm-form-input" type="date" x-model="form.invoice_date" @change="suggestDueDate()"></label>
+                <label class="iv-field"><span>Due date</span><input class="crm-form-input" type="date" x-model="form.due_date" @input="dueTyped = true"></label>
+                <label class="iv-field iv-field--wide"><span>Reference (optional)</span><input class="crm-form-input" maxlength="255" placeholder="Their order number" x-model="form.reference"></label>
+              </div>
+
+              <h3 class="iv-subtitle">What you’re charging for</h3>
+              <ol class="iv-edit-lines">
+                <template x-for="(line, index) in form.lines" :key="line.key">
+                  <li class="iv-edit-line" :data-line="line.key" data-invoice-line>
+                    <label class="iv-field iv-edit-line__item" x-show="items.length > 0">
+                      <span>Item</span>
+                      <select class="crm-form-select" :aria-label="'Item, line ' + (index + 1)" @change="pickItem(line, $event.target.value)">
+                        <option value="" :selected="!line.item_id">Something else (type it below)</option>
+                        <template x-for="item in pickableItems(line)" :key="item.id">
+                          <option :value="item.id" :selected="item.id === line.item_id" x-text="itemLabel(item)"></option>
+                        </template>
+                      </select>
+                    </label>
+                    <label class="iv-field iv-edit-line__desc"><span>Description</span><input class="crm-form-input" maxlength="4000" :aria-label="'Description, line ' + (index + 1)" data-field="desc" x-model="line.description"></label>
+                    <label class="iv-field"><span>Quantity</span><input class="crm-form-input iv-number" type="number" inputmode="decimal" min="0" step="any" :aria-label="'Quantity, line ' + (index + 1)" data-field="quantity" x-model="line.quantity"></label>
+                    <label class="iv-field"><span x-text="gstRegistered ? 'Unit price, before GST' : 'Unit price'">Unit price</span><input class="crm-form-input iv-number" type="number" inputmode="decimal" min="0" step="any" :aria-label="'Unit price, line ' + (index + 1)" data-field="price" x-model="line.unit_amount"></label>
+                    <p class="iv-last-price" x-show="showLastPrice(line)"><span x-text="lastPriceWords(line)"></span> <button type="button" class="iv-link" @click="useLastPrice(line)">Use it</button></p>
+                    <div class="iv-edit-line__foot">
+                      <label class="iv-check" x-show="gstRegistered"><input type="checkbox" :aria-label="'Add GST, line ' + (index + 1)" x-model="line.gst"><span>Add GST</span></label>
+                      <button type="button" class="iv-link iv-link--danger" :aria-label="'Remove line ' + (index + 1)" @click="removeLine(index)">Remove</button>
+                      <strong x-text="money(lineAmount(line), formCurrency)"></strong>
+                    </div>
+                  </li>
+                </template>
+              </ol>
+              <button type="button" class="crm-btn crm-btn--secondary iv-add" @click="addLine()">+ Add a line</button>
+              <p class="iv-hint" x-show="!items.length">{% if can('sales.manage') %}Set up <a href="/crm/configuration#invoice-items">invoice items</a> to pick what you sell with its price filled in.{% else %}Once invoice items are set up in Sales settings, you can pick them here.{% endif %}</p>
+
+              <dl class="iv-totals" data-invoice-totals>
+                <div><dt>Subtotal</dt><dd x-text="money(subtotal, formCurrency)"></dd></div>
+                <div x-show="gstRegistered"><dt>GST</dt><dd x-text="money(gstTotal, formCurrency)"></dd></div>
+                <div class="iv-totals__grand"><dt>Total</dt><dd x-text="money(total, formCurrency)"></dd></div>
+              </dl>
+              <p class="iv-hint iv-hint--end" x-show="!gstRegistered">No GST, because you aren’t GST registered.</p>
+            </div>
+          </form>
+        </template>
+      </div>
+
+      <footer class="crm-task-sheet__footer iv-sheet__footer" x-show="!loading && !loadError">
+        <p class="iv-problem iv-sheet__error" role="alert" x-show="error" x-text="error" data-invoice-error></p>
+        <template x-if="confirming">
+          <div class="iv-actions">
+            <button type="button" class="crm-btn crm-btn--secondary" :disabled="saving" @click="confirming = ''">Back</button>
+            <button type="button" class="crm-btn" :class="confirmIsDanger ? 'crm-btn--danger' : 'crm-btn--primary'" :disabled="confirmBlocked" @click="confirmAction()" x-text="confirmButton" data-invoice-confirm-button></button>
+          </div>
+        </template>
+        <template x-if="mode === 'view' && invoice && !confirming">
+          <div class="iv-actions">
+            <button type="button" class="iv-link iv-link--danger iv-actions__aside" x-show="canDelete" @click="ask('delete')">Delete draft</button>
+            <button type="button" class="iv-link iv-link--danger iv-actions__aside" x-show="canVoid" @click="ask('void')">Void</button>
+            <a class="crm-btn crm-btn--secondary" x-show="isBize" :href="printUrl" target="_blank" rel="noopener">Print</a>
+            <button type="button" class="crm-btn crm-btn--secondary" x-show="isBize" @click="download()">Download PDF</button>
+            {% if xero_connected %}
+            <button type="button" class="crm-btn crm-btn--secondary" x-show="!isBize" @click="download()">Download PDF</button>
+            <button type="button" class="crm-btn crm-btn--primary" x-show="!isBize" @click="viewInXero()">View in Xero</button>
+            {% endif %}
+            <button type="button" class="crm-btn crm-btn--secondary" x-show="canEdit" @click="startEdit()">Edit</button>
+            <button type="button" class="crm-btn crm-btn--primary" x-show="canApproveThis" @click="ask('approve')">Approve</button>
+            <button type="button" class="crm-btn crm-btn--primary" x-show="canMarkPaid" @click="ask('mark-paid')">Mark as paid</button>
+          </div>
+        </template>
+        <template x-if="mode === 'edit'">
+          <div class="iv-actions">
+            <span class="iv-actions__total" x-show="showLines">Total <strong x-text="money(total, formCurrency)"></strong></span>
+            <button type="button" class="crm-btn crm-btn--secondary" :disabled="saving" @click="cancelEdit()">Cancel</button>
+            <button type="submit" form="iv-form" class="crm-btn crm-btn--primary" x-show="!isXero" :disabled="saving || !where" x-text="saving ? 'Saving…' : (invoice ? 'Save changes' : 'Save draft')" data-invoice-save></button>
+            {% if xero_connected %}
+            <button type="button" class="crm-btn crm-btn--primary" x-show="isXero" :disabled="saving" @click="continueInXero()">Continue</button>
+            {% endif %}
+          </div>
+        </template>
+      </footer>
+    </section>
+  </div>
+</div>

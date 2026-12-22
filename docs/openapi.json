@@ -22588,6 +22588,39 @@
         }
       }
     },
+    "/api/crm/invoices/search": {
+      "get": {
+        "operationId": "crm_crm_api_search_invoices",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request succeeded. The response body is not described yet."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Biz-E and Xero sales invoices together, newest first, without their lines (the Invoices page).",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.view",
+          "schema_status": "skeleton"
+        }
+      }
+    },
     "/api/crm/invoices/{invoice_id}": {
       "delete": {
         "description": "Delete a Biz-E invoice that is still a draft. An approved invoice is voided instead (409).",

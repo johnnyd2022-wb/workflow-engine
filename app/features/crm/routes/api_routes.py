@@ -444,6 +444,31 @@ def list_return_places():
     return jsonify({"places": places}), 200
 
 
+@api_bp.route("/api/crm/invoices/search", methods=["GET"])
+@requires_auth
+def search_invoices():
+    """Biz-E and Xero sales invoices together, newest first, without their lines (the Invoices page)."""
+    from app.features.crm.repositories.xero_invoice_repo import XeroInvoiceRepository
+
+    status = (request.args.get("status") or "").strip().lower() or None
+    source = (request.args.get("source") or "").strip().lower() or None
+    if status is not None and status not in XeroInvoiceRepository.LIST_STATUSES:
+        return jsonify({"error": "status must be draft, awaiting, overdue, paid or void"}), 400
+    if source is not None and source not in {"bize", "xero"}:
+        return jsonify({"error": "source must be bize or xero"}), 400
+    page, page_size = _page_args(50)
+    return jsonify(
+        _crm_service().search_invoices(
+            UUID(g.org_id),
+            status=status,
+            source=source,
+            search=query_text("q") or None,
+            page=page,
+            page_size=page_size,
+        )
+    ), 200
+
+
 @api_bp.route("/api/crm/invoices/<xero_invoice_id>/returnable", methods=["GET"])
 @requires_auth
 def list_returnable_sale_lines(xero_invoice_id: str):
@@ -683,9 +708,18 @@ def create_customer_invoice(contact_id: str):
 
 
 def _bize_invoice_body(invoice) -> dict:
+    from app.features.crm.models.xero_contact import XeroContact
     from app.features.crm.services.crm_service import _serialise_invoice
 
-    return {"invoice": _serialise_invoice(invoice, with_line_items=True, db=db_session())}
+    session = db_session()
+    name = None
+    if invoice.contact_id is not None:
+        name = (
+            session.query(XeroContact.name)
+            .filter(XeroContact.org_id == invoice.org_id, XeroContact.id == invoice.contact_id)
+            .scalar()
+        )
+    return {"invoice": {**_serialise_invoice(invoice, with_line_items=True, db=session), "contact_name": name}}
 
 
 def _bize_invoice_call(action, status: int = 200):

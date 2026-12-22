@@ -49,7 +49,7 @@
 
     <section class="workspace-card" aria-labelledby="analytics-product-sales-title">
       <div class="workspace-card__header">
-        <div><h2 id="analytics-product-sales-title">Products by customer and store</h2><p class="workspace-caption">Mapped stock units on paid and authorised Xero invoices. Each Xero contact is one customer or store; shared contacts combine branches.</p></div>
+        <div><h2 id="analytics-product-sales-title">Products by customer and store</h2><p class="workspace-caption">{% if xero_connected %}Mapped stock units on paid and authorised Xero invoices. Each Xero contact is one customer or store; shared contacts combine branches.{% else %}Mapped stock units on paid and approved invoices, by customer.{% endif %}</p></div>
       </div>
       <div class="sales-analytics__body">
         <div class="sales-analytics__product-filters">
@@ -66,7 +66,7 @@
           <div>
             <p class="workspace-caption sales-customer-note" x-show="!productSalesError && storeNote" x-text="storeNote" x-cloak></p>
             <div class="sales-analytics__mapping-notice" x-show="productSales.unmapped_xero_items > 0" x-cloak>
-              <div><strong><span x-text="productSales.unmapped_xero_items"></span> Xero item groups need mapping</strong><p>Excluded from unit rankings · <span x-text="formatCurrency(productSales.unmapped_line_revenue)"></span> before tax</p></div>
+              <div><strong><span x-text="productSales.unmapped_xero_items"></span> {% if xero_connected %}Xero {% endif %}item groups need mapping</strong><p>Excluded from unit rankings · <span x-text="formatCurrency(productSales.unmapped_line_revenue)"></span> before tax</p></div>
               <div class="sales-analytics__mapping-actions">
                 <button type="button" class="crm-btn crm-btn--secondary crm-btn--sm" :aria-expanded="showUnmappedProductSales" aria-controls="analytics-unmapped-sales" @click="showUnmappedProductSales = !showUnmappedProductSales" x-text="showUnmappedProductSales ? 'Hide details' : 'View details'"></button>
                 <a class="crm-btn crm-btn--secondary crm-btn--sm" href="/crm/matching">Review mappings</a>
@@ -74,7 +74,7 @@
             </div>
             <div id="analytics-unmapped-sales" class="sales-analytics__unmapped-table sales-analytics__product-table-wrap" x-show="productSales.unmapped_xero_items > 0 && showUnmappedProductSales" x-cloak>
               <table class="crm-table crm-table--compact sales-analytics__table">
-                <thead><tr><th>Customer / store</th><th>Xero item</th><th class="sales-analytics__num">Xero line quantity</th><th class="sales-analytics__num">Line revenue</th></tr></thead>
+                <thead><tr><th>Customer / store</th><th>{% if xero_connected %}Xero item{% else %}Item{% endif %}</th><th class="sales-analytics__num">{% if xero_connected %}Xero line quantity{% else %}Quantity{% endif %}</th><th class="sales-analytics__num">Line revenue</th></tr></thead>
                 <tbody><template x-for="(row, index) in productSales.unmapped" :key="index"><tr><td x-text="row.contact_name"></td><td x-text="row.description || row.item_code || 'Unnamed item'"></td><td class="sales-analytics__num" x-text="formatUnits(row.xero_quantity)"></td><td class="sales-analytics__num" x-text="formatCurrency(row.line_revenue)"></td></tr></template></tbody>
               </table>
             </div>
@@ -172,7 +172,7 @@
       <p class="workspace-caption">Each customer's most recent sale or task. Select a group to see who is in it.</p>
       <div class="sales-analytics__body">
         <div class="crm-skeleton" style="height:96px; border-radius:8px;" x-show="loadingContact"></div>
-        <p class="sales-analytics__empty" x-show="!loadingContact && contactRows.length === 0" x-cloak>No customers yet. Sync Xero to bring them in.</p>
+        <p class="sales-analytics__empty" x-show="!loadingContact && contactRows.length === 0" x-cloak>No customers yet. {% if xero_connected %}Sync Xero to bring them in.{% else %}Add them under Customers.{% endif %}</p>
         <div x-show="!loadingContact && contactRows.length > 0" x-cloak>
           <div class="sales-analytics__groups" role="group" aria-label="Customers by last contact">
             <template x-for="group in contactGroups" :key="group.key">
@@ -211,7 +211,7 @@
             customers are missing a phone number or email. Of <span x-text="contactCompleteness.total || 0"></span>,
             <span x-text="contactCompleteness.with_phone || 0"></span> have a phone and
             <span x-text="contactCompleteness.with_email || 0"></span> have an email.
-            Update contacts in Xero, then sync.
+            {% if xero_connected %}Update contacts in Xero, then sync.{% else %}Add what's missing on each customer's page.{% endif %}
           </p>
         </div>
         <a class="workspace-button" href="/crm/customers?missing_contact=1">Review missing contacts</a>

@@ -79,6 +79,8 @@ SEED_KINDS = (
     "tasks",
     "customer",
     "invoices",
+    "bize_invoices",
+    "xero_connected",
     "people",
     "cases",
     "hub",
@@ -2567,6 +2569,78 @@ def _seed_customer_invoices(db, org_id, inv) -> None:
     db.commit()
 
 
+def _seed_bize_invoices(db, org_id, inv) -> None:
+    """A business that invoices from Biz-E: its details, what it sells, and an invoice in every state."""
+    from app.features.crm.models.sales_invoice_item import SalesInvoiceItem
+    from app.features.crm.models.xero_contact import XeroContact
+    from app.features.crm.sales_calendar import sales_today
+    from app.features.crm.services.bize_invoices import BizeInvoiceService
+
+    service = BizeInvoiceService(db)
+    service.update_settings(
+        org_id,
+        {
+            "legal_name": "Harbour Street Distilling Limited",
+            "trading_name": "Harbour Street Distilling",
+            "gst_registered": True,
+            "gst_number": "123-456-789",
+            "address": "12 Harbour Street\nWellington 6011",
+            "email": "accounts@example.test",
+            "payment_instructions": "Bank transfer to 00-0000-0000000-00",
+            "default_due_days": 14,
+        },
+    )
+    names = (
+        "Corner Store",
+        "The Tasting Room",
+        "Northern Fine Wines and Spirits Merchants of Greater Wellington and the Kapiti Coast Limited",
+        "Aro Street Cellars",
+    )
+    contacts = [
+        XeroContact(org_id=org_id, source="bize", name=name, email_address=f"orders{n}@example.test", is_customer=True)
+        for n, name in enumerate(names)
+    ]
+    db.add_all(contacts)
+    for code, name, price in (
+        ("GIN-700", "Pink gin 700ml", 62),
+        ("GIN-200", "Pink gin 200ml", 24),
+        ("TOUR", "Distillery tour", 35),
+    ):
+        db.add(SalesInvoiceItem(org_id=org_id, code=code, description=name, unit_price=Decimal(price)))
+    db.commit()
+    today = sales_today()
+
+    def make(contact, days_ago, lines, reference=None):
+        raised = today - timedelta(days=days_ago)
+        rows = [{"description": d, "quantity": q, "unit_amount": u, "gst": True} for d, q, u in lines]
+        data = {"invoice_date": raised.isoformat(), "reference": reference, "line_items": rows}
+        return service.create_draft(org_id, contact.id, data, None).id
+
+    paid = make(contacts[0], 40, [("Pink gin 700ml", 12, 62), ("Freight", 1, 18.5)], "PO 1042")
+    service.approve(org_id, paid, None)
+    service.mark_paid(org_id, paid, {"confirm": True, "paid_on": (today - timedelta(days=20)).isoformat()}, None)
+    overdue = make(contacts[2], 30, [("Pink gin 700ml", 48, 58), ("Pink gin 200ml", 24, 21.75)], "NFW-2026-000318")
+    service.approve(org_id, overdue, None)
+    waiting = make(contacts[1], 3, [("Distillery tour", 8, 35)])
+    service.approve(org_id, waiting, None)
+    void = make(contacts[3], 9, [("Pink gin 200ml", 6, 24)])
+    service.approve(org_id, void, None)
+    service.void(org_id, void, None)
+    make(contacts[1], 0, [("Pink gin 700ml", 6, 62), ("Tonic water, case of 24", 2, 38)], "Christmas order")
+
+
+def _seed_xero_connected(db, org_id, inv) -> None:
+    """The organisation looks connected to Xero. There is no token, so nothing can reach Xero."""
+    from app.features.crm.models.xero_tenant import XeroTenant
+
+    db.add(
+        XeroTenant(
+            org_id=org_id, xero_tenant_id=str(uuid.uuid4()), xero_tenant_name="Harbour Street", is_connected=True
+        )
+    )
+    db.commit()
+
+
 def _seed_people(db, org_id, inv) -> None:
     """A small team for People and roles: each built-in role, an auditor with an end date, an
     invite waiting, someone who left, and a custom role two of them hold."""
@@ -3319,6 +3393,8 @@ def cmd_seed(args) -> int:
             "cases": _seed_cases,
             "customer": _seed_customer,
             "invoices": _seed_customer_invoices,
+            "bize_invoices": _seed_bize_invoices,
+            "xero_connected": _seed_xero_connected,
             "tasks": _seed_tasks,
             "premises": _seed_premises,
             "wine": _seed_wine,

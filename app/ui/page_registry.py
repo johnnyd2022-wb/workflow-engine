@@ -157,6 +157,7 @@ PAGES: tuple[Page, ...] = (
     ),
     Page("/crm", "sales", "overview", "Sales overview", None, "crm"),
     Page("/crm/customers", "sales", "customers", "Customers", None, "crm"),
+    Page("/crm/invoices", "sales", "invoices", "Invoices", None, "crm"),
     Page("/crm/tastings", "sales", "tastings", "Tastings", None, "crm"),
     Page("/crm/tasks", "sales", "tasks", "Sales tasks", None, "crm"),
     Page("/crm/matching", "sales", "matching", "Batch matching", None, "crm"),
@@ -252,6 +253,7 @@ SECTION_TABS: dict[str, tuple[Tab, ...]] = {
     "sales": (
         Tab("overview", "Overview", "/crm", ("sales.view",)),
         Tab("customers", "Customers", "/crm/customers", ("sales.view",)),
+        Tab("invoices", "Invoices", "/crm/invoices", ("sales.view",)),
         Tab("tasks", "Sales tasks", "/crm/tasks", ("sales.view",)),
         Tab("matching", "Batch matching", "/crm/matching", ("sales.view",)),
         Tab("analytics", "Analytics", "/crm/analytics", ("sales.view",)),
@@ -295,7 +297,7 @@ WORKSPACE_TAB_GROUPS = {
     ),
     "sales": (
         ("overview", "configuration", "excise"),
-        ("customers",),
+        ("customers", "invoices"),
         ("tasks",),
         ("analytics", "matching", "margins"),
     ),

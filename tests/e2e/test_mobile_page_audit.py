@@ -74,6 +74,7 @@ APP_PAGES = [
     "/core/contracts/materials",
     "/crm",
     "/crm/customers",
+    "/crm/invoices",
     "/crm/tasks",
     "/crm/analytics",
     "/crm/configuration",

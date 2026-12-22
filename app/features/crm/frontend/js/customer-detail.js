@@ -168,6 +168,11 @@ function crmCustomerDetail(contactId) {
         await this.$nextTick();
         this.drawCustomerAnalyticsCharts();
       }
+      // Sent here from the Invoices page to write this customer's invoice for Xero.
+      if (!this.error && this.canRecordReturns && new URLSearchParams(window.location.search).get('new_invoice') === 'xero') {
+        window.history.replaceState(window.history.state, '', window.location.pathname);
+        await this.openInvoiceModal();
+      }
     },
 
     // ── What the header and facts say ───────────────────────────
@@ -636,6 +641,32 @@ function crmCustomerDetail(contactId) {
       this.applyInvoiceDueDateDefault(false);
     },
 
+    // The shared sheet asks where this invoice is issued (Biz-E or Xero) and shows the Biz-E form itself.
+    // For Xero it answers with crm-invoice-in-xero, which opens the form below.
+    newInvoice(lines = []) {
+      window.dispatchEvent(new CustomEvent('crm-invoice-new', {
+        detail: { customer: { id: this.contactId, name: this.customer?.name || '' }, lines },
+      }));
+    },
+
+    openBizeInvoice(inv) {
+      window.dispatchEvent(new CustomEvent('crm-invoice-open', { detail: { id: inv.id } }));
+    },
+
+    invoiceNumber(inv) { return inv.invoice_number || 'Draft'; },
+    invoiceStatus(inv) { return invoiceStatusWords(inv, invoiceToday()); },
+
+    // A Biz-E invoice was saved, approved, paid, voided or deleted: the list and the figures above follow.
+    async afterInvoiceChange() {
+      await Promise.all([this.loadInvoices(this.invoicePage || 1), this.loadAllTimeSales(), this.refreshRecentInvoices()]);
+    },
+
+    async refreshRecentInvoices() {
+      try {
+        this.recentInvoices = (await CRMAPI.getCustomer(this.contactId)).recent_invoices || [];
+      } catch (_) { /* the figures catch up on the next visit */ }
+    },
+
     async openInvoiceModal() {
       this.resetInvoiceForm();
       if (!this.lineItemOptions.length) await this.loadLineItemOptions();
@@ -880,13 +911,29 @@ function crmCustomerDetail(contactId) {
           invoice_date: this.invoiceForm.invoice_date,
           due_date: this.invoiceForm.due_date || null,
           line_items,
+          destination: 'xero',
         }, this.invoiceKey);
         await this.loadInvoices(1);
         this.closeInvoiceModal();
         // Xero has it; the Xero sync worker brings it into this list (js/xero-sync-status.js follows it).
         window.dispatchEvent(new CustomEvent('xero-sync-queued'));
       } catch (e) {
+        if (e.body?.code === 'customer_link_required' && window.crmCustomerLink?.open) {
+          // Customer identity (SALES-NX-IDENTITY): link them, then send the same invoice under the same key.
+          window.crmCustomerLink.open({
+            customerId: this.contactId, customerName: this.customer?.name || '', onDone: () => this.submitInvoice(),
+          });
+          return;
+        }
         alert(e.message || 'Failed to create invoice.');
+        if (e.body?.code === 'invoice_destination_changed') {
+          // Issued in Biz-E now: carry what was typed over to that form.
+          this.closeInvoiceModal();
+          this.newInvoice(line_items.map((row) => ({
+            description: row.description, quantity: String(row.quantity), unit_amount: String(row.unit_amount),
+            gst: invoiceLineTaxable(row.tax_type) !== false,
+          })));
+        }
       } finally {
         this.creatingInvoice = false;
       }

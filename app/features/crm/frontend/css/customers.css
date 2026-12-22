@@ -57,7 +57,7 @@
   #customers-page .workspace-header { align-items: flex-start; gap: 18px; }
   #customers-page .workspace-header h1 { font-size: 25px; }
   #customers-page .workspace-header p { font-size: 13px; }
-  #customers-page .workspace-header button { flex-shrink: 0; padding-inline: 12px; font-size: 12px; }
+  #customers-page .workspace-header .workspace-button { flex: 1 0 auto; padding-inline: 12px; font-size: 12px; }
   #customers-page .customers-toolbar { gap: 10px; padding: 16px; }
   #customers-page .customers-search { flex-basis: 100%; }
   #customers-page .customers-status { flex: 1 1 100px; }
@@ -79,7 +79,7 @@
 /* Keep the directory on the first phone screen. */
 #page-content #customers-page .workspace-header { margin-bottom: 16px; }
 @media (max-width: 700px) {
-  #page-content #customers-page .workspace-header { flex-direction: row; flex-wrap: nowrap; align-items: flex-start; gap: 12px; }
+  #page-content #customers-page .workspace-header { flex-direction: column; align-items: stretch; gap: 14px; }
   #customers-page .customers-connection { margin-bottom: 12px; }
   #customers-page .customers-connection-hint { display: none; }
 }

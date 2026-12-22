@@ -7,7 +7,7 @@
 <script src="{{ url_for('crm.serve_crm_js', filename='configuration.js') }}" defer data-alpine-component="crmConfiguration"></script>
 <link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='sales-settings.css') }}">
 {# Alpine calls init() itself; an x-init="init()" here loaded every setting twice. #}
-<div class="max-content crm-root workspace-overview sales-settings" x-data="crmConfiguration()" data-invoice-details="{{ 'true' if show_invoice_details else 'false' }}" @xero-synced.window="afterXeroSync()" :aria-busy="loading ? 'true' : 'false'" aria-busy="true">
+<div class="max-content crm-root workspace-overview sales-settings" x-data="crmConfiguration()" data-invoice-details="{{ 'true' if show_invoice_details else 'false' }}" data-xero-connected="{{ 'true' if xero_connected else 'false' }}" @xero-synced.window="afterXeroSync()" :aria-busy="loading ? 'true' : 'false'" aria-busy="true">
 
   <header class="workspace-header ss-header">
     <div>
@@ -24,6 +24,34 @@
   </div>
 
   <div class="ss-stack" x-show="!loadFailed">
+
+    {# Where new invoices are issued (founder decision 9): Xero, Biz-E, or asked each time. #}
+    <section class="ss-section" id="issue-invoices" aria-labelledby="ss-routing-title" data-ss-routing>
+      <div class="ss-intro">
+        <h2 id="ss-routing-title">Issue invoices in</h2>
+        <p>Where a new invoice is made. Invoices you’ve already made stay where they are.</p>
+      </div>
+      <div class="ss-body">
+        {% if xero_connected %}
+        <form class="ss-form" @submit.prevent="saveSection('routing')" hx-boost="false" data-ss-form="routing">
+          <p class="ss-note ss-note--warn" x-show="routing.connect_prompt" x-cloak data-ss-connect-prompt>Xero is connected. Choose where new invoices go, then save.</p>
+          <fieldset class="ss-choices">
+            <legend>New invoices go to</legend>
+            <label class="ss-choice"><input type="radio" name="issue_invoices_in" value="xero" x-model="draft.routing.choice"><span><strong>Xero</strong><small>Saved to Xero as a draft. You approve and send it there.</small></span></label>
+            <label class="ss-choice"><input type="radio" name="issue_invoices_in" value="bize" x-model="draft.routing.choice"><span><strong>Biz-E</strong><small>Approve, print and mark it paid here. It isn’t copied to Xero.</small></span></label>
+            <label class="ss-choice"><input type="radio" name="issue_invoices_in" value="ask" x-model="draft.routing.choice"><span><strong>Ask each time</strong><small>Choose Xero or Biz-E on each new invoice.</small></span></label>
+          </fieldset>
+          <p class="ss-note" x-show="openDraftWords" x-text="openDraftWords" x-cloak></p>
+          <div class="ss-actions"><button type="submit" class="workspace-button ss-save" :disabled="saving.routing === true" x-text="saving.routing ? 'Saving…' : 'Save'">Save</button></div>
+          <p class="ss-section-error" role="alert" x-show="sectionError.routing" x-text="sectionError.routing" x-cloak></p>
+        </form>
+        <p class="ss-saved" role="status" x-text="note.routing"></p>
+        {% else %}
+        <dl class="ss-rows ss-rows--always"><div class="ss-row"><dt>New invoices go to</dt><dd><span class="ss-state ss-state--good">Biz-E</span></dd></div></dl>
+        <p class="ss-note">Connect Xero if you’d rather issue some or all of them there.</p>
+        {% endif %}
+      </div>
+    </section>
 
     {% if show_invoice_details %}
     {# Invoice details (SALES-NX-PRINT): who Biz-E invoices are from, printed at the top of every one. #}
@@ -125,7 +153,7 @@
     <section class="ss-section" id="xero" aria-labelledby="ss-xero-title">
       <div class="ss-intro">
         <h2 id="ss-xero-title">Xero</h2>
-        <p>Invoices and contacts come into Sales from Xero.</p>
+        <p>{% if xero_connected %}Invoices and contacts come into Sales from Xero.{% else %}Optional. Connect it to bring your Xero invoices and contacts into Sales.{% endif %}</p>
       </div>
       <div class="ss-body">
         <dl class="ss-rows ss-rows--always">
@@ -136,10 +164,12 @@
               <span class="ss-muted" x-show="xero.connected && tenantName" x-text="tenantName"></span>
             </dd>
           </div>
+          {% if xero_connected %}
           <div class="ss-row" x-show="xero.connected">
             <dt>Sync</dt>
             <dd><template x-if="xero.connected">{% include "crm/_xero_sync.html" %}</template></dd>
           </div>
+          {% endif %}
         </dl>
         <p class="ss-note" x-show="syncSummary" x-cloak>
           Sales matched: <span x-text="(syncSummary ? syncSummary.allocated : null)"></span><template x-if="(syncSummary ? syncSummary.unmapped : null)"><span>; <span x-text="syncSummary.unmapped"></span> need a mapping</span></template><template x-if="(syncSummary ? syncSummary.insufficientStock : null)"><span>; <span x-text="syncSummary.insufficientStock"></span> waiting for stock</span></template>
@@ -224,13 +254,13 @@
         <div class="ss-intro__row">
           <div>
             <h2 id="ss-mappings-title">Product mappings</h2>
-            <p>Which Xero invoice line is which of your products, so each sale can be traced to a batch.</p>
+            <p>Which {% if xero_connected %}Xero {% endif %}invoice line is which of your products, so each sale can be traced to a batch.</p>
           </div>
           <button type="button" class="workspace-button workspace-button--primary ss-intro__action" @click="openMappingDialog()" data-ss-add-mapping>Add a mapping</button>
         </div>
       </div>
       <div class="ss-body">
-        <p class="ss-empty" x-show="!loading && mappings.length === 0" x-cloak>No mappings yet. Add one for each product you sell through Xero.</p>
+        <p class="ss-empty" x-show="!loading && mappings.length === 0" x-cloak>No mappings yet. Add one for each product you sell{% if xero_connected %} through Xero{% endif %}.</p>
         <ul class="ss-mappings" x-show="mappings.length > 0" x-cloak>
           <template x-for="m in mappings" :key="m.id">
             <li class="ss-mapping">

@@ -48,6 +48,7 @@ function blankDrafts() {
     customers: { sync: false },
     revenue: { target: '', obfuscate: false },
     tasks: { archive_days: 7 },
+    routing: { choice: '' },
   };
 }
 
@@ -117,6 +118,8 @@ function crmConfiguration() {
     restoringId: null,
 
     // Invoice details (SALES-NX-PRINT): shown only for an org that issues invoices in Biz-E.
+    routing: {}, // where new invoices are issued (founder decision 9); asked only with Xero connected
+    routingEnabled: false,
     invoiceEnabled: false,
     invoiceLoaded: false,
     invoiceSettings: {},
@@ -132,8 +135,10 @@ function crmConfiguration() {
       ['matching', 'revenue', 'tasks'].forEach((name) => { loads[name] = settings; });
       loads.customers = settings.then(() => this.loadContactSync());
       if (this.invoiceEnabled) loads.invoice = settings.then(() => this.loadInvoiceSettings());
+      this.routingEnabled = this.$el.dataset.xeroConnected === 'true';
+      if (this.routingEnabled) loads.routing = settings.then(() => this.loadRouting());
       await settings;
-      await Promise.all([loads.customers, loads.invoice, this.loadItems()]);
+      await Promise.all([loads.customers, loads.invoice, loads.routing, this.loadItems()]);
     },
 
     async loadSettings() {
@@ -194,7 +199,39 @@ function crmConfiguration() {
       if (!loads[name] || (await loads[name])) return true;
       if (name === 'customers') loads.customers = this.loadContactSync();
       else if (name === 'invoice') loads.invoice = this.loadInvoiceSettings();
+      else if (name === 'routing') loads.routing = this.loadRouting();
       return loads[name];
+    },
+
+    // --- where new invoices are issued -------------------------------------------------------
+
+    async loadRouting() {
+      try {
+        this.routing = (await CRMAPI.getInvoiceDestination()).destination || {};
+        this.fillDraft('routing');
+        return true;
+      } catch (e) {
+        this.sectionError = { ...this.sectionError, routing: e.message || 'This setting could not load.' };
+        return false;
+      }
+    },
+
+    async saveRouting(choice) {
+      try {
+        this.routing = (await CRMAPI.setInvoiceDestination(choice)).destination || {};
+        // Invoice details are on the page only for an organisation that can issue in Biz-E: bring them in.
+        if (choice !== 'xero' && !this.invoiceEnabled) window.location.reload();
+        return true;
+      } catch (e) {
+        this.error = e.message || 'Could not save where invoices are issued.';
+        return false;
+      }
+    },
+
+    get openDraftWords() {
+      const n = Number(this.routing.open_bize_drafts || 0);
+      if (!n || this.draft.routing.choice !== 'xero') return '';
+      return `Your ${n === 1 ? 'draft' : `${n} drafts`} in Biz-E ${n === 1 ? 'stays' : 'stay'} in Biz-E. Finish ${n === 1 ? 'it' : 'them'} from Invoices.`;
     },
 
     // --- invoice details --------------------------------------------------------------------
@@ -315,6 +352,7 @@ function crmConfiguration() {
         customers: { sync: this.contactSync.sync_contacts_to_xero === true },
         revenue: { target: t.revenue_baseline_target_mtd, obfuscate: t.obfuscate_sales_figures === true },
         tasks: { archive_days: Number(t.task_done_archive_days) },
+        routing: { choice: this.routing.issue_invoices_in || '' },
       }[name];
     },
 
@@ -343,11 +381,12 @@ function crmConfiguration() {
 
     get dirtySections() {
       const names = this.invoiceLoaded ? ['invoice', 'matching', 'customers', 'revenue', 'tasks'] : ['matching', 'customers', 'revenue', 'tasks'];
+      if (this.routingEnabled) names.push('routing');
       return names.filter((name) => this.isDirty(name));
     },
 
     get dirtyWords() {
-      const names = { invoice: 'invoice details', matching: 'matching', customers: 'customers', revenue: 'revenue', tasks: 'tasks' };
+      const names = { routing: 'where invoices go', invoice: 'invoice details', matching: 'matching', customers: 'customers', revenue: 'revenue', tasks: 'tasks' };
       const list = this.dirtySections.map((name) => names[name]);
       if (list.length <= 1) return list.join('');
       return `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`;
@@ -370,6 +409,8 @@ function crmConfiguration() {
       let ok;
       if (name === 'invoice') {
         ok = await this.saveInvoiceSettings();
+      } else if (name === 'routing') {
+        ok = await this.saveRouting(draft.choice);
       } else if (name === 'customers') {
         ok = await this.saveContactSyncDefault(draft.sync === true);
       } else {

@@ -10,22 +10,58 @@ logger = get_logger(__name__)
 page_bp = Blueprint("crm_pages", __name__, template_folder="../frontend/templates")
 
 
+def _xero_connected() -> bool:
+    """Whether the page shows its Xero controls and wording (spec AC11a: decided here, not in the browser)."""
+    from uuid import UUID
+
+    from app.core.db import db_session
+    from app.features.crm.services.invoice_routing import xero_connected
+
+    org_id = getattr(g, "org_id", None)
+    return bool(org_id) and xero_connected(db_session(), UUID(str(org_id)))
+
+
 @page_bp.route("/crm", methods=["GET"])
 @requires_auth
 def crm_index():
-    return render_template("crm/overview.html", active_page="crm")
+    return render_template("crm/overview.html", active_page="crm", xero_connected=_xero_connected())
+
+
+@page_bp.route("/crm/invoices", methods=["GET"])
+@requires_auth
+def crm_invoices():
+    """Every sales invoice, from Biz-E and Xero, and where Biz-E invoices are made (SALES-NX-INVOICE-UI)."""
+    from uuid import UUID
+
+    from app.core.db import db_session
+    from app.features.crm.models.xero_invoice import XeroInvoice
+
+    connected = _xero_connected()
+    has_xero = connected
+    if not connected and getattr(g, "org_id", None):
+        # Invoices from an earlier connection are still listed, so they can still be told apart.
+        has_xero = (
+            db_session()
+            .query(XeroInvoice.id)
+            .filter(XeroInvoice.org_id == UUID(str(g.org_id)), XeroInvoice.source == "xero")
+            .first()
+            is not None
+        )
+    return render_template("crm/invoices.html", active_page="crm", xero_connected=connected, has_xero_invoices=has_xero)
 
 
 @page_bp.route("/crm/customers", methods=["GET"])
 @requires_auth
 def crm_customers():
-    return render_template("crm/customers.html", active_page="crm")
+    return render_template("crm/customers.html", active_page="crm", xero_connected=_xero_connected())
 
 
 @page_bp.route("/crm/customers/<contact_id>", methods=["GET"])
 @requires_auth
 def crm_customer_detail(contact_id: str):
-    return render_template("crm/customer_detail.html", active_page="crm", contact_id=contact_id)
+    return render_template(
+        "crm/customer_detail.html", active_page="crm", contact_id=contact_id, xero_connected=_xero_connected()
+    )
 
 
 @page_bp.route("/crm/tasks", methods=["GET"])
@@ -42,7 +78,7 @@ def crm_tasks():
 @page_bp.route("/crm/analytics", methods=["GET"])
 @requires_auth
 def crm_analytics():
-    return render_template("crm/analytics.html", active_page="crm")
+    return render_template("crm/analytics.html", active_page="crm", xero_connected=_xero_connected())
 
 
 @page_bp.route("/crm/configuration", methods=["GET"])
@@ -62,15 +98,15 @@ def crm_configuration():
         and has_permission(getattr(g, "current_user", None), "costs.view", "costs.manage")
         and org_has_feature(db_session, UUID(str(g.org_id)), "costing")
     )
-    # Invoice details (SALES-NX-PRINT): for an org that issues invoices in Biz-E, or has set them up.
+    # Invoice details (SALES-NX-PRINT): for an org that can issue invoices in Biz-E, or has set them up.
     show_invoice_details = False
     if getattr(g, "org_id", None):
         from app.features.crm.models.sales_invoice import SalesInvoiceSettings
-        from app.features.crm.services.bize_invoices import issues_in_bize
+        from app.features.crm.services.invoice_routing import XERO, effective_destination
 
         org_id = UUID(str(g.org_id))
         session = db_session()
-        show_invoice_details = issues_in_bize(session, org_id) or (
+        show_invoice_details = effective_destination(session, org_id) != XERO or (
             session.query(SalesInvoiceSettings.id).filter(SalesInvoiceSettings.org_id == org_id).first() is not None
         )
     return render_template(
@@ -78,6 +114,7 @@ def crm_configuration():
         active_page="crm",
         show_purchase_rules=show_rules,
         show_invoice_details=show_invoice_details,
+        xero_connected=_xero_connected(),
     )
 
 
@@ -96,7 +133,7 @@ def crm_excise():
 
     if not nz_alcohol_active(db_session(), getattr(g, "org_id", None)):
         abort(404)
-    return render_template("crm/excise.html", active_page="crm", crm_heading="Excise")
+    return render_template("crm/excise.html", active_page="crm", crm_heading="Excise", xero_connected=_xero_connected())
 
 
 @page_bp.route("/crm/invoices/<invoice_id>/print", methods=["GET"])

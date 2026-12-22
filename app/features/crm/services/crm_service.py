@@ -212,6 +212,16 @@ class CRMService:
             "page_size": page_size,
         }
 
+    def search_invoices(self, org_id: UUID, **filters) -> dict:
+        """The Invoices page: Biz-E and Xero invoices together, without their lines."""
+        rows, total = self.invoice_repo.search_for_org(org_id, today=sales_today(), **filters)
+        return {
+            "invoices": [{**_serialise_invoice(inv), "contact_name": name} for inv, name in rows],
+            "total": total,
+            "page": filters["page"],
+            "page_size": filters["page_size"],
+        }
+
     def get_org_invoices(
         self,
         org_id: UUID,
@@ -1671,6 +1681,8 @@ def _serialise_invoice(inv, with_line_items: bool = False, db=None) -> dict:
         "authorised_at": inv.authorised_at.isoformat() if getattr(inv, "authorised_at", None) else None,
         "voided_at": inv.voided_at.isoformat() if getattr(inv, "voided_at", None) else None,
         "paid_marked_at": inv.paid_marked_at.isoformat() if getattr(inv, "paid_marked_at", None) else None,
+        # Kept when a Biz-E invoice is approved: an edit of it charges GST by this, not by today's setting.
+        "issuer_gst_registered": getattr(inv, "issuer_gst_registered", None),
     }
     if with_line_items and db:
         from app.features.crm.repositories.xero_invoice_repo import XeroInvoiceRepository

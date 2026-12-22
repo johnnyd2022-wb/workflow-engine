@@ -4,21 +4,30 @@
 {% block content %}
 <script src="{{ url_for('crm.serve_crm_js', filename='customers.js') }}" defer data-alpine-component="crmCustomers"></script>
 <link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='customers.css') }}">
+{# Connecting Xero lands here, so this is where it asks where new invoices go. #}
+{% set ask_destination = xero_connected and can('sales.manage') %}
+{% if ask_destination %}
+<script src="{{ url_for('crm.serve_crm_js', filename='invoice-sheet.js') }}" defer data-alpine-component="crmInvoiceDestinationPrompt"></script>
+<link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='invoices.css') }}">
+{% endif %}
 <div id="customers-page" class="crm-root workspace-overview customers-page" x-data="crmCustomers()" @xero-synced.window="afterXeroSync()"
      @keydown.escape.window="closePreview()">
   <header class="workspace-header">
     <div><h1>Customers</h1><p>Find a customer. Keep their contact details ready.</p></div>
-    {% if can('sales.record') %}
     <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <a class="workspace-button" href="/crm/invoices">Invoices</a>
+      {% if can('sales.record') %}
       <button type="button" class="workspace-button" @click="openImport()">Import customers</button>
       <button type="button" class="workspace-button workspace-button--primary" data-new-customer @click="openNewCustomer()">New customer</button>
+      {% endif %}
     </div>
-    {% endif %}
   </header>
+
+  {% if ask_destination %}{% include "crm/_invoice_destination_prompt.html" %}{% endif %}
 
   <div class="customers-connection">
     <p x-show="!isConnected" x-text="syncSubtitle" aria-live="polite">Loading connection…</p>
-    <template x-if="isConnected">{% include "crm/_xero_sync.html" %}</template>
+    {% if xero_connected %}<template x-if="isConnected">{% include "crm/_xero_sync.html" %}</template>{% endif %}
     {% if can('sales.manage') %}
     <button type="button" class="customers-text-action" x-show="xeroStatus && !isConnected" x-cloak @click="beginXeroConnect()">Connect Xero</button>
     {% endif %}
