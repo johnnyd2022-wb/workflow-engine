@@ -402,7 +402,7 @@ def run_sql(sql: str, fetch_rows: bool = False):
         *lines, last = out.stdout.splitlines() or [""]
         if last == SQL_DONE:
             return [ln.split("\t") for ln in lines if ln] if fetch_rows else None
-    raise RuntimeError("docker exec lost the database's answer: run this again")
+    raise RuntimeError("docker exec lost the database's answer. A write may have been saved; running again is safe")
 
 
 def store(pipelines: list[dict], jobs: list[dict]) -> None:

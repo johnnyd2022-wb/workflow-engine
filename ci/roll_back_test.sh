@@ -9,9 +9,9 @@ set -euo pipefail
 
 built="$(docker image inspect -f '{{.Id}}' "$1/app:test-$2" || true)"
 running="$(docker inspect -f '{{.Image}}' workflow-engine-test || true)"
-if [ -n "$built" ] && [ -n "$running" ] && [ "$built" != "$running" ]; then
-    echo "Not rolling back: test runs $running, not this commit's app ($built)."
-    echo "Either it was already rolled back, or something newer is deployed."
+if [ -n "$running" ] && [ "$built" != "$running" ]; then
+    echo "Not rolling back: test runs $running, not this commit's app (${built:-its image is gone})."
+    echo "Either it was already rolled back, or something newer is deployed. Check test before doing it by hand."
     exit 0
 fi
 echo "cd_e2e failed -- rolling back to last known-good :test-stable"

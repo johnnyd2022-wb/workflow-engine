@@ -52,6 +52,9 @@ HEADS = (
 # What terraform/ci.py's config_digest() covers: the plan stands only for exactly these files.
 TERRAFORM = re.compile(r"\.gitlab-ci\.yml|terraform/ci\.(yml|py)|terraform/(cloudflare|modules)/.*\.(tf|hcl|json)")
 
+# terraform/ci.yml runs a plan on the MR, and an apply on main, when any of these changes.
+PLANNED = re.compile(r"\.gitlab-ci\.yml|terraform/ci\.(yml|py)|terraform/(cloudflare|modules|tests)/.*")
+
 
 class CheckError(RuntimeError):
     pass
@@ -102,9 +105,9 @@ def terraform_files(ref: str, cwd: Path) -> dict[str, str]:
 
 def stale_plan(tree: Path, main: str, head: str) -> str | None:
     """Call after ``join``. The MR's plan was made from its own files, so the joined ones must be the same."""
+    if not any(map(PLANNED.fullmatch, git("diff", "--name-only", f"{main}...{head}", cwd=tree).splitlines())):
+        return None  # no plan ran
     planned = terraform_files(head, tree)
-    if planned == terraform_files(git("merge-base", main, head, cwd=tree), tree):
-        return None  # the MR changes none of them, so it carries no plan
     joined = terraform_files(git("write-tree", cwd=tree), tree)
     changed = sorted(path for path in planned.keys() | joined.keys() if planned.get(path) != joined.get(path))
     if not changed:

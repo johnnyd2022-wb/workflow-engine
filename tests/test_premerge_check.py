@@ -7,6 +7,7 @@ import sys
 import time
 
 import pytest
+import yaml
 
 from scripts import premerge_check as premerge
 
@@ -79,6 +80,7 @@ def test_a_conflict_names_the_file(repo):
         ("terraform/cloudflare/dns.tf", "terraform/cloudflare/access.tf", True),
         ("terraform/ci.py", ".gitlab-ci.yml", True),
         ("terraform/cloudflare/dns.tf", "terraform/cloudflare/notes.md", False),
+        ("terraform/tests/test_ci.py", "terraform/cloudflare/access.tf", True),  # a plan runs for this too
         ("app.py", "terraform/cloudflare/access.tf", False),
         ("terraform/cloudflare/dns.tf", "app.py", False),
     ],
@@ -118,6 +120,13 @@ def test_the_terraform_files_are_the_ones_the_apply_job_compares():
             return [{"path": path, "type": "blob", "id": meta.split()[2]} for meta, path in tree]
 
     assert premerge.terraform_files(ref, premerge.REPO) == ci.config_blobs(Api(), ref)
+
+
+def test_a_plan_is_expected_for_every_path_that_runs_one():
+    rules = yaml.safe_load((premerge.REPO / "terraform/ci.yml").read_text())
+    [changes] = [rule["changes"] for rule in rules["terraform_cloudflare_plan"]["rules"] if "changes" in rule]
+    assert all(premerge.PLANNED.fullmatch(path.replace("**/*", "a/b.txt")) for path in changes), changes
+    assert not premerge.PLANNED.fullmatch("ci/pipeline.yml")
 
 
 def test_pytest_results_become_clashes_only_when_a_test_failed(tmp_path):

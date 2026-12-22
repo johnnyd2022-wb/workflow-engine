@@ -88,15 +88,16 @@ def test_a_retried_job_cannot_promote_an_image_that_is_not_on_test():
 
 
 @pytest.mark.parametrize(
-    ("running", "rolls_back"),
+    ("built", "running", "rolls_back"),
     [
-        ("sha256:app", True),
-        ("sha256:newer", False),  # an old pipeline retried after a newer deploy
-        (None, True),  # no app container at all: test needs one
+        ("sha256:app", "sha256:app", True),
+        ("sha256:app", "sha256:newer", False),  # an old pipeline retried after a newer deploy
+        (None, "sha256:newer", False),  # the same, after this commit's image was cleaned up
+        ("sha256:app", None, True),  # no app container at all: test needs one
     ],
 )
-def test_a_rollback_only_replaces_this_commits_app(tmp_path, running, rolls_back):
-    known = {"reg/app:test-abc": "sha256:app"} | ({"workflow-engine-test": running} if running else {})
+def test_a_rollback_only_replaces_this_commits_app(tmp_path, built, running, rolls_back):
+    known = ({"reg/app:test-abc": built} if built else {}) | ({"workflow-engine-test": running} if running else {})
     cases = "\n".join(f'"{name}") echo "{value}" ;;' for name, value in known.items())
     (tmp_path / "scripts").mkdir()
     for path, body in (
