@@ -187,5 +187,6 @@
     load();
   }));
   if (linkButton) linkButton.addEventListener('click', openLink);
-  load();
+  // On a full page load this script runs before crm-api.js, which is lower down the page.
+  if (window.CRMAPI) load(); else document.addEventListener('DOMContentLoaded', load, { once: true });
 })();

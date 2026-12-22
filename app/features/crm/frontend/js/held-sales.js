@@ -28,13 +28,13 @@
     connectedCallback() {
       this.refresh = () => this.load();
       window.addEventListener('xero-synced', this.refresh);
-      this.load();
+      // On a full page load this script runs before crm-api.js, which is lower down the page.
+      if (window.CRMAPI) this.load(); else document.addEventListener('DOMContentLoaded', this.refresh, { once: true });
     }
 
     disconnectedCallback() { window.removeEventListener('xero-synced', this.refresh); }
 
     async load() {
-      if (typeof CRMAPI === 'undefined') return;
       const customer = this.getAttribute('customer-id');
       let held;
       try {

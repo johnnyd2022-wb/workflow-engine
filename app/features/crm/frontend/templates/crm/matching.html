@@ -24,7 +24,7 @@
     {% endif %}
   </div>
   {% include "crm/_held_sales.html" %}
-  <p class="mt-both"><a href="/crm/same-sales">Sales in both Xero and Biz-E</a></p>
+  <p class="so-both"><a href="/crm/same-sales">Sales in both Xero and Biz-E</a></p>
   <div role="alert" class="crm-error-banner" x-show="error" x-cloak>
     <span x-text="error"></span>
     <button class="crm-btn crm-btn--secondary" @click="load()" :disabled="loading">Refresh</button>
