@@ -1,6 +1,7 @@
 """uv_audit blocks a merge request only on advisories it introduces; main blocks on any."""
 
 import json
+import re
 
 import pytest
 
@@ -134,3 +135,10 @@ def test_relocked_mr_without_a_target_tip_fails_closed(relock):
 def test_mr_that_leaves_dependencies_alone_ignores_the_target_tip(relock):
     """Untouched pyproject/uv.lock: every head advisory came from the base by construction."""
     assert relock([("pypdf", "GHSA-1")], base=[("pypdf", "GHSA-1")], tip=None, deps_changed=False) == gate.WARN
+
+
+def test_an_accepted_advisory_is_only_ignored_until_a_fix_exists():
+    """uv drops `--ignore-until-fixed` by itself once a fixed version is out; a plain `--ignore` never ends."""
+    ignoring = [arg for arg in gate.AUDIT if "ignore" in arg]
+    assert ignoring == [f"--ignore-until-fixed={advisory}" for advisory in sorted(gate.ACCEPTED_UNTIL_FIXED)]
+    assert all(re.fullmatch(r"GHSA(-[0-9a-z]{4}){3}", advisory) for advisory in gate.ACCEPTED_UNTIL_FIXED)
