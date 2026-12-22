@@ -23,6 +23,8 @@ sys.path.insert(0, str(ROOT))
 def _generate() -> str:
     # This process only inspects routes; it does not serve requests or use OAuth.
     os.environ.setdefault("FLASK_SECRET_KEY", secrets.token_urlsafe(48))
+    os.environ.setdefault("XERO_TOKEN_ENCRYPTION_KEY", secrets.token_urlsafe(48))
+    os.environ.setdefault("BACKUP_CODE_ENCRYPTION_KEY", secrets.token_urlsafe(48))
     os.environ.setdefault("GOOGLE_CLIENT_ID", "route-check.apps.googleusercontent.com")
     os.environ.setdefault("GOOGLE_CLIENT_SECRET", "route-check-only-secret")
 

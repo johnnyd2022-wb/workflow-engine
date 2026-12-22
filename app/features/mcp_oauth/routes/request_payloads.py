@@ -13,6 +13,7 @@ RoleKey = Annotated[str, Field(max_length=43, pattern=r"^[A-Za-z0-9:_-]+$")]
 
 class MCPSettingsInput(JsonInput):
     enabled: bool
+    share_customer_contacts: bool = Field(default=False, strict=True)
     allowed_roles: list[RoleKey] = Field(max_length=MAX_ROLE_KEYS)
 
 

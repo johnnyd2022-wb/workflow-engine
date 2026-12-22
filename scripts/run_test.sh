@@ -30,7 +30,7 @@ echo "== Secrets"
 if [ -z "${FLASK_SECRET_KEY:-}" ]; then
     FLASK_SECRET_KEY="$(uv run python -c 'from scripts.local_secrets import get_keepass_entry; print(get_keepass_entry(entry_name="workflow-engine/FLASK_SECRET_KEY_TEST").get("Password", "").strip())')"
 fi
-if [ "${#FLASK_SECRET_KEY}" -lt 32 ] || [ "$FLASK_SECRET_KEY" = "dev-secret-key-change-in-production" ]; then
+if [ "${#FLASK_SECRET_KEY}" -lt 32 ] || [ "$(printf '%s' "$FLASK_SECRET_KEY" | sha256sum | cut -c1-64)" = 78a6c76148cb9a58742db50123c5c63dde01cdcadb51683eaad0dc44ae9569b9 ]; then
     echo "A strong FLASK_SECRET_KEY is required before starting test." >&2
     exit 1
 fi
@@ -61,6 +61,9 @@ APP_ARGS=(--add-host host.docker.internal:host-gateway
     -e ENVIRONMENT=test -e FLASK_SECRET_KEY -e GOOGLE_CLIENT_ID -e GOOGLE_CLIENT_SECRET
     -e POSTHOG_PROJECT_API_KEY -e POSTGRES_PASSWORD
     -e XERO_CLIENT_ID_TEST -e XERO_CLIENT_SECRET_TEST -e xero_client_id_test -e xero_client_secret_test)
+# The keys that seal Xero tokens and 2FA backup codes, from KeePassXC (or the environment).
+resolve_encryption_keys test || exit 1
+APP_ARGS+=("${ENCRYPTION_KEY_ARGS[@]}")
 
 echo "== Build"
 build_image_from_head test "$IMAGE" "$source_sha"
