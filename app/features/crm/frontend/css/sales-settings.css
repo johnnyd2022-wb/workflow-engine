@@ -75,23 +75,49 @@
 #page-content .ss-mapping__what strong { font-size: 15px; font-weight: 600; color: var(--ui-text, #172033); overflow-wrap: anywhere; }
 #page-content .ss-mapping__what .ss-muted { font-size: 13px; overflow-wrap: anywhere; }
 
+/* Invoice items: code chip and description, product underneath, price on the right. */
+#page-content .ss-search { display: block; max-width: 24rem; margin-bottom: 14px; }
+#page-content .ss-search input { width: 100%; }
+#page-content .ss-items { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+#page-content .ss-item { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 6px 24px; padding: 14px 0; border-top: 1px solid var(--ui-border, #e2e8f0); }
+#page-content .ss-items > .ss-item:first-of-type { border-top: 0; padding-top: 0; }
+#page-content .ss-item__what { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+#page-content .ss-item__title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; }
+#page-content .ss-item__title strong { font-size: 15px; font-weight: 600; color: var(--ui-text, #172033); overflow-wrap: anywhere; }
+#page-content .ss-item__what .ss-muted { font-size: 13px; overflow-wrap: anywhere; }
+#page-content .ss-code { flex: 0 0 auto; padding: 2px 8px; border-radius: 6px; background: var(--ui-surface-subtle, #f1f5f9); color: var(--ui-text, #172033); font: 600 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: .02em; }
+#page-content .ss-item__price { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; min-width: 6rem; font-variant-numeric: tabular-nums; }
+#page-content .ss-item__price strong { font-size: 15px; font-weight: 600; color: var(--ui-text, #172033); }
+#page-content .ss-item__price small { font-size: 12px; color: var(--ui-text-muted, #64748b); }
+#page-content .ss-archived { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--ui-border, #e2e8f0); }
+#page-content .ss-items--archived { margin-top: 12px; }
+#page-content .ss-items--archived .ss-item { opacity: .8; }
+#page-content .ss-items--archived .ss-item:first-of-type { border-top: 0; }
+#page-content .ss-check--field { align-self: end; padding-bottom: 10px; }
+
 /* Errors from loading */
 #page-content .ss-error { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
 #page-content .ss-retry { margin-left: auto; }
 #page-content .ss-error__close { margin-left: auto; border: 0; background: none; box-shadow: none; color: inherit; font-size: 20px; cursor: pointer; }
 
 /* Dialogs */
-#page-content .ss-overlay { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgb(15 23 42 / 45%); }
-#page-content .ss-dialog { display: flex; flex-direction: column; width: min(560px, 100%); max-height: calc(100vh - 32px); border-radius: 14px; background: var(--ui-surface, #fff); box-shadow: 0 24px 60px rgb(15 23 42 / 25%); overflow: hidden; }
-#page-content .ss-dialog--small { width: min(440px, 100%); }
-#page-content .ss-dialog__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 20px 24px 0; }
+/* Dialogs open as bottom sheets on every screen (house rule, as .pu-dialog in costing): anchored to
+   the bottom edge, centred and capped on wide screens, full width on a phone, actions kept in reach. */
+#page-content .ss-overlay { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: flex-end; justify-content: center; padding: 0; background: rgb(15 23 42 / 45%); }
+#page-content .ss-dialog { display: flex; flex-direction: column; width: min(760px, 100vw); max-height: min(88vh, calc(100dvh - 24px)); margin: 0; padding: 0; border: 1px solid var(--ui-border, #e2e8f0); border-bottom: 0; border-radius: 16px 16px 0 0; background: var(--ui-surface, #fff); box-shadow: 0 -8px 32px rgb(15 23 42 / 18%); overflow: hidden; animation: ss-sheet-up .22s ease-out; }
+#page-content .ss-dialog::before { content: ""; flex: 0 0 auto; display: block; width: 40px; height: 4px; margin: 10px auto 0; border-radius: 999px; background: var(--ui-border, #e2e8f0); }
+@keyframes ss-sheet-up { from { transform: translateY(100%); } to { transform: translateY(0); } }
+@media (prefers-reduced-motion: reduce) { #page-content .ss-dialog { animation: none; } }
+#page-content .ss-dialog--small { width: min(560px, 100vw); }
+#page-content .ss-dialog__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 24px 0; }
 #page-content .ss-dialog__head h2 { margin: 0; font-size: 18px; font-weight: 600; color: var(--ui-text, #172033); }
 #page-content .ss-dialog__close { width: 36px; height: 36px; border: 0; border-radius: 8px; background: none; box-shadow: none; color: var(--ui-text-muted, #64748b); font-size: 22px; cursor: pointer; }
 #page-content .ss-dialog__close:hover { background: var(--ui-surface-subtle, #f1f5f9); }
 #page-content .ss-dialog__body { display: flex; flex-direction: column; gap: 18px; padding: 20px 24px; overflow-y: auto; }
 #page-content .ss-dialog__body p { margin: 0; font-size: 15px; color: var(--ui-text, #172033); }
 #page-content .ss-dialog__body .ss-field { max-width: none; }
-#page-content .ss-dialog__foot { display: flex; justify-content: flex-end; gap: 12px; padding: 16px 24px; border-top: 1px solid var(--ui-border, #e2e8f0); background: var(--ui-surface, #fff); }
+#page-content .ss-dialog__foot { display: flex; justify-content: flex-end; align-items: center; gap: 12px; padding: 16px 24px calc(16px + env(safe-area-inset-bottom)); border-top: 1px solid var(--ui-border, #e2e8f0); background: var(--ui-surface, #fff); }
+#page-content .ss-dialog__aside { margin-right: auto; }
 #page-content .ss-queue { padding: 12px 14px; border-radius: 10px; background: var(--ui-surface-subtle, #f8fafc); }
 #page-content .ss-queue__title { font-size: 13px !important; font-weight: 600; color: var(--ui-text-muted, #64748b) !important; }
 #page-content .ss-queue ul { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
@@ -115,6 +141,12 @@ html[data-spa-theme="dark"] #page-content .ss-danger:hover { background: rgba(24
   #page-content .ss-mapping { grid-template-columns: minmax(0, 1fr) auto; }
   #page-content .ss-mapping .ss-state { grid-column: 1; grid-row: 2; }
   #page-content .ss-mapping .ss-link { grid-column: 2; grid-row: 1 / span 2; }
+  #page-content .ss-item { grid-template-columns: minmax(0, 1fr) auto; }
+  #page-content .ss-item__price { grid-column: 1; grid-row: 2; flex-direction: row; align-items: baseline; gap: 6px; min-width: 0; }
+  #page-content .ss-item > .ss-link { grid-column: 2; grid-row: 1 / span 2; min-height: 44px; }
+  #page-content .ss-check--field { padding-bottom: 0; }
+  #page-content .ss-search { max-width: none; }
+  #page-content .ss-dialog__aside { margin: 4px auto 0; min-height: 44px; }
   #page-content .ss-field-pair, #page-content .ss-choices--inline { grid-template-columns: minmax(0, 1fr); }
   #page-content .ss-field--short { max-width: none; }
   #page-content .ss-dialog__foot { flex-direction: column-reverse; }

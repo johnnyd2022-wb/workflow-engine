@@ -12,7 +12,7 @@
   <header class="workspace-header ss-header">
     <div>
       <h1>Sales settings</h1>
-      <p class="workspace-caption">How Xero invoices are matched to your batches, and what the Sales overview shows.</p>
+      <p class="workspace-caption">What you invoice for, how sales are matched to your batches, and what the Sales overview shows.</p>
     </div>
   </header>
 
@@ -51,6 +51,59 @@
         <div class="ss-actions">
           <a class="workspace-button" href="/core/integrations" x-text="xero.connected ? 'Manage connection' : 'Connect Xero'">Connect Xero</a>
         </div>
+      </div>
+    </section>
+
+
+    {# Invoice items (spec sales_without_xero, decision 5): what this org sells on invoices made in Biz-E. #}
+    <section class="ss-section" id="invoice-items" aria-labelledby="ss-items-title" data-ss-items>
+      <div class="ss-intro">
+        <div class="ss-intro__row">
+          <div>
+            <h2 id="ss-items-title">Invoice items</h2>
+            <p>What you sell on invoices made in Biz-E. Pick one on an invoice line to fill in its description, price and GST.</p>
+          </div>
+          <button type="button" class="workspace-button workspace-button--primary ss-intro__action" @click="openItemDialog()" data-ss-add-item>Add an item</button>
+        </div>
+      </div>
+      <div class="ss-body">
+        <p class="ss-empty" x-show="!loading && !itemsFailed && items.length === 0" x-cloak data-ss-items-empty>No items yet. Add the things you invoice for: a bottle, a case, freight.</p>
+        <p class="ss-section-error" role="alert" x-show="itemsFailed" x-cloak>Invoice items could not load. <button type="button" class="ss-link" @click="loadItems()">Try again</button></p>
+        <label class="ss-search" x-show="items.length > 8" x-cloak>
+          <input type="search" aria-label="Find an item" x-model="itemQuery" placeholder="Find by code or description" autocomplete="off" data-ss-item-search>
+        </label>
+        <ul class="ss-items" x-show="activeItems.length > 0" x-cloak>
+          <template x-for="item in shownItems" :key="item.id">
+            <li class="ss-item" data-ss-item>
+              <div class="ss-item__what">
+                <span class="ss-item__title"><span class="ss-code" x-text="item.code"></span><strong x-text="item.description"></strong></span>
+                <span class="ss-muted" x-show="item.product_name" x-text="'Takes stock from ' + item.product_name"></span>
+              </div>
+              <div class="ss-item__price">
+                <strong x-text="money(item.unit_price)"></strong>
+                <small x-text="item.gst ? '+ GST' : 'No GST'"></small>
+              </div>
+              <button type="button" class="ss-link" @click="openItemDialog(item)" :aria-label="'Edit ' + item.code">Edit</button>
+            </li>
+          </template>
+        </ul>
+        <p class="ss-empty" x-show="itemQuery && activeItems.length > 0 && shownItems.length === 0" x-cloak>No item matches “<span x-text="itemQuery"></span>”.</p>
+        <div class="ss-archived" x-show="archivedItems.length > 0" x-cloak>
+          <button type="button" class="ss-link" @click="showArchived = !showArchived" :aria-expanded="showArchived ? 'true' : 'false'" data-ss-show-archived x-text="showArchived ? 'Hide archived items' : ('Show archived items (' + archivedItems.length + ')')"></button>
+          <ul class="ss-items ss-items--archived" x-show="showArchived" x-cloak>
+            <template x-for="item in archivedItems" :key="item.id">
+              <li class="ss-item">
+                <div class="ss-item__what">
+                  <span class="ss-item__title"><span class="ss-code" x-text="item.code"></span><strong x-text="item.description"></strong></span>
+                  <span class="ss-muted" x-text="item.invoice_count > 0 ? ('Archived. Stays on its ' + invoiceWords(item.invoice_count) + ', can’t be picked for new ones.') : 'Archived. Can’t be picked for new invoices.'"></span>
+                </div>
+                <div class="ss-item__price"><strong x-text="money(item.unit_price)"></strong><small x-text="item.gst ? '+ GST' : 'No GST'"></small></div>
+                <button type="button" class="ss-link" @click="restoreItem(item)" :disabled="restoringId === item.id" :aria-label="'Restore ' + item.code" x-text="restoringId === item.id ? 'Restoring…' : 'Restore'">Restore</button>
+              </li>
+            </template>
+          </ul>
+        </div>
+        <p class="ss-saved" role="status" x-text="itemNote"></p>
       </div>
     </section>
 
@@ -226,6 +279,87 @@
     </section>
   </div>
 
+
+
+  {# Add or edit an invoice item #}
+  <div class="ss-overlay" x-show="showItemDialog && !showDeleteItemModal" x-cloak @click.self="closeItemDialog()" @keydown.escape.window="showItemDialog && !showDeleteItemModal && closeItemDialog()">
+    <form class="ss-dialog" role="dialog" aria-modal="true" aria-labelledby="ss-item-dialog-title" data-ss-item-dialog @submit.prevent="saveItem()" hx-boost="false" novalidate>
+      <header class="ss-dialog__head">
+        <h2 id="ss-item-dialog-title" x-text="itemDraft.id ? ('Edit ' + itemDraft.original_code) : 'Add an item'">Add an item</h2>
+        <button type="button" class="ss-dialog__close" @click="closeItemDialog()" aria-label="Close">&times;</button>
+      </header>
+      <div class="ss-dialog__body">
+        <div class="ss-field-pair">
+          <label class="ss-field">
+            <span>Item code</span>
+            <input id="ss-item-code" maxlength="30" x-model="itemDraft.code" required autocomplete="off" spellcheck="false" placeholder="e.g. WG700">
+            <small>Short and unique, such as a SKU.</small>
+          </label>
+          <label class="ss-field">
+            <span>Description</span>
+            <input id="ss-item-description" maxlength="4000" x-model="itemDraft.description" required autocomplete="off" placeholder="e.g. Wildflower Gin 700ml">
+            <small>Printed on the invoice line.</small>
+          </label>
+        </div>
+        <div class="ss-field-pair">
+          <label class="ss-field">
+            <span>Unit price ($, before GST)</span>
+            <input id="ss-item-price" type="number" min="0" step="0.01" inputmode="decimal" x-model="itemDraft.unit_price" required placeholder="0.00">
+          </label>
+          <label class="ss-check ss-check--field">
+            <input type="checkbox" id="ss-item-gst" x-model="itemDraft.gst">
+            <span><strong>Add GST (15%)</strong><small>Turn off for zero-rated or exempt items.</small></span>
+          </label>
+        </div>
+        <label class="ss-field">
+          <span>Product (optional)</span>
+          <select id="ss-item-product" x-model="itemDraft.product_key">
+            <option value="">No product: revenue only, no stock</option>
+            <template x-if="mappedProducts.length > 0">
+              <optgroup label="Your products">
+                <template x-for="p in mappedProducts" :key="p.key">
+                  <option :value="p.key" x-text="p.label" :selected="p.key === itemDraft.product_key"></option>
+                </template>
+              </optgroup>
+            </template>
+            <template x-if="unmappedProducts.length > 0">
+              <optgroup label="Final products not set up for sales yet">
+                <template x-for="p in unmappedProducts" :key="p.key">
+                  <option :value="p.key" x-text="p.label" :selected="p.key === itemDraft.product_key"></option>
+                </template>
+              </optgroup>
+            </template>
+          </select>
+          <small>Lines from this item take stock from this product and count in its sales.</small>
+        </label>
+        <p class="ss-note" x-show="itemDraft.id && itemDraft.invoice_count > 0" x-cloak x-text="'On ' + invoiceWords(itemDraft.invoice_count) + '. Changes apply to new lines; those invoices keep what they say.'"></p>
+        <p class="ss-section-error" role="alert" x-show="itemError" x-text="itemError" x-cloak></p>
+      </div>
+      <footer class="ss-dialog__foot">
+        <button type="button" class="ss-link ss-link--danger ss-dialog__aside" x-show="itemDraft.id" x-cloak @click="openDeleteItemModal()" x-text="itemDraft.invoice_count > 0 ? 'Archive item' : 'Delete item'" data-ss-remove-item>Delete item</button>
+        <button type="button" class="workspace-button" @click="closeItemDialog()" :disabled="savingItem">Cancel</button>
+        <button type="submit" class="workspace-button workspace-button--primary" :disabled="savingItem || !itemDraftComplete" x-text="savingItem ? 'Saving…' : (itemDraft.id ? 'Save changes' : 'Add item')" data-ss-save-item>Add item</button>
+      </footer>
+    </form>
+  </div>
+
+  {# Delete (or, once on an invoice, archive) an invoice item #}
+  <div class="ss-overlay" x-show="showDeleteItemModal" x-cloak @click.self="closeDeleteItemModal()" @keydown.escape.window="showDeleteItemModal && closeDeleteItemModal()">
+    <div class="ss-dialog ss-dialog--small" role="dialog" aria-modal="true" aria-labelledby="ss-delete-item-title" data-ss-delete-item>
+      <header class="ss-dialog__head">
+        <h2 id="ss-delete-item-title" x-text="(itemDraft.invoice_count > 0 ? 'Archive ' : 'Delete ') + itemDraft.original_code + '?'"></h2>
+        <button type="button" class="ss-dialog__close" @click="closeDeleteItemModal()" :disabled="deletingItem" aria-label="Close">&times;</button>
+      </header>
+      <div class="ss-dialog__body">
+        <p x-show="itemDraft.invoice_count > 0" x-text="'It is on ' + invoiceWords(itemDraft.invoice_count) + ', so it is archived rather than deleted. Those invoices keep it; it can’t be picked for new lines. You can restore it later.'"></p>
+        <p x-show="!(itemDraft.invoice_count > 0)">It isn’t on any invoice, so it is deleted for good.</p>
+      </div>
+      <footer class="ss-dialog__foot">
+        <button type="button" class="workspace-button" @click="closeDeleteItemModal()" :disabled="deletingItem">Cancel</button>
+        <button type="button" class="workspace-button ss-danger" @click="confirmDeleteItem()" :disabled="deletingItem" x-text="deletingItem ? 'Working…' : (itemDraft.invoice_count > 0 ? 'Archive item' : 'Delete item')">Delete item</button>
+      </footer>
+    </div>
+  </div>
 
   {# Add a mapping #}
   <div class="ss-overlay" x-show="showMappingDialog" x-cloak @click.self="closeMappingDialog()" @keydown.escape.window="showMappingDialog && closeMappingDialog()">

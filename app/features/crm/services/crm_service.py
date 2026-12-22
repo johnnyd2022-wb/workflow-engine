@@ -38,7 +38,7 @@ class MatchingModeChangeError(Exception):
 
 
 class MappingInUseError(Exception):
-    """A product named on a Biz-E invoice line can be turned off, not deleted."""
+    """A product named on a Biz-E invoice line or invoice item can be turned off, not deleted."""
 
 
 class CRMService:
@@ -1470,6 +1470,14 @@ class CRMService:
             .filter(XeroInvoiceLineItem.org_id == org_id, XeroInvoiceLineItem.product_mapping_id == m.id)
             .first()
         )
+        if on_invoice is None:
+            from app.features.crm.models.sales_invoice_item import SalesInvoiceItem
+
+            on_invoice = (
+                self.db.query(SalesInvoiceItem.id)
+                .filter(SalesInvoiceItem.org_id == org_id, SalesInvoiceItem.product_mapping_id == m.id)
+                .first()
+            )
         if on_invoice is not None:
             raise MappingInUseError()
         payload = _mapping_event_snapshot(m)
@@ -1671,6 +1679,7 @@ def _serialise_line_item(li) -> dict:
         "tax_type": li.tax_type,
         "tax_amount": float(li.tax_amount) if li.tax_amount is not None else None,
         "product_mapping_id": str(li.product_mapping_id) if getattr(li, "product_mapping_id", None) else None,
+        "invoice_item_id": str(li.invoice_item_id) if getattr(li, "invoice_item_id", None) else None,
         "discount_rate": float(li.discount_rate) if li.discount_rate is not None else None,
         "tracking": li.tracking,
     }

@@ -118,7 +118,7 @@
           "reason": "The receiver is an in-memory dictionary produced by _rank_product_rows.",
           "targets": []
         },
-        "dispatch: .update(...) on an unknown receiver; app candidates that touch data: CRMNoteRepository.update, CRMTaskRepository.update, ProductMappingRepository.update, BizeInvoiceService.update @ CRMService._rank_product_rows": {
+        "dispatch: .update(...) on an unknown receiver; app candidates that touch data: CRMNoteRepository.update, CRMTaskRepository.update, ProductMappingRepository.update, BizeInvoiceService.update, InvoiceItemService.update @ CRMService._rank_product_rows": {
           "calls": [
             "product['_invoices'].update(row.get('invoice_ids', ()))"
           ],
