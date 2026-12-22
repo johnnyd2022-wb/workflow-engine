@@ -17,6 +17,7 @@ from app.core.db.models.user_identity import UserIdentity
 from app.core.security.auth_service import AuthService
 from app.core.security.people import PeopleError, validate_new_password
 from app.core.security.permissions import requires_auth
+from app.core.security.tenant_scope import unscoped
 from app.core.security.two_factor_policy import ENROLLMENT_PAGE, enrollment_required
 from app.core.utils.log_action import log_action
 from app.features.google_sign_in.oidc import callback_state, exchange_verified_identity, google_client
@@ -255,10 +256,12 @@ def _pending_user_has_passkey() -> bool:
     from app.features.passkeys.repositories.passkey_repo import PasskeyRepository
 
     try:
-        user = db_session().query(User).filter_by(id=UUID(session["pending_2fa_user_id"])).one_or_none()
+        user_id = UUID(session["pending_2fa_user_id"])
     except (TypeError, ValueError):
         return False
-    return bool(user and PasskeyRepository(db_session()).count_for_user(user.org_id, user.id))
+    with unscoped():  # nobody is signed in yet: the pending session names the person, who names the organisation
+        user = db_session().query(User).filter_by(id=user_id).one_or_none()
+        return bool(user and PasskeyRepository(db_session()).count_for_user(user.org_id, user.id))
 
 
 @google_auth_bp.route("/methods", methods=["GET"])

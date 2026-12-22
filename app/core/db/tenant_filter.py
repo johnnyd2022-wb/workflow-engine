@@ -12,17 +12,15 @@ denormalized ``org_id`` column rather than a correlated-subquery criteria: the s
 proved ``with_loader_criteria``'s lambda-caching layer rejects a Session/Query object as a
 closure variable, which a subquery approach would need).
 
-Policy when no tenant context is set (``tenant_scope.get_current_org_id()`` is None): fail
-OPEN, not closed, with a structured warning log. A real HTTP request always has context by
-the time repositories run (the tenant-context middleware sets it before any route body
-executes); genuine no-context paths are legitimate today — most notably the login/middleware
-user lookup that runs *before* org_id is known, since that lookup is how it becomes known —
-and requiring every such path to be pre-audited and wrapped in ``unscoped()`` before this can
-ship was an explicit, deliberate tradeoff (see the plan this shipped from). This makes the
-filter purely additive defense-in-depth on top of existing per-query filters: it closes the
-"forgot the filter" bug class (the confirmed CRITICAL/MEDIUM cross-tenant reads in
-``.agents/reports/{inventory,execution,reconciliation}/security-audit.md``) wherever tenant
-context is present, without a big-bang break of every currently-unscoped call site.
+Policy when no tenant context is set (``tenant_scope.get_current_org_id()`` is None):
+
+- **In a web request that must have a tenant** (``tenant_scope.require_tenant``: every endpoint except
+  the middleware's ``PUBLIC_ENDPOINTS``, where nobody is known yet), a statement on a tenant's table is
+  refused with ``TenantContextMissingError`` when ``[security] tenant_filter_mode = raise``. With
+  ``warn`` it runs and logs an error. A lookup that has to come before the tenant is known (whose
+  session, invite or token is this?) says so with ``unscoped()``.
+- **Anywhere else** (workers, the CLI, tests) it runs unfiltered with a warning. Those paths pass
+  ``org_id`` themselves and aren't all wrapped yet.
 
 Known residual gap (empirically confirmed, not theoretical): ``Session.get()``/legacy
 ``Query.get()`` return an already-loaded instance straight from the identity map without
@@ -38,12 +36,26 @@ from __future__ import annotations
 from sqlalchemy import event
 from sqlalchemy.orm import Session, with_loader_criteria
 from sqlalchemy.orm.session import ORMExecuteState
+from sqlalchemy.sql import visitors
 
+from app.core.db.models.models import Base
 from app.core.db.models.tenant_mixin import TenantScoped
-from app.core.security.tenant_scope import get_current_org_id, is_bypassed
+from app.core.security.tenant_scope import get_current_org_id, is_bypassed, is_required
 from app.observability import get_logger
+from app.utils.config_loader import config
 
 logger = get_logger(__name__)
+
+
+class TenantContextMissingError(RuntimeError):
+    """A web request read a tenant's table before its organisation was set."""
+
+
+def _tenant_tables(statement) -> list[str]:
+    """The tenants' tables this statement touches, joined and in subqueries included."""
+    owned = {m.local_table.name for m in Base.registry.mappers if issubclass(m.class_, TenantScoped)}
+    found = {element.name for element in visitors.iterate(statement) if element.__visit_name__ == "table"}
+    return sorted(owned & found)
 
 
 def _apply_tenant_filter(execute_state: ORMExecuteState) -> None:
@@ -60,10 +72,13 @@ def _apply_tenant_filter(execute_state: ORMExecuteState) -> None:
 
     org_id = get_current_org_id()
     if org_id is None:
-        logger.warning(
-            "tenant_filter.no_context",
-            statement_type=("select" if execute_state.is_select else "update" if execute_state.is_update else "delete"),
-        )
+        kind = "select" if execute_state.is_select else "update" if execute_state.is_update else "delete"
+        if is_required() and (tables := _tenant_tables(execute_state.statement)):
+            logger.error("tenant_filter.refused", statement_type=kind, tables=tables, mode=config.tenant_filter_mode)
+            if config.tenant_filter_mode == "raise":
+                raise TenantContextMissingError(f"{kind} on {', '.join(tables)} with no organisation set")
+            return
+        logger.warning("tenant_filter.no_context", statement_type=kind)
         return
 
     execute_state.statement = execute_state.statement.options(
