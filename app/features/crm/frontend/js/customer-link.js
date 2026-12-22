@@ -237,6 +237,6 @@
     }
   }
 
-  window.crmCustomerLink = { open, undo };
+  window.crmCustomerLink = { open, undo, parts: { el, button, makeSheet } };
   if (!customElements.get('crm-customer-link')) customElements.define('crm-customer-link', CustomerLinkRow);
 })();

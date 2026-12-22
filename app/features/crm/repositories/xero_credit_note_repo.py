@@ -201,6 +201,7 @@ class XeroCreditNoteRepository:
                 XeroCreditNoteLine.product_mapping_id.isnot(None),
                 XeroCreditNoteLine.no_return_at.is_(None),
                 XeroCreditNote.status.in_(["AUTHORISED", "PAID"]),
+                XeroCreditNote.overlap.is_(None),
                 # GL-P01b: a line stays pending until what came back covers what was credited, in
                 # stock units: a credited case of three is pending until three bottles are back.
                 # The line's own pack size, fixed when it was mapped: never the mapping's as edited since.
@@ -226,6 +227,7 @@ class XeroCreditNoteRepository:
             .filter(
                 XeroCreditNote.org_id == org_id,
                 XeroCreditNote.status.in_(["AUTHORISED", "PAID"]),
+                XeroCreditNote.overlap.is_(None),
                 XeroCreditNote.date >= start,
                 XeroCreditNote.date < end,
             )

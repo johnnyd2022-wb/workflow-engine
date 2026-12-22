@@ -502,6 +502,137 @@ operations:
       description: The customer, now in Xero.
       schema:
         $ref: "#/components/schemas/LinkedCustomer"
+  crm_crm_overlaps_review_overlaps:
+    summary: List sales that may be in both Xero and Biz-E
+    description: >-
+      Pairs of a Xero document and a Biz-E one that look like the same sale (or the same credit note), with the
+      reasons for and against. While a pair is pending only the Biz-E one counts in sales, balances and stock.
+    parameters:
+      - name: decided
+        in: query
+        description: true lists past decisions instead, latest first.
+        schema: {type: boolean, default: false}
+    response:
+      description: Up to 100 pairs, and what the totals leave out.
+      schema:
+        type: object
+        required: [items, total, held]
+        properties:
+          items:
+            type: array
+            items: &sale_overlap
+              type: object
+              required: [id, kind, status, held, stock_tied, same, against, xero, bize]
+              properties:
+                id: {type: string, format: uuid}
+                kind: {type: string, enum: [invoice, credit_note]}
+                status: {type: string, enum: [pending, duplicate, distinct, closed]}
+                held: {type: boolean, description: The Xero document is left out of sales balances and stock.}
+                stock_tied: {type: boolean, description: "The Xero sale has a customer return, or was sold at an outing, so it can't be held and both count."}
+                same: {type: array, items: {type: string}}
+                against: {type: array, items: {type: string}}
+                xero: {type: object, description: "The Xero document: number, date, customer, total, amount due and lines."}
+                bize: {type: object, description: "The Biz-E document, same fields."}
+                paid_in_xero_only: {type: boolean}
+                decided_at: {type: [string, "null"], format: date-time}
+          total: {type: integer}
+          held: &sales_held
+            type: object
+            required: [count, amounts, counted_twice, credit_notes]
+            properties:
+              count: {type: integer, description: Xero sales left out until somebody decides.}
+              amounts: {type: array, items: {type: object, properties: {currency: {type: string}, total: {type: number}}}}
+              counted_twice: {type: integer, description: Suspected pairs where both still count.}
+              credit_notes: {type: integer, description: Xero credit notes left out until somebody decides.}
+  crm_crm_overlaps_held_sales:
+    summary: See how many Xero sales the totals leave out
+    description: The Xero sales held because Biz-E may already have them, by count and amount.
+    parameters:
+      - name: contact_id
+        in: query
+        description: Only this customer's.
+        schema: {type: string, format: uuid}
+    errors: [404]
+    response:
+      description: What is held.
+      schema: *sales_held
+  crm_crm_overlaps_find_invoices:
+    summary: Find invoices to link by hand
+    description: Approved invoices of one source that aren't paired yet, latest first, up to 20.
+    parameters:
+      - name: source
+        in: query
+        required: true
+        description: Which system the invoice is from.
+        schema: {type: string, enum: [xero, bize]}
+      - name: search
+        in: query
+        description: Part of a number, reference or customer name.
+        schema: {type: string, maxLength: 200}
+    errors: [400]
+    response:
+      description: The invoices.
+      schema:
+        type: object
+        required: [items]
+        properties:
+          items:
+            type: array
+            items:
+              type: object
+              required: [id, currency, total]
+              properties:
+                id: {type: string, format: uuid}
+                number: {type: [string, "null"]}
+                customer: {type: [string, "null"]}
+                date: {type: [string, "null"], format: date}
+                currency: {type: string}
+                total: {type: number}
+  crm_crm_overlaps_link_sales:
+    summary: Link a Xero invoice and a Biz-E invoice as one sale
+    description: >-
+      For two invoices nothing suspected. Only the Biz-E one counts afterwards, and the Xero one's stock is put
+      back. Sending the same pair again changes nothing. 409 `not_a_sale`, `different_currency`, `already_linked`,
+      `pending`, `stock_tied`, `sale_busy`, or `sync_running` while a Xero sync runs. Needs sales.invoice.approve.
+    request_body:
+      required: true
+      schema:
+        type: object
+        required: [xero_invoice_id, bize_invoice_id]
+        properties:
+          xero_invoice_id: {type: string, format: uuid}
+          bize_invoice_id: {type: string, format: uuid}
+    errors: [400, 404, 409]
+    response: &overlap_answer
+      description: The pair now, and what is still held.
+      schema:
+        type: object
+        required: [overlap, held]
+        properties:
+          overlap: *sale_overlap
+          held: *sales_held
+  crm_crm_overlaps_decide_overlap:
+    summary: Decide whether a pair is one sale or two
+    description: >-
+      With `same_sale` true only the Biz-E document counts. With false both count and the Xero sale takes its stock;
+      later syncs keep that. The other answer replaces an earlier one. 409 `closed`, `stock_tied`, `sale_busy`, or
+      `sync_running` while a Xero sync runs. Needs sales.invoice.approve.
+    request_body:
+      required: true
+      schema:
+        type: object
+        required: [same_sale]
+        properties:
+          same_sale: {type: boolean}
+    errors: [400, 404, 409]
+    response: *overlap_answer
+  crm_crm_overlaps_undo_overlap_decision:
+    summary: Undo a decision about a pair
+    description: >-
+      The two are looked at afresh: pending again if they still look alike, otherwise both count. 409
+      `not_decided`, or `sync_running` while a Xero sync runs. Needs sales.invoice.approve.
+    errors: [404, 409]
+    response: *overlap_answer
   crm_crm_api_get_invoice_destination:
     summary: See where new invoices are issued
     description: >-

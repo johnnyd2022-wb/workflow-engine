@@ -41,6 +41,7 @@ from app.features.crm.models.sales_return import CONDITIONS, SalesReturn
 from app.features.crm.models.xero_credit_note import XeroCreditNote
 from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
 from app.features.crm.models.xero_invoice import XeroInvoice
+from app.features.crm.services.sale_overlaps import sale_keys
 from app.features.crm.services.sales_traceability_service import (
     _SALE_STATUSES,
     SaleLinesChangedError,
@@ -139,7 +140,7 @@ def _sale_line_for(session: Session, org_id: UUID, note: XeroCreditNote, mapping
     Newest first (a credit usually follows the latest delivery), skipping tasting sales (they
     never moved warehouse stock) and lines already fully returned.
     """
-    invoice_ids = [str(i) for i in (note.allocated_invoice_ids or [])]
+    invoice_ids = sale_keys(session, org_id, note.allocated_invoice_ids)
     if not invoice_ids:
         return None
     same_product = _same_product(session, org_id, mapping)
@@ -287,6 +288,9 @@ def _customer_identity(
     from app.features.crm.repositories.customer_link_repo import CustomerLinkRepository
 
     invoice_ids = {str(value) for value in (note.allocated_invoice_ids or [])} if note else set()
+    if invoice_id and invoice_id not in invoice_ids and invoice_id in sale_keys(session, org_id, invoice_ids):
+        # Xero credited its copy of a Biz-E sale (SALES-NX-OVERLAP): the sale that counts says whose it is.
+        note, invoice_ids = None, set()
     if invoice_id:
         invoice_ids.add(invoice_id)
     query = (
@@ -597,7 +601,9 @@ def record_return(
             raise LookupError("Credit note line not found")
         line, note_row, mapping = found
         credit_note = note_row
-        if allocation is not None and allocation.xero_invoice_id not in (credit_note.allocated_invoice_ids or []):
+        if allocation is not None and allocation.xero_invoice_id not in sale_keys(
+            session, org_id, credit_note.allocated_invoice_ids
+        ):
             raise ReturnError("This credit note is not allocated to that invoice")
         if (
             allocation is not None

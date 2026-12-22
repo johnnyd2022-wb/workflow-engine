@@ -554,8 +554,10 @@ class XeroSyncService:
     ) -> SyncResult:
         from app.features.crm.models.product_mapping import ProductMapping
         from app.features.crm.repositories.sales_traceability_repo import SalesTraceabilityConfigRepository
+        from app.features.crm.services.sale_overlaps import SaleOverlapService
         from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 
+        overlaps = SaleOverlapService(self.db)
         result = SyncResult()
         credit_notes = api_client.fetch_all_credit_notes(modified_after=modified_after if incremental else None)
         logger.info("xero_credit_notes_sync_started", org_id=str(org_id), credit_notes_count=len(credit_notes))
@@ -631,6 +633,8 @@ class XeroSyncService:
                     self.db.flush()
                 result.credit_notes_synced += 1
                 result.records_changed += 1 if changed else 0
+                if result.credit_notes_synced % COMMIT_EVERY == 0:
+                    overlaps.stage_credits(org_id)  # never save a credit Biz-E already has as a second one
                 self._commit_every(result.credit_notes_synced)
             except Exception as e:
                 logger.warning("xero_credit_note_sync_record_failed", credit_note_id=xero_id, error=str(e))
@@ -641,6 +645,7 @@ class XeroSyncService:
             if deleted:
                 result.records_changed += deleted
                 logger.info("xero_sync_credit_notes_marked_deleted", org_id=str(org_id), deleted_count=deleted)
+        overlaps.stage_credits(org_id)
         self._backfill_credit_note_line_tax(api_client, org_id, tenant_id)
         self.db.flush()
         return result

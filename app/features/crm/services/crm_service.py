@@ -1675,6 +1675,8 @@ def _serialise_invoice(inv, with_line_items: bool = False, db=None) -> dict:
         "last_synced_at": inv.last_synced_at.isoformat() if inv.last_synced_at else None,
         # "xero" or "bize" (spec sales_without_xero): a Biz-E invoice is never in Xero.
         "source": getattr(inv, "source", None) or "xero",
+        # "pending" or "duplicate" while Biz-E has the same sale and this one counts for nothing.
+        "overlap": getattr(inv, "overlap", None),
         "authorised_at": inv.authorised_at.isoformat() if getattr(inv, "authorised_at", None) else None,
         "voided_at": inv.voided_at.isoformat() if getattr(inv, "voided_at", None) else None,
         "paid_marked_at": inv.paid_marked_at.isoformat() if getattr(inv, "paid_marked_at", None) else None,

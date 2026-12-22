@@ -450,6 +450,7 @@ def _credits(db: Session, org_id: UUID, start: date, end: date) -> list[dict]:
             XeroCreditNoteLine.org_id == org_id,
             XeroCreditNoteLine.is_current.is_(True),
             XeroCreditNote.status.in_(("AUTHORISED", "PAID")),
+            XeroCreditNote.overlap.is_(None),
             XeroCreditNote.date >= start,
             XeroCreditNote.date < end,
         )

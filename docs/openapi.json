@@ -24715,6 +24715,937 @@
         }
       }
     },
+    "/api/crm/sale-overlaps": {
+      "get": {
+        "description": "Pairs of a Xero document and a Biz-E one that look like the same sale (or the same credit note), with the reasons for and against. While a pair is pending only the Biz-E one counts in sales, balances and stock.",
+        "operationId": "crm_crm_overlaps_review_overlaps",
+        "parameters": [
+          {
+            "description": "true lists past decisions instead, latest first.",
+            "in": "query",
+            "name": "decided",
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "held": {
+                      "properties": {
+                        "amounts": {
+                          "items": {
+                            "properties": {
+                              "currency": {
+                                "type": "string"
+                              },
+                              "total": {
+                                "type": "number"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "count": {
+                          "description": "Xero sales left out until somebody decides.",
+                          "type": "integer"
+                        },
+                        "counted_twice": {
+                          "description": "Suspected pairs where both still count.",
+                          "type": "integer"
+                        },
+                        "credit_notes": {
+                          "description": "Xero credit notes left out until somebody decides.",
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "count",
+                        "amounts",
+                        "counted_twice",
+                        "credit_notes"
+                      ],
+                      "type": "object"
+                    },
+                    "items": {
+                      "items": {
+                        "properties": {
+                          "against": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "bize": {
+                            "description": "The Biz-E document, same fields.",
+                            "type": "object"
+                          },
+                          "decided_at": {
+                            "format": "date-time",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "held": {
+                            "description": "The Xero document is left out of sales balances and stock.",
+                            "type": "boolean"
+                          },
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "kind": {
+                            "enum": [
+                              "invoice",
+                              "credit_note"
+                            ],
+                            "type": "string"
+                          },
+                          "paid_in_xero_only": {
+                            "type": "boolean"
+                          },
+                          "same": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "status": {
+                            "enum": [
+                              "pending",
+                              "duplicate",
+                              "distinct",
+                              "closed"
+                            ],
+                            "type": "string"
+                          },
+                          "stock_tied": {
+                            "description": "The Xero sale has a customer return, or was sold at an outing, so it can't be held and both count.",
+                            "type": "boolean"
+                          },
+                          "xero": {
+                            "description": "The Xero document: number, date, customer, total, amount due and lines.",
+                            "type": "object"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "kind",
+                          "status",
+                          "held",
+                          "stock_tied",
+                          "same",
+                          "against",
+                          "xero",
+                          "bize"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "total": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "items",
+                    "total",
+                    "held"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Up to 100 pairs, and what the totals leave out."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List sales that may be in both Xero and Biz-E",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.view",
+          "schema_status": "documented"
+        }
+      },
+      "post": {
+        "description": "For two invoices nothing suspected. Only the Biz-E one counts afterwards, and the Xero one's stock is put back. Sending the same pair again changes nothing. 409 `not_a_sale`, `different_currency`, `already_linked`, `pending`, `stock_tied`, `sale_busy`, or `sync_running` while a Xero sync runs. Needs sales.invoice.approve.",
+        "operationId": "crm_crm_overlaps_link_sales",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "bize_invoice_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "xero_invoice_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "xero_invoice_id",
+                  "bize_invoice_id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "held": {
+                      "properties": {
+                        "amounts": {
+                          "items": {
+                            "properties": {
+                              "currency": {
+                                "type": "string"
+                              },
+                              "total": {
+                                "type": "number"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "count": {
+                          "description": "Xero sales left out until somebody decides.",
+                          "type": "integer"
+                        },
+                        "counted_twice": {
+                          "description": "Suspected pairs where both still count.",
+                          "type": "integer"
+                        },
+                        "credit_notes": {
+                          "description": "Xero credit notes left out until somebody decides.",
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "count",
+                        "amounts",
+                        "counted_twice",
+                        "credit_notes"
+                      ],
+                      "type": "object"
+                    },
+                    "overlap": {
+                      "properties": {
+                        "against": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "bize": {
+                          "description": "The Biz-E document, same fields.",
+                          "type": "object"
+                        },
+                        "decided_at": {
+                          "format": "date-time",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "held": {
+                          "description": "The Xero document is left out of sales balances and stock.",
+                          "type": "boolean"
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "kind": {
+                          "enum": [
+                            "invoice",
+                            "credit_note"
+                          ],
+                          "type": "string"
+                        },
+                        "paid_in_xero_only": {
+                          "type": "boolean"
+                        },
+                        "same": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "status": {
+                          "enum": [
+                            "pending",
+                            "duplicate",
+                            "distinct",
+                            "closed"
+                          ],
+                          "type": "string"
+                        },
+                        "stock_tied": {
+                          "description": "The Xero sale has a customer return, or was sold at an outing, so it can't be held and both count.",
+                          "type": "boolean"
+                        },
+                        "xero": {
+                          "description": "The Xero document: number, date, customer, total, amount due and lines.",
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "kind",
+                        "status",
+                        "held",
+                        "stock_tied",
+                        "same",
+                        "against",
+                        "xero",
+                        "bize"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "overlap",
+                    "held"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The pair now, and what is still held."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Link a Xero invoice and a Biz-E invoice as one sale",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.invoice.approve",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/crm/sale-overlaps/held": {
+      "get": {
+        "description": "The Xero sales held because Biz-E may already have them, by count and amount.",
+        "operationId": "crm_crm_overlaps_held_sales",
+        "parameters": [
+          {
+            "description": "Only this customer's.",
+            "in": "query",
+            "name": "contact_id",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "amounts": {
+                      "items": {
+                        "properties": {
+                          "currency": {
+                            "type": "string"
+                          },
+                          "total": {
+                            "type": "number"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "count": {
+                      "description": "Xero sales left out until somebody decides.",
+                      "type": "integer"
+                    },
+                    "counted_twice": {
+                      "description": "Suspected pairs where both still count.",
+                      "type": "integer"
+                    },
+                    "credit_notes": {
+                      "description": "Xero credit notes left out until somebody decides.",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "count",
+                    "amounts",
+                    "counted_twice",
+                    "credit_notes"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "What is held."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "See how many Xero sales the totals leave out",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.view",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/crm/sale-overlaps/invoices": {
+      "get": {
+        "description": "Approved invoices of one source that aren't paired yet, latest first, up to 20.",
+        "operationId": "crm_crm_overlaps_find_invoices",
+        "parameters": [
+          {
+            "description": "Which system the invoice is from.",
+            "in": "query",
+            "name": "source",
+            "required": true,
+            "schema": {
+              "enum": [
+                "xero",
+                "bize"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Part of a number, reference or customer name.",
+            "in": "query",
+            "name": "search",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "items": {
+                      "items": {
+                        "properties": {
+                          "currency": {
+                            "type": "string"
+                          },
+                          "customer": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "date": {
+                            "format": "date",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "number": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "total": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "currency",
+                          "total"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The invoices."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Find invoices to link by hand",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.view",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/crm/sale-overlaps/{overlap_id}/decision": {
+      "delete": {
+        "description": "The two are looked at afresh: pending again if they still look alike, otherwise both count. 409 `not_decided`, or `sync_running` while a Xero sync runs. Needs sales.invoice.approve.",
+        "operationId": "crm_crm_overlaps_undo_overlap_decision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "overlap_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "held": {
+                      "properties": {
+                        "amounts": {
+                          "items": {
+                            "properties": {
+                              "currency": {
+                                "type": "string"
+                              },
+                              "total": {
+                                "type": "number"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "count": {
+                          "description": "Xero sales left out until somebody decides.",
+                          "type": "integer"
+                        },
+                        "counted_twice": {
+                          "description": "Suspected pairs where both still count.",
+                          "type": "integer"
+                        },
+                        "credit_notes": {
+                          "description": "Xero credit notes left out until somebody decides.",
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "count",
+                        "amounts",
+                        "counted_twice",
+                        "credit_notes"
+                      ],
+                      "type": "object"
+                    },
+                    "overlap": {
+                      "properties": {
+                        "against": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "bize": {
+                          "description": "The Biz-E document, same fields.",
+                          "type": "object"
+                        },
+                        "decided_at": {
+                          "format": "date-time",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "held": {
+                          "description": "The Xero document is left out of sales balances and stock.",
+                          "type": "boolean"
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "kind": {
+                          "enum": [
+                            "invoice",
+                            "credit_note"
+                          ],
+                          "type": "string"
+                        },
+                        "paid_in_xero_only": {
+                          "type": "boolean"
+                        },
+                        "same": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "status": {
+                          "enum": [
+                            "pending",
+                            "duplicate",
+                            "distinct",
+                            "closed"
+                          ],
+                          "type": "string"
+                        },
+                        "stock_tied": {
+                          "description": "The Xero sale has a customer return, or was sold at an outing, so it can't be held and both count.",
+                          "type": "boolean"
+                        },
+                        "xero": {
+                          "description": "The Xero document: number, date, customer, total, amount due and lines.",
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "kind",
+                        "status",
+                        "held",
+                        "stock_tied",
+                        "same",
+                        "against",
+                        "xero",
+                        "bize"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "overlap",
+                    "held"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The pair now, and what is still held."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Undo a decision about a pair",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.invoice.approve",
+          "schema_status": "documented"
+        }
+      },
+      "post": {
+        "description": "With `same_sale` true only the Biz-E document counts. With false both count and the Xero sale takes its stock; later syncs keep that. The other answer replaces an earlier one. 409 `closed`, `stock_tied`, `sale_busy`, or `sync_running` while a Xero sync runs. Needs sales.invoice.approve.",
+        "operationId": "crm_crm_overlaps_decide_overlap",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "overlap_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "same_sale": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "same_sale"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "held": {
+                      "properties": {
+                        "amounts": {
+                          "items": {
+                            "properties": {
+                              "currency": {
+                                "type": "string"
+                              },
+                              "total": {
+                                "type": "number"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "count": {
+                          "description": "Xero sales left out until somebody decides.",
+                          "type": "integer"
+                        },
+                        "counted_twice": {
+                          "description": "Suspected pairs where both still count.",
+                          "type": "integer"
+                        },
+                        "credit_notes": {
+                          "description": "Xero credit notes left out until somebody decides.",
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "count",
+                        "amounts",
+                        "counted_twice",
+                        "credit_notes"
+                      ],
+                      "type": "object"
+                    },
+                    "overlap": {
+                      "properties": {
+                        "against": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "bize": {
+                          "description": "The Biz-E document, same fields.",
+                          "type": "object"
+                        },
+                        "decided_at": {
+                          "format": "date-time",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "held": {
+                          "description": "The Xero document is left out of sales balances and stock.",
+                          "type": "boolean"
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "kind": {
+                          "enum": [
+                            "invoice",
+                            "credit_note"
+                          ],
+                          "type": "string"
+                        },
+                        "paid_in_xero_only": {
+                          "type": "boolean"
+                        },
+                        "same": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "status": {
+                          "enum": [
+                            "pending",
+                            "duplicate",
+                            "distinct",
+                            "closed"
+                          ],
+                          "type": "string"
+                        },
+                        "stock_tied": {
+                          "description": "The Xero sale has a customer return, or was sold at an outing, so it can't be held and both count.",
+                          "type": "boolean"
+                        },
+                        "xero": {
+                          "description": "The Xero document: number, date, customer, total, amount due and lines.",
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "kind",
+                        "status",
+                        "held",
+                        "stock_tied",
+                        "same",
+                        "against",
+                        "xero",
+                        "bize"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "overlap",
+                    "held"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The pair now, and what is still held."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Decide whether a pair is one sale or two",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.invoice.approve",
+          "schema_status": "documented"
+        }
+      }
+    },
     "/api/crm/tasks": {
       "get": {
         "operationId": "crm_crm_api_list_tasks",

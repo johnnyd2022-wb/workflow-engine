@@ -1,0 +1,48 @@
+/* Sales in both Xero and Biz-E: the notice above totals (held-sales.js) and the review page (sale-overlaps.js). */
+crm-held-sales { display: block; }
+crm-held-sales:empty { display: none; }
+.so-held { display: flex; align-items: center; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; margin: 0 0 20px; padding: 12px 16px; border: 1px solid #fde68a; border-radius: 12px; background: #fffbeb; color: #78350f; font-size: 14px; line-height: 1.5; }
+.so-held span { flex: 1 1 240px; min-width: 0; }
+[data-spa-theme="dark"] .so-held { border-color: rgb(245 158 11 / 35%); background: rgb(245 158 11 / 14%); color: #fde68a; }
+
+.so-page { display: flex; flex-direction: column; gap: 20px; }
+.so-page * { box-sizing: border-box; }
+.so-tabs { display: flex; gap: 8px; }
+.so-tab { min-height: 44px; padding: 8px 16px; border: 1px solid transparent; border-radius: 999px; background: none; box-shadow: none; color: var(--ui-text-muted, #64748b); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+.so-tab[aria-pressed="true"] { border-color: var(--ui-border, #e2e8f0); background: var(--ui-surface, #fff); color: var(--ui-text, #172033); }
+.so-list { display: flex; flex-direction: column; gap: 20px; }
+.so-pair { display: flex; flex-direction: column; gap: 18px; padding: 22px 24px; }
+.so-pair__top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.so-pair__top h2 { margin: 0; font-size: 17px; font-weight: 600; overflow-wrap: anywhere; }
+.so-docs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.so-doc { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 16px; border: 1px solid var(--ui-border, #e2e8f0); border-radius: 12px; }
+.so-doc--held { border-style: dashed; }
+.so-doc__source { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--ui-text-muted, #64748b); }
+.so-doc__number { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.so-doc__total { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.so-doc__meta { font-size: 14px; color: var(--ui-text-muted, #64748b); overflow-wrap: anywhere; }
+.so-lines { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 0; padding: 10px 0 0; border-top: 1px solid var(--ui-border, #e2e8f0); list-style: none; font-size: 14px; }
+.so-lines li { display: flex; justify-content: space-between; gap: 12px; }
+.so-lines li span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.so-lines li span:last-child { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.so-tag { flex: 0 0 auto; padding: 2px 9px; border-radius: 999px; background: #dcfce7; color: #166534; font-size: 12px; font-weight: 600; }
+.so-tag--held { background: #fef3c7; color: #92400e; }
+[data-spa-theme="dark"] .so-tag { background: rgb(34 197 94 / 18%); color: #bbf7d0; }
+[data-spa-theme="dark"] .so-tag--held { background: rgb(245 158 11 / 20%); color: #fde68a; }
+.so-note { margin: 0; font-size: 14px; line-height: 1.5; color: var(--ui-text-muted, #64748b); }
+.so-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; flex-wrap: wrap; }
+.so-actions .so-note { flex: 1 1 260px; }
+.so-empty { padding: 40px 24px; text-align: center; }
+.so-empty h2 { margin: 0 0 6px; font-size: 17px; font-weight: 600; }
+.so-picks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.so-pick { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.so-pick h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.so-badge { display: inline-block; margin-left: 6px; padding: 2px 8px; border-radius: 999px; background: #fef3c7; color: #92400e; font-size: 12px; font-weight: 600; }
+[data-spa-theme="dark"] .so-badge { background: rgb(245 158 11 / 20%); color: #fde68a; }
+@media (max-width: 640px) {
+  .so-docs, .so-picks { grid-template-columns: minmax(0, 1fr); }
+  .so-pair { padding: 18px; }
+  .so-actions { flex-direction: column-reverse; align-items: stretch; }
+  .so-actions .so-note { flex: 0 0 auto; order: 1; }
+  .so-actions .workspace-button { width: 100%; min-height: 44px; }
+}

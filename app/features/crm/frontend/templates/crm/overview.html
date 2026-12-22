@@ -39,6 +39,7 @@
     </div>
   </template>
 
+  {% include "crm/_held_sales.html" %}
   {# Sized by its own width, so the board pairs only when the content area has room for it. #}
   <div class="sales-board">
   <div class="workspace-stack sales-content" :class="showGridGuide ? 'sales-layout-guide' : ''" x-show="!loading && !loadError" x-cloak>
@@ -544,6 +545,7 @@
               <div class="crm-invoice-meta">
                 <span class="crm-invoice-number" x-text="inv.invoice_number || (inv.xero_invoice_id ? inv.xero_invoice_id.slice(0,8) : null)"></span>
                 <span class="crm-badge" :class="invoiceBadgeClass(inv.status)" x-text="inv.status"></span>
+                <span class="so-badge" x-show="inv.overlap" x-cloak>Not counted: also in Biz-E</span>
                 <template x-if="inv.contact_name"><span class="crm-invoice-date" x-text="inv.contact_name"></span></template>
                 <span class="crm-invoice-date" x-text="formatInvoiceDate(inv.date)"></span>
                 <template x-if="inv.due_date"><span class="crm-invoice-date" style="opacity:.7;">Due <span x-text="formatInvoiceDate(inv.due_date)"></span></span></template>

@@ -16,6 +16,7 @@
     {% endif %}
   </header>
 
+  {% include "crm/_held_sales.html" %}
   <div class="customers-connection">
     <p x-show="!isConnected" x-text="syncSubtitle" aria-live="polite">Loading connection…</p>
     <template x-if="isConnected">{% include "crm/_xero_sync.html" %}</template>

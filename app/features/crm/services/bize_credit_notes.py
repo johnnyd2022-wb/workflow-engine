@@ -62,6 +62,7 @@ from app.features.crm.services.bize_invoices import (
     line_amounts,
     money,
 )
+from app.features.crm.services.sale_overlaps import SaleOverlapService
 from app.observability import get_logger, start_span
 
 logger = get_logger(__name__)
@@ -606,6 +607,7 @@ class BizeCreditNoteService:
             self.db.flush()
             refresh_amount_due(self.db, invoice)
             self._emit(note, "crm_credit_note.approved", actor_id, invoice_number=invoice.invoice_number)
+            SaleOverlapService(self.db).settle_credits(org_id)  # Xero may already have this credit
             self.db.commit()
             return note
 
@@ -646,6 +648,7 @@ class BizeCreditNoteService:
         self.db.flush()
         refresh_amount_due(self.db, invoice)
         self._emit(note, "crm_credit_note.voided", actor_id)
+        SaleOverlapService(self.db).settle_credits(org_id)
         self.db.commit()
         return note
 

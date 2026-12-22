@@ -1,0 +1,6 @@
+{# Says what a total leaves out: Xero sales held because Biz-E may already have them (SALES-NX-OVERLAP).
+   Include it above any sales total. Shows nothing when nothing is held. Set
+   `held_customer_id` first to limit it to one customer. #}
+<link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='sale-overlaps.css') }}">
+<script src="{{ url_for('crm.serve_crm_js', filename='held-sales.js') }}" defer></script>
+<crm-held-sales{% if held_customer_id %} customer-id="{{ held_customer_id }}"{% endif %}></crm-held-sales>

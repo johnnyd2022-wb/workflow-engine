@@ -134,6 +134,7 @@ class XeroContactRepository:
             XeroInvoice.contact_id.isnot(None),
             XeroInvoice.invoice_type == "ACCREC",
             XeroInvoice.status.in_(["AUTHORISED", "PAID"]),
+            XeroInvoice.overlap.is_(None),
             XeroInvoice.date <= today,
         )
         from app.features.crm.repositories.crm_task_repo import visible_task_filter

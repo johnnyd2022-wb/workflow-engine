@@ -504,6 +504,9 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("crm.crm_api.get_invoice_destination", _READ, "sales.view"),
     # One customer history across Biz-E and Xero (SALES-NX-IDENTITY). Joining two customers or creating
     # one in Xero is recording work; undoing a join moves records apart again, so it is sales.manage.
+    # Holding or counting a sale moves stock and revenue, as approving an invoice does.
+    ("crm.crm_overlaps.*", _READ, "sales.view"),
+    ("crm.crm_overlaps.*", None, "sales.invoice.approve"),
     ("crm.crm_identity.*", _READ, "sales.view"),
     ("crm.crm_identity.unlink_customer", None, "sales.manage"),
     ("crm.crm_identity.*", None, "sales.record"),

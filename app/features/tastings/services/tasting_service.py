@@ -800,6 +800,7 @@ def invoice_line_choices(db, org_id, event_id):
             XeroInvoice.date <= last,
             func.upper(XeroInvoice.invoice_type) == "ACCREC",
             func.upper(XeroInvoice.status).in_(("AUTHORISED", "PAID")),
+            XeroInvoice.overlap.is_(None),
         )
         .order_by(XeroInvoice.date, XeroInvoice.invoice_number)
         .limit(200)

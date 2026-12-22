@@ -50,6 +50,13 @@ def crm_tasks():
     )
 
 
+@page_bp.route("/crm/same-sales", methods=["GET"])
+@requires_auth
+def crm_same_sales():
+    """Sales that are in both Xero and Biz-E (SALES-NX-OVERLAP)."""
+    return render_template("crm/same_sales.html", active_page="crm")
+
+
 @page_bp.route("/crm/analytics", methods=["GET"])
 @requires_auth
 def crm_analytics():

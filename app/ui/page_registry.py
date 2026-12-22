@@ -160,6 +160,7 @@ PAGES: tuple[Page, ...] = (
     Page("/crm/tastings", "sales", "tastings", "Tastings", None, "crm"),
     Page("/crm/tasks", "sales", "tasks", "Sales tasks", None, "crm"),
     Page("/crm/matching", "sales", "matching", "Batch matching", None, "crm"),
+    Page("/crm/same-sales", "sales", "matching", "Sales in both Xero and Biz-E", "/crm/matching", "crm"),
     Page("/crm/analytics", "sales", "analytics", "Analytics", None, "crm"),
     Page("/core/costing/margins", "sales", "margins", "Margins", None, "costing"),
     Page("/crm/excise", "sales", "excise", "Excise estimate", None, "crm"),

@@ -572,6 +572,7 @@ class BizeInvoiceService:
         approved invoice the lines whose product or quantity changed, and lines removed, give their
         stock back and are matched again, under the org's sync lock as approving is. Editing an approved
         invoice moves stock, so it needs ``can_approve`` (founder, 2026-12-22)."""
+        from app.features.crm.services.sale_overlaps import SaleOverlapService
         from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 
         self._invoice(org_id, invoice_id)
@@ -649,6 +650,8 @@ class BizeInvoiceService:
                 summary = SalesTraceabilityService(self.db)._reconcile_invoice(
                     org_id, invoice, only=None if redated else rematch
                 )
+        if approved:
+            SaleOverlapService(self.db).settle(org_id)  # it may match a Xero sale now, or no longer
         invoice.updated_at = utc_now()
         self._emit(
             invoice,
@@ -734,6 +737,7 @@ class BizeInvoiceService:
     ) -> tuple[XeroInvoice, dict]:
         """Number the draft, fix its totals and take its stock, in one transaction (stored as AUTHORISED,
         the status every Sales report counts)."""
+        from app.features.crm.services.sale_overlaps import SaleOverlapService
         from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 
         with start_span("crm.bize_invoice.approve", attributes={"org_id": str(org_id)}):
@@ -783,6 +787,7 @@ class BizeInvoiceService:
                 ((settings.gst_number or "").strip() or None) if settings.gst_registered else None
             )
             self.db.flush()
+            SaleOverlapService(self.db).settle(org_id)  # Xero may already have this sale
             summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice)
             self._emit(invoice, "crm_invoice.approved", actor_id, matching=summary)
             if commit:
@@ -790,6 +795,7 @@ class BizeInvoiceService:
             return invoice, summary
 
     def void(self, org_id: UUID, invoice_id: UUID, actor_id: UUID | None) -> XeroInvoice:
+        from app.features.crm.services.sale_overlaps import SaleOverlapService
         from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 
         self._invoice(org_id, invoice_id)
@@ -814,6 +820,7 @@ class BizeInvoiceService:
         # Reconcile sees a sale no longer active and puts its stock back on the batches it came from.
         with _returns_conflict():
             summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice)
+        SaleOverlapService(self.db).settle(org_id)  # a Xero invoice held for this one counts again
         self._emit(invoice, "crm_invoice.voided", actor_id, matching=summary)
         self.db.commit()
         return invoice

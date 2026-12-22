@@ -103,6 +103,7 @@ class XeroSalesSource:
             XeroInvoice.source == self.invoice_source,
             XeroInvoice.invoice_type == _SALE_INVOICE_TYPE,
             XeroInvoice.status.in_(sorted(_SALE_STATUSES)),
+            XeroInvoice.overlap.is_(None),
             XeroInvoice.date.isnot(None),
         )
 

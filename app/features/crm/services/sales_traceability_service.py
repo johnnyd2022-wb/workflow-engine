@@ -99,6 +99,10 @@ class SalesTraceabilityService:
         ``source`` limits it to one kind of invoice: the Xero sync passes ``"xero"`` so it never
         touches a Biz-E invoice's stock (founder decision 1). A user's "re-run matching" passes None.
         """
+        # First: a sale Biz-E already has must not take stock, or count, a second time (SALES-NX-OVERLAP).
+        from app.features.crm.services.sale_overlaps import SaleOverlapService
+
+        SaleOverlapService(self.db).stage(org_id)
         query = self.db.query(XeroInvoice).filter(XeroInvoice.org_id == org_id)
         if source is not None:
             query = query.filter(XeroInvoice.source == source)
@@ -235,9 +239,7 @@ class SalesTraceabilityService:
                 line_items[line.invoice_id].append(line)
             for invoice in allocated:
                 lines_of = by_line[invoice.xero_invoice_id]
-                active_sale = (invoice.invoice_type or "").upper() == _SALE_INVOICE_TYPE and (
-                    invoice.status or ""
-                ).upper() in _SALE_STATUSES
+                active_sale = _is_active_sale(invoice)
                 before_go_live = go_live is not None and invoice.date is not None and invoice.date < go_live
                 if not active_sale or before_go_live:
                     changing.update(a.id for group in lines_of.values() for a in group)
@@ -296,9 +298,7 @@ class SalesTraceabilityService:
             picked = [(key, line) for key, line in zip(keys, line_items, strict=True) if key in only]
             keys = [key for key, _line in picked]
             line_items = [line for _key, line in picked]
-        active_sale = (invoice.invoice_type or "").upper() == _SALE_INVOICE_TYPE and (
-            invoice.status or ""
-        ).upper() in _SALE_STATUSES
+        active_sale = _is_active_sale(invoice)
         if not active_sale:
             restored = self._reverse_invoice_allocations(
                 org_id, invoice.xero_invoice_id, invoice=invoice, sync_job_id=sync_job_id
@@ -570,6 +570,8 @@ class SalesTraceabilityService:
         )
         if invoice is None:
             raise ValueError("Invoice not found")
+        if invoice.overlap is not None:
+            raise ValueError("Biz-E already has this sale, so this Xero invoice takes no stock")
         if not _is_active_sale(invoice):
             # A draft, void or deleted sale has no stock to take: a batch picked for it would stay
             # consumed when the draft is deleted (cross-review !845).
@@ -895,9 +897,7 @@ class SalesTraceabilityService:
         stock_cache: dict[UUID, Decimal] = {}
         rows = []
         for invoice in invoices:
-            if (invoice.invoice_type or "").upper() != _SALE_INVOICE_TYPE or (
-                invoice.status or ""
-            ).upper() not in _SALE_STATUSES:
+            if not _is_active_sale(invoice):
                 continue
             if go_live is not None and invoice.date is not None and invoice.date < go_live:
                 continue
@@ -1128,9 +1128,7 @@ class SalesTraceabilityService:
         )
         lines_by_invoice = self._invoice_lines_by_id(org_id, invoices)
         for inv in invoices:
-            if (inv.invoice_type or "").upper() != _SALE_INVOICE_TYPE or (
-                inv.status or ""
-            ).upper() not in _SALE_STATUSES:
+            if not _is_active_sale(inv):
                 continue
             if go_live is not None and inv.date is not None and inv.date < go_live:
                 continue
@@ -1407,9 +1405,13 @@ class SalesTraceabilityService:
 
 
 def _is_active_sale(invoice: XeroInvoice) -> bool:
-    return (invoice.invoice_type or "").upper() == _SALE_INVOICE_TYPE and (
-        invoice.status or ""
-    ).upper() in _SALE_STATUSES
+    """An approved or paid sale that takes stock. A Xero invoice held because Biz-E has the same sale
+    (sale_overlaps.py) isn't one: the Biz-E invoice took the stock."""
+    return (
+        (invoice.invoice_type or "").upper() == _SALE_INVOICE_TYPE
+        and (invoice.status or "").upper() in _SALE_STATUSES
+        and invoice.overlap is None
+    )
 
 
 def _is_bize_line(line) -> bool:

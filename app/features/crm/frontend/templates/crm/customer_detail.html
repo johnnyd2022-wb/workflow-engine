@@ -55,6 +55,7 @@
         {% endif %}
       </header>
 
+      {% set held_customer_id = contact_id %}{% include "crm/_held_sales.html" %}
       <div class="cd-facts" aria-label="Where this customer stands">
         <div class="cd-fact"><span class="cd-fact__label">Sales to date</span><strong class="cd-fact__value" x-text="formatCurrency(allTimeSales.total_revenue, 'NZD')"></strong><span class="cd-fact__note" x-text="allTimeNote"></span></div>
         <div class="cd-fact"><span class="cd-fact__label">Last order</span><strong class="cd-fact__value" x-text="lastOrder ? agoWords(lastOrder.date) : 'None yet'"></strong><span class="cd-fact__note" x-text="lastOrder ? ('' + (lastOrder.invoice_number || 'Invoice') + ' · ' + (formatCurrency(lastOrder.total, lastOrder.currency_code))) : 'No invoices in Biz-E'"></span></div>
@@ -272,6 +273,7 @@
                 <div class="crm-invoice-meta">
                   <span class="crm-invoice-number" x-text="inv.invoice_number || (inv.xero_invoice_id ? inv.xero_invoice_id.slice(0,8) : null)">—</span>
                   <span class="crm-badge" :class="invoiceBadgeClass(inv.status)" x-text="inv.status">—</span>
+                  <span class="so-badge" x-show="inv.overlap" x-cloak>Not counted: also in Biz-E</span>
                   <span class="crm-invoice-date" x-text="formatDate(inv.date)">—</span>
                   <template x-if="inv.due_date">
                     <span class="crm-invoice-date cd-invoice-due">Due <span x-text="formatDate(inv.due_date)"></span></span>

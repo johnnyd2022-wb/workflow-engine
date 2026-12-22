@@ -121,3 +121,12 @@ class CustomerSeparateInput(JsonInput):
 
 class CreateInXeroInput(JsonInput):
     confirm_new: bool = False
+
+
+class OverlapDecisionInput(JsonInput):
+    same_sale: bool
+
+
+class LinkSalesInput(JsonInput):
+    xero_invoice_id: UUID
+    bize_invoice_id: UUID
