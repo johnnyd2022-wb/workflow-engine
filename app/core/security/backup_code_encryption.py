@@ -5,9 +5,8 @@ Fernet provides authenticated encryption with AES 128 in CBC mode.
 """
 
 import base64
-import os
 
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, MultiFernet
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
@@ -19,29 +18,27 @@ class BackupCodeEncryption:
         """Initialize encryption with a key
 
         Args:
-            encryption_key: Base64-encoded Fernet key, or None to derive from environment/config
+            encryption_key: Base64-encoded Fernet key, or None for the configured key
+                (``BACKUP_CODE_ENCRYPTION_KEY``: the environment, else KeePassXC on local and test;
+                see ``Config.backup_code_encryption_key``). There is no built-in default.
         """
         if encryption_key:
-            self.fernet = Fernet(encryption_key.encode())
+            self.fernet = MultiFernet([Fernet(encryption_key.encode())])
         else:
-            # Derive key from environment variable or generate a default (for development only)
-            key_material = os.getenv("BACKUP_CODE_ENCRYPTION_KEY", "")
-            if key_material:
-                # If a key is provided, use it directly (should be base64-encoded Fernet key)
-                try:
-                    self.fernet = Fernet(key_material.encode())
-                except Exception:
-                    # If not a valid Fernet key, derive one from the material
-                    self.fernet = self._derive_fernet_key(key_material)
-            else:
-                from app.utils.config_loader import config
+            from app.utils.config_loader import config
 
-                if config.is_production:
-                    # Production must never encrypt 2FA backup codes with the built-in development key.
-                    raise RuntimeError("BACKUP_CODE_ENCRYPTION_KEY must be set in production (a Fernet key).")
-                # Development fallback: derive from a default.
-                default_key_material = "workflow-engine-backup-codes-default-key-change-in-production"
-                self.fernet = self._derive_fernet_key(default_key_material)
+            # New codes are sealed under the current key; a previous key (set only while
+            # `workflow rotate-encryption-keys` runs) still opens codes sealed before.
+            keys = (config.backup_code_encryption_key, *config.backup_code_previous_keys)
+            self.fernet = MultiFernet([self.fernet_for(key) for key in keys])
+
+    @classmethod
+    def fernet_for(cls, key_material: str) -> Fernet:
+        """The Fernet for one configured key: used as-is when it is a Fernet key, else derived from it."""
+        try:
+            return Fernet(key_material.encode())
+        except Exception:
+            return cls._derive_fernet_key(key_material)
 
     @staticmethod
     def _derive_fernet_key(password: str, salt: bytes | None = None) -> Fernet:
@@ -102,3 +99,7 @@ class BackupCodeEncryption:
         """
         decrypted = self.fernet.decrypt(ciphertext.encode())
         return decrypted.decode()
+
+    def rotate(self, ciphertext: str) -> str:
+        """Re-seal a stored code under the current key (raises InvalidToken when no configured key opens it)."""
+        return self.fernet.rotate(ciphertext.encode()).decode()

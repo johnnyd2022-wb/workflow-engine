@@ -18,6 +18,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 import app.features.crm.models.product_mapping  # noqa: F401 -- registers the "product_mappings" table
+import app.features.crm.models.sales_invoice_item  # noqa: F401 -- registers the "sales_invoice_items" table
 import app.features.crm.models.xero_invoice  # noqa: F401 -- registers the "xero_invoices" table this model points at
 from app.core.db.models.models import Base
 from app.core.db.models.tenant_mixin import TenantScoped
@@ -33,6 +34,18 @@ class XeroInvoiceLineItem(TenantScoped, Base):
             ["org_id", "product_mapping_id"],
             ["product_mappings.org_id", "product_mappings.id"],
             name="fk_xero_invoice_line_org_mapping",
+        ),
+        # A Biz-E line picked from an invoice item (decision 5): only one of its own org's items. NO
+        # ACTION, so an item on a line can be archived but never deleted.
+        ForeignKeyConstraint(
+            ["org_id", "invoice_item_id"],
+            ["sales_invoice_items.org_id", "sales_invoice_items.id"],
+            name="fk_xero_invoice_line_org_invoice_item",
+        ),
+        Index(
+            "ix_xero_invoice_line_items_invoice_item_id",
+            "invoice_item_id",
+            postgresql_where=text("invoice_item_id IS NOT NULL"),
         ),
         Index(
             "ix_xero_invoice_line_items_product_mapping_id",
@@ -54,6 +67,9 @@ class XeroInvoiceLineItem(TenantScoped, Base):
     # inherits it, so editing the mapping's pack size never changes what a credit of an existing
     # sale brings back (!852 review). None on a draft, an unmapped line, or a Xero line.
     units_per_line = Column(Integer, nullable=True)
+    # The invoice item a Biz-E line was picked from, if any (it pre-filled the line; the line keeps
+    # its own description, price, GST and product, which may since have been changed).
+    invoice_item_id = Column(UUID(as_uuid=True), nullable=True)
     description = Column(Text, nullable=True)
     item_code = Column(String(100), nullable=True)
     quantity = Column(Numeric(18, 4), nullable=True)

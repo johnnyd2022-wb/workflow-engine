@@ -14,6 +14,8 @@ def test_disconnect_logs_only_safe_revocation_failure_metadata(monkeypatch):
     service.token_repo = Mock()
     service.token_repo.get.return_value = SimpleNamespace(refresh_token_encrypted="encrypted")
     service.tenant_repo = Mock()
+    service.pending_repo = Mock()
+    service.pending_repo.for_org.return_value = None  # no first-time selection waiting
     monkeypatch.setattr(service, "decrypt", Mock(return_value="synthetic refresh token"))
     monkeypatch.setattr(
         xero_oauth_service.requests,

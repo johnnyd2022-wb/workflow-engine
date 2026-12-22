@@ -6,6 +6,7 @@ from . import (
     admin,
     api,
     costing,
+    encryption,
     hub,
     lint,
     maintenance,
@@ -71,6 +72,7 @@ cli.add_command(lint.format_code, name="format")
 cli.add_command(lint.fix_all, name="fix-all")
 cli.add_command(observability.observability)
 cli.add_command(maintenance.warm_system_findings)
+cli.add_command(maintenance.erase_closed_accounts)
 cli.add_command(costing.costing)
 cli.add_command(mcp.mcp)
 cli.add_command(pulse.pulse)
@@ -78,6 +80,7 @@ cli.add_command(hub.hub)
 cli.add_command(xero.xero)
 cli.add_command(operational_cases.export_operational_cases, name="operational-cases-export")
 cli.add_command(operational_cases.rehearse_operational_cases, name="operational-cases-rehearse")
+cli.add_command(encryption.rotate_encryption_keys)
 
 if __name__ == "__main__":
     cli()

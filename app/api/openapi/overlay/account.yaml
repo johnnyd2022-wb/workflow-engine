@@ -3,6 +3,71 @@
 # Format and rules: app/api/openapi/overlay.py. Documented operations come first; below the marker are
 # generated one-line summaries that keep tests/openapi/test_coverage.py green until a route is documented.
 operations:
+  account_closure_passkey_options:
+    summary: Start a passkey check before closing the account
+    response:
+      description: The options the browser passes to the passkey prompt. The answer goes in the close request.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [options]
+        properties:
+          options: {type: object, additionalProperties: true}
+    errors: [404, 409]
+  account_closure_close_account:
+    summary: Close the organisation's account
+    description: >-
+      For an administrator with two-factor authentication on. Everyone is signed out, and the
+      organisation's data is erased when the grace period ends unless an administrator reopens it first.
+    request_body:
+      required: true
+      schema:
+        type: object
+        additionalProperties: false
+        required: [confirm_name]
+        properties:
+          confirm_name: {type: string, maxLength: 300, description: The organisation's name exactly as shown.}
+          totp_code: {type: [string, "null"], description: A current code from the authenticator app.}
+          credential: {type: [object, "null"], description: A passkey answer to the options request.}
+    response:
+      description: The account is closed and this browser is signed out.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [closed, grace_until, xero_disconnected, assistant_grants_revoked]
+        properties:
+          closed: {type: boolean}
+          grace_until: {type: string, format: date-time}
+          xero_disconnected: {type: boolean}
+          assistant_grants_revoked: {type: integer}
+    errors: [400, 409]
+  account_closure_closure_status:
+    summary: Whether the account is closed, and until when it can be reopened
+    response:
+      description: The closing dates and who closed it are there only while the account is closed.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [status, org_name, can_manage]
+        properties:
+          status: {type: string}
+          org_name: {type: string}
+          can_manage: {type: boolean}
+          closed_at: {type: string, format: date-time}
+          grace_until: {type: string, format: date-time}
+          closed_by: {type: string}
+  account_closure_reopen:
+    summary: Reopen a closed account during its grace period
+    response:
+      description: The account is open again.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [reopened, reopened_at]
+        properties:
+          reopened: {type: boolean}
+          reopened_at: {type: string, format: date-time}
+    errors: [409]
   # ---- skeleton summaries: generated starting points, replace as a route is documented ----
   data_export_download_records:
     summary: Download records

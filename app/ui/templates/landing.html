@@ -699,6 +699,14 @@
       if (params.get('login') === '1') {
         window.history.replaceState({}, '', window.location.pathname);
         if (typeof openModal === 'function') openModal('loginModal');
+        // ACCOUNT-CLOSE: straight after closing, say what happened and how to undo it.
+        if (params.get('closed') === '1') {
+          const closedNote = document.getElementById('login-error');
+          if (closedNote) {
+            closedNote.textContent = 'Your account is closed. An administrator can sign in within 30 days to reopen it.';
+            closedNote.style.display = 'block';
+          }
+        }
       }
     });
 

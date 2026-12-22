@@ -5,7 +5,7 @@
  * them into what navigator.credentials needs, and the result back into JSON. We don't use
  * PublicKeyCredential.parseCreationOptionsFromJSON: older Safari lacks it.
  *
- * window.BizePasskeys = { supported(), conditionalAvailable(), signIn(opts), passwordless(opts), register(opts) }
+ * window.BizePasskeys = { supported(), conditionalAvailable(), signIn(opts), passwordless(opts), register(opts), assertion(opts) }
  */
 (function () {
   'use strict';
@@ -196,7 +196,16 @@
 
   document.querySelectorAll('[data-key-site]').forEach(wireSiteKeys);
 
+  // A fresh passkey assertion for a sensitive action (ACCOUNT-CLOSE): asks opts.optionsUrl for a challenge and
+  // resolves with the credential JSON, which the caller sends with its own request.
+  async function assertion(opts) {
+    var start = await post(opts.optionsUrl, {}, (opts && opts.csrf) || '');
+    var credential = await navigator.credentials.get({ publicKey: requestOptions(start.options) });
+    return credentialJSON(credential);
+  }
+
   window.BizePasskeys = {
+    assertion: assertion,
     supported: supported,
     conditionalAvailable: conditionalAvailable,
     signIn: signIn,

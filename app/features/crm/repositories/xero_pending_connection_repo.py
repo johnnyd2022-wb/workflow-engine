@@ -46,6 +46,10 @@ class XeroPendingConnectionRepository:
             query = query.with_for_update()
         return query.one_or_none()
 
+    def for_org(self, org_id: UUID) -> XeroPendingConnection | None:
+        """The org's pending selection, expired or not (it still holds credentials until cleared)."""
+        return self.db.query(XeroPendingConnection).filter(XeroPendingConnection.org_id == org_id).one_or_none()
+
     def clear(self, org_id: UUID) -> None:
         self.db.query(XeroPendingConnection).filter(XeroPendingConnection.org_id == org_id).delete(
             synchronize_session=False

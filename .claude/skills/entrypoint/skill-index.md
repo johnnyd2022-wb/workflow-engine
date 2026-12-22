@@ -5,8 +5,8 @@ Cached, categorized roster of every registered skill in `.claude/skills/`. This 
 directory on every run (see SKILL.md, Step 0). Hand-edits are fine but will be preserved
 only if the skill still exists; rows for deleted skills get pruned, new skills get added.
 
-last_synced: 2026-12-19
-skill_count: 57
+last_synced: 2026-12-22
+skill_count: 59
 
 ## Wiring
 
@@ -39,9 +39,11 @@ skill) is always excluded.
 bize-product-manager
 business-operator
 calendar-planner
+call-list-builder
 ci-gate
 community-triage
 competitor-watch
+code-scout
 compliance-project-assistant
 content-producer
 crm-updater
@@ -138,7 +140,8 @@ worktree-sweep
 | "Anything broken in prod", scheduled error sweep, post-deploy watch | `prod-sentinel` |
 | A request arriving as a top-level `@claude` mention in Slack, triaged to `fix-bug`/`new-feature` | `slack-watcher` (driven by `scripts/slack_watch.py`, not invoked by hand) |
 | An open MR GitLab reports as conflicted; "resolve the conflicts on MR !N" | `mr-conflict-resolver` (driven by `scripts/mr_conflict_watch.py`, not invoked by hand) |
-| "Work the findings index", "what debt do we owe", scheduled sweep of documented follow-ups/known bugs | `findings-sweep` (driven by `scripts/findings_sweep_run.py` on a daily timer) |
+| "Work the board findings", "fix what the scout found", scheduled fixing of `SCOUT-` tasks on the WB board | `findings-sweep` (driven by `scripts/findings_sweep_run.py` on a daily timer, 09:15) |
+| "Scout for problems", "look for new bugs in <area>", scheduled search for new security, bug, UX and performance problems | `code-scout` (driven by `scripts/code_scout_run.py` on a daily timer, 08:15; files at most three WB tasks) |
 | Weekly security sweep that remediates, not just reports | `security-audit` (§6) |
 | Scheduled suite-health check | `suite-warden` |
 | Scheduled core-flow coverage sweep, filling test gaps | `test-author` |
@@ -184,6 +187,7 @@ Front door for "what should I work on" / weekly review / overwhelm: **`business-
 | Pipeline review, follow-ups, outreach, objections | `sales-manager` |
 | "Check my email", inbox triage (Gmail, drafts only) | `sales-watches` |
 | Cold first-touch drafts from a contact list | `outbound-sales` |
+| Build a cold-call list of stores/bars for a region | `call-list-builder` |
 | Log a sales action, flag a stale lead | `crm-updater` |
 | Daily subreddit/community scan for Biz-E angles | `community-triage` |
 | Debrief a demo/discovery call transcript | `discovery-synthesis` |

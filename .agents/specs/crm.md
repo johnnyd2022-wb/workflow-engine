@@ -115,7 +115,10 @@ the mechanism tenant isolation actually relies on here).
   `xero_insufficient_scope`; any other validation failure → 400. An invoice Xero refuses
   (returned with `ValidationErrors` under `summarize_errors=False`) is a 400 in Xero's words,
   never a created invoice. Every attempt of one create carries the same idempotency key, so a
-  retry after a 5xx cannot make a second invoice.
+  retry after a 5xx cannot make a second invoice. The client's `Idempotency-Key` header is
+  required (400 `idempotency_key_required` before any routing or write, !848 review): a
+  keyless retry after a lost Xero reply can't be recognised as a retry, so it could have been
+  issued in Biz-E as a second invoice. The invoice sheet sends one key per opened sheet.
 - All three Xero-calling invoice routes (create, pdf, view-url): an expired Xero
   connection → 401 with `action: reconnect_xero`; a Xero refusal → 400 with Xero's message;
   Xero unreachable → 502 with a message. A non-Xero exception stays a 500.

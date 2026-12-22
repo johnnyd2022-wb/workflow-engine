@@ -74,6 +74,7 @@ function crmCustomerDetail(contactId) {
     loadingLineItemOptions: false,
     showInvoiceModal: false,
     creatingInvoice: false,
+    invoiceKey: '',
     invoiceForm: {
       invoice_date: '',
       due_date: '',
@@ -624,6 +625,9 @@ function crmCustomerDetail(contactId) {
     resetInvoiceForm() {
       const today = new Date();
       const iso = today.toISOString().slice(0, 10);
+      // One key per opened sheet, kept across resubmits of it: a retry after a lost reply (or a
+      // routing switch) is the same request to the server, which never makes a second draft.
+      this.invoiceKey = crypto.randomUUID();
       this.invoiceForm = {
         invoice_date: iso,
         due_date: '',
@@ -876,7 +880,7 @@ function crmCustomerDetail(contactId) {
           invoice_date: this.invoiceForm.invoice_date,
           due_date: this.invoiceForm.due_date || null,
           line_items,
-        });
+        }, this.invoiceKey);
         await this.loadInvoices(1);
         this.closeInvoiceModal();
         // Xero has it; the Xero sync worker brings it into this list (js/xero-sync-status.js follows it).

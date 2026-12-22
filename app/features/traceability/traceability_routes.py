@@ -415,6 +415,7 @@ def register_routes(bp):
         the exact labelled final-product batch that fulfilled the invoice line.
         """
         from app.features.crm.services.sales_traceability_service import append_sales_to_dag
+        from app.features.mcp_oauth.services.settings_service import shares_customer_contacts
         from app.features.traceability.dagtraversal import trace_bidirectional, validate_item_uuid
 
         org_id = UUID(g.org_id)
@@ -444,7 +445,10 @@ def register_routes(bp):
         }
         inventory_items = list(inventory_by_id.values())
         _hydrate_step_data(inventory_items, db_session, org_id)
-        sale_nodes, sale_edges = append_sales_to_dag(db_session, org_id, set(inventory_by_id))
+        # Session recall is unchanged. Only a known assistant with an explicit org opt-in gets these fields.
+        auth = g.get("auth_via")
+        details = auth == "session" or (auth == "mcp" and shares_customer_contacts(db_session, org_id))
+        sale_nodes, sale_edges = append_sales_to_dag(db_session, org_id, set(inventory_by_id), contact_details=details)
 
         return jsonify(
             {

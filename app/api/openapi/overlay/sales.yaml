@@ -114,6 +114,7 @@ schemas:
             tax_type: {type: [string, "null"], description: "On a Biz-E line GST15 adds 15% GST and NONE adds none; a Xero line keeps Xero's tax type."}
             tax_amount: {type: [number, "null"]}
             product_mapping_id: {type: [string, "null"], description: "The Biz-E product the line sells; null for free text."}
+            invoice_item_id: {type: [string, "null"], description: "The invoice item the line was picked from, if any."}
             discount_rate: {type: [number, "null"]}
             tracking: {type: [array, object, "null"]}
   BizeInvoiceWrite:
@@ -135,6 +136,7 @@ schemas:
             unit_amount: {type: [number, string], description: "Ex GST, up to 4 decimal places."}
             gst: {type: boolean, description: "true adds 15% GST; false adds none. Left out, a kept line keeps its GST and a new line adds GST."}
             product_mapping_id: {type: [string, "null"], format: uuid, description: "The product whose stock the line takes; omit for a free-text line."}
+            invoice_item_id: {type: string, format: uuid, description: "Pick the line from an invoice item: a new line takes the item's description, price, GST and product for what it leaves out; a kept line still naming its item keeps what it was saved with."}
   MatchingSummary:
     type: object
     description: What stock matching did when the invoice was approved or edited (counts by outcome; empty for a draft).
@@ -217,6 +219,35 @@ schemas:
             unit_amount: {type: [number, string], description: "Ex GST, up to 4 decimal places."}
             gst: {type: boolean, description: "true adds 15% GST; false adds none. Left out, a product credits at the GST it was sold at."}
             product_mapping_id: {type: [string, "null"], format: uuid, description: "A product on the invoice; omit for an amount-only adjustment."}
+  InvoiceItem:
+    type: object
+    description: A line a Biz-E invoice can pick (founder decision 5). Lines already on invoices keep what they were written with.
+    required: [id, code, description, unit_price, gst, archived, invoice_count]
+    properties:
+      id: {type: string, format: uuid}
+      code: {type: string, description: "Unique in the organisation, case ignored."}
+      description: {type: string}
+      unit_price: {type: string, description: "Ex GST, as a decimal string to the cent or more places."}
+      gst: {type: boolean, description: "true adds 15% GST."}
+      product_mapping_id: {type: [string, "null"], description: "The Biz-E product whose stock a line takes; null for none."}
+      product_name: {type: [string, "null"]}
+      archived: {type: boolean, description: "An archived item stays on its lines but no new line can pick it."}
+      archived_at: {type: [string, "null"]}
+      invoice_count: {type: integer, description: "Invoices with a line picked from it."}
+  InvoiceItemWrite:
+    type: object
+    properties:
+      code: {type: string}
+      description: {type: string}
+      unit_price: {type: [string, number], description: "Ex GST, up to 4 decimal places."}
+      gst: {type: boolean}
+      product:
+        type: [object, "null"]
+        description: "{product_mapping_id} for an active product, {source_output_id} for a final product (its mapping is made if it has none), or null for no product."
+        properties:
+          product_mapping_id: {type: string, format: uuid}
+          source_output_id: {type: string, format: uuid}
+      archived: {type: boolean, description: "Edit only: archive (true) or restore (false)."}
 operations:
   crm_crm_api_get_org_invoices:
     summary: List sales invoices
@@ -338,6 +369,58 @@ operations:
       outside_text: []
       concepts: [sales.xero_invoices]
       related_operations: [crm_crm_api_get_org_invoices, costing_margins_report]
+  crm_crm_api_get_invoice_destination:
+    summary: See where new invoices are issued
+    description: >-
+      Whether "New invoice" creates a Xero draft or a Biz-E invoice, and why (founder decision 9). The org's choice
+      applies; with none, Xero while Xero is connected and Biz-E otherwise. Expired Xero credentials keep Xero as
+      the destination and set xero_reconnect_required. With customer_id, also whether that customer exists only in
+      Biz-E and so must be linked to a Xero contact before a Xero invoice.
+    parameters:
+      - name: customer_id
+        in: query
+        description: A customer of this organisation; adds the customer block.
+        schema: {type: string, format: uuid}
+    errors: [404]
+    response:
+      description: The destination state.
+      schema: &invoice_destination
+        type: object
+        required: [destination]
+        properties:
+          destination:
+            type: object
+            required: [issue_invoices_in, preference, default, reason, xero_connected, choices, can_change]
+            properties:
+              issue_invoices_in: {type: string, enum: [xero, bize, ask], description: "Where the next invoice is issued; ask means each create must send destination."}
+              preference: {type: [string, "null"], enum: [xero, bize, ask, null], description: "The org's choice; null is the default."}
+              default: {type: string, enum: [xero, bize]}
+              reason: {type: string, enum: [preference, default_connected, xero_not_connected]}
+              xero_connected: {type: boolean}
+              choices: {type: array, items: {type: string, enum: [xero, bize, ask]}}
+              connect_prompt: {type: boolean, description: "Xero is connected and nobody has said whether it becomes the default. Saving a choice answers it."}
+              can_change: {type: boolean, description: "The caller holds sales.manage."}
+              xero_reconnect_required: {type: boolean}
+              open_bize_drafts: {type: integer, description: "Biz-E drafts already started; they stay in Biz-E."}
+              customer:
+                type: [object, "null"]
+                properties:
+                  id: {type: string, format: uuid}
+                  link_required: {type: boolean}
+                  code: {type: string}
+                  message: {type: string}
+                  actions: {type: array, items: {type: object, additionalProperties: true}}
+      example:
+        destination: {issue_invoices_in: xero, preference: null, default: xero, reason: default_connected, xero_connected: true, choices: [xero, bize, ask], connect_prompt: true, can_change: true, xero_reconnect_required: false, open_bize_drafts: 0}
+  crm_crm_api_update_invoice_destination:
+    summary: Choose where new invoices are issued
+    description: >-
+      Set issue_invoices_in to xero, bize, ask (each invoice says which), or null for the default. Needs
+      sales.manage. Xero and ask can only be chosen while Xero is connected (409 xero_not_connected). Only new invoices are affected; no existing invoice changes.
+    errors: [400, 409]
+    response:
+      description: The destination state after the change.
+      schema: *invoice_destination
   crm_crm_api_get_invoice:
     summary: Get a sales invoice
     description: One invoice in this organisation, Xero-synced or issued in Biz-E, with its line items.
@@ -349,6 +432,52 @@ operations:
         required: [invoice]
         properties:
           invoice: {$ref: "#/components/schemas/BizeInvoice"}
+    x-bize:
+      kind: record
+  crm_crm_api_create_customer_invoice:
+    summary: Create a draft invoice for a customer
+    description: >-
+      Make a draft invoice where the organisation issues invoices: in Biz-E, or in Xero when Xero is connected
+      and chosen (founder decision 9). Send `destination` from GET /api/crm/invoice-destination; if it changed
+      since, the request is refused (409 `invoice_destination_changed`) rather than issued somewhere else. It is
+      required when the organisation chose to be asked each time (400 `invoice_destination_required`).
+      The Idempotency-Key header is required: a unique value for this invoice, sent again unchanged on every
+      retry of it. Without one the request is refused (400 `idempotency_key_required`) before anything is
+      routed or written. A create Xero may have made (a 5xx, a timeout, a lost reply; answered 502) keeps its
+      key bound to Xero: the retry with the same key goes back to Xero with the same Xero idempotency key,
+      whatever the destination is now, and is never issued in Biz-E instead. It goes only to the Xero
+      organisation it was first sent to: while that one isn't connected the retry is refused (409
+      `xero_outcome_unknown`) and the key stays held. If the connected organisation changes during a first
+      attempt, nothing is sent (409 `xero_connection_changed`). Reusing a key for a different
+      body is a 409.
+    parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        description: >-
+          1 to 128 characters, unique to this invoice. Send the same value on every retry of the same
+          request, so a retry after a lost reply returns the first answer instead of making a second invoice.
+        schema: {type: string, minLength: 1, maxLength: 128}
+    request_body:
+      required: true
+      schema:
+        allOf:
+          - {$ref: "#/components/schemas/BizeInvoiceWrite"}
+          - type: object
+            properties:
+              destination:
+                type: string
+                enum: [bize, xero]
+                description: Where the page said the invoice would be issued.
+    errors: [400, 404, 409]
+    response:
+      status: 201
+      description: The draft invoice, in Biz-E or as Xero returned it.
+      schema:
+        type: object
+        required: [invoice]
+        properties:
+          invoice: {type: object}
     x-bize:
       kind: record
   crm_crm_api_update_invoice:
@@ -600,6 +729,120 @@ operations:
     x-bize:
       kind: record
   # ---- skeleton summaries: generated starting points, replace as a route is documented ----
+  crm_crm_api_list_invoice_items:
+    summary: List invoice items
+    description: The items Biz-E invoice lines can pick from Sales settings, by code. Archived items only with include_archived.
+    parameters:
+      - name: include_archived
+        in: query
+        description: 1 to list archived items too.
+        schema: {type: string, enum: ["0", "1", "true", "false"]}
+    response:
+      description: The items.
+      schema:
+        type: object
+        required: [items]
+        properties:
+          items:
+            type: array
+            items: {$ref: "#/components/schemas/InvoiceItem"}
+    x-bize:
+      kind: list
+  crm_crm_api_create_invoice_item:
+    summary: Create an invoice item
+    description: Add an item to Sales settings. Needs sales.manage. A code already used in the organisation is a 409. Send an Idempotency-Key header.
+    request_body:
+      required: true
+      schema: {$ref: "#/components/schemas/InvoiceItemWrite"}
+    errors: [400, 409]
+    response:
+      status: 201
+      description: The new item.
+      schema:
+        type: object
+        required: [item]
+        properties:
+          item: {$ref: "#/components/schemas/InvoiceItem"}
+    x-bize:
+      kind: record
+  crm_crm_api_update_invoice_item:
+    summary: Edit an invoice item
+    description: Change an item's fields, or archive or restore it. Invoices already written keep their lines as they were. Needs sales.manage.
+    request_body:
+      required: true
+      schema: {$ref: "#/components/schemas/InvoiceItemWrite"}
+    errors: [400, 404, 409]
+    response:
+      description: The saved item.
+      schema:
+        type: object
+        required: [item]
+        properties:
+          item: {$ref: "#/components/schemas/InvoiceItem"}
+    x-bize:
+      kind: record
+  crm_crm_api_delete_invoice_item:
+    summary: Delete an invoice item
+    description: Delete an item no invoice uses; an item on an invoice is archived instead. Needs sales.manage.
+    errors: [404]
+    response:
+      description: Whether it was deleted or archived; item is the archived item, or null once deleted.
+      schema:
+        type: object
+        required: [deleted, archived, item]
+        properties:
+          deleted: {type: boolean}
+          archived: {type: boolean}
+          item:
+            oneOf:
+              - {$ref: "#/components/schemas/InvoiceItem"}
+              - {type: "null"}
+    x-bize:
+      kind: record
+  crm_crm_api_get_invoice_logo:
+    summary: Get the invoice logo
+    description: The PNG or JPEG printed at the top of this organisation's Biz-E invoices, served as the type its bytes were checked as.
+    errors: [404]
+    response:
+      media_type: image/*
+      description: The logo, served as image/png or image/jpeg (whichever its bytes were checked as), never cached.
+      schema: {type: string, format: binary}
+    x-bize:
+      kind: record
+  crm_crm_api_upload_invoice_logo:
+    summary: Upload the invoice logo
+    description: Replace the logo on Biz-E invoices. PNG or JPEG, 512 KB at most, judged by its bytes, sent as the multipart field logo.
+    request_body:
+      required: true
+      media_type: multipart/form-data
+      schema:
+        type: object
+        required: [logo]
+        properties:
+          logo: {type: string, contentMediaType: application/octet-stream, description: "A PNG or JPEG file."}
+    errors: [400, 413]
+    response:
+      description: The settings with has_logo true.
+      schema:
+        type: object
+        required: [settings]
+        properties:
+          settings: {$ref: "#/components/schemas/InvoiceSettings"}
+    x-bize:
+      kind: record
+  crm_crm_api_delete_invoice_logo:
+    summary: Remove the invoice logo
+    description: Biz-E invoices print without a logo from now on.
+    response:
+      description: The settings with has_logo false.
+      schema:
+        type: object
+        required: [settings]
+        properties:
+          settings: {$ref: "#/components/schemas/InvoiceSettings"}
+    x-bize:
+      kind: record
+  # ---- skeleton summaries: generated starting points, replace as a route is documented ----
   crm_crm_api_assign_matching_line:
     summary: Assign matching line
   crm_crm_api_assign_task_lane:
@@ -608,8 +851,6 @@ operations:
     summary: Get churn risk
   crm_crm_api_confirm_matching_line:
     summary: Confirm matching line
-  crm_crm_api_create_customer_invoice:
-    summary: Create customer invoice
   crm_crm_api_create_mapping:
     summary: Create mapping
   crm_crm_api_create_mappings_bulk:

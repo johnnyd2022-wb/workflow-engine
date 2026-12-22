@@ -38,7 +38,7 @@ class MatchingModeChangeError(Exception):
 
 
 class MappingInUseError(Exception):
-    """A product named on a Biz-E invoice line can be turned off, not deleted."""
+    """A product named on a Biz-E invoice line or invoice item can be turned off, not deleted."""
 
 
 class CRMService:
@@ -454,7 +454,17 @@ class CRMService:
         self.db.commit()
         return updated
 
-    def create_customer_invoice(self, contact_id: UUID, org_id: UUID, data: dict) -> dict:
+    def create_customer_invoice(
+        self,
+        contact_id: UUID,
+        org_id: UUID,
+        data: dict,
+        *,
+        request_token: str | None = None,
+        expected_tenant_id: str | None = None,
+    ) -> dict:
+        """``expected_tenant_id``: the Xero organisation this create belongs to. If another one is
+        connected by the time it is sent, nothing is sent (``XeroConnectionChangedError``)."""
         from datetime import date
 
         rows = data.get("line_items") or []
@@ -524,11 +534,12 @@ class CRMService:
             from app.features.crm.services.xero_api_client import XeroAPIClient
             from app.features.xero_sync.services.queue import enqueue_sync_quietly
 
-            created = XeroAPIClient(self.db, org_id).create_invoice(
+            created = XeroAPIClient(self.db, org_id, expected_tenant_id=expected_tenant_id).create_invoice(
                 contact_xero_id=contact.xero_contact_id,
                 invoice_date=invoice_date,
                 due_date=due_date,
                 line_items=line_items,
+                request_token=request_token,
             )
 
             xero_invoice_id = str(getattr(created, "invoice_id", "") or "")
@@ -572,7 +583,8 @@ class CRMService:
             self._log_access_denied(org_id=org_id, ref_kind="invoice_id", ref_id=invoice_id)
             raise ValueError("Invoice not found")
         if inv.source == "bize":
-            # Printed in Biz-E (SALES-NX-PRINT); never sent to Xero, which has never seen it.
+            # The route draws a Biz-E invoice's PDF itself (SALES-NX-PRINT) and never comes here with
+            # one; Xero has never seen it, so never ask Xero.
             raise ValueError("This invoice was issued in Biz-E and isn't in Xero.")
         if not inv.xero_invoice_id:
             raise ValueError("Invoice is missing Xero invoice id")
@@ -599,7 +611,8 @@ class CRMService:
             self._log_access_denied(org_id=org_id, ref_kind="invoice_id", ref_id=invoice_id)
             raise ValueError("Invoice not found")
         if inv.source == "bize":
-            raise ValueError("This invoice was issued in Biz-E and isn't in Xero.")
+            # Issued in Biz-E: its own print page (SALES-NX-PRINT). Xero has never seen it.
+            return f"/crm/invoices/{inv.id}/print"
         if not inv.xero_invoice_id:
             raise ValueError("Invoice is missing Xero invoice id")
         status = (inv.status or "").strip().upper()
@@ -1470,6 +1483,14 @@ class CRMService:
             .filter(XeroInvoiceLineItem.org_id == org_id, XeroInvoiceLineItem.product_mapping_id == m.id)
             .first()
         )
+        if on_invoice is None:
+            from app.features.crm.models.sales_invoice_item import SalesInvoiceItem
+
+            on_invoice = (
+                self.db.query(SalesInvoiceItem.id)
+                .filter(SalesInvoiceItem.org_id == org_id, SalesInvoiceItem.product_mapping_id == m.id)
+                .first()
+            )
         if on_invoice is not None:
             raise MappingInUseError()
         payload = _mapping_event_snapshot(m)
@@ -1671,6 +1692,7 @@ def _serialise_line_item(li) -> dict:
         "tax_type": li.tax_type,
         "tax_amount": float(li.tax_amount) if li.tax_amount is not None else None,
         "product_mapping_id": str(li.product_mapping_id) if getattr(li, "product_mapping_id", None) else None,
+        "invoice_item_id": str(li.invoice_item_id) if getattr(li, "invoice_item_id", None) else None,
         "discount_rate": float(li.discount_rate) if li.discount_rate is not None else None,
         "tracking": li.tracking,
     }

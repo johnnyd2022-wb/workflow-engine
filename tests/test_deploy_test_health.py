@@ -44,6 +44,8 @@ def _run(tmp_path, *, healthy_after: int | None, running: str = "true"):
     env = {
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "FLASK_SECRET_KEY": "x" * 40,
+        "XERO_TOKEN_ENCRYPTION_KEY": "k" * 44,
+        "BACKUP_CODE_ENCRYPTION_KEY": "b" * 44,
         "GOOGLE_CLIENT_ID": "id",
         "GOOGLE_CLIENT_SECRET": "secret",
         "DEPLOY_HEALTH_ATTEMPTS": "5",
@@ -119,6 +121,8 @@ def test_a_failed_start_after_the_old_app_is_removed_exits_3_for_rollback(tmp_pa
     env = {
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "FLASK_SECRET_KEY": "x" * 40,
+        "XERO_TOKEN_ENCRYPTION_KEY": "k" * 44,
+        "BACKUP_CODE_ENCRYPTION_KEY": "b" * 44,
         "GOOGLE_CLIENT_ID": "id",
         "GOOGLE_CLIENT_SECRET": "secret",
         "HOME": str(tmp_path),
@@ -139,3 +143,26 @@ def test_job_reports_a_failed_rollback_and_still_fails(tmp_path):
     )
     assert out.returncode == 3
     assert "Rollback to :test-stable failed too" in out.stdout
+
+
+def test_a_missing_encryption_key_stops_the_deploy_before_docker_is_touched(tmp_path):
+    """WB TEST-KEYS-KEEPASS: no built-in key; CD must supply XERO_TOKEN_ENCRYPTION_KEY_TEST and
+    BACKUP_CODE_ENCRYPTION_KEY_TEST, and a deploy without them leaves the running app alone."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "calls.log"
+    _exe(bin_dir / "docker", f'echo "docker $*" >> {calls}\nexit 0\n')
+    env = {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "FLASK_SECRET_KEY": "x" * 40,
+        "GOOGLE_CLIENT_ID": "id",
+        "GOOGLE_CLIENT_SECRET": "secret",
+        "XERO_TOKEN_ENCRYPTION_KEY_TEST": "k" * 44,
+        "HOME": str(tmp_path),
+    }
+    out = subprocess.run(
+        ["bash", str(SCRIPT), "registry.example/app:test-abc"], cwd=ROOT, env=env, capture_output=True, text=True
+    )
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "BACKUP_CODE_ENCRYPTION_KEY" in out.stderr
+    assert not calls.exists() or "docker run" not in calls.read_text()

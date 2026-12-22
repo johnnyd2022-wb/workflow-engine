@@ -10,7 +10,7 @@ Biz-E credit notes are never sent to Xero (founder decision 1).
 Additive only. Downgrade refuses while any Biz-E credit note exists.
 
 Revision ID: sales_nx_credits_001
-Revises: sales_nx_invoices_002
+Revises: sales_nx_routing_001
 """
 
 import sqlalchemy as sa
@@ -18,7 +18,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import UUID
 
 revision = "sales_nx_credits_001"
-down_revision = "sales_nx_invoices_002"
+down_revision = "sales_nx_routing_001"
 branch_labels = None
 depends_on = None
 

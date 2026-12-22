@@ -19,6 +19,7 @@ from sqlalchemy import text
 
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from app.features.crm.models.xero_invoice import XeroInvoice
+from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from app.features.crm.models.xero_tenant import XeroTenant
 from app.features.crm.services import bize_invoices, sales_returns
 from tests import test_sales_bize_invoices as invoices
@@ -252,12 +253,12 @@ def test_an_org_that_disconnected_xero_issues_invoices_in_biz_e(db, shop, xero_c
 def test_a_line_or_invoice_too_large_to_store_is_a_400_naming_it(db, shop):
     url = f"/api/crm/customers/{shop.contact.id}/invoices"
     huge = _line(shop, quantity=1_000_000_000, unit_amount="1000000000")
-    resp = shop.client.post(url, json={"line_items": [huge]})
+    resp = shop.client.post(url, json={"line_items": [huge]}, headers={"Idempotency-Key": str(uuid4())})
     assert resp.status_code == 400, resp.get_json()
     assert "line_items[0]" in resp.get_json()["error"]
 
     big = _line(shop, quantity=800, unit_amount="1000000000")  # 9.2e11 with GST: fits, 200 of them do not
-    resp = shop.client.post(url, json={"line_items": [big] * 200})
+    resp = shop.client.post(url, json={"line_items": [big] * 200}, headers={"Idempotency-Key": str(uuid4())})
     assert resp.status_code == 400, resp.get_json()
     assert "total" in resp.get_json()["error"]
     assert db.query(XeroInvoice).filter(XeroInvoice.org_id == shop.org_id).count() == 0
@@ -354,14 +355,9 @@ def test_rerun_matching_keeps_a_returned_line_and_still_rematches_the_other_line
     returned_key = f"bize:{invoice['line_items'][0]['id']}"
     returned_before = [a for a in _allocations(db, shop.org_id) if a[1] == returned_key]
     db.expire_all()
-    mapping = db.get(type(shop.mapping), shop.mapping.id)
-    mapping.units_per_line = 2  # each line now needs 2 units: neither earlier match fits
-    # A Biz-E line is matched at the pack size it recorded (!852 re-check): record 2 on both lines too,
-    # so neither line's batches answer it and a rerun would re-match both but for the return.
-    from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
-
+    # Each line now needs 2 units: neither earlier match fits. (A new pack size leaves past sales alone.)
     for line in db.query(XeroInvoiceLineItem).filter(XeroInvoiceLineItem.invoice_id == UUID(invoice["id"])):
-        line.units_per_line = 2
+        line.quantity = 2
     db.commit()
 
     summary = SalesTraceabilityService(db).reconcile_org(shop.org_id)
@@ -405,7 +401,12 @@ def test_a_body_only_receipt_never_replays_on_an_invoice_route(db, shop):
     second = _draft(shop, lines=[_line(shop, quantity=1)])
     key = {"Idempotency-Key": f"approve-{uuid4()}"}
     _approve(shop, first["id"], **key)
-    receipt = db.query(ApiIdempotencyKey).filter(ApiIdempotencyKey.org_id == shop.org_id).one()
+    # The approve's receipt: each draft's create left its own (the create route requires a key).
+    receipt = (
+        db.query(ApiIdempotencyKey)
+        .filter(ApiIdempotencyKey.org_id == shop.org_id, ApiIdempotencyKey.key.like("crm_invoice_approve:%"))
+        .one()
+    )
     receipt.payload_hash = hashlib.sha256(b"").hexdigest()
     db.commit()
 
@@ -446,7 +447,7 @@ def test_a_number_with_more_digits_than_decimal_holds_is_a_400(db, shop):
     url = f"/api/crm/customers/{shop.contact.id}/invoices"
     for field in ("unit_amount", "quantity"):
         line = _line(shop, **{field: "100000000000000000000000000000"})
-        resp = shop.client.post(url, json={"line_items": [line]})
+        resp = shop.client.post(url, json={"line_items": [line]}, headers={"Idempotency-Key": str(uuid4())})
         assert resp.status_code == 400, (field, resp.status_code)
         assert f"line_items[0].{field} is too large" == resp.get_json()["error"]
     assert db.query(XeroInvoice).filter(XeroInvoice.org_id == shop.org_id).count() == 0

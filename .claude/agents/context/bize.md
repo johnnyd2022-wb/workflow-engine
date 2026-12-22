@@ -15,7 +15,7 @@ Pain-led one-liners to draw from (see `brand-bize.md` for voice):
 - "Replace spreadsheet chaos with custom operational workflows and audit-ready records."
 - "Build the process your business actually uses, then track every input, output, and
   compliance step from source to sale."
-- "The flexible operating system for small manufacturers."
+- "The flexible operating system for manufacturers."
 
 Differentiator vs. ERPs: user-configurable processes without developers/consultants/
 implementation projects. The important part is the **process graph** — steps, constraints,
@@ -80,7 +80,7 @@ constraints, one-click traceability, audit-ready reports, scale without losing c
   conversations, founder network, global inbound for Core.
 - Community reference: a distillers Discord (~340 members).
 - Competitors / adjacent: **Distillx5, CraftedERP, Orchestrated**.
-- Edge: user-configurable processes, compliance focus, small-business fit, low
+- Edge: user-configurable processes, compliance focus, fit for growing producers, low
   implementation overhead, flexible workflow engine (not rigid ERP), NZ/AU compliance
   awareness, and **real distillery experience via Whistlebird**.
 
