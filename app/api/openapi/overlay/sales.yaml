@@ -528,6 +528,49 @@ operations:
               - {type: "null"}
     x-bize:
       kind: record
+  crm_crm_api_get_invoice_logo:
+    summary: Get the invoice logo
+    description: The PNG or JPEG printed at the top of this organisation's Biz-E invoices, served as the type its bytes were checked as.
+    errors: [404]
+    response:
+      media_type: image/*
+      description: The logo, served as image/png or image/jpeg (whichever its bytes were checked as), never cached.
+      schema: {type: string, format: binary}
+    x-bize:
+      kind: record
+  crm_crm_api_upload_invoice_logo:
+    summary: Upload the invoice logo
+    description: Replace the logo on Biz-E invoices. PNG or JPEG, 512 KB at most, judged by its bytes, sent as the multipart field logo.
+    request_body:
+      required: true
+      media_type: multipart/form-data
+      schema:
+        type: object
+        required: [logo]
+        properties:
+          logo: {type: string, contentMediaType: application/octet-stream, description: "A PNG or JPEG file."}
+    errors: [400, 413]
+    response:
+      description: The settings with has_logo true.
+      schema:
+        type: object
+        required: [settings]
+        properties:
+          settings: {$ref: "#/components/schemas/InvoiceSettings"}
+    x-bize:
+      kind: record
+  crm_crm_api_delete_invoice_logo:
+    summary: Remove the invoice logo
+    description: Biz-E invoices print without a logo from now on.
+    response:
+      description: The settings with has_logo false.
+      schema:
+        type: object
+        required: [settings]
+        properties:
+          settings: {$ref: "#/components/schemas/InvoiceSettings"}
+    x-bize:
+      kind: record
   # ---- skeleton summaries: generated starting points, replace as a route is documented ----
   crm_crm_api_assign_matching_line:
     summary: Assign matching line

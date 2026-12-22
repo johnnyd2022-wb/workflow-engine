@@ -21166,6 +21166,174 @@
         }
       }
     },
+    "/api/crm/invoice-settings/logo": {
+      "delete": {
+        "description": "Biz-E invoices print without a logo from now on.",
+        "operationId": "crm_crm_api_delete_invoice_logo",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "settings": {
+                      "$ref": "#/components/schemas/InvoiceSettings"
+                    }
+                  },
+                  "required": [
+                    "settings"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The settings with has_logo false."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Remove the invoice logo",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "kind": "record",
+          "mcp": false,
+          "permission": "sales.manage",
+          "schema_status": "documented"
+        }
+      },
+      "get": {
+        "description": "The PNG or JPEG printed at the top of this organisation's Biz-E invoices, served as the type its bytes were checked as.",
+        "operationId": "crm_crm_api_get_invoice_logo",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "image/*": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The logo, served as image/png or image/jpeg (whichever its bytes were checked as), never cached."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Get the invoice logo",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "kind": "record",
+          "mcp": false,
+          "permission": "sales.view",
+          "schema_status": "documented"
+        }
+      },
+      "put": {
+        "description": "Replace the logo on Biz-E invoices. PNG or JPEG, 512 KB at most, judged by its bytes, sent as the multipart field logo.",
+        "operationId": "crm_crm_api_upload_invoice_logo",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "logo": {
+                    "contentMediaType": "application/octet-stream",
+                    "description": "A PNG or JPEG file.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "logo"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "settings": {
+                      "$ref": "#/components/schemas/InvoiceSettings"
+                    }
+                  },
+                  "required": [
+                    "settings"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The settings with has_logo true."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/ContentTooLarge"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Upload the invoice logo",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "kind": "record",
+          "mcp": false,
+          "permission": "sales.manage",
+          "schema_status": "documented"
+        }
+      }
+    },
     "/api/crm/invoices": {
       "get": {
         "description": "The organisation's Xero invoices with their line items, newest first, optionally only this month's or only those still outstanding. Money here is Xero's, in its currency, as numbers. To find which stock a sale took, use the to-sale trace on a lot. Only for organisations with sales (Xero) connected.",
