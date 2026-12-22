@@ -35,7 +35,7 @@ The review covers the locally registered application and staff routes, with targ
 | VAL-ORG-03 | Stock locations and moves | `app/features/inventory/stock_locations.py:76` | A string boolean could change the licensed-area flag, and arbitrary types could become stored location names. | Require string names, Boolean flags and typed move fields. `test_org_configuration_request_fields`, `test_stock_move_request_checks_fields`. |
 | VAL-CM-01 | Contract orders, materials and dispatch | `app/features/contract_manufacturing/routes/orders.py:125`, `app/features/contract_manufacturing/services/dispatches.py:51` | Invalid text could reach storage, duplicate filters were accepted, and dispatch quantities could be rounded. | Validate request objects and text, reject ambiguous filters and bound fractional dispatch quantities. `test_customer_name_rejects_unstorable_text`, `test_dispatch_quantity_rejects_excess_precision`, `test_contract_order_list_rejects_duplicate_status`. |
 | VAL-FINAL-02 | Tasks, change feed and costing | `app/core/backend/tasks.py:200`, `app/core/backend/changes_feed.py:81`, `app/features/costing/routes.py:295` | Structured values could become stored task text. Collection parameters could be repeated or exceed database cursor bounds. | Validate JSON objects and task strings, and constrain query values before the service uses them. `test_core_task_title_requires_text`, `test_purchase_list_rejects_repeated_date_filter`. |
-| VAL-FINAL-04 | Shared decimal parsing | `app/utils/request_validation.py:93` | Large unquoted decimal literals can lose fractional precision during JSON decoding. | **Open.** Decimal strings keep precision. A change to numeric literal acceptance would affect multiple existing clients. `test_large_unquoted_decimal_preserves_fraction` is a strict expected failure. |
+| VAL-FINAL-04 | Shared decimal parsing | `app/utils/request_validation.py:93` | Large unquoted decimal literals can lose fractional precision during JSON decoding. | **Fixed** (WB GOLIVE-HARDENING-DECIMALS, 2026-12-22). `JsonInput.model_validate_json` hands a number literal a float would round to the model as its exact text, so Decimal fields keep it; bodies without one pass through unchanged. `test_large_unquoted_decimal_preserves_fraction` now passes. |
 
 ### Missing server checks
 
@@ -120,7 +120,7 @@ The frozen dependency audit reported no known vulnerabilities or adverse statuse
 
 - The static inventory omits controls created at runtime by feature flags, configured process prompts and JavaScript. Tests cover representative runtime states and the regressions listed above. The inventory cannot attest to every dynamically rendered control.
 - A narrower request schema can refuse a legacy value when someone edits and resubmits it. This branch does not rewrite saved records or coerce them on reads. Relevant examples are historic task names, timestamps and over-precision quantities.
-- Existing compatibility checks cover decimal strings. Exact unquoted decimal literals across storage boundaries remain open as VAL-FINAL-04.
+- Existing compatibility checks cover decimal strings. Exact unquoted decimal literals were VAL-FINAL-04, fixed 2026-12-22.
 - Shared-database failures reproduced on the earlier baseline include 44 Planning tests, 14 Customs premises counts, three evidence tests and one wastage test. The final private database avoids carrying those rows forward. The results of the final suite and GitLab checks are recorded on the merge request.
 
 ## MR !775 review fixes

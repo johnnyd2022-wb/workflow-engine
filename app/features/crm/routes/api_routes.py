@@ -564,23 +564,317 @@ def get_org_line_item_descriptions():
 
 @api_bp.route("/api/crm/customers/<contact_id>/invoices", methods=["POST"])
 @requires_auth
+@idempotent_write("crm_invoice_create")
 def create_customer_invoice(contact_id: str):
+    from app.features.crm.services.bize_invoices import issues_in_bize
+
     org_id = UUID(g.org_id)
+    contact_uuid = _uuid_or_none(contact_id)
+    if contact_uuid is None:
+        return jsonify({"error": "Customer not found"}), 404
     data = read_json(ServicePayload).model_dump()
+    if issues_in_bize(db_session(), org_id):
+        # No Xero connection: the invoice is issued in Biz-E (spec sales_without_xero; F5 pending).
+        return _bize_invoice_call(
+            lambda svc: _bize_invoice_body(svc.create_draft(org_id, contact_uuid, data, _actor())), 201
+        )
     try:
-        invoice = _crm_service().create_customer_invoice(UUID(contact_id), org_id, data)
+        invoice = _crm_service().create_customer_invoice(contact_uuid, org_id, data)
     except Exception as e:  # noqa: BLE001 - every Xero failure gets an answer the page can show
         return _xero_failure(e, "create_invoice")
     return jsonify({"invoice": invoice}), 201
 
 
+# --- invoices issued in Biz-E (spec .agents/specs/sales_without_xero.md) ------------------------
+
+
+def _bize_invoice_body(invoice) -> dict:
+    from app.features.crm.services.crm_service import _serialise_invoice
+
+    return {"invoice": _serialise_invoice(invoice, with_line_items=True, db=db_session())}
+
+
+def _bize_invoice_call(action, status: int = 200):
+    """Run one Biz-E invoice action; its InvoiceError becomes the answer (404/409/400), rolled back."""
+    from app.features.crm.services.bize_invoices import BizeInvoiceService, InvoiceError
+
+    session = db_session()
+    try:
+        body = action(BizeInvoiceService(session))
+    except InvoiceError as exc:
+        session.rollback()
+        return jsonify({"error": exc.message}), exc.status
+    except Exception:
+        session.rollback()
+        raise
+    return jsonify(body), status
+
+
+def _invoice_uuid(invoice_id: str) -> UUID | None:
+    return _uuid_or_none(invoice_id)
+
+
+@api_bp.route("/api/crm/invoices/<invoice_id>", methods=["GET"])
+@requires_auth
+def get_invoice(invoice_id: str):
+    invoice_uuid = _invoice_uuid(invoice_id)
+    if invoice_uuid is None:
+        return jsonify({"error": "Invoice not found"}), 404
+    org_id = UUID(g.org_id)
+    invoice = (
+        db_session()
+        .query(XeroInvoice)
+        .filter(XeroInvoice.org_id == org_id, XeroInvoice.id == invoice_uuid)
+        .one_or_none()
+    )
+    if invoice is None:
+        logger.warning("access_denied", org_id=str(org_id), ref_kind="invoice_id", ref_id=str(invoice_uuid))
+        return jsonify({"error": "Invoice not found"}), 404
+    return jsonify(_bize_invoice_body(invoice)), 200
+
+
+@api_bp.route("/api/crm/invoices/<invoice_id>", methods=["PATCH"])
+@requires_auth
+@idempotent_write("crm_invoice_update")
+def update_invoice(invoice_id: str):
+    invoice_uuid = _invoice_uuid(invoice_id)
+    if invoice_uuid is None:
+        return jsonify({"error": "Invoice not found"}), 404
+    data = read_json(ServicePayload).model_dump()
+    org_id = UUID(g.org_id)
+    can_approve = has_permission(g.current_user, "sales.invoice.approve")
+
+    def action(svc):
+        invoice, summary = svc.update(org_id, invoice_uuid, data, _actor(), can_approve=can_approve)
+        return {**_bize_invoice_body(invoice), "matching": summary}
+
+    return _bize_invoice_call(action)
+
+
+@api_bp.route("/api/crm/invoices/<invoice_id>", methods=["DELETE"])
+@requires_auth
+def delete_invoice(invoice_id: str):
+    invoice_uuid = _invoice_uuid(invoice_id)
+    if invoice_uuid is None:
+        return jsonify({"error": "Invoice not found"}), 404
+    org_id = UUID(g.org_id)
+
+    def action(svc):
+        svc.delete_draft(org_id, invoice_uuid, _actor())
+        return {"ok": True}
+
+    return _bize_invoice_call(action)
+
+
+@api_bp.route("/api/crm/invoices/<invoice_id>/approve", methods=["POST"])
+@requires_auth
+@idempotent_write("crm_invoice_approve")
+def approve_invoice(invoice_id: str):
+    """Number the draft and take its stock (GL-S01: an approved sale takes its stock, as in Xero).
+    Needs sales.invoice.approve (founder decision 7)."""
+    invoice_uuid = _invoice_uuid(invoice_id)
+    if invoice_uuid is None:
+        return jsonify({"error": "Invoice not found"}), 404
+    org_id = UUID(g.org_id)
+
+    def action(svc):
+        invoice, summary = svc.approve(org_id, invoice_uuid, _actor())
+        return {**_bize_invoice_body(invoice), "matching": summary}
+
+    return _bize_invoice_call(action)
+
+
+@api_bp.route("/api/crm/invoices/<invoice_id>/void", methods=["POST"])
+@requires_auth
+@idempotent_write("crm_invoice_void")
+def void_invoice(invoice_id: str):
+    invoice_uuid = _invoice_uuid(invoice_id)
+    if invoice_uuid is None:
+        return jsonify({"error": "Invoice not found"}), 404
+    org_id = UUID(g.org_id)
+    return _bize_invoice_call(lambda svc: _bize_invoice_body(svc.void(org_id, invoice_uuid, _actor())))
+
+
+@api_bp.route("/api/crm/invoices/<invoice_id>/mark-paid", methods=["POST"])
+@requires_auth
+@idempotent_write("crm_invoice_mark_paid")
+def mark_invoice_paid(invoice_id: str):
+    """Founder decision 4: paid is marked by hand, confirmed, and the invoice is read-only after."""
+    invoice_uuid = _invoice_uuid(invoice_id)
+    if invoice_uuid is None:
+        return jsonify({"error": "Invoice not found"}), 404
+    data = read_json(ServicePayload).model_dump()
+    org_id = UUID(g.org_id)
+    return _bize_invoice_call(lambda svc: _bize_invoice_body(svc.mark_paid(org_id, invoice_uuid, data, _actor())))
+
+
+@api_bp.route("/api/crm/invoice-settings", methods=["GET"])
+@requires_auth
+def get_invoice_settings():
+    from app.features.crm.services.bize_invoices import BizeInvoiceService, serialise_settings
+
+    org_id = UUID(g.org_id)
+    return jsonify({"settings": serialise_settings(BizeInvoiceService(db_session()).settings(org_id))}), 200
+
+
+@api_bp.route("/api/crm/invoice-settings", methods=["PUT"])
+@requires_auth
+def update_invoice_settings():
+    from app.features.crm.services.bize_invoices import serialise_settings
+
+    data = read_json(ServicePayload).model_dump()
+    org_id = UUID(g.org_id)
+    return _bize_invoice_call(lambda svc: {"settings": serialise_settings(svc.update_settings(org_id, data))})
+
+
+# --- invoice items (spec sales_without_xero, decision 5, SALES-NX-ITEMS) ---------------------------
+
+
+def _invoice_item_call(action, status: int = 200):
+    """Run one invoice-item action; its InvoiceError becomes the answer (404/409/400), rolled back."""
+    from app.features.crm.services.bize_invoices import InvoiceError
+    from app.features.crm.services.invoice_items import InvoiceItemService
+
+    session = db_session()
+    try:
+        body = action(InvoiceItemService(session))
+    except InvoiceError as exc:
+        session.rollback()
+        return jsonify({"error": exc.message}), exc.status
+    except Exception:
+        session.rollback()
+        raise
+    return jsonify(body), status
+
+
+@api_bp.route("/api/crm/invoice-items", methods=["GET"])
+@requires_auth
+def list_invoice_items():
+    """The org's invoice items, by code. ``?include_archived=1`` adds the archived ones."""
+    include_archived = request.args.get("include_archived", "").lower() in {"1", "true", "yes"}
+    org_id = UUID(g.org_id)
+    return _invoice_item_call(lambda svc: {"items": svc.list(org_id, include_archived=include_archived)})
+
+
+@api_bp.route("/api/crm/invoice-items", methods=["POST"])
+@requires_auth
+@idempotent_write("crm_invoice_item_create")
+def create_invoice_item():
+    data = read_json(ServicePayload).model_dump()
+    org_id = UUID(g.org_id)
+    return _invoice_item_call(lambda svc: {"item": svc.serialise(svc.create(org_id, data, _actor()))}, 201)
+
+
+@api_bp.route("/api/crm/invoice-items/<item_id>", methods=["PATCH"])
+@requires_auth
+@idempotent_write("crm_invoice_item_update")
+def update_invoice_item(item_id: str):
+    item_uuid = _uuid_or_none(item_id)
+    if item_uuid is None:
+        return jsonify({"error": "Item not found"}), 404
+    data = read_json(ServicePayload).model_dump()
+    org_id = UUID(g.org_id)
+    return _invoice_item_call(lambda svc: {"item": svc.serialise(svc.update(org_id, item_uuid, data, _actor()))})
+
+
+@api_bp.route("/api/crm/invoice-items/<item_id>", methods=["DELETE"])
+@requires_auth
+def delete_invoice_item(item_id: str):
+    """Delete an item no invoice has; an item on an invoice is archived instead (``archived: true``)."""
+    item_uuid = _uuid_or_none(item_id)
+    if item_uuid is None:
+        return jsonify({"error": "Item not found"}), 404
+    org_id = UUID(g.org_id)
+
+    def action(svc):
+        item, archived = svc.delete(org_id, item_uuid, _actor())
+        return {"deleted": not archived, "archived": archived, "item": svc.serialise(item) if item else None}
+
+    return _invoice_item_call(action)
+
+
+@api_bp.route("/api/crm/invoice-settings/logo", methods=["GET"])
+@requires_auth
+def get_invoice_logo():
+    """The org's invoice logo, served as the type its bytes were sniffed as (never guessed again)."""
+    from app.features.crm.services.bize_invoices import BizeInvoiceService
+
+    settings = BizeInvoiceService(db_session()).settings(UUID(g.org_id))
+    if settings is None or not settings.logo or settings.logo_mime not in {"image/png", "image/jpeg"}:
+        return jsonify({"error": "No logo"}), 404
+    response = send_file(BytesIO(settings.logo), mimetype=settings.logo_mime, max_age=0)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Content-Disposition"] = "inline"
+    return response
+
+
+@api_bp.route("/api/crm/invoice-settings/logo", methods=["PUT"])
+@requires_auth
+def upload_invoice_logo():
+    """AC15: PNG or JPEG, 512 KB at most, judged by its bytes. Sent as multipart field ``logo``."""
+    from app.features.crm.services.bize_invoices import LOGO_MAX_BYTES, serialise_settings, set_logo
+
+    # Refuse an oversized body before parsing it; the multipart wrapper adds a little on top.
+    if request.content_length is not None and request.content_length > LOGO_MAX_BYTES + 16 * 1024:
+        return jsonify({"error": "The logo must be 512 KB or smaller"}), 413
+    upload = request.files.get("logo")
+    if upload is None:
+        return jsonify({"error": "Choose a PNG or JPEG file for the logo"}), 400
+    content = upload.stream.read(LOGO_MAX_BYTES + 1)
+    org_id = UUID(g.org_id)
+    return _bize_invoice_call(lambda svc: {"settings": serialise_settings(set_logo(svc.db, org_id, content))})
+
+
+@api_bp.route("/api/crm/invoice-settings/logo", methods=["DELETE"])
+@requires_auth
+def delete_invoice_logo():
+    from app.features.crm.services.bize_invoices import clear_logo, serialise_settings
+
+    org_id = UUID(g.org_id)
+    return _bize_invoice_call(lambda svc: {"settings": serialise_settings(clear_logo(svc.db, org_id))})
+
+
+def _bize_invoice_pdf(invoice_uuid: UUID, org_id: UUID, inline: bool):
+    """A Biz-E invoice's PDF, drawn here (SALES-NX-PRINT); None when it isn't one of this org's."""
+    from app.features.crm.services.bize_invoices import BizeInvoiceService, InvoiceNotFoundError
+    from app.features.crm.services.invoice_document import build_invoice_document
+    from app.features.crm.services.invoice_pdf import render_invoice_pdf
+
+    session = db_session()
+    try:
+        document = build_invoice_document(session, org_id, invoice_uuid)
+    except InvoiceNotFoundError:
+        return None
+    settings = BizeInvoiceService(session).settings(org_id)
+    pdf = render_invoice_pdf(document, settings.logo if settings is not None and document.has_logo else None)
+    response = send_file(
+        BytesIO(pdf), mimetype="application/pdf", as_attachment=not inline, download_name=document.filename
+    )
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
 @api_bp.route("/api/crm/invoices/<invoice_id>/pdf", methods=["GET"])
 @requires_auth
 def get_invoice_pdf(invoice_id: str):
+    invoice_uuid = _invoice_uuid(invoice_id)
+    if invoice_uuid is None:
+        return jsonify({"error": "Invoice not found"}), 404
     org_id = UUID(g.org_id)
     inline = str(request.args.get("inline") or "").strip().lower() in {"1", "true", "yes"}
+    local = _bize_invoice_pdf(invoice_uuid, org_id, inline)
+    if local is not None:
+        return local
+    from app.features.crm.models.xero_invoice import XeroInvoice
+
+    exists = (
+        db_session().query(XeroInvoice.id).filter(XeroInvoice.org_id == org_id, XeroInvoice.id == invoice_uuid).first()
+    )
+    if exists is None:  # AC9: another org's invoice is not found, never "bad request"
+        return jsonify({"error": "Invoice not found"}), 404
     try:
-        pdf_bytes, filename = _crm_service().get_invoice_pdf(UUID(invoice_id), org_id)
+        pdf_bytes, filename = _crm_service().get_invoice_pdf(invoice_uuid, org_id)
     except Exception as e:  # noqa: BLE001 - every Xero failure gets an answer the page can show
         return _xero_failure(e, "invoice_pdf")
     return send_file(
@@ -594,9 +888,12 @@ def get_invoice_pdf(invoice_id: str):
 @api_bp.route("/api/crm/invoices/<invoice_id>/view-url", methods=["GET"])
 @requires_auth
 def get_invoice_view_url(invoice_id: str):
+    invoice_uuid = _invoice_uuid(invoice_id)
+    if invoice_uuid is None:
+        return jsonify({"error": "Invoice not found"}), 404
     org_id = UUID(g.org_id)
     try:
-        view_url = _crm_service().get_invoice_view_url(UUID(invoice_id), org_id)
+        view_url = _crm_service().get_invoice_view_url(invoice_uuid, org_id)
     except Exception as e:  # noqa: BLE001 - every Xero failure gets an answer the page can show
         return _xero_failure(e, "invoice_view_url")
     return jsonify({"view_url": view_url}), 200
@@ -1201,16 +1498,26 @@ def confirm_matching_line():
 @requires_auth
 @requires_permission("inventory.adjust")
 def assign_matching_line():
-    from app.features.crm.services.sales_traceability_service import SaleLinesChangedError
+    from app.features.crm.services import bize_invoices
+    from app.features.crm.services.sales_traceability_service import ReturnedSaleLineError, SaleLinesChangedError
+    from app.features.xero_sync.services.org_lock import take_org_transaction_lock
 
     data = read_json(AssignMatchingLineInput).model_dump(mode="json", exclude_unset=True)
+    # Under the org's sync lock, as approving, editing and voiding a Biz-E invoice and a sync's own
+    # matching are: the sale can't be voided, edited or re-matched while its batches are chosen.
+    if not take_org_transaction_lock(db_session(), UUID(g.org_id), bize_invoices.SYNC_LOCK_WAIT_MS):
+        db_session.rollback()
+        return jsonify({"error": "A sync is running, try again in a moment"}), 409
     try:
         invoice_id, line_key = _line_ref(data)
         created = _traceability().assign_line(
             UUID(g.org_id), invoice_id, line_key, data.get("picks") or [], site_id=data.get("site_id")
         )
         db_session.commit()
-    except SaleLinesChangedError as e:  # another writer changed the line meanwhile: retryable
+    except (
+        ReturnedSaleLineError,
+        SaleLinesChangedError,
+    ) as e:  # a returned Biz-E line, or a line another writer changed meanwhile (retryable)
         db_session.rollback()
         return jsonify({"error": str(e)}), 409
     except ValueError as e:
@@ -1224,6 +1531,13 @@ def assign_matching_line():
 @requires_permission("inventory.adjust")
 def run_matching():
     """Re-run matching now (e.g. after changing the matching mode)."""
+    from app.features.xero_sync.services.org_lock import take_org_transaction_lock
+
+    # Under the org's sync lock, as a sync's own reconcile and a Biz-E authorise are: two matching
+    # runs must never both see a line as unmatched and take its stock twice.
+    if not take_org_transaction_lock(db_session(), UUID(g.org_id), 5000):
+        db_session.rollback()
+        return jsonify({"error": "A sync is running, try again in a moment"}), 409
     try:
         summary = _traceability().reconcile_org(UUID(g.org_id))
         db_session.commit()
@@ -1324,7 +1638,13 @@ def delete_mapping(mapping_id: str):
     mapping_uuid = _uuid_or_none(mapping_id)
     if mapping_uuid is None:
         return jsonify({"error": "Invalid mapping ID"}), 400
-    ok = _crm_service().delete_mapping(mapping_uuid, org_id)
+    from app.features.crm.services.crm_service import MappingInUseError
+
+    try:
+        ok = _crm_service().delete_mapping(mapping_uuid, org_id)
+    except MappingInUseError:
+        db_session.rollback()
+        return jsonify({"error": "This product is on Biz-E invoices or invoice items. Turn it off instead."}), 409
     if not ok:
         return jsonify({"error": "Mapping not found"}), 404
     return jsonify({"ok": True}), 200

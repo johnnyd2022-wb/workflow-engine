@@ -68,10 +68,13 @@ class XeroInvoiceRepository:
         contact_id: UUID | None,
         **fields,
     ) -> XeroInvoice:
+        # The Xero sync's write path: it only ever reads or updates an invoice that came from Xero
+        # (founder decision 1). A Biz-E row is never found here, so it is never overwritten.
         inv = (
             self.db.query(XeroInvoice)
             .filter(
                 XeroInvoice.org_id == org_id,
+                XeroInvoice.source == "xero",
                 XeroInvoice.xero_invoice_id == xero_invoice_id,
             )
             .first()
@@ -124,9 +127,13 @@ class XeroInvoiceRepository:
         return True
 
     def mark_missing_as_deleted(self, org_id: UUID, xero_tenant_id: str, seen_xero_invoice_ids: set[str]) -> int:
-        """During a full sync, mark local ACCREC invoices as DELETED if they are absent from Xero snapshot."""
+        """During a full sync, mark local ACCREC invoices as DELETED if they are absent from Xero snapshot.
+
+        Only invoices that came from Xero: a Biz-E invoice is never marked DELETED by a sync, or
+        reconcile would put its stock back (founder decision 1)."""
         q = self.db.query(XeroInvoice).filter(
             XeroInvoice.org_id == org_id,
+            XeroInvoice.source == "xero",
             XeroInvoice.xero_tenant_id == xero_tenant_id,
             XeroInvoice.invoice_type == "ACCREC",
             XeroInvoice.status.in_(["DRAFT", "SUBMITTED", "AUTHORISED", "PAID", "VOIDED"]),
@@ -504,7 +511,9 @@ class XeroInvoiceRepository:
         Authorised and paid sales invoices and credit notes dated in [start, end). A credit note belongs
         to a customer through its Xero ContactID (``xero_contacts.xero_contact_id``), never its contact
         name. ``by_customer`` (or ``contact_id``) leaves out documents with no known customer. Each line
-        passed to ``key`` carries ``contact_id``, ``contact_name``, ``item_code``, ``description`` and
+        passed to ``key`` carries ``contact_id``, ``contact_name``, ``item_code``, ``description``,
+        ``product_mapping_id`` (the product a Biz-E line names; None otherwise), ``source`` ('xero' or
+        'bize': a Biz-E line with no product is revenue only, never matched by its words) and
         ``document_id``."""
         from types import SimpleNamespace
 
@@ -540,6 +549,8 @@ class XeroInvoiceRepository:
                 XeroContact.name.label("contact_name"),
                 XeroInvoiceLineItem.item_code,
                 XeroInvoiceLineItem.description,
+                XeroInvoiceLineItem.product_mapping_id,
+                XeroInvoice.source,
                 XeroInvoiceLineItem.quantity,
                 XeroInvoiceLineItem.line_amount,
                 XeroInvoiceLineItem.tax_amount,
@@ -635,6 +646,8 @@ class XeroInvoiceRepository:
                     contact_name=row.contact_name,
                     item_code=row.item_code,
                     description=row.description,
+                    product_mapping_id=None,
+                    source="xero",  # credit notes come only from Xero
                 )
                 add(line, ex_gst=ex_gst if known else None, inc_gst=inc_gst, currency=row.currency, credit=True)
         return groups
@@ -767,17 +780,27 @@ class XeroInvoiceRepository:
         credit-note lines taken off. ``invoiced_inc_gst`` keeps the old GST-inclusive figure."""
         groups = self._line_revenue(
             org_id,
-            lambda line: (line.item_code, line.description),
+            lambda line: (line.item_code, line.description, line.product_mapping_id, line.source),
             start_date=start_date,
             end_date=end_date,
             contact_id=contact_id,
         )
-        rows = _ranked(groups, descending, lambda k: ((k[1] or "").casefold(), (k[0] or "").casefold()))
+        rows = _ranked(
+            groups,
+            descending,
+            lambda k: ((k[1] or "").casefold(), (k[0] or "").casefold(), str(k[2] or ""), k[3] or ""),
+        )
         if limit is not None:
             rows = rows[:limit]
         return [
-            {"item_code": item_code, "description": description, **_line_figures(line)}
-            for (item_code, description), line in rows
+            {
+                "item_code": item_code,
+                "description": description,
+                "product_mapping_id": str(product_mapping_id) if product_mapping_id else None,
+                "source": source,
+                **_line_figures(line),
+            }
+            for (item_code, description, product_mapping_id, source), line in rows
         ]
 
     def product_sales_summary(self, org_id: UUID) -> dict:
@@ -969,7 +992,14 @@ class XeroInvoiceRepository:
         counts against the customer its Xero ContactID names; one with no known customer is left out."""
         groups = self._line_revenue(
             org_id,
-            lambda line: (line.contact_id, line.contact_name, line.item_code, line.description),
+            lambda line: (
+                line.contact_id,
+                line.contact_name,
+                line.item_code,
+                line.description,
+                line.product_mapping_id,
+                line.source,
+            ),
             start_date=start_date,
             end_date=end_date,
             by_customer=True,
@@ -977,7 +1007,14 @@ class XeroInvoiceRepository:
         rows = _ranked(
             groups,
             descending,
-            lambda k: ((k[1] or "").casefold(), str(k[0]), (k[3] or "").casefold(), (k[2] or "").casefold()),
+            lambda k: (
+                (k[1] or "").casefold(),
+                str(k[0]),
+                (k[3] or "").casefold(),
+                (k[2] or "").casefold(),
+                str(k[4] or ""),
+                k[5] or "",
+            ),
         )
         if limit is not None:
             rows = rows[:limit]
@@ -987,11 +1024,13 @@ class XeroInvoiceRepository:
                 "contact_name": contact_name,
                 "item_code": item_code,
                 "description": description,
+                "product_mapping_id": str(product_mapping_id) if product_mapping_id else None,
+                "source": source,
                 **_line_figures(line),
                 "invoice_count": len(line.invoice_ids),
                 **({"invoice_ids": sorted(line.invoice_ids, key=str)} if include_invoice_ids else {}),
             }
-            for (contact_id, contact_name, item_code, description), line in rows
+            for (contact_id, contact_name, item_code, description, product_mapping_id, source), line in rows
         ]
 
     def churn_risk_data(self, org_id: UUID) -> list[dict]:

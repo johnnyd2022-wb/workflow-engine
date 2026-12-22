@@ -34,6 +34,7 @@ from app.core.db.models.trusted_device import TrustedDevice
 from app.core.db.repositories.organisation_repo import OrganisationRepository
 from app.core.db.repositories.trusted_device_repo import TrustedDeviceRepository
 from app.core.db.repositories.user_repo import EmailConflictError, UserRepository
+from app.core.security import org_access
 from app.core.security.access_policy import access_expired, role_label_for
 from app.core.security.auth_service import AuthService
 from app.core.security.org_manager import OrgManager
@@ -494,13 +495,13 @@ def login():
             log_action("login_access_expired", "user", user.id, {"ip_address": ip_address}, user.org_id, user.id)
             return jsonify({"error": "Your access to this organisation has ended.", "code": "access_expired"}), 401
 
-        # ACCOUNT-CLOSE: a closed account refuses sign-in, except its admins during the grace period.
-        from app.features.account_closure.routes import sign_in_refusal
-
-        refused = sign_in_refusal(db, user)
-        if refused is not None:
-            log_action("login_account_closed", "user", user.id, {"ip_address": ip_address}, user.org_id, user.id)
-            return refused
+        # Right password, but the organisation is suspended or closing (org_access has the rules).
+        refusal = org_access.sign_in_refusal(db, user)
+        if refusal is not None:
+            closed = refusal[0].get_json()["code"] == "account_closed"
+            action = "login_account_closed" if closed else "login_org_suspended"
+            log_action(action, "user", user.id, {"ip_address": ip_address}, user.org_id, user.id)
+            return refusal
 
         # Check if 2FA is enabled
         if user.two_factor_enabled:
@@ -886,6 +887,7 @@ def load_pending_two_factor_user(db):
         or not user.two_factor_enabled
         or not user.is_active
         or access_expired(user)
+        or org_access.sign_in_refusal(db, user) is not None
     ):
         db.rollback()
         clear_pending_login()
