@@ -98,15 +98,14 @@ def sale_key(row_id: UUID) -> str:
 
 
 def issues_in_bize(db: Session, org_id: UUID) -> bool:
-    """Whether "New invoice" makes a Biz-E invoice for this org.
+    """Whether "New invoice" makes a Biz-E invoice for this org (founder decision 9).
 
-    An org with no live Xero connection issues in Biz-E. An org connected to Xero keeps today's
-    Xero-draft flow: the founder decisions of 2026-12-16 don't change it, and Biz-E invoices are never
-    sent to Xero. A disconnected org keeps its tenant row (``is_connected = false``) and issues in Biz-E.
+    The org's choice in Sales settings, else Xero while connected and Biz-E otherwise. The rules are
+    in ``invoice_routing``. Biz-E invoices are never sent to Xero either way.
     """
-    from app.features.crm.repositories.xero_tenant_repo import XeroTenantRepository
+    from app.features.crm.services.invoice_routing import BIZE, effective_destination
 
-    return XeroTenantRepository(db).get_connected(org_id) is None
+    return effective_destination(db, org_id) == BIZE
 
 
 # --- parsing ----------------------------------------------------------------------------------

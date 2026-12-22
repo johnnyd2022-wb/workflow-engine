@@ -257,6 +257,9 @@ ENDPOINT_COVERAGE = {
     ("crm.crm_api.confirm_matching_line", "POST"): "blocked",
     ("crm.crm_api.create_customer", "POST"): "blocked",
     ("crm.crm_api.create_customer_invoice", "POST"): "blocked",
+    # Where new invoices are issued (SALES-NX-ROUTING): a whole-org setting.
+    ("crm.crm_api.get_invoice_destination", "GET"): "blocked",
+    ("crm.crm_api.update_invoice_destination", "PUT"): "blocked",
     ("crm.crm_api.create_mapping", "POST"): "blocked",
     ("crm.crm_api.create_mappings_bulk", "POST"): "blocked",
     ("crm.crm_api.create_note", "POST"): "blocked",

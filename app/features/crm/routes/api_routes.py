@@ -1,5 +1,6 @@
 """CRM JSON API routes — customers, invoices, notes, tasks, analytics, product mappings."""
 
+import json
 from datetime import date, timedelta
 from io import BytesIO
 from uuid import UUID
@@ -44,8 +45,12 @@ from app.features.crm.routes.crm_payloads import (
 )
 from app.features.crm.sales_calendar import sales_today
 from app.features.crm.services.crm_service import CRMService
-from app.features.crm.services.xero_api_client import XeroInsufficientScopeError, _extract_exception_error_message
-from app.features.crm.services.xero_oauth_service import XeroTokenExpiredError
+from app.features.crm.services.xero_api_client import (
+    XeroInsufficientScopeError,
+    _extract_exception_error_message,
+    _extract_status_code,
+)
+from app.features.crm.services.xero_oauth_service import XeroConnectionChangedError, XeroTokenExpiredError
 from app.observability import get_logger
 from app.utils.request_validation import InvalidInputError, query_text, read_json
 
@@ -187,11 +192,49 @@ def _xero_failure(exc: Exception, action: str):
     if not isinstance(exc, _XERO_CALL_ERRORS):
         raise exc
     refused = _extract_exception_error_message(exc)
+    if refused and (_extract_status_code(exc) or 0) >= 500:
+        # A 5xx that carries Xero's words is still Xero failing, not Xero refusing the request: the
+        # caller can try again, and must not read it as something to correct.
+        logger.warning("crm_xero_call_failed", action=action, org_id=g.org_id, error=refused)
+        return jsonify({"error": f"Xero had a problem ({refused}). Try again in a moment."}), 502
     if refused:
         logger.warning("crm_xero_call_refused", action=action, org_id=g.org_id, error=refused)
         return jsonify({"error": f"Xero refused this: {refused}"}), 400
     logger.exception("crm_xero_call_failed", action=action, org_id=g.org_id)
     return jsonify({"error": "Xero could not be reached. Try again in a moment."}), 502
+
+
+def _xero_outcome_unknown():
+    return jsonify(
+        {
+            "error": (
+                "This invoice was sent to Xero, but whether Xero made it is unknown, and that Xero "
+                "organisation is no longer connected. Reconnect it and try again, or check it for the draft."
+            ),
+            "code": "xero_outcome_unknown",
+        }
+    ), 409
+
+
+def _xero_connection_changed():
+    return jsonify(
+        {
+            "error": "The connected Xero organisation just changed, so nothing was sent. Check it, then try again.",
+            "code": "xero_connection_changed",
+        }
+    ), 409
+
+
+def _xero_definitely_refused(exc: Exception) -> bool:
+    """True only when a failed Xero create provably made nothing: our own checks (or Xero's per-invoice
+    validation errors) refused it, or Xero answered with a definite 4xx. A 5xx, a timeout, a dropped
+    connection, a 408/409/429 or anything unrecognised leaves the outcome unknown."""
+    if isinstance(exc, (json.JSONDecodeError, UnicodeError, requests.RequestException)):
+        return False  # ValueErrors too, but raised reading a reply that may describe a draft Xero made
+    if isinstance(exc, (ValueError, XeroTokenExpiredError, XeroInsufficientScopeError)):
+        return True
+    code = _extract_status_code(exc) if isinstance(exc, OpenApiException) else None
+    return code is not None and 400 <= code < 500 and code not in (408, 409, 425, 429)
 
 
 def _contact_sync():
@@ -564,23 +607,74 @@ def get_org_line_item_descriptions():
 
 @api_bp.route("/api/crm/customers/<contact_id>/invoices", methods=["POST"])
 @requires_auth
-@idempotent_write("crm_invoice_create")
+@idempotent_write("crm_invoice_create", required=True)
 def create_customer_invoice(contact_id: str):
-    from app.features.crm.services.bize_invoices import issues_in_bize
+    """Create a draft invoice where the org issues invoices (founder decision 9): Biz-E or Xero.
+
+    Send ``destination`` (from ``GET /api/crm/invoice-destination``) so a change since the page opened
+    is refused (409 ``invoice_destination_changed``), not issued somewhere unexpected. An org that chose
+    to be asked each time must send it (400 ``invoice_destination_required``).
+
+    A keyed Xero create whose outcome is unknown (Xero unreachable, the reply lost) holds its
+    ``Idempotency-Key`` to Xero: a retry of it goes to Xero again with the same Xero idempotency key,
+    whatever the destination is now, so Xero returns the draft it may already have made. It goes only to
+    the Xero organisation it was first sent to: while another one is connected, or none is, the retry is
+    409 ``xero_outcome_unknown`` and stays held. It is never
+    issued in Biz-E instead, and the key can't be reused for a different body. Only a definite refusal
+    (our checks, or a Xero 4xx other than 408/409/425/429) releases the key; a Xero 5xx is a 502 to
+    retry, never a 400 to correct. The invoice sheet sends one key per opened sheet.
+
+    The ``Idempotency-Key`` header is required (400 ``idempotency_key_required`` without it, before any
+    routing): a keyless retry after a lost Xero reply can't be recognised as a retry, so it could be
+    issued in Biz-E as a second invoice (!848 review, note 4504113618)."""
+    from app.core.backend.idempotency import held_context, hold_receipt, receipt_token, release_hold
+    from app.features.crm.services import invoice_routing
 
     org_id = UUID(g.org_id)
     contact_uuid = _uuid_or_none(contact_id)
     if contact_uuid is None:
         return jsonify({"error": "Customer not found"}), 404
     data = read_json(ServicePayload).model_dump()
-    if issues_in_bize(db_session(), org_id):
-        # No Xero connection: the invoice is issued in Biz-E (spec sales_without_xero; F5 pending).
+    expected = data.pop("destination", None)
+    held = held_context()
+    tenant_id = invoice_routing.connected_tenant_id(db_session(), org_id)
+    if held:
+        # A retry of a create that may already be in Xero: bound to that Xero organisation, not
+        # re-routed. Another organisation can't know about the first draft, so it would make a second.
+        if tenant_id is None or tenant_id != held.get("xero_tenant_id"):
+            return _xero_outcome_unknown()
+        destination = invoice_routing.XERO
+    else:
+        try:
+            destination = invoice_routing.check_create(
+                db_session(), org_id, contact_uuid, expected, can_manage=_can_manage_sales()
+            )
+        except invoice_routing.DestinationError as exc:
+            db_session().rollback()
+            return jsonify(exc.body()), exc.status
+    if destination == invoice_routing.BIZE:
+        # Issued in Biz-E: no Xero connection, or the org chose Biz-E (decision 9).
         return _bize_invoice_call(
             lambda svc: _bize_invoice_body(svc.create_draft(org_id, contact_uuid, data, _actor())), 201
         )
+    if tenant_id is None:  # connected between the two reads: not yet known which organisation
+        return _xero_connection_changed()
+    hold_receipt({"destination": invoice_routing.XERO, "xero_tenant_id": tenant_id})
     try:
-        invoice = _crm_service().create_customer_invoice(contact_uuid, org_id, data)
+        invoice = _crm_service().create_customer_invoice(
+            contact_uuid, org_id, data, request_token=receipt_token(), expected_tenant_id=tenant_id
+        )
+    except XeroConnectionChangedError:
+        # Raised before anything is sent, so this attempt made nothing. On a retry the first attempt's
+        # outcome is still unknown, and its key stays held.
+        release_hold()
+        return _xero_outcome_unknown() if held else _xero_connection_changed()
     except Exception as e:  # noqa: BLE001 - every Xero failure gets an answer the page can show
+        if _xero_definitely_refused(e):
+            # Refused by our checks or by Xero itself: nothing was made, so the key is released.
+            release_hold()
+        # Anything else (a 5xx, a timeout, a lost reply, an unexpected error, which re-raises) leaves
+        # the key held to Xero, and the answer says to try again.
         return _xero_failure(e, "create_invoice")
     return jsonify({"invoice": invoice}), 201
 
@@ -725,6 +819,52 @@ def update_invoice_settings():
     data = read_json(ServicePayload).model_dump()
     org_id = UUID(g.org_id)
     return _bize_invoice_call(lambda svc: {"settings": serialise_settings(svc.update_settings(org_id, data))})
+
+
+def _can_manage_sales() -> bool:
+    from app.core.security.access_policy import has_permission
+
+    return has_permission(getattr(g, "current_user", None), "sales.manage")
+
+
+@api_bp.route("/api/crm/invoice-destination", methods=["GET"])
+@requires_auth
+def get_invoice_destination():
+    """Where new invoices are issued (Xero or Biz-E), why, and the choices. With ``customer_id``,
+    also whether that customer must be linked to a Xero contact first (founder decision 9)."""
+    from app.features.crm.services import invoice_routing
+
+    org_id = UUID(g.org_id)
+    contact_uuid = None
+    raw = (request.args.get("customer_id") or "").strip()
+    if raw:
+        contact_uuid = _uuid_or_none(raw)
+        if contact_uuid is None:
+            return jsonify({"error": "Customer not found"}), 404
+    state = invoice_routing.describe(db_session(), org_id, contact_id=contact_uuid, can_manage=_can_manage_sales())
+    if contact_uuid is not None and state.get("customer") is None:
+        return jsonify({"error": "Customer not found"}), 404
+    return jsonify({"destination": state}), 200
+
+
+@api_bp.route("/api/crm/invoice-destination", methods=["PUT"])
+@requires_auth
+def update_invoice_destination():
+    """Choose where new invoices are issued: ``{"issue_invoices_in": "xero" | "bize" | "ask" | null}`` (null is
+    the default). Needs sales.manage. Existing invoices are never changed."""
+    from app.features.crm.services import invoice_routing
+
+    data = read_json(ServicePayload).model_dump()
+    if "issue_invoices_in" not in data:
+        return jsonify({"error": "issue_invoices_in is required"}), 400
+    org_id = UUID(g.org_id)
+    session = db_session()
+    try:
+        invoice_routing.set_preference(session, org_id, data.get("issue_invoices_in"), _actor())
+    except invoice_routing.DestinationError as exc:
+        session.rollback()
+        return jsonify(exc.body()), exc.status
+    return jsonify({"destination": invoice_routing.describe(session, org_id, can_manage=True)}), 200
 
 
 # --- invoice items (spec sales_without_xero, decision 5, SALES-NX-ITEMS) ---------------------------
