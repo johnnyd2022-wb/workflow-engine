@@ -312,10 +312,29 @@ def reviewed_manifest(api):
     return review
 
 
+def config_blobs(api, ref):
+    """Path -> content ID of everything config_digest() covers, as GitLab has it at a commit."""
+    found = {}
+    for query in ({"ref": ref}, {"ref": ref, "path": "terraform", "recursive": "true"}):
+        for entry in api.all(f"repository/tree?{urlencode(query)}"):
+            path = entry["path"]
+            if entry["type"] == "blob" and (
+                path in (".gitlab-ci.yml", "terraform/ci.yml", "terraform/ci.py")
+                or path.startswith(("terraform/cloudflare/", "terraform/modules/"))
+                and path.endswith((".tf", ".hcl", ".json"))
+            ):
+                found[path] = entry["id"]
+    if "terraform/ci.py" not in found:
+        raise GateError("Could not read the Terraform configuration from GitLab")
+    return found
+
+
 def check_current_main(api):
-    head = api.fetch(f"repository/commits/{quote(os.environ['CI_DEFAULT_BRANCH'], safe='')}")
-    if head["id"] != os.environ["CI_COMMIT_SHA"]:
-        raise GateError("This pipeline has been superseded on main; refusing to apply old configuration")
+    """Refuse if main's Terraform files have moved on. Any other merge since is no reason to."""
+    head = api.fetch(f"repository/commits/{quote(os.environ['CI_DEFAULT_BRANCH'], safe='')}")["id"]
+    ours = os.environ["CI_COMMIT_SHA"]
+    if head != ours and config_blobs(api, head) != config_blobs(api, ours):
+        raise GateError("Newer Terraform configuration is on main; refusing to apply this older one")
 
 
 def main():
