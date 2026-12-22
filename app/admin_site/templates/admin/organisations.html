@@ -19,7 +19,7 @@
       </label>
       <label>Status
         <select name="status">
-          {% for value, label in (('all', 'All'), ('active', 'Active'), ('suspended', 'Suspended')) %}
+          {% for value, label in (('all', 'All'), ('active', 'Active'), ('suspended', 'Suspended'), ('closing', 'Closing')) %}
           <option value="{{ value }}"{% if status == value %} selected{% endif %}>{{ label }}</option>
           {% endfor %}
         </select>

@@ -19,7 +19,7 @@ agents/                     ← workspace root (location-independent; currently 
     founder.md  whistlebird.md  bize.md
     brand-whistlebird.md  brand-bize.md
     audiences.md  offers-pricing.md  operating-principles.md
-  skills/                   ← the playbooks (21 built)
+  skills/                   ← the playbooks (22 built)
     business-operator/      ← "what should I do next?" chief-of-staff
     project-manager/        ← lightweight project plans, milestones, next actions
     calendar-planner/       ← turns priorities into a realistic week
@@ -28,6 +28,7 @@ agents/                     ← workspace root (location-independent; currently 
     sales-manager/          ← pipeline discipline, follow-ups, outreach, stalled-thread scan, pre-call prep
     sales-watches/          ← Gmail inbox triage + reply drafts (drafts only, never sends)
     outbound-sales/         ← cold first-touch email drafts (drafts only, never sends)
+    call-list-builder/      ← verified store/bar cold-call sheets for sales contractors
     crm-updater/            ← pipeline hygiene after sales actions
     community-triage/       ← subreddit scan for Biz-E angles, drafted replies (never posts)
     discovery-synthesis/    ← call transcript → pains/objections/feature asks/quotes
@@ -50,7 +51,7 @@ agents/                     ← workspace root (location-independent; currently 
 
 ## How to use these skills
 
-All 21 skills are **registered as project-level Claude Code skills** via symlinks in
+All 22 skills are **registered as project-level Claude Code skills** via symlinks in
 `.claude/skills/` (each links back to `agents/skills/<name>/`, so this directory stays
 the single source of truth). In any Claude Code session in this repo you can invoke them
 directly:
@@ -69,7 +70,7 @@ for s in ../agents/skills/*/; do
 done
 ```
 
-## The skill roster (21)
+## The skill roster (22)
 
 ### Cross-business — decide & coordinate
 | Skill | Owns | Typical trigger |
@@ -87,6 +88,7 @@ done
 | Sales Manager | Pipeline, follow-ups, outreach, objections, daily stalled-thread scan, pre-call prep | Daily/weekly sales review |
 | Sales Watches | Gmail inbox triage; reply drafts in the founder's voice (never sends) | "Check my email", catch-up after days away |
 | Outbound Sales | Cold first-touch email drafts from a contact list + topic (never sends) | New stockist/prospect list to approach |
+| Call List Builder | Verified store/bar call sheets per region + coverage log (never contacts venues) | Contractors need the next region |
 | CRM Updater | Pipeline hygiene, stale-lead flags, follow-up tasks | After an email/call/demo |
 | Community Triage | Subreddit scan for Biz-E angles; scored fit; drafted replies (never posts) | Daily community scan |
 | Discovery Synthesis | Demo/call transcript → pains, objections, feature asks, quotes | After a demo/discovery call |
