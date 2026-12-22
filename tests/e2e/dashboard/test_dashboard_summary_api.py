@@ -20,6 +20,7 @@ report rather than faked with a route-level test that doesn't actually prove it.
 from __future__ import annotations
 
 import datetime as dt
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -94,7 +95,8 @@ def test_ac6_task_bucketing_reflected_in_summary_route(fresh_page):
     than the session-shared `logged_in_page` org -- otherwise unrelated tasks left by
     earlier tests in the same org could push these two out of the top 5 and the
     membership assertions below would flake."""
-    today = dt.date.today()
+    # The route's day is New Zealand's. CI runs in UTC, a day behind it for half of every day.
+    today = dt.datetime.now(ZoneInfo("Pacific/Auckland")).date()
     overdue_id = create_crm_task(fresh_page, "Overdue task", due_date=(today - dt.timedelta(days=2)).isoformat())
     today_id = create_crm_task(fresh_page, "Due today task", due_date=today.isoformat())
 
