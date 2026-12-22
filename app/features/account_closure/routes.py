@@ -15,6 +15,7 @@ from app.core.db.models.user import User
 from app.core.security.auth_service import AuthService
 from app.core.security.permissions import requires_auth
 from app.core.security.tenant_scope import tenant_scope, unscoped
+from app.core.security.two_factor_policy import enrollment_required
 from app.features.account_closure import service
 from app.features.passkeys.config import relying_party
 from app.features.passkeys.routes import reauth
@@ -173,6 +174,8 @@ def closed_page():
         closed_on=closure.closed_at.astimezone(_NZ).strftime("%-d %B %Y") if closure else None,
         erased_on=closure.grace_until.astimezone(_NZ).strftime("%-d %B %Y") if closure else None,
         closed_by=_closed_by(closure) if closure else None,
+        # Until they set up 2FA (after reopening) the policy refuses them the records.
+        needs_two_factor=enrollment_required(g.current_user),
     )
 
 
@@ -227,6 +230,6 @@ def sign_in_refusal(db, user):
         org = db.query(Organisation).filter(Organisation.id == user.org_id).one_or_none()
     if org is None or org.status != OrganisationStatus.CLOSING:
         return None
-    if service.can_close(user) and not service.grace_over(service.open_closure(db, org.id)):
-        return None  # D2: an admin signs in to reopen it, or to download the export
+    if service.may_reopen(db, user):
+        return None
     return jsonify({"error": service.CLOSED_MESSAGE, "code": "account_closed"}), 403
