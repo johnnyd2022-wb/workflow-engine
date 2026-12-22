@@ -15,6 +15,9 @@
   var barcodeCandidateHistory = [];
   var lastFrameStabilityScore = null;
   var BARCODE_SCAN_INTERVAL_MS = 250;
+  var BARCODE_UNLIKELY_RETRY_MS = 1500;
+  var lastDecodeStart = 0;
+  var lastDecodeCostMs = 0;
   var DECODE_TIMEOUT_MS = 800;
   var BARCODE_EDGE_MIN_CHANGE = 16; // of 255, within two pixels
   var BARCODE_MIN_EDGES = 8; // a row through the smallest QR code has more
@@ -47,7 +50,7 @@
   }
 
   // Is there anything sharp enough to be a barcode? Decoding costs hundreds of milliseconds on a phone,
-  // so blank and badly blurred frames stop here. Counts abrupt light changes along evenly spaced rows
+  // so frames without it are tried less often. A hint only: dim or tiny codes can miss it. Counts abrupt light changes along evenly spaced rows
   // and columns at full resolution: shrinking the frame would average a small label's bars away.
   function hasSharpDetail(canvas) {
     var lines = 16;
@@ -456,10 +459,17 @@
       canvas.height = video.videoHeight;
       canvas.getContext('2d').drawImage(video, 0, 0);
 
-      if (!hasSharpDetail(canvas)) {
-        scheduleNext();
-        return;
+      // Once a code has been read, keep going at full pace. Until then rest as long as the last miss took,
+      // and try an unlikely frame only now and then.
+      var likely = barcodeCandidateHistory.length > 0 || hasSharpDetail(canvas);
+      if (!barcodeCandidateHistory.length) {
+        var restMs = likely ? Math.min(2 * lastDecodeCostMs, BARCODE_UNLIKELY_RETRY_MS) : BARCODE_UNLIKELY_RETRY_MS;
+        if (now - lastDecodeStart < restMs) {
+          scheduleNext();
+          return;
+        }
       }
+      lastDecodeStart = now;
 
       var currentStability = frameStabilityScore(canvas);
       if (lastFrameStabilityScore != null && Math.abs(currentStability - lastFrameStabilityScore) > BARCODE_STABILITY_DIFF_THRESHOLD) {
@@ -510,6 +520,7 @@
       decodeInProgress = true;
       decodeBarcodeFromCanvas(canvas).then(function (value) {
         decodeInProgress = false;
+        lastDecodeCostMs = Date.now() - now;
         if (value && !lastBarcodeValue) {
           barcodeCandidateHistory.push(value);
           if (barcodeCandidateHistory.length > BARCODE_HISTORY_LENGTH) barcodeCandidateHistory.shift();
@@ -537,7 +548,7 @@
         } else {
           barcodeCandidateHistory = [];
           if (value) { barcodeConsecutiveFailures = 0; }
-          else {
+          else if (likely) { // a miss on a blank or blurred frame says nothing about the light
             barcodeConsecutiveFailures++;
             if (barcodeConsecutiveFailures >= 8) {
               transitionScannerState(SCANNER_STATE.LOW_LIGHT_WARNING, 'Move to brighter area');
