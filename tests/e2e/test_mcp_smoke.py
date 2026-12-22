@@ -5,13 +5,19 @@ name on the app's Docker network), with a token minted straight into the shared 
 throwaway person, the same way tests/mcp_oauth does. Nothing here needs the MCP SDK or a browser: it
 speaks the protocol's plain HTTP + JSON-RPC, as an assistant's connector does.
 
-Without ``E2E_MCP_URL`` there is no server to ask, so these skip with that reason (the suite's rule:
-an absent dependency is a skip, never a failure).
+Without ``E2E_MCP_URL`` they start their own server against the app under test, which needs the optional
+``mcp`` extra; without that too they skip (the suite's rule: an absent dependency is a skip, never a failure).
 """
 
 from __future__ import annotations
 
+import importlib.util
 import os
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -25,11 +31,49 @@ MCP_HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": 
 
 
 @pytest.fixture(scope="module")
-def mcp_url() -> str:
+def mcp_url(request, tmp_path_factory):
     url = os.environ.get("E2E_MCP_URL", "").strip()
-    if not url:
-        pytest.skip("E2E_MCP_URL is not set: point it at a deployed bize_mcp server (cd_e2e does)")
-    return url.rstrip("/")
+    if url:
+        yield url.rstrip("/")
+        return
+    if not importlib.util.find_spec("mcp"):
+        pytest.skip("no MCP server: set E2E_MCP_URL, or `uv sync --extra dev --extra mcp` to start one here")
+    yield from _own_server(request.getfixturevalue("app_url"), tmp_path_factory.mktemp("mcp") / "server.log")
+
+
+def _own_server(app_url: str, log: Path):
+    """bize_mcp as its container runs it, told the addresses this environment's app binds tokens to."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    env = {
+        **os.environ,
+        "BIZE_API_BASE_URL": app_url,
+        "BIZE_API_VERIFY_TLS": "false",
+        "MCP_PUBLIC_URL": _expected_resource(),
+        "BIZE_ISSUER_URL": _expected_issuer(),
+    }
+    command = [sys.executable, "-m", "uvicorn", "bize_mcp.server:app", "--host", "127.0.0.1", "--port", str(port)]
+    with log.open("w") as out:
+        server = subprocess.Popen(  # noqa: S603
+            command, cwd=Path(__file__).resolve().parents[2], env=env, stdout=out, stderr=subprocess.STDOUT
+        )
+    url = f"http://127.0.0.1:{port}"
+    try:
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                if requests.get(f"{url}/healthz", timeout=2).ok:
+                    break
+            except requests.ConnectionError:
+                pass
+            if server.poll() is not None or time.monotonic() > deadline:
+                pytest.fail(f"the MCP server did not start:\n{log.read_text()[-3000:]}")
+            time.sleep(0.2)
+        yield url
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
 
 
 def _rpc(mcp_url: str, method: str, params: dict | None = None, token: str | None = None) -> requests.Response:
