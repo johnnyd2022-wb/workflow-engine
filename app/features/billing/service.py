@@ -89,7 +89,7 @@ def _linked_invoices(db: Session, org_id: UUID):
 
 def _status(invoice, today: date) -> str:
     due = Decimal(invoice.amount_due or 0)
-    if due > 0:
+    if due.is_finite() and due > 0:
         return "overdue" if invoice.due_date is not None and invoice.due_date < today else "due"
     # Nothing left to pay and nothing was paid: a credit note settled it.
     if Decimal(invoice.total or 0) > 0 and invoice.amount_paid is not None and Decimal(invoice.amount_paid) == 0:

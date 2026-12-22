@@ -27,7 +27,8 @@ logo. While the ID is empty nobody is invoiced. The staff page says when either 
   with no invoice.
 - Due date: the issuer's default due days, else the 20th of the following month.
 - While a customer is suspended its next invoice date waits. When it is active again, a new period starts within
-  a day and is invoiced then. Nothing is refunded for a period already invoiced. A closing customer keeps its date, and
+  a day and is invoiced then, and that becomes their billing day. The date only waits while the worker runs: if
+  the worker is down while a suspension ends, up to three periods that include suspended time can be billed. Nothing is refunded for a period already invoiced. A closing customer keeps its date, and
   carries on from it if the account is reopened.
 - A period whose invoice was voided isn't invoiced again automatically: make the replacement by hand in Biz-E's own
   organisation, for the same contact, and the customer sees it.
