@@ -15,8 +15,7 @@ deploy step is a `docker pull <sha>`, not a second build that could silently div
 ## The pipeline (all `main`-only, after main's blocking checks pass, see main-fast-lane.md)
 
 ```
-docker_build_publish          build+push $CI_REGISTRY_IMAGE/app:test-<sha> and :prod-<sha>,
-        |                     and $CI_REGISTRY_IMAGE/mcp:test-<sha> and :prod-<sha>,
+docker_build_publish          build+push $CI_REGISTRY_IMAGE/app:test-<sha>, $CI_REGISTRY_IMAGE/mcp:test-<sha>
         |                     and $CI_REGISTRY_IMAGE/pulse:test-<sha> and :prod-<sha>
 deploy_test                   pull :test-<sha>, run it as workflow-engine-test, then Pulse from
         |                     pulse:test-<sha> as pulse-test (optional), then the MCP
@@ -72,18 +71,21 @@ pages use Pulse is `[realtime] enabled` there, which the deploy never overrides.
 dumped into it as tags of a generic name, and not a single `:latest` tag a deploy blindly
 trusts without knowing what SHA it actually is. Every deploy pulls a specific, immutable tag.
 
-## Known scope limit: test and prod are parallel builds, not one promoted artifact
+## Production runs the image that was tested on test
 
-`docker_build_publish` builds **two** images from the same commit — `Dockerfile.multi`'s
-`test` and `production` targets differ (baked-in `ENVIRONMENT`, `EXPOSE`d port, and a
-hardcoded `HEALTHCHECK` port per stage). True single-artifact promotion (the same image byte-
-for-byte moving from test to prod, the strongest version of "ship what was tested") would
-require unifying those two targets into one image that takes `ENVIRONMENT`/port purely from
-`-e` at `docker run` time, plus a `HEALTHCHECK` that reads the port dynamically. That's a
-real, behavior-affecting Dockerfile change deserving its own review — flagged here rather than
-done silently. Until then, "promoted" means: built from the same commit, in the same
-pipeline, moments apart — a large improvement over today's host-side rebuild, but not
-byte-identical to what gets shipped to prod.
+`docker_build_publish` builds one app image and one MCP image per commit. Neither holds an
+`ENVIRONMENT`: every `docker run` passes it, and it picks the config file, the port and the port the
+health check calls. `promote_test_stable` runs only after `cd_e2e` has passed. It gives those same
+images their `prod-<sha>` tags, so a `prod-` tag means "this image ran on test and passed there".
+`cd_e2e` and `promote_test_stable` both check that the test site is running exactly those images
+(`ci/assert_on_test.sh`), so retrying a job after a rollback or a rebuild can't promote another one.
+
+`scripts/run_prod.sh` builds nothing. It needs main's pipeline for the commit to have passed, full
+suite included (`docs/main-fast-lane.md`), then takes `app:prod-<sha>` and `mcp:prod-<sha>`, checks
+their commit label and runs them by image ID. CI uses this machine's Docker, so the images are
+normally here already; otherwise it pulls them, which needs a `docker login` to the registry.
+
+`run_test.sh` and `run_admin.sh` still build on this machine from the commit.
 
 ## Image builds use the existing deployment runner
 
@@ -164,16 +166,11 @@ Visibility → Container Registry). `CI_REGISTRY`, `CI_REGISTRY_USER`,
 `CI_REGISTRY_PASSWORD`, and `CI_REGISTRY_IMAGE` are then auto-populated by GitLab for every
 job — no separate token needed for the registry itself, unlike Renovate/Socket.
 
-## Production deploy is deliberately untouched
+## Production is not deployed by CI
 
-`docker_build_publish` also builds and pushes `:prod-<sha>` on every main merge, so the
-artifact is there — but nothing in this pipeline auto-deploys it. Production still goes
-through `scripts/git_workflow.sh prod` (build-locally, tag, manual trigger), per the existing
-`deploy-runner` skill flow. Auto-deploying test on every green merge was an explicit decision;
-auto-deploying *production* the same way is a materially bigger risk call that needs its own
-explicit sign-off, not a side effect of this change. Wiring `:prod-stable` promotion the same
-way test does it is the natural next step whenever that sign-off happens — the registry side
-is already in place for it.
+Nothing in this pipeline deploys production; a person runs `scripts/run_prod.sh`
+(`docs/production-deploy.md`). Deploying test on every merge was an explicit decision. Doing the same
+for production is a much bigger risk and needs its own explicit sign-off.
 
 ## Local dev is unaffected
 

@@ -3,7 +3,7 @@
 # Test deployment script.
 #
 # Local dev (unchanged): ./scripts/deploy_test_simple.sh
-#   Builds the `test` target from Dockerfile.multi locally, same as before.
+#   Builds the `app` target from Dockerfile.multi locally, same as before.
 #
 # CD (new): ./scripts/deploy_test_simple.sh <image-ref> [<mcp-image-ref> [<pulse-image-ref>]]
 #   Pulls the given image (e.g. $CI_REGISTRY_IMAGE/app:test-<sha> or :test-stable)
@@ -104,7 +104,7 @@ if [ -n "$IMAGE_REF" ]; then
     RUN_IMAGE="$IMAGE_REF"
 else
     echo "No image ref given -- building locally (local dev path)."
-    docker build --target test -f Dockerfile.multi -t workflow-engine:test .
+    docker build --target app -f Dockerfile.multi -t workflow-engine:test .
     RUN_IMAGE="workflow-engine:test"
 fi
 

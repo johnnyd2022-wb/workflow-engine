@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Build and (re)start production on this machine.
+# (Re)start production on this machine, with the image that was tested on test.
 #
-#   scripts/run_prod.sh            build the image from this checkout, back up, migrate, restart
+#   scripts/run_prod.sh            fetch the tested image, back up, migrate, restart
 #   PROD_HOST_PORT=8010 scripts/run_prod.sh
 #
 # What it does, in order, stopping at the first failure:
 #   0. requires clean tracked files at freshly fetched origin/main, takes a deploy lock, and requires that
 #      main's pipeline for that commit has passed, full test suite included (scripts/check_main_tested.py)
 #   1. loads production secrets from KeePassXC (scripts/prod_secrets.py); never from a file
-#   2. builds the `production` image from an archive of that commit
+#   2. takes the app and MCP images CI built from that commit and promoted after they passed on test. Nothing is
+#      built here (released_image in scripts/deploy_common.sh)
 #   3. makes sure the database container is up (scripts/prod_db.sh), and the shared rate-limit store
 #      (scripts/run_valkey.sh prod: valkey-prod, design review S4)
 #   4. backs the database up (including on first deploy) -- a failed backup stops the deploy
@@ -36,6 +37,7 @@ DEPLOY_ENV=prod
 DEPLOY_NAME=Production
 APP_PORT=8000
 PUBLISH_ADDRESS="127.0.0.1:${HOST_PORT}:8000"
+REGISTRY_IMAGE=registry.gitlab.com/whistlebird/workflow-engine
 acquire_deploy_lock
 
 echo "== Checkout"
@@ -44,7 +46,6 @@ source_sha="$(git rev-parse HEAD)"
 # main deploys to test before its full suite has run, so its newest commit may not be fully tested yet.
 python3 scripts/check_main_tested.py "$source_sha"
 release="$(git rev-parse --short=12 HEAD)-$(date +%s)-$$"
-IMAGE="workflow-engine:prod-$release"
 CANDIDATE="$CONTAINER-candidate-$release"
 PREVIOUS="$CONTAINER-previous-$release"
 
@@ -65,9 +66,11 @@ SECRET_ENV=(-e ENVIRONMENT=prod -e POSTGRES_PASSWORD -e FLASK_SECRET_KEY -e BACK
     -e XERO_TOKEN_ENCRYPTION_KEY -e XERO_CLIENT_ID -e XERO_CLIENT_SECRET
     -e GOOGLE_CLIENT_ID -e GOOGLE_CLIENT_SECRET)
 
-echo "== Build"
-build_image_from_head production "$IMAGE" "$source_sha"
-# Catch edits or a newer main arriving during the build before touching the database.
+echo "== Images"
+IMAGE="$(released_image app "$source_sha")"
+MCP_IMAGE="$(released_image mcp "$source_sha")"
+echo "App $IMAGE, MCP server $MCP_IMAGE"
+# Catch edits or a newer main arriving since the first check before touching the database.
 check_checkout "$source_sha"
 
 echo "== Database"
@@ -115,9 +118,9 @@ start_xero_sync_worker || echo "Note: xero-sync-prod did not start; run the depl
 # only fails this script's final status. Its one secret is VALKEY_PASSWORD, for its rate-limit windows.
 echo "== MCP server"
 mcp_status=0
-MCP_SOURCE_SHA="$source_sha" bash "$repo_root/scripts/run_mcp.sh" prod || mcp_status=$?
+MCP_IMAGE="$MCP_IMAGE" bash "$repo_root/scripts/run_mcp.sh" prod || mcp_status=$?
 if [ "$mcp_status" -ne 0 ]; then
     echo "The app is up and was left as deployed, but the MCP server is not (exit $mcp_status)." >&2
-    echo "Fix the cause and run: scripts/run_mcp.sh prod (it reads VALKEY_PASSWORD from KeePassXC)" >&2
+    echo "Fix the cause and run: MCP_IMAGE=$MCP_IMAGE scripts/run_mcp.sh prod (it reads VALKEY_PASSWORD from KeePassXC)" >&2
     exit "$mcp_status"
 fi

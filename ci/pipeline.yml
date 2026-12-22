@@ -1134,18 +1134,16 @@ docker_build_publish:
       export DOCKER_CONFIG="$CI_DOCKER_CONFIG_DIR"
       trap 'rm -rf -- "$CI_DOCKER_CONFIG_DIR"' EXIT
       printf '%s' "$CI_REGISTRY_PASSWORD" | docker login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
-      docker build --target test -f Dockerfile.multi -t "$CI_REGISTRY_IMAGE/app:test-$CI_COMMIT_SHORT_SHA" .
+      # One app image and one MCP image, for test and for production. promote_test_stable gives them their
+      # production tags once they have passed on test; scripts/run_prod.sh checks the commit label.
+      COMMIT_LABEL="org.opencontainers.image.revision=$CI_COMMIT_SHA"
+      docker build --target app --label "$COMMIT_LABEL" -f Dockerfile.multi \
+        -t "$CI_REGISTRY_IMAGE/app:test-$CI_COMMIT_SHORT_SHA" .
       docker push "$CI_REGISTRY_IMAGE/app:test-$CI_COMMIT_SHORT_SHA"
-      docker build --target production -f Dockerfile.multi -t "$CI_REGISTRY_IMAGE/app:prod-$CI_COMMIT_SHORT_SHA" .
-      docker push "$CI_REGISTRY_IMAGE/app:prod-$CI_COMMIT_SHORT_SHA"
-      # The public MCP server (8.2d): one target, so test and prod run the same bytes under two tags.
-      docker build --target mcp -f Dockerfile.multi \
-        -t "$CI_REGISTRY_IMAGE/mcp:test-$CI_COMMIT_SHORT_SHA" \
-        -t "$CI_REGISTRY_IMAGE/mcp:prod-$CI_COMMIT_SHORT_SHA" .
+      docker build --target mcp --label "$COMMIT_LABEL" -f Dockerfile.multi \
+        -t "$CI_REGISTRY_IMAGE/mcp:test-$CI_COMMIT_SHORT_SHA" .
       docker push "$CI_REGISTRY_IMAGE/mcp:test-$CI_COMMIT_SHORT_SHA"
-      docker push "$CI_REGISTRY_IMAGE/mcp:prod-$CI_COMMIT_SHORT_SHA"
-      # Pulse, the real-time service (services/pulse/README.md): its own Go image, one build under two tags like
-      # MCP. deploy_test starts pulse-test from the test tag; nothing deploys the prod tag yet.
+      # Pulse, the real-time service (services/pulse/README.md): its own Go image, one build under two tags. deploy_test starts pulse-test from the test tag; nothing deploys the prod tag yet.
       # Optional like pulse-test itself: a failed Pulse build or push (a Go or gcr.io base-image outage, a broken
       # Dockerfile) must not stop the app deploying. deploy_test then fails to pull it and leaves pulse-test as it is.
       if docker build -f services/pulse/Dockerfile \
@@ -1276,6 +1274,7 @@ cd_e2e:
   script:
     - |
       set -euo pipefail
+      ci/assert_on_test.sh "$CI_REGISTRY_IMAGE" "$CI_COMMIT_SHORT_SHA"
       CD_E2E_CONTAINER="workflow-cd-e2e-${CI_JOB_ID}"
       # Not --network host: Chromium aborts in-flight requests with net::ERR_NETWORK_CHANGED
       # whenever another job on this Docker engine creates or removes a network, because with
@@ -1309,6 +1308,8 @@ cd_e2e:
           uv run playwright install --with-deps chromium
           uv run pytest -p no:cacheprovider tests/e2e/test_smoke.py tests/e2e/test_mcp_smoke.py -v
         '
+      # Still the same ones: nothing was deployed or rolled back while the browser was looking.
+      ci/assert_on_test.sh "$CI_REGISTRY_IMAGE" "$CI_COMMIT_SHORT_SHA"
   needs: ["deploy_test"]
   rules:
     - *nightly_never
@@ -1326,9 +1327,17 @@ promote_test_stable:
   image: docker:27
   script:
     - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
-    - docker pull "$CI_REGISTRY_IMAGE/app:test-$CI_COMMIT_SHORT_SHA"
+    - ci/assert_on_test.sh "$CI_REGISTRY_IMAGE" "$CI_COMMIT_SHORT_SHA"
     - docker tag "$CI_REGISTRY_IMAGE/app:test-$CI_COMMIT_SHORT_SHA" "$CI_REGISTRY_IMAGE/app:test-stable"
     - docker push "$CI_REGISTRY_IMAGE/app:test-stable"
+    # The images that were just deployed to test and opened in a browser become the ones production may run. No
+    # other job makes a prod- tag for them, and scripts/run_prod.sh also needs the full suite to have passed.
+    - |
+      set -eu
+      for image in app mcp; do
+        docker tag "$CI_REGISTRY_IMAGE/$image:test-$CI_COMMIT_SHORT_SHA" "$CI_REGISTRY_IMAGE/$image:prod-$CI_COMMIT_SHORT_SHA"
+        docker push "$CI_REGISTRY_IMAGE/$image:prod-$CI_COMMIT_SHORT_SHA"
+      done
   needs: ["cd_e2e"]
   rules:
     - *nightly_never

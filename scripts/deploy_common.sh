@@ -61,6 +61,22 @@ build_image_from_head() (
     docker build --target "$target" -f "$snapshot/Dockerfile.multi" -t "$release_image" "$snapshot"
 )
 
+# The image CI built from this commit and promoted after it passed on test (promote_test_stable), as an image ID so
+# that nothing can move the tag under a running deploy. CI uses this host's Docker, so it is normally here already.
+released_image() {
+    local reference="$REGISTRY_IMAGE/$1:prod-${2:0:8}" source_sha=$2 revision
+    docker image inspect "$reference" >/dev/null 2>&1 || docker pull "$reference" >&2 || {
+        echo "No $reference. CI makes it once this commit has passed on test; is main's pipeline finished?" >&2
+        return 1
+    }
+    revision="$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$reference")"
+    [ "$revision" = "$source_sha" ] || {
+        echo "$reference was built from '$revision', not from $source_sha." >&2
+        return 1
+    }
+    docker image inspect -f '{{.Id}}' "$reference"
+}
+
 # Full logical backup, including databases that have no Alembic metadata yet.
 backup_database() (
     set -euo pipefail

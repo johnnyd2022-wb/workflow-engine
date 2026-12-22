@@ -66,7 +66,7 @@ resolve_encryption_keys test || exit 1
 APP_ARGS+=("${ENCRYPTION_KEY_ARGS[@]}")
 
 echo "== Build"
-build_image_from_head test "$IMAGE" "$source_sha"
+build_image_from_head app "$IMAGE" "$source_sha"
 check_checkout "$source_sha"
 
 echo "== Database backup"
