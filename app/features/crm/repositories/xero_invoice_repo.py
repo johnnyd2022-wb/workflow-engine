@@ -229,9 +229,11 @@ class XeroInvoiceRepository:
         return revenue.as_json()
 
     def get_line_items(self, invoice_id: UUID, org_id: UUID) -> list[XeroInvoiceLineItem]:
+        """The lines in the order they were entered, as matching and the printed invoice read them."""
         return (
             self.db.query(XeroInvoiceLineItem)
             .filter(XeroInvoiceLineItem.invoice_id == invoice_id, XeroInvoiceLineItem.org_id == org_id)
+            .order_by(XeroInvoiceLineItem.created_at.asc(), XeroInvoiceLineItem.id.asc())
             .all()
         )
 
