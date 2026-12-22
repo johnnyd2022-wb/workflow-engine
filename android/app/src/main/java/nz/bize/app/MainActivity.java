@@ -1,7 +1,6 @@
 package nz.bize.app;
 
 import android.Manifest;
-import android.app.AlertDialog;
 import android.content.*;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -43,6 +42,8 @@ public final class MainActivity extends ComponentActivity {
         + "const click=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){ours(this)?save(this):click.call(this)};"
         + "addEventListener('click',e=>{const a=e.target.closest&&e.target.closest('a');if(ours(a)){e.preventDefault();save(a)}},true)})()";
 
+    static final Set<String> FINISH = Set.of("/auth/google/callback", "/crm/xero/callback"); // app/features/phone_app
+
     WebView web;
     View offline;
     ValueCallback<Uri[]> picking;
@@ -82,7 +83,21 @@ public final class MainActivity extends ComponentActivity {
                 if (offline.getVisibility() != View.VISIBLE && web.canGoBack()) web.goBack(); else moveTaskToBack(true);
             }
         });
-        if (state == null || web.restoreState(state) == null) web.loadUrl(BuildConfig.HOME + "/");
+        String finish = state == null ? finishing(getIntent()) : null;
+        if (finish != null) web.loadUrl(finish);
+        else if (state == null || web.restoreState(state) == null) web.loadUrl(BuildConfig.HOME + "/");
+    }
+
+    /** Google or Xero is done in the browser. The answer only works with the session in this app, which checks it. */
+    @Override protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        String finish = finishing(i);
+        if (finish != null) web.loadUrl(finish);
+    }
+    static String finishing(Intent i) {
+        Uri u = i.getData();
+        if (u == null || !"bize".equals(u.getScheme()) || !"finish".equals(u.getHost()) || !FINISH.contains(String.valueOf(u.getEncodedPath()))) return null;
+        return BuildConfig.HOME + u.getEncodedPath() + "?" + u.getEncodedQuery();
     }
 
     void configure() {
@@ -93,7 +108,7 @@ public final class MainActivity extends ComponentActivity {
         s.setAllowContentAccess(false);
         s.setSupportMultipleWindows(true);
         s.setMediaPlaybackRequiresUserGesture(false); // the barcode preview starts by itself
-        s.setUserAgentString(s.getUserAgentString() + " BizEApp/" + BuildConfig.VERSION_NAME);
+        s.setUserAgentString(s.getUserAgentString() + " BizEApp/" + BuildConfig.VERSION_NAME + " (" + getPackageName() + ")");
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION))
             WebSettingsCompat.setWebAuthenticationSupport(s, WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_APP);
@@ -175,9 +190,6 @@ public final class MainActivity extends ComponentActivity {
     void picked(Uri[] files) { if (picking != null) picking.onReceiveValue(files); picking = null; }
 
     void outside(Uri u) {
-        // Both come back to an address that checks this app's session, which a browser tab does not have.
-        if ("accounts.google.com".equals(u.getHost())) { explain("Google sign-in doesn't work in the app yet. Please sign in with your email and password."); return; }
-        if ("login.xero.com".equals(u.getHost())) { explain("Please connect Xero on the Biz-E website. Once it's connected, everything from Xero shows here too."); return; }
         try {
             if ("https".equals(u.getScheme()) || "http".equals(u.getScheme())) new CustomTabsIntent.Builder().build().launchUrl(this, u);
             else if (Set.of("mailto", "tel").contains(String.valueOf(u.getScheme()))) startActivity(new Intent(Intent.ACTION_VIEW, u));
@@ -251,9 +263,6 @@ public final class MainActivity extends ComponentActivity {
         return box;
     }
 
-    void explain(String text) {
-        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert).setMessage(text).setPositiveButton("OK", null).show();
-    }
     void say(String text) { runOnUiThread(() -> Toast.makeText(this, text, Toast.LENGTH_LONG).show()); }
     @Override protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); web.saveState(out); }
     @Override protected void onPause() { super.onPause(); CookieManager.getInstance().flush(); }

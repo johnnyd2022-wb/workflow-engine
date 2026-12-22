@@ -26,9 +26,12 @@ The `lab` flavour also needs the local server's certificate in `app/src/lab/res/
 
 ## Signing in
 
-Google refuses to sign people in inside an embedded browser. The app says so instead of failing on
-Google's page. Biz-E's email and password sign-in works. `test.biz-e.app` sits behind Cloudflare
-Access, which only offers Google, so the `staging` app can't get past it yet.
+Google refuses to sign people in inside an embedded browser, so Google and Xero open in the phone's
+browser. When they are done, Biz-E's page there opens the app again with the answer, and the app
+finishes with its own session (`app/features/phone_app/hand_back.py` on the server).
+
+`test.biz-e.app` sits behind Cloudflare Access. The app can pass it with an emailed code once !889 is
+live.
 
 ## Not here yet
 
