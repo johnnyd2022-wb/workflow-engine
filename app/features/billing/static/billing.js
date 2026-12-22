@@ -102,23 +102,21 @@
     async function save(event) {
       event.preventDefault();
       const button = form.querySelector('[type="submit"]');
-      const token = document.querySelector('meta[name="csrf-token"]');
       button.disabled = true;
       message.textContent = '';
       delete message.dataset.error;
       let text = "Your changes weren't saved. Please try again.";
       let saved = false;
       try {
-        const response = await fetch('/api/core/billing/contact', {
+        await window.CoreAPI.request('/billing/contact', {
           method: 'PUT',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json', 'X-CSRFToken': token ? token.content : '' },
-          body: JSON.stringify({ name: form.elements.name.value, email: form.elements.email.value.trim() }),
+          body: { name: form.elements.name.value, email: form.elements.email.value.trim() },
         });
-        saved = response.ok;
-        if (saved) text = 'Saved.';
-        else if (response.status === 400) text = 'Enter a valid email address, or leave it empty.';
-      } catch (error) { /* the message already says it wasn't saved */ }
+        saved = true;
+        text = 'Saved.';
+      } catch (error) {
+        if (error && error.status === 400) text = 'Enter a valid email address, or leave it empty.';
+      }
       if (gone) return;
       message.textContent = text;
       if (!saved) message.dataset.error = '';
