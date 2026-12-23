@@ -12,7 +12,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.core.db.models.inventory_item import InventoryItem
-from app.core.db.repositories.inventory_repo import InventoryRepository, producer_stock_predicate
+from app.core.db.repositories.inventory_repo import InventoryRepository, producer_goods_predicate
 from app.core.services.lot_holds import held_lot_ids_subquery
 from app.core.utils.inventory_quantity import parse_stored_quantity_to_decimal
 from app.core.utils.unit_conversion import is_count_unit
@@ -739,7 +739,7 @@ class SalesTraceabilityService:
             InventoryItem.org_id == org_id,
             InventoryItem.source_output_id == source_output_id,
             InventoryItem.inventory_type == "final_product",
-            producer_stock_predicate(),
+            producer_goods_predicate(),
             in_stock,
             InventoryItem.id.not_in(held_lot_ids_subquery(org_id)),
         )
@@ -885,7 +885,7 @@ class SalesTraceabilityService:
                     InventoryItem.source_output_id.in_(output_ids),
                     InventoryItem.inventory_type == "final_product",
                     InventoryItem.quantity > 0,
-                    producer_stock_predicate(),
+                    producer_goods_predicate(),
                     InventoryItem.id.not_in(held_lot_ids_subquery(org_id)),
                 )
                 .all()

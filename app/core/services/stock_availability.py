@@ -145,11 +145,11 @@ def _lots(db, org_id, rule, filters, as_of, owner_id, still_counting):
     if rule == RECORDED:
         return query.order_by(InventoryItem.id).all()
 
-    from app.core.db.repositories.inventory_repo import physical_stock_predicate, producer_stock_predicate
+    from app.core.db.repositories.inventory_repo import physical_stock_predicate, producer_goods_predicate
     from app.core.services.lot_holds import held_lot_ids_subquery
 
     query = query.filter(
-        InventoryItem.contract_customer_id == owner_id if owner_id is not None else producer_stock_predicate()
+        InventoryItem.contract_customer_id == owner_id if owner_id is not None else producer_goods_predicate()
     )
     if WRITE_OFF_PLACES not in still_counting:
         query = query.filter(physical_stock_predicate())

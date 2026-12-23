@@ -3,6 +3,7 @@
 from sqlalchemy import or_
 
 from app.core.db.models.inventory_item import InventoryItem, InventoryType
+from app.core.db.repositories.inventory_repo import producer_goods_predicate
 from app.core.services.stock_availability import at_site
 from app.core.utils.unit_conversion import are_units_compatible
 from app.features.planning import batch_service
@@ -14,7 +15,7 @@ def _lots(db, org_id, site):
         InventoryItem.org_id == org_id,
         at_site(InventoryItem.site_id, site),
         InventoryItem.inventory_type == InventoryType.FINAL_PRODUCT.value,
-        InventoryItem.contract_customer_id.is_(None),
+        producer_goods_predicate(),
     )
 
 

@@ -32,6 +32,26 @@ def producer_stock_predicate():
     )
 
 
+def producer_goods_predicate():
+    """What the producer may sell or plan with as its own: ``producer_stock_predicate`` less finished
+    goods a contract order says belong to its customer. The batch link decides, by id, so a lot moved
+    between sites stays the customer's. A cancelled order gives its goods back to the producer."""
+    from app.features.contract_manufacturing.models.orders import ContractOrder, ContractOrderExecution
+
+    customers_goods = and_(
+        InventoryItem.inventory_type == InventoryType.FINAL_PRODUCT.value,
+        exists().where(
+            ContractOrderExecution.org_id == InventoryItem.org_id,
+            ContractOrderExecution.execution_id == InventoryItem.source_execution_id,
+            ContractOrder.org_id == ContractOrderExecution.org_id,
+            ContractOrder.id == ContractOrderExecution.order_id,
+            ContractOrder.finished_goods_owner == "customer",
+            ContractOrder.status != "cancelled",
+        ),
+    )
+    return and_(producer_stock_predicate(), ~customers_goods)
+
+
 def physical_stock_predicate():
     """Exclude stock retained at a stocktake write-off place for movement history."""
     return ~exists().where(
@@ -542,7 +562,7 @@ class InventoryRepository:
                     InventoryItem.org_id == org_id,
                     InventoryItem.source_output_id == source_output_id,
                     InventoryItem.inventory_type == InventoryType.FINAL_PRODUCT.value,
-                    producer_stock_predicate(),
+                    producer_goods_predicate(),
                     physical_stock_predicate(),
                     InventoryItem.quantity > 0,
                     # GL-P02: a lot on quality hold is never matched to a sale; the next lot is.
@@ -650,7 +670,7 @@ class InventoryRepository:
                 InventoryItem.id == inventory_item_id,
                 InventoryItem.org_id == org_id,
                 InventoryItem.inventory_type == InventoryType.FINAL_PRODUCT.value,
-                producer_stock_predicate(),
+                producer_goods_predicate(),
             )
             .with_for_update()
             .one_or_none()
