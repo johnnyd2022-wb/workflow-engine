@@ -15,7 +15,6 @@ from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.lot_hold import LotHold
 from app.core.db.models.site_transfer import SiteStockTransfer
 from app.core.db.models.step import Step
-from app.core.db.models.user import User
 from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.features.contract_manufacturing.models import (
     ContractDispatch,
@@ -27,8 +26,11 @@ from app.features.contract_manufacturing.services import order_batches, order_fa
 from app.features.contract_manufacturing.services.orders import ContractOrderService
 from app.features.planning.batch_models import PlanningBatch, PlanningWorkflowSetting
 from app.features.planning.models import PlanningDemand
+from app.features.site_transfers import routes as transfer_routes
+from tests.factories import grant_multi_site
 from tests.test_compliant_routes import flask_app  # noqa: F401
 from tests.test_contract_material_ownership import (  # noqa: F401
+    Decision,
     batch,
     complete,
     lot,
@@ -58,7 +60,6 @@ def made(contract, db):  # noqa: F811
     assert response.status_code == 200, response.get_json()
     yield execution, step, _order_of(db, contract, execution)
     db.rollback()
-    db.execute(delete(SiteStockTransfer).where(SiteStockTransfer.org_id == org_id))
     db.execute(delete(PlanningBatch).where(PlanningBatch.org_id == org_id))
     db.execute(delete(PlanningDemand).where(PlanningDemand.org_id == org_id))
     db.execute(delete(PlanningWorkflowSetting).where(PlanningWorkflowSetting.org_id == org_id))
@@ -303,35 +304,35 @@ def test_a_hold_left_on_a_written_off_part_neither_blocks_nor_clears_the_rest(co
     assert _clearance(db, contract, order_id) == NONE_LEFT
 
 
-def test_stock_on_its_way_between_sites_is_neither_gone_nor_free_of_its_hold(contract, db, seen):  # noqa: F811
+def test_stock_on_its_way_between_sites_is_neither_gone_nor_free_of_its_hold(contract, db, seen, monkeypatch):  # noqa: F811
     order_id, item = seen
-    lot_row = item()
-    site = lot_row.site_id
-    db.add(
-        SiteStockTransfer(
-            org_id=lot_row.org_id,
-            source_item_id=lot_row.id,
-            source_site_id=site,
-            destination_site_id=site,
-            quantity=2,
-            unit="kg",
-            carrier="Van",
-            consignment_reference="Docket",
-            occurred_on=date(2026, 12, 1),
-            source_snapshot={},
-            decision_snapshot={},
-            idempotency_key=str(uuid4()),
-            request_hash="x",
-            created_by_user_id=db.query(User).filter_by(org_id=lot_row.org_id).first().id,
-        )
+    client, org_id, lot_id = contract["clients"][0], item().org_id, item().id
+    grant_multi_site(db, org_id)
+    assert client.put("/api/core/sites/settings", json={"enabled": True}).status_code == 200
+    remote = client.post("/api/core/sites", json={"name": "Remote", "kind": "warehouse"}).get_json()
+    monkeypatch.setattr(transfer_routes, "_policy", lambda *_: Decision())
+    monkeypatch.setattr(transfer_routes, "_requirements", lambda: {"fields": [], "authority_permission": None})
+    sent = client.post(
+        "/api/core/site-transfers",
+        json={
+            "source_item_id": str(lot_id),
+            "destination_site_id": remote["id"],
+            "quantity": "2",
+            "carrier": "Van",
+            "consignment_reference": "Docket",
+            "occurred_on": str(date.today()),
+        },
+        headers={"Idempotency-Key": str(uuid4())},
     )
-    db.query(InventoryItem).filter_by(org_id=lot_row.org_id, id=lot_row.id).update({"quantity": 0})
-    db.commit()
+    assert sent.status_code == 201, sent.get_json()
+    assert db.query(InventoryItem.quantity).filter_by(org_id=org_id, id=lot_id).scalar() == 0
     assert _clearance(db, contract, order_id) == CLEARED
-    _hold(contract, item())
+    assert _facts(db, contract, order_id)[0].here == 2
+    db.add(LotHold(org_id=org_id, inventory_item_id=lot_id, reason="Haze"))
+    db.commit()
     assert _clearance(db, contract, order_id) == ("on_hold", False, "in_progress", "pending")
     _release(db, contract)
-    db.query(SiteStockTransfer).filter_by(org_id=lot_row.org_id).update({"loss_quantity": 2})
+    db.query(SiteStockTransfer).filter_by(org_id=org_id).update({"loss_quantity": 2})
     db.commit()
     assert _clearance(db, contract, order_id) == NONE_LEFT
 
