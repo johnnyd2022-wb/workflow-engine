@@ -165,12 +165,17 @@
       var tbody = table.appendChild(el('tbody'));
       list.forEach(function (m) {
         var row = tbody.appendChild(el('tr'));
-        row.appendChild(el('td', null, monthLabel(m.month)));
-        row.appendChild(el('td', null, fmt(m.margins_cost)));
-        var frozen = row.appendChild(el('td', null, fmt(m.closed_cost)));
+        var cell = function (label, text) { // on a phone each row stacks, and its cells say what they are
+          var td = row.appendChild(el('td'));
+          td.setAttribute('data-label', label);
+          return td.appendChild(el('span', null, text));
+        };
+        cell('Month', monthLabel(m.month));
+        cell('Cost here', fmt(m.margins_cost));
+        var frozen = cell('Cost when closed', fmt(m.closed_cost));
         if (m.missing_costs) frozen.appendChild(el('span', 'mg-cost-split', 'Some stock had no cost yet'));
         var gap = num(m.difference);
-        row.appendChild(el('td', null, gap == null ? '—' : gap === 0 ? 'None' : fmt(Math.abs(gap)) + (gap > 0 ? ' more here' : ' less here')));
+        cell('Difference', gap == null ? '—' : gap === 0 ? 'None' : fmt(Math.abs(gap)) + (gap > 0 ? ' more here' : ' less here'));
       });
       els.closedList.appendChild(table);
     }
