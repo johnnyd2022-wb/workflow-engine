@@ -1332,8 +1332,7 @@ class CRMService:
         """The current invoice items whose product each mapping is: turning one off stops them selling."""
         from app.features.crm.models.sales_invoice_item import SalesInvoiceItem
 
-        codes: dict[UUID, list[str]] = {}
-        for mapping_id, code in (
+        rows = (
             self.db.query(SalesInvoiceItem.product_mapping_id, SalesInvoiceItem.code)
             .filter(
                 SalesInvoiceItem.org_id == org_id,
@@ -1341,7 +1340,10 @@ class CRMService:
                 SalesInvoiceItem.archived_at.is_(None),
             )
             .order_by(func.lower(SalesInvoiceItem.code))
-        ):
+            .all()
+        )
+        codes: dict[UUID, list[str]] = {}
+        for mapping_id, code in rows:
             codes.setdefault(mapping_id, []).append(code)
         return codes
 
