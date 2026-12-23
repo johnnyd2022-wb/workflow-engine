@@ -974,8 +974,32 @@ def measure_many(
     return result
 
 
-def lodged_between(session: Session, org_id: UUID, start: date | None, end: date) -> list[dict]:
-    """LAL by output in lodged entries starting in [start, end), including carried adjustments."""
+def _facts_at_site(session: Session, org_id: UUID, facts: list[tuple], site_id: UUID) -> list[tuple]:
+    """The part of each lodged fact that left this site, by the lots it names. One that names no lot
+    was lodged before entries kept them, so its site isn't known and it is left out."""
+    named = {item_id for _, _, ids in facts for item_id in ids if item_id}
+    here = {
+        item_id
+        for (item_id,) in session.query(InventoryItem.id).filter(
+            InventoryItem.org_id == org_id, InventoryItem.id.in_(named), InventoryItem.site_id == site_id
+        )
+    }
+    out = []
+    for fact, output_id, ids in facts:
+        if ids and ids <= here:
+            out.append((fact, output_id, ids))
+        elif ids & here:
+            rows = [r for r in fact["removals"] if as_uuid(r.get("item_id")) in here]
+            lal = sum((Decimal(str(r["lal"])) for r in rows), Decimal("0"))
+            out.append(({**fact, "lal": _s(lal)}, output_id, ids & here))
+    return out
+
+
+def lodged_between(
+    session: Session, org_id: UUID, start: date | None, end: date, site_id: UUID | None = None
+) -> list[dict]:
+    """LAL by output in lodged entries starting in [start, end), including carried adjustments.
+    With ``site_id``, only what left that site: one licence's entry can cover several."""
     query = session.query(ExciseLodgement).filter(ExciseLodgement.org_id == org_id, ExciseLodgement.period_start < end)
     if start is not None:
         query = query.filter(ExciseLodgement.period_start >= start)
@@ -987,6 +1011,9 @@ def lodged_between(session: Session, org_id: UUID, start: date | None, end: date
                 continue
             item_ids = {as_uuid(removal.get("item_id")) for removal in fact.get("removals", [fact])}
             facts.append((fact, as_uuid(fact.get("output_id")), item_ids))
+
+    if site_id is not None and facts:
+        facts = _facts_at_site(session, org_id, facts, site_id)
 
     # A pre-identity snapshot can be tied back through its recorded lots when they all agree.
     old_item_ids = {item_id for _, output_id, ids in facts if output_id is None for item_id in ids if item_id}

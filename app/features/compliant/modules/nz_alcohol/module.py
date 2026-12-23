@@ -189,17 +189,21 @@ def stocktake_alerts(session: Session, org_id: UUID, settings: dict | None, toda
     from app.features.inventory import stocktake
 
     alerts = []
-    plan = stocktake.schedule(session, org_id, settings, today)
-    if plan["next_due"]:
+    schedule = stocktake.schedule(session, org_id, settings, today)
+    # With several sites each has its own due date.
+    for plan in schedule["sites"] or [schedule]:
+        if not plan["next_due"]:
+            continue
         due = date.fromisoformat(plan["next_due"])
+        at = f" at {plan['site']}" if plan["site"] else ""
         if today >= due - timedelta(days=STOCKTAKE_REMIND_DAYS):
             alerts.append(
                 {
-                    "id": f"stocktake-due-{plan['next_due']}",
-                    "title": f"Stocktake due {due.strftime('%-d %b %Y')}",
+                    "id": f"stocktake-due-{plan['next_due']}" + (f"-{plan['site_id']}" if plan["site_id"] else ""),
+                    "title": f"Stocktake{at} due {due.strftime('%-d %b %Y')}",
                     "description": (
                         f"{'Overdue: ' if plan['overdue'] else ''}Count finished goods and work in progress "
-                        f"({plan['frequency'].replace('_', '-')} schedule; Customs' minimum is once a year)."
+                        f"({schedule['frequency'].replace('_', '-')} schedule; Customs' minimum is once a year)."
                     ),
                     "due_date": plan["next_due"],
                     "href": "/core/stocktake",
@@ -212,6 +216,7 @@ def stocktake_alerts(session: Session, org_id: UUID, settings: dict | None, toda
         lal, duty = (v["measure"] or "").lstrip("-"), (v["cost"] or "").lstrip("-")
         money = (f", {lal} LAL" + (f", ${duty} duty" if duty else "")) if lal else ""
         batch = f"batch {v['batch']}" if v["batch"] else "no batch"
+        at = f" at {v['site']}" if v["site"] else ""
         what = (
             f"under investigation until {_day(v['investigate_until'])}"
             if v["status"] == "investigating"
@@ -221,7 +226,7 @@ def stocktake_alerts(session: Session, org_id: UUID, settings: dict | None, toda
             {
                 "id": f"stocktake-variance-{v['line_id']}",
                 "title": f"Stocktake variance: {v['product']} {sign}{v['variance']} {v['unit']}",
-                "description": f"Counted {_day(v['counted_on'])} ({batch}{money}), {what}.",
+                "description": f"Counted{at} {_day(v['counted_on'])} ({batch}{money}), {what}.",
                 "due_date": v["investigate_until"] or v["counted_on"],
                 "href": f"/core/stocktake?id={v['stocktake_id']}",
                 "action_label": "Resolve",
