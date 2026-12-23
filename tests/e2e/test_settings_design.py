@@ -153,8 +153,9 @@ def test_phone_admin_categories_pair_up_in_rows_without_sideways_scroll(browser,
     try:
         page.goto("/core/settings")
         links = page.locator("[data-settings-link]")
-        # Close account joined the four in !878, on a row of its own.
-        expect(links).to_have_text(["Profile", "Security and sign-in", "Preferences", "Your records", "Close account"])
+        expect(links).to_have_text(
+            ["Profile", "Security and sign-in", "Preferences", "Billing", "Your records", "Close account"]
+        )
         boxes = [link.bounding_box() for link in links.all()]
         assert round(boxes[0]["y"]) == round(boxes[1]["y"])
         assert round(boxes[2]["y"]) == round(boxes[3]["y"])
@@ -162,6 +163,7 @@ def test_phone_admin_categories_pair_up_in_rows_without_sideways_scroll(browser,
         assert round(boxes[0]["x"]) == round(boxes[2]["x"])
         assert round(boxes[1]["x"]) == round(boxes[3]["x"])
         assert boxes[4]["y"] >= boxes[2]["y"] + boxes[2]["height"]
+        assert round(boxes[4]["y"]) == round(boxes[5]["y"])
         assert round(boxes[4]["x"]) == round(boxes[0]["x"])
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
     finally:

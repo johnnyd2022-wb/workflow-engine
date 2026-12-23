@@ -250,6 +250,7 @@
           </div>
         </section>
 
+        {% if can('settings.manage') %}{% include "billing/section.html" %}{% endif %}
         {% if can('settings.manage') %}
         {# GL-P10: one download of everything the business holds, for admins only. #}
         <section class="settings-group" id="settings-records" data-settings-group="records">
@@ -270,7 +271,6 @@
           </div>
         </section>
         {% endif %}
-        {% if can('settings.manage') %}{% include "billing/section.html" %}{% endif %}
         {% if can('settings.manage') %}
         {# ACCOUNT-CLOSE: last, for admins only. The API also requires the built-in admin role and a fresh second factor. #}
         <section class="settings-group" id="settings-close" data-settings-group="close">

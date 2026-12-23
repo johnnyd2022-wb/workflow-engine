@@ -16,6 +16,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import UUID
 
+import app.features.crm.models.xero_contact  # noqa: F401 -- registers "xero_contacts" (issuer_contact_id)
+import app.features.crm.models.xero_invoice  # noqa: F401 -- registers "xero_invoices" (invoice_id)
 from app.core.db.models.models import Base
 from app.core.db.models.tenant_mixin import TenantScoped
 from app.core.utils.time import utc_now

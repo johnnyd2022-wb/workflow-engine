@@ -98,14 +98,14 @@ def test_an_admin_reads_and_downloads_invoices_and_sets_the_contact(page: Page, 
         billing.get_by_role("link", name="Download invoice BZE-0001").click()
     assert download.value.suggested_filename == "BZE-0001.pdf"
 
-    billing.get_by_label("Email").fill("not an email")
+    billing.get_by_label("Contact email").fill("not an email")
     billing.get_by_role("button", name="Save contact").click()
     expect(billing.get_by_text("Enter a valid email address")).to_be_visible()
-    billing.get_by_label("Email").fill("accounts@example.test")
+    billing.get_by_label("Contact email").fill("accounts@example.test")
     billing.get_by_role("button", name="Save contact").click()
     expect(billing.get_by_text("Saved.")).to_be_visible()
     page.reload()
-    expect(billing.get_by_label("Email")).to_have_value("accounts@example.test")
+    expect(billing.get_by_label("Contact email")).to_have_value("accounts@example.test")
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
 
 
