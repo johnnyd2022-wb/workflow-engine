@@ -1413,6 +1413,29 @@
             ],
             "type": "string"
           },
+          "stock_rule": {
+            "additionalProperties": false,
+            "description": "Which stock rule the figure was counted by, and what it counts.",
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "id": {
+                "enum": [
+                  "recorded",
+                  "on_hand",
+                  "usable",
+                  "sellable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "description"
+            ],
+            "type": "object"
+          },
           "stock_visibility": {
             "enum": [
               "status",
@@ -12652,7 +12675,7 @@
                     "totals": {
                       "properties": {
                         "quantity_by_unit": {
-                          "description": "On-hand quantities for every matching lot, grouped by stored unit. Includes held stock.",
+                          "description": "Recorded quantities for every matching lot, grouped by stored unit. Includes held, expired, written-off and customer-owned stock, so it isn't what can be sold.",
                           "items": {
                             "properties": {
                               "lot_count": {
@@ -12673,6 +12696,29 @@
                             "type": "object"
                           },
                           "type": "array"
+                        },
+                        "stock_rule": {
+                          "additionalProperties": false,
+                          "description": "Which stock rule the figure was counted by, and what it counts.",
+                          "properties": {
+                            "description": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "enum": [
+                                "recorded",
+                                "on_hand",
+                                "usable",
+                                "sellable"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "description"
+                          ],
+                          "type": "object"
                         }
                       },
                       "required": [
@@ -15761,6 +15807,29 @@
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "stock_rule": {
+                      "additionalProperties": false,
+                      "description": "Which stock rule the figure was counted by, and what it counts.",
+                      "properties": {
+                        "description": {
+                          "type": "string"
+                        },
+                        "id": {
+                          "enum": [
+                            "recorded",
+                            "on_hand",
+                            "usable",
+                            "sellable"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "description"
+                      ],
+                      "type": "object"
                     },
                     "unmapped_products": {
                       "description": "Sold products that are not mapped to a workflow output, so cannot be covered.",

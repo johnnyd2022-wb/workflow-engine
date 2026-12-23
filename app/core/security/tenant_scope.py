@@ -57,6 +57,7 @@ if TYPE_CHECKING:
 
 _current_org_id: ContextVar[UUID | None] = ContextVar("_tenant_scope_current_org_id", default=None)
 _bypass: ContextVar[bool] = ContextVar("_tenant_scope_bypass", default=False)
+_required: ContextVar[bool] = ContextVar("_tenant_scope_required", default=False)
 
 
 def get_current_org_id() -> UUID | None:
@@ -67,6 +68,17 @@ def get_current_org_id() -> UUID | None:
 def is_bypassed() -> bool:
     """True inside an ``unscoped()`` block — the global filter must not add a WHERE clause."""
     return _bypass.get()
+
+
+def is_required() -> bool:
+    """True while a web request that must have a tenant is running (``require_tenant``)."""
+    return _required.get()
+
+
+def require_tenant() -> None:
+    """From here to the end of this request, reading a tenant's table with no tenant set is a bug, not a
+    fallback: ``tenant_filter`` refuses it. ``clear_request_org_id`` ends it."""
+    _required.set(True)
 
 
 def activate_request_org_id(org_id: UUID) -> None:
@@ -85,6 +97,7 @@ def clear_request_org_id() -> None:
     call — including when nothing was set (public/unauthenticated requests) or when it's
     already been called for this app-context lifecycle."""
     _current_org_id.set(None)
+    _required.set(False)
 
 
 @contextmanager

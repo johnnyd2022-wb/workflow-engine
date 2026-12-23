@@ -213,3 +213,128 @@ test('discarding a section puts its draft back to what is saved', () => {
   assert.equal(page.isDirty('tasks'), false);
   assert.equal(page.draft.tasks.archive_days, 7);
 });
+
+// The page can be used before its settings arrive. A tick made while they load used to be
+// overwritten by the answer, and Save then sent the opposite of what the person chose.
+function deferred() {
+  const d = {};
+  d.promise = new Promise((resolve, reject) => Object.assign(d, { resolve, reject }));
+  return d;
+}
+
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+function makeLoadingPage({ invoiceDetails = false, ...overrides } = {}) {
+  const sent = { contactSync: [], traceConfig: [], invoice: [] };
+  const CRMAPI = {
+    getXeroStatus: async () => ({ connected: true }),
+    getProductMappings: async () => ({ product_mappings: [] }),
+    getFinalProducts: async () => ({ final_products: [] }),
+    getOrgLineItemOptions: async () => ({ line_item_options: [] }),
+    getInvoiceItems: async () => ({ items: [] }),
+    getTraceabilityConfig: async () => ({
+      matching_strategy: 'manual', manual_review_days: 21, strict_mapping: false,
+      task_done_archive_days: 30, revenue_baseline_target_mtd: 5000, obfuscate_sales_figures: true,
+    }),
+    getContactSyncSettings: async () => ({ sync_contacts_to_xero: false }),
+    getInvoiceSettings: async () => ({ settings: { legal_name: 'Saved Ltd', gst_registered: false, number_prefix: 'BZ-', next_number: 4 } }),
+    updateContactSyncSettings: async (on) => { sent.contactSync.push(on); return { sync_contacts_to_xero: on }; },
+    updateTraceabilityConfig: async (body) => { sent.traceConfig.push(body); return body; },
+    updateInvoiceSettings: async (body) => { sent.invoice.push(body); return { settings: body }; },
+    ...overrides,
+  };
+  const context = vm.createContext({
+    CRMAPI, console, URLSearchParams, window: { location: { search: '' } },
+  });
+  vm.runInContext(SRC, context);
+  const page = context.crmConfiguration();
+  page.$el = { dataset: { invoiceDetails: String(invoiceDetails) } };
+  return { page, sent };
+}
+
+for (const when of ['before', 'after']) {
+  test(`a customer-sync tick made while loading is what Save sends, pressed ${when} the answer arrives`, async () => {
+    const answer = deferred();
+    const { page, sent } = makeLoadingPage({ getContactSyncSettings: () => answer.promise });
+    const loaded = page.init();
+    await settle();
+    page.draft.customers.sync = true;
+
+    let saved;
+    if (when === 'before') {
+      saved = page.saveSection('customers');
+      await settle();
+      assert.deepEqual(sent.contactSync, [], 'nothing is sent until the saved setting is known');
+    }
+    answer.resolve({ sync_contacts_to_xero: false });
+    await loaded;
+    if (when === 'after') saved = page.saveSection('customers');
+
+    assert.equal(await saved, true);
+    assert.deepEqual(sent.contactSync, [true]);
+    assert.equal(page.draft.customers.sync, true);
+  });
+}
+
+test('sales settings saved while loading keep every saved value the person did not change', async () => {
+  const answer = deferred();
+  const { page, sent } = makeLoadingPage({ getTraceabilityConfig: () => answer.promise });
+  const loaded = page.init();
+  await settle();
+  page.draft.tasks.archive_days = 14;
+  const saved = page.saveSection('tasks');
+  await settle();
+  assert.deepEqual(sent.traceConfig, []);
+  answer.resolve({
+    matching_strategy: 'manual', manual_review_days: 21, strict_mapping: false,
+    task_done_archive_days: 30, revenue_baseline_target_mtd: 5000, obfuscate_sales_figures: true,
+  });
+  await loaded;
+
+  assert.equal(await saved, true);
+  const [body] = sent.traceConfig;
+  assert.equal(body.task_done_archive_days, 14);
+  assert.equal(body.matching_strategy, 'manual');
+  assert.equal(body.manual_review_days, 21);
+  assert.equal(body.strict_mapping, false);
+  assert.equal(body.revenue_baseline_target_mtd, 5000);
+  assert.equal(body.obfuscate_sales_figures, true);
+  assert.equal(page.draft.matching.mode, 'manual', 'untouched sections show what is saved');
+});
+
+test('invoice details typed while loading are kept and the rest filled in', async () => {
+  const answer = deferred();
+  const { page, sent } = makeLoadingPage({ invoiceDetails: true, getInvoiceSettings: () => answer.promise });
+  const loaded = page.init();
+  await settle();
+  page.draft.invoice.phone = '03 555 0100';
+  const saved = page.saveSection('invoice');
+  await settle();
+  assert.deepEqual(sent.invoice, []);
+  answer.resolve({ settings: { legal_name: 'Saved Ltd', gst_registered: false, number_prefix: 'BZ-', next_number: 4 } });
+  await loaded;
+
+  assert.equal(await saved, true);
+  assert.equal(sent.invoice[0].phone, '03 555 0100');
+  assert.equal(sent.invoice[0].legal_name, 'Saved Ltd', 'a saved detail is never blanked');
+  assert.equal('next_number' in sent.invoice[0], false);
+});
+
+test('a section whose settings could not load is not saved over, and saves once they load', async () => {
+  let down = true;
+  const { page, sent } = makeLoadingPage({
+    getContactSyncSettings: async () => {
+      if (down) throw new Error('503');
+      return { sync_contacts_to_xero: true };
+    },
+  });
+  await page.init();
+  assert.equal(await page.saveSection('customers'), false);
+  assert.deepEqual(sent.contactSync, []);
+  assert.match(page.sectionError.customers, /Nothing was saved/);
+  assert.equal(page.saving.customers, false);
+
+  down = false;
+  assert.equal(await page.saveSection('customers'), true);
+  assert.deepEqual(sent.contactSync, [true], 'the untouched box takes the saved setting, never the default');
+});

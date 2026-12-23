@@ -181,9 +181,10 @@ operations:
             type: object
             required: [quantity_by_unit]
             properties:
+              stock_rule: {type: object, additionalProperties: false, required: [id, description], properties: {id: {type: string, enum: [recorded, on_hand, usable, sellable]}, description: {type: string}}, description: "Which stock rule the figure was counted by, and what it counts."}
               quantity_by_unit:
                 type: array
-                description: "On-hand quantities for every matching lot, grouped by stored unit. Includes held stock."
+                description: "Recorded quantities for every matching lot, grouped by stored unit. Includes held, expired, written-off and customer-owned stock, so it isn't what can be sold."
                 items:
                   type: object
                   required: [unit, quantity, lot_count]

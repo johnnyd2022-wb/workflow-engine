@@ -11,16 +11,18 @@ Then the re-review (1b, 2b) at the end of the file.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from uuid import UUID, uuid4
 
+import pytest
 from sqlalchemy import text
 
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from app.features.crm.models.xero_tenant import XeroTenant
+from app.features.crm.sales_calendar import sales_today
 from app.features.crm.services import bize_invoices, sales_returns
 from tests import test_sales_bize_invoices as invoices
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- fixture re-export
@@ -488,3 +490,108 @@ def test_the_screen_lists_lines_in_the_order_entered_however_the_database_stores
 
     page = shop.client.get(f"/api/crm/invoices/{invoice['id']}").get_json()["invoice"]
     assert [line["unit_amount"] for line in page["line_items"]] == [10, 20, 30]
+
+
+# --- lock order (wb SALES-NX-LOCK-ORDER) ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("redated", [False, True], ids=["two-lines-changed", "new-date-before-go-live"])
+def test_an_edit_cannot_deadlock_with_a_return_on_a_later_line(db, shop, redated):
+    """A return holds one line's sale line and then needs its batch. An edit that moved another line's
+    batch before waiting for that sale line would hold what the return needs: a deadlock."""
+    import threading
+
+    from sqlalchemy.orm import Session
+
+    from app.core.db.models.organisation import Organisation
+
+    today = sales_today()
+    invoice = _approve(shop, _draft(shop, lines=[_line(shop, quantity=1), _line(shop, quantity=1)])["id"])
+    allocations = (
+        db.query(SalesFifoAllocation.xero_line_key, SalesFifoAllocation.id)
+        .filter(
+            SalesFifoAllocation.org_id == shop.org_id, SalesFifoAllocation.xero_invoice_id == invoice["xero_invoice_id"]
+        )
+        .order_by(SalesFifoAllocation.xero_line_key)
+        .all()
+    )
+    # Lines are undone in key order, so the return is on the one undone last.
+    (first_key, _), (last_key, returned_id) = allocations
+    lines = [
+        _line(shop, quantity=1 if redated and f"bize:{row['id']}" == last_key else 2, id=row["id"])
+        for row in invoice["line_items"]
+    ]
+    body = {"line_items": lines}
+    if redated:
+        # Only the first line changes; the new date is before go-live, which undoes the other one too.
+        db.get(Organisation, shop.org_id).go_live_date = today
+        db.commit()
+        body["invoice_date"] = (today - timedelta(days=1)).isoformat()
+
+    other = Session(bind=db.get_bind())
+    result = {}
+
+    def edit():
+        with shop.app.app_context():
+            result["resp"] = shop.client.patch(f"/api/crm/invoices/{invoice['id']}", json=body)
+
+    worker = threading.Thread(target=edit)
+    try:
+        other.query(SalesFifoAllocation.id).filter(
+            SalesFifoAllocation.org_id == shop.org_id, SalesFifoAllocation.id == returned_id
+        ).with_for_update().one()
+        worker.start()
+        worker.join(1.5)
+        assert worker.is_alive(), "the edit must wait for the sale line the return holds"
+        other.execute(text("SET LOCAL lock_timeout = '3s'"))
+        sales_returns.record_return(
+            other,
+            shop.org_id,
+            None,
+            condition="resaleable",
+            quantity="1",
+            received_on=date.today(),
+            allocation_id=returned_id,
+        )
+        other.commit()
+    finally:
+        other.rollback()
+        other.close()
+        worker.join(15)
+    assert result["resp"].status_code == 409, result["resp"].get_json()
+    assert "return" in result["resp"].get_json()["error"]
+    # Two sold, one came back; the refused edit moved nothing.
+    assert _stock(db, shop) == [D("4"), D("20")]
+
+
+def test_an_edit_refuses_a_sale_line_it_did_not_lock(db, shop, monkeypatch):
+    from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
+
+    invoice = _approve(shop, _draft(shop, lines=[_line(shop, quantity=1)])["id"])
+    before = _allocations(db, shop.org_id)
+    monkeypatch.setattr(SalesTraceabilityService, "lock_invoice_lines", lambda self, org_id, lines: set())
+    resp = shop.client.patch(
+        f"/api/crm/invoices/{invoice['id']}",
+        json={"line_items": [_line(shop, quantity=2, id=invoice["line_items"][0]["id"])]},
+    )
+    assert resp.status_code == 409 and "Try again" in resp.get_json()["error"], resp.get_json()
+    assert _allocations(db, shop.org_id) == before
+    assert _stock(db, shop) == [D("4"), D("20")]
+
+
+# --- suggested price (wb SALES-LAST-PRICE-TIE) ----------------------------------------------------
+
+
+def test_the_suggested_price_is_the_first_line_when_one_invoice_has_a_product_at_two_prices(db, shop):
+    lines = [_line(shop, quantity=1, unit_amount=price, description="Gin") for price in ("10.00", "20.00", "30.00")]
+    invoice = _draft(shop, lines=lines)
+    url = f"/api/crm/customers/{shop.contact.id}/line-item-pricing?description=Gin"
+    # Whichever line the invoice lists first is the answer, wherever the table stores it.
+    for row, price in zip(invoice["line_items"], (10.0, 20.0, 30.0), strict=True):
+        line = db.get(XeroInvoiceLineItem, UUID(row["id"]))
+        entered = line.created_at
+        line.created_at = entered - timedelta(days=1)
+        db.commit()
+        assert shop.client.get(url).get_json()["line_item_pricing"]["unit_amount"] == price
+        line.created_at = entered
+        db.commit()

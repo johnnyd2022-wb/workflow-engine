@@ -285,6 +285,8 @@ def test_ac9_another_org_gets_404_for_print_and_pdf_and_never_sees_the_logo(db, 
         stranger = user_client(db, flask_app, other)
         assert stranger.get(f"/crm/invoices/{invoice['id']}/print").status_code == 404
         assert stranger.get(f"/api/crm/invoices/{invoice['id']}/pdf").status_code == 404
+        assert stranger.get(f"/api/crm/invoices/{invoice['id']}/view-url").status_code == 404
+        assert stranger.get(f"/api/crm/invoices/{uuid4()}/view-url").status_code == 404
         assert stranger.get("/api/crm/invoice-settings/logo").status_code == 404
         assert stranger.get("/crm/invoices/not-a-uuid/print").status_code == 404
         assert stranger.get("/api/crm/invoices/not-a-uuid/pdf").status_code == 404

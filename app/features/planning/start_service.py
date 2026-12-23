@@ -43,13 +43,14 @@ def _material_blockers(db, org_id, batch, today):
 
     from app.core.db.models.inventory_item import InventoryItem
     from app.core.services.lot_holds import open_holds
+    from app.core.services.stock_availability import pending_inputs
     from app.core.utils.unit_conversion import convert_quantity_decimal
     from app.features.planning.forecast_models import (
         PlanningMaterialAssessment,
         PlanningMaterialBatchAssessment,
         PlanningMaterialCommitment,
     )
-    from app.features.planning.material_adapter import SHORT, UNCHECKED, _pending_inputs, readable
+    from app.features.planning.material_adapter import SHORT, UNCHECKED, readable
 
     # The batch's latest material check is the evidence, never a flag on the batch.
     latest = (
@@ -98,7 +99,7 @@ def _material_blockers(db, org_id, batch, today):
         .all()
     }
     holds = open_holds(db, org_id, lots.keys())
-    pending = _pending_inputs(db, org_id, list(lots))
+    pending = pending_inputs(db, org_id, list(lots))
     claimed = _claimed_elsewhere(db, org_id, batch, lots)
     reasons = []
     needed = {}

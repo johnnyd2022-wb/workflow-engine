@@ -3,15 +3,16 @@
 from sqlalchemy import or_
 
 from app.core.db.models.inventory_item import InventoryItem, InventoryType
+from app.core.services.stock_availability import at_site
 from app.core.utils.unit_conversion import are_units_compatible
-from app.features.planning import batch_service, stock
+from app.features.planning import batch_service
 from app.features.planning.models import PlanningLotLink
 
 
 def _lots(db, org_id, site):
     return db.query(InventoryItem).filter(
         InventoryItem.org_id == org_id,
-        stock._at_site(InventoryItem.site_id, site),
+        at_site(InventoryItem.site_id, site),
         InventoryItem.inventory_type == InventoryType.FINAL_PRODUCT.value,
         InventoryItem.contract_customer_id.is_(None),
     )
