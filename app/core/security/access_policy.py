@@ -281,6 +281,7 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("google_auth.challenge", frozenset({"GET"}), PUBLIC),
     ("google_auth.link", frozenset({"POST"}), SIGNED_IN),
     ("google_auth.unlink", frozenset({"POST"}), SIGNED_IN),
+    ("google_auth.second_factor", frozenset({"POST"}), "settings.manage"),
     ("google_auth.methods", frozenset({"GET"}), SIGNED_IN),
     ("google_auth.set_password", frozenset({"POST"}), SIGNED_IN),
     # Passkeys (wb AUTH-PASSKEYS). The sign-in second factor is reached before anyone is signed in; each route

@@ -35,3 +35,34 @@
   </div>
 </section>
 {% endif %}
+{% if google_sign_in_enabled and can('settings.manage') and (google.domain or google.trusted_domain) %}
+<section class="workspace-card settings-card" aria-labelledby="google-second-factor-title">
+  <div class="card-header"><h2 class="card-title" id="google-second-factor-title">Google as the second step</h2></div>
+  <div class="card-content settings-google-trust">
+    {% if google.trusted_domain %}
+      <p><strong>On for @{{ google.trusted_domain }}.</strong> People who sign in with a Google Workspace account on that domain aren't asked for a code. Signing in with a password still asks for one.</p>
+      <!-- Flask-WTF uses the csrf_token hidden field below; this Django-only rule does not recognize it. -->
+      <form action="/auth/google/second-factor" method="post"> <!-- nosemgrep: python.django.security.django-no-csrf-token.django-no-csrf-token -->
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="trust" value="no">
+        <button class="workspace-button" type="submit">Ask for a code again</button>
+      </form>
+    {% else %}
+      <p><strong>Off.</strong> Anyone with two-factor authentication on is asked for their code or passkey after signing in with Google.</p>
+      <p>If your Google Workspace makes everyone use 2-Step Verification, you can skip that extra code for @{{ google.domain }}. Google doesn't tell biz-e whether it was used, so check it's enforced in your Google Admin console first.</p>
+      <!-- Flask-WTF uses the csrf_token hidden field below; this Django-only rule does not recognize it. -->
+      <form action="/auth/google/second-factor" method="post"> <!-- nosemgrep: python.django.security.django-no-csrf-token.django-no-csrf-token -->
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="trust" value="yes">
+        <label class="settings-google-trust__check"><input type="checkbox" name="enforced" value="yes" required> <span>2-Step Verification is enforced for everyone at @{{ google.domain }}</span></label>
+        {% if google.password_available %}
+        <label class="form-label">Confirm your password<input class="form-input" name="password" type="password" maxlength="72" autocomplete="current-password" required></label>
+        {% else %}
+        <p>Sign in with Google again if your sign-in was more than 10 minutes ago.</p>
+        {% endif %}
+        <button class="workspace-button" type="submit">Trust Google for @{{ google.domain }}</button>
+      </form>
+    {% endif %}
+  </div>
+</section>
+{% endif %}

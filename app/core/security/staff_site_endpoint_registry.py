@@ -637,6 +637,7 @@ ENDPOINT_COVERAGE = {
     ("google_auth.invite", "POST"): "blocked",
     ("google_auth.link", "POST"): "blocked",
     ("google_auth.methods", "GET"): "blocked",
+    ("google_auth.second_factor", "POST"): "blocked",
     ("google_auth.set_password", "POST"): "blocked",
     ("google_auth.start", "POST"): "blocked",
     ("google_auth.unlink", "POST"): "blocked",
