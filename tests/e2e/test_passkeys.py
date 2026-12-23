@@ -437,14 +437,13 @@ def test_customer_portal_passkey_with_strict_csp(browser, passkey_url, person):
 
 def test_staff_passkey_with_strict_csp(browser, monkeypatch):
     """Only the sign-in and passkey pages permit the nonce-bound client on the staff site."""
-    import ssl
     import threading
 
     from werkzeug.serving import make_server
 
     from app.core.db import db_session
     from app.features.passkeys.models.site_credentials import AdminIdentity, AdminPasskey
-    from tests.e2e.conftest import CERT_FILE, KEY_FILE, _free_port
+    from tests.e2e.conftest import _free_port, server_tls
     from tests.test_admin_site import _app, _browser, _claims, _google_sign_in
 
     port = _free_port()
@@ -455,10 +454,7 @@ def test_staff_passkey_with_strict_csp(browser, monkeypatch):
     assert _google_sign_in(client, _claims(email), monkeypatch).status_code == 302
     app.config["WTF_CSRF_ENABLED"] = True
     cookie = app.config["SESSION_COOKIE_NAME"]
-    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    tls.load_cert_chain(str(CERT_FILE), str(KEY_FILE))
-    tls.maximum_version = ssl.TLSVersion.TLSv1_2
-    server = make_server("127.0.0.1", port, app, threaded=True, ssl_context=tls)
+    server = make_server("127.0.0.1", port, app, threaded=True, ssl_context=server_tls())
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     context = browser.new_context(base_url=url, ignore_https_errors=True)
