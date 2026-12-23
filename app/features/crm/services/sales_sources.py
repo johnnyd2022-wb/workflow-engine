@@ -78,7 +78,7 @@ def _decimal(value) -> Decimal | None:
 def sold_size(on_line, on_sale_lines) -> int | None:
     """Stock units in one unit of a past sale's line (a case of 6 is 6), as recorded when it was sold.
 
-    A Biz-E line keeps its own (``on_line``); any line matched to batches keeps the size it was matched at
+    A biz-e line keeps its own (``on_line``); any line matched to batches keeps the size it was matched at
     (``on_sale_lines``). None when neither says, or its sale lines disagree: only then does the mapping's size
     now decide, so editing a pack size never changes what a past sale is reported as."""
     if on_line is not None:
