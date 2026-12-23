@@ -32,13 +32,12 @@ def producer_stock_predicate():
     )
 
 
-def producer_goods_predicate():
-    """What the producer may sell or plan with as its own: ``producer_stock_predicate`` less finished
-    goods a contract order says belong to its customer. The batch link decides, by id, so a lot moved
-    between sites stays the customer's. A cancelled order gives its goods back to the producer."""
+def order_goods_predicate():
+    """Finished goods a contract order says belong to its customer. The batch link decides, by id, so a
+    lot moved between sites stays the customer's. A cancelled order gives its goods back to the producer."""
     from app.features.contract_manufacturing.models.orders import ContractOrder, ContractOrderExecution
 
-    customers_goods = and_(
+    return and_(
         InventoryItem.inventory_type == InventoryType.FINAL_PRODUCT.value,
         exists().where(
             ContractOrderExecution.org_id == InventoryItem.org_id,
@@ -49,7 +48,12 @@ def producer_goods_predicate():
             ContractOrder.status != "cancelled",
         ),
     )
-    return and_(producer_stock_predicate(), ~customers_goods)
+
+
+def producer_goods_predicate():
+    """What the producer may sell or plan with as its own: ``producer_stock_predicate`` less finished
+    goods a contract order says belong to its customer."""
+    return and_(producer_stock_predicate(), ~order_goods_predicate())
 
 
 def physical_stock_predicate():
