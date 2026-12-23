@@ -756,4 +756,6 @@ ENDPOINT_COVERAGE = {
     ("hub_pages.story_page", "GET"): "blocked",
     ("hub_public.public_story_page", "GET"): "blocked",
     ("hub_public.static", "GET"): "blocked",
+    ("home_screen.serve_manifest", "GET"): "blocked",
+    ("home_screen.static", "GET"): "blocked",
 }

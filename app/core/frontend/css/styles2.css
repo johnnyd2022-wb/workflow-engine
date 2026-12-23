@@ -150,13 +150,13 @@
     /* One width drives the sidebar, the page beside it and any bar pinned along its edge, so
        they move as one when it collapses to a rail. Registered as a length (see @property
        below) so it can be animated; where that is unsupported the change is simply instant. */
-    --sidebar-w: 260px;
+    --sidebar-w: calc(260px + env(safe-area-inset-left, 0px)); /* beside the notch on a phone held sideways */
     /* Continue the fixed sidebar's dark surface below one viewport on long pages. */
     background: linear-gradient(to right, var(--sidebar-bg-to) var(--sidebar-w), transparent var(--sidebar-w));
   }
 
   .app-layout:has(> .sidebar.collapsed) {
-    --sidebar-w: 80px;
+    --sidebar-w: calc(80px + env(safe-area-inset-left, 0px));
   }
 
   /* Only a press of the control animates it: not a page load, and not a window resized across
@@ -500,12 +500,13 @@
       bottom: 0;
       height: auto;
       width: 100%;
-      min-height: var(--spa-mobile-bottom-tab-height, 66px);
+      min-height: calc(var(--spa-mobile-bottom-tab-height, 66px) + env(safe-area-inset-bottom, 0px));
       flex-direction: row;
       border-right: none;
       border-top: 1px solid var(--sidebar-border);
       justify-content: center;
-      padding: 0 8px;
+      /* The bar reaches the bottom edge; its tabs stay above the home indicator. */
+      padding: 0 8px env(safe-area-inset-bottom, 0px);
     }
     .sidebar.collapsed {
       width: 100%;
@@ -626,6 +627,9 @@
 
   /* Left sidebar (laptop + desktop): solid teal active tab. */
   @media (min-width: 768px) {
+    .sidebar {
+      padding-left: env(safe-area-inset-left, 0px);
+    }
     .sidebar .nav-link {
       border-radius: 8px;
     }

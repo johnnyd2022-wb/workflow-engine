@@ -356,6 +356,15 @@ body {
   padding-left: max(0px, env(safe-area-inset-left)) !important;
   padding-right: max(0px, env(safe-area-inset-right)) !important;
 }
+/* Beside the sidebar, which already clears the notch on the left. A margin, because Home sets its own padding. */
+@media (min-width: 768px) {
+  #page-content.page-content {
+    width: auto;
+    margin-right: env(safe-area-inset-right, 0px);
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+  }
+}
 @media (max-width: 767px) {
   #page-content.page-content {
     --spa-column-inset: clamp(6px, 1.5vw, 11px);
