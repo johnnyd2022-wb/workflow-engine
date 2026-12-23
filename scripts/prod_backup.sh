@@ -82,7 +82,7 @@ log "Restoring into $RESTORED_DB"
 live="$(fingerprint "$DB_NAME")"
 docker exec "$CONTAINER" dropdb -U "$DB_USER" --if-exists --force "$RESTORED_DB" 2>/dev/null
 docker exec "$CONTAINER" createdb -U "$DB_USER" "$RESTORED_DB"
-docker exec -i "$CONTAINER" pg_restore -U "$DB_USER" -d "$RESTORED_DB" --no-owner --exit-on-error <"$file" \
+docker exec -i "$CONTAINER" pg_restore -U "$DB_USER" -d "$RESTORED_DB" --no-owner --no-acl --exit-on-error <"$file" \
     || fail "the dump does not restore"
 restored="$(fingerprint "$RESTORED_DB")"
 # Production keeps taking writes during the dump, so only the audit count may have moved on.
