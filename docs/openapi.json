@@ -1424,6 +1424,29 @@
             ],
             "type": "string"
           },
+          "stock_rule": {
+            "additionalProperties": false,
+            "description": "Which stock rule the figure was counted by, and what it counts.",
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "id": {
+                "enum": [
+                  "recorded",
+                  "on_hand",
+                  "usable",
+                  "sellable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "description"
+            ],
+            "type": "object"
+          },
           "stock_visibility": {
             "enum": [
               "status",
@@ -12470,7 +12493,7 @@
                     "totals": {
                       "properties": {
                         "quantity_by_unit": {
-                          "description": "On-hand quantities for every matching lot, grouped by stored unit. Includes held stock.",
+                          "description": "Recorded quantities for every matching lot, grouped by stored unit. Includes held, expired, written-off and customer-owned stock, so it isn't what can be sold.",
                           "items": {
                             "properties": {
                               "lot_count": {
@@ -12491,6 +12514,29 @@
                             "type": "object"
                           },
                           "type": "array"
+                        },
+                        "stock_rule": {
+                          "additionalProperties": false,
+                          "description": "Which stock rule the figure was counted by, and what it counts.",
+                          "properties": {
+                            "description": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "enum": [
+                                "recorded",
+                                "on_hand",
+                                "usable",
+                                "sellable"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "description"
+                          ],
+                          "type": "object"
                         }
                       },
                       "required": [
@@ -15579,6 +15625,29 @@
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "stock_rule": {
+                      "additionalProperties": false,
+                      "description": "Which stock rule the figure was counted by, and what it counts.",
+                      "properties": {
+                        "description": {
+                          "type": "string"
+                        },
+                        "id": {
+                          "enum": [
+                            "recorded",
+                            "on_hand",
+                            "usable",
+                            "sellable"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "description"
+                      ],
+                      "type": "object"
                     },
                     "unmapped_products": {
                       "description": "Sold products that are not mapped to a workflow output, so cannot be covered.",
@@ -22872,7 +22941,7 @@
     },
     "/api/crm/invoices/{invoice_id}/approve": {
       "post": {
-        "description": "Give the draft the next gapless number and take its stock (FIFO matching), as approving does in Xero. Needs the sales.invoice.approve permission and invoice settings ready to approve (409 otherwise). Send an Idempotency-Key header.",
+        "description": "Give the draft the next gapless number and take its stock (FIFO matching), as approving does in Xero. Needs the sales.invoice.approve permission and invoice settings ready to approve (409 otherwise). Send an Idempotency-Key header. Optionally send `shown`, what the person was looking at when they agreed; if any value in it is no longer true, nothing is approved (409).",
         "operationId": "crm_crm_api_approve_invoice",
         "parameters": [
           {
@@ -22884,6 +22953,31 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "shown": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "gst_registered": {
+                        "type": "boolean"
+                      },
+                      "updated_at": {
+                        "description": "The draft's `updated_at`.",
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
           "200": {
             "content": {

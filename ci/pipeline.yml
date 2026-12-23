@@ -265,8 +265,8 @@ pulse_go:
     - if: $CI_COMMIT_REF_NAME == $CI_DEFAULT_BRANCH && $CI_MERGE_REQUEST_IID == null && ($BIZE_COMMIT_BEFORE_SHA !~ /^[0-9a-f]{40}$/ || $BIZE_COMMIT_BEFORE_SHA == "0000000000000000000000000000000000000000")
   allow_failure: false
 
-# Plan 0.3e: GitLab's "Pipelines must succeed" setting checks the MR pipeline, not
-# the latest main pipeline. Read its status with the job token and fail closed.
+# Asked a second time: the parent's main_green answers before the queue, and an MR can wait there for an
+# hour. GitLab's "Pipelines must succeed" checks the MR pipeline, not main's latest.
 main_green:
   stage: test
   image: python:3.14-bookworm
@@ -688,7 +688,7 @@ pulse_e2e:
 
 # Nightly: every test in the repo against main, with nothing skipped. relevant_tests only runs an
 # E2E file when its inputs change, main's cd_e2e runs only the smoke files, and unit_tests skips
-# what needs a browser, a running server or ripgrep, so those could rot unseen until an unrelated
+# what needs a browser or a running server, so those could rot unseen until an unrelated
 # MR touched them and went red (.agents/reports/ci/pipeline-health-2026-11.md). These jobs provide
 # every dependency, and `-p forbid_skips` (scripts/forbid_skips.py) fails them on any skip.
 # `-m ""` lifts pyproject's "not quarantined" filter. Started by the "nightly-e2e" pipeline
@@ -726,8 +726,6 @@ nightly_e2e:
 nightly_unit:
   extends: unit_tests
   script:
-    # tests/test_findings_index.py; not in the CI image, so checked for rather than guarded by CI_PREBUILT.
-    - command -v rg || { apt-get update -qq; command -v rg || apt-get install -y -qq ripgrep; }
     - >
       PYTHONPATH=scripts uv run pytest tests/ scripts/tests/ terraform/tests/ -v -n 6 -m "" -p forbid_skips --ignore=tests/e2e
       --ignore=tests/test_2fa_totp_optimized.py --ignore=tests/test_login_2fa_flow.py || STATUS=$?
@@ -1359,8 +1357,7 @@ rollback_test_on_failure:
     action: prepare
   script:
     - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
-    - echo "cd_e2e failed -- rolling back to last known-good :test-stable"
-    - ./scripts/deploy_test_simple.sh "$CI_REGISTRY_IMAGE/app:test-stable"
+    - ci/roll_back_test.sh "$CI_REGISTRY_IMAGE" "$CI_COMMIT_SHORT_SHA"
   needs: ["cd_e2e"]
   rules:
     - *nightly_never

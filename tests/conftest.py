@@ -117,6 +117,24 @@ def pytest_configure_node(node) -> None:
     clone_for(node.gateway.id, _xdist_template[0])
 
 
+@pytest.fixture(autouse=True)
+def _no_hidden_tenant_refusals(request, monkeypatch):
+    """Fail a test in which a request read a tenant's table with no organisation, even if the code hid the error."""
+    from app.core.db import tenant_filter
+
+    seen, error = [], tenant_filter.logger.error
+
+    def record(event, **fields):
+        if event == "tenant_filter.refused":
+            seen.append(fields)
+        return error(event, **fields)
+
+    monkeypatch.setattr(tenant_filter.logger, "error", record, raising=False)
+    yield
+    if not request.node.get_closest_marker("tenant_refusals_expected"):
+        assert not seen, f"read with no organisation set: {seen}"
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _purge_orgs_created_by_this_run():
     """Backstop for finding 4ff460ee: leave no organisation of this run in the shared test DB.

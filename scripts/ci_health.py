@@ -33,6 +33,7 @@ PROJECT = "76311154"
 CONTAINER = "workflow-engine-terraform-state-db-1"
 ADMIN_ROLE = "bize_dev_admin"
 DATABASE = "bize_dev"
+SQL_DONE = "ci_health: end of output"
 TRACE_TAIL = 12_000
 FAILED_LINES_MAX = 8_000
 
@@ -391,10 +392,17 @@ def run_sql(sql: str, fetch_rows: bool = False):
     ]
     if fetch_rows:
         cmd += ["-A", "-t", "-F", "\t"]
-    out = subprocess.run(cmd, input=sql, capture_output=True, text=True)
-    if out.returncode != 0:
-        raise RuntimeError(out.stderr[-2000:])
-    return [ln.split("\t") for ln in out.stdout.splitlines() if ln] if fetch_rows else None
+    # `docker exec` can lose all its output and still exit 0 when several run at once (8 of 60 calls). The
+    # marker is the last thing printed, so without it the answer is incomplete, not empty. Reading again is
+    # safe; a write may already have happened, so that one is reported instead.
+    for _ in range(4 if fetch_rows else 1):
+        out = subprocess.run(cmd, input=f"{sql}\n;\n\\echo {SQL_DONE}\n", capture_output=True, text=True)
+        if out.returncode != 0:
+            raise RuntimeError(out.stderr[-2000:])
+        *lines, last = out.stdout.splitlines() or [""]
+        if last == SQL_DONE:
+            return [ln.split("\t") for ln in lines if ln] if fetch_rows else None
+    raise RuntimeError("docker exec lost the database's answer. A write may have been saved; running again is safe")
 
 
 def store(pipelines: list[dict], jobs: list[dict]) -> None:

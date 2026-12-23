@@ -44,7 +44,7 @@ from app.features.planning.batch_models import PlanningWorkflowSetting
 from app.features.planning.demand_service import output_catalog
 from app.features.planning.engine import days_until_out
 from app.features.planning.models import PlanningDemand, PlanningStockTarget
-from app.features.planning.stock import AVAILABILITY_RULE, on_hand, planned_output
+from app.features.planning.stock import AVAILABILITY_RULE, STOCK_RULE, on_hand, planned_output
 
 DEFAULT_WINDOW_WEEKS = 12
 MIN_WINDOW_WEEKS, MAX_WINDOW_WEEKS = 4, 52
@@ -349,9 +349,9 @@ def _sentence(name, summary):
 
 def _site_target_filter(query, site):
     # Same site rule as stock: a NULL site is the default site's.
-    from app.features.planning.stock import _at_site
+    from app.core.services.stock_availability import at_site
 
-    return query.filter(_at_site(PlanningStockTarget.site_id, site))
+    return query.filter(at_site(PlanningStockTarget.site_id, site))
 
 
 def cover(db, org_id: UUID, site, *, today: date, weeks: int) -> dict:
@@ -380,6 +380,7 @@ def cover(db, org_id: UUID, site, *, today: date, weeks: int) -> dict:
         "sales_connected": history.connected,
         "seasonal": history.has_year,
         "availability_rule": AVAILABILITY_RULE,
+        "stock_rule": STOCK_RULE,
         "products": rows,
         "unmapped_products": [
             {"product_name": name, "reason": reason} for name, reason in sorted(history.unmapped_products.items())

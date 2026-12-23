@@ -506,6 +506,14 @@ class Config:
         return cached
 
     @property
+    def tenant_filter_mode(self) -> str:
+        """What a web request that reads a tenant's table with no organisation set gets: ``raise``
+        refuses the read, ``warn`` runs it and logs an error (app/core/db/tenant_filter.py). An
+        environment that doesn't choose, or mistypes it, refuses."""
+        value = self.config.get("security", "tenant_filter_mode", fallback="raise").strip().lower()
+        return "warn" if value == "warn" else "raise"
+
+    @property
     def mcp_bearer_internal_only(self) -> bool:
         """Accept an assistant's token only from the private network, never through Cloudflare.
 

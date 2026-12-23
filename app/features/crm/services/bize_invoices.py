@@ -745,10 +745,14 @@ class BizeInvoiceService:
         self.db.delete(invoice)
         self.db.commit()
 
-    def approve(self, org_id: UUID, invoice_id: UUID, actor_id: UUID | None) -> tuple[XeroInvoice, dict]:
+    def approve(
+        self, org_id: UUID, invoice_id: UUID, actor_id: UUID | None, *, shown: Any = None
+    ) -> tuple[XeroInvoice, dict]:
         """Number the draft, fix its totals and take its stock, in one transaction (stored as AUTHORISED,
-        the status every Sales report counts)."""
+        the status every Sales report counts). ``shown`` is what the person was looking at when they said
+        yes (``shown.py``); if any of it has changed, nothing happens."""
         from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
+        from app.features.crm.services.shown import require_as_shown
 
         with start_span("crm.bize_invoice.approve", attributes={"org_id": str(org_id)}):
             # Look first without locking, so another org's id or a Xero invoice answers 404/409
@@ -766,6 +770,12 @@ class BizeInvoiceService:
                 or (settings.gst_registered and not (settings.gst_number or "").strip())
             ):
                 raise InvoiceConflictError("Set up invoice details first")
+            require_as_shown(
+                shown,
+                {"updated_at": invoice.updated_at, "gst_registered": bool(settings.gst_registered)},
+                "This invoice changed while you were looking at it, so nothing was approved. Check it, "
+                "then approve again.",
+            )
             lines = self.lines(org_id, invoice.id)
             if not lines:
                 raise InvoiceError("At least one line item is required")

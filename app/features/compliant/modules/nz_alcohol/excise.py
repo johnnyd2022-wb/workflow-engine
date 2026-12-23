@@ -195,7 +195,9 @@ def _site_transfer_removals(session: Session, org_id: UUID, start: date, end: da
     items = (
         {
             i.id: i
-            for i in session.query(InventoryItem).filter(InventoryItem.id.in_({r.source_item_id for r in rows})).all()
+            for i in session.query(InventoryItem)
+            .filter(InventoryItem.org_id == org_id, InventoryItem.id.in_({r.source_item_id for r in rows}))
+            .all()
         }
         if rows
         else {}
