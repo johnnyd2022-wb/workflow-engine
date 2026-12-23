@@ -13,7 +13,7 @@ from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from app.features.crm.repositories.xero_invoice_repo import XeroInvoiceRepository
 from app.features.crm.sales_calendar import sales_today
-from app.features.crm.services.sales_sources import sold_size, stock_units
+from app.features.crm.services import sales_sources
 from tests import test_sales_mixed_sources as mixed_sources
 from tests.factories import OrganisationFactory
 from tests.org_purge import purge_orgs
@@ -82,13 +82,12 @@ def test_replacing_the_product_rule_keeps_past_units_too(db, shop, mixed):
     """The rule for Xero's code is turned off and a new one made, as a case of 6."""
     old = db.query(ProductMapping).filter_by(org_id=shop.org_id, xero_description_pattern=mixed_sources.connect.CODE)
     fields = old.with_entities(
-        ProductMapping.biz_e_product_name,
         ProductMapping.biz_e_source_output_id,
         ProductMapping.xero_description_pattern,
         ProductMapping.match_type,
     ).one()
     old.update({"is_active": False})
-    db.add(ProductMapping(org_id=shop.org_id, units_per_line=6, **fields._asdict()))
+    db.add(ProductMapping(org_id=shop.org_id, biz_e_product_name="Case of gin", units_per_line=6, **fields._asdict()))
     db.commit()
     pages, _recalled = _pages(db, shop, mixed)
     _agree(pages)
@@ -160,10 +159,10 @@ def test_a_line_xero_gave_no_id_finds_its_size_by_position(db, shop, mixed):
     [(3, {6}, 3), (None, {6}, 6), (None, {None, 6}, 6), (None, {2, 6}, None), (None, {None}, None), (None, (), None)],
 )
 def test_which_size_a_past_sale_was(on_line, on_sale_lines, size):
-    assert sold_size(on_line, on_sale_lines) == size
+    assert sales_sources.sold_size(on_line, on_sale_lines) == size
 
 
 def test_one_product_sold_at_two_sizes_adds_both():
     mapping = ProductMapping(units_per_line=12)
-    assert stock_units({"total_qty": 6, "qty_by_size": {1: 2, 6: 3, None: 1}}, mapping) == 2 + 18 + 12
-    assert stock_units({"total_qty": 2}, mapping) == 24
+    assert sales_sources.stock_units({"total_qty": 6, "qty_by_size": {1: 2, 6: 3, None: 1}}, mapping) == 2 + 18 + 12
+    assert sales_sources.stock_units({"total_qty": 2}, mapping) == 24
