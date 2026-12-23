@@ -9,9 +9,10 @@
 <div class="max-content crm-root workspace-overview iv-page" x-data="crmInvoices()" @crm-invoice-changed.window="load()" @xero-synced.window="load()">
   <header class="workspace-header">
     <div><h1>Invoices</h1><p class="workspace-caption">What you’ve invoiced, what’s waiting to be paid, and what’s still a draft.</p></div>
-    {% if can('sales.record') %}
-    <div class="workspace-header__actions"><button type="button" class="workspace-button workspace-button--primary" data-new-invoice @click="newInvoice()">New invoice</button></div>
-    {% endif %}
+    <div class="workspace-header__actions">
+      <button type="button" class="workspace-button" data-export-invoices>Export</button>
+      {% if can('sales.record') %}<button type="button" class="workspace-button workspace-button--primary" data-new-invoice @click="newInvoice()">New invoice</button>{% endif %}
+    </div>
   </header>
 
   {% if xero_connected %}
@@ -66,6 +67,7 @@
   {% include "crm/_invoice_sheet.html" %}
   {% include "crm/_credit_note_sheet.html" %}
 </div>
-{# Linking a Biz-E customer to its Xero contact, when an invoice for them goes to Xero (SALES-NX-IDENTITY). #}
-{% if xero_connected %}{% include "crm/_customer_link_sheet.html" ignore missing %}{% endif %}
+{# Links a biz-e customer to its Xero contact (SALES-NX-IDENTITY); its sheet is also the export's (SALES-NX-EXPORT). #}
+{% include "crm/_customer_link_sheet.html" %}
+<script src="{{ url_for('crm.serve_crm_js', filename='invoice-export.js') }}" defer></script>
 {% endblock %}

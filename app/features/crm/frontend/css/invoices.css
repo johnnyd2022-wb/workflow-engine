@@ -148,3 +148,19 @@
   #page-content .iv-actions > .crm-btn { flex: 1 1 auto; justify-content: center; min-height: 44px; }
   #page-content .iv-actions__aside, #page-content .iv-actions__total { flex-basis: 100%; }
 }
+
+/* Export for an accountant (invoice-export.js), in the shared sheet */
+.ie-dates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.ie-dates label { display: grid; gap: 6px; min-width: 0; font-size: 13px; font-weight: 600; }
+.ie-dates input { width: 100%; min-width: 0; min-height: 44px; padding: 10px 12px; border: 1px solid var(--ui-border, #cbd5e1); border-radius: 10px; background: var(--ui-surface, #fff); color: inherit; font: inherit; font-size: 16px; font-weight: 400; }
+[data-spa-theme="dark"] .ie-dates input { color-scheme: dark; }
+.ie-result { display: grid; gap: 14px; }
+.ie-result[aria-busy="true"] { opacity: .55; }
+.ie-result dl { display: grid; gap: 8px; margin: 0; padding: 14px 16px; border-radius: 12px; background: var(--ui-surface-subtle, #f8fafc); font-size: 14px; font-variant-numeric: tabular-nums; }
+.ie-result dl > div { display: flex; justify-content: space-between; gap: 20px; }
+.ie-result dt { color: var(--ui-text-muted, #64748b); }
+.ie-result dd { margin: 0; text-align: right; }
+.ie-result .ie-sum { font-size: 16px; font-weight: 600; }
+.ie-result .ie-sum dt { color: inherit; }
+.cl-body .ie-small { color: var(--ui-text-muted, #64748b); font-size: 13px; overflow-wrap: anywhere; }
+.cl-body .cl-notice a { color: inherit; font-weight: 600; text-decoration: underline; }

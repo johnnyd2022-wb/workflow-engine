@@ -485,6 +485,7 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("crm.crm_pages.crm_invoices", _READ, "sales.view"),
     ("crm.crm_api.search_invoices", _READ, "sales.view"),
     ("crm.crm_api.get_invoice", _READ, "sales.view"),
+    ("crm.crm_export.*", _READ, "sales.view"),  # SALES-NX-EXPORT: a file of what that permission already shows
     ("crm.crm_api.create_customer_invoice", None, "sales.record"),
     ("crm.crm_api.update_invoice", None, "sales.record"),  # an approved one: approve, checked in the route
     ("crm.crm_api.delete_invoice", None, "sales.record"),
