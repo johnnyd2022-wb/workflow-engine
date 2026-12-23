@@ -40,13 +40,13 @@ _FAST_AGENT_TOOLING = (
     "agent_launch",
     "e2e_coverage",
     "finding_history",
-    "findings_index",
     "mr_conflict_plan",
     "mr_conflict_watch",
     "rule_candidates",
     "session_sweep",
     "skill_metrics",
     "test_map_check",
+    "usage_budget",
     "worktree_sweep",
 )
 _FAST_REPLAY_TOOLING = (

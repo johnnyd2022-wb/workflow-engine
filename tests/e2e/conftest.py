@@ -175,6 +175,20 @@ def e2e_preconditions() -> None:
         pytest.skip(reason)
 
 
+def server_tls() -> ssl.SSLContext:
+    """TLS for a server a browser test starts: the one certificate Chromium is told to trust.
+
+    The werkzeug dev server closes TLS 1.3 connections with session tickets still unread, which
+    Chromium sees as a reset; it retries, then fails a random stylesheet with
+    net::ERR_TOO_MANY_RETRIES and the page reports unclean. TLS 1.2 has no such tickets.
+    Production runs gunicorn behind its own TLS, so this only concerns test servers.
+    """
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(str(CERT_FILE), str(KEY_FILE))
+    context.maximum_version = ssl.TLSVersion.TLSv1_2
+    return context
+
+
 @pytest.fixture(scope="session")
 def app_url(e2e_preconditions) -> str:
     """Boot the real app on an ephemeral port over TLS, once per session.
@@ -194,16 +208,8 @@ def app_url(e2e_preconditions) -> str:
     # The composed app, not app_factory.create_app() — see the module docstring.
     from app.app import app
 
-    ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ssl_context.load_cert_chain(str(CERT_FILE), str(KEY_FILE))
-    # The werkzeug dev server closes TLS 1.3 connections with session tickets still unread,
-    # which Chromium sees as a reset; it retries, then fails a random stylesheet with
-    # net::ERR_TOO_MANY_RETRIES and the page reports unclean. TLS 1.2 has no such tickets.
-    # Production runs gunicorn behind its own TLS, so this only concerns the test server.
-    ssl_context.maximum_version = ssl.TLSVersion.TLSv1_2
-
     port = _free_port()
-    server = make_server(BIND_HOST, port, app, threaded=True, ssl_context=ssl_context)
+    server = make_server(BIND_HOST, port, app, threaded=True, ssl_context=server_tls())
     thread = threading.Thread(target=server.serve_forever, daemon=True, name="e2e-app-server")
     thread.start()
 

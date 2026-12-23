@@ -5,6 +5,7 @@ A context without ``ignore_https_errors`` shows that: without the launch flag it
 
 import os
 import threading
+from pathlib import Path
 
 import pytest
 from playwright.sync_api import Error
@@ -34,3 +35,10 @@ def test_no_other_certificate_is_trusted(browser):
             context.new_page().goto(f"https://127.0.0.1:{server.server_port}/")
     finally:
         server.shutdown()
+
+
+def test_every_browser_test_server_uses_the_trusted_certificate():
+    """A server with a certificate of its own brings the restarts back (see ``trust_test_certificate``)."""
+    here = Path(__file__)
+    own = [p.name for p in here.parent.rglob("*.py") if p != here and "adhoc" in p.read_text(encoding="utf-8")]
+    assert own == []

@@ -20,6 +20,7 @@ from app.features.compliant.models.excise import ExciseRate
 from app.features.compliant.modules.nz_alcohol import premises
 from app.features.compliant.platform.stock_movements import evaluate_stock_movement, movement_requirements
 from app.features.site_transfers import routes
+from tests.e2e.conftest import server_tls
 from tests.factories import DEFAULT_TEST_PASSWORD
 from tests.product_outputs import link_product
 from tests.test_customs_premises import coverage_data, licence_data
@@ -65,7 +66,7 @@ def removal_server(transfers, db, flask_app, monkeypatch):  # noqa: F811 -- impo
         email = db.get(User, actor_id).email
         db.commit()
         shop_id = str(shop.id)
-    server = make_server("127.0.0.1", 0, flask_app, threaded=True, ssl_context="adhoc")
+    server = make_server("127.0.0.1", 0, flask_app, threaded=True, ssl_context=server_tls())
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
