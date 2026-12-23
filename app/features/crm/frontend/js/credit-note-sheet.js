@@ -167,7 +167,12 @@ function crmCreditNoteSheet() {
       this.mode = 'edit';
     },
 
-    get gstRegistered() { return this.settings.gst_registered !== false; },
+    // A credit gives back GST when its invoice could charge it, whatever the settings say now. An invoice from
+    // before that was kept goes by the settings, or by GST it did charge (bize_invoices.issued_gst_registration).
+    get gstRegistered() {
+      if (typeof this.invoice?.issuer_gst_registered === 'boolean') return this.invoice.issuer_gst_registered;
+      return this.settings.gst_registered === true || Number(this.invoice?.total_tax) > 0;
+    },
     get soldRows() { return this.form.rows.filter((row) => !row.extra); },
     get extraRows() { return this.form.rows.filter((row) => row.extra); },
     get canCreditEverything() { return this.soldRows.some((row) => row.left > 0 && Number(row.quantity) !== row.left); },

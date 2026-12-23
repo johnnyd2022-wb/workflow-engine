@@ -564,13 +564,15 @@ class BizeCreditNoteService:
                 or (settings.gst_registered and not (settings.gst_number or "").strip())
             ):
                 raise InvoiceConflictError("Set up invoice details first")
+            # A credit follows the registration its invoice was issued under, so that is what was shown.
+            registered = self._charged_gst(invoice)
             require_as_shown(
                 shown,
                 {
                     "updated_at": note.updated_at,
                     "invoice_status": invoice.status,
                     "amount_due": money(Decimal(str(invoice.amount_due or 0))),
-                    "gst_registered": bool(settings.gst_registered),
+                    "gst_registered": registered,
                 },
                 "This credit note or its invoice changed while you were looking at it, so nothing was "
                 "approved. Check it, then approve again.",
@@ -589,7 +591,6 @@ class BizeCreditNoteService:
                 )
             # Freeze totals against the registration the invoice was issued under (F3: no GST unless
             # registered then), applying each line's own GST choice.
-            registered = self._charged_gst(invoice)
             chosen = (note.raw_fields or {}).get(GST_CHOICES) or {}
             for row in rows:
                 wanted = chosen.get(row.line_key)

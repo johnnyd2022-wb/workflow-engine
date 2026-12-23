@@ -15,6 +15,7 @@ from tests import test_sales_bize_credit_notes as credits
 from tests.e2e import test_crm_contact_sync_ui as contact_sync_ui
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- fixture re-export
 from tests.test_sales_bize_credit_notes import _approve, _credit, _credit_line, _invoice, _sold
+from tests.test_sales_bize_credit_notes_integrity import _set_gst
 from tests.test_sales_bize_invoices import _stock
 
 pytestmark = pytest.mark.e2e
@@ -128,6 +129,33 @@ def test_a_draft_is_edited_and_deleted_and_an_approved_one_voided(page, shop):
     sheet.locator("[data-credit-confirm-button]").click()
     expect(sheet.get_by_role("dialog")).to_be_hidden()
     expect(page.locator("[data-invoice-credits] li")).to_have_count(1)
+
+
+@pytest.mark.parametrize(("issued", "now", "amount"), [(True, False, 11.5), (False, True, 10.0)])
+def test_the_amount_shown_is_the_amount_credited_when_gst_registration_changed_since(
+    page, shop, db, issued, now, amount
+):
+    """A credit follows the registration its invoice was issued under, on screen as on the server."""
+    _set_gst(db, shop, issued)
+    invoice = _sold(shop, quantity=3)
+    _set_gst(db, shop, now)
+    owed = _invoice(shop, invoice)["amount_due"]
+    sheet = _open(page)
+    page.locator("[data-new-credit]").click()
+    sheet.get_by_role("button", name="+ Add another amount").click()  # an added amount has GST unless told not to
+    sheet.get_by_label("What amount 1 is for").fill("Wrong price")
+    sheet.get_by_label("Amount 1", exact=True).fill("10")
+    expect(sheet.locator("[data-credit-totals] .iv-totals__grand")).to_contain_text(f"${amount:.2f}")
+    sheet.locator("[data-credit-save]").click()
+    sheet.get_by_role("button", name="Approve", exact=True).click()
+    expect(sheet.locator("[data-credit-confirm-text]")).to_contain_text(
+        f"It credits ${amount:.2f}. ${owed - amount:.2f} will be left to pay"
+    )
+    sheet.locator("[data-credit-confirm-button]").click()
+    expect(sheet.locator("[data-credit-notice]")).to_have_text("Approved as CN-0001.")
+    (note,) = shop.client.get(f"/api/crm/invoices/{invoice['id']}/credit-notes").get_json()["credit_notes"]
+    assert note["total"] == amount
+    assert _invoice(shop, invoice)["amount_due"] == owed - amount
 
 
 def test_a_paid_invoice_is_credited_as_a_refund_that_cannot_be_voided(page, shop):
