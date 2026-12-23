@@ -47,16 +47,13 @@ def contract(owned, db):  # noqa: F811
         limiter.enabled = was_enabled
     db.rollback()
     ids = [org.id for org in owned["orgs"]]
-    for model in (
-        ContractDispatchLine,
-        ContractDispatch,
-        PortalSession,
-        PortalInvite,
-        PortalPublication,
-        PortalPrincipal,
-        LotHold,
-    ):
-        db.execute(delete(model).where(model.org_id.in_(ids)))
+    db.execute(delete(ContractDispatchLine).where(ContractDispatchLine.org_id.in_(ids)))
+    db.execute(delete(ContractDispatch).where(ContractDispatch.org_id.in_(ids)))
+    db.execute(delete(PortalSession).where(PortalSession.org_id.in_(ids)))
+    db.execute(delete(PortalInvite).where(PortalInvite.org_id.in_(ids)))
+    db.execute(delete(PortalPublication).where(PortalPublication.org_id.in_(ids)))
+    db.execute(delete(PortalPrincipal).where(PortalPrincipal.org_id.in_(ids)))
+    db.execute(delete(LotHold).where(LotHold.org_id.in_(ids)))
     db.commit()
 
 
