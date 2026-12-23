@@ -131,8 +131,8 @@ on the WB board (Postgres `bize_dev`, schema `work`, CLI `wb`; protocol in
 
 - Don't add new tracking md files (reports, checklists, status logs, assessment write-ups,
   sweep results) under `.agents/` or `docs/`, and don't add progress sections to docs.
-- The md trackers still to move (`.agents/findings-index.md`, `.agents/reports/`) are moving
-  onto the board (task `TRACKING-TO-BOARD`). Until each one moves, keep it accurate when your MR delivers an
+- The md trackers still to move (`.agents/reports/`) are moving onto the board (task
+  `TRACKING-TO-BOARD`). Until each one moves, keep it accurate when your MR delivers an
   item, but put anything new on the board.
 - A skill or script that writes a tracking md file is out of date: point it at the board.
 
