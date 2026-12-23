@@ -526,7 +526,10 @@ class BizeInvoiceService:
 
     # lifecycle
 
-    def create_draft(self, org_id: UUID, contact_id: UUID, data: dict, actor_id: UUID | None) -> XeroInvoice:
+    def create_draft(
+        self, org_id: UUID, contact_id: UUID, data: dict, actor_id: UUID | None, *, commit: bool = True
+    ) -> XeroInvoice:
+        """``commit=False`` leaves the transaction to the caller, who creates and approves in one (billing)."""
         with start_span("crm.bize_invoice.create", attributes={"org_id": str(org_id)}):
             contact = self._contact(org_id, contact_id)
             if str(data.get("invoice_status") or "DRAFT").strip().upper() != "DRAFT":
@@ -559,7 +562,8 @@ class BizeInvoiceService:
             self.db.flush()
             self._write_lines(invoice, lines)
             self._emit(invoice, "crm_invoice.created", actor_id, line_item_count=len(lines))
-            self.db.commit()
+            if commit:
+                self.db.commit()
             return invoice
 
     def update(
@@ -745,7 +749,9 @@ class BizeInvoiceService:
         self.db.delete(invoice)
         self.db.commit()
 
-    def approve(self, org_id: UUID, invoice_id: UUID, actor_id: UUID | None) -> tuple[XeroInvoice, dict]:
+    def approve(
+        self, org_id: UUID, invoice_id: UUID, actor_id: UUID | None, *, commit: bool = True
+    ) -> tuple[XeroInvoice, dict]:
         """Number the draft, fix its totals and take its stock, in one transaction (stored as AUTHORISED,
         the status every Sales report counts)."""
         from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
@@ -799,7 +805,8 @@ class BizeInvoiceService:
             self.db.flush()
             summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice)
             self._emit(invoice, "crm_invoice.approved", actor_id, matching=summary)
-            self.db.commit()
+            if commit:
+                self.db.commit()
             return invoice, summary
 
     def void(self, org_id: UUID, invoice_id: UUID, actor_id: UUID | None) -> XeroInvoice:

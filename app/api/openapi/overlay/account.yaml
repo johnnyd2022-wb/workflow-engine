@@ -3,6 +3,42 @@
 # Format and rules: app/api/openapi/overlay.py. Documented operations come first; below the marker are
 # generated one-line summaries that keep tests/openapi/test_coverage.py green until a route is documented.
 operations:
+  billing_get_billing:
+    summary: The organisation's Biz-E plan and the invoices issued to it
+    description: For an administrator. Overdue invoices come first, then the newest.
+    response:
+      description: The plan is null until one is set. Amounts are decimal strings; totals include GST.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [plan, contact, how_to_pay, invoices]
+        properties:
+          plan: {type: [object, "null"], additionalProperties: true}
+          contact: {type: object, additionalProperties: true}
+          how_to_pay: {type: [string, "null"]}
+          invoices: {type: array, items: {type: object, additionalProperties: true}}
+  billing_set_contact:
+    summary: Change who Biz-E's invoices are addressed to
+    request_body:
+      required: true
+      schema:
+        type: object
+        additionalProperties: false
+        required: [name, email]
+        properties:
+          name: {type: string, maxLength: 255}
+          email: {type: string, maxLength: 255, description: Empty to use the first administrator's email.}
+    response:
+      description: The contact as saved.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [contact]
+        properties:
+          contact: {type: object, additionalProperties: true}
+    errors: [400]
+  billing_invoice_pdf:
+    summary: Download one of the organisation's Biz-E invoices as a PDF
   account_closure_passkey_options:
     summary: Start a passkey check before closing the account
     response:

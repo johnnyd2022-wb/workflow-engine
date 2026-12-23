@@ -80,3 +80,28 @@ def erase_closed_accounts() -> None:
             raise click.ClickException(f"Erasing failed for {failed} closed account(s); they stay closing")
     finally:
         db.close()
+
+
+@click.command(name="issue-customer-invoices")
+def issue_customer_invoices() -> None:
+    """Make the invoices Biz-E's customers are due today (BILLING-INVOICES).
+
+    The background worker already does this every hour. Safe to run again: a period is only invoiced once.
+    """
+    from sqlalchemy.orm import configure_mappers
+
+    import app.core.db.models  # noqa: F401 -- every mapper, as the web app has them
+    from app.features.billing.issue import issue_due
+    from app.features.billing.service import issuer_org_id
+
+    configure_mappers()
+    if issuer_org_id() is None:
+        raise click.ClickException("Set [billing] issuer_org_id to Biz-E's own organisation first.")
+    db = db_session()
+    try:
+        result = issue_due(db)
+        click.echo(f"issued {len(result.issued)} invoice(s), failed for {len(result.failed)} organisation(s)")
+        if result.failed:
+            raise click.ClickException("Some invoices were not made; see billing_invoice_failed in the log")
+    finally:
+        db.close()
