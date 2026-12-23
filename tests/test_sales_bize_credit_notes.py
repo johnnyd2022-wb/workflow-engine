@@ -15,10 +15,10 @@ from uuid import UUID, uuid4
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.exc import IntegrityError
 
-from app.core.db import db_session
+from app.core.db import db_session, engine
 from app.core.db.models.entity_event import EntityEvent
 from app.core.db.models.user import UserRole
 from app.features.crm.models.sales_invoice import SalesInvoiceSettings
@@ -327,6 +327,66 @@ def test_drafts_edit_and_delete_and_approved_notes_do_neither(db, shop):
     assert shop.client.delete(f"/api/crm/credit-notes/{draft['id']}").status_code == 409
 
 
+def test_a_save_and_a_read_give_the_same_moment_where_the_database_is_on_nz_time(db, shop):
+    """The page compares ``updated_at`` as text, and production's database runs in NZ time."""
+
+    def nz_time(connection):
+        connection.exec_driver_sql("SET LOCAL TIME ZONE 'Pacific/Auckland'")
+
+    invoice = _sold(shop, quantity=3)
+    event.listen(engine, "begin", nz_time)
+    try:
+        saved = _credit(shop, invoice)
+        url = f"/api/crm/credit-notes/{saved['id']}"
+        assert saved["updated_at"] == shop.client.get(url).get_json()["credit_note"]["updated_at"]
+        edited = shop.client.patch(url, json={"reference": "x"}).get_json()["credit_note"]
+        assert edited["updated_at"] == shop.client.get(url).get_json()["credit_note"]["updated_at"]
+        resp = shop.client.post(f"{url}/approve", json={"shown": {"updated_at": edited["updated_at"]}})
+        assert resp.status_code == 200, resp.get_json()
+    finally:
+        event.remove(engine, "begin", nz_time)
+
+
+def test_approving_is_refused_when_what_was_shown_has_changed(db, shop):
+    """The question was built from the draft and invoice as they were; under the locks they must still be."""
+    invoice = _sold(shop, quantity=3)  # 34.50
+    note = _credit(shop, invoice)
+    url = f"/api/crm/credit-notes/{note['id']}"
+
+    def shown(**changes):
+        now = _invoice(shop, invoice)
+        listed = shop.client.get(url).get_json()["credit_note"]
+        return {
+            "updated_at": listed["updated_at"],
+            "invoice_status": now["status"],
+            "amount_due": now["amount_due"],
+            "gst_registered": True,
+            **changes,
+        }
+
+    def approve(sent, status):
+        resp = shop.client.post(f"{url}/approve", json={"shown": sent})
+        assert resp.status_code == status, resp.get_json()
+        return resp.get_json()
+
+    before = shown()
+    edited = shop.client.patch(url, json={"line_items": [_credit_line(shop, quantity=3)]})
+    assert edited.status_code == 200
+    assert "changed while you were looking" in approve(before, 409)["error"]
+
+    unpaid = shown()
+    paid = shop.client.post(f"/api/crm/invoices/{invoice['id']}/mark-paid", json={"confirm": True})
+    assert paid.status_code == 200
+    approve(unpaid, 409)
+    for wrong in ({"amount_due": 1}, {"gst_registered": False}, {"updated_at": None}, {"invoice_status": "AUTHORISED"}):
+        approve(shown(**wrong), 409)
+    approve({"total": 1}, 400)
+    approve("yes", 400)
+    left = shop.client.get(url).get_json()["credit_note"]
+    assert (left["status"], left["number"]) == ("DRAFT", None), "nothing was approved and no number used"
+    assert approve(shown(), 200)["credit_note"]["number"] == "CN-0001"
+
+
 def test_numbering_is_its_own_gapless_sequence_and_locks_once_used(db, shop):
     first = _sold(shop, quantity=1)
     second = _sold(shop, quantity=1)
@@ -493,16 +553,28 @@ def test_approving_waits_for_invoice_details(db, shop):
 
 
 def test_a_non_gst_org_credits_without_gst(db, shop):
-    invoice = _sold(shop, quantity=3)
-    draft = _credit(shop, invoice, lines=[_credit_line(shop, gst=True)])
     settings = db.query(SalesInvoiceSettings).filter(SalesInvoiceSettings.org_id == shop.org_id).one()
     settings.gst_registered, settings.gst_number = False, None
     db.commit()
+    invoice = _sold(shop, quantity=3)
+    assert (invoice["total_tax"], invoice["total"]) == (0.0, 30.0)
+    draft = _credit(shop, invoice, lines=[_credit_line(shop, gst=True)])
     note = _approve(shop, draft)
     assert (note["total_tax"], note["total"], note["line_items"][0]["tax_type"]) == (0.0, 10.0, "NONE")
 
 
 # --- tenancy and permissions --------------------------------------------------------------------
+
+
+def test_the_gst_choice_is_told_apart_from_the_gst_charged(db, shop):
+    """An invoice issued without a GST registration charges none back, but the choice made is kept."""
+    settings = db.query(SalesInvoiceSettings).filter(SalesInvoiceSettings.org_id == shop.org_id).one()
+    settings.gst_registered = False
+    db.commit()
+    invoice = _sold(shop)
+    lines = [_credit_line(shop, gst=True), {"description": "Freight", "quantity": 1, "unit_amount": "2", "gst": False}]
+    note = _credit(shop, invoice, lines)
+    assert [(ln["tax_type"], ln["gst"]) for ln in note["line_items"]] == [("NONE", True), ("NONE", False)]
 
 
 def test_another_org_gets_404_for_every_credit_note_action(db, shop, flask_app):  # noqa: F811
@@ -582,6 +654,15 @@ def test_recording_sales_drafts_credit_notes_and_approving_needs_invoice_approve
     drafted = _credit(shop, invoice, client=recorder)
     assert recorder.patch(base, json={"reference": "checked"}).status_code == 200
     assert recorder.post(f"{base}/approve").status_code == 403
+    for client, record, approve in (
+        (viewer, "false", "false"),
+        (recorder, "true", "false"),
+        (shop.client, "true", "true"),
+    ):
+        for page in ("/crm/invoices", f"/crm/customers/{shop.contact.id}"):
+            html = client.get(page).get_data(as_text=True)
+            sheet = html[html.index("data-credit-sheet") :][:200]
+            assert f'data-can-record="{record}"' in sheet and f'data-can-approve="{approve}"' in sheet, page
     seller = user_client(db, flask_app, shop.org, role=UserRole.SALES)
     _approve(shop, note, client=seller)
     assert recorder.post(f"{base}/void").status_code == 403, "voiding needs invoice approve, as for an invoice"

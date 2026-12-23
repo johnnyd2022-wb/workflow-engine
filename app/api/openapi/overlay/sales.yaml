@@ -198,6 +198,7 @@ schemas:
       source: {type: string, enum: [xero, bize]}
       xero_credit_note_id: {type: string, description: "Its permanent key, bize:<id> for a Biz-E credit note."}
       number: {type: [string, "null"], description: "Given at approval, such as CN-0001; null on a draft."}
+      updated_at: {type: [string, "null"], description: "Changes whenever the credit note does."}
       status: {type: string, enum: [DRAFT, AUTHORISED, PAID, VOIDED, DELETED]}
       date: {type: [string, "null"]}
       reference: {type: [string, "null"]}
@@ -222,6 +223,7 @@ schemas:
             line_amount: {type: [number, "null"], description: "Ex GST."}
             tax_type: {type: [string, "null"], description: "GST15 adds 15% GST; NONE adds none."}
             tax_amount: {type: [number, "null"]}
+            gst: {type: boolean, description: "Whether the line was set to add GST. Approving applies it if the business is registered then."}
             product_mapping_id: {type: [string, "null"], description: "The product credited (a return may follow); null for an amount-only adjustment."}
   BizeCreditNoteWrite:
     type: object
@@ -996,7 +998,21 @@ operations:
       off revenue, it comes off the invoice's amount due, and its product lines wait in pending returns. It
       moves no stock; recording the return does. Needs the sales.invoice.approve permission and invoice
       settings ready to approve (409), and must still fit the invoice's limits (400). Send an Idempotency-Key
-      header.
+      header. Optionally send `shown`, what the person was looking at when they agreed; if any value in it is
+      no longer true, nothing is approved (409).
+    request_body:
+      required: false
+      schema:
+        type: object
+        properties:
+          shown:
+            type: object
+            additionalProperties: false
+            properties:
+              updated_at: {type: string, description: "The draft's `updated_at`."}
+              invoice_status: {type: string}
+              amount_due: {type: number, description: "The invoice's amount due."}
+              gst_registered: {type: boolean, description: "Whether the invoice was issued under a GST registration."}
     errors: [400, 404, 409]
     response:
       description: The approved credit note.

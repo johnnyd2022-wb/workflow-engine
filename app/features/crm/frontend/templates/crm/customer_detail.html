@@ -10,6 +10,7 @@
 
 {% block content %}
 <script src="{{ url_for('crm.serve_crm_js', filename='invoice-sheet.js') }}" defer data-alpine-component="crmInvoiceSheet"></script>
+<script src="{{ url_for('crm.serve_crm_js', filename='credit-note-sheet.js') }}" defer data-alpine-component="crmCreditNoteSheet"></script>
 <script src="{{ url_for('crm.serve_crm_js', filename='customer-detail.js') }}" defer data-alpine-component="crmCustomerDetail"></script>
 <link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='invoices.css') }}">
 <link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='customer-detail.css') }}">
@@ -563,6 +564,7 @@
 
   {# An invoice issued in Biz-E: written, approved and paid in the shared sheet. #}
   {% with invoice_customer_id = contact_id %}{% include "crm/_invoice_sheet.html" %}{% endwith %}
+  {% include "crm/_credit_note_sheet.html" %}
 
   {% if xero_connected %}
   {# New invoice in Xero: a bottom sheet. The body scrolls; the total and Save draft stay in the footer.

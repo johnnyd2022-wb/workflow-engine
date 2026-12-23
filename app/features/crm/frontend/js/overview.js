@@ -170,6 +170,11 @@ function crmOverview() {
       } finally {
         this.pendingReturnsLoading = false;
       }
+      // Linked to from an approved credit note; the section is hidden until it has something to show.
+      const linked = '#sales-returns-pending-title';
+      if (reset && window.location.hash === linked && this.pendingReturns.length) {
+        this.$nextTick(() => document.querySelector(linked)?.scrollIntoView({ block: 'start' }));
+      }
     },
 
     // GL-P01b: what physically came back. Only this moves stock; the credit note never does.

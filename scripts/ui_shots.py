@@ -2613,13 +2613,31 @@ def _seed_customer_invoices(db, org_id, inv) -> None:
 
 
 def _seed_bize_invoices(db, org_id, inv) -> None:
-    """A business that invoices from Biz-E: its details, what it sells, and an invoice in every state."""
+    """A business that invoices from Biz-E: its details, what it sells, an invoice in every state, and
+    credit notes (one approved, one draft) against the overdue one."""
+    from app.features.crm.models.product_mapping import ProductMapping
     from app.features.crm.models.sales_invoice_item import SalesInvoiceItem
     from app.features.crm.models.xero_contact import XeroContact
     from app.features.crm.sales_calendar import sales_today
+    from app.features.crm.services.bize_credit_notes import BizeCreditNoteService
     from app.features.crm.services.bize_invoices import BizeInvoiceService
+    from tests.product_outputs import output_for
 
     service = BizeInvoiceService(db)
+    # One product with stock, so its sales take some and a credit of it asks what came back.
+    gin = "Pink gin 700ml"
+    gin_output = output_for(db, org_id, gin)
+    inv.create_inventory_item(
+        org_id, name=gin, quantity="200", unit="units", inventory_type="final_product", source_output_id=gin_output
+    )
+    mapping = ProductMapping(
+        org_id=org_id,
+        biz_e_product_name=gin,
+        biz_e_source_output_id=gin_output,
+        xero_description_pattern=gin,
+        match_type="exact",
+    )
+    db.add(mapping)
     service.update_settings(
         org_id,
         {
@@ -2655,7 +2673,16 @@ def _seed_bize_invoices(db, org_id, inv) -> None:
 
     def make(contact, days_ago, lines, reference=None):
         raised = today - timedelta(days=days_ago)
-        rows = [{"description": d, "quantity": q, "unit_amount": u, "gst": True} for d, q, u in lines]
+        rows = [
+            {
+                "description": d,
+                "quantity": q,
+                "unit_amount": u,
+                "gst": True,
+                "product_mapping_id": str(mapping.id) if d == gin else None,
+            }
+            for d, q, u in lines
+        ]
         data = {"invoice_date": raised.isoformat(), "reference": reference, "line_items": rows}
         return service.create_draft(org_id, contact.id, data, None).id
 
@@ -2664,6 +2691,12 @@ def _seed_bize_invoices(db, org_id, inv) -> None:
     service.mark_paid(org_id, paid, {"confirm": True, "paid_on": (today - timedelta(days=20)).isoformat()}, None)
     overdue = make(contacts[2], 30, [("Pink gin 700ml", 48, 58), ("Pink gin 200ml", 24, 21.75)], "NFW-2026-000318")
     service.approve(org_id, overdue, None)
+    credits = BizeCreditNoteService(db)
+    broken = {"product_mapping_id": str(mapping.id), "quantity": 2, "unit_amount": 58}
+    note = credits.create_draft(org_id, overdue, {"reference": "Broken in transit", "line_items": [broken]}, None)
+    credits.approve(org_id, note.id, None)
+    discount = {"description": "Late delivery discount", "quantity": 1, "unit_amount": 40}
+    credits.create_draft(org_id, overdue, {"line_items": [discount]}, None)
     waiting = make(contacts[1], 3, [("Distillery tour", 8, 35)])
     service.approve(org_id, waiting, None)
     void = make(contacts[3], 9, [("Pink gin 200ml", 6, 24)])

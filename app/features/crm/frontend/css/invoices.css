@@ -15,6 +15,7 @@
 #page-content .iv-problem { color: #b42318; font-size: 14px; }
 [data-spa-theme="dark"] #page-content .iv-problem { color: #fda29b; }
 #page-content .iv-alert { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding: 12px 14px; border-radius: 12px; background: var(--ui-surface-subtle, #f1f5f9); color: var(--ui-text, #172033); font-size: 14px; line-height: 1.5; }
+#page-content .iv-alert a:not(.crm-btn) { color: var(--ui-accent-strong, #0f766e); font-weight: 600; }
 #page-content .iv-alert > span:first-child { flex: 1 1 14rem; }
 #page-content .iv-alert--good { background: rgb(34 197 94 / 12%); }
 #page-content .iv-alert--warn { background: rgb(245 158 11 / 13%); }
@@ -101,6 +102,18 @@
 #page-content .iv-choice input { margin-top: 3px; }
 #page-content .iv-choice span { display: grid; gap: 2px; font-size: 14px; }
 #page-content .iv-choice small { color: var(--ui-text-muted, #64748b); font-size: 13px; }
+#page-content .iv-credits { display: grid; gap: 10px; }
+#page-content .iv-results .iv-credits__open { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 14px; }
+#page-content .iv-credits__open > span:first-child { display: grid; gap: 2px; font-weight: 600; }
+#page-content .iv-credits__open small { font-weight: 400; }
+#page-content .iv-credits__open strong { font-variant-numeric: tabular-nums; }
+#page-content .iv-credit-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; }
+#page-content .iv-credit-rows { border-bottom: 1px solid var(--ui-border, #e2e8f0); }
+#page-content .iv-credit-rows li { display: grid; grid-template-columns: minmax(0, 1fr) 6.5rem; align-items: center; gap: 16px; padding: 12px 0; border-top: 1px solid var(--ui-border, #e2e8f0); }
+#page-content .iv-credit-rows__what { display: grid; gap: 3px; min-width: 0; font-size: 15px; }
+#page-content .iv-credit-rows__what strong { font-weight: 600; overflow-wrap: anywhere; }
+#page-content .iv-credit-rows__what small { color: var(--ui-text-muted, #64748b); font-size: 13px; }
+#page-content .iv-credit-rows input { width: 100%; min-height: 44px; }
 #page-content .iv-edit-lines { display: grid; gap: 12px; }
 #page-content .iv-edit-line { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 16px; border: 1px solid var(--ui-border, #e2e8f0); border-radius: 14px; }
 #page-content :is(.iv-edit-line__item, .iv-edit-line__desc, .iv-last-price, .iv-edit-line__foot) { grid-column: 1 / -1; }

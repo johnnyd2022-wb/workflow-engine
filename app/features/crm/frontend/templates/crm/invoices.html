@@ -3,6 +3,7 @@
 {% block body_class %}crm-page{% endblock %}
 {% block content %}
 <script src="{{ url_for('crm.serve_crm_js', filename='invoice-sheet.js') }}" defer data-alpine-component="crmInvoiceSheet"></script>
+<script src="{{ url_for('crm.serve_crm_js', filename='credit-note-sheet.js') }}" defer data-alpine-component="crmCreditNoteSheet"></script>
 <script src="{{ url_for('crm.serve_crm_js', filename='invoices.js') }}" defer data-alpine-component="crmInvoices"></script>
 <link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='invoices.css') }}">
 <div class="max-content crm-root workspace-overview iv-page" x-data="crmInvoices()" @crm-invoice-changed.window="load()" @xero-synced.window="load()">
@@ -63,6 +64,7 @@
   </section>
 
   {% include "crm/_invoice_sheet.html" %}
+  {% include "crm/_credit_note_sheet.html" %}
 </div>
 {# Linking a Biz-E customer to its Xero contact, when an invoice for them goes to Xero (SALES-NX-IDENTITY). #}
 {% if xero_connected %}{% include "crm/_customer_link_sheet.html" ignore missing %}{% endif %}

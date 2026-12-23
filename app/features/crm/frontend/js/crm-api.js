@@ -148,6 +148,19 @@ window.CRMAPI = (function () {
   async function invoiceAction(invoiceId, action, data, idempotencyKey) {
     return request(`/invoices/${invoiceId}/${action}`, { method: 'POST', body: data || {}, headers: { 'Idempotency-Key': idempotencyKey } });
   }
+  // Credit notes against a Biz-E invoice. action: 'approve' or 'void'
+  async function getInvoiceCreditNotes(invoiceId) { return request(`/invoices/${invoiceId}/credit-notes`); }
+  async function createCreditNote(invoiceId, data, idempotencyKey) {
+    return request(`/invoices/${invoiceId}/credit-notes`, { method: 'POST', body: data, headers: { 'Idempotency-Key': idempotencyKey } });
+  }
+  async function updateCreditNote(noteId, data, idempotencyKey) {
+    return request(`/credit-notes/${noteId}`, { method: 'PATCH', body: data, headers: { 'Idempotency-Key': idempotencyKey } });
+  }
+  async function deleteCreditNote(noteId) { return request(`/credit-notes/${noteId}`, { method: 'DELETE' }); }
+  // `data` can carry {shown}: what the approve question was built from, refused (409) if it has changed.
+  async function creditNoteAction(noteId, action, idempotencyKey, data = {}) {
+    return request(`/credit-notes/${noteId}/${action}`, { method: 'POST', body: data, headers: { 'Idempotency-Key': idempotencyKey } });
+  }
   async function getInvoiceDestination(customerId) {
     return request(`/invoice-destination${customerId ? '?customer_id=' + encodeURIComponent(customerId) : ''}`);
   }
@@ -269,6 +282,7 @@ window.CRMAPI = (function () {
     getXeroStatus, getXeroAuthUrl, triggerSync, disconnectXero,
     getCustomers, getCustomer, createCustomer, importCustomers, updateCustomer, setCustomerXeroSync, retryCustomerXeroSync, getContactSyncSettings, updateContactSyncSettings, getCustomerInvoices, getOrgInvoices, getCustomerLineItemOptions, getOrgLineItemOptions, getCustomerLineItemPricing, getCustomerInvoiceDefaults, getCustomerAnalytics, createCustomerInvoice, getInvoiceViewUrl, invoicePdfUrl,
     searchInvoices, getInvoice, updateInvoice, deleteInvoice, invoiceAction, getInvoiceDestination, setInvoiceDestination,
+    getInvoiceCreditNotes, createCreditNote, updateCreditNote, deleteCreditNote, creditNoteAction,
     getInvoiceSettings, updateInvoiceSettings, uploadInvoiceLogo, deleteInvoiceLogo,
     createNote, updateNote, deleteNote,
     getTasks, createTask, updateTask, deleteTask, getTaskLanes, createTaskLane, updateTaskLane, reorderTaskLanes, deleteTaskLane, assignTaskLane,

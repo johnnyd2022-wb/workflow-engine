@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import UTC, date, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -59,10 +59,12 @@ from app.features.crm.services.bize_invoices import (
     _decimal,
     _text,
     _uuid,
+    issued_gst_registration,
     line_amounts,
     money,
 )
 from app.features.crm.services.sale_overlaps import SaleOverlapService
+from app.features.crm.services.shown import require_as_shown
 from app.observability import get_logger, start_span
 
 logger = get_logger(__name__)
@@ -117,7 +119,7 @@ class _CreditLine:
     unit_amount: Decimal
     tax_type: str
     product_mapping_id: UUID | None
-    gst: bool = False  # what was chosen; ``tax_type`` is what the org's GST registration allows
+    gst: bool = False  # what was chosen; ``tax_type`` is what the invoice's GST registration allows
 
 
 GST_CHOICES = "gst_chosen"  # raw_fields key: {line_key: bool}, the GST each line was asked for
@@ -183,6 +185,16 @@ class BizeCreditNoteService:
         if lock:
             query = query.with_for_update().populate_existing()
         return query.one_or_none()
+
+    def _charged_gst(self, invoice: XeroInvoice) -> bool:
+        """Whether this invoice was issued under a GST registration (wb SALES-NX-CREDIT-GST). A credit
+        gives back GST exactly when its invoice could charge it, whatever the settings say now."""
+        lines = (
+            self.db.query(XeroInvoiceLineItem)
+            .filter(XeroInvoiceLineItem.org_id == invoice.org_id, XeroInvoiceLineItem.invoice_id == invoice.id)
+            .all()
+        )
+        return issued_gst_registration(invoice, lines, self._settings(invoice.org_id))[0]
 
     @staticmethod
     def _creditable(invoice: XeroInvoice) -> None:
@@ -256,8 +268,7 @@ class BizeCreditNoteService:
             raise InvoiceError("At least one line item is required")
         if len(rows) > MAX_LINES:
             raise InvoiceError(f"A credit note can have at most {MAX_LINES} lines")
-        settings = self._settings(invoice.org_id)
-        registered = None if settings is None else settings.gst_registered
+        registered = self._charged_gst(invoice)
         products = self._invoice_products(invoice)
         out: list[_CreditLine] = []
         for idx, row in enumerate(rows):
@@ -293,7 +304,7 @@ class BizeCreditNoteService:
                 gst = product[2] != NO_GST if product is not None else True
             if not isinstance(gst, bool):
                 raise InvoiceError(f"line_items[{idx}].gst must be true or false")
-            tax_type = GST if gst and registered is not False else NO_GST  # F3
+            tax_type = GST if gst and registered else NO_GST  # F3
             if sum(line_amounts(quantity, unit_amount, GST)) > MAX_LINE_TOTAL:
                 raise InvoiceError(f"line_items[{idx}]: quantity times unit price is too large")
             out.append(_CreditLine(description, quantity, unit_amount, tax_type, mapping_id, gst))
@@ -383,8 +394,8 @@ class BizeCreditNoteService:
                 )
             )
         self.db.flush()
-        # The choice is kept apart from the tax worked out now: approving re-applies it to the GST
-        # registration as it is then, so a choice made while unregistered isn't lost (!852 review).
+        # The choice is kept apart from the tax worked out now, and approving applies it again
+        # (!852 review).
         note.raw_fields = {**(note.raw_fields or {}), GST_CHOICES: chosen}
         self._set_totals(note)
 
@@ -533,10 +544,11 @@ class BizeCreditNoteService:
         self.db.delete(note)
         self.db.commit()
 
-    def approve(self, org_id: UUID, note_id: UUID, actor_id: UUID | None) -> XeroCreditNote:
+    def approve(self, org_id: UUID, note_id: UUID, actor_id: UUID | None, *, shown: Any = None) -> XeroCreditNote:
         """Number the draft from the credit-note sequence and make it count, in one transaction. The
         invoice row is locked first (as an invoice edit or void locks it), so two approvals can't both
-        fit under the invoice's limit, and an invoice edit can't slip between."""
+        fit under the invoice's limit, and an invoice edit can't slip between. ``shown`` is what the
+        person was looking at when they said yes (``shown.py``); if any of it has changed, nothing happens."""
         with start_span("crm.bize_credit_note.approve", attributes={"org_id": str(org_id)}):
             # Look first without locking, so another org's id answers 404 without waiting.
             unlocked = self._note(org_id, note_id)
@@ -553,6 +565,19 @@ class BizeCreditNoteService:
                 or (settings.gst_registered and not (settings.gst_number or "").strip())
             ):
                 raise InvoiceConflictError("Set up invoice details first")
+            # A credit follows the registration its invoice was issued under, so that is what was shown.
+            registered = self._charged_gst(invoice)
+            require_as_shown(
+                shown,
+                {
+                    "updated_at": note.updated_at,
+                    "invoice_status": invoice.status,
+                    "amount_due": money(Decimal(str(invoice.amount_due or 0))),
+                    "gst_registered": registered,
+                },
+                "This credit note or its invoice changed while you were looking at it, so nothing was "
+                "approved. Check it, then approve again.",
+            )
             rows = self.lines(org_id, note.id)
             if not rows:
                 raise InvoiceError("At least one line item is required")
@@ -565,14 +590,14 @@ class BizeCreditNoteService:
                     + "; ".join(stale)
                     + ". Edit the draft and save it again, then approve."
                 )
-            # Freeze totals against the settings as they are now (F3: no GST unless registered),
-            # applying each line's own GST choice, which a change of registration never erased.
+            # Freeze totals against the registration the invoice was issued under (F3: no GST unless
+            # registered then), applying each line's own GST choice.
             chosen = (note.raw_fields or {}).get(GST_CHOICES) or {}
             for row in rows:
                 wanted = chosen.get(row.line_key)
                 if wanted is None:
                     wanted = (row.tax_type or NO_GST) != NO_GST
-                row.tax_type = GST if wanted and settings.gst_registered else NO_GST
+                row.tax_type = GST if wanted and registered else NO_GST
                 amount, tax = line_amounts(
                     Decimal(str(row.quantity)), Decimal(str(row.unit_amount)), row.tax_type or NO_GST
                 )
@@ -656,6 +681,7 @@ class BizeCreditNoteService:
 def serialise_credit_note(db: Session, note: XeroCreditNote) -> dict:
     rows = BizeCreditNoteService(db).lines(note.org_id, note.id)
     raw = note.raw_fields or {}
+    chosen = raw.get(GST_CHOICES) or {}
 
     def num(value):
         return float(value) if value is not None else None
@@ -677,6 +703,8 @@ def serialise_credit_note(db: Session, note: XeroCreditNote) -> dict:
         "total": num(note.total),
         "authorised_at": note.authorised_at.isoformat() if note.authorised_at else None,
         "voided_at": note.voided_at.isoformat() if note.voided_at else None,
+        # Always UTC: a page compares it as text, and a row just written and one read back can differ in zone.
+        "updated_at": note.updated_at.astimezone(UTC).isoformat() if note.updated_at else None,
         "line_items": [
             {
                 "id": str(r.id),
@@ -686,6 +714,8 @@ def serialise_credit_note(db: Session, note: XeroCreditNote) -> dict:
                 "line_amount": num(r.line_amount),
                 "tax_type": r.tax_type,
                 "tax_amount": num(r.tax_amount),
+                # The choice made for the line, which outlives a change of GST registration.
+                "gst": bool(chosen.get(r.line_key, (r.tax_type or NO_GST) != NO_GST)),
                 "product_mapping_id": str(r.product_mapping_id) if r.product_mapping_id else None,
             }
             for r in rows

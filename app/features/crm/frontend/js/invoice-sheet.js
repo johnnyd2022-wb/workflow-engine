@@ -34,6 +34,14 @@ function invoiceStatusClass(inv, today) {
   }[invoiceStatusWords(inv, today)] || 'crm-badge--draft';
 }
 
+function creditStatusWords(credit) {
+  return { DRAFT: 'Draft', AUTHORISED: 'Approved', PAID: 'Approved', VOIDED: 'Void' }[credit?.status] || credit?.status || '';
+}
+
+function creditStatusClass(credit) {
+  return { DRAFT: 'crm-badge--draft', AUTHORISED: 'crm-badge--paid', PAID: 'crm-badge--paid' }[credit?.status] || 'crm-badge--archived';
+}
+
 // The date where the person is. toISOString() is UTC, which is yesterday on a New Zealand morning.
 function invoiceToday() {
   const now = new Date();
@@ -114,6 +122,8 @@ function crmInvoiceSheet() {
     stockNote: '',
     saving: false,
     invoice: null,         // the invoice being seen or edited; null for a new one
+    credits: [],           // credit notes against it
+    creditsError: '',
     confirming: '',        // '', 'approve', 'mark-paid', 'void' or 'delete'
     paidOn: '',
     destination: {},
@@ -191,6 +201,7 @@ function crmInvoiceSheet() {
           const settings = await CRMAPI.getInvoiceSettings();
           if (turn === openTurn) this.settings = settings.settings || {};
         }
+        await this.loadCredits();
       } catch (e) {
         if (turn === openTurn) this.loadError = e.message || 'This invoice could not load.';
       } finally {
@@ -206,7 +217,7 @@ function crmInvoiceSheet() {
       openedAs = '';
       Object.assign(this, {
         mode, loading: true, loadError: '', error: '', notice: '', stockNote: '', saving: false, invoice: null,
-        confirming: '', destination: {}, where: '', linkMessage: '', dueTyped: false,
+        credits: [], creditsError: '', confirming: '', destination: {}, where: '', linkMessage: '', dueTyped: false,
       });
       this.resetCustomerSearch();
       return openTurn;
@@ -238,10 +249,10 @@ function crmInvoiceSheet() {
       if (openedFrom?.isConnected) openedFrom.focus({ preventScroll: true });
     },
 
-    // Another sheet can be open on top of this one (linking a customer to Xero): Escape is that one's.
+    // Another sheet can be open on top of this one (a credit note, linking a customer to Xero): Escape is that one's.
     onEscape() {
-      const at = document.activeElement;
-      if (!this.isOpen || (at && at !== document.body && !root.contains(at))) return;
+      const onTop = [...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].some((d) => !root.contains(d) && d.getClientRects().length > 0);
+      if (!this.isOpen || onTop) return;
       if (this.confirming) { if (!this.saving) this.confirming = ''; return; }
       this.close();
     },
@@ -284,6 +295,46 @@ function crmInvoiceSheet() {
     lineTax(line) { return Number(line.tax_amount) > 0 ? ' + GST' : ' · No GST'; },
     lineSummary(line) {
       return `${this.quantity(line.quantity)} × ${this.money(line.unit_amount, this.invoice?.currency_code)}${line.item_code ? ' · ' + line.item_code : ''}${this.lineTax(line)}`;
+    },
+
+    // ── credit notes ─────────────────────────────────────────────
+    get canCredit() { return this.isBize && ['AUTHORISED', 'PAID'].includes(this.invoice.status) && this.canRecord; },
+    creditWords(credit) { return creditStatusWords(credit); },
+    creditClass(credit) { return creditStatusClass(credit); },
+
+    async loadCredits() {
+      const turn = openTurn;
+      if (!this.isBize || this.invoice.status === 'DRAFT') return;
+      this.creditsError = '';
+      try {
+        const data = await CRMAPI.getInvoiceCreditNotes(this.invoice.id);
+        if (turn === openTurn) this.credits = data.credit_notes || [];
+      } catch (_) {
+        if (turn === openTurn) this.creditsError = 'Credit notes could not load.';
+      }
+    },
+
+    openCredit(credit) {
+      window.dispatchEvent(new CustomEvent('crm-credit-open', {
+        detail: { invoice: this.invoice, credits: this.credits, settings: this.settings, credit },
+      }));
+    },
+
+    // A credit note was saved, approved, voided or deleted: what is owed here follows.
+    async afterCredit(detail) {
+      if (!this.invoice || detail?.invoice_id !== this.invoice.id) return;
+      const turn = openTurn;
+      this.notice = '';
+      this.changed();
+      try {
+        const data = await CRMAPI.getInvoice(this.invoice.id);
+        if (turn !== openTurn) return;
+        this.invoice = data.invoice;
+        await this.loadCredits();
+        window.dispatchEvent(new CustomEvent('crm-invoice-reloaded', { detail: { invoice: this.invoice, credits: this.credits } }));
+      } catch (e) {
+        if (turn === openTurn) this.error = e.message || 'The invoice could not reload.';
+      }
     },
 
     // ── confirmations ────────────────────────────────────────────
