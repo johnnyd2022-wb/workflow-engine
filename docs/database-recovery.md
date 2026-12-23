@@ -74,6 +74,34 @@ and record the operator/date. This proves archive restoration, not full applicat
 recovery or external integrations. Before go-live, rehearse the actual production
 backup and record the application recovery procedure and time budget too.
 
+## Uploaded files
+
+Files people upload are not in the database. They are on three Docker volumes, and
+`scripts/prod_backup.sh` archives all three after each dump. The two files are a pair and share a
+name: `workflow-engine-prod-<time>.dump` and `workflow-engine-prod-<time>.files.tar.gz`.
+
+Each run unpacks the archive and looks in it for every file the restored copy of the database
+lists, by path, size and checksum. The log says `Pair verified` when all are there. If not, it says
+`PROBLEM`, names each file and the run fails, with that day's pair saved and the older ones kept.
+Process documents have no checksum on record, so only their path and size are checked.
+
+| Folder in the archive | Volume | Holds |
+|---|---|---|
+| `evidence` | `workflow-engine-prod-evidence` | NP3 evidence |
+| `process_docs` | `workflow-engine-prod-process-docs` | process documents |
+| `admin_documents` | `workflow-engine-admin-documents` | the staff admin site's documents |
+
+To bring one back, restore it into a new, empty volume and look at it before using it:
+
+```bash
+docker volume create restored-evidence
+docker run --rm -i --network none -v restored-evidence:/restore --entrypoint tar postgres:16 \
+  -C /restore --numeric-owner --strip-components=2 -xzf - ./evidence < ARCHIVE.tar.gz
+```
+
+Always use the archive from the same pair as the dump you restore. Putting files back into
+production's own volume is an operator's decision, like any production restore.
+
 ## Current evidence and remaining go-live work
 
 A rehearsal of the disposable synthetic source-to-sale scenario database was performed
