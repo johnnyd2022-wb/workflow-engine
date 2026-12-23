@@ -132,29 +132,46 @@ def stopped_by_main(pipeline: int) -> dict | None:
     return blocking[0] if [job["name"] for job in blocking] == ["main_green"] else None
 
 
-def rerun_if_stopped(request: dict, since: str, dry: bool) -> None:
-    run = glab(f"merge_requests/{request['iid']}").get("head_pipeline") or {}
-    if run.get("status") != "failed" or run["sha"] != request["sha"]:
-        return
-    gate = stopped_by_main(run["id"])
+OPEN_REQUESTS = """{ project(fullPath: "whistlebird/workflow-engine") {
+  mergeRequests(state: opened, first: 100) { nodes { iid draft diffHeadSha headPipeline { id sha status } } } } }"""
+
+
+def failed_requests() -> list[tuple[str, int]]:
+    """(merge request, pipeline) for each one whose newest pipeline failed. One question for all of them:
+    GitLab allows 100 requests a minute, and main_green in every pipeline needs some of those."""
+    command = ["glab", "api", "graphql", "-f", f"query={OPEN_REQUESTS}"]
+    answer = json.loads(subprocess.run(command, capture_output=True, text=True, timeout=40, check=True).stdout)
+    return [
+        (request["iid"], int(run["id"].rsplit("/", 1)[1]))
+        for request in answer["data"]["project"]["mergeRequests"]["nodes"]
+        if not request["draft"]
+        and (run := request["headPipeline"])
+        and run["status"] == "FAILED"
+        and run["sha"] == request["diffHeadSha"]
+    ]
+
+
+def rerun_if_stopped(request: str, pipeline: int, since: str, dry: bool) -> None:
+    gate = stopped_by_main(pipeline)
     # Only a verdict from before the repair, so a gate that still says no is not rerun every two minutes.
     if gate is None or datetime.fromisoformat(gate["finished_at"]) >= datetime.fromisoformat(since):
         return
     if not dry:
         glab(f"pipelines/{gate['pipeline']['id']}/retry", method="POST")
-    print(f"{'would rerun' if dry else 'rerun'} !{request['iid']} ({request['sha'][:8]}): main is repaired")
+    print(f"{'would rerun' if dry else 'rerun'} !{request}: main is repaired")
 
 
 def rerun_stopped(dry: bool) -> None:
     """Rerun each merge request whose newest pipeline failed only because main was red when it started."""
-    since = repaired_at()
+    failed = failed_requests()
+    since = repaired_at() if failed else None
     if since is None:
         return
-    for request in glab("merge_requests?state=opened&wip=no&per_page=100"):
+    for request, pipeline in failed:
         try:
-            rerun_if_stopped(request, since, dry)
+            rerun_if_stopped(request, pipeline, since, dry)
         except subprocess.SubprocessError as error:  # GitLab refused or is slow: the others still get their turn
-            print(f"could not rerun !{request['iid']}: {type(error).__name__}")
+            print(f"could not rerun !{request}: {type(error).__name__}")
 
 
 def main(argv: list[str]) -> int:

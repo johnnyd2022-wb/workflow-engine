@@ -25,6 +25,7 @@ import os
 import re
 import ssl
 import sys
+import time
 from http.client import HTTPSConnection
 from urllib.parse import quote, urlsplit
 
@@ -38,8 +39,17 @@ MAX_WALK = 10
 MAX_COMMITS = 60
 
 
+# GitLab allows 100 requests a minute. Many merge requests rerun together after a repair, and a refused request
+# must not be read as a red main.
+WAITS = (15, 30, 45)
+
+
 class GateError(Exception):
     pass
+
+
+class BusyError(GateError):
+    """GitLab refused or failed this time; asking again may work."""
 
 
 def _repairs_main() -> bool:
@@ -53,6 +63,8 @@ def _commit(server_host, port, base_path, project_id, ref, job_token) -> dict:
     try:
         connection.request("GET", path, headers={"JOB-TOKEN": job_token})
         response = connection.getresponse()
+        if response.status == 429 or response.status >= 500:
+            raise BusyError(f"HTTP {response.status}")
         if response.status != 200:
             raise GateError(f"HTTP {response.status}")
         return json.load(response)
@@ -60,6 +72,16 @@ def _commit(server_host, port, base_path, project_id, ref, job_token) -> dict:
         raise GateError(str(exc)) from exc
     finally:
         connection.close()
+
+
+def _commit_when_free(*where) -> dict:
+    for wait in WAITS:
+        try:
+            return _commit(*where)
+        except BusyError as exc:
+            print(f"GitLab is busy ({exc}); asking again in {wait} seconds.")
+            time.sleep(wait)
+    return _commit(*where)
 
 
 def _blocked(target: str) -> int:
@@ -98,7 +120,7 @@ def main() -> int:
     newer_to_come = False
     for step in range(MAX_COMMITS):
         try:
-            commit = _commit(server_host, parsed.port, base_path, project_id, ref, job_token)
+            commit = _commit_when_free(server_host, parsed.port, base_path, project_id, ref, job_token)
         except GateError as exc:
             print(f"Could not inspect {target} pipeline: {exc}", file=sys.stderr)
             return 1

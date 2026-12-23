@@ -41,12 +41,6 @@ class GitLab:
                 "parent_ids": [f"main~{i + 1}"],
                 "committed_date": "2026-12-23T13:00:00+13:00",
             }
-        if path.startswith("merge_requests?"):
-            assert "state=opened" in path and "wip=no" in path
-            return [{"iid": iid, "sha": f"mr{iid}"} for iid in self.requests]
-        if path.startswith("merge_requests/"):
-            iid = int(path.split("/")[1])
-            return {"head_pipeline": {"id": iid, "sha": f"mr{iid}", "status": "failed"}}
         if (found := re.match(r"pipelines/(\d+)", path)) and int(found[1]) >= 100:
             number = int(found[1])
             if path.endswith("/retry"):
@@ -105,6 +99,7 @@ def gitlab(monkeypatch):
     def start(*statuses):
         fake = GitLab(*statuses)
         monkeypatch.setattr(queue, "glab", fake)
+        monkeypatch.setattr(queue, "failed_requests", lambda: [(str(iid), iid) for iid in fake.requests])
         return fake
 
     return start
@@ -266,6 +261,25 @@ def test_one_refused_rerun_does_not_stop_the_others(gitlab, capsys):
     fake.requests, fake.failed, fake.refused = [201, 202, 203], dict.fromkeys([201, 202, 203], STOPPED), {201}
     assert queue.main([]) == 0
     assert fake.rerun == [202, 203] and "could not rerun !201" in capsys.readouterr().out
+
+
+def test_only_ready_merge_requests_whose_newest_pipeline_failed_are_looked_at(monkeypatch):
+    def request(iid, status="FAILED", sha="new", draft=False):
+        run = {"id": f"gid://gitlab/Ci::Pipeline/{iid}0", "sha": sha, "status": status} if status else None
+        return {"iid": str(iid), "draft": draft, "diffHeadSha": "new", "headPipeline": run}
+
+    nodes = [request(1), request(2, "SUCCESS"), request(3, sha="old"), request(4, draft=True), request(5, None)]
+    asked = []
+
+    def answer(command, **_):
+        asked.append(command)
+        return subprocess.CompletedProcess(
+            command, 0, queue.json.dumps({"data": {"project": {"mergeRequests": {"nodes": nodes}}}})
+        )
+
+    monkeypatch.setattr(queue.subprocess, "run", answer)
+    assert queue.failed_requests() == [("1", 10)]
+    assert len(asked) == 1 and asked[0][:3] == ["glab", "api", "graphql"]
 
 
 def test_glab_sends_the_method(monkeypatch):
