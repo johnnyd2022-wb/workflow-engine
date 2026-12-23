@@ -140,17 +140,25 @@ def ready_dates(db, org_id: UUID, items) -> dict:
     }
 
 
-def _lots(db, org_id, rule, filters, as_of, owner_id, still_counting):
+def _lots(db, org_id, rule, filters, as_of, owner_id, still_counting, order_goods):
     query = db.query(InventoryItem).filter(InventoryItem.org_id == org_id, InventoryItem.quantity > 0, *filters)
     if rule == RECORDED:
         return query.order_by(InventoryItem.id).all()
 
-    from app.core.db.repositories.inventory_repo import physical_stock_predicate, producer_stock_predicate
+    from app.core.db.repositories.inventory_repo import (
+        order_goods_predicate,
+        physical_stock_predicate,
+        producer_goods_predicate,
+    )
     from app.core.services.lot_holds import held_lot_ids_subquery
 
-    query = query.filter(
-        InventoryItem.contract_customer_id == owner_id if owner_id is not None else producer_stock_predicate()
-    )
+    if order_goods:
+        owned = order_goods_predicate()
+    elif owner_id is not None:
+        owned = InventoryItem.contract_customer_id == owner_id
+    else:
+        owned = producer_goods_predicate()
+    query = query.filter(owned)
     if WRITE_OFF_PLACES not in still_counting:
         query = query.filter(physical_stock_predicate())
     if rule == ON_HAND:
@@ -178,17 +186,19 @@ def lots(
     owner_id: UUID | None = None,
     ready_by: datetime | None = None,
     still_counting=(),
+    order_goods: bool = False,
     leave_out: Callable[[InventoryItem], bool] | None = None,
 ) -> tuple[list[LotStock], list[str]]:
     """(what each lot contributes, reasons). ``filters`` say which product and site.
 
-    ``owner_id`` is a contract customer; None is the producer. ``as_of`` is the day expiry is judged
+    ``owner_id`` is a contract customer; None is the producer. ``order_goods`` asks instead for finished
+    goods made for contract orders whose customer owns them; ``filters`` must say which. ``as_of`` is the day expiry is judged
     against. For usable and sellable, ``ready_by`` leaves out a lot not ready by that moment; without
     it every lot is returned with its ``ready_at``, for a caller that plans ahead. A lot in a unit that
     can't be converted is left out, with a reason; one ``leave_out`` picks is dropped without."""
     if rule not in RULES:
         raise ValueError(f"unknown stock rule: {rule}")
-    items = _lots(db, org_id, rule, filters, as_of, owner_id, still_counting)
+    items = _lots(db, org_id, rule, filters, as_of, owner_id, still_counting, order_goods)
     if leave_out is not None:
         items = [item for item in items if not leave_out(item)]
     spoken_for, ready_at = {}, {}

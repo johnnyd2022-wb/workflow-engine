@@ -22,7 +22,7 @@ from app.features.planning.batch_models import PlanningBatch, PlanningWorkflowSe
 from app.features.planning.demand_service import MAX_QUANTITY
 from app.features.planning.engine import BatchRule, Demand, StepTiming, build_plan, workflow_duration
 from app.features.planning.models import PlanningDemand
-from app.features.planning.stock import demand_owners, on_hand, planned_output, stock_key
+from app.features.planning.stock import demand_owners, on_hand, order_goods, planned_output, stock_key
 
 MAX_PLAN_BATCHES = 500
 MAX_MINUTES = 525_600
@@ -471,9 +471,19 @@ def _netting_inputs(db, org_id, demand, unit, site, *, today):
     already counts stock on hand and planned batches, so it is planned on its own; other demand
     neither competes with it nor counts its batches. Demand that is the same need (``same_need``) doesn't
     compete either, and its batches count.
+
+    Returns (demands, supplies, key, finished): a contract demand asks only for what its own order
+    hasn't made yet, and one already made in full is left out. ``finished`` are the executions
+    counted as made, so a caller doesn't count the batches they came from as well.
     """
+
+    def wants(rows, key, made):
+        left = ((row, row.quantity - made.get(row.id, Decimal(0))) for row in rows)
+        return tuple(Demand(str(row.id), key, want, row.due_date, row.priority) for row, want in left if want > 0)
+
     if demand.source == "forecast":
-        return [demand], [], None
+        key = stock_key(demand.source_output_id, unit, site)
+        return wants([demand], key, {}), (), key, set()
     owner = demand_owners(db, org_id, [demand])[demand.id]
     rivals = (
         db.query(PlanningDemand)
@@ -505,7 +515,9 @@ def _netting_inputs(db, org_id, demand, unit, site, *, today):
         exclude_demand_ids=(demand.id,),
     )
     shared = same_need_batches(db, org_id, demand, unit, site, owner, today=today)
-    return demands, [*stock, *planned, *shared], owner
+    made, finished = order_goods(db, org_id, demands, unit, today=today)
+    key = stock_key(demand.source_output_id, unit, site, owner)
+    return wants(demands, key, made), (*stock, *planned, *shared), key, finished
 
 
 def plan_demand(db, org_id, demand_id, data, *, today):
@@ -552,12 +564,11 @@ def plan_demand(db, org_id, demand_id, data, *, today):
     process, steps, output, unit, fingerprint = _workflow(db, org_id, setting.process_id, demand.source_output_id)
     if setting.unit != unit or demand.unit != unit or setting.workflow_fingerprint != fingerprint:
         raise PlanningConflictError("Workflow or output units changed; review demand and planning settings")
-    demands, supplies, owner = _netting_inputs(db, org_id, demand, unit, site, today=today)
-    key = stock_key(demand.source_output_id, unit, site, owner)
+    demands, supplies, key, _ = _netting_inputs(db, org_id, demand, unit, site, today=today)
     try:
         plan = build_plan(
-            tuple(Demand(str(row.id), key, row.quantity, row.due_date, row.priority) for row in demands),
-            tuple(supplies),
+            demands,
+            supplies,
             (
                 BatchRule(
                     key,
@@ -572,10 +583,10 @@ def plan_demand(db, org_id, demand_id, data, *, today):
         )
     except OverflowError as exc:
         raise ValueError("Workflow timing exceeds the supported calendar") from exc
-    position = next(row for row in plan.positions if row.demand_id == str(demand.id))
     if not plan.batches:
-        # Stock on hand and batches already planned cover it: nothing new to make.
+        # Stock on hand, batches already planned or its own order's goods cover it: nothing new to make.
         return [], False
+    position = next(row for row in plan.positions if row.demand_id == str(demand.id))
     group = plan.batches[0]
     if group.batch_count > MAX_PLAN_BATCHES:
         raise ValueError(f"Plan at most {MAX_PLAN_BATCHES} batches at once; review the demand or batch size")
@@ -621,8 +632,8 @@ def plan_demand(db, org_id, demand_id, data, *, today):
         "timing_reason": group.reason,
         "elapsed_days": (group.ready_date - group.start_date).days,
         "use_by_date": group.use_by_date.isoformat() if group.use_by_date else None,
-        # What stock on hand and other planned batches already cover of this demand.
-        "covered_quantity": format(position.supplied_quantity, "f"),
+        # What stock on hand, other planned batches and its own order's goods already cover.
+        "covered_quantity": format(demand.quantity - position.shortfall, "f"),
         "shortfall_quantity": format(position.shortfall, "f"),
     }
     rows = new_batches(

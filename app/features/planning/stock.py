@@ -14,14 +14,16 @@ site.
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
 from sqlalchemy import String as SAString
-from sqlalchemy import and_, cast, or_, select
+from sqlalchemy import and_, cast, exists, or_, select
 
 from app.core.db.models.execution import Execution, ExecutionStatus
 from app.core.db.models.inventory_item import InventoryItem, InventoryType
 from app.core.services import stock_availability
+from app.core.utils.unit_conversion import convert_quantity_decimal
 from app.features.planning.batch_models import PlanningBatch
 from app.features.planning.engine import StockKey, Supply
 from app.features.planning.models import PlanningDemand, PlanningLotLink
@@ -68,6 +70,90 @@ def demand_owners(db, org_id: UUID, demands) -> dict[UUID, UUID | None]:
             .all()
         )
     return {row.id: customers.get(row.source_ref) if row.source == "contract" else None for row in demands}
+
+
+def order_goods(db, org_id: UUID, demands, unit: str, *, today: date):
+    """({demand id: how much of it its own order has already made}, the finished batches that made it).
+
+    Finished goods a contract order's customer owns are nobody's spare stock, so ``on_hand`` leaves them
+    out. They cover the order line their batch is linked to, whether still here or dispatched, and
+    nothing else, surplus included. Goods still here count at any site, and while on hold or resting:
+    a batch waiting for its checks isn't a reason to make the order again. Written-off goods don't, nor
+    goods out of date before the order is due. A batch the planner started that is still running counts as planned, not made: never both."""
+    from app.features.contract_manufacturing.models import ContractDispatchLine
+    from app.features.contract_manufacturing.models.orders import ContractOrder, ContractOrderExecution
+
+    lines = {row.source_ref: row for row in demands if row.source == "contract" and row.source_ref}
+    if not lines:
+        return {}, set()
+    running = exists().where(
+        PlanningBatch.org_id == ContractOrderExecution.org_id,
+        PlanningBatch.execution_id == ContractOrderExecution.execution_id,
+        PlanningBatch.status == "started",
+        Execution.status.in_(LIVE_EXECUTION),
+    )
+    made_by = {
+        execution_id: lines[str(line_id)]
+        for execution_id, line_id in db.query(ContractOrderExecution.execution_id, ContractOrderExecution.line_id)
+        .join(
+            ContractOrder,
+            (ContractOrder.org_id == ContractOrderExecution.org_id)
+            & (ContractOrder.id == ContractOrderExecution.order_id),
+        )
+        .join(
+            Execution,
+            (Execution.org_id == ContractOrderExecution.org_id) & (Execution.id == ContractOrderExecution.execution_id),
+        )
+        .filter(
+            ContractOrderExecution.org_id == org_id,
+            cast(ContractOrderExecution.line_id, SAString).in_(lines),
+            ContractOrder.finished_goods_owner == "customer",
+            ~running,
+        )
+        .all()
+    }
+    if not made_by:
+        return {}, set()
+    goods = (
+        InventoryItem.source_execution_id.in_(made_by),
+        InventoryItem.source_output_id.in_({row.source_output_id for row in lines.values()}),
+    )
+    here, _ = stock_availability.lots(
+        db,
+        org_id,
+        stock_availability.ON_HAND,
+        *goods,
+        unit=unit,
+        as_of=today,
+        order_goods=True,
+    )
+    made: dict[UUID, Decimal] = {}
+
+    def count(item, quantity):
+        demand = made_by[item.source_execution_id]
+        if item.source_output_id == demand.source_output_id:
+            made[demand.id] = made.get(demand.id, Decimal(0)) + quantity
+
+    for lot in here:
+        due = made_by[lot.item.source_execution_id].due_date
+        if lot.item.expiry_date is None or lot.item.expiry_date >= due:
+            count(lot.item, lot.quantity)
+    sent = (
+        db.query(ContractDispatchLine, InventoryItem)
+        .join(
+            InventoryItem,
+            (InventoryItem.org_id == ContractDispatchLine.org_id)
+            & (InventoryItem.id == ContractDispatchLine.inventory_item_id),
+        )
+        .filter(ContractDispatchLine.org_id == org_id, *goods)
+        .all()
+    )
+    for line, item in sent:
+        try:
+            count(item, convert_quantity_decimal(line.quantity, line.unit, unit))
+        except (TypeError, ValueError, InvalidOperation):
+            continue  # not countable in this unit, as for a lot still here
+    return made, set(made_by)
 
 
 def _ready_day(instant: datetime) -> date:

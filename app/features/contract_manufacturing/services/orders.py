@@ -16,6 +16,7 @@ from app.core.db.models.process_version import ProcessVersion
 from app.core.utils.unit_conversion import is_count_unit
 from app.features.contract_manufacturing.models.orders import (
     DUTY_RESPONSIBILITIES,
+    FINISHED_GOODS_OWNERS,
     MATERIALS_SOURCES,
     ORDER_STATUSES,
     ContractCustomer,
@@ -80,6 +81,7 @@ class ContractOrderService:
                 "status": row.status,
                 "duty_responsibility": row.duty_responsibility,
                 "customer_cca_reference": row.customer_cca_reference,
+                "finished_goods_owner": row.finished_goods_owner,
             }
         elif isinstance(row, ContractOrderLine):
             payload = {
@@ -236,6 +238,11 @@ class ContractOrderService:
             row.customer_cca_reference = text_value(
                 data["customer_cca_reference"], "customer_cca_reference", 255, False
             )
+        if "finished_goods_owner" in data:
+            owner = data["finished_goods_owner"]
+            if not isinstance(owner, str) or owner not in FINISHED_GOODS_OWNERS:
+                raise OrderError("Choose who owns the finished goods: producer or customer")
+            row.finished_goods_owner = owner
         if row.duty_responsibility != "producer_licensee" and not row.customer_cca_reference:
             raise OrderError("Customer licensee or underbond orders require the customer's CCA reference")
         if "status" in data or creating:
@@ -262,6 +269,7 @@ class ContractOrderService:
                 "status",
                 "duty_responsibility",
                 "customer_cca_reference",
+                "finished_goods_owner",
                 "lines",
             },
         )
@@ -283,13 +291,25 @@ class ContractOrderService:
         return row
 
     def update_order(self, order_id, data):
-        object_body(data, {"reference", "due_date", "status", "duty_responsibility", "customer_cca_reference"})
+        object_body(
+            data,
+            {
+                "reference",
+                "due_date",
+                "status",
+                "duty_responsibility",
+                "customer_cca_reference",
+                "finished_goods_owner",
+            },
+        )
         # The checks and the answer walk every line's batches: load the tree once, not per line.
         row = self.order(order_id, lock=True, with_batches=True)
         if row.status in {"completed", "cancelled"}:
             raise OrderError("Closed orders cannot be changed", 409)
         if any(line.batches for line in row.lines) and set(data) & {"duty_responsibility", "customer_cca_reference"}:
             raise OrderError("Duty declarations cannot change after a batch is linked", 409)
+        if any(line.batches for line in row.lines) and "finished_goods_owner" in data:
+            raise OrderError("Who owns the finished goods cannot change after a batch is linked", 409)
         if any(line.batches for line in row.lines) and data.get("status") == "draft":
             raise OrderError("A batch-linked order cannot return to draft", 409)
         self._order_fields(data, row)
@@ -586,6 +606,7 @@ def serialize_order(row, production=False, dates=None):
         "status": row.status,
         "duty_responsibility": row.duty_responsibility,
         "customer_cca_reference": row.customer_cca_reference,
+        "finished_goods_owner": row.finished_goods_owner,
         "lines": [serialize_line(line, production) for line in row.lines],
         "planned_ready_date": dates.get("planned_ready_date"),
         "forecast_ready_date": dates.get("forecast_ready_date"),

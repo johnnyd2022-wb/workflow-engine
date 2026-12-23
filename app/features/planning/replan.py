@@ -24,9 +24,8 @@ from decimal import ROUND_CEILING
 from app.core.db.models.site import Site
 from app.features.planning import placement
 from app.features.planning.batch_models import PlanningBatch, PlanningReplanEvent, PlanningWorkflowSetting
-from app.features.planning.engine import Demand, build_plan
+from app.features.planning.engine import build_plan
 from app.features.planning.models import PlanningDemand
-from app.features.planning.stock import stock_key
 
 UNSTARTED = ("blocked", "planned")
 MAX_MOVES = 200
@@ -88,24 +87,21 @@ def _resize(db, org_id, demand, batches, *, today, trigger, events):
         return
     site = _site(db, org_id, batches[0].site_id)
     unit = batches[0].unit
+    finished = set()
     if demand.source == "forecast":
         shortfall = demand.quantity
     else:
-        demands, supplies, owner = _netting_inputs(db, org_id, demand, unit, site, today=today)
-        key = stock_key(demand.source_output_id, unit, site, owner)
+        demands, supplies, _, finished = _netting_inputs(db, org_id, demand, unit, site, today=today)
         # Stock on hand is shared out earliest-due first; each demand's own batches cover the
         # rest of it. Another demand's batches are that demand's, not spare supply.
         stock = [row for row in supplies if row.supply_id.startswith("lot:")]
         if demand.source == "input":  # it gives way to an order for the same need, never both to each other
-            stock += same_need_batches(db, org_id, demand, unit, site, owner, today=today)
-        plan = build_plan(
-            tuple(Demand(str(row.id), key, row.quantity, row.due_date, row.priority) for row in demands),
-            tuple(stock),
-            (),
-            today=today,
-        )
-        shortfall = next(row.shortfall for row in plan.positions if row.demand_id == str(demand.id))
-    started = sum((row.quantity for row in batches if row.status == "started"), 0)
+            stock += same_need_batches(db, org_id, demand, unit, site, None, today=today)
+        plan = build_plan(demands, tuple(stock), (), today=today)
+        # Not among the positions: its own order's goods already cover all of it.
+        shortfall = next((row.shortfall for row in plan.positions if row.demand_id == str(demand.id)), 0)
+    # A finished batch whose goods were counted above isn't counted a second time as a batch.
+    started = sum((row.quantity for row in batches if row.status == "started" and row.execution_id not in finished), 0)
     need = max(shortfall - started, 0)
     required = int((need / setting.batch_quantity).to_integral_value(rounding=ROUND_CEILING)) if need else 0
     unstarted = [row for row in batches if row.status in UNSTARTED]
