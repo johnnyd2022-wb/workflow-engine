@@ -22771,14 +22771,7 @@
         ],
         "responses": {
           "200": {
-            "content": {
-              "text/csv": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "The file."
+            "description": "The request succeeded. The response body is not described yet."
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
@@ -22804,7 +22797,7 @@
           "feature": "crm",
           "mcp": false,
           "permission": "sales.view",
-          "schema_status": "documented"
+          "schema_status": "skeleton"
         }
       }
     },

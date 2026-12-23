@@ -238,25 +238,27 @@ class SalesExportService:
 
     def _pairs(self, org_id: UUID, export: SalesExport) -> dict[UUID, tuple[str, str | None]]:
         """Each biz-e document that is, or may be, the same sale as one in Xero, and that one's number."""
-        found = {}
-        for model, mine, theirs in (
-            (XeroInvoice, SaleOverlap.bize_invoice_id, SaleOverlap.xero_invoice_id),
-            (XeroCreditNote, SaleOverlap.bize_credit_note_id, SaleOverlap.xero_credit_note_id),
-        ):
-            bize, xero = aliased(model), aliased(model)
-            number = xero.invoice_number if model is XeroInvoice else xero.number
-            rows = (
-                self.db.query(mine, SaleOverlap.status, number)
-                .join(bize, (bize.org_id == org_id) & (bize.id == mine))
-                .join(xero, (xero.org_id == org_id) & (xero.id == theirs))
-                .filter(
-                    SaleOverlap.org_id == org_id,
-                    SaleOverlap.status.in_((PENDING, DUPLICATE)),
-                    bize.date.between(export.start, export.end),
-                )
+        invoices = self._paired(
+            org_id, export, XeroInvoice, "invoice_number", SaleOverlap.bize_invoice_id, SaleOverlap.xero_invoice_id
+        )
+        notes = self._paired(
+            org_id, export, XeroCreditNote, "number", SaleOverlap.bize_credit_note_id, SaleOverlap.xero_credit_note_id
+        )
+        return invoices | notes
+
+    def _paired(self, org_id: UUID, export: SalesExport, model, number: str, mine, theirs) -> dict:
+        bize, xero = aliased(model), aliased(model)
+        rows = (
+            self.db.query(mine, SaleOverlap.status, getattr(xero, number))
+            .join(bize, (bize.org_id == org_id) & (bize.id == mine))
+            .join(xero, (xero.org_id == org_id) & (xero.id == theirs))
+            .filter(
+                SaleOverlap.org_id == org_id,
+                SaleOverlap.status.in_((PENDING, DUPLICATE)),
+                bize.date.between(export.start, export.end),
             )
-            found.update({doc_id: (status, xero_number) for doc_id, status, xero_number in rows})
-        return found
+        )
+        return {document_id: (status, xero_number) for document_id, status, xero_number in rows}
 
     def _credited_invoice_numbers(self, org_id: UUID, notes: list[tuple]) -> dict[UUID, str]:
         ids = {note.invoice_id for note, _name in notes if note.invoice_id}

@@ -562,10 +562,6 @@ operations:
         description: The last invoice date to include.
         schema: {type: string, format: date}
     errors: [400]
-    response:
-      description: The file.
-      media_type: text/csv
-      schema: {type: string}
   crm_crm_overlaps_review_overlaps:
     summary: List sales that may be in both Xero and Biz-E
     description: >-
