@@ -175,6 +175,7 @@ def _resize(db, org_id, demand, batches, *, today, trigger, events):
 
 def replan(db, org_id, *, today: date, trigger: str) -> list[PlanningReplanEvent]:
     from app.features.planning.batch_service import _lock_org
+    from app.features.planning.sales_sync import current_batches
 
     _lock_org(db, org_id)
     events: list[PlanningReplanEvent] = []
@@ -200,6 +201,9 @@ def replan(db, org_id, *, today: date, trigger: str) -> list[PlanningReplanEvent
     for batch, demand in rows:
         by_demand.setdefault(demand.id, (demand, []))[1].append(batch)
     for demand, batches in by_demand.values():
+        batches = current_batches(db, org_id, demand, batches)
+        if not batches:
+            continue  # every batch planned for these sales has finished: what to make next is a person's call
         _resize(db, org_id, demand, batches, today=today, trigger=trigger, events=events)
     db.flush()
 

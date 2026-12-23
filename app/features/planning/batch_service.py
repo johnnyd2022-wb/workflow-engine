@@ -481,13 +481,15 @@ def _netting_inputs(db, org_id, demand, unit, site, *, today):
         site,
         owner,
         today=today,
-        sources=("manual", "contract"),
+        sources=("manual", "contract", "sale"),
         exclude_demand_ids=(demand.id,),
     )
     return demands, [*stock, *planned], owner
 
 
 def plan_demand(db, org_id, demand_id, data, *, today):
+    from app.features.planning.sales_sync import current_batches
+
     _body(data, ("site_id",))
     org = _lock_org(db, org_id)
     demand = (
@@ -511,6 +513,7 @@ def plan_demand(db, org_id, demand_id, data, *, today):
         .with_for_update()
         .all()
     )
+    existing = current_batches(db, org_id, demand, existing)
     if existing:
         if any(row.site_id != (site.id if site else None) for row in existing):
             raise PlanningConflictError("Demand already has a plan at another site; review that plan first")

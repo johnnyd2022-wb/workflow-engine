@@ -113,10 +113,10 @@ Inputs per product: the sales lines from every connected sales source
 | `on_hand` | Σ stock on hand (section 1) whose Ready Date is today or earlier |
 | `resting` | Σ stock on hand (section 1) whose Ready Date is after today |
 | `resting_note` | "<resting> <unit> resting until <first ready day>" ("… or later" when the lots are ready on different days), when `resting` > 0; also appended to `sentence` |
-| `planned` | Σ quantity of live, **unblocked** batches of this output at this site, for the producer: status `planned`, or `started` with the execution still pending/in progress, whose demand is still open. A batch whose use-by date is before its ready date isn't counted. Unlike a lot, a batch with no site counts only when no site is chosen: at the default site, only batches stored with that site's id count (`stock.planned_output`) |
+| `planned` | Σ quantity of live, **unblocked** batches of this output at this site, for the producer: status `planned`, or `started` with the execution still pending/in progress, whose demand is still open (a started batch for a sales demand counts even once its sales are filled). A batch whose use-by date is before its ready date isn't counted. Unlike a lot, a batch with no site counts only when no site is chosen: at the default site, only batches stored with that site's id count (`stock.planned_output`) |
 | `blocked` | Σ quantity of live batches with status `blocked`, by the same rules |
 | `blocked_note` | "<blocked> <unit> in blocked batches aren't counted until they can start", when `blocked` > 0 |
-| `ordered` | Σ open **manual** demand for this output and unit, at **every** site: a demand carries no site, so a multi-site business sees each site's cover reduced by all its manual orders. Forecast demand is the plan itself, and contract demand is met from the customer's own stock, so neither is counted |
+| `ordered` | Σ open **manual and sales** demand for this output and unit, at **every** site: a demand carries no site, so a multi-site business sees each site's cover reduced by all its orders and waiting sales. Forecast demand is the plan itself, and contract demand is met from the customer's own stock, so neither is counted |
 | `available` | `on_hand + resting + planned − ordered` (a total with no timing: the run-out date handles timing) |
 | `runs_out_on` | See below |
 | `target_weeks` | The stock target's weeks of cover at this site (0 < w ≤ 104, 2 dp), or null |
@@ -179,7 +179,7 @@ the suggestion is **1 batch of 250**, due day 35 and planned by day 33. The sent
 
 The demand competes with every other open, non-forecast demand for the same output, unit and
 owner, earliest due first (then priority, then id), for stock on hand plus batches already
-planned for **other** manual and contract demand. A lot is supply only from its Ready Date
+planned for **other** manual, contract and sales demand (section 4b). A lot is supply only from its Ready Date
 (section 1): a resting lot can't meet demand due before it is ready, and can meet demand due on
 or after it. The response carries `availability_rule`. Only the chosen demand's shortfall is rounded up
 to whole batches of the setting's size, dated backwards from its due date (never before today)
@@ -187,6 +187,19 @@ along the workflow's critical path. When stock covers it, nothing is planned. A 
 (from Plan it) is already net, so it is planned on its own, against no stock. At most 500
 physical batches per request. Each batch stores `covered_quantity` and `shortfall_quantity` in its
 snapshot.
+
+### 4b. Sales waiting for stock (`sales_sync`)
+
+An approved or paid sale invoice line, dated on or after the go-live date and within 180 days, that
+sells a product linked to a workflow output and has no sale lines yet (batch matching took no stock) is
+waiting. Each output gets one demand, `source='sale'`, `source_ref='sale:<output id>'`: quantity = the
+units waiting, due = the earliest invoice date, reference = how many invoices (never whose). With no
+go-live date there is none. `POST /api/core/planner/replan`, which the board and Planner call as they
+load, refreshes it before re-planning. Nothing waiting: fulfilled, and its unstarted batches are
+cancelled with a "What the planner changed" entry; more sold: reopened. A demand a person cancelled
+returns only when more is waiting than when they cancelled it. Its finished batches stop counting
+towards it (`current_batches`), since their output has already come off what is waiting. Batches are
+planned only when a person asks. Tests: `tests/features/planning/test_sales_demand.py`.
 
 ### 4a. Promise dates for a new order (`promise.promise`)
 
@@ -240,7 +253,7 @@ Tests are in `tests/features/planning/` unless stated. `ds` = `test_demand_sourc
 | AC-P4 | P2: run-out draws each supply from its ready date until its expiry, takes orders on their due dates, and stops at the first day nothing is left | `ds::test_days_until_out_draws_each_supply_from_its_ready_date_until_it_expires`, `ds::test_days_until_out_takes_each_order_on_its_due_date`, `ds::test_a_batch_ready_later_does_not_hide_a_stock_out_before_it_arrives`, `ds::test_an_order_due_after_a_batch_arrives_does_not_take_todays_stock` |
 | AC-P5 | Rate 0 gives no run-out date with stock and today without; past 5 years there is no date | `sc::test_ac_p5_no_sales_in_the_window_is_a_zero_rate_with_no_run_out_date`, `ds::test_stock_that_lasts_beyond_the_horizon_has_no_runs_out_date` |
 | AC-P6 | P2: blocked batches are reported in `blocked` + `blocked_note`, are not in `planned`/`available`/run-out, and do count against the suggestion | `ds::test_a_blocked_batch_is_reported_but_not_counted_as_stock` |
-| AC-P7 | `available = on_hand + planned − ordered`; `ordered` is open manual demand only (not forecast, not contract), at every site | `ds::test_available_counts_planned_batches_and_takes_off_open_orders`, `sc::test_ac_p7_a_contract_order_is_not_in_the_producers_ordered`, `sc::test_ac_p7_a_manual_order_comes_off_every_sites_cover`, `ds::test_an_order_due_after_a_batch_arrives_does_not_take_todays_stock` (its forecast demand isn't in `ordered`) |
+| AC-P7 | `available = on_hand + planned − ordered`; `ordered` is open manual and sales demand only (not forecast, not contract), at every site | `ds::test_available_counts_planned_batches_and_takes_off_open_orders`, `sc::test_ac_p7_a_contract_order_is_not_in_the_producers_ordered`, `sc::test_ac_p7_a_manual_order_comes_off_every_sites_cover`, `ds::test_an_order_due_after_a_batch_arrives_does_not_take_todays_stock` (its forecast demand isn't in `ordered`) |
 | AC-P8 | Stock on hand follows section 1's rule: same recorded or explicitly linked output id, site, owner; not expired, quality-held or flagged (on hold, quarantined, in transit, non-dict JSON, contract marker); less inputs recorded on unfinished steps | `sc::test_ac_p8_on_hand_counts_only_usable_lots_made_as_that_output`, `test_lot_links.py::test_review_and_revoke_via_api`, `sc::test_ac_p8_hold_flags_in_a_lots_json_keep_it_out_of_stock`, `sc::test_ac_p8_an_input_recorded_on_an_unfinished_step_comes_off_on_hand`, `ds::test_held_expired_and_other_org_stock_is_never_counted`, `ds::test_a_lot_under_a_quality_hold_is_not_stock_until_released`, `ds::test_contract_demand_is_not_met_from_the_producers_own_stock`, `ds::test_stock_cover_targets_and_plan_it_follow_the_chosen_site` |
 | AC-P9 | The suggestion is whole batches covering target weeks + elapsed days, planned by run-out − elapsed days; nothing when covered | `ds::test_rate_runs_out_and_a_target_suggests_whole_batches_with_a_plan_by_date`, `ds::test_a_target_already_covered_suggests_nothing` |
 | AC-P10 | Unknown inputs stay unknown with a reason; unmapped products are listed | `ds::test_unknowns_stay_unknown_with_a_reason` |

@@ -1035,6 +1035,66 @@ class SalesTraceabilityService:
                     return rows
         return rows
 
+    def sales_without_stock(self, org_id: UUID, *, since: date) -> list[dict]:
+        """Lines of approved sales dated on or after ``since`` and the go-live date that sell a known product
+        and have taken no stock yet, whether or not there is any: what the planner still has to make sure
+        of. Nothing until a go-live date is set: before that, old sales can't be told from new orders. One
+        dict per line: ``invoice_id``, ``source_output_id``, ``units``, ``sold_on``."""
+        go_live = self._go_live_date(org_id)
+        if go_live is None:
+            return []
+        config = self.config_repo.get_for_org(org_id)
+        strict = True if config is None else bool(config.strict_mapping)
+        mappings = (
+            self.db.query(ProductMapping)
+            .filter(ProductMapping.org_id == org_id, ProductMapping.is_active.is_(True))
+            .all()
+        )
+        if not mappings:
+            return []
+        rows = (
+            self.db.query(XeroInvoice)
+            .filter(
+                XeroInvoice.org_id == org_id,
+                XeroInvoice.invoice_type == _SALE_INVOICE_TYPE,
+                XeroInvoice.date >= max(since, go_live),
+            )
+            .all()
+        )
+        invoices = [invoice for invoice in rows if _is_active_sale(invoice)]
+        if not invoices:
+            return []
+        matched = {
+            (row.xero_invoice_id, row.xero_line_key)
+            for row in self.db.query(SalesFifoAllocation.xero_invoice_id, SalesFifoAllocation.xero_line_key)
+            .filter(
+                SalesFifoAllocation.org_id == org_id,
+                SalesFifoAllocation.xero_invoice_id.in_([invoice.xero_invoice_id for invoice in invoices]),
+            )
+            .all()
+        }
+        lines_by_invoice = self._invoice_lines_by_id(org_id, invoices)
+        out = []
+        for invoice in invoices:
+            for index, line in enumerate(lines_by_invoice[invoice.id]):
+                line_key = (line.xero_line_item_id or f"position:{index + 1}").strip()
+                quantity = _positive_quantity(line.quantity)
+                if (invoice.xero_invoice_id, line_key) in matched or quantity is None:
+                    continue
+                match = self._find_mapping(line, mappings, strict)
+                if match is None or match.biz_e_source_output_id is None:
+                    continue
+                units, _size = _line_units(invoice, line, quantity, match, [])
+                out.append(
+                    {
+                        "invoice_id": invoice.id,
+                        "source_output_id": match.biz_e_source_output_id,
+                        "units": units,
+                        "sold_on": invoice.date,
+                    }
+                )
+        return out
+
     def _lines_with_returns(self, org_id: UUID):
         """Sale lines of every invoice line a customer has sent anything back on, by line, and what
         came back on each sale line. Lines sold at an outing are left out: never re-matched."""

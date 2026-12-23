@@ -521,9 +521,13 @@ def save_capacity(site_id):
 def replan_now():
     """The board and Planner call this as they load: stock and sales change elsewhere."""
     from app.features.planning.replan import replan
+    from app.features.planning.sales_sync import sync_sales_demand
 
     try:
-        events = replan(db_session, _org_id(), today=date.today(), trigger="page_load")
+        sales = sync_sales_demand(db_session, _org_id(), today=date.today())
+        for action, row in sales["changes"]:
+            _audit(action, row)
+        events = sales["events"] + replan(db_session, _org_id(), today=date.today(), trigger="page_load")
         for event in events:
             db_session.add(
                 AuditLog(

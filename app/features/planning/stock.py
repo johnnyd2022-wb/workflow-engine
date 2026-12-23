@@ -129,7 +129,7 @@ def planned_output(
     *,
     today: date,
     exclude_demand_ids=(),
-    sources=("manual", "contract", "forecast"),
+    sources=("manual", "contract", "forecast", "sale"),
     blocked: bool | None = None,
 ):
     """Live batches of this output at this site: not started yet, or started and still being
@@ -153,7 +153,8 @@ def planned_output(
             PlanningBatch.site_id.is_(None) if site is None else PlanningBatch.site_id == site.id,
             PlanningBatch.status.in_(waiting) if blocked else or_(PlanningBatch.status.in_(waiting), started),
             PlanningDemand.source.in_(sources),
-            PlanningDemand.status == "open",
+            # Sales can all be filled while a batch for them is still being made: it is still supply.
+            or_(PlanningDemand.status == "open", (PlanningDemand.source == "sale") & started),
         )
         .order_by(PlanningBatch.proposed_start_date, PlanningBatch.id)
         .all()

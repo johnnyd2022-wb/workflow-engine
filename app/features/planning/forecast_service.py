@@ -209,7 +209,7 @@ def cover_row(db, org_id, output, site, history: SalesHistory, *, today: date, w
             PlanningDemand.source_output_id == output_id,
             PlanningDemand.unit == unit,
             PlanningDemand.status == "open",
-            PlanningDemand.source == "manual",
+            PlanningDemand.source.in_(("manual", "sale")),
         )
         .all()
     )

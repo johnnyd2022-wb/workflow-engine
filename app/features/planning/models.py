@@ -29,7 +29,7 @@ class PlanningDemand(TenantScoped, Base):
         CheckConstraint("quantity > 0 AND quantity <= 99999999999999.9999", name="ck_planning_demand_quantity"),
         CheckConstraint("priority >= 0 AND priority <= 100", name="ck_planning_demand_priority"),
         CheckConstraint("status IN ('open', 'cancelled', 'fulfilled')", name="ck_planning_demand_status"),
-        CheckConstraint("source IN ('manual', 'contract', 'forecast')", name="ck_planning_demand_source"),
+        CheckConstraint("source IN ('manual', 'contract', 'forecast', 'sale')", name="ck_planning_demand_source"),
         CheckConstraint(
             "(source = 'manual' AND source_ref IS NULL) OR (source <> 'manual' AND source_ref IS NOT NULL)",
             name="ck_planning_demand_source_ref",
@@ -54,6 +54,7 @@ class PlanningDemand(TenantScoped, Base):
     status = Column(String(20), nullable=False, default="open", server_default="open")
     # manual: typed in. contract: mirrors a confirmed contract order line (source_ref = line id).
     # forecast: a stock-target suggestion someone planned (source_ref = "forecast:<retry key>").
+    # sale: a product's approved sales still waiting for stock (source_ref = "sale:<output id>").
     source = Column(String(20), nullable=False, default="manual", server_default="manual")
     source_ref = Column(String(160), nullable=True)
     # Why a synced demand was left as it is, e.g. its order changed after a batch started.
