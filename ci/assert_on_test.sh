@@ -14,6 +14,8 @@ for pair in app:workflow-engine-test mcp:workflow-engine-mcp-test; do
     if [ -z "$built" ] || [ "$built" != "$running" ]; then
         echo "❌ ${pair#*:} runs $running, not this commit's ${pair%%:*} image $built." >&2
         echo "Retry deploy_test first, or merge a fix." >&2
+        echo "If you retry and cd_e2e fails again, retry rollback_test_on_failure by hand: once it has succeeded," >&2
+        echo "GitLab does not run it again, and test stays on the failing app." >&2
         exit 1
     fi
 done
