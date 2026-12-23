@@ -12,6 +12,7 @@
   font: inherit; color: var(--text-primary, #111827); background: var(--bg-primary, #fff);
   border: 1px solid var(--border-default, #d1d5db); border-radius: 10px;
 }
+html[data-spa-theme="dark"] .xs-date { color-scheme: dark; }
 .xs-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; margin-top: 20px; }
 .xs-actions .btn { min-height: 44px; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 480px) { .xs-actions .btn { flex: 1 1 100%; justify-content: center; text-align: center; } }

@@ -116,7 +116,7 @@ def parse_date(raw: str) -> date:
     except ValueError:
         raise SwitchError("Choose a date.", "invalid_date", 400) from None
     if value > latest_date():
-        raise SwitchError("Choose today or an earlier date.", "date_in_future", 400)
+        raise SwitchError("Choose tomorrow or an earlier date.", "date_in_future", 400)
     return value
 
 
