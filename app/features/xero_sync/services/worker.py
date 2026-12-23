@@ -43,6 +43,7 @@ DEAD_AFTER = timedelta(minutes=5)  # a worker whose heartbeat is older than this
 PRUNE_HEARTBEATS_AFTER = timedelta(days=1)
 SCHEDULE_EVERY = 60  # seconds between scheduler passes
 BILLING_EVERY = 3600  # seconds between looks for customer invoices that are due
+ERASE_EVERY = 86400  # seconds between looks for closed accounts whose 30 days are up
 POLL_EVERY = 2  # seconds between queue polls when idle
 
 
@@ -71,6 +72,7 @@ class XeroSyncWorker:
         self._last_schedule = float("-inf")
         self._last_receipt_prune = float("-inf")
         self._last_billing = float("-inf")
+        self._last_erase = float("-inf")
         self._abandoned: set[UUID] = set()
         self._stale_logged: dict[str, float] = {}
 
@@ -332,6 +334,24 @@ class XeroSyncWorker:
         finally:
             db.close()
 
+    def erase_closed_accounts(self) -> None:
+        """ACCOUNT-CLOSE: once a day, erase the closed accounts that are due. Does nothing unless
+        [account_closure] erase_enabled is on; it doesn't depend on the Xero sync's switch."""
+        if time.monotonic() - self._last_erase < ERASE_EVERY:
+            return
+        self._last_erase = time.monotonic()
+        from app.features.account_closure.service import erase_due
+
+        db = self.session_factory()
+        try:
+            erased, failed = erase_due(db)
+            if erased or failed:
+                logger.info("account_erase_run", erased=erased, failed=failed)
+        except Exception:  # never stops the sync; the next look retries
+            logger.exception("account_erase_run_failed")
+        finally:
+            db.close()
+
     # --- process --------------------------------------------------------------------------------
 
     def stop(self) -> None:
@@ -351,6 +371,7 @@ class XeroSyncWorker:
         try:
             while not self._stop.is_set():
                 self.issue_customer_invoices()
+                self.erase_closed_accounts()
                 try:
                     if self.tick(limit=1):
                         continue

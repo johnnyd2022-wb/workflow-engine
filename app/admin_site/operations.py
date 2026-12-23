@@ -240,26 +240,29 @@ def cancel_closure(db: Session, org_id, closure_id, *, actor: str) -> Organisati
     return org
 
 
-def erase_organisation(db: Session, org_id, closure_id, confirm_name: str, *, actor: str) -> tuple[str, dict]:
-    """Erase a closing organisation now, before its grace period ends (written request only).
+def mark_for_erasing(db: Session, org_id, closure_id, confirm_name: str, *, actor: str) -> Organisation:
+    """End a closing organisation's grace period now (written request only); the daily job then erases it.
 
-    Returns the name it had and the rows deleted per table. Its audit log goes with it; the closure
-    record keeps who erased it and when. ``closure_id`` is the closure the form was shown for: the
-    erase re-checks it, and the name, under lock, so an old form can't erase a later closure."""
+    ``closure_id`` is the closure the form was shown for: it is re-checked, and the name, under lock, so an
+    old form can't mark a later closure."""
     from app.features.account_closure import service as closure_service
 
     org = get_organisation(db, org_id)
-    name = org.name
-    if (confirm_name or "").strip() != name:
-        raise AdminOperationError("Type the organisation's name exactly to erase it.")
+    if (confirm_name or "").strip() != org.name:
+        raise AdminOperationError("Type the organisation's name exactly to mark it for erasing.")
     try:
-        counts = closure_service.erase_org(
-            db, org.id, actor=actor, force=True, closure_id=closure_id, confirm_name=confirm_name
-        )
+        closure_service.mark_for_erasing(db, org.id, actor=actor, closure_id=closure_id, confirm_name=confirm_name)
     except closure_service.ClosureError as exc:
         raise AdminOperationError(exc.message) from None
-    LOGGER.info("admin_operation", action="erase_organisation", org_id=str(org.id), actor=actor)
-    return name, counts
+    _audit(org.id, "mark_for_erasing", "organisation", org.id, actor)
+    return org
+
+
+def erase_enabled() -> bool:
+    """Whether the daily job erases closed organisations in this environment."""
+    from app.features.account_closure import service as closure_service
+
+    return closure_service.erase_enabled()
 
 
 def rename_organisation(db: Session, org_id, name: str, *, actor: str) -> Organisation:
