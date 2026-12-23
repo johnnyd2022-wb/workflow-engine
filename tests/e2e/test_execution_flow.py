@@ -42,8 +42,10 @@ def _create_process(page, name: str, is_draft: bool = True) -> str:
     return resp.json()["id"]
 
 
-def _add_step(page, pid: str, step_number: int, name: str, outputs=None, execution_prompts=None) -> str:
+def _add_step(page, pid: str, step_number: int, name: str, outputs=None, execution_prompts=None, inputs=None) -> str:
     payload = {"step_number": step_number, "name": name}
+    if inputs is not None:
+        payload["inputs"] = inputs
     if outputs is not None:
         payload["outputs"] = outputs
     if execution_prompts is not None:
@@ -283,6 +285,69 @@ def test_two_same_named_outputs_are_told_apart_and_keep_their_own_part_fill(logg
     assert set(recorded) == {first, second}, step1["actual_outputs"]
     assert recorded[first]["quantity"] == 9 and recorded[first]["library_remainder_ml"] == "350"
     assert recorded[second]["quantity"] == 4 and recorded[second]["library_remainder_ml"] == "120"
+
+
+def test_stock_not_ready_yet_is_only_used_after_use_anyway(logged_in_page: Page):
+    """wb EXEC-STEP-LEFTOVERS: stock whose ready date hasn't come needs a second yes. Cancel sends
+    nothing; "Use anyway" records the step and tells the server the person overrode it.
+    """
+    page = logged_in_page
+    ready_date = {"enabled": True, "mode": "fixed_duration", "duration_value": 30, "duration_unit": "days"}
+    pid = _create_process(page, "E2E Resting Spirit")
+    _add_step(
+        page,
+        pid,
+        1,
+        "Distil",
+        outputs=[{"name": "Resting spirit", "quantity": 10, "unit": "L", "extra_data": {"ready_date": ready_date}}],
+    )
+    _add_step(
+        page,
+        pid,
+        2,
+        "Bottle",
+        inputs=[{"name": "Resting spirit", "quantity": 4, "unit": "L", "inventory_type": "work_in_progress"}],
+    )
+    eid = _start_execution(page, pid)
+    first = _execution_step(_with_process(page, eid), 1)
+    made = page.request.post(
+        f"/api/core/executions/{eid}/steps/{first['id']}/complete",
+        headers=csrf_headers(page),
+        data={
+            "actual_inputs": [],
+            "actual_outputs": [{"name": "Resting spirit", "quantity": 10, "unit": "L"}],
+            "execution_data": {},
+        },
+    )
+    assert made.status in (200, 201), made.text()
+
+    def spirit_left():
+        items = page.request.get(f"/api/core/inventory?process_id={pid}").json()["inventory_items"]
+        return [float(item["quantity"]) for item in items]
+
+    assert spirit_left() == [10]
+    sent = []
+    page.on("request", lambda r: sent.append(r) if r.method == "POST" and r.url.endswith("/complete") else None)
+    _open_batch_start(page, pid, eid)
+    page.locator(".exec-picker-card", has_text="Resting spirit").click()
+    page.get_by_role("button", name="Confirm input", exact=True).click()
+    page.locator(".execute-quantity-input").fill("4")
+
+    confirm = page.get_by_role("dialog", name="Ready date")
+    _record_step_and_confirm(page)
+    expect(confirm).to_be_visible()
+    expect(confirm).to_contain_text("Resting spirit")
+    confirm.get_by_role("button", name="Cancel").click()
+    expect(confirm).to_be_hidden()
+    assert sent == [] and spirit_left() == [10]
+
+    _record_step_and_confirm(page)
+    expect(confirm).to_be_visible()
+    with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/complete")) as recorded:
+        confirm.get_by_role("button", name="Use anyway").click()
+    assert recorded.value.ok, recorded.value.text()
+    assert len(sent) == 1 and sent[0].post_data_json["allow_consumption_override"] is True
+    assert spirit_left() == [6]
 
 
 def test_ac14_evidence_upload_succeeds_and_becomes_downloadable(logged_in_page: Page):
