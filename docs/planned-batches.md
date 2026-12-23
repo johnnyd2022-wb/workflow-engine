@@ -64,14 +64,6 @@ site can, it's planned anyway and the card says what's missing. Stock is still c
 The board shows batches by day, week or month. You can change priority, pin or move a date, or
 cancel a batch. Started batches can't be changed.
 
-## Closed days
-
-Under **Planning settings, Closed days**, close a site for a day with a reason, such as a verification
-visit or a stocktake. biz-e doesn't add these itself: a booked visit isn't recorded anywhere else, so
-somebody has to enter the day. Batches that aren't pinned, and that nobody placed by hand, move so no step
-works that day; waiting time isn't affected. A batch that stays can't start until it's moved. Opening the
-day again doesn't move batches back.
-
 ## Starting a batch
 
 **Start** works only when every check passes at that moment:
@@ -91,6 +83,14 @@ day again doesn't move batches back.
 
 Each blocker is shown as a sentence. Starting creates the execution once, even if you press it
 twice.
+
+## Closed days
+
+Under **Planning settings, Closed days**, close a site for a day with a reason, such as a verification
+visit or a stocktake. biz-e doesn't add these itself: a booked visit isn't recorded anywhere else, so
+somebody has to enter the day. Batches that aren't pinned, and that nobody placed by hand, move so no step
+works that day; waiting time isn't affected. A batch that stays can't start until it's moved. Opening the
+day again doesn't move batches back.
 
 ## Not done yet
 
