@@ -1216,6 +1216,12 @@ operations:
     summary: Get customer line item pricing
   crm_crm_api_get_credit_note_pdf:
     summary: Get a Biz-E credit note as a PDF
+    errors: [404]
+    response:
+      description: The credit note as an A4 PDF. A Xero credit note is not found here.
+      media_type: application/pdf
+      schema: {type: string, format: binary}
+    x-bize: {domain: sales, mcp: false}
   crm_crm_api_get_invoice_pdf:
     summary: Get invoice pdf
   crm_crm_api_get_invoice_view_url:

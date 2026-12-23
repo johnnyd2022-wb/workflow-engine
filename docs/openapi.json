@@ -20925,13 +20925,24 @@
         ],
         "responses": {
           "200": {
-            "description": "The request succeeded. The response body is not described yet."
+            "content": {
+              "application/pdf": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The credit note as an A4 PDF. A Xero credit note is not found here."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         },
         "security": [
@@ -20948,7 +20959,7 @@
           "feature": "crm",
           "mcp": false,
           "permission": "sales.view",
-          "schema_status": "skeleton"
+          "schema_status": "documented"
         }
       }
     },

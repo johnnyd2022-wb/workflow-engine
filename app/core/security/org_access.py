@@ -1,14 +1,14 @@
 """Whether an organisation's people may use Biz-E right now (SUSPENDED-ORG-LOCKOUT).
 
 One gate, used by every way in that a person signs in or carries a session: password sign-in, the
-2FA step after it, every signed-in request (``tenant_context``), and the contract portal. Google
-sign-in, passwordless passkeys, the assistant's bearer tokens and Hub already refuse an organisation
-that is not active, by reading the same status.
+2FA step after it, Google, passwordless passkeys, every signed-in request (``tenant_context``), and the
+contract portal. The assistant's bearer tokens and Hub already refuse an organisation that is not
+active, by reading the same status.
 
 Only ``ACTIVE`` lets people in. Any other status is refused by default, so a status added later is
 locked out until someone decides otherwise. ``CLOSING`` (ACCOUNT-CLOSE) is the one exception: until its
 grace period ends an administrator may still sign in, to reopen the account or download records. The
-closure feature decides who and what; both functions below hand over to it.
+closure feature decides who and what; the functions below hand over to it.
 """
 
 from datetime import UTC, datetime
@@ -49,6 +49,17 @@ def sign_in_refusal(db, user):
 
         return closure.sign_in_refusal(db, user)
     return jsonify({"error": SUSPENDED_MESSAGE, "code": "org_suspended"}), 403
+
+
+def may_sign_in(db, user) -> bool:
+    """The same rule as ``sign_in_refusal``, for the ways in that refuse without saying why (Google, a passkey
+    on its own): an open organisation, or a closing one its administrator can still reopen."""
+    status = org_status(db, user.org_id)
+    if status == OrganisationStatus.CLOSING:
+        from app.features.account_closure import service as closure
+
+        return closure.may_reopen(db, user)
+    return org_is_open(status)
 
 
 def end_session_unless_open(user, org) -> None:

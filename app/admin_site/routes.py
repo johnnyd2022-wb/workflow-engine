@@ -175,8 +175,8 @@ def _act(org_id, action, user_id=None):
 
     def page(**outcome):
         if user_id is not None:
-            return _person_page(org.id, user_id, **outcome)
-        return _organisation_page(org.id, **outcome)
+            return _person_page(org_id, user_id, **outcome)
+        return _organisation_page(org_id, **outcome)  # not org.id: a refusal may mean it was just erased
 
     if user_id is not None:
         ops.get_user(db, org.id, user_id)  # not this organisation's person: 404 before anything runs
@@ -282,7 +282,7 @@ def erase_organisation(org_id):
         )
     except ops.AdminOperationError as exc:
         db.rollback()
-        return _organisation_page(org.id, error=str(exc), status_code=400)
+        return _organisation_page(org_id, error=str(exc), status_code=400)
     return _organisations_page(notice=f"{name} is erased: {sum(counts.values())} records deleted.")
 
 

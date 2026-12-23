@@ -211,7 +211,7 @@ def callback():
 
 
 def validate_pending_google(db, user, subject):
-    assert_account_available(db, user)
+    assert_account_available(db, user, signing_in=True)
     identity = (
         db.query(UserIdentity)
         .filter_by(org_id=user.org_id, user_id=user.id, provider=PROVIDER, subject=subject)
