@@ -944,6 +944,16 @@ class _Customers:
         return compare(left, right) is not None
 
 
+def credit_copies(db: Session, org_id: UUID) -> dict[UUID, UUID]:
+    """Credit notes that are, or may be, one credit in both systems: each one's copy, both ways round."""
+    pairs = db.query(SaleOverlap.xero_credit_note_id, SaleOverlap.bize_credit_note_id).filter(
+        SaleOverlap.org_id == org_id,
+        SaleOverlap.xero_credit_note_id.isnot(None),
+        SaleOverlap.status.in_((PENDING, DUPLICATE)),
+    )
+    return {a: b for xero, bize in pairs for a, b in ((xero, bize), (bize, xero))}
+
+
 def sale_keys(db: Session, org_id: UUID, keys) -> list[str]:
     """These invoices' sale keys, and for a held Xero invoice the Biz-E sale's instead: the stock a credit or
     a return is about went out on that one."""

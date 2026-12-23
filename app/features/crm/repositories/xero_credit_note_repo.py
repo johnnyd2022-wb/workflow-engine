@@ -4,7 +4,7 @@ import uuid
 from datetime import date
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from app.core.db.column_values import assign_changed
@@ -174,8 +174,13 @@ class XeroCreditNoteRepository:
             or 0
         )
 
-    def pending_returns(self, org_id: UUID, *, page: int = 1, page_size: int = 25) -> tuple[list[tuple], int]:
+    def pending_returns(
+        self, org_id: UUID, *, page: int = 1, page_size: int = 25, on_copies: dict | None = None
+    ) -> tuple[list[tuple], int]:
+        """``on_copies``: goods back against each line's copy in the other system (``returned_on_copies``)."""
         from app.features.crm.models.sales_return import SalesReturn
+
+        covered = case(on_copies, value=XeroCreditNoteLine.id, else_=0) if on_copies else 0
 
         returned = (
             select(func.sum(SalesReturn.quantity))
@@ -205,7 +210,7 @@ class XeroCreditNoteRepository:
                 # GL-P01b: a line stays pending until what came back covers what was credited, in
                 # stock units: a credited case of three is pending until three bottles are back.
                 # The line's own pack size, fixed when it was mapped: never the mapping's as edited since.
-                func.coalesce(returned, 0)
+                func.coalesce(returned, 0) + covered
                 < func.coalesce(func.abs(XeroCreditNoteLine.quantity), 1)
                 * func.coalesce(XeroCreditNoteLine.units_per_line, ProductMapping.units_per_line, 1),
             )
