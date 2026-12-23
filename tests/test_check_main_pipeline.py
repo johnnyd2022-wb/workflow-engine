@@ -91,8 +91,9 @@ def test_green_main_passes_with_or_without_the_label(monkeypatch):
     assert _gate(monkeypatch, "success", "fixes-main") == 0
 
 
-def _walk(monkeypatch, chain, labels=None):
-    """chain: list of pipeline statuses from main's head backwards (None = no pipeline)."""
+def _walk(monkeypatch, chain, labels=None, messages=None):
+    """chain: list of pipeline statuses from main's head backwards (None = no pipeline).
+    messages: {place in the chain: commit message}."""
     shas = [str(i) * 40 for i in range(len(chain))]
     requested = []
 
@@ -109,7 +110,7 @@ def _walk(monkeypatch, chain, labels=None):
         def getresponse(self):
             ref = requested[-1]
             i = 0 if ref == "main" else shas.index(ref)
-            payload = {"id": shas[i], "parent_ids": shas[i + 1 : i + 2]}
+            payload = {"id": shas[i], "parent_ids": shas[i + 1 : i + 2], "message": (messages or {}).get(i, "Merge")}
             if chain[i] is not None:
                 payload["last_pipeline"] = {"sha": shas[i], "ref": "main", "status": chain[i]}
             return Response(json.dumps(payload).encode())
@@ -177,3 +178,62 @@ def test_the_walk_past_cancelled_pipelines_is_bounded(monkeypatch):
     code, requested = _walk(monkeypatch, ["running"] + ["canceled"] * 100 + ["success"])
     assert code == 1
     assert len(requested) == check_main_pipeline.MAX_COMMITS
+
+
+REPAIR = "Merge branch 'fix/pypdf-7' into 'main'\n\nRepairs-Main: !914"
+
+
+@pytest.mark.parametrize("status", ["waiting_for_resource", "running", None])
+def test_other_merge_requests_carry_on_once_a_repair_is_merged(monkeypatch, status, capsys):
+    """Nobody waits for main's full suite after a repair (Johnny, 2026-12-23)."""
+    assert _walk(monkeypatch, [status, "failed"], messages={0: REPAIR})[0] == 0
+    assert "repairs main" in capsys.readouterr().out
+    # Also behind later merges, and when a newer queued pipeline replaced the repair's own.
+    assert _walk(monkeypatch, ["running", status, "failed"], messages={1: REPAIR})[0] == 0
+    assert _walk(monkeypatch, ["running", "canceled", "failed"], messages={1: REPAIR})[0] == 0
+
+
+def test_a_repair_that_failed_or_came_before_the_failure_does_not_open_the_gate(monkeypatch):
+    assert _walk(monkeypatch, ["failed", "failed"], messages={0: REPAIR})[0] == 1
+    assert _walk(monkeypatch, ["running", "failed", "running"], messages={1: REPAIR})[0] == 1
+    assert _walk(monkeypatch, ["running", "failed", "running"], messages={2: REPAIR})[0] == 1
+
+
+@pytest.mark.parametrize("message", ["Repairs-Main: soon", "This says Repairs-Main: !914 in a sentence", None])
+def test_only_the_exact_line_counts_as_a_repair(monkeypatch, message):
+    assert _walk(monkeypatch, ["running", "failed"], messages={0: message})[0] == 1
+
+
+@pytest.mark.parametrize(("refusals", "code"), [([429], 0), ([429, 503, 502], 0), ([429] * 4, 1), ([404], 1)])
+def test_a_busy_gitlab_is_asked_again_and_never_read_as_green(monkeypatch, refusals, code):
+    """After a repair many pipelines ask at once and GitLab refuses some (429), as on 2026-12-23."""
+    waited, left = [], list(refusals)
+    monkeypatch.setattr(check_main_pipeline.time, "sleep", waited.append)
+    answer = {"id": "a" * 40, "last_pipeline": {"sha": "a" * 40, "ref": "main", "status": "success"}}
+
+    class Response(io.BytesIO):
+        def __init__(self, body):
+            super().__init__(body)
+            self.status = left.pop(0) if left else 200
+
+    class Connection:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def request(self, *_args, **_kwargs):
+            pass
+
+        def getresponse(self):
+            return Response(json.dumps(answer).encode())
+
+        def close(self):
+            pass
+
+    for name in ("CI_SERVER_HOST", "CI_PROJECT_ID", "CI_JOB_TOKEN"):
+        monkeypatch.setenv(name, "gitlab.example")
+    monkeypatch.setenv("CI_API_V4_URL", "https://gitlab.example/api/v4")
+    monkeypatch.setenv("CI_DEFAULT_BRANCH", "main")
+    monkeypatch.delenv("CI_MERGE_REQUEST_LABELS", raising=False)
+    monkeypatch.setattr(check_main_pipeline, "HTTPSConnection", Connection)
+    assert check_main_pipeline.main() == code
+    assert len(waited) == (0 if refusals == [404] else min(len(refusals), 3))

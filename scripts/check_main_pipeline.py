@@ -14,16 +14,23 @@ A cancelled pipeline is passed over the same way, but only behind a newer one th
 finish: scripts/main_queue.py cancels queued pipelines the newest one covers. With nothing newer
 to decide, a cancelled pipeline still blocks. Cancelling a failing main pipeline by hand while a
 newer one is queued therefore hides that failure until the newer one finishes.
+
+Once a repair is merged the others carry on at once (Johnny, 2026-12-23): its own merge request passed CI, so
+nobody waits for main's full suite. The merge commit says so with a ``Repairs-Main: !<mr>`` line. If main's
+pipeline for it then fails, main is red again. See docs/main-repair.md.
 """
 
 import json
 import os
+import re
 import ssl
 import sys
+import time
 from http.client import HTTPSConnection
 from urllib.parse import quote, urlsplit
 
 FIX_LABEL = "fixes-main"
+REPAIR = re.compile(r"^Repairs-Main: !\d+\s*$", re.MULTILINE)
 # Statuses that mean "not decided yet". Anything else is a finished verdict.
 IN_PROGRESS = {"created", "waiting_for_resource", "preparing", "pending", "running", "scheduled"}
 # How many first-parent commits to walk back past in-progress or pipeline-less commits, and past those
@@ -32,8 +39,17 @@ MAX_WALK = 10
 MAX_COMMITS = 60
 
 
+# GitLab allows 100 requests a minute. Many merge requests rerun together after a repair, and a refused request
+# must not be read as a red main.
+WAITS = (15, 30, 45)
+
+
 class GateError(Exception):
     pass
+
+
+class BusyError(GateError):
+    """GitLab refused or failed this time; asking again may work."""
 
 
 def _repairs_main() -> bool:
@@ -47,6 +63,8 @@ def _commit(server_host, port, base_path, project_id, ref, job_token) -> dict:
     try:
         connection.request("GET", path, headers={"JOB-TOKEN": job_token})
         response = connection.getresponse()
+        if response.status == 429 or response.status >= 500:
+            raise BusyError(f"HTTP {response.status}")
         if response.status != 200:
             raise GateError(f"HTTP {response.status}")
         return json.load(response)
@@ -56,13 +74,24 @@ def _commit(server_host, port, base_path, project_id, ref, job_token) -> dict:
         connection.close()
 
 
+def _commit_when_free(*where) -> dict:
+    for wait in WAITS:
+        try:
+            return _commit(*where)
+        except BusyError as exc:
+            print(f"GitLab is busy ({exc}); asking again in {wait} seconds.")
+            time.sleep(wait)
+    return _commit(*where)
+
+
 def _blocked(target: str) -> int:
     if _repairs_main():
         print(f"{target} is not green, but this merge request is labelled {FIX_LABEL!r}: allowed through to repair it.")
         return 0
     print(
         f"Merge blocked until the latest {target} pipeline succeeds. "
-        f"Label the merge request that repairs {target} {FIX_LABEL!r}.",
+        f"If you are repairing it, label your merge request {FIX_LABEL!r}. If not, do nothing: this pipeline is "
+        f"rerun once {target} is repaired. See docs/main-repair.md.",
         file=sys.stderr,
     )
     return 1
@@ -91,7 +120,7 @@ def main() -> int:
     newer_to_come = False
     for step in range(MAX_COMMITS):
         try:
-            commit = _commit(server_host, parsed.port, base_path, project_id, ref, job_token)
+            commit = _commit_when_free(server_host, parsed.port, base_path, project_id, ref, job_token)
         except GateError as exc:
             print(f"Could not inspect {target} pipeline: {exc}", file=sys.stderr)
             return 1
@@ -109,6 +138,9 @@ def main() -> int:
             newer_to_come = True
         elif status is not None and not (status == "canceled" and newer_to_come):
             return _blocked(target)
+        if REPAIR.search(commit.get("message") or ""):
+            print(f"This merge repairs {target}, so other merge requests carry on while its pipeline runs.")
+            return 0
         if status != "canceled":
             undecided += 1
             if undecided > MAX_WALK:

@@ -40,7 +40,21 @@ function emptyItemDraft() {
   return { id: null, original_code: '', code: '', description: '', unit_price: '', gst: true, product_key: '', invoice_count: 0 };
 }
 
+// What each section's draft starts at, before its saved settings arrive.
+function blankDrafts() {
+  return {
+    invoice: {},
+    matching: { mode: 'fifo', review_days: 7, strict: true },
+    customers: { sync: false },
+    revenue: { target: '', obfuscate: false },
+    tasks: { archive_days: 7 },
+  };
+}
+
 function crmConfiguration() {
+  // Section name -> promise of its load: true once its saved settings are in, false when they
+  // couldn't be read. Kept out of the Alpine data, as nothing on the page shows it.
+  const loads = {};
   return {
     loading: true,
     error: null,
@@ -80,13 +94,7 @@ function crmConfiguration() {
 
     // Each settings section edits its own draft and saves only itself, so one section's Save can
     // never carry another section's unsaved edits (all three used to send the whole form).
-    draft: {
-      invoice: {},
-      matching: { mode: 'fifo', review_days: 7, strict: true },
-      customers: { sync: false },
-      revenue: { target: '', obfuscate: false },
-      tasks: { archive_days: 7 },
-    },
+    draft: blankDrafts(),
     saving: {},
     note: {},
     sectionError: {},
@@ -116,8 +124,19 @@ function crmConfiguration() {
     logoError: '',
     logoVersion: 0,
 
+    // The page can be used while the settings load: a Save waits for its section's load, and the
+    // load never overwrites what was chosen meanwhile.
     async init() {
       this.invoiceEnabled = this.$el.dataset.invoiceDetails === 'true';
+      const settings = this.loadSettings();
+      ['matching', 'revenue', 'tasks'].forEach((name) => { loads[name] = settings; });
+      loads.customers = settings.then(() => this.loadContactSync());
+      if (this.invoiceEnabled) loads.invoice = settings.then(() => this.loadInvoiceSettings());
+      await settings;
+      await Promise.all([loads.customers, loads.invoice, this.loadItems()]);
+    },
+
+    async loadSettings() {
       this.loading = true;
       this.error = null;
       this.loadFailed = false;
@@ -156,18 +175,26 @@ function crmConfiguration() {
         if (xeroLine && this.lineItemOptions.some((option) => (option.description || option.item_code) === xeroLine)) {
           this.mappingDraft.xero_description_pattern = xeroLine;
         }
-        ['matching', 'revenue', 'tasks'].forEach((name) => this.resetDraft(name));
+        ['matching', 'revenue', 'tasks'].forEach((name) => this.fillDraft(name));
         // The overview's "Map" link arrives with the Xero line to map: open the form for it.
         if (mapPhrase || xeroLine) this.openMappingDialog();
+        return true;
       } catch (e) {
         this.error = e.message || 'Sales settings could not load.';
         this.loadFailed = true;
+        return false;
       } finally {
         this.loading = false;
       }
-      await Promise.all([this.loadContactSync(), this.loadItems()]);
-      this.resetDraft('customers');
-      if (this.invoiceEnabled) await this.loadInvoiceSettings();
+    },
+
+    // Waits until the section's saved settings are in, reading them again if that failed. False
+    // means they still couldn't be read, so saving could put defaults over the real ones.
+    async ensureLoaded(name) {
+      if (!loads[name] || (await loads[name])) return true;
+      if (name === 'customers') loads.customers = this.loadContactSync();
+      else if (name === 'invoice') loads.invoice = this.loadInvoiceSettings();
+      return loads[name];
     },
 
     // --- invoice details --------------------------------------------------------------------
@@ -177,9 +204,11 @@ function crmConfiguration() {
         const data = await CRMAPI.getInvoiceSettings();
         this.invoiceSettings = (data && data.settings) || {};
         this.invoiceLoaded = true;
-        this.resetDraft('invoice');
+        this.fillDraft('invoice');
+        return true;
       } catch (e) {
         this.sectionError = { ...this.sectionError, invoice: e.message || 'Invoice details could not load.' };
+        return false;
       }
     },
 
@@ -293,6 +322,19 @@ function crmConfiguration() {
       this.draft[name] = { ...this.savedValues(name) };
     },
 
+    // The saved settings arrived: show them, except where something was already chosen.
+    fillDraft(name) {
+      const saved = this.savedValues(name);
+      const blank = blankDrafts()[name];
+      const draft = this.draft[name];
+      const next = {};
+      Object.keys(saved).forEach((key) => {
+        const untouched = String(draft[key] ?? '') === String(blank[key] ?? '');
+        next[key] = untouched ? saved[key] : draft[key];
+      });
+      this.draft[name] = next;
+    },
+
     isDirty(name) {
       const saved = this.savedValues(name);
       const draft = this.draft[name];
@@ -316,6 +358,14 @@ function crmConfiguration() {
       this.saving = { ...this.saving, [name]: true };
       this.sectionError = { ...this.sectionError, [name]: '' };
       this.note = { ...this.note, [name]: '' };
+      if (!(await this.ensureLoaded(name))) {
+        this.saving = { ...this.saving, [name]: false };
+        this.sectionError = {
+          ...this.sectionError,
+          [name]: 'Nothing was saved, because the current settings could not load. Try again.',
+        };
+        return false;
+      }
       const draft = this.draft[name];
       let ok;
       if (name === 'invoice') {
@@ -393,8 +443,11 @@ function crmConfiguration() {
       try {
         const settings = await CRMAPI.getContactSyncSettings();
         Object.assign(this.contactSync, settings, { loaded: true });
+        this.fillDraft('customers');
+        return true;
       } catch (_) {
         this.contactSync.loaded = true;
+        return false;
       }
     },
 
@@ -411,7 +464,6 @@ function crmConfiguration() {
         return true;
       } catch (e) {
         this.error = e.message || 'Could not save the Xero setting.';
-        this.contactSync.sync_contacts_to_xero = !enabled;
         return false;
       } finally {
         this.contactSync.saving = false;
@@ -488,6 +540,10 @@ function crmConfiguration() {
 
     // Sends the saved settings with ``overrides`` (one section's draft) on top.
     async saveTraceConfig(overrides = {}) {
+      if (!(await this.ensureLoaded('matching'))) {
+        this.error = 'Nothing was saved, because the current settings could not load. Try again.';
+        return false;
+      }
       const next = { ...this.traceConfig, ...overrides };
       next.review_days = Math.min(90, Math.max(1, Number(next.review_days || 7)));
       next.task_done_archive_days = Math.min(90, Math.max(1, Number(next.task_done_archive_days || 7)));

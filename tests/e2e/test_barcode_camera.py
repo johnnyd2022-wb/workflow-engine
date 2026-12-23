@@ -21,7 +21,7 @@ import random
 import pytest
 from playwright.sync_api import Page, expect
 
-from tests.e2e.conftest import attach_probe
+from tests.e2e.conftest import attach_probe, trust_test_certificate
 
 # EAN-13 encoding tables (ISO/IEC 15420). Digit 1 picks the parity pattern of digits 2-7.
 _L = ["0001101", "0011001", "0010011", "0111101", "0100011", "0110001", "0101111", "0111011", "0110111", "0001011"]
@@ -87,6 +87,7 @@ def _launch_with_camera(playwright, tmp_path_factory, **picture):
     write_barcode_y4m(video, BARCODE, **picture)
     return playwright.chromium.launch(
         args=[
+            trust_test_certificate(),
             "--use-fake-device-for-media-stream",
             "--use-fake-ui-for-media-stream",
             f"--use-file-for-fake-video-capture={video}",

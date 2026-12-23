@@ -16,10 +16,11 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from app.core.db.models.models import Base
+from app.core.db.models.tenant_mixin import TenantScoped
 from app.core.utils.time import utc_now
 
 
-class ExciseRate(Base):
+class ExciseRate(TenantScoped, Base):
     """Duty per litre of alcohol for one Customs tariff item, from a date (rates change 1 July)."""
 
     __tablename__ = "excise_rates"
@@ -36,7 +37,7 @@ class ExciseRate(Base):
     created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utc_now)
 
 
-class ExciseLodgement(Base):
+class ExciseLodgement(TenantScoped, Base):
     """A period confirmed as lodged with Customs; its figures are locked in ``snapshot``."""
 
     __tablename__ = "excise_lodgements"

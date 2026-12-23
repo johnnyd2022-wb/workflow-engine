@@ -6,10 +6,11 @@ from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, String, Uni
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from app.core.db.models.models import Base
+from app.core.db.models.tenant_mixin import TenantScoped
 from app.core.utils.time import utc_now
 
 
-class ComplianceProfile(Base):
+class ComplianceProfile(TenantScoped, Base):
     __tablename__ = "compliance_profiles"
     __table_args__ = (
         UniqueConstraint("org_id", name="uq_compliance_profiles_org"),

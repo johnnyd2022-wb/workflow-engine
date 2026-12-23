@@ -141,3 +141,7 @@ origins = https://localhost:8005, http://localhost:8005
 # Biz-E's own organisation (its ID), where customers' invoices are made from their plans. Empty: no customer
 # is invoiced and Settings > Billing shows no invoices. Its invoice details must be filled in first.
 issuer_org_id =
+
+[security]
+; A web request that reads a customer table with no organisation set: raise refuses it, warn logs it.
+tenant_filter_mode = raise

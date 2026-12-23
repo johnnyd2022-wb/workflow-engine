@@ -20,7 +20,7 @@ from app.core.db.repositories.organisation_repo import OrganisationRepository
 from app.core.db.web_timeouts import is_time_limit_error
 from app.core.security.auth_service import session_stamp
 from app.core.security.org_access import end_session_unless_open
-from app.core.security.tenant_scope import activate_request_org_id, clear_request_org_id, unscoped
+from app.core.security.tenant_scope import activate_request_org_id, clear_request_org_id, require_tenant, unscoped
 from app.features.session_revocation.services.session_ids import SESSION_ID_KEY, load_session_user
 from app.observability import get_logger
 
@@ -161,6 +161,10 @@ def setup_tenant_context(app):
         # Skip static and public endpoints
         if request.endpoint in PUBLIC_ENDPOINTS or request.endpoint.endswith(".static"):
             return
+
+        # Everything below belongs to one organisation. Until it is known, only a lookup marked
+        # unscoped() may read a tenant's table; anything else is refused rather than run unfiltered.
+        require_tenant()
 
         # Session must contain user_id
         raw_user_id = session.get("user_id")

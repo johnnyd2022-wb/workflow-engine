@@ -87,6 +87,12 @@ no repeated `UUID(...)` cast) — but this file records the pattern, it doesn't 
 call sites. Flagged to Johnny in the same pass that produced this file; a repo-wide
 rename is a judgment call for him, not something to silently do mid-feature.
 
+**No organisation, no read.** In a web request, an ORM statement on a tenant's table before the
+organisation is known raises `TenantContextMissingError` (`app/core/db/tenant_filter.py`;
+`[security] tenant_filter_mode`, `warn` in production for now). Only a lookup that finds out *whose*
+request it is may come first: wrap just that lookup in `unscoped()` and say why. Raw SQL isn't covered, nor are the few ORM
+forms listed in that module.
+
 ## 4. Request/response validation
 
 No marshmallow/DRF-style schema layer repo-wide. Where a payload is complex or
@@ -113,6 +119,11 @@ same DB transaction as an inventory write must not perform external I/O, message
 publishing, HTTP callbacks, or fire-and-forget async work** — side effects belong after
 commit or in an out-of-band worker. This is enforced by review, not by a lint rule; treat
 it as load-bearing.
+
+**How much stock there is.** Don't write a new stock filter. Ask
+`app/core/services/stock_availability.py` for `recorded`, `on_hand`, `usable` or `sellable`, and send
+`describe(rule)` as `stock_rule` with the figure. Planning and Hub use it; stock value, stocktake and sales
+matching still have their own filters.
 
 ## 6. Testing — flat files on shared fixtures (older files still carry their own)
 

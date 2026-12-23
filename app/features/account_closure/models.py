@@ -11,12 +11,13 @@ from sqlalchemy import CheckConstraint, Column, DateTime, Index, String, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from app.core.db.models.models import Base
+from app.core.db.models.tenant_mixin import TenantScoped
 from app.core.utils.time import utc_now
 
 CLOSURE_STATUSES = ("closing", "reopened", "cancelled", "erased")
 
 
-class OrgClosure(Base):
+class OrgClosure(TenantScoped, Base):
     __tablename__ = "org_closures"
     __table_args__ = (
         CheckConstraint("status IN ('closing', 'reopened', 'cancelled', 'erased')", name="ck_org_closures_status"),
