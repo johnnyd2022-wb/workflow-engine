@@ -81,6 +81,7 @@ SEED_KINDS = (
     "invoices",
     "bize_invoices",
     "xero_connected",
+    "xero_codes",
     "people",
     "cases",
     "hub",
@@ -2641,6 +2642,85 @@ def _seed_xero_connected(db, org_id, inv) -> None:
     db.commit()
 
 
+def _seed_xero_codes(db, org_id, inv) -> None:
+    """Products and invoice items set up in Biz-E, then sales from Xero that carry the items' codes:
+    one ready to link, one with no product, one whose product is off, and a clash. No sync runs."""
+    from app.features.crm.models.product_mapping import ProductMapping
+    from app.features.crm.models.sales_invoice_item import SalesInvoiceItem
+    from app.features.crm.models.xero_invoice import XeroInvoice
+    from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
+    from tests.product_outputs import output_for
+
+    def rule(name, pattern, units=1, on=True):
+        inv.create_inventory_item(org_id, name=name, quantity="120", unit="bottles", inventory_type="final_product")
+        mapping = ProductMapping(
+            org_id=org_id,
+            biz_e_product_name=name,
+            biz_e_source_output_id=output_for(db, org_id, name),
+            xero_description_pattern=pattern,
+            match_type="exact",
+            units_per_line=units,
+            is_active=on,
+        )
+        db.add(mapping)
+        db.flush()
+        return mapping
+
+    gin = rule("Harbour dry gin 700ml", "Harbour dry gin 700ml", units=6)
+    old = rule("Harbour navy strength 200ml", "Harbour navy strength 200ml", on=False)
+    long = "Winter citrus gin, limited release for the Wellington distillers' market 2026, 700ml"
+    rule(long, "WINTER-26")
+    rule("Harbour vodka 700ml", "WINTER-26")
+    for code, name, product in (
+        ("DRY-700", "Dry gin, case of 6", gin),
+        ("NAVY-200", "Navy gin", old),
+        ("BOX", "Gift box", None),
+    ):
+        db.add(
+            SalesInvoiceItem(
+                org_id=org_id,
+                code=code,
+                description=name,
+                unit_price=Decimal("48"),
+                product_mapping_id=product.id if product else None,
+            )
+        )
+    lines = (
+        ("DRY-700", "Gin case x6"),
+        ("DRY-700", "Gin case x6"),
+        ("NAVY-200", "Navy 200"),
+        ("BOX", "Gift box, two bottles"),
+        ("WINTER-26", "Winter gin"),
+    )
+    for n, (code, words) in enumerate(lines):
+        invoice = XeroInvoice(
+            org_id=org_id,
+            xero_invoice_id=str(uuid.uuid4()),
+            xero_tenant_id="ui-shots",
+            invoice_number=f"INV-{1040 + n}",
+            invoice_type="ACCREC",
+            status="AUTHORISED",
+            date=date.today() - timedelta(days=n),
+            sub_total=Decimal("96"),
+            total=Decimal("110.40"),
+        )
+        db.add(invoice)
+        db.flush()
+        db.add(
+            XeroInvoiceLineItem(
+                org_id=org_id,
+                invoice_id=invoice.id,
+                xero_line_item_id=str(uuid.uuid4()),
+                description=words,
+                item_code=code,
+                quantity=Decimal("2"),
+                unit_amount=Decimal("48"),
+                line_amount=Decimal("96"),
+            )
+        )
+    db.commit()
+
+
 def _seed_people(db, org_id, inv) -> None:
     """A small team for People and roles: each built-in role, an auditor with an end date, an
     invite waiting, someone who left, and a custom role two of them hold."""
@@ -3395,6 +3475,7 @@ def cmd_seed(args) -> int:
             "invoices": _seed_customer_invoices,
             "bize_invoices": _seed_bize_invoices,
             "xero_connected": _seed_xero_connected,
+            "xero_codes": _seed_xero_codes,
             "tasks": _seed_tasks,
             "premises": _seed_premises,
             "wine": _seed_wine,

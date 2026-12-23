@@ -68,6 +68,11 @@ function crmConfiguration() {
     showDeleteMappingModal: false,
     mappingToDelete: null,
     deletingMapping: false,
+    deleteMappingError: null,
+    togglingId: null,
+    mappingNote: '',
+    suggestions: [],
+    acceptingCode: null,
     mappings: [],
     pendingMappings: [],
     finalProducts: [],
@@ -689,6 +694,7 @@ function crmConfiguration() {
         }
         const { product_mappings } = await CRMAPI.createProductMappings({ mappings: this.pendingMappings });
         this.mappings = [...(product_mappings || []), ...this.mappings];
+        this.loadSuggestions();
         this.pendingMappings = [];
         this.showMappingDialog = false;
       } catch (e) {
@@ -698,7 +704,107 @@ function crmConfiguration() {
       }
     },
 
+    // --- Xero codes that are also an invoice item's code (SALES-NX-MAPPING). Nothing is applied
+    // until someone accepts it, and only sales from Xero are looked at.
+
+    async loadSuggestions() {
+      try {
+        const data = await CRMAPI.getMappingSuggestions();
+        this.suggestions = (data.suggestions || []).map((s) => ({ ...s, units: s.units_per_line, error: '' }));
+      } catch (_) {
+        /* only a shortcut: the mappings themselves are on the page */
+      }
+    },
+
+    suggestionWords(suggestion) {
+      const count = suggestion.invoice_count;
+      const words = suggestion.xero_descriptions.length ? ` as “${suggestion.xero_descriptions[0]}”` : '';
+      return `On ${count} Xero invoice${count === 1 ? '' : 's'}${words}`;
+    },
+
+    suggestedProduct(suggestion) {
+      if (suggestion.status === 'no_product') return `Your item ${suggestion.item_code} isn't linked to a product yet.`;
+      if (suggestion.status === 'product_off') return `${suggestion.product_name} is turned off below. Turn it on first.`;
+      return suggestion.product_name;
+    },
+
+    unitsValid(suggestion) {
+      const units = Number(suggestion.units);
+      return Number.isInteger(units) && units >= 1 && units <= 1000;
+    },
+
+    linkItem(suggestion) {
+      const item = this.items.find((i) => i.code.toLowerCase() === suggestion.item_code.toLowerCase());
+      if (item) this.openItemDialog(item);
+    },
+
+    async acceptSuggestion(suggestion) {
+      if (this.acceptingCode || !this.unitsValid(suggestion)) return;
+      this.acceptingCode = suggestion.item_code;
+      suggestion.error = '';
+      this.mappingNote = '';
+      try {
+        const { product_mapping: mapping } = await CRMAPI.createProductMapping({
+          biz_e_product_name: suggestion.product_name,
+          biz_e_source_output_id: suggestion.source_output_id,
+          xero_description_pattern: suggestion.item_code,
+          match_type: 'exact',
+          units_per_line: Number(suggestion.units),
+          notes: 'From an invoice item',
+        });
+        this.mappings = [mapping, ...this.mappings];
+        this.suggestions = this.suggestions.filter((s) => s !== suggestion);
+        this.mappingNote = `Added ${suggestion.item_code}. Its Xero sales are matched on the next sync.`;
+      } catch (e) {
+        suggestion.error = e.message || 'Could not add the mapping.';
+      } finally {
+        this.acceptingCode = null;
+      }
+    },
+
+    mappingState(mapping) {
+      if (mapping.is_active === false) return 'Off';
+      return mapping.mapping_status === 'stale' ? 'Not seen lately' : 'In use';
+    },
+
+    itemsUsing(mapping) {
+      const codes = (mapping && mapping.invoice_item_codes) || [];
+      if (codes.length <= 3) return codes.join(', ');
+      return `${codes.slice(0, 3).join(', ')} and ${codes.length - 3} more`;
+    },
+
+    async setMappingActive(mapping, active) {
+      if (this.togglingId) return false;
+      this.togglingId = mapping.id;
+      this.mappingNote = '';
+      try {
+        await CRMAPI.updateProductMapping(mapping.id, { is_active: active });
+        this.mappings = this.mappings.map((m) => (m.id === mapping.id ? { ...m, is_active: active } : m));
+        this.mappingNote = `${mapping.biz_e_product_name} is ${active ? 'on' : 'off'}.`;
+        this.loadSuggestions();
+        return true;
+      } catch (e) {
+        if (this.showDeleteMappingModal) this.deleteMappingError = e.message;
+        else this.error = e.message || 'Could not change the mapping.';
+        return false;
+      } finally {
+        this.togglingId = null;
+      }
+    },
+
+    // A product on invoices or invoice items can't be deleted, only turned off.
+    get mustTurnOff() {
+      const mapping = this.mappingToDelete;
+      return Boolean(mapping && (mapping.in_use || (mapping.invoice_item_codes || []).length));
+    },
+
+    async turnOffMapping() {
+      if (await this.setMappingActive(this.mappingToDelete, false)) this.closeDeleteMappingModal();
+    },
+
     openDeleteMappingModal(mapping) {
+      this.deleteMappingError = null;
+      this.mappingNote = '';
       this.mappingToDelete = mapping;
       this.showDeleteMappingModal = true;
     },
@@ -714,12 +820,15 @@ function crmConfiguration() {
       if (!mapping || this.deletingMapping) return;
       this.deletingMapping = true;
       try {
+        this.deleteMappingError = null;
         await CRMAPI.deleteProductMapping(mapping.id);
+        this.loadSuggestions();
         this.mappings = this.mappings.filter((m) => m.id !== mapping.id);
         this.showDeleteMappingModal = false;
         this.mappingToDelete = null;
       } catch (e) {
-        this.error = e.message || 'Failed to delete mapping.';
+        if (e.body?.code === 'mapping_in_use') this.mappingToDelete = { ...mapping, in_use: true };
+        else this.deleteMappingError = e.message || 'Failed to delete mapping.';
       } finally {
         this.deletingMapping = false;
       }
@@ -732,6 +841,7 @@ function crmConfiguration() {
       try {
         const data = await CRMAPI.getInvoiceItems(true);
         this.items = data?.items || [];
+        this.loadSuggestions();
       } catch (_) {
         this.itemsFailed = true;
       }
@@ -845,6 +955,7 @@ function crmConfiguration() {
           const mappings = await CRMAPI.getProductMappings().catch(() => null);
           if (mappings?.product_mappings) this.mappings = mappings.product_mappings;
         }
+        this.loadSuggestions();
         this.showItemDialog = false;
         this.itemNote = d.id ? `Saved ${item.code}.` : `Added ${item.code}.`;
       } catch (e) {

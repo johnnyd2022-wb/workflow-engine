@@ -319,6 +319,7 @@ ENDPOINT_COVERAGE = {
     ("crm.crm_api.get_traceability_config", "GET"): "blocked",
     ("crm.crm_api.list_customers", "GET"): "blocked",
     ("crm.crm_api.list_final_products", "GET"): "blocked",
+    ("crm.crm_api.list_mapping_suggestions", "GET"): "blocked",
     ("crm.crm_api.list_mappings", "GET"): "blocked",
     ("crm.crm_api.list_task_lanes", "GET"): "blocked",
     ("crm.crm_api.list_tasks", "GET"): "blocked",

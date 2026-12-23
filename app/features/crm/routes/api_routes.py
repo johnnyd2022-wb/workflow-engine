@@ -45,6 +45,7 @@ from app.features.crm.routes.crm_payloads import (
 )
 from app.features.crm.sales_calendar import sales_today
 from app.features.crm.services.crm_service import CRMService
+from app.features.crm.services.mapping_rules import MappingConflictError
 from app.features.crm.services.xero_api_client import (
     XeroInsufficientScopeError,
     _extract_exception_error_message,
@@ -1860,6 +1861,13 @@ def list_mappings():
     return jsonify({"product_mappings": mappings}), 200
 
 
+@api_bp.route("/api/crm/product-mappings/suggestions", methods=["GET"])
+@requires_auth
+def list_mapping_suggestions():
+    """Xero codes no mapping matches yet that are also the code of an invoice item, with its product."""
+    return jsonify({"suggestions": _crm_service().mapping_suggestions(UUID(g.org_id))}), 200
+
+
 @api_bp.route("/api/crm/final-products", methods=["GET"])
 @requires_auth
 def list_final_products():
@@ -1877,6 +1885,9 @@ def create_mapping():
     try:
         mapping = _crm_service().create_mapping(org_id, data, UUID(g.user_id) if g.user_id else None)
         return jsonify({"product_mapping": mapping}), 201
+    except MappingConflictError as e:
+        db_session().rollback()
+        return jsonify({"error": str(e), "code": "mapping_conflict"}), 409
     except ValueError as e:
         if "already exists" in str(e).lower():
             return jsonify({"error": "This mapping already exists"}), 409
@@ -1899,6 +1910,9 @@ def create_mappings_bulk():
     try:
         mappings = _crm_service().create_mappings(org_id, data.get("mappings"), UUID(g.user_id) if g.user_id else None)
         return jsonify({"product_mappings": mappings}), 201
+    except MappingConflictError as e:
+        db_session().rollback()
+        return jsonify({"error": str(e), "code": "mapping_conflict"}), 409
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     except Exception:
@@ -1923,6 +1937,9 @@ def update_mapping(mapping_id: str):
         raise InvalidInputError({"xero_description_pattern": "This field cannot be null."})
     try:
         mapping = _crm_service().update_mapping(mapping_uuid, org_id, data)
+    except MappingConflictError as e:
+        db_session().rollback()
+        return jsonify({"error": str(e), "code": "mapping_conflict"}), 409
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     if not mapping:
@@ -1943,7 +1960,12 @@ def delete_mapping(mapping_id: str):
         ok = _crm_service().delete_mapping(mapping_uuid, org_id)
     except MappingInUseError:
         db_session.rollback()
-        return jsonify({"error": "This product is on Biz-E invoices or invoice items. Turn it off instead."}), 409
+        return jsonify(
+            {
+                "error": "This product is on Biz-E invoices or invoice items. Turn it off instead.",
+                "code": "mapping_in_use",
+            }
+        ), 409
     if not ok:
         return jsonify({"error": "Mapping not found"}), 404
     return jsonify({"ok": True}), 200

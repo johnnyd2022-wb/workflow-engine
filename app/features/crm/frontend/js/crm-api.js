@@ -253,6 +253,7 @@ window.CRMAPI = (function () {
   // ── Product Mappings ──────────────────────────────────────────
   async function getProductMappings()         { return request('/product-mappings'); }
   async function getFinalProducts()           { return request('/final-products'); }
+  async function getMappingSuggestions()      { return request('/product-mappings/suggestions'); }
   async function createProductMapping(data)   { return request('/product-mappings', { method: 'POST', body: data }); }
   async function createProductMappings(data)  { return request('/product-mappings/bulk', { method: 'POST', body: data }); }
   async function updateProductMapping(id, data){ return request(`/product-mappings/${id}`, { method: 'PUT', body: data }); }
@@ -272,7 +273,7 @@ window.CRMAPI = (function () {
     createNote, updateNote, deleteNote,
     getTasks, createTask, updateTask, deleteTask, getTaskLanes, createTaskLane, updateTaskLane, reorderTaskLanes, deleteTaskLane, assignTaskLane,
     customerRevenueNote, getMonthlySales, getCustomerBreakdown, getProductSalesByStore, getRankings, getChurnRisk, getCustomerContact, getOverview, getPendingReturns, recordCreditNoteLineNoReturn, recordCustomerReturn, getReturnPlaces, getCustomerReturns, getReturnableSaleLines, getTraceabilityConfig, updateTraceabilityConfig, getOrgUsers,
-    getProductMappings, getFinalProducts, createProductMapping, createProductMappings, updateProductMapping, deleteProductMapping,
+    getProductMappings, getMappingSuggestions, getFinalProducts, createProductMapping, createProductMappings, updateProductMapping, deleteProductMapping,
     getInvoiceItems, createInvoiceItem, updateInvoiceItem, deleteInvoiceItem,
   };
 })();

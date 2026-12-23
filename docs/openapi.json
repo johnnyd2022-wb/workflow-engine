@@ -23778,6 +23778,40 @@
         }
       }
     },
+    "/api/crm/product-mappings/suggestions": {
+      "get": {
+        "description": "Xero item codes on sales that no product mapping matches yet and that equal the code of an invoice item, with the product that item is and its units per line. Nothing is applied: accept one by creating an exact mapping for the code. `status` is `ready`, `no_product` or `product_off`.",
+        "operationId": "crm_crm_api_list_mapping_suggestions",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request succeeded. The response body is not described yet."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List mapping suggestions",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.view",
+          "schema_status": "skeleton"
+        }
+      }
+    },
     "/api/crm/product-mappings/{mapping_id}": {
       "delete": {
         "operationId": "crm_crm_api_delete_mapping",

@@ -260,6 +260,27 @@
         </div>
       </div>
       <div class="ss-body">
+        <div class="ss-suggest" x-show="suggestions.length > 0" x-cloak data-ss-suggestions>
+          <h3>Xero codes that match your invoice items</h3>
+          <p>Check the product and how many bottles one Xero line sells, then add it.</p>
+          <ul>
+            <template x-for="s in suggestions" :key="s.item_code">
+              <li class="ss-suggest__row" :data-ss-suggestion="s.item_code">
+                <div class="ss-mapping__what">
+                  <div class="ss-item__title"><span class="ss-code" x-text="s.item_code"></span><strong x-text="suggestedProduct(s)"></strong></div>
+                  <span class="ss-muted" x-text="suggestionWords(s)"></span>
+                  <span class="ss-section-error" role="alert" x-show="s.error" x-text="s.error"></span>
+                </div>
+                <label class="ss-suggest__units" x-show="s.status === 'ready'">
+                  <span>Bottles per line</span>
+                  <input type="number" min="1" max="1000" step="1" inputmode="numeric" x-model="s.units" :aria-label="'Bottles per Xero line, ' + s.item_code">
+                </label>
+                <button type="button" class="workspace-button" x-show="s.status === 'ready'" @click="acceptSuggestion(s)" :disabled="acceptingCode !== null || !unitsValid(s)" :aria-label="'Add ' + s.item_code" x-text="acceptingCode === s.item_code ? 'Adding…' : 'Add'">Add</button>
+                <button type="button" class="ss-link" x-show="s.status === 'no_product'" @click="linkItem(s)" :aria-label="'Choose a product for ' + s.item_code">Choose its product</button>
+              </li>
+            </template>
+          </ul>
+        </div>
         <p class="ss-empty" x-show="!loading && mappings.length === 0" x-cloak>No mappings yet. Add one for each product you sell{% if xero_connected %} through Xero{% endif %}.</p>
         <ul class="ss-mappings" x-show="mappings.length > 0" x-cloak>
           <template x-for="m in mappings" :key="m.id">
@@ -268,11 +289,15 @@
                 <strong x-text="m.biz_e_product_name"></strong>
                 <span class="ss-muted"><span x-text="(m.match_type || 'exact') === 'contains' ? 'Xero line contains' : 'Xero line is'"></span> “<span x-text="m.xero_description_pattern"></span>”<span x-show="(m.units_per_line || 1) > 1" x-text="(' · ' + (m.units_per_line) + ' per line')"></span></span>
               </div>
-              <span class="ss-state" :class="m.mapping_status === 'stale' ? 'ss-state--warn' : 'ss-state--good'" x-text="m.mapping_status === 'stale' ? 'Not seen lately' : 'In use'"></span>
-              <button type="button" class="ss-link ss-link--danger" @click="openDeleteMappingModal(m)" :aria-label="('Delete the mapping for ' + (m.biz_e_product_name))">Delete</button>
+              <span class="ss-state" :class="m.is_active === false ? 'ss-state--off' : (m.mapping_status === 'stale' ? 'ss-state--warn' : 'ss-state--good')" x-text="mappingState(m)"></span>
+              <div class="ss-mapping__actions">
+                <button type="button" class="ss-link" x-show="m.is_active === false" @click="setMappingActive(m, true)" :disabled="togglingId === m.id" :aria-label="'Turn on the mapping for ' + (m.biz_e_product_name)">Turn on</button>
+                <button type="button" class="ss-link ss-link--danger" @click="openDeleteMappingModal(m)" :aria-label="('Delete the mapping for ' + (m.biz_e_product_name))">Delete</button>
+              </div>
             </li>
           </template>
         </ul>
+        <p class="ss-saved" role="status" x-text="mappingNote"></p>
       </div>
     </section>
 
@@ -564,16 +589,20 @@
   <div class="ss-overlay" x-show="showDeleteMappingModal" x-cloak @click.self="closeDeleteMappingModal()" @keydown.escape.window="showDeleteMappingModal && closeDeleteMappingModal()">
     <div class="ss-dialog ss-dialog--small" role="dialog" aria-modal="true" aria-labelledby="delete-mapping-title">
       <header class="ss-dialog__head">
-        <h2 id="delete-mapping-title">Delete this mapping?</h2>
+        <h2 id="delete-mapping-title" x-text="mustTurnOff ? 'Turn this mapping off?' : 'Delete this mapping?'">Delete this mapping?</h2>
         <button type="button" class="ss-dialog__close" @click="closeDeleteMappingModal()" :disabled="deletingMapping" aria-label="Close delete confirmation">&times;</button>
       </header>
       <div class="ss-dialog__body">
         <p><strong x-text="(mappingToDelete ? mappingToDelete.biz_e_product_name : null) || 'Final product'"></strong> ← “<span x-text="(mappingToDelete ? mappingToDelete.xero_description_pattern : null) || 'Xero line'"></span>”</p>
-        <p class="ss-muted">Future Xero syncs stop using it. Invoices and stock are not changed.</p>
+        <p class="ss-muted" x-show="!mustTurnOff">Future Xero syncs stop using it. Invoices and stock are not changed.</p>
+        <p class="ss-muted" x-show="mustTurnOff">It's on your Biz-E invoices or invoice items, so it can't be deleted. Turning it off changes no invoice or stock already recorded.</p>
+        <p class="ss-warn" x-show="itemsUsing(mappingToDelete)" x-text="'Invoice items using it: ' + itemsUsing(mappingToDelete) + '. They can\'t be invoiced while it is off, unless you give them another product.'"></p>
+        <p class="ss-section-error" role="alert" x-show="deleteMappingError" x-text="deleteMappingError"></p>
       </div>
       <footer class="ss-dialog__foot">
         <button type="button" class="workspace-button" @click="closeDeleteMappingModal()" :disabled="deletingMapping">Cancel</button>
-        <button type="button" class="workspace-button ss-danger" @click="confirmDeleteMapping()" :disabled="deletingMapping" x-text="deletingMapping ? 'Deleting…' : 'Delete mapping'">Delete mapping</button>
+        <button type="button" class="workspace-button ss-danger" x-show="mustTurnOff && mappingToDelete.is_active !== false" @click="turnOffMapping()" :disabled="togglingId !== null" x-text="togglingId ? 'Turning off…' : 'Turn off'">Turn off</button>
+        <button type="button" class="workspace-button ss-danger" x-show="!mustTurnOff" @click="confirmDeleteMapping()" :disabled="deletingMapping" x-text="deletingMapping ? 'Deleting…' : 'Delete mapping'">Delete mapping</button>
       </footer>
     </div>
   </div>

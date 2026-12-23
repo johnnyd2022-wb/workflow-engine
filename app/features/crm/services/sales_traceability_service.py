@@ -22,6 +22,7 @@ from app.features.crm.models.xero_contact import XeroContact
 from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from app.features.crm.repositories.sales_traceability_repo import SalesTraceabilityConfigRepository
+from app.features.crm.services.mapping_rules import agreed, text_matches, why_unmatched
 
 _SALE_INVOICE_TYPE = "ACCREC"
 _SALE_STATUSES = {"AUTHORISED", "PAID"}
@@ -257,12 +258,10 @@ class SalesTraceabilityService:
         if match is None or quantity is None or match.biz_e_source_output_id is None:
             return True
         quantity, size = _line_units(invoice, line, quantity, match, existing)
-        if any(a.product_mapping_id != match.id for a in existing):
-            return False
         if sum((parse_stored_quantity_to_decimal(a.quantity) for a in existing), Decimal("0")) != quantity:
             # A line whose size was never recorded is held for the owner, not re-matched.
             return _size_unknown(existing, match, quantity)
-        if not {outputs.get(a.inventory_item_id) for a in existing} <= {match.biz_e_source_output_id, None}:
+        if not _same_outputs(existing, match, {outputs.get(a.inventory_item_id) for a in existing}):
             return False
         # Same bottles, but now a sale at another size (or a size never recorded): the sale lines
         # are written (their size, no stock), so they are locked with the rest.
@@ -846,11 +845,9 @@ class SalesTraceabilityService:
         config = self.config_repo.get_for_org(org_id)
         strict = True if config is None else bool(config.strict_mapping)
         strategy = (config.matching_strategy if config is not None else "fifo") or "fifo"
-        mappings = (
-            self.db.query(ProductMapping)
-            .filter(ProductMapping.org_id == org_id, ProductMapping.is_active.is_(True))
-            .all()
-        )
+        every_mapping = self.db.query(ProductMapping).filter(ProductMapping.org_id == org_id).all()
+        mappings = [m for m in every_mapping if m.is_active]
+        turned_off = [m for m in every_mapping if not m.is_active]
         allocated: dict[tuple[str, str], Decimal] = defaultdict(Decimal)
         allocation_rows: dict[tuple[str, str], list] = defaultdict(list)
         for row in (
@@ -985,6 +982,7 @@ class SalesTraceabilityService:
                         return rows
                     continue
                 reason = "unmapped"
+                why: dict = {}
                 product_name = None
                 needed = quantity
                 available = Decimal("0")
@@ -1015,7 +1013,10 @@ class SalesTraceabilityService:
                     else:
                         reason = "no_stock"
                 else:
-                    reason = "unmapped"
+                    why = why_unmatched(
+                        line, is_bize=_is_bize_line(line), active=mappings, off=turned_off, strict=strict
+                    )
+                    reason = why["reason"]
                 rows.append(
                     {
                         "invoice_id": invoice.xero_invoice_id,
@@ -1029,6 +1030,7 @@ class SalesTraceabilityService:
                         "quantity": f"{needed.normalize():f}",
                         "available": f"{available.normalize():f}",
                         "reason": reason,
+                        **({"message": why["message"]} if why.get("message") else {}),
                     }
                 )
                 if len(rows) >= limit:
@@ -1216,10 +1218,9 @@ class SalesTraceabilityService:
         return self._same_product(existing, mapping)
 
     def _same_product(self, existing: list[SalesFifoAllocation], mapping: ProductMapping) -> bool:
-        """These sale lines were made under this mapping, from its workflow output (or from a lot
-        with no output id, which can't be told apart)."""
-        if any(a.product_mapping_id != mapping.id for a in existing):
-            return False
+        """These sale lines were made from this mapping's workflow output, under this mapping (or
+        from a lot with no output id, which can't be told apart) or another one for the same
+        product: replacing a rule with one that says the same leaves past sales on their batches."""
         lot_ids = {a.inventory_item_id for a in existing}
         outputs = {
             output_id
@@ -1227,7 +1228,7 @@ class SalesTraceabilityService:
                 InventoryItem.org_id == existing[0].org_id, InventoryItem.id.in_(lot_ids)
             )
         }
-        return outputs <= {mapping.biz_e_source_output_id, None}
+        return _same_outputs(existing, mapping, outputs)
 
     def _reverse_invoice_allocations(
         self,
@@ -1380,30 +1381,7 @@ class SalesTraceabilityService:
             return next((mapping for mapping in mappings if str(mapping.id) == str(picked)), None)
         if _is_bize_line(line):
             return None
-        values = [str(value).strip() for value in (line.description, line.item_code) if str(value or "").strip()]
-        exact_matches = []
-        contains_matches = []
-        for mapping in mappings:
-            pattern = mapping.xero_description_pattern.strip()
-            if not pattern:
-                continue
-            exact = any(value.casefold() == pattern.casefold() for value in values)
-            if exact and mapping.match_type in {"exact", "alias"}:
-                exact_matches.append(mapping)
-                continue
-            if (
-                not strict
-                and mapping.match_type in {"contains", "alias"}
-                and any(pattern.casefold() in value.casefold() for value in values)
-            ):
-                contains_matches.append(mapping)
-
-        # A precise product rule must take precedence over a broad phrase such as
-        # "Wildflower". Otherwise adding a partial rule would make existing exact
-        # mappings ambiguous instead of extending coverage to price variants.
-        if exact_matches:
-            return exact_matches[0] if len(exact_matches) == 1 else None
-        return contains_matches[0] if len(contains_matches) == 1 else None
+        return agreed(text_matches(line, mappings, strict))
 
 
 def _is_active_sale(invoice: XeroInvoice) -> bool:
@@ -1473,6 +1451,14 @@ def _is_presold(db, org_id: UUID, item_id: UUID, invoice_date: date | None) -> b
     item = _own_row(db, InventoryItem, org_id, item_id)
     made = _made_on(db, item) if item is not None else None
     return made is not None and made > invoice_date
+
+
+def _same_outputs(existing, mapping: ProductMapping, outputs: set) -> bool:
+    """``outputs`` (of the lots these sale lines took) are this mapping's product. A lot with no
+    output id counts only under the mapping it was matched by."""
+    if any(a.product_mapping_id != mapping.id for a in existing):
+        return outputs == {mapping.biz_e_source_output_id}
+    return outputs <= {mapping.biz_e_source_output_id, None}
 
 
 def _line_units(
