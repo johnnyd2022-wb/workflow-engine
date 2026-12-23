@@ -19,6 +19,23 @@ function invoiceCents(value) {
   return Math.round(Number((Number(value || 0) * 100).toFixed(6))) / 100;
 }
 
+// Download a PDF, or throw the reason it couldn't be made. The credit note sheet uses this too.
+async function saveInvoicePdf(address, name) {
+  const res = await fetch(address, { credentials: 'same-origin' });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.message || body.error || 'The PDF could not be made. Try again.');
+  }
+  const url = URL.createObjectURL(await res.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `${name}.pdf`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
 function invoiceStatusWords(inv, today) {
   const status = String(inv?.status || 'DRAFT').toUpperCase();
   if (status === 'AUTHORISED') {
@@ -459,19 +476,7 @@ function crmInvoiceSheet() {
     async download() {
       this.error = '';
       try {
-        const res = await fetch(CRMAPI.invoicePdfUrl(this.invoice.id), { credentials: 'same-origin' });
-        if (!res.ok) {
-          const body = await res.json().catch(() => ({}));
-          throw new Error(body.message || body.error || 'The PDF could not be made. Try again.');
-        }
-        const url = URL.createObjectURL(await res.blob());
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = `${this.invoice.invoice_number || 'draft-invoice'}.pdf`;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        await saveInvoicePdf(CRMAPI.invoicePdfUrl(this.invoice.id), this.invoice.invoice_number || 'draft-invoice');
       } catch (e) {
         this.error = e.message || 'The PDF could not be made. Try again.';
       }

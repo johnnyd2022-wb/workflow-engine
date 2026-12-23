@@ -378,7 +378,7 @@ function crmCreditNoteSheet() {
           this.mode = '';
         } else {
           this.credit = (await CRMAPI.creditNoteAction(this.credit.id, action, requestKey, action === 'approve' ? { shown: this.shown } : {})).credit_note;
-          this.notice = action === 'void' ? 'This credit note is void.' : `Approved as ${this.credit.number}.`;
+          this.notice = action === 'void' ? 'This credit note is void.' : `Approved as ${this.credit.number}. Print or download it to send to your customer.`;
         }
         this.confirming = '';
         this.changed();
@@ -391,6 +391,16 @@ function crmCreditNoteSheet() {
         }
       } finally {
         this.saving = false;
+      }
+    },
+
+    get printUrl() { return this.credit ? `/crm/credit-notes/${encodeURIComponent(this.credit.id)}/print` : '#'; },
+    async download() {
+      this.error = '';
+      try {
+        await saveInvoicePdf(CRMAPI.creditNotePdfUrl(this.credit.id), this.credit.number || 'draft-credit-note');
+      } catch (e) {
+        this.error = e.message || 'The PDF could not be made. Try again.';
       }
     },
 

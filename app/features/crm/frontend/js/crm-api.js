@@ -170,6 +170,9 @@ window.CRMAPI = (function () {
   async function getInvoiceViewUrl(invoiceId) {
     return request(`/invoices/${invoiceId}/view-url`);
   }
+  function creditNotePdfUrl(creditNoteId) {
+    return `/api/crm/credit-notes/${encodeURIComponent(creditNoteId)}/pdf`;
+  }
   function invoicePdfUrl(invoiceId, inline = false) {
     const qs = inline ? '?inline=1' : '';
     return `/api/crm/invoices/${encodeURIComponent(invoiceId)}/pdf${qs}`;
@@ -282,7 +285,7 @@ window.CRMAPI = (function () {
     getXeroStatus, getXeroAuthUrl, triggerSync, disconnectXero,
     getCustomers, getCustomer, createCustomer, importCustomers, updateCustomer, setCustomerXeroSync, retryCustomerXeroSync, getContactSyncSettings, updateContactSyncSettings, getCustomerInvoices, getOrgInvoices, getCustomerLineItemOptions, getOrgLineItemOptions, getCustomerLineItemPricing, getCustomerInvoiceDefaults, getCustomerAnalytics, createCustomerInvoice, getInvoiceViewUrl, invoicePdfUrl,
     searchInvoices, getInvoice, updateInvoice, deleteInvoice, invoiceAction, getInvoiceDestination, setInvoiceDestination,
-    getInvoiceCreditNotes, createCreditNote, updateCreditNote, deleteCreditNote, creditNoteAction,
+    getInvoiceCreditNotes, createCreditNote, updateCreditNote, deleteCreditNote, creditNoteAction, creditNotePdfUrl,
     getInvoiceSettings, updateInvoiceSettings, uploadInvoiceLogo, deleteInvoiceLogo,
     createNote, updateNote, deleteNote,
     getTasks, createTask, updateTask, deleteTask, getTaskLanes, createTaskLane, updateTaskLane, reorderTaskLanes, deleteTaskLane, assignTaskLane,

@@ -97,6 +97,8 @@
           <div class="iv-actions">
             <button type="button" class="iv-link iv-link--danger iv-actions__aside" x-show="isDraft && canRecord" @click="ask('delete')">Delete draft</button>
             <button type="button" class="iv-link iv-link--danger iv-actions__aside" x-show="canVoid" @click="ask('void')">Void</button>
+            <a class="crm-btn crm-btn--secondary" :href="printUrl" target="_blank" rel="noopener" data-credit-print>Print</a>
+            <button type="button" class="crm-btn crm-btn--secondary" @click="download()" data-credit-download>Download PDF</button>
             <button type="button" class="crm-btn crm-btn--secondary" x-show="isDraft && canRecord" @click="write()">Edit</button>
             <button type="button" class="crm-btn crm-btn--primary" x-show="isDraft && canApprove" @click="ask('approve')">Approve</button>
             <button type="button" class="crm-btn crm-btn--secondary" x-show="!isDraft" @click="close()">Done</button>

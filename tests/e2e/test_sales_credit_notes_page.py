@@ -114,7 +114,9 @@ def test_a_draft_is_edited_and_deleted_and_an_approved_one_voided(page, shop):
 
     sheet.get_by_role("button", name="Approve", exact=True).click()
     sheet.locator("[data-credit-confirm-button]").click()
-    expect(sheet.locator("[data-credit-notice]")).to_have_text("Approved as CN-0001.")
+    expect(sheet.locator("[data-credit-notice]")).to_have_text(
+        "Approved as CN-0001. Print or download it to send to your customer."
+    )
     expect(sheet.locator("[data-credit-stock]")).to_be_hidden()  # an amount never asks about stock
     sheet.get_by_role("button", name="Void", exact=True).click()
     sheet.locator("[data-credit-confirm-button]").click()
@@ -152,7 +154,7 @@ def test_the_amount_shown_is_the_amount_credited_when_gst_registration_changed_s
         f"It credits ${amount:.2f}. ${owed - amount:.2f} will be left to pay"
     )
     sheet.locator("[data-credit-confirm-button]").click()
-    expect(sheet.locator("[data-credit-notice]")).to_have_text("Approved as CN-0001.")
+    expect(sheet.locator("[data-credit-notice]")).to_contain_text("Approved as CN-0001.")
     (note,) = shop.client.get(f"/api/crm/invoices/{invoice['id']}/credit-notes").get_json()["credit_notes"]
     assert note["total"] == amount
     assert _invoice(shop, invoice)["amount_due"] == owed - amount
@@ -174,7 +176,9 @@ def test_a_paid_invoice_is_credited_as_a_refund_that_cannot_be_voided(page, shop
     sheet.get_by_role("button", name="Approve", exact=True).click()
     expect(sheet.locator("[data-credit-confirm-text]")).to_contain_text("already paid, so pay the refund")
     sheet.locator("[data-credit-confirm-button]").click()
-    expect(sheet.locator("[data-credit-notice]")).to_have_text("Approved as CN-0002.")
+    expect(sheet.locator("[data-credit-notice]")).to_have_text(
+        "Approved as CN-0002. Print or download it to send to your customer."
+    )
     expect(sheet.get_by_role("button", name="Void", exact=True)).to_be_hidden()
 
 
@@ -202,5 +206,21 @@ def test_a_change_made_elsewhere_is_shown_before_anything_is_approved(page, shop
     approve.click()
     expect(sheet.locator("[data-credit-confirm-text]")).to_contain_text("already paid, so pay the refund")
     sheet.locator("[data-credit-confirm-button]").click()
-    expect(sheet.locator("[data-credit-notice]")).to_have_text("Approved as CN-0001.")
+    expect(sheet.locator("[data-credit-notice]")).to_have_text(
+        "Approved as CN-0001. Print or download it to send to your customer."
+    )
     expect(sheet.get_by_role("button", name="Void", exact=True)).to_be_hidden()
+
+
+def test_an_approved_credit_note_is_printed_and_downloaded_from_its_sheet(page, shop):
+    invoice = _sold(shop, quantity=3)
+    note = _approve(shop, _credit(shop, invoice, [_credit_line(shop, quantity=1)]))
+    sheet = _open(page)
+    page.locator("[data-invoice-credits]").get_by_role("button", name=re.compile("CN-0001")).click()
+    expect(sheet.locator("[data-credit-print]")).to_have_attribute("href", f"/crm/credit-notes/{note['id']}/print")
+    with page.expect_download() as download:
+        sheet.locator("[data-credit-download]").click()
+    assert download.value.suggested_filename == "CN-0001.pdf"
+    page.goto(f"https://crm.test/crm/credit-notes/{note['id']}/print")
+    expect(page.get_by_role("heading", name="Credit note", exact=True)).to_be_visible()
+    expect(page.locator(".ip-facts")).to_contain_text("BZ-0001")

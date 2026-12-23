@@ -20910,6 +20910,48 @@
         }
       }
     },
+    "/api/crm/credit-notes/{credit_note_id}/pdf": {
+      "get": {
+        "operationId": "crm_crm_api_get_credit_note_pdf",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "credit_note_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request succeeded. The response body is not described yet."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Get a Biz-E credit note as a PDF",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.view",
+          "schema_status": "skeleton"
+        }
+      }
+    },
     "/api/crm/credit-notes/{credit_note_id}/void": {
       "post": {
         "description": "Void an approved credit note: its credit stops counting and its lines leave pending returns. Refused (409) once a return is recorded against it, or while its invoice is marked paid. Needs the sales.invoice.approve permission. Send an Idempotency-Key header.",

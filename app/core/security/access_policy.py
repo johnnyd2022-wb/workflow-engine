@@ -521,6 +521,8 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("crm.crm_api.delete_invoice_item", None, "sales.manage"),
     # Print and PDF (SALES-NX-PRINT): anyone who can see sales can print; the logo is a setting.
     ("crm.crm_pages.print_invoice", _READ, "sales.view"),
+    ("crm.crm_pages.print_credit_note", _READ, "sales.view"),
+    ("crm.crm_api.get_credit_note_pdf", _READ, "sales.view"),
     ("crm.crm_api.get_invoice_pdf", _READ, "sales.view"),
     ("crm.crm_api.get_invoice_view_url", _READ, "sales.view"),
     ("crm.crm_api.get_invoice_logo", _READ, "sales.view"),
