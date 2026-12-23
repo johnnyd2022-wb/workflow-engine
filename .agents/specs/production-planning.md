@@ -196,8 +196,13 @@ waiting. Each output gets one demand, `source='sale'`, `source_ref='sale:<output
 units waiting, due = the earliest invoice date, reference = how many invoices (never whose). With no
 go-live date there is none. `POST /api/core/planner/replan`, which the board and Planner call as they
 load, refreshes it before re-planning. Nothing waiting: fulfilled, and its unstarted batches are
-cancelled with a "What the planner changed" entry; more sold: reopened. A demand a person cancelled
-returns only when more is waiting than when they cancelled it. Its finished batches stop counting
+cancelled with a "What the planner changed" entry; more sold: reopened. Cancelling dismisses the sales it
+counted for good (`sale_lines`): only later ones reopen it, for themselves alone. Credit notes come off
+(`_less_credited`): a line's credited units, less any that physically came back, on the invoices the
+credit is applied to, for the same output. A credit applied to no invoice, or with no product, changes
+nothing. A sale to a contract customer (by the Sales contact linked to them) of an output on one of
+their confirmed or completed orders is left out: the order is the demand, and its goods leave by
+dispatch. Its finished batches stop counting
 towards it (`current_batches`), since their output has already come off what is waiting. Batches are
 planned only when a person asks. Tests: `tests/features/planning/test_sales_demand.py`.
 

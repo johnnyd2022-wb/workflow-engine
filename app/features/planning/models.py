@@ -15,7 +15,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from app.core.db.models.models import Base
 from app.core.db.models.tenant_mixin import TenantScoped
@@ -57,6 +57,9 @@ class PlanningDemand(TenantScoped, Base):
     # sale: a product's approved sales still waiting for stock (source_ref = "sale:<output id>").
     source = Column(String(20), nullable=False, default="manual", server_default="manual")
     source_ref = Column(String(160), nullable=True)
+    # A sale demand's invoice lines: {"counted": [...], "dismissed": [...]}; dismissed ones were cancelled by a
+    # person and never ask for a batch again.
+    sale_lines = Column(JSONB, nullable=True)
     # Why a synced demand was left as it is, e.g. its order changed after a batch started.
     source_note = Column(String(300), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)

@@ -34,7 +34,8 @@ Anything the planner can't work out stays blank and gives the reason. It never g
 
 An approved sale whose stock hasn't been taken yet shows in the Planner as **Sold**: one entry per
 product, with the total still waiting. It goes down as finished batches fill the sales, and closes
-when none are left. Sales count from the go-live date, for up to 180 days. Drafts don't count. A
+when none are left. Sales count from the go-live date, for up to 180 days. Drafts don't count,
+and credited goods come off. Cancelling an entry dismisses those sales; only new ones bring it back. A
 product must be linked to its workflow output in Sales. Nothing is planned until you ask.
 
 ## Planning a demand

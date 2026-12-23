@@ -10,7 +10,9 @@ falls as finished batches fill the sales, and a batch that has finished no longe
   all of them together.
 - Nothing waiting: the demand is fulfilled and its unstarted batches are cancelled, each recorded in
   "What the planner changed". New waiting sales open it again.
-- A demand a person cancelled stays cancelled until more is waiting than when they did.
+- Cancelling dismisses the sales it counted for good (``sale_lines``): only later ones open it again.
+- A sale to a contract customer of what their contract order makes is left out: the order is already
+  demand, and its goods leave by dispatch, so no sale line would ever take stock for it.
 - Drafts aren't sales. Nor are sales before the go-live date (none at all until one is set) or older
   than ``WINDOW``: that old, a sale with no stock is history nobody recorded, not an order to make.
 
@@ -49,22 +51,67 @@ def current_batches(db, org_id: UUID, demand: PlanningDemand, batches: list[Plan
     return [row for row in batches if row.status != "started" or row.execution_id in live]
 
 
-def _waiting(db, org_id: UUID, today: date) -> dict[str, dict]:
+def _contract_goods(db, org_id: UUID) -> tuple[set, set]:
+    """(contact, output) pairs that contract orders make, by the contact's id and by its Xero id. No invoice
+    names its contract order, so the customer and the output, both by id, are what ties them."""
+    from app.features.contract_manufacturing.models import ContractCustomer, ContractOrder, ContractOrderLine
+    from app.features.crm.models.xero_contact import XeroContact
+
+    rows = (
+        db.query(XeroContact.id, XeroContact.xero_contact_id, ContractOrderLine.source_output_id)
+        .join(
+            ContractCustomer,
+            (ContractCustomer.org_id == XeroContact.org_id) & (ContractCustomer.crm_contact_id == XeroContact.id),
+        )
+        .join(
+            ContractOrder,
+            (ContractOrder.org_id == ContractCustomer.org_id) & (ContractOrder.customer_id == ContractCustomer.id),
+        )
+        .join(
+            ContractOrderLine,
+            (ContractOrderLine.org_id == ContractOrder.org_id) & (ContractOrderLine.order_id == ContractOrder.id),
+        )
+        .filter(
+            XeroContact.org_id == org_id,
+            ContractOrder.status.in_(("confirmed", "completed")),
+            ContractOrderLine.source_output_id.isnot(None),
+        )
+        .distinct()
+        .all()
+    )
+    return (
+        {(contact, output) for contact, _xero, output in rows},
+        {(xero, output) for _contact, xero, output in rows if xero},
+    )
+
+
+def _waiting(db, org_id: UUID, today: date, dismissed: dict[str, set]) -> dict[str, dict]:
     from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 
+    sales = SalesTraceabilityService(db).sales_without_stock(org_id, since=today - WINDOW)
+    if not sales:
+        return {}
     catalog = {row["id"]: row for row in output_catalog(db, org_id)}
+    by_contact, by_xero_contact = _contract_goods(db, org_id)
     out: dict[str, dict] = {}
-    for sale in SalesTraceabilityService(db).sales_without_stock(org_id, since=today - WINDOW):
-        output = catalog.get(str(sale["source_output_id"]))
+    for sale in sales:
+        made = sale["source_output_id"]
+        output = catalog.get(str(made))
         units = sale["units"].quantize(Decimal("0.0001"))
         if output is None or (is_count_unit(output["unit"]) and units != units.to_integral_value()):
             continue  # Batch matching already lists these as needing the owner
+        if (sale["contact_id"], made) in by_contact or (sale["xero_contact_id"], made) in by_xero_contact:
+            continue
+        if sale["line"] in dismissed.get(output["id"], ()):
+            continue
         row = out.setdefault(
-            output["id"], {"quantity": Decimal(0), "due": sale["sold_on"], "invoices": set(), "unit": output["unit"]}
+            output["id"],
+            {"quantity": Decimal(0), "due": sale["sold_on"], "invoices": set(), "lines": [], "unit": output["unit"]},
         )
         row["quantity"] += units
         row["due"] = min(row["due"], sale["sold_on"])
         row["invoices"].add(sale["invoice_id"])
+        row["lines"].append(sale["line"])
     return {output_id: row for output_id, row in out.items() if 0 < row["quantity"] <= MAX_QUANTITY}
 
 
@@ -98,7 +145,6 @@ def sync_sales_demand(db, org_id: UUID, *, today: date, trigger: str = "page_loa
     from app.features.planning.batch_service import _lock_org
 
     _lock_org(db, org_id)
-    waiting = _waiting(db, org_id, today)
     existing = {
         row.source_ref: row
         for row in db.query(PlanningDemand)
@@ -107,6 +153,14 @@ def sync_sales_demand(db, org_id: UUID, *, today: date, trigger: str = "page_loa
         .populate_existing()
         .all()
     }
+    dismissed = {}
+    for ref, row in existing.items():
+        kept = row.sale_lines or {}
+        lines = {*kept.get("dismissed", ()), *(kept.get("counted", ()) if row.status == "cancelled" else ())}
+        dismissed[ref.removeprefix(f"{SALE}:")] = lines
+        if row.status == "cancelled" and kept.get("counted"):
+            row.sale_lines = {"counted": [], "dismissed": sorted(lines)}
+    waiting = _waiting(db, org_id, today, dismissed)
     result: dict = {"changes": [], "events": []}
     for output_id, sales in waiting.items():
         count = len(sales["invoices"])
@@ -124,19 +178,20 @@ def sync_sales_demand(db, org_id: UUID, *, today: date, trigger: str = "page_loa
             row.reference, row.quantity, row.unit, row.due_date = wanted
             db.add(row)
             action = "created"
-        elif row.status == "cancelled" and sales["quantity"] <= row.quantity:
-            row.quantity = sales["quantity"]  # so that new sales are what opens it again
-            continue
         elif row.status == "open" and wanted == (row.reference, row.quantity, row.unit, row.due_date):
-            continue
+            action = None
         else:
             action = "updated" if row.status == "open" else "reopened"
             row.status = "open"
             row.reference, row.quantity, row.unit, row.due_date = wanted
-        db.flush()
-        result["changes"].append((f"planning_demand_synced_{action}", row))
+        lines = {"counted": sorted(sales["lines"]), "dismissed": sorted(dismissed.get(output_id, ()))}
+        if row.sale_lines != lines:
+            row.sale_lines = lines
+        if action is not None:
+            db.flush()
+            result["changes"].append((f"planning_demand_synced_{action}", row))
     for ref, row in existing.items():
-        if ref.removeprefix(f"{SALE}:") in waiting or row.status == "fulfilled":
+        if ref.removeprefix(f"{SALE}:") in waiting or row.status != "open":
             continue
         result["events"] += _cancel_unstarted(db, org_id, row.id, trigger)
         row.status = "fulfilled"
