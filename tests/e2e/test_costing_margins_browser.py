@@ -327,3 +327,40 @@ def test_margin_rows_without_identity_are_never_grouped_by_display_name(margins_
     page.goto(f"{app_url}{PAGE}")
 
     expect(page.locator(".mg-product")).to_have_count(2)
+
+
+def test_units_say_after_credits_only_where_a_credit_took_some_off(margins_user, page, app_url):
+    """Margins count 14 sold less 2 credited as 12; every other page says 14, so this one says why."""
+
+    def line(units, credit=False):
+        return {"reference": "R", "sold_on": "2026-01-14", "units": units, "revenue": "1.00", "credit_note": credit}
+
+    def row(product, month, units, lines):
+        return {
+            **_report()["rows"][0],
+            "product": product,
+            "source_output_id": None,
+            "product_mapping_id": product,
+            "month": month,
+            "units": units,
+            "lines": lines,
+        }
+
+    rows = [
+        row("Dry Gin", "2026-01", 12, [line("14"), line("-2", credit=True)]),
+        row("Dry Gin", "2026-02", 3, [line("3")]),
+        row("Limoncello", "2026-01", 5, [line("5"), line("0", credit=True)]),
+    ]
+    page.route("**/api/core/costing/margins**", lambda route: route.fulfill(json={**_report(), "rows": rows}))
+    page.goto(app_url + PAGE)
+    page.locator("[data-margins-root][aria-busy='false']").wait_for()
+
+    gin = page.get_by_role("button", name="Dry Gin")
+    expect(gin).to_contain_text("15 sold after credits")
+    lemon = page.get_by_role("button", name="Limoncello")
+    expect(lemon).to_contain_text("5 sold")
+    expect(lemon).not_to_contain_text("after credits")  # a price-only credit took no units off
+    gin.click()
+    months = page.locator(".mg-months > tbody > tr:not(.mg-lines)")
+    expect(months.nth(0).locator("td").nth(1)).to_have_text("12 after credits")
+    expect(months.nth(1).locator("td").nth(1)).to_have_text("3")
