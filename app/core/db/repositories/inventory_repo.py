@@ -776,13 +776,13 @@ class InventoryRepository:
         quantity_before = str(current)
         # Same batch already at the destination (e.g. moving stock back): add to it.
         existing = None
-        # Deliveries of one batch to a site are separate lots alike in every way but their docket.
-        # What is missing from each is held together; each move record names the lot it came from.
-        deliveries = multi_site and stocktake_writeoff
+        # One batch can be short in two places, or in two deliveries. What is gone from each is held
+        # together: it isn't stock, so only its product, batch and production run have to match, and
+        # each move record names the lot it was missing from.
         if item.supplier_batch_number:
             linked_destination = (
                 true()
-                if deliveries
+                if stocktake_writeoff
                 else InventoryItem.id.in_(linked_stock_lots(self.db, org_id, item.id))
                 if stocktake_return
                 else self.db.query(StockTransfer.id)
@@ -806,8 +806,8 @@ class InventoryRepository:
                     InventoryItem.unit == item.unit,
                     InventoryItem.inventory_type == item.inventory_type,
                     InventoryItem.supplier == item.supplier,
-                    InventoryItem.purchase_date == item.purchase_date,
-                    InventoryItem.expiry_date == item.expiry_date,
+                    or_(stocktake_writeoff, InventoryItem.purchase_date == item.purchase_date),
+                    or_(stocktake_writeoff, InventoryItem.expiry_date == item.expiry_date),
                     InventoryItem.source_execution_id == item.source_execution_id,
                     InventoryItem.source_execution_step_id == item.source_execution_step_id,
                     InventoryItem.source_output_id == item.source_output_id,
@@ -831,12 +831,11 @@ class InventoryRepository:
                     key: value
                     for key, value in (lot.extra_data or {}).items()
                     if key not in {"moved_from_item_id", "original_barcode"}
-                    and not (deliveries and key == "site_transfer_id")
                 }
 
-            if getattr(existing, "contract_customer_id", None) is not None or identity_extra(
-                existing
-            ) != identity_extra(item):
+            if getattr(existing, "contract_customer_id", None) is not None or (
+                not stocktake_writeoff and identity_extra(existing) != identity_extra(item)
+            ):
                 existing = None
         if existing is None and item.supplier_batch_number:
             occupied = (
