@@ -138,6 +138,7 @@ def test_ac27_public_story_page_and_no_offers(hub, platform_admin):
     csp = page.headers["Content-Security-Policy"]
     assert "frame-src " + " ".join(EMBED_HOSTS) in csp  # AC41
     assert "frame-src" not in hub.client().get("/").headers.get("Content-Security-Policy", "")
+    assert hub.login("c_admin").get(f"/stories/{story['slug']}").status_code == 200  # another business reads it too
 
 
 def test_ac27_members_only_and_unpublished_are_404_publicly(hub, platform_admin):

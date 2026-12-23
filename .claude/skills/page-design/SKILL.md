@@ -132,8 +132,8 @@ that deliberately does not.
 - **Not in this change**: APIs, calculations and exports left alone, and follow-ups.
 - **Checks**: tests to add and the widths and themes to shoot.
 
-The plan ships in the MR. If `docs/source-to-sale-plan.md` or `docs/ux-overhaul-plan.md`
-has an item this delivers, tick it in the same MR.
+The plan ships in the MR. If `docs/ux-overhaul-plan.md` has an item this
+delivers, tick it in the same MR. If the board has one, name the task in the MR.
 
 ### 5. Build three styles in the house style
 

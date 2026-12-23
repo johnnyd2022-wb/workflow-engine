@@ -1,4 +1,4 @@
-"""The go-live assessment's three account gates (docs/go-live-checklist.md GL-A01 to GL-A03).
+"""The go-live assessment's three account gates (GL-A01 to GL-A03).
 
 Each test is one of the report's reproductions, kept as a regression test: they all failed on
 cb3362be (200s, and a 500 for the oversized password).

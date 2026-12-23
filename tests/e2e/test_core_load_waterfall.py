@@ -41,6 +41,17 @@ def _wait(page):
     page.wait_for_load_state("networkidle")
 
 
+def _wait_for_calls(page, count, expected):
+    """Wait until ``count()`` requests have gone out, then a moment longer for any that shouldn't.
+
+    After a click inside a loaded page ``_wait`` returns at once: the document's networkidle has been
+    and gone. On a busy machine the request it was meant to wait for hadn't left yet."""
+    deadline = time.monotonic() + 15
+    while count() < expected and time.monotonic() < deadline:
+        page.wait_for_timeout(50)
+    page.wait_for_timeout(500)
+
+
 def test_initial_core_load_makes_one_overview_call_and_no_heavy_lists(logged_in_page):
     page = logged_in_page
     calls = _core_api_calls(page)
@@ -91,13 +102,13 @@ def test_inventory_tab_loads_on_open_and_not_again(logged_in_page):
     assert _inventory_calls(calls) == 0
 
     _show(page, "inventory")
-    _wait(page)
+    _wait_for_calls(page, lambda: _inventory_calls(calls), 1)
     assert _inventory_calls(calls) == 1, calls
 
     # leave and come back -- the panel is already loaded, no second fetch
     _show(page, "overview")
     _show(page, "inventory")
-    _wait(page)
+    _wait_for_calls(page, lambda: _inventory_calls(calls), 1)
     assert _inventory_calls(calls) == 1, calls
 
 
@@ -110,7 +121,7 @@ def test_workflows_tab_defers_execution_history_until_opened(logged_in_page):
     assert _execution_calls(calls) == 0, calls
 
     _show(page, "workflows")
-    _wait(page)
+    _wait_for_calls(page, lambda: _execution_calls(calls), 1)
     assert _execution_calls(calls) == 1, calls
 
 
@@ -153,24 +164,18 @@ def test_core_detail_tabs_reload_after_boosted_return(logged_in_page, tab, loade
     page.wait_for_selector("[data-dashboard-root]")
     _wait(page)
 
-    page.locator('a.nav-link[href="/core"]').click()
-    page.wait_for_selector(f'[data-core2-tab-panel="{tab}"]', state="attached")
-    _wait(page)
-    _show(page, tab)
-    _wait(page)
-    first_load_count = loaded_calls(calls)
-    assert first_load_count == 1, calls
+    for visit in (1, 2):
+        page.locator('a.nav-link[href="/core"]').click()
+        page.wait_for_selector(f'[data-core2-tab-panel="{tab}"]', state="attached")
+        # This visit's scripts have run once its overview is asked for. Until then setCore2MainTab is still
+        # the last visit's, and it would open the panel without loading it.
+        _wait_for_calls(page, lambda: calls.count("hub/overview"), visit)
+        _show(page, tab)
+        _wait_for_calls(page, lambda: loaded_calls(calls), visit)
+        assert loaded_calls(calls) == visit, calls
 
-    page.locator('a.nav-link[href="/core/dashboard"]').click()
-    page.wait_for_selector("[data-dashboard-root]")
-    _wait(page)
-    page.locator('a.nav-link[href="/core"]').click()
-    page.wait_for_selector(f'[data-core2-tab-panel="{tab}"]', state="attached")
-    _wait(page)
-    _show(page, tab)
-    _wait(page)
-
-    assert loaded_calls(calls) == first_load_count + 1, calls
+        page.locator('a.nav-link[href="/core/dashboard"]').click()
+        page.wait_for_selector("[data-dashboard-root]")
 
 
 def test_core_overview_is_deterministic_and_traceability_is_on_inventory_tab(logged_in_page):
