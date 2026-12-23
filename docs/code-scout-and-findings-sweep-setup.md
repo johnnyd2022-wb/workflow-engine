@@ -21,7 +21,7 @@ whatever the agent decides:
 
 Both runners check, in this order, and spend nothing if any says no:
 
-1. **Usage**: the budget ladder in `.agents/findings-index-config.json` (0 at 88% of the
+1. **Usage**: the budget ladder in `.agents/usage-budget.json` (0 at 88% of the
    5h or 7d window). The scout runs if the ladder allows at least one item; the sweep
    takes as many items as the ladder allows.
 2. **Two-agent limit**: if two Claude or Codex sessions have written to their transcript
@@ -104,7 +104,7 @@ python3 scripts/wb_findings.py similar --title "..." --files a.py   # is it on t
 ## The budget ladder
 
 The founder's rule, *two a day, more when we can afford it*, as data in
-`.agents/findings-index-config.json`:
+`.agents/usage-budget.json`:
 
 | 5h window | 7d window | Sweep items |
 |---|---|---|
@@ -127,13 +127,6 @@ From `.agents/model-routing.json`:
 | `code-scout` | claude | sonnet | xhigh | read |
 | `findings-sweep` | claude | sonnet | xhigh | write |
 | `findings-review` | codex | gpt-5.6-sol | high | read |
-
-## The old markdown index
-
-`scripts/findings_index.py` still builds `.agents/findings-index.md` from findings sections
-in reports and TODO comments, and still supplies the budget ladder, but the sweep no longer
-works from it: tracking lives on the WB board. Anything still worth doing from that index
-should be put on the board as a task.
 
 ## Troubleshooting
 

@@ -74,9 +74,9 @@ The allow-list covers four kinds of change that cannot affect the running app:
   files (a routing table pointing at a deleted skill, for example).
 - **Non-app tooling scripts**, each with its own focused test, listed in `FAST_TOOLING`:
   - the CI gate `scripts/check_main_pipeline.py`;
-  - agent tooling: `agent_launch`, `e2e_coverage`, `finding_history`, `findings_index`,
+  - agent tooling: `agent_launch`, `e2e_coverage`, `finding_history`,
     `mr_conflict_plan`, `mr_conflict_watch`, `rule_candidates`, `session_sweep`,
-    `skill_metrics`, `test_map_check`, `worktree_sweep`;
+    `skill_metrics`, `test_map_check`, `usage_budget`, `worktree_sweep`;
   - Whistlebird replay tooling: `whistlebird_legacy`, `whistlebird_lot_details`,
     `whistlebird_recent_batches`, `whistlebird_replay`,
     `whistlebird_replay_correct_timestamps`, `whistlebird_replay_timeline`,

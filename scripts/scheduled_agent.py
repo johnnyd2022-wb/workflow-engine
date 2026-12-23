@@ -3,7 +3,7 @@
 Both runners follow the same order: cheap checks first, and only then spend quota.
 
   1. quota       the statusline cache's 5h/7d reading, through the budget ladder in
-                 `.agents/findings-index-config.json` (0 means stand down)
+                 `.agents/usage-budget.json` (0 means stand down)
   2. busy        the founder allows at most two working agents. A scheduled run that
                  starts while two other sessions are working would be a third, so it
                  stands down instead
@@ -62,14 +62,14 @@ def run(argv: list[str], timeout: int = 120, cwd: Path | None = None) -> tuple[i
 
 
 def budget() -> dict:
-    """How many items today's usage affords: findings_index.py's ladder, unchanged.
+    """How many items today's usage affords: the ladder in usage_budget.py.
 
     A plain import (scripts/ is on sys.path when a runner is started as a script): loading
     it by file path without registering it in sys.modules breaks its dataclasses.
     """
-    import findings_index
+    import usage_budget
 
-    return findings_index.compute_budget()
+    return usage_budget.compute_budget()
 
 
 def working_sessions(now: float | None = None, roots: tuple[Path, Path] | None = None) -> list[str]:
