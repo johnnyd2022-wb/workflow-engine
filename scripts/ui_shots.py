@@ -2649,14 +2649,14 @@ def _seed_xero_codes(db, org_id, inv) -> None:
     from app.features.crm.models.sales_invoice_item import SalesInvoiceItem
     from app.features.crm.models.xero_invoice import XeroInvoice
     from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
-    from tests.product_outputs import output_for
+    from tests.product_outputs import link_product
 
     def rule(name, pattern, units=1, on=True):
         inv.create_inventory_item(org_id, name=name, quantity="120", unit="bottles", inventory_type="final_product")
         mapping = ProductMapping(
             org_id=org_id,
             biz_e_product_name=name,
-            biz_e_source_output_id=output_for(db, org_id, name),
+            biz_e_source_output_id=link_product(db, org_id, name),
             xero_description_pattern=pattern,
             match_type="exact",
             units_per_line=units,

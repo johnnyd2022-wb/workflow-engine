@@ -86,8 +86,9 @@
 #page-content .ss-suggest__row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 10px 20px; padding: 14px 0; border-top: 1px solid var(--ui-border, #e2e8f0); }
 #page-content .ss-suggest__row:first-of-type { border-top: 0; }
 #page-content .ss-suggest__row:last-of-type { padding-bottom: 0; }
-#page-content .ss-suggest__units { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; color: var(--ui-text-muted, #64748b); }
-#page-content .ss-suggest__units input { width: 5rem; min-width: 0; }
+#page-content .ss-suggest .ss-code { background: var(--ui-surface, #fff); }
+#page-content .ss-suggest__units { display: flex; align-items: center; gap: 10px; margin: 0; white-space: nowrap; font-size: 13px; color: var(--ui-text-muted, #64748b); }
+#page-content .ss-suggest .ss-suggest__units input { width: 5.5rem; min-width: 0; }
 
 /* Invoice items: code chip and description, product underneath, price on the right. */
 #page-content .ss-search { display: block; max-width: 24rem; margin-bottom: 14px; }

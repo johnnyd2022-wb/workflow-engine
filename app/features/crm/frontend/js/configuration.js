@@ -798,6 +798,15 @@ function crmConfiguration() {
       return Boolean(mapping && (mapping.in_use || (mapping.invoice_item_codes || []).length));
     },
 
+    get alreadyOff() {
+      return Boolean(this.mappingToDelete && this.mappingToDelete.is_active === false);
+    },
+
+    get deleteMappingTitle() {
+      if (!this.mustTurnOff) return 'Delete this mapping?';
+      return this.alreadyOff ? "This mapping can't be deleted" : 'Turn this mapping off?';
+    },
+
     async turnOffMapping() {
       if (await this.setMappingActive(this.mappingToDelete, false)) this.closeDeleteMappingModal();
     },

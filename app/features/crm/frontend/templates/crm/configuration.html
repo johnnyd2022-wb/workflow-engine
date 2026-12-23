@@ -589,19 +589,20 @@
   <div class="ss-overlay" x-show="showDeleteMappingModal" x-cloak @click.self="closeDeleteMappingModal()" @keydown.escape.window="showDeleteMappingModal && closeDeleteMappingModal()">
     <div class="ss-dialog ss-dialog--small" role="dialog" aria-modal="true" aria-labelledby="delete-mapping-title">
       <header class="ss-dialog__head">
-        <h2 id="delete-mapping-title" x-text="mustTurnOff ? 'Turn this mapping off?' : 'Delete this mapping?'">Delete this mapping?</h2>
+        <h2 id="delete-mapping-title" x-text="deleteMappingTitle">Delete this mapping?</h2>
         <button type="button" class="ss-dialog__close" @click="closeDeleteMappingModal()" :disabled="deletingMapping" aria-label="Close delete confirmation">&times;</button>
       </header>
       <div class="ss-dialog__body">
         <p><strong x-text="(mappingToDelete ? mappingToDelete.biz_e_product_name : null) || 'Final product'"></strong> ← “<span x-text="(mappingToDelete ? mappingToDelete.xero_description_pattern : null) || 'Xero line'"></span>”</p>
         <p class="ss-muted" x-show="!mustTurnOff">Future Xero syncs stop using it. Invoices and stock are not changed.</p>
-        <p class="ss-muted" x-show="mustTurnOff">It's on your Biz-E invoices or invoice items, so it can't be deleted. Turning it off changes no invoice or stock already recorded.</p>
+        <p class="ss-muted" x-show="mustTurnOff && !alreadyOff">It's on your Biz-E invoices or invoice items, so it can't be deleted. Turning it off changes no invoice or stock already recorded.</p>
+        <p class="ss-muted" x-show="mustTurnOff && alreadyOff">It's on your Biz-E invoices or invoice items, so it stays here, turned off. Xero sales don't use it.</p>
         <p class="ss-warn" x-show="itemsUsing(mappingToDelete)" x-text="'Invoice items using it: ' + itemsUsing(mappingToDelete) + '. They can\'t be invoiced while it is off, unless you give them another product.'"></p>
         <p class="ss-section-error" role="alert" x-show="deleteMappingError" x-text="deleteMappingError"></p>
       </div>
       <footer class="ss-dialog__foot">
         <button type="button" class="workspace-button" @click="closeDeleteMappingModal()" :disabled="deletingMapping">Cancel</button>
-        <button type="button" class="workspace-button ss-danger" x-show="mustTurnOff && mappingToDelete.is_active !== false" @click="turnOffMapping()" :disabled="togglingId !== null" x-text="togglingId ? 'Turning off…' : 'Turn off'">Turn off</button>
+        <button type="button" class="workspace-button ss-danger" x-show="mustTurnOff && !alreadyOff" @click="turnOffMapping()" :disabled="togglingId !== null" x-text="togglingId ? 'Turning off…' : 'Turn off'">Turn off</button>
         <button type="button" class="workspace-button ss-danger" x-show="!mustTurnOff" @click="confirmDeleteMapping()" :disabled="deletingMapping" x-text="deletingMapping ? 'Deleting…' : 'Delete mapping'">Delete mapping</button>
       </footer>
     </div>
