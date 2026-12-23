@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import delete
 
 from app.core.db.models.execution import Execution, ExecutionStatus
 from app.core.db.models.execution_step import ExecutionStep, ExecutionStepStatus
@@ -49,8 +50,11 @@ def made(contract, db):  # noqa: F811
     assert response.status_code == 200, response.get_json()
     yield execution, step, _order_of(db, contract, execution)
     db.rollback()
-    for model in (PlanningBatch, PlanningDemand, PlanningWorkflowSetting, PortalPublication, PortalDocument):
-        db.query(model).filter_by(org_id=org_id).delete(synchronize_session=False)
+    db.execute(delete(PlanningBatch).where(PlanningBatch.org_id == org_id))
+    db.execute(delete(PlanningDemand).where(PlanningDemand.org_id == org_id))
+    db.execute(delete(PlanningWorkflowSetting).where(PlanningWorkflowSetting.org_id == org_id))
+    db.execute(delete(PortalPublication).where(PortalPublication.org_id == org_id))
+    db.execute(delete(PortalDocument).where(PortalDocument.org_id == org_id))
     db.commit()
 
 
