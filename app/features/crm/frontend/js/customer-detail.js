@@ -681,6 +681,10 @@ function crmCustomerDetail(contactId) {
         }));
       }
       if (!this.lineItemOptions.length) await this.loadLineItemOptions();
+      // The invoice sheet hands over to this form as it closes. While that sheet was open this form took no typing
+      // (inert); ui/shared/dialog-focus.js lifts that a moment after, so show the form once it can be typed in.
+      const form = this.$root.querySelector('.cd-invoice-sheet');
+      for (let frame = 0; frame < 30 && form?.closest('[inert]'); frame += 1) await new Promise(requestAnimationFrame);
       this.showInvoiceModal = true;
     },
 
