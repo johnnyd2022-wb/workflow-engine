@@ -259,6 +259,7 @@ def test_secondary_pages_select_their_primary_parent_and_keep_a_trail(db, flask_
             ("/core/suppliers", "inventory"),
             ("/compliant/tools", "overview"),
             ("/crm/matching", "analytics"),
+            ("/crm/invoices", "customers"),
         ]:
             html = client.get(path).get_data(as_text=True)
             assert [key for key, active in _tabs(html) if active] == [parent]

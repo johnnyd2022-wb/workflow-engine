@@ -45,6 +45,7 @@ from app.features.crm.routes.crm_payloads import (
 )
 from app.features.crm.sales_calendar import sales_today
 from app.features.crm.services.crm_service import CRMService
+from app.features.crm.services.mapping_rules import MappingConflictError
 from app.features.crm.services.xero_api_client import (
     XeroInsufficientScopeError,
     _extract_exception_error_message,
@@ -177,6 +178,13 @@ _XERO_CALL_ERRORS = (OpenApiException, requests.RequestException, Urllib3HTTPErr
 
 def _xero_failure(exc: Exception, action: str):
     """The answer for a Xero call that failed, in words the page can show."""
+    if isinstance(exc, XeroConnectionChangedError):
+        return jsonify(
+            {
+                "error": "This is from a Xero organisation that isn't connected now. Open it in Xero instead.",
+                "code": "earlier_xero_organisation",
+            }
+        ), 409
     if isinstance(exc, XeroInsufficientScopeError):
         return jsonify({"error": "xero_insufficient_scope", "message": str(exc), "action": "reconnect_xero"}), 401
     if isinstance(exc, XeroTokenExpiredError):
@@ -444,6 +452,31 @@ def list_return_places():
     return jsonify({"places": places}), 200
 
 
+@api_bp.route("/api/crm/invoices/search", methods=["GET"])
+@requires_auth
+def search_invoices():
+    """Biz-E and Xero sales invoices together, newest first, without their lines (the Invoices page)."""
+    from app.features.crm.repositories.xero_invoice_repo import XeroInvoiceRepository
+
+    status = (request.args.get("status") or "").strip().lower() or None
+    source = (request.args.get("source") or "").strip().lower() or None
+    if status is not None and status not in XeroInvoiceRepository.LIST_STATUSES:
+        return jsonify({"error": "status must be draft, awaiting, overdue, paid or void"}), 400
+    if source is not None and source not in {"bize", "xero"}:
+        return jsonify({"error": "source must be bize or xero"}), 400
+    page, page_size = _page_args(50)
+    return jsonify(
+        _crm_service().search_invoices(
+            UUID(g.org_id),
+            status=status,
+            source=source,
+            search=query_text("q") or None,
+            page=page,
+            page_size=page_size,
+        )
+    ), 200
+
+
 @api_bp.route("/api/crm/invoices/<xero_invoice_id>/returnable", methods=["GET"])
 @requires_auth
 def list_returnable_sale_lines(xero_invoice_id: str):
@@ -683,9 +716,18 @@ def create_customer_invoice(contact_id: str):
 
 
 def _bize_invoice_body(invoice) -> dict:
+    from app.features.crm.models.xero_contact import XeroContact
     from app.features.crm.services.crm_service import _serialise_invoice
 
-    return {"invoice": _serialise_invoice(invoice, with_line_items=True, db=db_session())}
+    session = db_session()
+    name = None
+    if invoice.contact_id is not None:
+        name = (
+            session.query(XeroContact.name)
+            .filter(XeroContact.org_id == invoice.org_id, XeroContact.id == invoice.contact_id)
+            .scalar()
+        )
+    return {"invoice": {**_serialise_invoice(invoice, with_line_items=True, db=session), "contact_name": name}}
 
 
 def _bize_invoice_call(action, status: int = 200):
@@ -769,10 +811,12 @@ def approve_invoice(invoice_id: str):
     invoice_uuid = _invoice_uuid(invoice_id)
     if invoice_uuid is None:
         return jsonify({"error": "Invoice not found"}), 404
+    # The body is optional: {"shown": {...}}, what the person agreed to (services/shown.py).
+    shown = read_json(ServicePayload).model_dump().get("shown") if request.get_data() else None
     org_id = UUID(g.org_id)
 
     def action(svc):
-        invoice, summary = svc.approve(org_id, invoice_uuid, _actor())
+        invoice, summary = svc.approve(org_id, invoice_uuid, _actor(), shown=shown)
         return {**_bize_invoice_body(invoice), "matching": summary}
 
     return _bize_invoice_call(action)
@@ -968,8 +1012,10 @@ def approve_credit_note(credit_note_id: str):
     note_uuid = _uuid_or_none(credit_note_id)
     if note_uuid is None:
         return jsonify({"error": "Credit note not found"}), 404
+    # The body is optional: {"shown": {...}}, what the person agreed to (services/shown.py).
+    shown = read_json(ServicePayload).model_dump().get("shown") if request.get_data() else None
     org_id = UUID(g.org_id)
-    return _credit_note_call(lambda svc: _credit_note_body(svc.approve(org_id, note_uuid, _actor())))
+    return _credit_note_call(lambda svc: _credit_note_body(svc.approve(org_id, note_uuid, _actor(), shown=shown)))
 
 
 @api_bp.route("/api/crm/credit-notes/<credit_note_id>/void", methods=["POST"])
@@ -1091,15 +1137,14 @@ def delete_invoice_logo():
     return _bize_invoice_call(lambda svc: {"settings": serialise_settings(clear_logo(svc.db, org_id))})
 
 
-def _bize_invoice_pdf(invoice_uuid: UUID, org_id: UUID, inline: bool):
-    """A Biz-E invoice's PDF, drawn here (SALES-NX-PRINT); None when it isn't one of this org's."""
+def _bize_pdf(build, document_id: UUID, org_id: UUID, inline: bool):
+    """One of this org's own documents as a PDF, drawn here (SALES-NX-PRINT); None when it isn't one."""
     from app.features.crm.services.bize_invoices import BizeInvoiceService, InvoiceNotFoundError
-    from app.features.crm.services.invoice_document import build_invoice_document
     from app.features.crm.services.invoice_pdf import render_invoice_pdf
 
     session = db_session()
     try:
-        document = build_invoice_document(session, org_id, invoice_uuid)
+        document = build(session, org_id, document_id)
     except InvoiceNotFoundError:
         return None
     settings = BizeInvoiceService(session).settings(org_id)
@@ -1109,6 +1154,24 @@ def _bize_invoice_pdf(invoice_uuid: UUID, org_id: UUID, inline: bool):
     )
     response.headers["Cache-Control"] = "private, no-store"
     return response
+
+
+def _wants_inline() -> bool:
+    return str(request.args.get("inline") or "").strip().lower() in {"1", "true", "yes"}
+
+
+@api_bp.route("/api/crm/credit-notes/<credit_note_id>/pdf", methods=["GET"])
+@requires_auth
+def get_credit_note_pdf(credit_note_id: str):
+    """A Biz-E credit note as a PDF. One synced from Xero is Xero's document: 404."""
+    from app.features.crm.services.invoice_document import build_credit_note_document
+
+    note_uuid = _uuid_or_none(credit_note_id)
+    if note_uuid is not None:
+        response = _bize_pdf(build_credit_note_document, note_uuid, UUID(g.org_id), _wants_inline())
+        if response is not None:
+            return response
+    return jsonify({"error": "Credit note not found"}), 404
 
 
 def _invoice_exists(invoice_uuid: UUID, org_id: UUID) -> bool:
@@ -1129,9 +1192,11 @@ def get_invoice_pdf(invoice_id: str):
     invoice_uuid = _invoice_uuid(invoice_id)
     if invoice_uuid is None:
         return jsonify({"error": "Invoice not found"}), 404
+    from app.features.crm.services.invoice_document import build_invoice_document
+
     org_id = UUID(g.org_id)
-    inline = str(request.args.get("inline") or "").strip().lower() in {"1", "true", "yes"}
-    local = _bize_invoice_pdf(invoice_uuid, org_id, inline)
+    inline = _wants_inline()
+    local = _bize_pdf(build_invoice_document, invoice_uuid, org_id, inline)
     if local is not None:
         return local
     if not _invoice_exists(invoice_uuid, org_id):
@@ -1826,6 +1891,13 @@ def list_mappings():
     return jsonify({"product_mappings": mappings}), 200
 
 
+@api_bp.route("/api/crm/product-mappings/suggestions", methods=["GET"])
+@requires_auth
+def list_mapping_suggestions():
+    """Xero codes no mapping matches yet that are also the code of an invoice item, with its product."""
+    return jsonify({"suggestions": _crm_service().mapping_suggestions(UUID(g.org_id))}), 200
+
+
 @api_bp.route("/api/crm/final-products", methods=["GET"])
 @requires_auth
 def list_final_products():
@@ -1843,6 +1915,9 @@ def create_mapping():
     try:
         mapping = _crm_service().create_mapping(org_id, data, UUID(g.user_id) if g.user_id else None)
         return jsonify({"product_mapping": mapping}), 201
+    except MappingConflictError as e:
+        db_session().rollback()
+        return jsonify({"error": str(e), "code": "mapping_conflict"}), 409
     except ValueError as e:
         if "already exists" in str(e).lower():
             return jsonify({"error": "This mapping already exists"}), 409
@@ -1865,6 +1940,9 @@ def create_mappings_bulk():
     try:
         mappings = _crm_service().create_mappings(org_id, data.get("mappings"), UUID(g.user_id) if g.user_id else None)
         return jsonify({"product_mappings": mappings}), 201
+    except MappingConflictError as e:
+        db_session().rollback()
+        return jsonify({"error": str(e), "code": "mapping_conflict"}), 409
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     except Exception:
@@ -1889,6 +1967,9 @@ def update_mapping(mapping_id: str):
         raise InvalidInputError({"xero_description_pattern": "This field cannot be null."})
     try:
         mapping = _crm_service().update_mapping(mapping_uuid, org_id, data)
+    except MappingConflictError as e:
+        db_session().rollback()
+        return jsonify({"error": str(e), "code": "mapping_conflict"}), 409
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     if not mapping:
@@ -1909,7 +1990,12 @@ def delete_mapping(mapping_id: str):
         ok = _crm_service().delete_mapping(mapping_uuid, org_id)
     except MappingInUseError:
         db_session.rollback()
-        return jsonify({"error": "This product is on Biz-E invoices or invoice items. Turn it off instead."}), 409
+        return jsonify(
+            {
+                "error": "This product is on Biz-E invoices or invoice items. Turn it off instead.",
+                "code": "mapping_in_use",
+            }
+        ), 409
     if not ok:
         return jsonify({"error": "Mapping not found"}), 404
     return jsonify({"ok": True}), 200

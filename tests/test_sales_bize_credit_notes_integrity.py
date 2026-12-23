@@ -833,6 +833,21 @@ def test_registering_later_adds_no_gst_to_a_credit_of_an_invoice_that_charged_no
     assert (note["total_tax"], note["total"], note["line_items"][0]["tax_type"]) == (0.0, 10.0, "NONE")
 
 
+@pytest.mark.parametrize(("issued", "now"), [(True, False), (False, True)])
+def test_approving_goes_by_the_registration_the_sheet_showed_for_that_invoice(db, shop, issued, now):  # noqa: F811
+    _set_gst(db, shop, issued)
+    invoice = _sold(shop, quantity=3)
+    draft = _credit(shop, invoice, lines=_refund())
+    _set_gst(db, shop, now)
+    seen = shop.client.get(f"/api/crm/invoices/{invoice['id']}").get_json()["invoice"]
+    assert seen["issuer_gst_registered"] is issued
+    url = f"/api/crm/credit-notes/{draft['id']}/approve"
+    assert shop.client.post(url, json={"shown": {"gst_registered": now}}).status_code == 409
+    resp = shop.client.post(url, json={"shown": {"gst_registered": issued}})
+    assert resp.status_code == 200, resp.get_json()
+    assert resp.get_json()["credit_note"]["total"] == (11.5 if issued else 10.0)
+
+
 def test_a_no_gst_choice_stays_without_gst(db, shop):  # noqa: F811
     invoice = _sold(shop, quantity=3)
     _set_gst(db, shop, False)

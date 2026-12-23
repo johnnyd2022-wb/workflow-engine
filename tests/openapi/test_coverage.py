@@ -247,10 +247,10 @@ def test_a_documented_operation_names_its_success_response(full_doc):
         codes = [code for code in ("200", "201") if code in success]
         assert len(codes) == 1, (oid, sorted(success))
         content = success[codes[0]].get("content", {})
-        images = [media for media in content if media.startswith("image/")]
-        if images:
-            assert status == "documented" and images == list(content), oid
-            assert content[images[0]]["schema"] == {"type": "string", "format": "binary"}, oid
+        files = [media for media in content if media.startswith("image/") or media == "application/pdf"]
+        if files:
+            assert status == "documented" and files == list(content), oid
+            assert content[files[0]]["schema"] == {"type": "string", "format": "binary"}, oid
             assert not op["x-bize"]["mcp"], oid
         else:
             assert (status == "documented") == (response_schema(op, codes[0]) is not None), oid

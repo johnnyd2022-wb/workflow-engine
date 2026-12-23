@@ -1,0 +1,186 @@
+/**
+ * Node unit tests for the invoice sheet and the Invoices page (SALES-NX-INVOICE-UI).
+ * Run: node --test tests/js/crm-invoice-sheet.test.js
+ */
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const DIR = path.join(__dirname, '..', '..', 'app', 'features', 'crm', 'frontend', 'js');
+const load = (name) => fs.readFileSync(path.join(DIR, name), 'utf8');
+
+function sandbox(api = {}) {
+  const events = [];
+  const window = {
+    location: { search: '', assign: (url) => events.push(['go', url]) },
+    dispatchEvent: (e) => events.push([e.type, e.detail]),
+    confirm: () => true,
+  };
+  class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail; } }
+  const context = vm.createContext({
+    CRMAPI: api, window, CustomEvent, URLSearchParams, console, setTimeout, clearTimeout, Intl,
+    crypto: require('node:crypto').webcrypto, document: { activeElement: null, body: { style: {} } },
+  });
+  vm.runInContext(load('invoice-sheet.js') + '\n' + load('invoices.js'), context);
+  return { context, events };
+}
+
+const LINE = { key: 'a', id: null, item_id: '', description: 'Gin', quantity: '2', unit_amount: '10', gst: true };
+
+function sheet(api) {
+  const { context, events } = sandbox(api);
+  const s = context.crmInvoiceSheet();
+  const focused = [];
+  s.$nextTick = (fn) => fn();
+  s.$root = { querySelector: (sel) => ({ focus: () => focused.push(sel) }), dataset: {} };
+  s.init();
+  s.form = { customer: { id: 'c1', name: 'Bar' }, invoice_date: '2026-12-23', due_date: '', reference: '', lines: [{ ...LINE }] };
+  s.where = 'bize';
+  s.mode = 'edit';
+  return { s, focused, events, context };
+}
+
+test('money rounds half up to the cent, as the server does', () => {
+  const { context } = sandbox();
+  assert.equal(context.invoiceCents(1.005), 1.01);
+  assert.equal(context.invoiceCents(0.15 * 0.1), 0.02);
+  assert.equal(context.invoiceCents(''), 0);
+});
+
+test('an unpaid invoice is overdue the day after it was due, not on the day', () => {
+  const { context } = sandbox();
+  const inv = { status: 'AUTHORISED', due_date: '2026-12-23', amount_due: 5 };
+  assert.equal(context.invoiceStatusWords(inv, '2026-12-23'), 'Awaiting payment');
+  assert.equal(context.invoiceStatusWords(inv, '2026-12-24'), 'Overdue');
+  assert.equal(context.invoiceStatusWords({ ...inv, amount_due: 0 }, '2026-12-24'), 'Awaiting payment');
+});
+
+test('a line with something missing is refused, and the cursor goes to it', async () => {
+  let sent = 0;
+  const { s, focused } = sheet({ createCustomerInvoice: async () => { sent += 1; } });
+  s.form.lines.push({ ...LINE, key: 'b', description: ' ' });
+  await s.save();
+  assert.equal(s.error, 'Line 2 needs a description.');
+  assert.deepEqual(focused, ['[data-line="b"] [data-field="desc"]']);
+  s.form.lines[1].description = 'Freight';
+  s.form.lines[1].quantity = '0';
+  await s.save();
+  assert.equal(s.error, 'Line 2 needs a quantity above 0.');
+  assert.equal(sent, 0);
+});
+
+test('an untouched line is left out of what is sent, and Biz-E is named as the destination', async () => {
+  const sent = [];
+  const { s, events } = sheet({
+    createCustomerInvoice: async (id, body) => { sent.push([id, body]); return { invoice: { id: 'i1', status: 'DRAFT' } }; },
+  });
+  s.form.lines.push({ ...LINE, key: 'b', description: '', unit_amount: '' });
+  await s.save();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0][0], 'c1');
+  assert.equal(sent[0][1].destination, 'bize');
+  assert.equal(sent[0][1].line_items.length, 1);
+  assert.equal(s.mode, 'view');
+  assert.ok(events.some(([type]) => type === 'crm-invoice-changed'));
+});
+
+test('the list ignores an answer that a newer search has overtaken', async () => {
+  const waiting = [];
+  const { context } = sandbox({ searchInvoices: () => new Promise((resolve) => waiting.push(resolve)) });
+  const page = context.crmInvoices();
+  const old = page.load();
+  const fresh = page.load();
+  waiting[1]({ invoices: [{ id: 'new' }], total: 1 });
+  await fresh;
+  waiting[0]({ invoices: [{ id: 'old' }, { id: 'older' }], total: 2 });
+  await old;
+  assert.deepEqual(Array.from(page.invoices, (i) => i.id), ['new']);
+  assert.equal(page.countWords, '1 invoice');
+});
+
+const settings = (over) => async () => ({ settings: { ready_to_approve: true, next_invoice_number: 'BZ-0007', ...over } });
+
+test('approving after leaving GST says the amount it will become, from the settings as they are now', async () => {
+  let invoice;
+  const getInvoice = async () => ({ invoice: { ...invoice } });
+  const { s } = sheet({ getInvoice, getInvoiceSettings: settings({ gst_registered: false }) });
+  s.mode = 'view';
+  s.settings = { ready_to_approve: true, gst_registered: true };
+  invoice = { id: 'i', source: 'bize', status: 'DRAFT', sub_total: 100, total_tax: 15, total: 115, currency_code: 'NZD' };
+  s.invoice = invoice;
+  await s.ask('approve');
+  assert.match(s.confirmText, /for \$100\.00\. The \$15\.00 GST comes off/);
+  assert.doesNotMatch(s.confirmText, /115/);
+
+  const still = sheet({ getInvoice, getInvoiceSettings: settings({ gst_registered: true }) }).s;
+  still.invoice = s.invoice;
+  await still.ask('approve');
+  assert.match(still.confirmText, /for \$115\.00\. Stock/);
+});
+
+const DRAFT = { id: 'i', source: 'bize', status: 'DRAFT', updated_at: 'then', sub_total: 100, total_tax: 15, total: 115, currency_code: 'NZD' };
+
+test('an invoice someone else edited is shown again before anything is asked', async () => {
+  const { s } = sheet({
+    getInvoice: async () => ({ invoice: { ...DRAFT, updated_at: 'later', total: 345 } }), getInvoiceSettings: settings({ gst_registered: true }),
+  });
+  s.mode = 'view';
+  s.invoice = DRAFT;
+  await s.ask('approve');
+  assert.equal(s.confirming, '');
+  assert.match(s.error, /changed since you opened it/);
+  assert.equal(s.invoice.total, 345);
+  await s.ask('approve');
+  assert.match(s.confirmText, /for \$345\.00/);
+});
+
+test('Edit does nothing while Approve is still checking the invoice', async () => {
+  let answer;
+  const { s } = sheet({
+    getInvoice: () => new Promise((done) => { answer = () => done({ invoice: DRAFT }); }), getInvoiceSettings: settings({ gst_registered: true }),
+    getInvoiceDestination: async () => ({}), getInvoiceItems: async () => ({}),
+  });
+  s.mode = 'view';
+  s.invoice = DRAFT;
+  const asking = s.ask('approve');
+  await s.startEdit();
+  answer();
+  await asking;
+  assert.deepEqual([s.mode, s.confirming], ['view', 'approve']);
+});
+
+test('approving sends what it showed, a refusal reloads the sheet, and a failed read asks nothing', async () => {
+  const sent = [];
+  let now = DRAFT;
+  const api = {
+    getInvoice: async () => ({ invoice: now }), getInvoiceSettings: settings({ gst_registered: true }),
+    invoiceAction: async (id, action, body) => { sent.push(body); throw Object.assign(new Error('It changed.'), { status: 409 }); },
+  };
+  const { s } = sheet(api);
+  s.mode = 'view';
+  s.invoice = DRAFT;
+  await s.ask('approve');
+  now = { ...DRAFT, updated_at: 'later', total: 345 };
+  await s.confirmAction();
+  assert.equal(JSON.stringify(sent), JSON.stringify([{ shown: { updated_at: 'then', gst_registered: true } }]));
+  assert.deepEqual([s.confirming, s.error, s.invoice.total, s.saving], ['', 'It changed.', 345, false]);
+  api.getInvoice = async () => { throw new Error('No connection'); };
+  await s.ask('approve');
+  assert.deepEqual([s.confirming, s.error, s.saving], ['', 'No connection', false]);
+});
+
+test('a reference Xero can’t take is said before it is dropped', async () => {
+  const { s, events, context } = sheet({ getInvoiceDestination: async () => ({ destination: { issue_invoices_in: 'xero', customer: {} } }) });
+  s.pageCustomerId = 'c1';
+  s.form.reference = 'PO 12';
+  let asked = '';
+  context.window.confirm = (words) => { asked = words; return false; };
+  await s.continueInXero();
+  assert.match(asked, /PO 12/);
+  assert.equal(s.mode, 'edit');
+  assert.deepEqual(events, []);
+});

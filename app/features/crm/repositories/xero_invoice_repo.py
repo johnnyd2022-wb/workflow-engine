@@ -202,6 +202,59 @@ class XeroInvoiceRepository:
         )
         return rows, total
 
+    # The Invoices page's status choices, over Biz-E and Xero invoices alike.
+    LIST_STATUSES = {
+        "draft": ("DRAFT", "SUBMITTED"),
+        "awaiting": ("AUTHORISED",),
+        "overdue": ("AUTHORISED",),
+        "paid": ("PAID",),
+        "void": ("VOIDED", "DELETED"),
+    }
+
+    def search_for_org(
+        self,
+        org_id: UUID,
+        *,
+        status: str | None = None,
+        source: str | None = None,
+        search: str | None = None,
+        today: date | None = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> tuple[list[tuple[XeroInvoice, str | None]], int]:
+        """One page of the org's sales invoices with each customer's name, newest first."""
+        from app.features.crm.models.xero_contact import XeroContact
+
+        q = (
+            self.db.query(XeroInvoice, XeroContact.name)
+            .outerjoin(XeroContact, (XeroContact.id == XeroInvoice.contact_id) & (XeroContact.org_id == org_id))
+            .filter(XeroInvoice.org_id == org_id, XeroInvoice.invoice_type == "ACCREC")
+        )
+        if status:
+            q = q.filter(XeroInvoice.status.in_(self.LIST_STATUSES[status]))
+        if status == "overdue":
+            q = q.filter(XeroInvoice.due_date < today, XeroInvoice.amount_due > 0)
+        if source:
+            q = q.filter(XeroInvoice.source == source)
+        if search:
+            q = q.filter(
+                or_(
+                    XeroInvoice.invoice_number.icontains(search, autoescape=True),
+                    XeroInvoice.reference.icontains(search, autoescape=True),
+                    XeroContact.name.icontains(search, autoescape=True),
+                )
+            )
+        total = q.count()
+        rows = (
+            q.order_by(
+                XeroInvoice.date.desc().nulls_last(), XeroInvoice.created_at.desc().nulls_last(), XeroInvoice.id.desc()
+            )
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+            .all()
+        )
+        return [(row[0], row[1]) for row in rows], total
+
     def _org_invoice_query(self, org_id, start_date, end_date, outstanding_only):
         q = self.db.query(XeroInvoice).filter(
             XeroInvoice.org_id == org_id,
@@ -215,6 +268,7 @@ class XeroInvoiceRepository:
             q = q.filter(
                 XeroInvoice.status == "AUTHORISED",
                 XeroInvoice.amount_due > 0,
+                XeroInvoice.overlap.is_(None),
             )
         return q
 
@@ -224,7 +278,7 @@ class XeroInvoiceRepository:
         revenue = RevenueTotal(currency=self._base_currency(org_id))
         rows = (
             self._org_invoice_query(org_id, start_date, end_date, outstanding_only)
-            .filter(XeroInvoice.status.in_(["AUTHORISED", "PAID"]))
+            .filter(XeroInvoice.status.in_(["AUTHORISED", "PAID"]), XeroInvoice.overlap.is_(None))
             .with_entities(XeroInvoice.sub_total, XeroInvoice.total, XeroInvoice.total_tax, XeroInvoice.currency_code)
             .yield_per(1000)
         )
@@ -412,6 +466,7 @@ class XeroInvoiceRepository:
                 XeroInvoice.org_id == org_id,
                 XeroInvoice.invoice_type == "ACCREC",
                 XeroInvoice.status.in_(["AUTHORISED", "PAID"]),
+                XeroInvoice.overlap.is_(None),
                 XeroInvoice.date.isnot(None),
                 *filters,
             )
@@ -428,6 +483,7 @@ class XeroInvoiceRepository:
             .filter(
                 XeroCreditNote.org_id == org_id,
                 XeroCreditNote.status.in_(["AUTHORISED", "PAID"]),
+                XeroCreditNote.overlap.is_(None),
                 XeroCreditNote.date.isnot(None),
                 *credit_filters,
             )
@@ -577,6 +633,7 @@ class XeroInvoiceRepository:
                 XeroInvoice.org_id == org_id,
                 XeroInvoice.invoice_type == "ACCREC",
                 XeroInvoice.status.in_(["AUTHORISED", "PAID"]),
+                XeroInvoice.overlap.is_(None),
                 XeroInvoice.date.isnot(None),  # as _revenue_by: an undated invoice is in no window
             )
         )
@@ -628,6 +685,7 @@ class XeroInvoiceRepository:
             .filter(
                 XeroCreditNote.org_id == org_id,
                 XeroCreditNote.status.in_(["AUTHORISED", "PAID"]),
+                XeroCreditNote.overlap.is_(None),
                 XeroCreditNote.date.isnot(None),
                 XeroCreditNoteLine.is_current.is_(True),
             )
@@ -704,6 +762,7 @@ class XeroInvoiceRepository:
                 XeroInvoice.org_id == org_id,
                 XeroInvoice.invoice_type == "ACCREC",
                 XeroInvoice.status.in_(["AUTHORISED", "PAID"]),
+                XeroInvoice.overlap.is_(None),
                 XeroInvoice.date.isnot(None),
                 XeroInvoice.date >= previous_start,
                 XeroInvoice.date < next_start,
@@ -715,6 +774,7 @@ class XeroInvoiceRepository:
             .filter(
                 XeroCreditNote.org_id == org_id,
                 XeroCreditNote.status.in_(["AUTHORISED", "PAID"]),
+                XeroCreditNote.overlap.is_(None),
                 XeroCreditNote.date.isnot(None),
                 XeroCreditNote.date >= previous_start,
                 XeroCreditNote.date < next_start,
@@ -777,6 +837,7 @@ class XeroInvoiceRepository:
                 XeroInvoice.invoice_type == "ACCREC",
                 XeroInvoice.status == "AUTHORISED",
                 XeroInvoice.amount_due > 0,
+                XeroInvoice.overlap.is_(None),
             )
             .one()
         )
@@ -923,6 +984,7 @@ class XeroInvoiceRepository:
                 XeroInvoice.org_id == org_id,
                 XeroInvoice.invoice_type == "ACCREC",
                 XeroInvoice.status.in_(["AUTHORISED", "PAID"]),
+                XeroInvoice.overlap.is_(None),
                 XeroInvoice.date.isnot(None),  # as _revenue_by: an undated invoice is in no window
             )
         )
@@ -938,6 +1000,7 @@ class XeroInvoiceRepository:
             .filter(
                 XeroCreditNote.org_id == org_id,
                 XeroCreditNote.status.in_(["AUTHORISED", "PAID"]),
+                XeroCreditNote.overlap.is_(None),
                 XeroCreditNote.date.isnot(None),
             )
         )
@@ -989,6 +1052,7 @@ class XeroInvoiceRepository:
                 XeroInvoice.org_id == org_id,
                 XeroInvoice.invoice_type == "ACCREC",
                 XeroInvoice.status.in_(["AUTHORISED", "PAID"]),
+                XeroInvoice.overlap.is_(None),
             )
             .scalar()
         )
@@ -1068,6 +1132,7 @@ class XeroInvoiceRepository:
                 XeroInvoice.org_id == org_id,
                 XeroInvoice.invoice_type == "ACCREC",
                 XeroInvoice.status.in_(["AUTHORISED", "PAID"]),
+                XeroInvoice.overlap.is_(None),
             )
             .group_by(XeroInvoice.contact_id, XeroContact.name)
             .having(func.count(XeroInvoice.id) >= 1)

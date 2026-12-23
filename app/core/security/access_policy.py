@@ -482,6 +482,8 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("crm.crm_api.record_customer_return", None, "sales.record"),  # GL-P01b: moves stock back
     # Invoices issued in Biz-E (spec sales_without_xero, founder decisions 2026-12-16). Listed one by
     # one, not left to crm.*: approving, editing an approved invoice and voiding move stock (GL-S01).
+    ("crm.crm_pages.crm_invoices", _READ, "sales.view"),
+    ("crm.crm_api.search_invoices", _READ, "sales.view"),
     ("crm.crm_api.get_invoice", _READ, "sales.view"),
     ("crm.crm_api.create_customer_invoice", None, "sales.record"),
     ("crm.crm_api.update_invoice", None, "sales.record"),  # an approved one: approve, checked in the route
@@ -502,6 +504,14 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("crm.crm_api.void_credit_note", None, "sales.invoice.approve"),  # founder, 2026-12-22
     # Where new invoices are issued (founder decision 9, SALES-NX-ROUTING): changing it needs manage.
     ("crm.crm_api.get_invoice_destination", _READ, "sales.view"),
+    # One customer history across Biz-E and Xero (SALES-NX-IDENTITY). Joining two customers or creating
+    # one in Xero is recording work; undoing a join moves records apart again, so it is sales.manage.
+    # Holding or counting a sale moves stock and revenue, as approving an invoice does.
+    ("crm.crm_overlaps.*", _READ, "sales.view"),
+    ("crm.crm_overlaps.*", None, "sales.invoice.approve"),
+    ("crm.crm_identity.*", _READ, "sales.view"),
+    ("crm.crm_identity.unlink_customer", None, "sales.manage"),
+    ("crm.crm_identity.*", None, "sales.record"),
     ("crm.crm_api.update_invoice_destination", None, "sales.manage"),
     # Invoice items (decision 5): anyone who sees Sales can read them (the invoice form picks lines
     # from them); setting them up is sales.manage.
@@ -511,6 +521,8 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("crm.crm_api.delete_invoice_item", None, "sales.manage"),
     # Print and PDF (SALES-NX-PRINT): anyone who can see sales can print; the logo is a setting.
     ("crm.crm_pages.print_invoice", _READ, "sales.view"),
+    ("crm.crm_pages.print_credit_note", _READ, "sales.view"),
+    ("crm.crm_api.get_credit_note_pdf", _READ, "sales.view"),
     ("crm.crm_api.get_invoice_pdf", _READ, "sales.view"),
     ("crm.crm_api.get_invoice_view_url", _READ, "sales.view"),
     ("crm.crm_api.get_invoice_logo", _READ, "sales.view"),

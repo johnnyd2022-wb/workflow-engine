@@ -419,7 +419,7 @@
       // swap (a page's inline script may define its component only then).
       var COMPONENTS = [
         'coreTasksBoard', 'coreTaskConfiguration', 'crmAnalytics', 'crmConfiguration', 'crmCustomerDetail',
-        'crmCustomers', 'crmExcise', 'crmMatching', 'crmOverview', 'crmTasks', 'xeroIntegration', 'xeroSyncStatus',
+        'crmCreditNoteSheet', 'crmCustomers', 'crmExcise', 'crmInvoiceDestinationPrompt', 'crmInvoices', 'crmInvoiceSheet', 'crmMatching', 'crmOverview', 'crmTasks', 'xeroIntegration', 'xeroSyncStatus',
       ];
       var done = {};
       window.spaRegisterAlpineData = function () {
@@ -832,18 +832,21 @@
     document.body.addEventListener('htmx:afterSettle', function (evt) {
       var tgt = evt.detail && evt.detail.target;
       if (tgt && tgt.id === 'page-content' && spaAlpinePaused) {
-        var controller = tgt.querySelector('script[data-alpine-component]');
-        if (controller && typeof window[controller.dataset.alpineComponent] !== 'function') {
-          // An external controller may finish after HTMX settles the DOM swap.
+        // External controllers may finish after HTMX settles the DOM swap: wait for all of them.
+        var waiting = Array.prototype.filter.call(tgt.querySelectorAll('script[data-alpine-component]'), function (script) {
+          return typeof window[script.dataset.alpineComponent] !== 'function';
+        });
+        var left = waiting.length;
+        waiting.forEach(function (controller) {
           controller.addEventListener('load', function () {
-            if (tgt.contains(controller)) spaResumeAlpine(tgt);
+            left -= 1;
+            if (left === 0 && tgt.contains(controller)) spaResumeAlpine(tgt);
           }, { once: true });
           controller.addEventListener('error', function () {
             if (tgt.contains(controller)) spaResumeAlpine(null);
           }, { once: true });
-        } else {
-          spaResumeAlpine(tgt);
-        }
+        });
+        if (!left) spaResumeAlpine(tgt);
       }
       tagExecAddMissingItemControls(tgt && tgt.id === 'page-content' ? tgt : document);
       syncAddInventoryManualPageShell();

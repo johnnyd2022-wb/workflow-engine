@@ -31,6 +31,10 @@ class XeroCreditNote(TenantScoped, Base):
         UniqueConstraint("org_id", "id", name="uq_xero_credit_notes_org_id"),
         UniqueConstraint("org_id", "xero_credit_note_id", name="uq_xero_credit_notes_org_xero"),
         CheckConstraint("source IN ('xero', 'bize')", name="ck_xero_credit_notes_source"),
+        CheckConstraint(
+            "overlap IS NULL OR (source = 'xero' AND overlap IN ('pending', 'duplicate', 'earlier'))",
+            name="ck_xero_credit_notes_overlap",
+        ),
         # Only a credit note issued in Biz-E may have no Xero connection.
         CheckConstraint(
             "source = 'bize' OR xero_tenant_id IS NOT NULL", name="ck_xero_credit_notes_tenant_unless_bize"
@@ -59,6 +63,10 @@ class XeroCreditNote(TenantScoped, Base):
     contact_id = Column(UUID(as_uuid=True), ForeignKey("xero_contacts.id", ondelete="SET NULL"), nullable=True)
     invoice_id = Column(UUID(as_uuid=True), ForeignKey("xero_invoices.id"), nullable=True)
     reference = Column(String(255), nullable=True)
+    # Set while this Xero credit note is held out of sales, balances and stock because Biz-E has the same one:
+    # "pending" until somebody decides, "duplicate" once they confirm it. "earlier": dated before
+    # its Xero organisation's sales start counting. NULL counts (sale_overlaps.py).
+    overlap = Column(String(10), nullable=True)
     authorised_at = Column(TIMESTAMP(timezone=True), nullable=True)
     authorised_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     voided_at = Column(TIMESTAMP(timezone=True), nullable=True)

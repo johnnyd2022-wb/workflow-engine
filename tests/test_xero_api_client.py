@@ -653,16 +653,21 @@ def pdf_http(xero, monkeypatch):
     urls: list = []
     replies: list = []
     live = {"type": "ACCREC", "status": "AUTHORISED"}
+    pins: list = []
+
+    def token(org_id, expected_tenant_id=None):
+        pins.append(expected_tenant_id)
+        return "tok-abc", TENANT_ID
 
     monkeypatch.setattr(xero, "get_invoice_by_id", lambda **_kw: dict(live))
-    monkeypatch.setattr(xero._oauth_service, "get_valid_token", lambda org_id: ("tok-abc", TENANT_ID))
+    monkeypatch.setattr(xero._oauth_service, "get_valid_token", token)
 
     def fake_get(url, headers=None, timeout=None):
         urls.append((url, headers, timeout))
         return replies.pop(0)
 
     monkeypatch.setattr(client_module.requests, "get", fake_get)
-    return SimpleNamespace(urls=urls, replies=replies, live=live)
+    return SimpleNamespace(urls=urls, replies=replies, live=live, pins=pins)
 
 
 class TestGetInvoicePdf:
@@ -680,6 +685,14 @@ class TestGetInvoicePdf:
             "Accept": "application/pdf",
         }
         assert timeout == 20
+
+    @pytest.mark.parametrize("expected", [None, "earlier-tenant"])
+    def test_the_token_is_asked_for_the_xero_organisation_the_client_was_made_for(self, xero, pdf_http, expected):
+        xero._expected_tenant_id = expected
+        pdf_http.replies.append(_Response(200, PDF_BODY))
+
+        xero.get_invoice_pdf(xero_invoice_id="inv-1")
+        assert pdf_http.pins == [expected]
 
     def test_leading_junk_before_the_pdf_signature_is_stripped(self, xero, pdf_http):
         pdf_http.replies.append(_Response(200, b"\r\n" + PDF_BODY))

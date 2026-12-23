@@ -3,6 +3,27 @@
 # Format and rules: app/api/openapi/overlay.py. Documented operations come first; below the marker are
 # generated one-line summaries that keep tests/openapi/test_coverage.py green until a route is documented.
 schemas:
+  CustomerMatch:
+    type: object
+    description: A Xero contact that may be a customer, with the reasons for and against.
+    required: [id, name, strength, same, against]
+    properties:
+      id: {type: string, format: uuid, description: "Send it as `xero_customer_id` to link."}
+      name: {type: string}
+      email_address: {type: [string, "null"]}
+      phone_number: {type: [string, "null"]}
+      account_number: {type: [string, "null"]}
+      tax_number: {type: [string, "null"]}
+      archived: {type: boolean}
+      strength: {type: [string, "null"], enum: [strong, possible, null]}
+      same: {type: array, items: {type: string}}
+      against: {type: array, items: {type: string}}
+  LinkedCustomer:
+    type: object
+    required: [customer, xero_sync]
+    properties:
+      customer: {type: object, description: "The customer, as GET /api/crm/customers/{contact_id} returns it."}
+      xero_sync: {type: object, description: "Whether it is in Xero and Biz-E sends its changes there."}
   MonthlySales:
     type: object
     additionalProperties: false
@@ -177,6 +198,7 @@ schemas:
       source: {type: string, enum: [xero, bize]}
       xero_credit_note_id: {type: string, description: "Its permanent key, bize:<id> for a Biz-E credit note."}
       number: {type: [string, "null"], description: "Given at approval, such as CN-0001; null on a draft."}
+      updated_at: {type: [string, "null"], description: "Changes whenever the credit note does."}
       status: {type: string, enum: [DRAFT, AUTHORISED, PAID, VOIDED, DELETED]}
       date: {type: [string, "null"]}
       reference: {type: [string, "null"]}
@@ -201,6 +223,7 @@ schemas:
             line_amount: {type: [number, "null"], description: "Ex GST."}
             tax_type: {type: [string, "null"], description: "GST15 adds 15% GST; NONE adds none."}
             tax_amount: {type: [number, "null"]}
+            gst: {type: boolean, description: "Whether the line was set to add GST. Approving applies it if the business is registered then."}
             product_mapping_id: {type: [string, "null"], description: "The product credited (a return may follow); null for an amount-only adjustment."}
   BizeCreditNoteWrite:
     type: object
@@ -369,6 +392,268 @@ operations:
       outside_text: []
       concepts: [sales.xero_invoices]
       related_operations: [crm_crm_api_get_org_invoices, costing_margins_report]
+  crm_crm_identity_review_customer_matches:
+    summary: List customers that may already be in Xero
+    description: >-
+      Every customer that isn't in the connected Xero organisation yet and has a likely match there, with the
+      reasons for and against. `clear` means one strong match that no other customer has. Nothing is linked.
+    response:
+      description: The customers with a likely match.
+      schema:
+        type: object
+        required: [xero_connected, customers, unmatched]
+        properties:
+          xero_connected: {type: boolean}
+          tenant_name: {type: [string, "null"]}
+          unmatched: {type: integer, description: Customers not in Xero that nothing there looks like.}
+          customers:
+            type: array
+            items:
+              type: object
+              required: [id, name, clear, matches]
+              properties:
+                id: {type: string, format: uuid}
+                name: {type: string}
+                email_address: {type: [string, "null"]}
+                clear: {type: boolean}
+                matches: {type: array, items: {$ref: "#/components/schemas/CustomerMatch"}}
+  crm_crm_identity_get_customer_matches:
+    summary: Find a customer's Xero contact
+    description: >-
+      The Xero contacts one customer may be, best first. With `search`, every unlinked Xero contact whose name
+      or email contains it.
+    parameters:
+      - name: search
+        in: query
+        description: Part of a name or email, up to 200 characters.
+        schema: {type: string, maxLength: 200}
+    errors: [404]
+    response:
+      description: The likely matches, or the search results.
+      schema:
+        type: object
+        required: [customer, xero_connected, linked, can_undo, matches]
+        properties:
+          customer: {type: object}
+          xero_connected: {type: boolean}
+          tenant_name: {type: [string, "null"]}
+          linked: {type: boolean, description: This customer already has a contact in the connected organisation.}
+          can_undo: {type: boolean}
+          matches: {type: array, items: {$ref: "#/components/schemas/CustomerMatch"}}
+  crm_crm_identity_link_customer:
+    summary: Link a customer to its Xero contact
+    description: >-
+      Confirms that a Xero contact is this customer. The customer keeps its id and takes over the synced copy's
+      invoices, credit notes, notes and tasks. Sending the same pair again changes nothing. 409 `details_differ`
+      when their GST or account numbers differ, unless `confirm_differences` is true; 409 `already_linked`; 409
+      `sync_running` while a Xero sync runs.
+    request_body:
+      required: true
+      schema:
+        type: object
+        required: [xero_customer_id]
+        properties:
+          xero_customer_id: {type: string, format: uuid}
+          confirm_differences: {type: boolean, default: false}
+    errors: [404, 409]
+    response:
+      description: The customer after linking.
+      schema:
+        $ref: "#/components/schemas/LinkedCustomer"
+  crm_crm_identity_unlink_customer:
+    summary: Undo a customer's Xero link
+    description: >-
+      Puts the Xero contact back as a customer of its own, with its Xero invoices, credits and returns. Invoices
+      made in Biz-E stay with this customer. Needs sales.manage.
+    errors: [404, 409]
+    response:
+      description: The customer without that Xero contact.
+      schema:
+        $ref: "#/components/schemas/LinkedCustomer"
+  crm_crm_identity_keep_customers_separate:
+    summary: Say a suggested Xero contact is a different customer
+    request_body:
+      required: true
+      schema:
+        type: object
+        required: [xero_customer_id]
+        properties:
+          xero_customer_id: {type: string, format: uuid}
+    errors: [404]
+    response:
+      description: Recorded.
+      schema:
+        type: object
+        required: [ok]
+        properties:
+          ok: {type: boolean}
+  crm_crm_identity_create_customer_in_xero:
+    summary: Create a customer in Xero
+    description: >-
+      Creates this customer in the connected Xero organisation. 409 `possible_matches` (with the matches) while
+      Xero has a contact that may be them, unless `confirm_new` is true. Safe to retry: a second contact is
+      never made.
+    request_body:
+      required: true
+      schema:
+        type: object
+        properties:
+          confirm_new: {type: boolean, default: false}
+    errors: [404, 409]
+    response:
+      description: The customer, now in Xero.
+      schema:
+        $ref: "#/components/schemas/LinkedCustomer"
+  crm_crm_overlaps_review_overlaps:
+    summary: List sales that may be in both Xero and Biz-E
+    description: >-
+      Pairs of a Xero document and a Biz-E one that look like the same sale (or the same credit note), with the
+      reasons for and against. While a pair is pending only the Biz-E one counts in sales, balances and stock.
+    parameters:
+      - name: decided
+        in: query
+        description: true lists past decisions instead, latest first.
+        schema: {type: boolean, default: false}
+    response:
+      description: Up to 100 pairs, and what the totals leave out.
+      schema:
+        type: object
+        required: [items, total, held]
+        properties:
+          items:
+            type: array
+            items: &sale_overlap
+              type: object
+              required: [id, kind, status, held, stock_tied, same, against, changed, xero, bize]
+              properties:
+                id: {type: string, format: uuid}
+                kind: {type: string, enum: [invoice, credit_note]}
+                status: {type: string, enum: [pending, duplicate, distinct, closed]}
+                held: {type: boolean, description: The Xero document is left out of sales balances and stock.}
+                stock_tied: {type: boolean, description: "The Xero sale has a customer return, or was sold at an outing, so it can't be held and both count."}
+                same: {type: array, items: {type: string}}
+                against: {type: array, items: {type: string}}
+                changed:
+                  type: array
+                  description: Totals that changed after somebody said the two were one, so it needs deciding again.
+                  items: {type: object, properties: {source: {type: string, enum: [xero, bize]}, before: {type: number}, after: {type: number}}}
+                xero: {type: object, description: "The Xero document: number, date, customer, total, amount due and lines."}
+                bize: {type: object, description: "The Biz-E document, same fields."}
+                paid_in_xero_only: {type: boolean}
+                decided_at: {type: [string, "null"], format: date-time}
+          total: {type: integer}
+          held: &sales_held
+            type: object
+            required: [count, amounts, counted_twice, credit_notes, changed, earlier]
+            properties:
+              count: {type: integer, description: Xero sales left out until somebody decides.}
+              amounts: {type: array, items: {type: object, properties: {currency: {type: string}, total: {type: number}}}}
+              counted_twice: {type: integer, description: Suspected pairs where both still count.}
+              credit_notes: {type: integer, description: Xero credit notes left out until somebody decides.}
+              changed:
+                type: array
+                description: Up to three documents whose total changed after they were matched.
+                items: {type: object, properties: {source: {type: string, enum: [xero, bize]}, number: {type: [string, "null"]}, before: {type: number}, after: {type: number}, currency: {type: string}}}
+              earlier:
+                type: array
+                description: Sales left out because they are dated before their Xero organisation's sales start counting.
+                items:
+                  type: object
+                  properties:
+                    organisation: {type: [string, "null"]}
+                    from: {type: [string, "null"], format: date}
+                    count: {type: integer}
+                    currency: {type: string}
+                    total: {type: number}
+  crm_crm_overlaps_held_sales:
+    summary: See how many Xero sales the totals leave out
+    description: The Xero sales held because Biz-E may already have them, by count and amount.
+    parameters:
+      - name: contact_id
+        in: query
+        description: Only this customer's.
+        schema: {type: string, format: uuid}
+    errors: [404]
+    response:
+      description: What is held.
+      schema: *sales_held
+  crm_crm_overlaps_find_invoices:
+    summary: Find invoices to link by hand
+    description: Approved invoices of one source that aren't paired yet, latest first, up to 20.
+    parameters:
+      - name: source
+        in: query
+        required: true
+        description: Which system the invoice is from.
+        schema: {type: string, enum: [xero, bize]}
+      - name: search
+        in: query
+        description: Part of a number, reference or customer name.
+        schema: {type: string, maxLength: 200}
+    errors: [400]
+    response:
+      description: The invoices.
+      schema:
+        type: object
+        required: [items]
+        properties:
+          items:
+            type: array
+            items:
+              type: object
+              required: [id, currency, total]
+              properties:
+                id: {type: string, format: uuid}
+                number: {type: [string, "null"]}
+                customer: {type: [string, "null"]}
+                date: {type: [string, "null"], format: date}
+                currency: {type: string}
+                total: {type: number}
+  crm_crm_overlaps_link_sales:
+    summary: Link a Xero invoice and a Biz-E invoice as one sale
+    description: >-
+      For two invoices nothing suspected. Only the Biz-E one counts afterwards, and the Xero one's stock is put
+      back. Sending the same pair again changes nothing. 409 `not_a_sale`, `different_currency`, `already_linked`,
+      `pending`, `stock_tied`, `sale_busy`, or `sync_running` while a Xero sync runs. Needs sales.invoice.approve.
+    request_body:
+      required: true
+      schema:
+        type: object
+        required: [xero_invoice_id, bize_invoice_id]
+        properties:
+          xero_invoice_id: {type: string, format: uuid}
+          bize_invoice_id: {type: string, format: uuid}
+    errors: [400, 404, 409]
+    response: &overlap_answer
+      description: The pair now, and what is still held.
+      schema:
+        type: object
+        required: [overlap, held]
+        properties:
+          overlap: *sale_overlap
+          held: *sales_held
+  crm_crm_overlaps_decide_overlap:
+    summary: Decide whether a pair is one sale or two
+    description: >-
+      With `same_sale` true only the Biz-E document counts. With false both count and the Xero sale takes its stock;
+      later syncs keep that. The other answer replaces an earlier one. 409 `closed`, `stock_tied`, `sale_busy`, or
+      `sync_running` while a Xero sync runs. Needs sales.invoice.approve.
+    request_body:
+      required: true
+      schema:
+        type: object
+        required: [same_sale]
+        properties:
+          same_sale: {type: boolean}
+    errors: [400, 404, 409]
+    response: *overlap_answer
+  crm_crm_overlaps_undo_overlap_decision:
+    summary: Undo a decision about a pair
+    description: >-
+      The two are looked at afresh: pending again if they still look alike, otherwise both count. 409
+      `not_decided`, or `sync_running` while a Xero sync runs. Needs sales.invoice.approve.
+    errors: [404, 409]
+    response: *overlap_answer
   crm_crm_api_get_invoice_destination:
     summary: See where new invoices are issued
     description: >-
@@ -519,7 +804,19 @@ operations:
     description: >-
       Give the draft the next gapless number and take its stock (FIFO matching), as approving does in Xero.
       Needs the sales.invoice.approve permission and invoice settings ready to approve (409 otherwise). Send
-      an Idempotency-Key header.
+      an Idempotency-Key header. Optionally send `shown`, what the person was looking at when they agreed; if
+      any value in it is no longer true, nothing is approved (409).
+    request_body:
+      required: false
+      schema:
+        type: object
+        properties:
+          shown:
+            type: object
+            additionalProperties: false
+            properties:
+              updated_at: {type: string, description: "The draft's `updated_at`."}
+              gst_registered: {type: boolean}
     errors: [400, 404, 409]
     response:
       description: The approved invoice, and what stock matching did.
@@ -701,7 +998,22 @@ operations:
       off revenue, it comes off the invoice's amount due, and its product lines wait in pending returns. It
       moves no stock; recording the return does. Needs the sales.invoice.approve permission and invoice
       settings ready to approve (409), and must still fit the invoice's limits (400). Send an Idempotency-Key
-      header.
+      header. Optionally send `shown`, what the person was looking at when they agreed; if any value in it is
+      no longer true, nothing is approved (409).
+    request_body:
+      required: false
+      schema:
+        type: object
+        properties:
+          shown:
+            type: object
+            additionalProperties: false
+            properties:
+              updated_at: {type: string, description: "The draft's `updated_at`."}
+              invoice_status: {type: string}
+              amount_due: {type: number, description: "The invoice's amount due."}
+              gst_registered: {type: boolean, description: "Whether the invoice was issued under a GST registration."}
+              amount: {type: number, description: "What the credit note credits, including GST."}
     errors: [400, 404, 409]
     response:
       description: The approved credit note.
@@ -902,6 +1214,14 @@ operations:
     summary: Get customer line item descriptions
   crm_crm_api_get_customer_line_item_pricing:
     summary: Get customer line item pricing
+  crm_crm_api_get_credit_note_pdf:
+    summary: Get a Biz-E credit note as a PDF
+    errors: [404]
+    response:
+      description: The credit note as an A4 PDF. A Xero credit note is not found here.
+      media_type: application/pdf
+      schema: {type: string, format: binary}
+    x-bize: {domain: sales, mcp: false}
   crm_crm_api_get_invoice_pdf:
     summary: Get invoice pdf
   crm_crm_api_get_invoice_view_url:
@@ -920,6 +1240,12 @@ operations:
     summary: List customers
   crm_crm_api_list_final_products:
     summary: List final products
+  crm_crm_api_list_mapping_suggestions:
+    summary: List mapping suggestions
+    description: >-
+      Xero item codes on sales that no product mapping matches yet and that equal the code of an
+      invoice item, with the product that item is and its units per line. Nothing is applied: accept
+      one by creating an exact mapping for the code. `status` is `ready`, `no_product` or `product_off`.
   crm_crm_api_list_mappings:
     summary: List mappings
   crm_crm_api_list_task_lanes:
@@ -948,6 +1274,27 @@ operations:
     summary: Update task lane
   crm_crm_api_update_traceability_config:
     summary: Update traceability config
+  crm_crm_oauth_xero_counts_from:
+    summary: Change the date a Xero organisation's sales count from
+    description: >-
+      Only after a move from another Xero organisation. Sales dated earlier are kept, and left out of sales,
+      balances and stock. Stock is put right in the same request.
+    request_body:
+      required: true
+      schema:
+        type: object
+        required: [counts_from]
+        properties:
+          counts_from: {type: string, format: date, description: Tomorrow at the latest.}
+    errors: [400, 409]
+    response:
+      description: The date, and what the totals leave out now.
+      schema:
+        type: object
+        required: [counts_from, held]
+        properties:
+          counts_from: {type: string, format: date}
+          held: *sales_held
   crm_crm_oauth_xero_disconnect:
     summary: Xero disconnect
   crm_crm_oauth_xero_status:

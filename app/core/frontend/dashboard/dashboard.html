@@ -58,6 +58,7 @@
         <ul class="dash-compliance__parts" data-compliance-parts></ul>
       </section>
 
+      {% if crm_enabled and can('sales.view') %}{% include "crm/_held_sales.html" %}{% endif %}
       {% set figures = 2 + (4 if can('production.view') else 0) + (2 if crm_enabled and can('sales.view') else 0) %}
       <section class="workspace-card dash-week" aria-labelledby="dashboard-week-title">
         <h2 id="dashboard-week-title">This week</h2>

@@ -419,6 +419,7 @@ def _credits(db: Session, org_id: UUID, start: date, end: date) -> list[dict]:
     from app.features.crm.models.sales_return import SalesReturn
     from app.features.crm.models.xero_credit_note import XeroCreditNote
     from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
+    from app.features.crm.services.sales_returns import returned_on_copies
 
     returned = (
         db.query(
@@ -450,6 +451,7 @@ def _credits(db: Session, org_id: UUID, start: date, end: date) -> list[dict]:
             XeroCreditNoteLine.org_id == org_id,
             XeroCreditNoteLine.is_current.is_(True),
             XeroCreditNote.status.in_(("AUTHORISED", "PAID")),
+            XeroCreditNote.overlap.is_(None),
             XeroCreditNote.date >= start,
             XeroCreditNote.date < end,
         )
@@ -469,13 +471,15 @@ def _credits(db: Session, org_id: UUID, start: date, end: date) -> list[dict]:
         ):
             lines_by_note[credit_line.credit_note_id].append(credit_line)
     out = []
+    on_copies = returned_on_copies(db, org_id)
     for line, note, mapping, returned_quantity in rows:
         quantity = Decimal(str(line.quantity or 0))
         if not quantity.is_finite() or quantity <= 0:
             continue
         units_per_line = int(mapping.units_per_line or 1)
         units = quantity * units_per_line
-        returned_units = min(Decimal(str(returned_quantity)), units)  # returns are recorded in stock units
+        back = Decimal(str(returned_quantity)) + on_copies.get(line.id, ZERO)
+        returned_units = min(back, units)  # returns are recorded in stock units
         from app.features.crm.services.sales_sources import _ex_gst, _tax_inclusive
 
         raw_fields = note.raw_fields or {}

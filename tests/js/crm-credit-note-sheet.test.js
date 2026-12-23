@@ -1,0 +1,178 @@
+/**
+ * Node unit tests for the credit note sheet (SALES-NX-CREDIT-UI).
+ * Run: node --test tests/js/crm-credit-note-sheet.test.js
+ */
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const DIR = path.join(__dirname, '..', '..', 'app', 'features', 'crm', 'frontend', 'js');
+const load = (name) => fs.readFileSync(path.join(DIR, name), 'utf8');
+
+// Lines as the server returns them: with the amounts it worked out.
+const cents = (value) => Math.round(Number((value * 100).toFixed(6))) / 100;
+function priced(line) {
+  const amount = cents(line.quantity * line.unit_amount);
+  const taxType = line.tax_type || (line.gst === false ? 'NONE' : 'GST15');
+  return { ...line, tax_type: taxType, line_amount: amount, tax_amount: taxType === 'NONE' ? 0 : cents(amount * 0.15) };
+}
+const LINES = [
+  { product_mapping_id: 'm1', description: 'Gin', quantity: 6, unit_amount: 40, tax_type: 'GST15' },
+  { product_mapping_id: 'm1', description: 'Gin, extra', quantity: 4, unit_amount: 38, tax_type: 'GST15' },
+  { product_mapping_id: null, description: 'Freight', quantity: 1, unit_amount: 18.5, tax_type: 'NONE' },
+].map(priced);
+const INVOICE = { id: 'i', invoice_number: 'BZ-0001', status: 'AUTHORISED', date: '2026-12-01', total: 469.3, amount_due: 469.3, line_items: LINES };
+
+function sheet({ invoice = INVOICE, credits = [], credit = null, settings = { gst_registered: true }, api = {} } = {}) {
+  class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail; } }
+  const context = vm.createContext({
+    CRMAPI: api, CustomEvent, Intl, setTimeout, clearTimeout, crypto: require('node:crypto').webcrypto,
+    window: { dispatchEvent() {}, confirm: () => true }, document: { activeElement: null },
+  });
+  vm.runInContext(load('invoice-sheet.js') + '\n' + load('credit-note-sheet.js'), context);
+  const s = context.crmCreditNoteSheet();
+  s.$nextTick = (fn) => fn();
+  s.$root = { dataset: { canRecord: 'true', canApprove: 'true' }, querySelector: () => ({ focus() {} }) };
+  s.init();
+  s.open({ invoice, credits, settings, credit });
+  return s;
+}
+const rows = (s) => s.form.rows.map((r) => [r.description, r.left, r.quantity]);
+const credited = (status, quantity, line = LINES[0]) => ({ status, total: quantity * line.unit_amount * 1.15, line_items: [priced({ ...line, quantity })] });
+
+test('what is left to credit counts approved credits of a product across its lines, and no drafts', () => {
+  const s = sheet({ credits: [credited('AUTHORISED', 7), credited('DRAFT', 2), credited('VOIDED', 1)] });
+  assert.deepEqual(rows(s), [['Gin', 0, ''], ['Gin, extra', 3, ''], ['Freight', 1, '']]);
+  assert.equal(s.leftToCredit, 147.3);
+  // From the second line: only that line's are gone, then the rest come off the first.
+  assert.deepEqual(rows(sheet({ credits: [credited('AUTHORISED', 3, LINES[1])] })).map((r) => r[1]), [6, 1, 1]);
+  assert.deepEqual(rows(sheet({ credits: [credited('AUTHORISED', 5, LINES[1])] })).map((r) => r[1]), [5, 0, 1]);
+  s.creditEverything();
+  assert.deepEqual(rows(s).map((r) => r[2]), ['', '3', '1']);
+  assert.equal(s.total, 149.6);  // 3 x 38 + GST, and freight with none
+  assert.match(s.problem()[0], /^Only \$147\.30 is left/);
+});
+
+test('one product sold at two prices is credited from the line it was credited on', () => {
+  const lines = [{ ...LINES[0], quantity: 3 }, { ...LINES[0], quantity: 2, unit_amount: 10 }].map(priced);
+  const s = sheet({ invoice: { ...INVOICE, total: 161, line_items: lines }, credits: [credited('AUTHORISED', 2, lines[1])] });
+  assert.deepEqual(rows(s).map((r) => r[1]), [3, 0]);
+  s.creditEverything();
+  assert.equal(s.total, 138);
+  assert.equal(s.problem(), null);
+});
+
+test('an added amount never uses up a line that only shares its words', () => {
+  const extra = { product_mapping_id: null, description: 'Freight', quantity: 1, unit_amount: 5 };
+  assert.deepEqual(rows(sheet({ credits: [credited('AUTHORISED', 1, extra)] })).map((r) => r[1]), [6, 4, 1]);
+  assert.deepEqual(rows(sheet({ credits: [credited('AUTHORISED', 1, LINES[2])] })).map((r) => r[1]), [6, 4, 0]);
+});
+
+// What the server answers when the sheet reads the credit note and invoice again.
+function serverHas({ invoice = INVOICE, credit, settings = { gst_registered: true }, ...api }) {
+  return {
+    getInvoice: async () => ({ invoice }), getInvoiceCreditNotes: async () => ({ credit_notes: credit ? [credit] : [] }),
+    getInvoiceSettings: async () => ({ settings }), ...api,
+  };
+}
+const DRAFT = { id: 'c', status: 'DRAFT', updated_at: 'then', line_items: [priced({ quantity: 1, unit_amount: 10, gst: true, product_mapping_id: 'm1' })] };
+
+test('approving asks about the invoice as it is now, and sends what it showed', async () => {
+  const sent = [];
+  const s = sheet({ credit: DRAFT, api: serverHas({
+    credit: DRAFT, invoice: { ...INVOICE, status: 'PAID', amount_due: 0 },
+    creditNoteAction: async (...args) => { sent.push(args); return { credit_note: { ...DRAFT, status: 'AUTHORISED', number: 'CN-0001' } }; },
+  }) });
+  await s.ask('approve');
+  assert.match(s.confirmText, /already paid, so pay the refund/);
+  await s.confirmAction();
+  assert.equal(JSON.stringify(sent[0][3]), JSON.stringify({ shown: { updated_at: 'then', invoice_status: 'PAID', amount_due: 0, gst_registered: true, amount: 11.5 } }));
+  assert.equal(s.canVoid, false);
+});
+
+test('a draft someone else edited is shown again before anything is asked', async () => {
+  const edited = { ...DRAFT, updated_at: 'later', line_items: [priced({ quantity: 3, unit_amount: 10, gst: true, product_mapping_id: 'm1' })] };
+  const s = sheet({ credit: DRAFT, api: serverHas({ credit: edited }) });
+  await s.ask('approve');
+  assert.equal(s.confirming, '');
+  assert.match(s.error, /changed since you opened it/);
+  assert.equal(s.credit.line_items[0].line_amount, 30);
+  await s.ask('approve');
+  assert.match(s.confirmText, /credits \$34\.50/);
+});
+
+test('Edit does nothing while Approve is still checking the credit note', async () => {
+  const s = sheet({ credit: DRAFT, api: serverHas({ credit: DRAFT }) });
+  const asking = s.ask('approve');
+  s.write();
+  await asking;
+  assert.deepEqual([s.mode, s.confirming], ['view', 'approve']);
+});
+
+test('a refusal as it is approved reloads the sheet, and a failed read asks nothing', async () => {
+  const api = serverHas({ credit: DRAFT, creditNoteAction: async () => { throw Object.assign(new Error('It changed.'), { status: 409 }); } });
+  const s = sheet({ credit: DRAFT, api });
+  await s.ask('approve');
+  api.getInvoiceCreditNotes = async () => ({ credit_notes: [{ ...DRAFT, updated_at: 'later', reference: 'New' }] });
+  await s.confirmAction();
+  assert.deepEqual([s.confirming, s.error, s.credit.reference, s.saving], ['', 'It changed.', 'New', false]);
+  api.getInvoice = async () => { throw new Error('No connection'); };
+  await s.ask('approve');
+  assert.deepEqual([s.confirming, s.error, s.saving], ['', 'No connection', false]);
+});
+
+test('a saved draft opens on the lines it credits, and anything else as its own amount with its quantity', () => {
+  const credit = { id: 'c', status: 'DRAFT', date: '2026-12-05', line_items: [
+    { product_mapping_id: 'm1', description: 'Gin, extra', quantity: 2, unit_amount: 38, gst: true },
+    { product_mapping_id: null, description: 'Broken corks', quantity: 3, unit_amount: 1.5, gst: false },
+  ] };
+  const s = sheet({ credit });
+  assert.equal(s.mode, 'view');
+  s.write();
+  assert.deepEqual(rows(s).map((r) => r[2]), ['', '2', '', '3']);
+  assert.equal(s.extraRows[0].counted, true);
+  assert.equal(s.total, 91.9);
+});
+
+test('the approve question uses each line’s GST choice and the registration the invoice was issued under', async () => {
+  const credit = { id: 'c', status: 'DRAFT', updated_at: 'then', total: 100, line_items: [
+    { description: 'A', quantity: 1, unit_amount: 100, line_amount: 100, tax_type: 'NONE', tax_amount: 0, gst: true },
+    { description: 'B', quantity: 1, unit_amount: 10, line_amount: 10, tax_type: 'NONE', tax_amount: 0, gst: false },
+  ] };
+  const asked = async (invoice, gst_registered) => {
+    const held = { invoice: { ...INVOICE, ...invoice }, credit, settings: { gst_registered } };
+    const s = sheet({ ...held, api: serverHas(held) });
+    await s.ask('approve');
+    return [s.confirmText, s.shown.gst_registered];
+  };
+  const [on, onShown] = await asked({ issuer_gst_registered: true }, false);
+  assert.match(on, /credits \$125\.00\. \$344\.30 will be left to pay/);
+  assert.equal(onShown, true);
+  const [off, offShown] = await asked({ issuer_gst_registered: false }, true);
+  assert.match(off, /credits \$110\.00\./);
+  assert.equal(offShown, false);
+  // From before the registration was kept with the invoice: the settings, or GST it did charge.
+  assert.equal((await asked({ issuer_gst_registered: null, total_tax: 0 }, true))[1], true);
+  assert.equal((await asked({ issuer_gst_registered: null, total_tax: 15 }, false))[1], true);
+  assert.equal((await asked({ issuer_gst_registered: null, total_tax: 0 }, false))[1], false);
+});
+
+test('the last unit credits what is left, a cent off what one costs by itself', () => {
+  const line = priced({ product_mapping_id: 'm1', description: 'Gin', quantity: 3, unit_amount: 34.78, tax_type: 'GST15' });
+  const invoice = { ...INVOICE, total: 119.99, line_items: [line] };
+  const one = { status: 'AUTHORISED', total: 40, line_items: [priced({ ...line, quantity: 1 })] };
+  const s = sheet({ invoice, credits: [one] });
+  s.soldRows[0].quantity = '1';
+  assert.equal(s.total, 39.99);
+  s.creditEverything();
+  assert.equal(s.total, 79.99);
+  assert.equal(s.problem(), null);
+  const last = sheet({ invoice, credits: [one, { ...one, total: 39.99, line_items: [{ ...one.line_items[0], tax_amount: 5.21 }] }] });
+  last.creditEverything();
+  assert.equal(last.total, 40);
+  assert.equal(last.problem(), null);
+});

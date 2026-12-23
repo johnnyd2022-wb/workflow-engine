@@ -1,0 +1,4 @@
+{# Link a customer to its Xero contact (SALES-NX-IDENTITY). Include it once on a page that needs
+   window.crmCustomerLink or <crm-customer-link>. The sheet itself is built by the script. #}
+<link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='customer-link.css') }}">
+<script src="{{ url_for('crm.serve_crm_js', filename='customer-link.js') }}" defer></script>

@@ -37,6 +37,7 @@ from app.features.crm.services.bize_invoices import (
     _text,
     _uuid,
 )
+from app.features.crm.services.mapping_rules import MappingConflictError, lock_mappings, refuse_clash
 from app.observability import get_logger, start_span
 
 logger = get_logger(__name__)
@@ -159,6 +160,7 @@ class InvoiceItemService:
     def _mapping_for_output(self, org_id: UUID, output_id: UUID, actor_id: UUID | None) -> UUID:
         from app.features.crm.services.crm_service import CRMService, _mapping_event_snapshot
 
+        lock_mappings(self.db, org_id)
         existing = (
             self.db.query(ProductMapping)
             .filter(
@@ -215,6 +217,11 @@ class InvoiceItemService:
         )
         self.db.add(mapping)
         self.db.flush()
+        try:
+            refuse_clash(mapping, self.db.query(ProductMapping).filter(ProductMapping.org_id == org_id).all())
+        except MappingConflictError as exc:
+            self.db.rollback()
+            raise InvoiceConflictError(str(exc)) from None
         EventWriter(self.db, org_id).emit(
             event_type="crm_product_mapping.created",
             entity_type="crm_product_mapping",
