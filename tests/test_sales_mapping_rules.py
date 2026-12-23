@@ -27,6 +27,7 @@ from tests import test_sales_invoice_items as items
 from tests.costing_helpers import user_client
 from tests.factories import OrganisationFactory
 from tests.product_outputs import link_product
+from tests.sql_profile_helpers import count_queries
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- fixture re-export
 
 db = items.db
@@ -289,6 +290,34 @@ def test_adding_replacing_or_turning_off_rules_leaves_past_sales_on_their_batche
         .one()
     )
     assert (line.item_code, line.product_mapping_id) == ("WG700", store.mapping.id)
+
+
+def test_a_replaced_rule_costs_no_query_for_each_past_sale(db, store):
+    """Past sales keep the replaced rule's id for good, so a read for each of them never stops growing."""
+    _lot, barrel = _second_product(db, store, quantity="20")
+    rule = _map(store, "BARREL", barrel, name="Barrel Gin")["product_mapping"]
+
+    def sold_then_rule_replaced(sales):
+        nonlocal rule
+        for _ in range(sales):
+            _xero_sale(db, store.org_id, code="BARREL", words="Barrel Gin")
+        assert _sync(db, store.org_id)["allocated"] == sales
+        with count_queries() as before:
+            _sync(db, store.org_id)
+        assert store.client.delete(f"{MAPPINGS}/{rule['id']}").status_code == 200
+        rule = _map(store, "BARREL", barrel, name="Barrel Gin")["product_mapping"]
+        with count_queries() as after:
+            _sync(db, store.org_id)
+        db.expire_all()
+        with count_queries() as queue:
+            assert SalesTraceabilityService(db)._unmatched_sales_lines(store.org_id, 100) == []
+        return after.count - before.count, queue.count
+
+    few, few_queue = sold_then_rule_replaced(2)
+    many, many_queue = sold_then_rule_replaced(8)
+
+    assert many_queue == few_queue, "the matching queue"
+    assert (few, many) == (0, 0), "a sync, against one before the rule was replaced"
 
 
 @pytest.mark.parametrize("route", ["edit", "replace then edit", "replace at the new size", "turn off and replace"])

@@ -8,7 +8,7 @@ from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, or_
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from app.core.db.models.inventory_item import InventoryItem
@@ -363,7 +363,8 @@ class SalesTraceabilityService:
                 continue
             # Plan 1.2: a "Case of 6" line takes 6 stock units per quantity, at the size its sale
             # was matched at while Xero's quantity is unchanged (wb XERO-PACK-SIZE-RESYNC).
-            same = self._same_sale(existing, match)
+            outputs = self._lot_outputs(existing)
+            same = self._same_sale(existing, match, outputs)
             quantity, size = _line_units(invoice, line, quantity, match, existing, same)
             if match.biz_e_source_output_id is None:
                 # NAMEID-FIFO: a mapping that names a product but not its workflow output can't
@@ -372,7 +373,7 @@ class SalesTraceabilityService:
                 if not existing:
                     summary["needs_product"] += 1
                 continue
-            if self._matches_existing(existing, match, quantity):
+            if self._matches_existing(existing, match, quantity, outputs):
                 if _needs_size(existing, size):
                     # The same bottles at another size (Xero's quantity and the pack size changed
                     # together), or a size never recorded: no stock moves, but the line is now a
@@ -403,7 +404,7 @@ class SalesTraceabilityService:
             # Counted after reconcile_org locked the line, so a return committed meanwhile is seen.
             returned = self._returned_by_allocation(org_id, existing)
             kept = _kept(existing, returned)
-            if self._return_conflict(existing, match, quantity, strategy, returned):
+            if self._return_conflict(existing, match, quantity, strategy, returned, outputs):
                 # Xero and the returns disagree (fewer sold than came back, or another product
                 # now), or the owner picks the batches for the rest of the line (manual). The line
                 # keeps its batches and its returns until someone looks: nothing moves. The
@@ -515,7 +516,9 @@ class SalesTraceabilityService:
             created.append(held)
         return created
 
-    def _return_conflict(self, existing, match, quantity: Decimal, strategy: str, returned) -> str | None:
+    def _return_conflict(
+        self, existing, match, quantity: Decimal, strategy: str, returned, outputs: dict | None = None
+    ) -> str | None:
         """Why an edited line with returns can't be re-matched on its own (wb XERO-EDIT-AFTER-RETURN),
         or None. ``fewer_than_returned``: Xero now sells fewer than came back. ``product_changed``:
         the line sells another product than the one returned. ``pick_batches``: manual matching,
@@ -525,7 +528,7 @@ class SalesTraceabilityService:
             return None
         if quantity < kept:
             return "fewer_than_returned"
-        if not self._same_product(existing, match):
+        if not self._same_product(existing, match, outputs):
             return "product_changed"
         if strategy == "manual":
             return "pick_batches"
@@ -853,6 +856,8 @@ class SalesTraceabilityService:
         turned_off = [m for m in every_mapping if not m.is_active]
         allocated: dict[tuple[str, str], Decimal] = defaultdict(Decimal)
         allocation_rows: dict[tuple[str, str], list] = defaultdict(list)
+        # What each sold lot was made as, read with the sale lines: a query per line never stops growing.
+        outputs: dict[UUID, UUID | None] = {}
         for row in (
             self.db.query(
                 SalesFifoAllocation.xero_invoice_id,
@@ -862,10 +867,16 @@ class SalesTraceabilityService:
                 SalesFifoAllocation.inventory_item_id,
                 SalesFifoAllocation.product_mapping_id,
                 SalesFifoAllocation.units_per_line,
+                InventoryItem.source_output_id,
+            )
+            .outerjoin(
+                InventoryItem,
+                and_(InventoryItem.id == SalesFifoAllocation.inventory_item_id, InventoryItem.org_id == org_id),
             )
             .filter(SalesFifoAllocation.org_id == org_id)
             .all()
         ):
+            outputs[row.inventory_item_id] = row.source_output_id
             allocated[(row.xero_invoice_id, row.xero_line_key)] += Decimal(str(row.quantity))
             allocation_rows[(row.xero_invoice_id, row.xero_line_key)].append(row)
         invoices = (
@@ -917,6 +928,7 @@ class SalesTraceabilityService:
                     match,
                     quantity,
                     strategy,
+                    outputs,
                 )
                 if conflict is not None:
                     # Held by the sync (wb XERO-EDIT-AFTER-RETURN): listed by what is wrong, not by
@@ -945,7 +957,7 @@ class SalesTraceabilityService:
                     if match is None or quantity is None:
                         continue
                     sold = allocation_rows[(invoice.xero_invoice_id, line_key)]
-                    same = self._same_sale(sold, match)
+                    same = self._same_sale(sold, match, outputs)
                     needed, _size = _line_units(invoice, line, quantity, match, sold, same)
                     if existing == needed:
                         continue
@@ -1076,15 +1088,17 @@ class SalesTraceabilityService:
         returned = self._returned_by_allocation(org_id, [a for group in by_line.values() for a in group])
         return by_line, returned
 
-    def _returned_conflict_row(self, invoice, line, existing, returned, match, quantity, strategy) -> dict | None:
+    def _returned_conflict_row(
+        self, invoice, line, existing, returned, match, quantity, strategy, outputs: dict
+    ) -> dict | None:
         """The matching-queue fields for a line the sync holds because of its returns, or None."""
         if not existing or match is None or quantity is None or match.biz_e_source_output_id is None:
             return None
-        same = self._same_sale(existing, match)
+        same = self._same_sale(existing, match, outputs)
         needed, _size = _line_units(invoice, line, quantity, match, existing, same)
-        if self._matches_existing(existing, match, needed):
+        if self._matches_existing(existing, match, needed, outputs):
             return None
-        kind = self._return_conflict(existing, match, needed, strategy, returned)
+        kind = self._return_conflict(existing, match, needed, strategy, returned, outputs)
         if kind is None:
             return None
         kept = _kept(existing, returned)
@@ -1209,7 +1223,11 @@ class SalesTraceabilityService:
         return sorted(rows, key=lambda a: (a.created_at, a.id))
 
     def _matches_existing(
-        self, existing: list[SalesFifoAllocation], mapping: ProductMapping, quantity: Decimal
+        self,
+        existing: list[SalesFifoAllocation],
+        mapping: ProductMapping,
+        quantity: Decimal,
+        outputs: dict | None = None,
     ) -> bool:
         """The line's batches still answer this mapping: same mapping, same product by identity
         (the lots were made from the mapping's workflow output), same quantity. Re-pointing a
@@ -1220,26 +1238,36 @@ class SalesTraceabilityService:
             return False
         if sum((parse_stored_quantity_to_decimal(row.quantity) for row in existing), Decimal("0")) != quantity:
             return False
-        return self._same_product(existing, mapping)
+        return self._same_product(existing, mapping, outputs)
 
-    def _same_sale(self, existing, mapping: ProductMapping) -> bool:
+    def _same_sale(self, existing, mapping: ProductMapping, outputs: dict | None = None) -> bool:
         """``_same_sale`` below, reading the lots only when these sale lines name another mapping."""
         if all(a.product_mapping_id == mapping.id for a in existing):
             return True
-        return self._same_product(existing, mapping)
+        return self._same_product(existing, mapping, outputs)
 
-    def _same_product(self, existing: list[SalesFifoAllocation], mapping: ProductMapping) -> bool:
+    def _same_product(self, existing, mapping: ProductMapping, outputs: dict | None = None) -> bool:
         """These sale lines were made from this mapping's workflow output, under this mapping (or
         from a lot with no output id, which can't be told apart) or another one for the same
-        product: replacing a rule with one that says the same leaves past sales on their batches."""
-        lot_ids = {a.inventory_item_id for a in existing}
-        outputs = {
-            output_id
-            for (output_id,) in self.db.query(InventoryItem.source_output_id).filter(
-                InventoryItem.org_id == existing[0].org_id, InventoryItem.id.in_(lot_ids)
+        product: replacing a rule with one that says the same leaves past sales on their batches.
+        ``outputs`` is ``_lot_outputs`` where the caller has it: pass it when checking many lines."""
+        if outputs is None:
+            outputs = self._lot_outputs(existing)
+        lots = {a.inventory_item_id for a in existing}
+        return _same_outputs(existing, mapping, {outputs[lot] for lot in lots if lot in outputs})
+
+    def _lot_outputs(self, existing) -> dict[UUID, UUID | None]:
+        """The workflow output each of these sale lines' lots was made as."""
+        if not existing:
+            return {}
+        return dict(
+            self.db.query(InventoryItem.id, InventoryItem.source_output_id)
+            .filter(
+                InventoryItem.org_id == existing[0].org_id,
+                InventoryItem.id.in_({a.inventory_item_id for a in existing}),
             )
-        }
-        return _same_outputs(existing, mapping, outputs)
+            .all()
+        )
 
     def _reverse_invoice_allocations(
         self,
