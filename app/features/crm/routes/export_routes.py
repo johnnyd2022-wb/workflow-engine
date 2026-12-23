@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from flask import Blueprint, Response, g, jsonify, request
+from flask import Blueprint, g, jsonify, request
 
 from app.api.routes.auth_routes import limiter
 from app.core.db import db_session
@@ -38,11 +38,11 @@ def preview_export():
     return jsonify(_build().summary()), 200
 
 
-@export_bp.route("/api/crm/invoice-export.csv", methods=["GET"])
+@export_bp.route("/api/crm/invoice-export/file", methods=["GET"])
 @requires_auth
 @limiter.limit("20 per hour", key_func=_user_key)
 def download_export():
-    """Approved biz-e invoices and credit notes for the dates, one row per line, as a CSV file."""
+    """Approved biz-e invoices and credit notes for the dates, one row per line, as the text of a CSV file."""
     export = _build()
     session = db_session()
     # Recorded before the file is sent: no record, no file.
@@ -66,12 +66,6 @@ def download_export():
     body = export.csv()
     session.commit()
     name = f"biz-e-invoices-{export.start.isoformat()}-to-{export.end.isoformat()}.csv"
-    return Response(
-        body,
-        mimetype="text/csv",
-        headers={
-            "Content-Disposition": f'attachment; filename="{name}"',
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
+    response = jsonify({"filename": name, "csv": body})
+    response.headers["Cache-Control"] = "no-store"
+    return response, 200

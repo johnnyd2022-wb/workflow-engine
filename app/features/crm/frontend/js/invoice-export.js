@@ -90,19 +90,15 @@
       save.disabled = true;
       fail('');
       try {
-        const reply = await fetch(`/api/crm/invoice-export.csv?${query()}`);
-        if (!reply.ok) {
-          const body = await reply.json().catch(() => ({}));
-          throw new Error(reply.status === 429 ? 'You’ve exported many times in the last hour. Try again later.' : body.error || 'The file could not be made.');
-        }
-        const url = URL.createObjectURL(await reply.blob());
-        const link = el('a', { href: url, download: `biz-e-invoices-${from.value}-to-${to.value}.csv` });
+        const file = await CRMAPI.request(`/invoice-export/file?${query()}`);
+        const url = URL.createObjectURL(new Blob([file.csv], { type: 'text/csv;charset=utf-8' }));
+        const link = el('a', { href: url, download: file.filename });
         sheet.body.append(link);
         link.click();
         link.remove();
         setTimeout(() => URL.revokeObjectURL(url), 10000);
       } catch (error) {
-        fail(error.message);
+        fail(error.status === 429 ? 'You’ve exported many times in the last hour. Try again later.' : error.message || 'The file could not be made.');
       } finally {
         save.disabled = false;
       }

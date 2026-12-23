@@ -26,7 +26,7 @@ shop = credit_notes.shop
 xero_calls = invoices.xero_calls
 
 PREVIEW = "/api/crm/invoice-export"
-FILE = "/api/crm/invoice-export.csv"
+FILE = "/api/crm/invoice-export/file"
 
 
 def _days(start=0, end=0):
@@ -47,9 +47,8 @@ def _preview(client, **days):
 def _rows(client, **days):
     resp = client.get(FILE, query_string=days or _days())
     assert resp.status_code == 200, resp.get_json()
-    assert resp.mimetype == "text/csv"
     assert resp.headers["Cache-Control"] == "no-store"
-    return list(csv.DictReader(io.StringIO(resp.data.decode("utf-8-sig"))))
+    return list(csv.DictReader(io.StringIO(resp.get_json()["csv"].removeprefix("\ufeff"))))
 
 
 def _sum(rows, column):
@@ -126,7 +125,8 @@ def test_no_contact_details_or_ids_are_in_the_file(db, shop):
     shop.contact.email_address = "private@example.test"
     db.commit()
     sold = _approved(shop)
-    text = shop.client.get(FILE, query_string=_days()).data.decode()
+    text = shop.client.get(FILE, query_string=_days()).get_json()["csv"]
+    assert text.startswith("\ufeff"), "Excel needs the mark to read macrons"
     assert sold["invoice_number"] in text
     for hidden in ("private@example.test", sold["id"], str(shop.contact.id), str(shop.org_id)):
         assert hidden not in text
@@ -139,6 +139,9 @@ def test_another_business_gets_none_of_it(db, shop):
     client = user_client(db, shop.app, other)
     assert _preview(client)["invoices"] == 0
     assert _rows(client) == []
+    # Outside a request the app's own tenant filter is off: the export has to scope itself.
+    export = sales_export.SalesExportService(db).build(other.id, sales_today(), sales_today())
+    assert (export.rows, export.invoices, export.totals) == ([], 0, {})
 
 
 @pytest.mark.parametrize(

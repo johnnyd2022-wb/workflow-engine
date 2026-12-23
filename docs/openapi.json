@@ -22743,7 +22743,7 @@
         }
       }
     },
-    "/api/crm/invoice-export.csv": {
+    "/api/crm/invoice-export/file": {
       "get": {
         "description": "One row per line of each approved invoice and credit note issued in biz-e, with credit notes as minus amounts. Nothing is sent to Xero. Every download is recorded, and each person can make 20 an hour.",
         "operationId": "crm_crm_export_download_export",
@@ -22771,7 +22771,27 @@
         ],
         "responses": {
           "200": {
-            "description": "The request succeeded. The response body is not described yet."
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "csv": {
+                      "description": "The whole file, starting with a byte order mark so Excel reads macrons.",
+                      "type": "string"
+                    },
+                    "filename": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "filename",
+                    "csv"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The file's name and its text."
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
@@ -22797,7 +22817,7 @@
           "feature": "crm",
           "mcp": false,
           "permission": "sales.view",
-          "schema_status": "skeleton"
+          "schema_status": "documented"
         }
       }
     },
