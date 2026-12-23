@@ -14,7 +14,12 @@ from app.core.db.models.execution_step import ExecutionStep, ExecutionStepStatus
 from app.core.db.models.lot_hold import LotHold
 from app.core.db.models.step import Step
 from app.core.db.repositories.inventory_repo import InventoryRepository
-from app.features.contract_manufacturing.models import PortalDocument, PortalPublication
+from app.features.contract_manufacturing.models import (
+    ContractDispatch,
+    ContractOrder,
+    PortalDocument,
+    PortalPublication,
+)
 from app.features.contract_manufacturing.services import order_batches
 from app.features.contract_manufacturing.services.orders import ContractOrderService
 from app.features.planning.batch_models import PlanningBatch, PlanningWorkflowSetting
@@ -206,6 +211,52 @@ def test_an_unfinished_batch_has_no_yield_and_is_not_cleared(contract, db):  # n
     (facts,) = _facts(db, contract, order_id)
     assert facts.quality == "being_made"
     assert order_batches.yield_dto([facts]) == []
+
+
+def test_a_batch_still_running_has_no_yield_even_with_stock_made(contract, db, made):  # noqa: F811
+    execution, _step, order_id = made
+    assert len(order_batches.yield_dto(_facts(db, contract, order_id))) == 1
+    db.query(Execution).filter_by(org_id=contract["orgs"][0].id, id=execution.id).update(
+        {"status": ExecutionStatus.IN_PROGRESS}
+    )
+    db.commit()
+    (facts,) = _facts(db, contract, order_id)
+    assert facts.has_lots
+    assert order_batches.yield_dto([facts]) == []
+
+
+def test_another_orders_dispatch_is_not_shown_even_from_this_orders_batch(contract, db, made):  # noqa: F811
+    w, (execution, _step, order_id) = contract, made
+    other, _ = batch(db, w)
+    _dispatch(w, order_id, _made(db, w, execution), "0.5")
+    assert len(_facts(db, w, order_id)[0].sent) == 1
+    db.query(ContractDispatch).filter_by(org_id=w["orgs"][0].id, order_id=order_id).update(
+        {"order_id": _order_of(db, w, other)}
+    )
+    db.commit()
+    (facts,) = _facts(db, w, order_id)
+    assert facts.sent == []
+
+
+def test_orders_of_two_customers_worked_out_together_never_mix(contract, db, made):  # noqa: F811
+    w, (_execution, step, order_id) = contract, made
+    org_id = w["orgs"][0].id
+    running, _ = batch(db, w)
+    other_id = _order_of(db, w, running)
+    db.query(ContractOrder).filter_by(org_id=org_id, id=other_id).update({"customer_id": w["customers"][1]["id"]})
+    theirs = lot(db, w, receipt(w, 1, name="Brand B juniper"))
+    row = db.query(ExecutionStep).filter_by(org_id=org_id, id=step.id).one()
+    row.actual_inputs = [
+        *row.actual_inputs,
+        {"inventory_item_id": str(theirs.id), "name": theirs.name, "quantity": 1, "unit": "kg"},
+    ]
+    db.commit()
+    service = ContractOrderService(db, org_id)
+    found = order_batches.batches_for(db, org_id, [service.order(order_id), service.order(other_id)])
+    assert [len(batches) for batches in found.values()] == [1, 1]
+    ((mine,), (others,)) = found.values()
+    assert mine.materials == [("Botanicals", "BATCH")]
+    assert others.materials == []
 
 
 def test_a_failed_step_is_never_cleared_and_a_cancelled_batch_is_left_out(contract, db, made):  # noqa: F811
