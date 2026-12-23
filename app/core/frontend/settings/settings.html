@@ -118,7 +118,7 @@
           <button id="settings-save-btn" class="workspace-button workspace-button--primary" data-action="saveSettings">Save changes</button>
             </div>
           </section>
-          {% include "phone_app/home_screen_guide.html" %}
+          {% if not in_phone_app() %}{% include "phone_app/home_screen_guide.html" %}{% endif %}
           </div>
         </section>
 

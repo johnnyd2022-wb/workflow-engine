@@ -6,6 +6,7 @@ choose Add to Home Screen, so both the app's pages and the signed-out landing pa
 
 from flask import Blueprint, jsonify, url_for
 
+from app.features.phone_app.hand_back import calling_app
 from app.utils.config_loader import config
 
 home_screen_bp = Blueprint(
@@ -20,7 +21,7 @@ def app_name() -> str:
 
 @home_screen_bp.app_context_processor
 def _names():
-    return {"home_screen_name": app_name}
+    return {"home_screen_name": app_name, "in_phone_app": calling_app}
 
 
 @home_screen_bp.route("/manifest.webmanifest")

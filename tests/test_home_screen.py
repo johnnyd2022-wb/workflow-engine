@@ -68,3 +68,9 @@ def test_the_manifest_leaves_the_session_alone(db, flask_app):
     assert "public" not in response.headers["Cache-Control"]
     with client.session_transaction() as session:
         assert session["last_activity_at"] == before
+
+
+def test_our_android_app_is_not_told_to_install_what_is_already_open(db, flask_app):
+    _, client = _admin_client(db, flask_app)
+    inside = client.get("/core/settings", headers={"User-Agent": "Mozilla/5.0 BizEApp/1.0 (nz.bize.app.test)"})
+    assert inside.status_code == 200 and "home-screen-title" not in inside.get_data(as_text=True)
