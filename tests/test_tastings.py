@@ -19,11 +19,14 @@ from app.features.crm.repositories.crm_task_repo import CRMTaskRepository
 from app.features.tastings.models import TastingAllocation, TastingStockLot
 from app.features.tastings.services import tasting_service as service
 from tests.factories import InventoryItemFactory, OrganisationFactory, UserFactory
+from tests.org_purge import created_org_ids, purge_orgs
 from tests.product_outputs import output_for
 
 
 @pytest.fixture
 def world(db):
+    """A business with one lot of gin. Whatever a test commits goes with its businesses afterwards."""
+    before = set(created_org_ids())
     org = OrganisationFactory()
     rep = UserFactory(org_id=org.id, email=f"tasting-{uuid4()}@example.test", role=UserRole.ADMIN)
     # The product, by identity (NAMEID-EXCISE): the lot and its Customs profile share this output id.
@@ -50,7 +53,8 @@ def world(db):
     rate = ExciseRate(org_id=org.id, tariff_item="TEST-TASTING", rate_per_lal="50", effective_from=date(2026, 1, 1))
     db.add_all([profile, rate])
     db.commit()
-    return org, rep, item, profile, rate
+    yield org, rep, item, profile, rate
+    purge_orgs(db, set(created_org_ids()) - before)
 
 
 def payload(rep, item, quantity="2"):
