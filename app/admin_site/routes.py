@@ -114,6 +114,7 @@ def _organisation_page(org_id, *, notice=None, error=None, secret=None, secret_l
             users=ops.list_users(db, org.id),
             overview=ops.organisation_overview(db, org.id),
             closure=ops.open_closure(db, org.id),
+            erase_enabled=ops.erase_enabled(),
             billing=ops.billing_view(db, org.id),
             notes=ops.list_notes(db, org.id),
             documents=ops.list_documents(db, org.id),
@@ -274,17 +275,12 @@ def cancel_closure(org_id):
 
 
 @admin_bp.route("/organisations/<org_id>/closure/erase", methods=["POST"])
-def erase_organisation(org_id):
-    db = db_session()
-    org = ops.get_organisation(db, org_id)
-    try:
-        name, counts = ops.erase_organisation(
-            db, org.id, _field("closure_id"), _field("confirm_name"), actor=g.admin_email
-        )
-    except ops.AdminOperationError as exc:
-        db.rollback()
-        return _organisation_page(org_id, error=str(exc), status_code=400)
-    return _organisations_page(notice=f"{name} is erased: {sum(counts.values())} records deleted.")
+def mark_for_erasing(org_id):
+    def action(db, org):
+        ops.mark_for_erasing(db, org.id, _field("closure_id"), _field("confirm_name"), actor=g.admin_email)
+        return {"notice": f"{org.name} is marked for erasing. You can still cancel the closure until it's gone."}
+
+    return _act(org_id, action)
 
 
 @admin_bp.route("/organisations/<org_id>/features", methods=["POST"])

@@ -134,6 +134,11 @@ origins = https://test.biz-e.app
 # organisation it replaces. ADMIN_DEMO_RESET overrides it.
 demo_reset = off
 
+[account_closure]
+# On: once a day the background worker permanently deletes every closed account whose 30 days are up, or that
+# staff marked for erasing. Off: closed accounts stay closed and nothing is deleted. The founder turns it on.
+erase_enabled = false
+
 [billing]
 # Biz-E's own organisation (its ID), where customers' invoices are made from their plans. Empty: no customer
 # is invoiced and Settings > Billing shows no invoices. Its invoice details must be filled in first.

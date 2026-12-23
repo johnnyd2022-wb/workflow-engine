@@ -305,7 +305,7 @@
 @media (max-width: 767px) {
   .process-flow-spa .create-process-step:has(.spa-fixed-action-bar) {
     /* Tab + fixed rail: keep last field above both stacked layers */
-    padding-bottom: calc(var(--spa-mobile-bottom-tab-height, 66px) + 72px);
+    padding-bottom: calc(var(--spa-mobile-bottom-tab-height, 66px) + 72px + env(safe-area-inset-bottom, 0px));
   }
 }
 

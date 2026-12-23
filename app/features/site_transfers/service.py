@@ -28,6 +28,7 @@ from app.core.db.transfer_guard import allow_transfer_accounting
 from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
 from app.core.domain.stock_movements import StockMovementContext
 from app.core.security.access_policy import has_permission
+from app.core.utils.inventory_quantity import quantity_to_api_str
 from app.core.utils.unit_conversion import is_count_unit
 
 
@@ -192,7 +193,8 @@ def get_transfer(session, org_id, transfer_id, lock=False):
     return query.with_for_update().populate_existing().one_or_none() if lock else query.one_or_none()
 
 
-def dispatch(session, org_id, actor_id, key, data, policy, prepare_context=None):
+def dispatch(session, org_id, actor_id, key, data, policy, prepare_context=None, extra_for=None):
+    """``extra_for`` is ``receive_with_extra``'s record of the delivery this stock really left with."""
     if not isinstance(data, dict) or set(data) - {
         "source_item_id",
         "destination_site_id",
@@ -273,6 +275,8 @@ def dispatch(session, org_id, actor_id, key, data, policy, prepare_context=None)
         "name": sites[destination_site].name,
         "address": sites[destination_site].address,
     }
+    if extra_for:
+        snapshot["extra_on_arrival"] = extra_for
     transfer = SiteStockTransfer(
         id=uuid4(),
         org_id=org_id,
@@ -331,7 +335,7 @@ def dispatch(session, org_id, actor_id, key, data, policy, prepare_context=None)
     return transfer, False
 
 
-def receive(session, org_id, actor_id, transfer_id, key, data, policy):
+def receive(session, org_id, actor_id, transfer_id, key, data, policy, request_hash=None):
     if not isinstance(data, dict) or set(data) - {
         "quantity",
         "damaged_quantity",
@@ -345,7 +349,7 @@ def receive(session, org_id, actor_id, transfer_id, key, data, policy):
         raise TransferError("Confirm loss must be true or false")
     _actor_and_release(session, org_id, actor_id)
     key = _key_lock(session, org_id, key, "receipt")
-    request_hash = _hash({"transfer_id": str(_id(transfer_id)), **data})
+    request_hash = request_hash or _hash({"transfer_id": str(_id(transfer_id)), **data})
     prior = (
         session.query(SiteStockReceipt)
         .filter(SiteStockReceipt.org_id == org_id, SiteStockReceipt.idempotency_key == key)
@@ -365,9 +369,11 @@ def receive(session, org_id, actor_id, transfer_id, key, data, policy):
     damaged = _quantity(data.get("damaged_quantity", 0), unit=transfer.unit)
     short = _quantity(data.get("short_quantity", 0), unit=transfer.unit)
     loss, resolved = damaged + short, good + damaged + short
-    if resolved == 0 or resolved > transfer.quantity - transfer.received_quantity - transfer.loss_quantity:
+    if resolved == 0:
+        raise TransferError("Enter how much arrived, or how much was damaged or missing")
+    if resolved > transfer.quantity - transfer.received_quantity - transfer.loss_quantity:
         raise TransferError(
-            "Receipt and confirmed loss must be positive and cannot exceed remaining transit stock; overages need review"
+            "That is more than the remaining transit stock. Say why, and confirm the extra came from the same stock"
         )
     if loss and data.get("confirm_loss") is not True:
         raise TransferError("A discrepancy remains in transit until its loss is explicitly confirmed")
@@ -474,6 +480,87 @@ def receive(session, org_id, actor_id, transfer_id, key, data, policy):
     return receipt, False
 
 
+def receive_with_extra(session, org_id, actor_id, transfer_id, key, data, policy, prepare_context=None):
+    """Receive everything still in transit, plus stock that arrived but was never dispatched.
+
+    The extra came off the same shelf, so it is recorded as what it was: a second dispatch of the same lot on the
+    same day with the same carrier and docket reference, received now. Stock is never made from nothing: the source
+    lot must still have the extra on the books, and the module's policy decides that dispatch like any other.
+    """
+    allowed = {"quantity", "occurred_on", "confirm_extra", "extra_reason", "approval"}
+    if not isinstance(data, dict) or set(data) - allowed:
+        raise TransferError("Record damaged or missing stock separately from the extra")
+    if data.get("confirm_extra") is not True:
+        raise TransferError("Confirm the extra came from the same stock")
+    reason = _string(data.get("extra_reason"), "Reason for the extra", 500)
+    # Before any Org/Site/Inventory lock (see dispatch). The extra's receipt carries the caller's key and the whole
+    # request; the two records made on the way take keys derived from it.
+    key = _key_lock(session, org_id, key, "receipt")
+    request_hash = _hash({"transfer_id": str(_id(transfer_id)), **data})
+    prior = (
+        session.query(SiteStockReceipt)
+        .filter(SiteStockReceipt.org_id == org_id, SiteStockReceipt.idempotency_key == key)
+        .one_or_none()
+    )
+    if prior:
+        _actor_and_release(session, org_id, actor_id)
+        if prior.request_hash != request_hash:
+            raise TransferError("Idempotency key already used for different receipt details")
+        return prior, True
+    transfer = get_transfer(session, org_id, transfer_id)
+    if transfer is None:
+        raise TransferError("Transfer not found")
+    remaining = transfer.quantity - transfer.received_quantity - transfer.loss_quantity
+    arrived = _quantity(data.get("quantity"), positive=True, unit=transfer.unit)
+    extra = arrived - remaining
+    if remaining <= 0:
+        raise TransferError("This delivery is already received. Record the extra as its own move")
+    if extra <= 0:
+        raise TransferError("No more arrived than was sent, so there is no extra to record")
+    item = (
+        session.query(InventoryItem)
+        .filter(InventoryItem.org_id == org_id, InventoryItem.id == transfer.source_item_id)
+        .populate_existing()
+        .one()
+    )
+    if item.site_id != transfer.source_site_id or item.location_id != transfer.source_location_id:
+        raise TransferError("The stock this came from has been moved since. Record the extra as its own move")
+    if extra > item.quantity:
+        raise TransferError(
+            f"The books show only {quantity_to_api_str(item.quantity)} {item.unit} left where this came from. "
+            "Count that stock first, then record the extra"
+        )
+    derived = hashlib.sha256(f"extra:{key}".encode()).hexdigest()
+    follow_up, _ = dispatch(
+        session,
+        org_id,
+        actor_id,
+        derived,
+        {
+            "source_item_id": str(item.id),
+            "destination_site_id": str(transfer.destination_site_id),
+            "destination_location_id": str(transfer.destination_location_id)
+            if transfer.destination_location_id
+            else None,
+            "quantity": str(extra),
+            "carrier": transfer.carrier,
+            "consignment_reference": transfer.consignment_reference,
+            "occurred_on": transfer.occurred_on.isoformat(),
+            "approval": data.get("approval", {}),
+        },
+        policy,
+        prepare_context,
+        extra_for={"transfer_id": str(transfer.id), "reason": reason},
+    )
+    arrival = {"occurred_on": data.get("occurred_on")}
+    receive(session, org_id, actor_id, transfer.id, derived, {**arrival, "quantity": str(remaining)}, policy)
+    if transfer.received_quantity + transfer.loss_quantity != transfer.quantity:
+        raise TransferError("Someone else has just recorded a receipt for this delivery. Reload and check it")
+    return receive(
+        session, org_id, actor_id, follow_up.id, key, {**arrival, "quantity": str(extra)}, policy, request_hash
+    )
+
+
 def serialise_transfer(transfer):
     transit = transfer.quantity - transfer.received_quantity - transfer.loss_quantity
     return {
@@ -496,6 +583,7 @@ def serialise_transfer(transfer):
         "carrier": transfer.carrier,
         "consignment_reference": transfer.consignment_reference,
         "occurred_on": transfer.occurred_on.isoformat(),
+        "extra_reason": (transfer.source_snapshot.get("extra_on_arrival") or {}).get("reason"),
         "status": "received"
         if transit == 0
         else ("part_received" if transfer.received_quantity or transfer.loss_quantity else "in_transit"),

@@ -17,7 +17,7 @@ Role/grant/assignment changes serialize through an organisation `FOR NO KEY UPDA
 role, changing a person's role to selected, and changing an occupied role to selected all
 fail on the server. There is no additional admin switch. The code release gate is false.
 A future activation MR needs complete subject/projection guards; flipping the constant
-alone grants no handler access because every sensitive registry entry remains blocked.
+alone opens only the endpoints listed under "First step built"; every other registry entry remains blocked.
 
 A privileged/raw selected assignment also fails closed in central middleware. Fresh scalar
 SQL, in one statement, resolves the trusted user/org/custom role/grants and bypasses ORM
@@ -35,9 +35,27 @@ The static registry covers all live endpoint/method pairs on this base and the p
 whole-org CCA movement register. Unknown additions default to denial; the coverage test
 requires an explicit audit entry. Being listed as blocked is not an operational guard.
 
+## First step built: looking at the stock at their own sites
+
+With the gate switched on, a selected-site role can do one thing: see the stock at its sites. The gate
+is still off, so nobody can be given such a role yet; Johnny decides when.
+
+| Endpoint | What it answers |
+| --- | --- |
+| `core.inventory_view` | The Inventory page, without the links, filters and panels that would be refused. |
+| `core.list_inventory` | `app/features/inventory/site_stock.py`: lots at granted sites only, with totals over those lots. Only facts about the lot itself: no workflow, inputs, planned batches, findings or history. A lot with no site is left out. |
+| `sites.site_choices` | Granted sites only. |
+| `auth.get_current_user` | The person's own account. |
+| `serve_ui_shared` | The app's own scripts and styles, no organisation's data. |
+
+`permissions_for` narrows such a person to `SELECTED_PERMISSIONS` (`inventory.view`), whatever else the role
+grants, so every page hides what they can't use. Opening any other page goes to the Inventory page; every other
+request answers 403. `tests/test_staff_site_roles.py` names every open endpoint, so opening one more is a reviewed
+change. They have no Settings page yet, so they can't change their own password or two-factor sign-in there.
+
 ## Next activation audit
 
-All of the following remain blocked for selected staff until their reviewed integration.
+The Inventory list is done as above. All of the following remain blocked for selected staff until their reviewed integration.
 Every server mutation must authorize trusted persisted subjects, rather than client tags.
 An explicit selected/default site may narrow scope, never broaden it; an ungranted default
 or unknown/null historical site fails closed. Customer ownership and staff sites intersect.

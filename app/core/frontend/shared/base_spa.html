@@ -9,7 +9,7 @@
     } catch (e) {}
   </script>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  {% with reaches_edges = true %}{% include "phone_app/home_screen.html" %}{% endwith %}
   <meta name="csrf-token" content="{{ csrf_token() }}">
   <meta name="operational-cases-enabled" content="{{ 'true' if operational_cases_available else 'false' }}">
   <meta name="current-org-id" content="{{ g.current_org_id or '' }}">
@@ -106,6 +106,7 @@
           </div>
 
           <div class="topbar-account">
+            {% if not limited_to_sites %}
             <a
               href="/core/notifications"
               class="topbar-notifications"
@@ -122,6 +123,7 @@
                 data-visible="false"
               >0</span>
             </a>
+            {% endif %}
             <div class="bee-profile" x-cloak :class="quirk ? 'bee-quirk' : ''">
               <button
                 type="button"
@@ -278,10 +280,12 @@
               <div class="bee-menu__name" x-text="fullName || 'Loading...'"></div>
               <div class="bee-menu__email" x-text="email || ''"></div>
               <div class="bee-menu__org" x-text="orgName || ''"></div>
+              {% if not limited_to_sites %}
               <a class="bee-menu__settings" href="/core/settings" role="menuitem" @click="closeMenu()">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.12 2.12-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.04 1.57V21h-3v-.77a1.7 1.7 0 0 0-1.04-1.57 1.7 1.7 0 0 0-1.88.34l-.06.06-2.12-2.12.06-.06A1.7 1.7 0 0 0 7 15a1.7 1.7 0 0 0-1.57-1.04H4v-3h1.43A1.7 1.7 0 0 0 7 9.92a1.7 1.7 0 0 0-.34-1.88L6.6 7.98l2.12-2.12.06.06a1.7 1.7 0 0 0 1.88.34A1.7 1.7 0 0 0 11.7 4.7V4h3v.7a1.7 1.7 0 0 0 1.04 1.56 1.7 1.7 0 0 0 1.88-.34l.06-.06 2.12 2.12-.06.06a1.7 1.7 0 0 0-.34 1.88 1.7 1.7 0 0 0 1.57 1.04H22v3h-1.03A1.7 1.7 0 0 0 19.4 15z"/></svg>
                 <span>Settings</span>
               </a>
+              {% endif %}
               <button type="button" class="bee-menu__help" role="menuitem" @click="openHelp()">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>
                 <span>Help and contact</span>
@@ -361,7 +365,7 @@
   {# Core JS and shared behaviour #}
   <script src="{{ url_for('core.serve_core_js', filename='inventory-stock-summary.js') }}"></script>
   {# Near-real-time backbone: polls /api/core/changes, dispatches to LiveSync.subscribe() #}
-  <script src="{{ url_for('core.serve_core_js', filename='live-sync.js') }}"></script>
+  {% if not limited_to_sites %}<script src="{{ url_for('core.serve_core_js', filename='live-sync.js') }}"></script>{% endif %}
   {# Real-time hints from Pulse; idle until a page calls Pulse.on() (spec .agents/specs/pulse.md) #}
   <script src="/ui/shared/pulse.js"></script>
   <script src="{{ url_for('core.serve_core_js', filename='system-findings-banner.js') }}"></script>
@@ -1039,6 +1043,7 @@
       }
 
       async function refreshBadge() {
+        if (!document.getElementById('topbar-notifications-count')) return;
         try {
           var todayKey = todayDateKey();
           var globalIgnored = sessionStorage.getItem('corechecks_ignore_date') === todayKey;

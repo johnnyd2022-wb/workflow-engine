@@ -26,14 +26,14 @@ _AGENT = re.compile(r" BizEApp/[0-9.]+ \(([a-z.]+)\)$")
 _STATE = re.compile(r"[A-Za-z0-9_-]{43}(?:\.(" + "|".join(APPS) + r"))?")
 
 
-def _calling_app() -> str | None:
+def calling_app() -> str | None:
     found = _AGENT.search(request.headers.get("User-Agent", ""))
     return found[1] if found else None
 
 
 def mark_state(state: str) -> str:
     """The state to send to the provider: marked when the phone app is asking, else unchanged."""
-    package = _calling_app()
+    package = calling_app()
     return next((f"{state}.{mark}" for mark, name in APPS.items() if name == package), state)
 
 
@@ -44,7 +44,7 @@ def is_state(value: str) -> bool:
 
 @hand_back_bp.before_app_request
 def _hand_back():
-    if request.method != "GET" or request.path not in RETURN_PATHS or _calling_app():
+    if request.method != "GET" or request.path not in RETURN_PATHS or calling_app():
         return None
     found = _STATE.fullmatch(request.args.get("state", ""))
     if not found or not found[1]:

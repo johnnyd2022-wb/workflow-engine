@@ -1,6 +1,7 @@
 """Audited endpoint inventory for the staff site scope foundation.
 
-Every handler remains blocked for selected staff pending its subject/projection audit.
+Every handler remains blocked for selected staff pending its subject/projection audit, except the "scoped" ones:
+those were reviewed, and answer only for the person's own sites (tests/test_staff_site_roles.py names them all).
 New endpoints and methods default to deny; the coverage test requires explicit review.
 Public/session-exit handlers are exempt in middleware, independently of this inventory.
 """
@@ -37,7 +38,7 @@ ENDPOINT_COVERAGE = {
     ("auth.disable_2fa", "POST"): "blocked",
     ("auth.enable_2fa", "POST"): "blocked",
     ("auth.enroll_2fa", "POST"): "blocked",
-    ("auth.get_current_user", "GET"): "blocked",
+    ("auth.get_current_user", "GET"): "scoped",
     ("auth.get_csrf_token", "GET"): "blocked",
     ("auth.login", "POST"): "blocked",
     ("auth.logout", "POST"): "blocked",
@@ -198,7 +199,7 @@ ENDPOINT_COVERAGE = {
     ("core.inventory_dispose", "GET"): "blocked",
     ("core.inventory_dispose_confirm", "GET"): "blocked",
     ("core.inventory_live_view", "GET"): "blocked",
-    ("core.inventory_view", "GET"): "blocked",
+    ("core.inventory_view", "GET"): "scoped",
     ("core.list_core_suppliers", "GET"): "blocked",
     ("core.list_core_task_lanes", "GET"): "blocked",
     ("core.list_core_tasks", "GET"): "blocked",
@@ -208,7 +209,7 @@ ENDPOINT_COVERAGE = {
     ("core.put_workflow_product_image", "PUT"): "blocked",
     ("core.delete_workflow_product_image", "DELETE"): "blocked",
     ("core.get_inventory_product_image", "GET"): "blocked",
-    ("core.list_inventory", "GET"): "blocked",
+    ("core.list_inventory", "GET"): "scoped",
     ("core.list_out_of_stock_raw_materials", "GET"): "blocked",
     ("core.list_output_expiry", "GET"): "blocked",
     ("core.list_output_ready_date", "GET"): "blocked",
@@ -537,12 +538,12 @@ ENDPOINT_COVERAGE = {
     ("process_templates.process_templates_api.list_starter_packs", "GET"): "blocked",
     ("process_templates.process_templates_pages.template_catalog_page", "GET"): "blocked",
     ("process_templates.serve_process_templates_static", "GET"): "blocked",
-    ("serve_ui_shared", "GET"): "blocked",
+    ("serve_ui_shared", "GET"): "scoped",
     ("sites.configure_sites", "PUT"): "blocked",
     ("sites.create_site", "POST"): "blocked",
     ("sites.list_sites", "GET"): "blocked",
     ("sites.site_position", "GET"): "blocked",
-    ("sites.site_choices", "GET"): "blocked",
+    ("sites.site_choices", "GET"): "scoped",
     ("sites.sites_page", "GET"): "blocked",
     ("sites.static", "GET"): "blocked",
     ("sites.update_site", "PATCH"): "blocked",
@@ -762,4 +763,6 @@ ENDPOINT_COVERAGE = {
     ("hub_pages.story_page", "GET"): "blocked",
     ("hub_public.public_story_page", "GET"): "blocked",
     ("hub_public.static", "GET"): "blocked",
+    ("home_screen.serve_manifest", "GET"): "blocked",
+    ("home_screen.static", "GET"): "blocked",
 }

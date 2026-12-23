@@ -1,7 +1,7 @@
 /* Stock transfers (GL-P07 A4): what is on its way between sites and what has arrived.
 
    Receiving is one click when everything turned up ("Received in full"); "Something's different"
-   opens the receipt form for shortages and damage. Moving stock opens the shared Move dialog
+   opens the receipt form for shortages, damage, or more arriving than was sent. Moving stock opens the shared Move dialog
    (app/ui/shared/move-stock.js) after a stock picker. What is still to be received leads; finished
    transfers are listed underneath. */
 (function () {
@@ -83,11 +83,45 @@
       var check = el('input'); check.type = 'checkbox'; check.name = 'confirm_loss';
       confirm.append(check, document.createTextNode(' The damaged and missing amounts are final losses'));
       var hint = el('p', 'tr-hint', 'Anything not received and not confirmed lost stays in transit.');
+      // More arrived than was sent: it came off the same shelf, so it is recorded as part of this delivery.
+      var extra = el('div', 'tr-extra');
+      extra.dataset.trExtra = '';
+      var extraTitle = el('p', 'tr-extra__title');
+      var extraReason = el('label', 'tr-field');
+      var reason = el('input'); reason.type = 'text'; reason.name = 'extra_reason'; reason.maxLength = 500;
+      extraReason.append(el('span', 'tr-field__label', 'Why more arrived'), reason);
+      var extraConfirm = el('label', 'tr-check');
+      var extraCheck = el('input'); extraCheck.type = 'checkbox'; extraCheck.name = 'confirm_extra';
+      extraConfirm.append(extraCheck, document.createTextNode(' It came from the same stock'));
+      extra.append(extraTitle, el('p', 'tr-hint', 'It comes off the books at ' + placeName(t, 'source') + ' and is added at ' + placeName(t, 'destination') + '.'), extraReason, extraConfirm);
+      var questions = window.BizeMove && window.BizeMove.complianceFields(data.requirements || {});
+      if (questions) extra.append(questions);
       var actions = el('div', 'tr-actions');
       var cancel = el('button', 'workspace-button', 'Cancel'); cancel.type = 'button';
       var submit = el('button', 'workspace-button workspace-button--primary', 'Record receipt'); submit.type = 'submit';
       actions.append(cancel, submit);
-      form.append(fields, confirm, hint, actions);
+      form.append(fields, confirm, hint, extra, actions);
+      function over() { return Math.round((Number(form.elements.quantity.value) - Number(t.transit_quantity)) * 10000) / 10000; }
+      function sync() {
+        var more = over() > 0;
+        extra.hidden = !more;
+        // Losses don't go with an extra: put those questions away, unless one is already filled in.
+        var losses = ['damaged_quantity', 'short_quantity', 'loss_reason'].map(function (n) { return form.elements[n]; });
+        var away = more && !Number(losses[0].value) && !Number(losses[1].value);
+        losses.forEach(function (i) { i.closest('label').hidden = away; });
+        confirm.hidden = hint.hidden = away;
+        // A hidden question must not stop the form being sent.
+        extra.querySelectorAll('input, select').forEach(function (i) { if (!i.closest('fieldset')) i.disabled = !more; });
+        if (questions) questions.disabled = !more;
+        reason.required = more; extraCheck.required = more;
+        extraTitle.textContent = more ? fmt(over()) + ' ' + t.unit + ' more than was sent' : '';
+        var refused = more && !data.canAuthorise;
+        submit.disabled = refused;
+        if (refused) fail(new Error('Recording extra stock needs someone with compliance permission to authorise it.'));
+        else message.hidden = true;
+      }
+      form.addEventListener('input', sync);
+      sync();
       cancel.addEventListener('click', function () { form.remove(); card.querySelector('[data-tr-different]').hidden = false; });
       var key = null, last = null;
       form.addEventListener('submit', async function (e) {
@@ -95,6 +129,16 @@
         var d = new FormData(form);
         var body = { quantity: d.get('quantity') || '0', damaged_quantity: d.get('damaged_quantity') || '0', short_quantity: d.get('short_quantity') || '0',
           occurred_on: d.get('occurred_on'), loss_reason: d.get('loss_reason'), confirm_loss: d.get('confirm_loss') === 'on' };
+        if (over() > 0) {
+          if (Number(body.damaged_quantity) || Number(body.short_quantity)) {
+            fail(new Error('Record damaged or missing stock separately from the extra.'));
+            return;
+          }
+          var approval = {};
+          d.forEach(function (v, k) { if (k.indexOf('approval.') === 0 && v) approval[k.slice(9)] = v; });
+          body = { quantity: body.quantity, occurred_on: body.occurred_on, confirm_extra: d.get('confirm_extra') === 'on',
+            extra_reason: d.get('extra_reason'), approval: approval };
+        }
         await send(t, body, submit, key && last === JSON.stringify(body) ? key : null, function (k, j) { key = k; last = j; });
       });
       return form;
@@ -126,6 +170,7 @@
       var meta = el('p', 'tr-card__meta', [t.carrier, t.consignment_reference, 'left ' + fmtDate(t.occurred_on)].filter(Boolean).join(' · '));
       article.append(head, route, meta);
       if (Number(t.confirmed_loss_quantity) > 0) article.append(el('p', 'tr-card__loss', fmt(t.confirmed_loss_quantity) + ' ' + t.unit + ' confirmed lost'));
+      if (t.extra_reason) article.append(el('p', 'tr-card__meta', 'Extra found on arrival: ' + t.extra_reason));
       var actions = el('div', 'tr-actions tr-card__actions');
       var transit = Number(t.transit_quantity);
       if (transit > 0 && canAdjust && data.available) {
@@ -183,6 +228,7 @@
           sites: new Map(options.sites.map(function (s) { return [s.id, s.name]; })),
           locations: new Map(options.locations.map(function (l) { return [l.id, l.name]; })),
           stock: options.stock,
+          requirements: options.requirements,
           canAuthorise: options.requirements.can_authorise !== false,
         };
         render();

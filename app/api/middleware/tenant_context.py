@@ -28,6 +28,7 @@ LOGGER = get_logger(__name__)
 
 # Public endpoints that do not require tenant context
 PUBLIC_ENDPOINTS = {
+    "home_screen.serve_manifest",
     "auth.login",
     "auth.signup",
     "auth.verify_two_factor",  # 2FA verification during login (pending session only)
