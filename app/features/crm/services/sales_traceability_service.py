@@ -1106,7 +1106,7 @@ class SalesTraceabilityService:
                 match = self._find_mapping(line, mappings, strict)
                 if match is None or match.biz_e_source_output_id is None:
                     continue
-                units, _size = _line_units(invoice, line, quantity, match, [])
+                units, _size = _line_units(invoice, line, quantity, match, [], False)
                 out.append(
                     {
                         "line": f"{invoice.id}:{line_key}",

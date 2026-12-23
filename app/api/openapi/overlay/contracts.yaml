@@ -46,6 +46,10 @@ operations:
     summary: Portal upload document
   contracts_portal_withdraw_approval:
     summary: Withdraw an unanswered approval request that isn't about a document
+    errors: [404, 409]
+    response:
+      status: 204
+      description: The customer can no longer see or answer the request.
   contracts_receive_customer_material:
     summary: Receive customer material
   contracts_record_dispatch_receipt:
