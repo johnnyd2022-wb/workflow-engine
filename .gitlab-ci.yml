@@ -43,7 +43,7 @@ variables:
   # jobs would otherwise install on every run. The tag is `scripts/ci_image_tag.py`'s hash
   # of the image's inputs; `ci_image_current` warns when it falls behind, and main builds
   # any tag that is missing. A stale tag only costs time: every job still runs `uv sync`.
-  CI_IMAGE_TAG: "3c9b422e6fa65e03"
+  CI_IMAGE_TAG: "465f51f07c3272cb"
 
 # One pipeline per push (docs/ci-speedup-plan.md). A branch with an open merge request
 # gets only its merge-request pipeline; without this every push also started a branch
