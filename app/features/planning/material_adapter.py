@@ -13,11 +13,11 @@ from decimal import Decimal, InvalidOperation
 
 from sqlalchemy import func
 
-from app.core.db.models.execution_step import ExecutionStep, ExecutionStepStatus
 from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.process import Process
 from app.core.db.models.process_version import ProcessVersion
 from app.core.db.models.step import Step
+from app.core.services.stock_availability import pending_inputs
 from app.core.utils.time import utc_now
 from app.core.utils.unit_conversion import are_units_compatible, convert_quantity_decimal, normalize_unit
 from app.features.planning import batch_service as service
@@ -55,36 +55,6 @@ def resolve_availability(db, org_id, item) -> LotAvailability:
     together, so they aren't subtracted here; inputs recorded on an unfinished execution step
     are, by the caller, as are holds, transit and ownership."""
     return LotAvailability(quantity=item.quantity, ready_date=date.today(), reasons=())
-
-
-def _pending_inputs(db, org_id, lot_ids):
-    """Stock recorded as an input on an execution step that hasn't completed: it's spoken for,
-    though it only leaves inventory when the step completes."""
-    held = {}
-    if not lot_ids:
-        return held
-    wanted = {str(identity) for identity in lot_ids}
-    steps = (
-        db.query(ExecutionStep.actual_inputs)
-        .filter(
-            ExecutionStep.org_id == org_id,
-            ExecutionStep.actual_inputs.isnot(None),
-            ExecutionStep.status.notin_(
-                (ExecutionStepStatus.COMPLETED, ExecutionStepStatus.SKIPPED, ExecutionStepStatus.FAILED)
-            ),
-        )
-        .all()
-    )
-    for (inputs,) in steps:
-        for entry in inputs if isinstance(inputs, list) else []:
-            if not isinstance(entry, dict) or str(entry.get("inventory_item_id")) not in wanted:
-                continue
-            try:
-                quantity = Decimal(str(entry.get("quantity")))
-            except (InvalidOperation, ValueError):
-                quantity = None
-            held.setdefault(str(entry["inventory_item_id"]), []).append((quantity, entry.get("unit")))
-    return held
 
 
 def material_name(name):
@@ -284,7 +254,7 @@ def _observe(db, org_id, lot_ids, today, materials=frozenset()):
     # Every other lot of a bound or automatic material is offered to any input of that material,
     # first-expiring first; `_supplies` decides how a bound lot is split.
     lots += [item for item in _material_lots(db, org_id, materials) if item.id not in set(lot_ids)]
-    pending = _pending_inputs(db, org_id, [item.id for item in lots])
+    pending = pending_inputs(db, org_id, [item.id for item in lots])
     from app.core.services.lot_holds import open_holds
 
     held = open_holds(db, org_id, [item.id for item in lots])

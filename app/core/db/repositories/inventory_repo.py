@@ -1103,13 +1103,16 @@ class InventoryRepository:
             .order_by(InventoryItem.unit)
             .all()
         )
+        from app.core.services import stock_availability
+
         return {
             "total_count": sum(count for _, _, count in rows),
             "totals": {
+                "stock_rule": stock_availability.describe(stock_availability.RECORDED),
                 "quantity_by_unit": [
                     {"unit": unit, "quantity": f"{quantity.normalize():f}", "lot_count": count}
                     for unit, quantity, count in rows
-                ]
+                ],
             },
         }
 

@@ -78,7 +78,6 @@ def test_python_jobs_fall_back_cleanly_on_a_bare_image():
             continue
         for command in ("apt-get update", "apt-get install", "deb.nodesource.com"):
             if command in stripped:
-                # A tool the image does not have is guarded by looking for the tool itself.
-                assert 'test -n "${CI_PREBUILT:-}" || ' in stripped or stripped.startswith("command -v rg || "), line
+                assert 'test -n "${CI_PREBUILT:-}" || ' in stripped, line
     assert 'pip install "uv==${UV_VERSION}"' in ci_part
     assert "--with-deps chromium" not in ci_part

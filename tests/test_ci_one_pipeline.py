@@ -35,15 +35,16 @@ def _resolved(config: dict, name: str) -> dict:
     return job
 
 
-def test_the_parent_holds_only_the_queue_triggers_and_terraform():
+def test_the_parent_holds_only_the_gate_the_queue_triggers_and_terraform():
     parent = _load(".gitlab-ci.yml")
-    assert set(_jobs(parent)) == {"ci_mr", "ci_main", "ci_main_tests"}
+    assert set(_jobs(parent)) == {"main_green", "ci_mr", "ci_mr_repair", "ci_main", "ci_main_tests"}
     assert parent["include"] == [{"local": "terraform/ci.yml"}]
 
 
 def test_each_trigger_holds_its_queue_until_the_child_finishes_and_mirrors_its_status():
     parent = _load(".gitlab-ci.yml")
-    for name, group in (("ci_mr", "ci-mr"), ("ci_main", "ci-main"), ("ci_main_tests", "ci-main-tests")):
+    queues = {"ci_mr": "ci-mr", "ci_mr_repair": "ci-mr-repair", "ci_main": "ci-main", "ci_main_tests": "ci-main-tests"}
+    for name, group in queues.items():
         job = _resolved(parent, name)
         assert job["resource_group"] == group
         # mirror: the trigger job (and so the MR's head pipeline) takes the child's exact status,
@@ -62,6 +63,7 @@ def test_a_superseded_mr_pipeline_leaves_the_queue_but_main_never_does():
     parent = _load(".gitlab-ci.yml")
     assert parent["workflow"]["auto_cancel"]["on_new_commit"] == "interruptible"
     assert _resolved(parent, "ci_mr")["interruptible"] is True
+    assert _resolved(parent, "ci_mr_repair")["interruptible"] is True
     assert _resolved(parent, "ci_main")["interruptible"] is False
     main_rule = next(r for r in parent["workflow"]["rules"] if r.get("if") == "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH")
     assert main_rule["auto_cancel"]["on_new_commit"] == "none"
@@ -71,10 +73,35 @@ def test_main_and_mr_pipelines_go_to_different_queues():
     parent = _load(".gitlab-ci.yml")
     mr_rules = _resolved(parent, "ci_mr")["rules"]
     main_rules = _resolved(parent, "ci_main")["rules"]
-    assert mr_rules[0] == {"if": '$CI_PIPELINE_SOURCE == "merge_request_event"'}
+    assert mr_rules[1] == {"if": '$CI_PIPELINE_SOURCE == "merge_request_event"'}
     assert main_rules[0] == {"if": '$CI_PIPELINE_SOURCE == "merge_request_event"', "when": "never"}
     assert "$CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH" in mr_rules[-1]["if"]
     assert main_rules[-1] == {"if": "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH"}
+
+
+def test_a_repair_of_main_has_its_own_queue_and_runs_the_same_checks():
+    parent = _load(".gitlab-ci.yml")
+    normal, repair = _resolved(parent, "ci_mr"), _resolved(parent, "ci_mr_repair")
+    labelled = """$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_LABELS =~ /(^|,)fixes-main(,|$)/"""
+    # Every merge request starts exactly one of the two.
+    assert normal["rules"][0] == {"if": labelled, "when": "never"}
+    assert repair["rules"] == [{"if": labelled}]
+    assert repair["trigger"] == normal["trigger"] and repair["variables"] == normal["variables"]
+    assert "allow_failure" not in repair
+
+
+def test_a_red_main_stops_a_merge_request_before_it_takes_the_queue():
+    parent = _load(".gitlab-ci.yml")
+    gate = parent["main_green"]
+    assert gate["script"] == ["python3 scripts/check_main_pipeline.py"] and gate["allow_failure"] is False
+    assert gate["rules"] == [{"if": '$CI_PIPELINE_SOURCE == "merge_request_event"'}]
+    assert "resource_group" not in gate
+    # Optional, because a branch with no merge request has no gate.
+    assert parent["ci_mr"]["needs"] == [{"job": "main_green", "optional": True}]
+    assert parent["ci_mr_repair"]["needs"] == ["main_green"]
+    # Asked again after the queue: main can go red during the wait, and this answer would be an hour old.
+    again = _load("ci/pipeline.yml")["main_green"]
+    assert again["script"] == gate["script"] and again["allow_failure"] is False and "needs" not in again
 
 
 def test_child_jobs_never_read_the_pipeline_source_a_child_cannot_see():
@@ -101,7 +128,7 @@ def test_every_child_changes_rule_names_its_base():
 def test_the_child_never_takes_a_queue_lock_itself():
     """A child job in the parent's resource group would deadlock under oldest_first."""
     text = (ROOT / "ci" / "pipeline.yml").read_text()
-    assert not re.search(r"resource_group:\s*ci-(mr|main|main-tests)\b", text)
+    assert not re.search(r"resource_group:\s*ci-(mr|mr-repair|main|main-tests)\b", text)
 
 
 def test_the_deploy_chain_is_never_interrupted_mid_deploy():

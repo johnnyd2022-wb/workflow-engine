@@ -521,7 +521,19 @@ operations:
     description: >-
       Give the draft the next gapless number and take its stock (FIFO matching), as approving does in Xero.
       Needs the sales.invoice.approve permission and invoice settings ready to approve (409 otherwise). Send
-      an Idempotency-Key header.
+      an Idempotency-Key header. Optionally send `shown`, what the person was looking at when they agreed; if
+      any value in it is no longer true, nothing is approved (409).
+    request_body:
+      required: false
+      schema:
+        type: object
+        properties:
+          shown:
+            type: object
+            additionalProperties: false
+            properties:
+              updated_at: {type: string, description: "The draft's `updated_at`."}
+              gst_registered: {type: boolean}
     errors: [400, 404, 409]
     response:
       description: The approved invoice, and what stock matching did.

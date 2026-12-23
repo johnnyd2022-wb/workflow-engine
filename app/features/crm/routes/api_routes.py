@@ -803,10 +803,12 @@ def approve_invoice(invoice_id: str):
     invoice_uuid = _invoice_uuid(invoice_id)
     if invoice_uuid is None:
         return jsonify({"error": "Invoice not found"}), 404
+    # The body is optional: {"shown": {...}}, what the person agreed to (services/shown.py).
+    shown = read_json(ServicePayload).model_dump().get("shown") if request.get_data() else None
     org_id = UUID(g.org_id)
 
     def action(svc):
-        invoice, summary = svc.approve(org_id, invoice_uuid, _actor())
+        invoice, summary = svc.approve(org_id, invoice_uuid, _actor(), shown=shown)
         return {**_bize_invoice_body(invoice), "matching": summary}
 
     return _bize_invoice_call(action)

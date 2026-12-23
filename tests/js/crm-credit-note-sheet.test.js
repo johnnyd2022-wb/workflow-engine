@@ -98,6 +98,14 @@ test('a draft someone else edited is shown again before anything is asked', asyn
   assert.match(s.confirmText, /credits \$34\.50/);
 });
 
+test('Edit does nothing while Approve is still checking the credit note', async () => {
+  const s = sheet({ credit: DRAFT, api: serverHas({ credit: DRAFT }) });
+  const asking = s.ask('approve');
+  s.write();
+  await asking;
+  assert.deepEqual([s.mode, s.confirming], ['view', 'approve']);
+});
+
 test('a refusal as it is approved reloads the sheet, and a failed read asks nothing', async () => {
   const api = serverHas({ credit: DRAFT, creditNoteAction: async () => { throw Object.assign(new Error('It changed.'), { status: 409 }); } });
   const s = sheet({ credit: DRAFT, api });

@@ -148,18 +148,21 @@ def test_settings_desk_pairs_short_fields_and_keeps_one_filled_action_per_card(b
         context.close()
 
 
-def test_phone_admin_categories_form_two_rows_without_sideways_scroll(browser, app_url, workspace_user):
+def test_phone_admin_categories_pair_up_in_rows_without_sideways_scroll(browser, app_url, workspace_user):
     context, page = _page(browser, app_url, workspace_user, 390)
     try:
         page.goto("/core/settings")
         links = page.locator("[data-settings-link]")
-        expect(links).to_have_count(4)
+        # Close account joined the four in !878, on a row of its own.
+        expect(links).to_have_text(["Profile", "Security and sign-in", "Preferences", "Your records", "Close account"])
         boxes = [link.bounding_box() for link in links.all()]
         assert round(boxes[0]["y"]) == round(boxes[1]["y"])
         assert round(boxes[2]["y"]) == round(boxes[3]["y"])
         assert boxes[2]["y"] >= boxes[0]["y"] + boxes[0]["height"]
         assert round(boxes[0]["x"]) == round(boxes[2]["x"])
         assert round(boxes[1]["x"]) == round(boxes[3]["x"])
+        assert boxes[4]["y"] >= boxes[2]["y"] + boxes[2]["height"]
+        assert round(boxes[4]["x"]) == round(boxes[0]["x"])
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
     finally:
         context.close()
@@ -196,7 +199,8 @@ def test_repeated_boosted_visits_have_one_activity_ping(browser, app_url, worksp
         for _ in range(3):
             page.get_by_role("link", name="Settings", exact=True).first.click()
             expect(page.locator("#settings-load-status")).to_be_hidden()
-            expect(page.locator('[id="2fa-status-value"]')).to_have_text("Disabled")
+            # Passkeys (!800) made this On/Off; it was Enabled/Disabled.
+            expect(page.locator('[id="2fa-status-value"]')).to_have_text("Off")
             pings = []
 
             def record(request):

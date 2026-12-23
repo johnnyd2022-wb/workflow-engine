@@ -6,10 +6,11 @@ from sqlalchemy import Column, Date, DateTime, ForeignKey, Index, String
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from app.core.db.models.models import Base
+from app.core.db.models.tenant_mixin import TenantScoped
 from app.core.utils.time import utc_now
 
 
-class ComplianceReport(Base):
+class ComplianceReport(TenantScoped, Base):
     __tablename__ = "compliance_reports"
     __table_args__ = (Index("ix_compliance_reports_org_framework_created", "org_id", "framework_slug", "created_at"),)
 

@@ -143,6 +143,7 @@ function crmCreditNoteSheet() {
 
     // ── the form ─────────────────────────────────────────────────
     write() {
+      if (this.saving) return; // the approve question is still being checked
       const rows = creditRows(this.invoice, this.credits);
       for (const line of this.credit?.line_items || []) {
         const same = rows.find((row) => !row.extra && row.quantity === '' && row.product_mapping_id === (line.product_mapping_id || null)

@@ -51,9 +51,7 @@ import warnings
 from collections.abc import Iterable
 from uuid import UUID
 
-from sqlalchemy import MetaData, and_, event, func, literal, select, text, union_all
-from sqlalchemy.dialects.postgresql import ARRAY
-from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy import MetaData, event, func, literal, select, text, union_all
 from sqlalchemy.exc import IntegrityError, SAWarning
 
 from app.core.db.models.organisation import Organisation
@@ -97,7 +95,7 @@ def _schema(session) -> MetaData:
 
 def _children_first(metadata: MetaData) -> list:
     # A foreign-key cycle (inventory_items <-> contract_material_receipts) makes SQLAlchemy
-    # warn that no order is exact; the retry loop in _delete_orgs is what copes with that.
+    # warn that no order is exact; the retry loop in _delete_rows is what copes with that.
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", SAWarning)
         return list(reversed(metadata.sorted_tables))
@@ -108,37 +106,80 @@ def _owner(table):
     return table.c.id if table.name == "organisations" else table.c.get("org_id")
 
 
-def _refuse_if_other_orgs_are_linked(session, metadata: MetaData, org_ids: list[UUID]) -> None:
-    """Raise if a row of any other org points at a row the delete of `org_ids` would remove.
+class _Plan:
+    """What a purge asks of this schema, written out once per process. Building these statements with
+    SQLAlchemy each time cost more than running them, and most tests' orgs own rows in a handful of tables."""
+
+    def __init__(self, session, metadata: MetaData):
+        name = session.get_bind().dialect.identifier_preparer.format_table
+        column = session.get_bind().dialect.identifier_preparer.quote
+        owned = [table for table in _children_first(metadata) if "org_id" in table.c]
+        # Hub first, by org_id like the rest: its foreign keys are the ones that cascade between
+        # orgs. Nothing outside Hub refers to it, so the children-first order still holds.
+        owned.sort(key=lambda table: not table.name.startswith("hub_"))
+        self.owned = owned
+        self.occupied_sql = " UNION ALL ".join(
+            f"SELECT '{table.name}' WHERE EXISTS (SELECT 1 FROM {name(table)} WHERE org_id = ANY({_IDS}))"  # nosec B608
+            for table in owned
+        )
+        self.lock_sql, self.links = {}, []
+        for child in metadata.tables.values():
+            for key in child.foreign_key_constraints:
+                parent = key.referred_table
+                child_owner, parent_owner = _owner(child), _owner(parent)
+                if child_owner is None or parent_owner is None:
+                    continue
+                pairs = [(element.parent, element.column) for element in key.elements]
+                if any(mine is child_owner and theirs is parent_owner for mine, theirs in pairs):
+                    continue  # the key itself holds both rows to one org
+                self.lock_sql[parent.name] = (
+                    f"SELECT count(*) FROM (SELECT 1 FROM {name(parent)} "  # nosec B608
+                    f"WHERE {column(parent_owner.name)} = ANY({_IDS}) FOR UPDATE) AS doomed"
+                )
+                joined = " AND ".join(f"c.{column(mine.name)} = p.{column(theirs.name)}" for mine, theirs in pairs)
+                self.links.append(
+                    (
+                        parent.name,
+                        f"SELECT '{child.name}.{'+'.join(mine.name for mine, _ in pairs)}', count(*) "  # nosec B608
+                        f"FROM {name(child)} AS c JOIN {name(parent)} AS p ON {joined} "
+                        f"WHERE p.{column(parent_owner.name)} = ANY({_IDS}) "
+                        f"AND NOT c.{column(child_owner.name)} = ANY({_IDS})",
+                    )
+                )
+
+    def occupied(self, session, org_ids: list[UUID]) -> list:
+        """The tables that hold rows of these orgs, children first."""
+        names = set(session.execute(text(self.occupied_sql), {"ids": org_ids}).scalars())
+        return [table for table in self.owned if table.name in names]
+
+
+_IDS = "CAST(:ids AS uuid[])"
+_plan: _Plan | None = None
+
+
+def _plan_for(session, metadata: MetaData) -> _Plan:
+    global _plan
+    if _plan is None:
+        _plan = _Plan(session, metadata)
+    return _plan
+
+
+def _refuse_if_other_orgs_are_linked(session, plan: _Plan, tables: list, org_ids: list[UUID]) -> None:
+    """Raise if a row of any other org points at a row of `org_ids` in `tables`, or at the orgs themselves.
 
     Every foreign key counts, whatever its ON DELETE says: CASCADE would delete the other org's
     row and SET NULL would change it. One hop is enough, because the first row another org owns
     on any cascade path is linked directly to a row of ours.
     """
-    # The ids are sent once, not once per foreign key: a whole test run's orgs are purged together.
-    going = select(func.unnest(literal(org_ids, ARRAY(PG_UUID(as_uuid=True)))).label("id")).cte("going")
-    links, parents = [], {}
-    for child in metadata.tables.values():
-        for key in child.foreign_key_constraints:
-            parent = key.referred_table.alias()
-            pairs = [(element.parent, parent.c[element.column.name]) for element in key.elements]
-            child_owner, parent_owner = _owner(child), _owner(parent.element)
-            if child_owner is None or parent_owner is None:
-                continue
-            parent_owner = parent.c[parent_owner.name]
-            if any(mine is child_owner and theirs is parent_owner for mine, theirs in pairs):
-                continue  # the key itself holds both rows to one org
-            parents[parent.element.name] = parent.element
-            links.append(
-                select(literal(f"{child.name}.{'+'.join(c.name for c, _ in pairs)}").label("link"), func.count())
-                .select_from(child.join(parent, and_(*(mine == theirs for mine, theirs in pairs))))
-                .where(parent_owner.in_(select(going.c.id)), child_owner.not_in(select(going.c.id)))
-            )
+    parents = {table.name for table in tables} | {"organisations"}
     # Locked first, so no other session can link a new row to one of these before they are deleted.
-    for table in parents.values():
-        doomed = select(literal(1)).select_from(table).where(_owner(table).in_(org_ids)).with_for_update().subquery()
-        session.execute(select(func.count()).select_from(doomed))
-    found = {link: count for link, count in session.execute(union_all(*links)) if count}
+    for parent, lock in plan.lock_sql.items():
+        if parent in parents:
+            session.execute(text(lock), {"ids": org_ids})
+    links = [sql for parent, sql in plan.links if parent in parents]
+    if not links:
+        return
+    found = {link: count for link, count in session.execute(text(" UNION ALL ".join(links)), {"ids": org_ids}) if count}
     if found:
         raise RuntimeError(f"refusing to purge: rows of another org are linked to these orgs: {found}")
 
@@ -156,11 +197,27 @@ def _delete_orgs(session, metadata: MetaData, org_ids: list[UUID]) -> None:
     # A row some other connection still holds must fail the purge, not hang the suite's teardown.
     session.execute(text("SET LOCAL lock_timeout = '15s'"))
     session.execute(text("SELECT set_config('app.migration_mode', '1', true)"))
-    _refuse_if_other_orgs_are_linked(session, metadata, org_ids)
-    blocked = [table for table in _children_first(metadata) if "org_id" in table.c]
-    # Hub first, by org_id like the rest: its foreign keys are the ones that cascade between
-    # orgs. Nothing outside Hub refers to it, so the children-first order still holds.
-    blocked.sort(key=lambda table: not table.name.startswith("hub_"))
+    plan = _plan_for(session, metadata)
+    # Locked before the first look. A new row's org_id foreign key needs its organisation, so no other
+    # session can fill a table the look found empty, and have it cascade away unchecked.
+    session.execute(text(plan.lock_sql["organisations"]), {"ids": org_ids})
+    occupied = plan.occupied(session, org_ids)
+    _refuse_if_other_orgs_are_linked(session, plan, occupied, org_ids)
+    # Asked again after each round: a delete can fire a trigger that writes.
+    for _round in range(5):
+        if not occupied:
+            break
+        _delete_rows(session, occupied, org_ids)
+        occupied = plan.occupied(session, org_ids)
+        if occupied:
+            _refuse_if_other_orgs_are_linked(session, plan, occupied, org_ids)
+    if occupied:
+        raise RuntimeError(f"cannot purge orgs {org_ids}: rows keep appearing in {[t.name for t in occupied]}")
+    organisations = metadata.tables["organisations"]
+    session.execute(organisations.delete().where(organisations.c.id.in_(org_ids)))
+
+
+def _delete_rows(session, blocked: list, org_ids: list[UUID]) -> None:
     # No single order is safe where tables reference each other (the site transfer tables, the
     # inventory/receipt cycle). Postpone a delete the database refuses and retry after the rest;
     # when a whole pass makes no progress, what is left holds itself up: delete it together.
@@ -182,8 +239,6 @@ def _delete_orgs(session, metadata: MetaData, org_ids: list[UUID]) -> None:
                 ) from error
             break
         blocked = postponed
-    organisations = metadata.tables["organisations"]
-    session.execute(organisations.delete().where(organisations.c.id.in_(org_ids)))
 
 
 def _existing(session, organisations, ids: list[UUID]) -> list[UUID]:

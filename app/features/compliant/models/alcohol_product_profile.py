@@ -17,10 +17,11 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import UUID
 
 from app.core.db.models.models import Base
+from app.core.db.models.tenant_mixin import TenantScoped
 from app.core.utils.time import utc_now
 
 
-class AlcoholProductProfile(Base):
+class AlcoholProductProfile(TenantScoped, Base):
     __tablename__ = "compliance_alcohol_product_profiles"
     __table_args__ = (
         # inventory_name is a display label (kept unique so two rows never read alike); the identity
