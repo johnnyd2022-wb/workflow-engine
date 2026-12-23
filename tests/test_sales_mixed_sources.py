@@ -28,6 +28,7 @@ from tests.factories import OrganisationFactory
 from tests.org_purge import purge_orgs
 from tests.sales_xero_helpers import ScriptedXero, remote_contact, sync
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- fixture re-export
+from tests.test_data_export import _download, _rows
 from tests.test_sales_bize_invoices import _draft, _line
 from tests.test_sales_overlaps import _approve, _credit_in_biz_e, _decide, _pairs, _remote_credit, _return_one, _stock
 from tests.test_xero_void_return_concurrency import _until_blocked_or_done
@@ -196,6 +197,17 @@ def test_a_decision_changes_every_page_alike(db, shop, mixed):
     pages["customer pages"] = (money + own["total_revenue"], sold + _units(own["top_products"]))
     _agree(pages, REVENUE + 20, UNITS + 3)
     assert _stock(db, shop) == 9
+
+
+def test_the_records_download_says_which_sales_not_to_add_up(db, shop, mixed):
+    zf = _download(shop.client)
+    rows = _rows(zf, "tables/xero_invoices.csv")
+    assert len(rows) == 6, "a held sale stays in the records"
+    assert {r["invoice_number"] for r in rows if r["overlap"]} == {"INV-1", "INV-2"}
+    counted = sum(float(r["total"]) for r in rows if not r["overlap"])
+    credits = sum(float(r["total"]) for r in _rows(zf, "tables/xero_credit_notes.csv") if not r["overlap"])
+    assert round(counted - credits, 2) == 138, "120 and GST, as on the pages"
+    assert "A row with anything in 'overlap' is kept but not counted" in zf.read("README.txt").decode()
 
 
 def test_another_organisation_sees_none_of_it(db, shop, mixed):
