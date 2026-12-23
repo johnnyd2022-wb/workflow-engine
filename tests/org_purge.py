@@ -198,9 +198,12 @@ def _delete_orgs(session, metadata: MetaData, org_ids: list[UUID]) -> None:
     session.execute(text("SET LOCAL lock_timeout = '15s'"))
     session.execute(text("SELECT set_config('app.migration_mode', '1', true)"))
     plan = _plan_for(session, metadata)
+    # Locked before the first look. A new row's org_id foreign key needs its organisation, so no other
+    # session can fill a table the look found empty, and have it cascade away unchecked.
+    session.execute(text(plan.lock_sql["organisations"]), {"ids": org_ids})
     occupied = plan.occupied(session, org_ids)
     _refuse_if_other_orgs_are_linked(session, plan, occupied, org_ids)
-    # Asked again after each round: a delete can fire a trigger that writes, and another session can add a row.
+    # Asked again after each round: a delete can fire a trigger that writes.
     for _round in range(5):
         if not occupied:
             break
@@ -208,7 +211,7 @@ def _delete_orgs(session, metadata: MetaData, org_ids: list[UUID]) -> None:
         occupied = plan.occupied(session, org_ids)
         if occupied:
             _refuse_if_other_orgs_are_linked(session, plan, occupied, org_ids)
-    else:
+    if occupied:
         raise RuntimeError(f"cannot purge orgs {org_ids}: rows keep appearing in {[t.name for t in occupied]}")
     organisations = metadata.tables["organisations"]
     session.execute(organisations.delete().where(organisations.c.id.in_(org_ids)))

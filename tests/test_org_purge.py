@@ -13,13 +13,17 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import MetaData, func, select
+from sqlalchemy import MetaData, func, select, text
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session
 
 from app.core.db.models.audit_log import AuditLog
 from app.core.db.models.organisation import Organisation
 from app.core.db.models.user import User
 from app.core.db.repositories.organisation_repo import OrganisationRepository
 from app.core.db.repositories.process_repo import ProcessRepository
+from app.features.hub.models.feed import HubComment, HubPost
+from app.features.hub.models.members import HubMember
 from tests import org_purge
 from tests.factories import (
     ExecutionFactory,
@@ -126,6 +130,46 @@ def test_rows_that_appear_during_a_purge_are_deleted_too(db, monkeypatch):
     assert purge_orgs(db, [org_id]) == 1
     assert db.query(User).filter(User.id == user_id).count() == 0
     assert len(asked) == 3
+
+
+def test_no_other_session_can_add_rows_once_the_purge_has_looked(db, monkeypatch):
+    """A post written just after the look would go by cascade, taking a neighbour's comment with it."""
+    org, neighbour = OrganisationFactory(), OrganisationFactory()
+    db.flush()
+    members = []
+    for owner in (org, neighbour):
+        user = UserFactory(org_id=owner.id, email=f"purge-{uuid4().hex[:8]}@example.test")
+        db.flush()
+        members.append(HubMember(org_id=owner.id, user_id=user.id, display_name="Purge"))
+    db.add_all(members)
+    db.commit()
+    org_id, neighbour_id, author_id, commenter_id = org.id, neighbour.id, members[0].id, members[1].id
+    real, blocked = org_purge._Plan.occupied, []
+
+    def then_someone_posts(self, session, org_ids):
+        found = real(self, session, org_ids)
+        if not blocked:
+            with Session(db.get_bind()) as other:
+                other.execute(text("SET LOCAL lock_timeout = '300ms'"))
+                post = HubPost(org_id=org_id, author_id=author_id, kind="question", body="Late post")
+                try:
+                    other.add(post)
+                    other.flush()
+                    other.add(HubComment(org_id=neighbour_id, author_id=commenter_id, post_id=post.id, body="Reply"))
+                    other.commit()
+                    blocked.append(False)
+                except OperationalError as error:
+                    assert "lock timeout" in str(error)
+                    blocked.append(True)
+        return found
+
+    monkeypatch.setattr(org_purge._Plan, "occupied", then_someone_posts)
+    try:
+        assert purge_orgs(db, [org_id]) == 1
+        assert blocked == [True]
+    finally:
+        monkeypatch.undo()
+        purge_orgs(db, [org_id, neighbour_id])
 
 
 def test_purge_by_name_finds_orgs_a_server_process_created(db):
