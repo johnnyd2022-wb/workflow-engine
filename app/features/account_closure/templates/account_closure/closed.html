@@ -49,10 +49,15 @@
     </dl>
     {% endif %}
     <p>Reopening restores sign-in for everyone. Xero, AI assistants and invitations have to be set up again.</p>
+    {% if needs_two_factor %}
+    <p>To download your records, reopen the account first and set up two-factor authentication.</p>
+    {% endif %}
     <div class="error" role="alert" data-reopen-error hidden></div>
     <div class="actions">
       <button type="button" class="primary" data-reopen>Reopen account</button>
+      {% if not needs_two_factor %}
       <a class="button" href="/api/core/export/records.zip" download>Download records (.zip)</a>
+      {% endif %}
       <button type="button" data-signout>Sign out</button>
     </div>
   </main>

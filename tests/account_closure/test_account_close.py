@@ -442,6 +442,74 @@ def test_ac8_reopen_restores_sign_in_and_deletes_nothing(world, db):
     }
 
 
+def _second_admin_without_2fa(db, w):
+    second = UserFactory(org_id=w.org_id, email=f"close-second-{uuid4().hex[:8]}@example.test", role=UserRole.ADMIN)
+    db.commit()
+    return second
+
+
+def test_an_admin_without_two_factor_can_reopen_where_two_factor_is_required(world, db):
+    """ACCOUNT-CLOSE-REOPEN-GAPS 1: enrolment lives in Settings, which is shut while the account is closing."""
+    world.app.config["REQUIRE_ADMIN_2FA"] = True
+    second = _second_admin_without_2fa(db, world)
+    _close(_sign_in(world, world.admin), world)
+
+    client = _sign_in(world, second)
+    page = client.get("/account/closed")
+    assert page.status_code == 200 and b"data-reopen>" in page.data
+    # The records still wait for 2FA, so the page doesn't offer a button that would be refused.
+    assert b"records.zip" not in page.data and b"set up two-factor authentication" in page.data
+    refused = client.get("/api/core/export/records.zip")
+    assert refused.status_code == 403 and refused.get_json()["code"] == "two_factor_enrollment_required"
+    assert client.get("/api/core/account/closure").get_json()["status"] == "closing"
+
+    assert client.post("/api/core/account/reopen").status_code == 200
+    assert _status(db, world.org_id) == OrganisationStatus.ACTIVE
+    # Open again, the policy applies in full: nothing but enrolment until 2FA is on.
+    assert client.get("/account/closed", headers={"Accept": "text/html"}).location.endswith("enroll2fa=1")
+    blocked = client.get("/api/core/processes")
+    assert blocked.status_code == 403 and blocked.get_json()["code"] == "two_factor_enrollment_required"
+
+
+def test_an_admin_with_two_factor_is_still_offered_the_records(world, db):
+    world.app.config["REQUIRE_ADMIN_2FA"] = True
+    _close(_sign_in(world, world.admin), world)
+    page = _sign_in(world, world.admin).get("/account/closed")
+    assert b"records.zip" in page.data and b"set up two-factor authentication" not in page.data
+
+
+@pytest.mark.parametrize("action", ["cancel", "erase", "status"])
+def test_staff_get_a_page_not_an_error_when_the_organisation_was_just_erased(world, db, monkeypatch, action):
+    """ACCOUNT-CLOSE-REOPEN-GAPS 3: another member of staff erases it while this form is being handled."""
+    from app.core.db import SessionLocal
+    from tests.test_admin_site import _app, _browser, _signed_in
+
+    _close(_sign_in(world, world.admin), world)
+    closure_id = _open_closure_id(db, world.org_id)
+    db.rollback()
+    name = {"cancel": "cancel_closure", "erase": "erase_organisation", "status": "set_organisation_status"}[action]
+    real = getattr(ops, name)
+
+    def erased_first(*args, **kwargs):
+        with SessionLocal() as other:
+            service.erase_org(
+                other, world.org_id, actor="other", force=True, closure_id=closure_id, confirm_name=world.org_name
+            )
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ops, name, erased_first)
+    app = _app()
+    app.config["PROPAGATE_EXCEPTIONS"] = False
+    browser = _browser(app)
+    _signed_in(browser)
+    path = "status" if action == "status" else f"closure/{action}"
+    response = browser.post(
+        f"/organisations/{world.org_id}/{path}",
+        data={"closure_id": str(closure_id), "confirm_name": world.org_name, "status": "active"},
+    )
+    assert response.status_code == 404 and b"Organisation not found" in response.data
+
+
 def _end_grace(db, org_id):
     with unscoped():
         closure = db.query(OrgClosure).filter(OrgClosure.org_id == org_id, OrgClosure.status == "closing").one()

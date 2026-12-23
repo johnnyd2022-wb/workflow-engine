@@ -70,6 +70,11 @@ def grace_over(closure: OrgClosure | None, now: datetime | None = None) -> bool:
     return closure is None or (now or utc_now()) >= closure.grace_until
 
 
+def may_reopen(db: Session, user) -> bool:
+    """D2: an administrator still gets in during the grace period, to reopen it or download the records."""
+    return can_close(user) and not grace_over(open_closure(db, user.org_id))
+
+
 # --- close -----------------------------------------------------------------------------------------
 
 
