@@ -209,7 +209,18 @@ operations:
               total_duty: {type: string}
               total_lal: {type: string}
               lines: {type: array, items: {type: object, additionalProperties: true}}
-              adjustments: {type: array, items: {type: object, additionalProperties: true}}
+              adjustments:
+                type: array
+                description: >-
+                  Removals that belong to a period already lodged and were recorded after it. For a sale that entry
+                  declared and that is larger now, only the extra units, with `already_declared`.
+                items: {type: object, additionalProperties: true}
+              returns:
+                type: array
+                description: >-
+                  Possible duty credits, never taken off the totals: stock that came back, and (kind `sale_reduced`)
+                  sales now smaller than their lodged entry declared.
+                items: {type: object, additionalProperties: true}
               problems: {type: array, items: {type: object, additionalProperties: true}}
               entry: {type: object, additionalProperties: true}
       example:
