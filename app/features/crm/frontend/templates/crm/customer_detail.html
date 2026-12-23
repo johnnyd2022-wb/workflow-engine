@@ -61,7 +61,7 @@
       {% set held_customer_id = contact_id %}{% include "crm/_held_sales.html" %}
       <div class="cd-facts" aria-label="Where this customer stands">
         <div class="cd-fact"><span class="cd-fact__label">Sales to date</span><strong class="cd-fact__value" x-text="formatCurrency(allTimeSales.total_revenue, 'NZD')"></strong><span class="cd-fact__note" x-text="allTimeNote"></span></div>
-        <div class="cd-fact"><span class="cd-fact__label">Last order</span><strong class="cd-fact__value" x-text="lastOrder ? agoWords(lastOrder.date) : 'None yet'"></strong><span class="cd-fact__note" x-text="lastOrder ? ('' + (lastOrder.invoice_number || 'Invoice') + ' · ' + (formatCurrency(lastOrder.total, lastOrder.currency_code))) : 'No invoices in Biz-E'"></span></div>
+        <div class="cd-fact"><span class="cd-fact__label">Last order</span><strong class="cd-fact__value" x-text="lastOrder ? agoWords(lastOrder.date) : 'None yet'"></strong><span class="cd-fact__note" x-text="lastOrder ? ('' + (lastOrder.invoice_number || 'Invoice') + ' · ' + (formatCurrency(lastOrder.total, lastOrder.currency_code))) : 'No invoices in biz-e'"></span></div>
         <div class="cd-fact" :class="overdueTasks ? 'cd-fact--bad' : ''"><span class="cd-fact__label">Open tasks</span><strong class="cd-fact__value" x-text="openTasks.length"></strong><span class="cd-fact__note" x-text="nextTaskWords"></span></div>
         <div class="cd-fact"><span class="cd-fact__label">Last contact</span><strong class="cd-fact__value" x-text="customer.last_contact_date ? agoWords(customer.last_contact_date) : 'None recorded'"></strong><span class="cd-fact__note" x-text="customer.last_contact_date ? ('' + (formatDate(customer.last_contact_date)) + ' · ' + (customer.last_contact_source === 'sale' ? 'a sale' : 'a task')) : 'No sale or task yet'"></span></div>
       </div>
@@ -87,7 +87,7 @@
           </div>
 
           {% if can('sales.record') %}
-          {# Editing: the five details Biz-E keeps in step with Xero. #}
+          {# Editing: the five details biz-e keeps in step with Xero. #}
           <form x-show="editing && !confirming" x-cloak data-edit-form @submit.prevent="reviewEdit()" hx-boost="false" style="display:grid; gap:12px; margin-bottom:16px;">
             <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:10px;">
               <div class="crm-form-group"><label class="crm-form-label" for="edit-name">Customer or business name</label><input class="crm-form-input" id="edit-name" name="name" x-model="editForm.name" maxlength="255" required></div>
@@ -127,7 +127,7 @@
                 <li><span x-text="change.label"></span>: <span x-text="change.before || 'blank'" style="text-decoration:line-through; opacity:.7;"></span> → <strong x-text="change.after || 'blank'"></strong></li>
               </template>
             </ul>
-            <p style="margin:0; font-size:.78rem; color:var(--text-secondary,#6b7280);">Xero keeps anything Biz-E does not hold, such as other phone numbers and address lines 3 and 4.</p>
+            <p style="margin:0; font-size:.78rem; color:var(--text-secondary,#6b7280);">Xero keeps anything biz-e does not hold, such as other phone numbers and address lines 3 and 4.</p>
             <div style="display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap;">
               <button type="button" class="crm-btn crm-btn--secondary" @click="confirming=false">Back to editing</button>
               <button type="button" class="crm-btn crm-btn--primary" data-confirm-xero-save @click="saveEdit()" :disabled="editSaving" x-text="editSaving ? 'Saving…' : (xeroSync.in_xero ? 'Save and update Xero' : 'Save and create in Xero')">Save and update Xero</button>
@@ -177,7 +177,7 @@
           </div>
 
           {% if xero_connected %}
-          {# Where this customer lives and whether Biz-E keeps Xero in step. #}
+          {# Where this customer lives and whether biz-e keeps Xero in step. #}
           <div data-xero-sync style="margin-top:16px; padding-top:14px; border-top:1px solid var(--border-default,#e5e7eb); display:grid; gap:8px;">
             <div style="font-size:.86rem; font-weight:700;">Xero</div>
             <template x-if="xeroSync.source !== 'bize'">
@@ -185,15 +185,15 @@
             </template>
             <template x-if="xeroSync.source === 'bize'">
               <div style="display:grid; gap:6px;">
-                <label class="crm-form-label" for="xero-sync-choice">Created in Biz-E. Keep in step with Xero?</label>
+                <label class="crm-form-label" for="xero-sync-choice">Created in biz-e. Keep in step with Xero?</label>
                 {% if can('sales.record') %}
                 <select class="crm-form-select" id="xero-sync-choice" data-xero-sync-choice style="max-width:360px;" :value="syncChoice" @change="setXeroSync($event.target.value)" :disabled="syncSaving">
-                  <option value="default" x-text="('Use the Sales setting (' + (xeroSync.default ? 'send to Xero' : 'Biz-E only') + ')')"></option>
+                  <option value="default" x-text="('Use the Sales setting (' + (xeroSync.default ? 'send to Xero' : 'biz-e only') + ')')"></option>
                   <option value="on">Send to Xero and keep in step</option>
-                  <option value="off">Keep in Biz-E only</option>
+                  <option value="off">Keep in biz-e only</option>
                 </select>
                 {% else %}
-                <span x-text="xeroSync.syncs ? 'Sent to Xero and kept in step' : 'Kept in Biz-E only'"></span>
+                <span x-text="xeroSync.syncs ? 'Sent to Xero and kept in step' : 'Kept in biz-e only'"></span>
                 {% endif %}
               </div>
             </template>
@@ -205,7 +205,7 @@
                 <span style="color:var(--text-secondary,#6b7280);" x-text="xeroSync.pushed_at ? ('In Xero · last sent ' + (formatDate(xeroSync.pushed_at))) : 'In Xero'"></span>
               </template>
               <template x-if="xeroSync.push_status !== 'failed' && !xeroSync.in_xero">
-                <span style="color:var(--text-secondary,#6b7280);">Only in Biz-E</span>
+                <span style="color:var(--text-secondary,#6b7280);">Only in biz-e</span>
               </template>
             </p>
             {% if can('sales.record') %}
@@ -272,7 +272,7 @@
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
               </div>
               <h3>No invoices</h3>
-              <p>{% if xero_connected %}This customer has no invoices synced from Xero or made in Biz-E.{% else %}Invoices you make for this customer show here.{% endif %}</p>
+              <p>{% if xero_connected %}This customer has no invoices synced from Xero or made in biz-e.{% else %}Invoices you make for this customer show here.{% endif %}</p>
             </div>
           </template>
 
@@ -562,13 +562,13 @@
     </div>
   </div>
 
-  {# An invoice issued in Biz-E: written, approved and paid in the shared sheet. #}
+  {# An invoice issued in biz-e: written, approved and paid in the shared sheet. #}
   {% with invoice_customer_id = contact_id %}{% include "crm/_invoice_sheet.html" %}{% endwith %}
   {% include "crm/_credit_note_sheet.html" %}
 
   {% if xero_connected %}
   {# New invoice in Xero: a bottom sheet. The body scrolls; the total and Save draft stay in the footer.
-     Biz-E only ever creates DRAFT invoices in Xero (founder, 2026-12-08), so there is no status to choose. #}
+     biz-e only ever creates DRAFT invoices in Xero (founder, 2026-12-08), so there is no status to choose. #}
   <div class="crm-task-sheet-overlay" x-show="showInvoiceModal" x-cloak @click.self="closeInvoiceModal()" style="display:flex;">
     <div class="crm-task-sheet cd-invoice-sheet" role="dialog" aria-modal="true" aria-labelledby="cd-invoice-sheet-title">
       <div class="crm-task-sheet__header">

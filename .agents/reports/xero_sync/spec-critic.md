@@ -202,7 +202,7 @@ appear when it finishes."
 
 - **G8:** accepts that a user action during a sync can push a tenant over 60/min, relying on Xero's 429. I'd have
   shared one limiter through Postgres, but the decision is stated and bounded (web requests wait at most 10 s).
-- **G11:** a new invoice stays out of Biz-E lists until the next sync, which in prod (switch off) means never.
+- **G11:** a new invoice stays out of biz-e lists until the next sync, which in prod (switch off) means never.
   Acceptable only because the MR's top note covers the switch.
 
 ## Cosmetic

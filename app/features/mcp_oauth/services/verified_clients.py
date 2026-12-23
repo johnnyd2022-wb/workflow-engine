@@ -1,4 +1,4 @@
-"""The OAuth clients Biz-E has verified (design review S3).
+"""The OAuth clients biz-e has verified (design review S3).
 
 This list in code is the source of truth. ``oauth_clients.verified`` only caches what it says, and is
 synced at registration and when the client is resolved for consent. The settings list reads

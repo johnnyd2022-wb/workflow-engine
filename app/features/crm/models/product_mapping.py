@@ -1,4 +1,4 @@
-"""ProductMapping — links a Biz-e product name to a Xero invoice line item description pattern."""
+"""ProductMapping — links a biz-e product name to a Xero invoice line item description pattern."""
 
 import uuid
 

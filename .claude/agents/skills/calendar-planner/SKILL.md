@@ -44,7 +44,7 @@ Read first: `context/founder.md` (capacity pattern + constraints),
 
 ### Default capacity pattern (from `context/founder.md` — confirm, may have changed)
 Day job Mon–Fri (unavailable) · distillery Tue/Thu nights · other evenings → liquor-licence
-study/paperwork · Biz-E on hold this quarter · evenings constrained by toddler care (short,
+study/paperwork · biz-e on hold this quarter · evenings constrained by toddler care (short,
 interruptible blocks).
 
 ## Output contract
@@ -86,8 +86,8 @@ interruptible blocks).
 
 ## Examples
 
-- "Here's my week: Tue/Thu distillery nights free, Wed off, Fri/Sat evenings for Biz-E."
-  → Top-3 placed accordingly; Whistlebird reorders drafted Tue night; Biz-E build Fri;
+- "Here's my week: Tue/Thu distillery nights free, Wed off, Fri/Sat evenings for biz-e."
+  → Top-3 placed accordingly; Whistlebird reorders drafted Tue night; biz-e build Fri;
   tonight = "draft 2 reorder emails (20 min)."
 
 ## Handoffs

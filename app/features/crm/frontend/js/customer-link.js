@@ -1,4 +1,4 @@
-/* One customer across Biz-E and Xero (SALES-NX-IDENTITY).
+/* One customer across biz-e and Xero (SALES-NX-IDENTITY).
 
    window.crmCustomerLink.open({ customerId, customerName, onDone }) opens a bottom sheet to link the
    customer to its Xero contact, or create it in Xero. onDone({ customer }) runs once it is in Xero, so the
@@ -181,7 +181,7 @@
     const notice = el('p', { role: 'alert', class: 'cl-notice cl-notice--error', hidden: true });
     sheet.body.append(
       el('p', {}, 'The Xero contact becomes a customer of its own again, with its Xero invoices, credits and returns.'),
-      el('p', { class: 'cl-muted' }, 'Invoices made in Biz-E, and notes and tasks added since the link, stay with this customer.'),
+      el('p', { class: 'cl-muted' }, 'Invoices made in biz-e, and notes and tasks added since the link, stay with this customer.'),
       notice);
     const confirm = button('Undo the link', 'workspace-button--primary', async () => {
       confirm.disabled = true;

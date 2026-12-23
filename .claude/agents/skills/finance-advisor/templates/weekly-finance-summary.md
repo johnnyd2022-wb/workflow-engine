@@ -8,7 +8,7 @@ _All figures are planning estimates unless sourced from Xero. Assumptions labell
 - **Channel note:** {{retail vs distributor vs hospitality profitability}}
 - **Reorders / cash in:** {{due & received}}
 
-## Biz-E
+## biz-e
 - **MRR:** ~${{mrr}} ({{n}} Core + {{n}} Compliant) — {{% of $30k milestone}}
 - **Trend:** {{new / churned this period}}
 - **Trial → paid:** {{rate if known, else "export needed"}}
@@ -26,4 +26,4 @@ _All figures are planning estimates unless sourced from Xero. Assumptions labell
 > {{One clear action}} — _confirm {{what}} before acting._
 
 ## Handoffs
-- Pricing/terms → founder / **Sales Manager**. Strategy → **Biz-E PM / Distillery Strategy**.
+- Pricing/terms → founder / **Sales Manager**. Strategy → **biz-e PM / Distillery Strategy**.

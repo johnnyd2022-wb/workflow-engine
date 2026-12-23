@@ -1,6 +1,6 @@
 """Keep a billed customer pointing at its contact when Sales joins or separates two contacts.
 
-``org_billing.issuer_contact_id`` names a contact in Biz-E's own organisation, but the row belongs to the
+``org_billing.issuer_contact_id`` names a contact in biz-e's own organisation, but the row belongs to the
 customer's organisation. So, unlike everything else that names a contact, it is found across organisations
 and written in its own organisation's scope (SALES-NX-IDENTITY). Only rows naming one of ``issuer``'s own
 contacts are ever found. The caller commits.

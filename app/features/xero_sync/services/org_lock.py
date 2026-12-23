@@ -24,7 +24,7 @@ def take_org_transaction_lock(session, org_id: UUID, wait_ms: int) -> bool:
     """Take the same per-org lock a sync run holds, as a transaction lock on ``session``'s
     connection, waiting up to ``wait_ms``. False when a sync (or another holder) kept it longer.
 
-    For request-time work that moves sales stock (authorising or voiding a Biz-E invoice, spec
+    For request-time work that moves sales stock (authorising or voiding a biz-e invoice, spec
     sales_without_xero G1): it can't interleave with a sync's ``reconcile_org`` and consume twice.
     Released at the end of the caller's transaction. The wait is set only inside a savepoint, so the
     caller's ``lock_timeout`` is unchanged afterwards and a timeout leaves its transaction usable.

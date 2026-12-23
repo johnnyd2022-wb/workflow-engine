@@ -1,11 +1,11 @@
-# Biz-E — Active Projects
+# biz-e — Active Projects
 
-Source of truth for Biz-E *change* work (features, releases, GTM projects). Live features &
-customer operational workflows live in the Biz-E product itself. Maintained via **Project
-Manager**; **Biz-E Product Manager** owns roadmap/PRDs, **CTO** the designs, **Release
+Source of truth for biz-e *change* work (features, releases, GTM projects). Live features &
+customer operational workflows live in the biz-e product itself. Maintained via **Project
+Manager**; **biz-e Product Manager** owns roadmap/PRDs, **CTO** the designs, **Release
 Manager** the shipping.
 
-> **⏸ On hold — Q3 2026.** Biz-E is paused while the Whistlebird liquor licence takes the
+> **⏸ On hold — Q3 2026.** biz-e is paused while the Whistlebird liquor licence takes the
 > evenings. First goal on resume: **1–2 pilot customers**. Statuses below are frozen —
 > confirm on resume.
 
@@ -25,5 +25,5 @@ Manager** the shipping.
   Env overrides config: `XERO_CLIENT_ID`, `XERO_CLIENT_SECRET`, `XERO_REDIRECT_URI`.
 
 ## How to add a project
-Use `skills/project-manager/templates/project-brief.md`. For Biz-E builds, link the GitLab
+Use `skills/project-manager/templates/project-brief.md`. For biz-e builds, link the GitLab
 issues/MRs (use `glab`).

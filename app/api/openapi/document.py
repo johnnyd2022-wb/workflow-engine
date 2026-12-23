@@ -24,7 +24,7 @@ DOCUMENT_VERSION = "1.0.0"
 COMMITTED_PATH = Path(__file__).resolve().parents[3] / "docs" / "openapi.json"
 
 INFO_DESCRIPTION = """\
-The Biz-E JSON API: production, stock, traceability, compliance, sales and cost.
+The biz-e JSON API: production, stock, traceability, compliance, sales and cost.
 
 **Signing in.** A browser session uses the `session` cookie. An AI assistant uses an access token
 (`Authorization: Bearer bza_...`) with the read-only scope `bize.read`, which reaches only the GET
@@ -36,7 +36,7 @@ caller only the operations their own permissions reach.
 
 **Reading the `x-bize` fields.** `domain` groups operations; `feature` is set when the operation exists
 only for an organisation that has that product area (`crm`, `compliant`, `costing`); `kind` is `record`, `list` or
-`calculation` (a figure Biz-E computes authoritatively, which should be read, not recomputed);
+`calculation` (a figure biz-e computes authoritatively, which should be read, not recomputed);
 `mcp` marks the operations an assistant may call; `concepts` name the business-knowledge topics that
 explain the fields; `related_operations` are the operations usually read next. `schema_status` is
 `documented` when the response is described and `skeleton` when only the summary and permission are.
@@ -260,12 +260,12 @@ def build(app, overlay: Overlay | None = None) -> BuiltDocument:
     document = {
         "openapi": OPENAPI_VERSION,
         "info": {
-            "title": "Biz-E API",
+            "title": "biz-e API",
             "version": DOCUMENT_VERSION,
             "summary": "Production, stock, traceability, compliance, sales and cost for a small producer.",
             "description": INFO_DESCRIPTION,
         },
-        "servers": [{"url": "/", "description": "The Biz-E host this document was fetched from."}],
+        "servers": [{"url": "/", "description": "The biz-e host this document was fetched from."}],
         "tags": [{"name": name, "description": text} for name, text in sorted(DOMAINS.items())],
         "paths": paths,
         "components": {

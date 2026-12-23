@@ -1,4 +1,4 @@
-"""What a printed Biz-E invoice says (spec sales_without_xero, Print and PDF, SALES-NX-PRINT).
+"""What a printed biz-e invoice says (spec sales_without_xero, Print and PDF, SALES-NX-PRINT).
 
 One plain description of the document, read by both the print page (HTML) and the PDF, so the two
 can never disagree. Its field set follows a real Xero invoice (founder decision 2): the title; the
@@ -10,10 +10,10 @@ Title (founder question F1, assumption): "Tax invoice" for a GST-registered org,
 Every NZ "taxable supply information" field for a supply over $1,000 is always printed (buyer's name
 and contact details, quantity, GST amount), so no threshold logic is needed.
 
-A Biz-E credit note is the same document with its own words (SALES-NX-CREDIT-PRINT): it names the
+A biz-e credit note is the same document with its own words (SALES-NX-CREDIT-PRINT): it names the
 invoice it credits, ends in the amount credited, and says nothing about paying.
 
-Only Biz-E's own invoices and credit notes are printed here; one synced from Xero is Xero's document.
+Only biz-e's own invoices and credit notes are printed here; one synced from Xero is Xero's document.
 """
 
 from __future__ import annotations
@@ -251,7 +251,7 @@ def _invoice_lines(db: Session, invoice: XeroInvoice) -> list[XeroInvoiceLineIte
 
 def build_credit_note_document(db: Session, org_id: UUID, note_id: UUID) -> InvoiceDocument:
     """The printable credit note, for this org only. Raises ``InvoiceNotFoundError`` for any credit
-    note that is not one of this org's Biz-E ones."""
+    note that is not one of this org's biz-e ones."""
     note = (
         db.query(XeroCreditNote)
         .filter(XeroCreditNote.org_id == org_id, XeroCreditNote.id == note_id, XeroCreditNote.source == SOURCE)
@@ -308,7 +308,7 @@ def build_credit_note_document(db: Session, org_id: UUID, note_id: UUID) -> Invo
 
 def build_invoice_document(db: Session, org_id: UUID, invoice_id: UUID) -> InvoiceDocument:
     """The printable invoice, for this org only. Raises ``InvoiceNotFoundError`` for any invoice that
-    is not one of this org's Biz-E invoices (another org's is "not found", never "forbidden")."""
+    is not one of this org's biz-e invoices (another org's is "not found", never "forbidden")."""
     invoice = (
         db.query(XeroInvoice)
         .filter(XeroInvoice.org_id == org_id, XeroInvoice.id == invoice_id, XeroInvoice.source == SOURCE)

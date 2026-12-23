@@ -247,7 +247,7 @@ def test_ac139_tie_out_lists_every_stock_line_not_recorded_and_the_journals_gap(
     assert (D(listed["Orris root"]["listed"]), listed["Orris root"]["state"]) == (D("120"), "open")
     assert (D(listed["Gift basket"]["listed"]), listed["Gift basket"]["state"]) == (D("50"), "not_stock")
     assert D(tie["not_recorded_total"]) == D("170")
-    assert D(tie["other_entries"]) == D("30")  # 500 - (300 + 120 + 50): journals Biz-E never saw
+    assert D(tie["other_entries"]) == D("30")  # 500 - (300 + 120 + 50): journals biz-e never saw
     assert D(tie["not_recorded_total"]) + D(tie["other_entries"]) == D(tie["difference"])
     assert D(body["overhead"]["xero_total"]) == D("25")
     assert D(body["duty"]["xero_total"]) == D("40")

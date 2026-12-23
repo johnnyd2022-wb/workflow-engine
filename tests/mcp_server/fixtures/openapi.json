@@ -1,6 +1,6 @@
 {
   "openapi": "3.1.0",
-  "info": {"title": "Biz-E API (test fixture)", "version": "1"},
+  "info": {"title": "biz-e API (test fixture)", "version": "1"},
   "paths": {
     "/api/core/inventory": {
       "get": {

@@ -24,7 +24,7 @@ Each actual input names a lot (`inventory_item_id`), a quantity and a unit. Each
 
 ## How the records relate
 
-**Inputs.** Biz-E converts each input to the lot's own unit and refuses to take more than is on hand. The lot's quantity falls when the step completes, not when the input is first recorded. A step is refused if a lot is on quality hold, or if it is not yet ready (unless the person confirms).
+**Inputs.** biz-e converts each input to the lot's own unit and refuses to take more than is on hand. The lot's quantity falls when the step completes, not when the input is first recorded. A step is refused if a lot is on quality hold, or if it is not yet ready (unless the person confirms).
 
 **Outputs.** Each output with a quantity above zero becomes a lot:
 

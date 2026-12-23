@@ -92,7 +92,7 @@ class XeroContactRepository:
             _ = term  # noqa: F841
 
         if status:
-            # A contact made in Biz-E has no Xero status until Xero sends one; it is active.
+            # A contact made in biz-e has no Xero status until Xero sends one; it is active.
             q = q.filter(func.coalesce(XeroContact.contact_status, "ACTIVE") == status.upper())
 
         if missing_contact:

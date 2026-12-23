@@ -20,7 +20,7 @@ The Customers page already has **New customer**, a direct edit form, and API rou
 1. Put **Import customers** beside **New customer**. Download a header-only template with exact columns so an example contact cannot be imported accidentally. Also accept a pasted tab-separated table using the same headers.
 2. Preview on the server before saving: count ready/problem rows, show row number, name and reason. The import action re-parses and rechecks the submitted data; a stale preview never authorises a write.
 3. Treat name as the customer identity for this first release. Reject blank/duplicate names within the file and names already in the current organisation. Do not silently merge notes into an existing contact. Require the operator to resolve those rows deliberately.
-4. Create valid rows as local Biz-E contacts with `sync_to_xero=False`, even when the Sales default is on. One optional note becomes a CRM note attached to that new contact. Do not import Xero IDs or overwrite contacts created by Xero.
+4. Create valid rows as local biz-e contacts with `sync_to_xero=False`, even when the Sales default is on. One optional note becomes a CRM note attached to that new contact. Do not import Xero IDs or overwrite contacts created by Xero.
 5. Return created and rejected counts plus row errors. Keep files/text out of persistent storage; limit request size and row count. Respect `sales.record`, CSRF and tenant scope. The actor and source appear in audit events.
 6. UI copy explains that importing a contact does not create a Xero contact. The operator can opt in to Xero sync on an individual customer after review.
 

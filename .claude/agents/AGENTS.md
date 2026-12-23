@@ -18,10 +18,10 @@ or trigger-invoked.
   explicitly or ask. Several figures in `context/` are marked "verify" — respect that.
 - **Protect proprietary information**, especially Whistlebird botanical recipes/
   formulations. Manage process structure, never expose the formula.
-- **Keep the two brands distinct.** Whistlebird = spirits brand; Biz-E = SaaS. Share
+- **Keep the two brands distinct.** Whistlebird = spirits brand; biz-e = SaaS. Share
   founder credibility, never blur voices or audiences.
-- **Respect the Claude-PM / Biz-E boundary.** If work becomes a repeatable operational
-  workflow, recommend moving execution into Biz-E rather than managing it here forever.
+- **Respect the Claude-PM / biz-e boundary.** If work becomes a repeatable operational
+  workflow, recommend moving execution into biz-e rather than managing it here forever.
 
 ## Output contract (every skill, every time)
 
@@ -35,8 +35,8 @@ or trigger-invoked.
 
 | Domain | Source of truth |
 |---|---|
-| Whistlebird / Biz-E projects | `projects/**` markdown in this workspace |
-| Biz-E code & features | the Biz-E repo + GitLab + its own `AGENTS.md` |
+| Whistlebird / biz-e projects | `projects/**` markdown in this workspace |
+| biz-e code & features | the biz-e repo + GitLab + its own `AGENTS.md` |
 | Generated weekly/quarterly artifacts | `outputs/` |
 
 ## Handoff conventions

@@ -56,7 +56,7 @@ _ID = r"^[A-Za-z0-9_\-]{1,32}$"
 _BAD_SEGMENT = re.compile(r"[\x00-\x1f\x7f/\\]")
 
 DESCRIPTION = (
-    "Run read-only Biz-E operations found with discover and docs. Send calls: 1 to 5 items, each "
+    "Run read-only biz-e operations found with discover and docs. Send calls: 1 to 5 items, each "
     "{id, operation_id, params, select?}. A later call can use an earlier result as a parameter: "
     '{"$from": "<id>", "path": "items[0].id"}. select trims a result: fields, [n], [*] and '
     "{name: path} objects, for example inventory_items[*].{id: id, name: name}. Lists come back as at "
@@ -222,7 +222,7 @@ def _incomplete(
     call: dict,
     operation: Operation,
     counts: dict[str, int],
-    message: str = "This result exceeds the assistant limits. Open the result in Biz-E.",
+    message: str = "This result exceeds the assistant limits. Open the result in biz-e.",
 ) -> dict:
     page = operation.app_page
     app_link = (
@@ -497,7 +497,7 @@ async def _one(
             timeout=min(CALL_SECONDS, remaining),
         )
     except TimeoutError:
-        return _error(call, "timeout", "Biz-E took too long to answer this call."), None
+        return _error(call, "timeout", "biz-e took too long to answer this call."), None
     except ToolFailureError as error:
         if error.kind == "response_too_large":
             if operation.complete:
@@ -519,7 +519,7 @@ async def _one(
     if operation.complete:
         counts: dict[str, int] = {}
         over_limit = _collection_counts(raw, "", counts)
-        message = "This result exceeds the assistant limits. Open the result in Biz-E."
+        message = "This result exceeds the assistant limits. Open the result in biz-e."
         if operation.compact is not None and not compact and expression is None:
             message += " Or leave out full to get the compact shape, which may fit."
         error = _incomplete(ctx, call, operation, counts, message)

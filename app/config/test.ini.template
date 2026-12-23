@@ -126,7 +126,7 @@ stale_after_minutes = 180
 # from the request Host. PASSKEY_RP_ID / PASSKEY_ORIGINS (comma-separated) override these for a deployment
 # with its own hostname. Missing or invalid values switch passkeys off; authenticator codes still work.
 rp_id = test.biz-e.app
-rp_name = Biz-E
+rp_name = biz-e
 origins = https://test.biz-e.app
 
 [admin_site]
@@ -140,7 +140,7 @@ demo_reset = off
 erase_enabled = false
 
 [billing]
-# Biz-E's own organisation (its ID), where customers' invoices are made from their plans. Empty: no customer
+# biz-e's own organisation (its ID), where customers' invoices are made from their plans. Empty: no customer
 # is invoiced and Settings > Billing shows no invoices. Its invoice details must be filled in first.
 issuer_org_id =
 

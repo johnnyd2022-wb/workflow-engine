@@ -42,7 +42,7 @@ class MatchingModeChangeError(Exception):
 
 
 class MappingInUseError(Exception):
-    """A product named on a Biz-E invoice line or invoice item can be turned off, not deleted."""
+    """A product named on a biz-e invoice line or invoice item can be turned off, not deleted."""
 
 
 class CRMService:
@@ -231,7 +231,7 @@ class CRMService:
         }
 
     def search_invoices(self, org_id: UUID, **filters) -> dict:
-        """The Invoices page: Biz-E and Xero invoices together, without their lines."""
+        """The Invoices page: biz-e and Xero invoices together, without their lines."""
         rows, total = self.invoice_repo.search_for_org(org_id, today=sales_today(), **filters)
         return {
             "invoices": [{**_serialise_invoice(inv), "contact_name": name} for inv, name in rows],
@@ -529,7 +529,7 @@ class CRMService:
             if due_date is None:
                 due_date = _suggest_due_date_from_terms(invoice_date, contact.payment_terms)
 
-            # Biz-E only ever creates DRAFT invoices (founder, 2026-12-08): a person reviews and
+            # biz-e only ever creates DRAFT invoices (founder, 2026-12-08): a person reviews and
             # approves them in Xero. A payload that asks for any other status is refused rather than
             # quietly drafted.
             requested_status = str(data.get("invoice_status") or "DRAFT").strip().upper()
@@ -592,7 +592,7 @@ class CRMService:
                 entity_id=event_entity_id,
                 payload=event_payload,
             )
-            # The Xero sync worker brings the new invoice (and its FIFO allocation) into Biz-E; queued in the
+            # The Xero sync worker brings the new invoice (and its FIFO allocation) into biz-e; queued in the
             # same commit as the event, never run here (spec xero_sync: no request handler syncs).
             enqueue_sync_quietly(self.db, org_id, "incremental", triggered_by="crm_invoice_create")
             self.db.commit()
@@ -614,9 +614,9 @@ class CRMService:
             self._log_access_denied(org_id=org_id, ref_kind="invoice_id", ref_id=invoice_id)
             raise ValueError("Invoice not found")
         if inv.source == "bize":
-            # The route draws a Biz-E invoice's PDF itself (SALES-NX-PRINT) and never comes here with
+            # The route draws a biz-e invoice's PDF itself (SALES-NX-PRINT) and never comes here with
             # one; Xero has never seen it, so never ask Xero.
-            raise ValueError("This invoice was issued in Biz-E and isn't in Xero.")
+            raise ValueError("This invoice was issued in biz-e and isn't in Xero.")
         if not inv.xero_invoice_id:
             raise ValueError("Invoice is missing Xero invoice id")
         status = (inv.status or "").strip().upper()
@@ -644,7 +644,7 @@ class CRMService:
             self._log_access_denied(org_id=org_id, ref_kind="invoice_id", ref_id=invoice_id)
             raise ValueError("Invoice not found")
         if inv.source == "bize":
-            # Issued in Biz-E: its own print page (SALES-NX-PRINT). Xero has never seen it.
+            # Issued in biz-e: its own print page (SALES-NX-PRINT). Xero has never seen it.
             return f"/crm/invoices/{inv.id}/print"
         if not inv.xero_invoice_id:
             raise ValueError("Invoice is missing Xero invoice id")
@@ -1739,16 +1739,16 @@ def _serialise_invoice(inv, with_line_items: bool = False, db=None) -> dict:
         "fully_paid_on_date": inv.fully_paid_on_date.isoformat() if inv.fully_paid_on_date else None,
         "contact_id": str(inv.contact_id) if inv.contact_id else None,
         "last_synced_at": inv.last_synced_at.isoformat() if inv.last_synced_at else None,
-        # "xero" or "bize" (spec sales_without_xero): a Biz-E invoice is never in Xero.
+        # "xero" or "bize" (spec sales_without_xero): a biz-e invoice is never in Xero.
         "source": getattr(inv, "source", None) or "xero",
-        # "pending" or "duplicate" while Biz-E has the same sale and this one counts for nothing.
+        # "pending" or "duplicate" while biz-e has the same sale and this one counts for nothing.
         "overlap": getattr(inv, "overlap", None),
         "authorised_at": inv.authorised_at.isoformat() if getattr(inv, "authorised_at", None) else None,
         "voided_at": inv.voided_at.isoformat() if getattr(inv, "voided_at", None) else None,
         "paid_marked_at": inv.paid_marked_at.isoformat() if getattr(inv, "paid_marked_at", None) else None,
         # Always UTC: a page compares it as text, and a row just written and one read back can differ in zone.
         "updated_at": inv.updated_at.astimezone(UTC).isoformat() if getattr(inv, "updated_at", None) else None,
-        # Kept when a Biz-E invoice is approved: an edit of it charges GST by this, not by today's setting.
+        # Kept when a biz-e invoice is approved: an edit of it charges GST by this, not by today's setting.
         "issuer_gst_registered": getattr(inv, "issuer_gst_registered", None),
     }
     if with_line_items and db:

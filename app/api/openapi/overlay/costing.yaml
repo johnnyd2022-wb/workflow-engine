@@ -84,7 +84,7 @@ operations:
     description: >-
       What a lot cost per unit and how that was worked out: the price entries behind it, anything missing and
       any warning. For a lot made in a batch the cost is carried from its inputs. A lot with no price returns
-      `unit_cost: null` with a status that says why, never 0. Biz-E computes this; quote it rather than
+      `unit_cost: null` with a status that says why, never 0. biz-e computes this; quote it rather than
       multiplying quantities yourself. Only for organisations that have costing.
     parameters:
       - name: item_id

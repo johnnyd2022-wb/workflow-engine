@@ -461,7 +461,7 @@ class TestCreateInvoice:
 
     @pytest.mark.parametrize("status", ["AUTHORISED", "DRAFT", "PAID"])
     def test_the_caller_cannot_choose_a_status_every_created_invoice_is_a_draft(self, xero, fake_api, status):
-        # Founder, 2026-12-08: invoices created from Biz-E are always DRAFT. There is no status
+        # Founder, 2026-12-08: invoices created from biz-e are always DRAFT. There is no status
         # argument to pass, so nothing can ask Xero for an approved invoice through create.
         install, calls = fake_api
         install(create_invoices=_created(invoice_id="never"))
@@ -538,7 +538,7 @@ class TestCreateInvoice:
 
 
 def test_the_client_has_no_way_to_authorise_an_invoice():
-    """Founder, 2026-12-08: Biz-E never authorises invoices; that is done in Xero. The client's
+    """Founder, 2026-12-08: biz-e never authorises invoices; that is done in Xero. The client's
     authorise call was removed for now (review-later RL-INVOICE-AUTHORISE), not just hidden."""
     from app.features.crm.services.xero_api_client import XeroAPIClient
 

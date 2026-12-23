@@ -25,7 +25,7 @@
 
   <div class="ss-stack" x-show="!loadFailed">
 
-    {# Where new invoices are issued (founder decision 9): Xero, Biz-E, or asked each time. #}
+    {# Where new invoices are issued (founder decision 9): Xero, biz-e, or asked each time. #}
     <section class="ss-section" id="issue-invoices" aria-labelledby="ss-routing-title" data-ss-routing>
       <div class="ss-intro">
         <h2 id="ss-routing-title">Issue invoices in</h2>
@@ -38,8 +38,8 @@
           <fieldset class="ss-choices">
             <legend>New invoices go to</legend>
             <label class="ss-choice"><input type="radio" name="issue_invoices_in" value="xero" x-model="draft.routing.choice"><span><strong>Xero</strong><small>Saved to Xero as a draft. You approve and send it there.</small></span></label>
-            <label class="ss-choice"><input type="radio" name="issue_invoices_in" value="bize" x-model="draft.routing.choice"><span><strong>Biz-E</strong><small>Approve, print and mark it paid here. It isn’t copied to Xero.</small></span></label>
-            <label class="ss-choice"><input type="radio" name="issue_invoices_in" value="ask" x-model="draft.routing.choice"><span><strong>Ask each time</strong><small>Choose Xero or Biz-E on each new invoice.</small></span></label>
+            <label class="ss-choice"><input type="radio" name="issue_invoices_in" value="bize" x-model="draft.routing.choice"><span><strong>biz-e</strong><small>Approve, print and mark it paid here. It isn’t copied to Xero.</small></span></label>
+            <label class="ss-choice"><input type="radio" name="issue_invoices_in" value="ask" x-model="draft.routing.choice"><span><strong>Ask each time</strong><small>Choose Xero or biz-e on each new invoice.</small></span></label>
           </fieldset>
           <p class="ss-note" x-show="openDraftWords" x-text="openDraftWords" x-cloak></p>
           <div class="ss-actions"><button type="submit" class="workspace-button ss-save" :disabled="saving.routing === true" x-text="saving.routing ? 'Saving…' : 'Save'">Save</button></div>
@@ -47,18 +47,18 @@
         </form>
         <p class="ss-saved" role="status" x-text="note.routing"></p>
         {% else %}
-        <dl class="ss-rows ss-rows--always"><div class="ss-row"><dt>New invoices go to</dt><dd><span class="ss-state ss-state--good">Biz-E</span></dd></div></dl>
+        <dl class="ss-rows ss-rows--always"><div class="ss-row"><dt>New invoices go to</dt><dd><span class="ss-state ss-state--good">biz-e</span></dd></div></dl>
         <p class="ss-note">Connect Xero if you’d rather issue some or all of them there.</p>
         {% endif %}
       </div>
     </section>
 
     {% if show_invoice_details %}
-    {# Invoice details (SALES-NX-PRINT): who Biz-E invoices are from, printed at the top of every one. #}
+    {# Invoice details (SALES-NX-PRINT): who biz-e invoices are from, printed at the top of every one. #}
     <section class="ss-section" id="invoice-details" aria-labelledby="ss-invoice-title" data-ss-invoice-details>
       <div class="ss-intro">
         <h2 id="ss-invoice-title">Invoice details</h2>
-        <p>Who your invoices are from and how customers pay. These print on every invoice you issue in Biz-E.</p>
+        <p>Who your invoices are from and how customers pay. These print on every invoice you issue in biz-e.</p>
       </div>
       <div class="ss-body">
         <p class="ss-note ss-note--warn" x-show="invoiceLoaded && !invoiceSettings.ready_to_approve" x-cloak data-invoice-not-ready>Add your business name and say whether you're GST registered before you approve an invoice.</p>
@@ -181,13 +181,13 @@
     </section>
 
 
-    {# Invoice items (spec sales_without_xero, decision 5): what this org sells on invoices made in Biz-E. #}
+    {# Invoice items (spec sales_without_xero, decision 5): what this org sells on invoices made in biz-e. #}
     <section class="ss-section" id="invoice-items" aria-labelledby="ss-items-title" data-ss-items>
       <div class="ss-intro">
         <div class="ss-intro__row">
           <div>
             <h2 id="ss-items-title">Invoice items</h2>
-            <p>What you sell on invoices made in Biz-E. Pick one on an invoice line to fill in its description, price and GST.</p>
+            <p>What you sell on invoices made in biz-e. Pick one on an invoice line to fill in its description, price and GST.</p>
           </div>
           <button type="button" class="workspace-button workspace-button--primary ss-intro__action" @click="openItemDialog()" data-ss-add-item>Add an item</button>
         </div>
@@ -240,7 +240,7 @@
         <div class="ss-intro__row">
           <div>
             <h2 id="ss-purchase-rules-title">Purchase rules</h2>
-            <p>How Biz-E treats purchases from Xero: what's stock, what isn't, and what to pre-fill when you record one.</p>
+            <p>How biz-e treats purchases from Xero: what's stock, what isn't, and what to pre-fill when you record one.</p>
           </div>
           <a class="workspace-button ss-intro__action" href="/core/costing/rules">Open purchase rules</a>
         </div>
@@ -343,15 +343,15 @@
       </div>
     </section>
 
-    {# Customers created in Biz-E #}
+    {# Customers created in biz-e #}
     <section class="ss-section" id="customers" aria-labelledby="ss-customers-title" data-contact-sync-settings :data-editing="editing.customers ? 'true' : 'false'">
       <div class="ss-intro">
         <div class="ss-intro__row">
           <div>
-            <h2 id="ss-customers-title">Customers created in Biz-E</h2>
+            <h2 id="ss-customers-title">Customers created in biz-e</h2>
             <p class="ss-intro__desktop">Every Xero contact comes into Sales. This decides whether customers you add here go the other way. Each customer can override it on its own page.</p>
             <div class="ss-intro__mobile">
-              <p>Choose whether Biz-E customers are sent to Xero.</p>
+              <p>Choose whether biz-e customers are sent to Xero.</p>
               <details><summary>How does this work?</summary><p>Every Xero contact comes into Sales. Each customer can override this setting on its own page.</p></details>
             </div>
           </div>
@@ -361,7 +361,7 @@
         <form class="ss-form" @submit.prevent="saveSection('customers')" hx-boost="false" data-ss-form="customers">
           <label class="ss-check">
             <input type="checkbox" data-sync-default x-model="draft.customers.sync">
-            <span><strong>Send customers created in Biz-E to Xero, and keep their details in step</strong><small>New customers go to Xero when you save them. Edits to any customer that is in Xero go to Xero too.</small></span>
+            <span><strong>Send customers created in biz-e to Xero, and keep their details in step</strong><small>New customers go to Xero when you save them. Edits to any customer that is in Xero go to Xero too.</small></span>
           </label>
           <div class="ss-actions">
             <button type="submit" class="workspace-button ss-save" :disabled="saving.customers === true" x-text="saving.customers ? 'Saving…' : 'Save'">Save</button>
@@ -369,7 +369,7 @@
           <p class="ss-section-error" role="alert" x-show="sectionError.customers" x-text="sectionError.customers" x-cloak></p>
         </form>
         <p class="ss-note ss-note--warn" x-show="!loading && !xero.connected" x-cloak>Xero is not connected, so nothing is sent yet. Customers wait, and go once Xero is connected and you retry them.</p>
-        <p class="ss-note ss-note--warn" x-show="xero.connected && contactSync.loaded && contactSync.xero.connected && !contactSync.xero.can_write_contacts" x-cloak>The Xero connection only allows reading contacts. Connect Xero again from Integrations to let Biz-E send customers.</p>
+        <p class="ss-note ss-note--warn" x-show="xero.connected && contactSync.loaded && contactSync.xero.connected && !contactSync.xero.can_write_contacts" x-cloak>The Xero connection only allows reading contacts. Connect Xero again from Integrations to let biz-e send customers.</p>
         <p class="ss-saved" role="status" data-sync-default-result x-text="note.customers"></p>
       </div>
     </section>
@@ -595,8 +595,8 @@
       <div class="ss-dialog__body">
         <p><strong x-text="(mappingToDelete ? mappingToDelete.biz_e_product_name : null) || 'Final product'"></strong> ← “<span x-text="(mappingToDelete ? mappingToDelete.xero_description_pattern : null) || 'Xero line'"></span>”</p>
         <p class="ss-muted" x-show="!mustTurnOff">Future Xero syncs stop using it. Invoices and stock are not changed.</p>
-        <p class="ss-muted" x-show="mustTurnOff && !alreadyOff">It's on your Biz-E invoices or invoice items, so it can't be deleted. Turning it off changes no invoice or stock already recorded.</p>
-        <p class="ss-muted" x-show="mustTurnOff && alreadyOff">It's on your Biz-E invoices or invoice items, so it stays here, turned off. Xero sales don't use it.</p>
+        <p class="ss-muted" x-show="mustTurnOff && !alreadyOff">It's on your biz-e invoices or invoice items, so it can't be deleted. Turning it off changes no invoice or stock already recorded.</p>
+        <p class="ss-muted" x-show="mustTurnOff && alreadyOff">It's on your biz-e invoices or invoice items, so it stays here, turned off. Xero sales don't use it.</p>
         <p class="ss-warn" x-show="itemsUsing(mappingToDelete)" x-text="'Invoice items using it: ' + itemsUsing(mappingToDelete) + '. They can\'t be invoiced while it is off, unless you give them another product.'"></p>
         <p class="ss-section-error" role="alert" x-show="deleteMappingError" x-text="deleteMappingError"></p>
       </div>

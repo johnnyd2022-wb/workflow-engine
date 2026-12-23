@@ -3,7 +3,7 @@ name: crm-updater
 description: >-
   Keeps the sales source-of-truth clean after sales actions. Use to log the last
   interaction, update contact stage, create dated follow-up tasks, flag stale leads, and
-  produce a stale-pipeline report — for Whistlebird and Biz-E. The hygiene counterpart to
+  produce a stale-pipeline report — for Whistlebird and biz-e. The hygiene counterpart to
   the Sales Manager (which decides and drafts); this skill records and maintains. Can be run
   as part of Sales Manager initially.
 business: all

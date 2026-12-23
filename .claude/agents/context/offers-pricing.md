@@ -39,7 +39,7 @@ First of a planned liqueur range; case size TBD.
 - Reorder discipline is where the money is — track it in
   `projects/whistlebird/SALES_PIPELINE.md`.
 
-## Biz-E — SaaS pricing
+## biz-e — SaaS pricing
 
 | Tier | Price | Notes |
 |---|---|---|

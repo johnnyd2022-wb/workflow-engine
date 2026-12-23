@@ -1,19 +1,19 @@
-"""The same sale in Xero and in Biz-E counts once (SALES-NX-OVERLAP; spec sales_without_xero AC19).
+"""The same sale in Xero and in biz-e counts once (SALES-NX-OVERLAP; spec sales_without_xero AC19).
 
-A business that sold through Biz-E connects Xero, and Xero has some of the same sales. Counting both would
+A business that sold through biz-e connects Xero, and Xero has some of the same sales. Counting both would
 double the revenue and take the stock twice. So:
 
-- **The Biz-E invoice is the sale that counts.** It has the number, the stock and the history. The Xero
+- **The biz-e invoice is the sale that counts.** It has the number, the stock and the history. The Xero
   invoice is kept as it is, and held: out of revenue, balances and stock.
 - **A suspected match is held until somebody decides** (``pending``), and the pages that show a total say so.
   "The same sale" keeps it held; "two sales" counts it, and it is never suspected with that invoice again.
 - **"The same sale" is about the totals it was said of.** When either total changes later, the pair waits for a
-  decision again, and the Biz-E invoice goes on being the one that counts until then.
+  decision again, and the biz-e invoice goes on being the one that counts until then.
 - **Strict about what is suspected** (``compare_invoices``). An amount or a name alone never is.
 - **A person can undo either decision**, or link two invoices nothing suspected.
 
 ``stage`` decides what is held and moves no stock. It runs at the start of every stock reconciliation, which
-is every way a Xero invoice arrives (first, full, incremental, webhook, retry, reconnect), and after a Biz-E
+is every way a Xero invoice arrives (first, full, incremental, webhook, retry, reconnect), and after a biz-e
 invoice is approved, edited or voided. The caller holds the org's sync lock.
 
 A business that moved to another Xero organisation has a second reason to hold (``earlier``): sales in the new
@@ -58,7 +58,7 @@ NEAR_DAYS_SAME_REFERENCE = 31
 ROUNDING = Decimal("0.05")
 PAGE = 100
 
-SAME_NUMBER = "Xero names the Biz-E invoice number"
+SAME_NUMBER = "Xero names the biz-e invoice number"
 
 
 class OverlapError(Exception):
@@ -92,7 +92,7 @@ def _currency(document) -> str:
 
 
 def _names_number(xero, number: str | None) -> bool:
-    """Xero's number or reference has the Biz-E invoice number in it, whole: BZ-0001, never BZ-00012."""
+    """Xero's number or reference has the biz-e invoice number in it, whole: BZ-0001, never BZ-00012."""
     if not number:
         return False
     whole = re.compile(rf"(?<![A-Za-z0-9]){re.escape(number)}(?![A-Za-z0-9])", re.IGNORECASE)
@@ -106,7 +106,7 @@ def _quantities(lines) -> Counter:
 def compare_invoices(xero, bize, *, same_customer: bool, xero_lines=(), bize_lines=()) -> dict | None:
     """Why these may be one sale, ``{"same": [...], "against": [...]}``, or None when they aren't suspected.
 
-    Suspected when Xero names the Biz-E invoice number and the customer or the total is the same (two systems
+    Suspected when Xero names the biz-e invoice number and the customer or the total is the same (two systems
     can both have an INV-0001), or neither is but the total is within ``ROUNDING``, the quantities are the same
     and the dates are within ``NEAR_DAYS`` (a customer renamed in Xero, a cent of GST); or when the customer, the total and the currency are
     the same, the dates are within ``NEAR_DAYS``, and the date or the quantities are the same too (or both
@@ -151,7 +151,7 @@ class SaleOverlapService:
 
     def stage(self, org_id: UUID, *, locks_after: bool = False) -> list[XeroInvoice]:
         """Bring every held Xero invoice and credit note up to date. Returns the invoices whose holding
-        changed; the caller reconciles their stock. An org with no Biz-E invoice, or no Xero one, stops at
+        changed; the caller reconciles their stock. An org with no biz-e invoice, or no Xero one, stops at
         the first query.
 
         ``locks_after``: the caller locks every sale line it will undo afterwards, all in id order, and then
@@ -194,7 +194,7 @@ class SaleOverlapService:
         open_pairs = [p for p in pairs if p.xero_invoice_id and p.status in (PENDING, DUPLICATE)]
         for pair in open_pairs:
             x, b = xero.get(pair.xero_invoice_id), bize.get(pair.bize_invoice_id)
-            if x is None:  # voided or deleted in Xero: the Biz-E sale is free to match the one that replaces it
+            if x is None:  # voided or deleted in Xero: the biz-e sale is free to match the one that replaces it
                 pair.status = CLOSED
                 self._clear(org_id, XeroInvoice, pair.xero_invoice_id)
                 continue
@@ -325,7 +325,7 @@ class SaleOverlapService:
         self._reconcile(org_id, self.stage(org_id))
 
     def settle_credits(self, org_id: UUID) -> None:
-        """After a Biz-E credit note is approved or voided. A sync that is running does it instead."""
+        """After a biz-e credit note is approved or voided. A sync that is running does it instead."""
         from app.features.xero_sync.services.org_lock import take_org_transaction_lock
 
         self.db.flush()
@@ -353,7 +353,7 @@ class SaleOverlapService:
         )
 
     def _candidates(self, org_id: UUID, bize, pairs) -> dict[UUID, XeroInvoice]:
-        """Xero sales already paired, or with a Biz-E invoice's total or number."""
+        """Xero sales already paired, or with a biz-e invoice's total or number."""
         number = sa.func.coalesce(XeroInvoice.invoice_number, "") + " " + sa.func.coalesce(XeroInvoice.reference, "")
         prefixes = {re.sub(r"\d+$", "", b.invoice_number) for b in bize if b.invoice_number}
         wanted = [
@@ -444,7 +444,7 @@ class SaleOverlapService:
         )
 
     def stage_credits(self, org_id: UUID) -> None:
-        """A Xero credit note on a held invoice still counts, against the Biz-E sale, unless Biz-E credited
+        """A Xero credit note on a held invoice still counts, against the biz-e sale, unless biz-e credited
         that sale by the same amount: then it is suspected too."""
         if dates := self._counting_from(org_id):
             self._stage_earlier_credits(org_id, dates)
@@ -610,7 +610,7 @@ class SaleOverlapService:
             logger.warning("access_denied", org_id=str(org_id), ref_kind="invoice_id")
             raise OverlapNotFoundError("Invoice not found")
         if (x.source, b.source) != ("xero", "bize"):
-            raise OverlapError("Choose one Xero invoice and one Biz-E invoice.")
+            raise OverlapError("Choose one Xero invoice and one biz-e invoice.")
         if any(i.invoice_type != "ACCREC" or i.status not in ISSUED for i in (x, b)):
             raise OverlapConflictError("Both must be approved or paid sales.", "not_a_sale")
         if _currency(x) != _currency(b):
@@ -655,7 +655,7 @@ class SaleOverlapService:
             if self._tied(org_id, [document]):
                 raise OverlapConflictError(
                     "The Xero sale has a customer return, or was sold at an outing, so its stock can't be put back. "
-                    "Void the Biz-E invoice instead.",
+                    "Void the biz-e invoice instead.",
                     "stock_tied",
                 )
             if not self._lock_stock(org_id, document):
@@ -980,7 +980,7 @@ def credit_copies(db: Session, org_id: UUID) -> dict[UUID, UUID]:
 
 
 def sale_keys(db: Session, org_id: UUID, keys) -> list[str]:
-    """These invoices' sale keys, and for a held Xero invoice the Biz-E sale's instead: the stock a credit or
+    """These invoices' sale keys, and for a held Xero invoice the biz-e sale's instead: the stock a credit or
     a return is about went out on that one."""
     keys = [str(key) for key in keys or []]
     if not keys:

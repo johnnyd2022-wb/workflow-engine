@@ -55,7 +55,7 @@ class HubMember(Base):
 
 
 class HubPlatformAdmin(Base):
-    """A Biz-e staff user who manages groups, stories and moderation across Hub.
+    """A biz-e staff user who manages groups, stories and moderation across Hub.
 
     Granted only by the CLI (``workflow hub grant-admin``). No row exists by default.
     """

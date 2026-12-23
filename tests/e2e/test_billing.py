@@ -13,7 +13,7 @@ pytestmark = pytest.mark.e2e
 
 @pytest.fixture
 def biller(app_url, monkeypatch):
-    """Biz-E's own organisation, and a way to give a customer invoices from it."""
+    """biz-e's own organisation, and a way to give a customer invoices from it."""
     from app.core.db import db_session
     from app.features.billing import issue, service
     from app.features.crm.models.sales_invoice import SalesInvoiceSettings
@@ -26,10 +26,10 @@ def biller(app_url, monkeypatch):
     session.add(
         SalesInvoiceSettings(
             org_id=issuer_id,
-            legal_name="Biz-E Limited",
+            legal_name="biz-e Limited",
             gst_registered=True,
             gst_number="123-456-789",
-            payment_instructions="Bank account 12-3456-7890123-00\nBiz-E Limited",
+            payment_instructions="Bank account 12-3456-7890123-00\nbiz-e Limited",
             number_prefix="BZE-",
         )
     )

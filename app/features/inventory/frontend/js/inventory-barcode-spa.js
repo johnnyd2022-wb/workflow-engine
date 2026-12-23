@@ -336,7 +336,7 @@
         watch: [qtyInput, unitSel, nameInput, packField.input],
         labelClass: 'spa-field-label',
         inputClass: 'spa-inp',
-        hint: 'What this delivery cost. Lets Biz-E cost every batch made from it.',
+        hint: 'What this delivery cost. Lets biz-e cost every batch made from it.',
       });
       costField.attached = true;
       refreshCostHint = function () { if (costField.refresh) costField.refresh(); };

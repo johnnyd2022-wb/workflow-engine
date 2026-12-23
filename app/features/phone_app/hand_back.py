@@ -1,7 +1,7 @@
 """Finish a Google or Xero sign-in inside the phone app that started it.
 
 Google won't sign anyone in inside an app's embedded browser, so the phone app opens Google and Xero
-in the phone's own browser. They come back to a Biz-E address in that browser, which has no session:
+in the phone's own browser. They come back to a biz-e address in that browser, which has no session:
 the state, nonce and PKCE verifier are in the app's. So the app's flows mark their OAuth ``state``,
 and the browser answers a marked return with a page that opens the same address in the app, where the
 ordinary callback route checks everything as usual.

@@ -91,7 +91,7 @@ window.CRMAPI = (function () {
     return request(`/customers${qs ? '?' + qs : ''}`);
   }
   async function getCustomer(id) { return request(`/customers/${id}`); }
-  // Contacts created and edited in Biz-E, and their sync to Xero.
+  // Contacts created and edited in biz-e, and their sync to Xero.
   async function createCustomer(data) { return request('/customers', { method: 'POST', body: data }); }
   async function importCustomers(text, format, commit = false) {
     return request('/customers/import', { method: 'POST', body: { text, format, commit } });
@@ -134,7 +134,7 @@ window.CRMAPI = (function () {
       method: 'POST', body: data, headers: { 'Idempotency-Key': idempotencyKey },
     });
   }
-  // ── Biz-E invoices, and where new ones are issued ─────────────
+  // ── biz-e invoices, and where new ones are issued ─────────────
   async function searchInvoices(params = {}) {
     const qs = new URLSearchParams(params).toString();
     return request(`/invoices/search${qs ? '?' + qs : ''}`);
@@ -148,7 +148,7 @@ window.CRMAPI = (function () {
   async function invoiceAction(invoiceId, action, data, idempotencyKey) {
     return request(`/invoices/${invoiceId}/${action}`, { method: 'POST', body: data || {}, headers: { 'Idempotency-Key': idempotencyKey } });
   }
-  // Credit notes against a Biz-E invoice. action: 'approve' or 'void'
+  // Credit notes against a biz-e invoice. action: 'approve' or 'void'
   async function getInvoiceCreditNotes(invoiceId) { return request(`/invoices/${invoiceId}/credit-notes`); }
   async function createCreditNote(invoiceId, data, idempotencyKey) {
     return request(`/invoices/${invoiceId}/credit-notes`, { method: 'POST', body: data, headers: { 'Idempotency-Key': idempotencyKey } });
@@ -178,7 +178,7 @@ window.CRMAPI = (function () {
     return `/api/crm/invoices/${encodeURIComponent(invoiceId)}/pdf${qs}`;
   }
 
-  // ── Invoice details (who Biz-E invoices are from) ─────────────
+  // ── Invoice details (who biz-e invoices are from) ─────────────
   async function getInvoiceSettings() { return request('/invoice-settings'); }
   async function updateInvoiceSettings(data) { return request('/invoice-settings', { method: 'PUT', body: data }); }
   // The logo goes as multipart: request() leaves the Content-Type to the browser for FormData.

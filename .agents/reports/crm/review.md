@@ -19,7 +19,7 @@ previous review: 2026-08-15 (in git history; its open finding 4 is carried below
 
 ## Scope
 The `crm` slice: `/crm/*` pages, `/api/crm/*`, `app/features/crm/`. Asked for by the founder
-("review all of CRM for bugs") after customers became creatable in Biz-E and synced to Xero,
+("review all of CRM for bugs") after customers became creatable in biz-e and synced to Xero,
 postal/street address editing (!527), and invoicing/Xero sync changes. `depended on by:
 dashboard` (flag check only). MR !538 (customers list `newCustomer.form.address.line1`) is
 open and unmerged; this review does not touch that fix. Its `customers.js` change and this
@@ -136,13 +136,13 @@ the page showed "HTTP 500".
 **Fix**: `api_routes._xero_failure`: expired → 401 `action: reconnect_xero`; Xero refusal
 → 400 with Xero's message; unreachable → 502 with a message; logged as
 `crm_xero_call_refused` / `crm_xero_call_failed`. Exceptions that are not Xero or network
-errors still raise (a Biz-E bug stays a 500).
+errors still raise (a biz-e bug stays a 500).
 **Tests**: `tests/test_crm.py::TestXeroFailuresOnInvoiceRoutes` (3)
 
 ### F4 [FIXED] An edit after a failed send left Xero without the earlier edit, then the pull undid it
 `ContactSyncService.update_contact` sent only the fields of the current edit. After a failed
 send (Xero down, not connected), the next successful edit sent its own field and marked the
-contact `synced`. The pull then overwrote the earlier edit with Xero's old value. A Biz-E
+contact `synced`. The pull then overwrote the earlier edit with Xero's old value. A biz-e
 contact never yet in Xero was created there from that one edit: name plus one field, no
 email or address.
 **Fix**: when Xero is behind (no Xero id yet, or `xero_push_status` pending/failed), the edit
@@ -158,8 +158,8 @@ user id exists. An unknown id hit the foreign key and answered 500.
 **Fix**: CRM tasks use the same check (400, `access_denied` logged).
 **Tests**: `tests/test_crm.py::TestCRMTaskAssignee` (3 + control)
 
-### F6 [FIXED] "Active" on the customers list hid every customer made in Biz-E
-Biz-E contacts have no Xero `contact_status` until Xero sends one, and the filter compared
+### F6 [FIXED] "Active" on the customers list hid every customer made in biz-e
+biz-e contacts have no Xero `contact_status` until Xero sends one, and the filter compared
 the column directly, so NULL never matched. `list_customers_for_org` already treated NULL
 as ACTIVE.
 **Fix**: the filter does the same (`coalesce(contact_status, 'ACTIVE')`).
@@ -216,8 +216,8 @@ written after the main-swap run above; each was seen failing before its template
   `_serialise_task`, and `Session.get()` in sales traceability. Safe on every audited HTTP
   path (tenant context active, ids from scoped parents). Worth an explicit `org_id`
   predicate when that code is next touched. No behaviour change to test.
-- **O4 — Needs a product decision: edits to a Biz-E contact with Xero sync turned off are
-  overwritten by the next pull once it has been in Xero.** Turning sync off stops Biz-E
+- **O4 — Needs a product decision: edits to a biz-e contact with Xero sync turned off are
+  overwritten by the next pull once it has been in Xero.** Turning sync off stops biz-e
   sending edits, but the pull still writes Xero's copy over the contact, because its push
   status stays `synced`. Should "sync off" also stop the pull from changing that contact's
   details, or should the toggle not be offered once a contact is in Xero?

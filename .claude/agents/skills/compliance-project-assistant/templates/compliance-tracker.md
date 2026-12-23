@@ -35,4 +35,4 @@ gantt
 - {{risk}} — _mitigation_
 
 ## Handoffs
-- Timeline → **Project Manager**. Ongoing records → **Biz-E**. Verification/signature → founder.
+- Timeline → **Project Manager**. Ongoing records → **biz-e**. Verification/signature → founder.

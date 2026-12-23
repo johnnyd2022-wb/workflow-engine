@@ -1,6 +1,6 @@
 ---
 topic: "overview"
-title: "How Biz-E models a producer's work"
+title: "How biz-e models a producer's work"
 domain: "overview"
 summary: "The whole model in one page: stock as lots, workflows and batches, the recorded trail, sales, compliance and cost, and the rules for answering."
 related_topics:
@@ -15,9 +15,9 @@ related_topics:
 related_operations: []
 features: []
 ---
-# How Biz-E models a producer's work
+# How biz-e models a producer's work
 
-Biz-E records what a producer buys, makes and sells, and keeps one recorded trail through all of it.
+biz-e records what a producer buys, makes and sells, and keeps one recorded trail through all of it.
 
 - **Stock is lots.** Each delivery, batch output or hand-entered quantity is a lot: a name, a quantity in a unit, and where it came from. A lot is raw material, work in progress or final product.
 - **Workflows are steps.** A workflow is a reusable list of steps with named inputs and outputs. Running it makes a batch (the app's word is execution). Completing a step takes the input lots out of stock and creates the output lots.
@@ -30,7 +30,7 @@ Biz-E records what a producer buys, makes and sells, and keeps one recorded trai
 ## Rules for answering
 
 1. **On hand is not available.** A lot's quantity is what is recorded as there. Holds, ready dates, expiry and commitments decide what can be used. Never assume that all physically present stock is usable.
-2. **Prefer Biz-E's own calculations.** Ready dates, costs, excise, stock cover and traces are computed by the app. Quote them and their status. Do not redo the arithmetic.
+2. **Prefer biz-e's own calculations.** Ready dates, costs, excise, stock cover and traces are computed by the app. Quote them and their status. Do not redo the arithmetic.
 3. **Say what is missing.** Unknown, partial and estimated figures carry a status. Report the status with the number.
 4. **Everything is limited to what this person may see and what this organisation has switched on.** "Not found" can mean not permitted or not enabled. Do not guess around it.
 5. **Quantities and money are decimal strings or numbers as returned.** Keep the unit with the quantity.

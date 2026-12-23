@@ -57,7 +57,7 @@ The founder asked for a standalone service so that no Xero work ever uses app th
   Add it to `docker-compose` for local, and to `run_test.sh` and `run_prod.sh` with the same optional-start
   pattern as be-cache. A failed start never fails a deploy.
 - **Rules that apply:**
-  - IDs, not names ([[feedback-ids-not-names]]): match Xero entities to Biz-e by stored Xero ids and FKs, never by
+  - IDs, not names ([[feedback-ids-not-names]]): match Xero entities to biz-e by stored Xero ids and FKs, never by
     names.
   - Private test DBs only.
   - No production data touched by tests.

@@ -1,6 +1,6 @@
-# Biz-E — Sales Pipeline
+# biz-e — Sales Pipeline
 
-Source of truth for Biz-E SaaS sales. Maintained via **Sales Manager**. Focus: demo → pilot
+Source of truth for biz-e SaaS sales. Maintained via **Sales Manager**. Focus: demo → pilot
 → paid. Ideal early adopters are regulated manufacturers feeling audit/spreadsheet pain.
 
 ## Target segments (from `context/audiences.md`)

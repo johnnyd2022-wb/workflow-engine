@@ -1,4 +1,4 @@
-"""The same sale in Xero and Biz-E counts once (SALES-NX-OVERLAP, spec sales_without_xero AC19)."""
+"""The same sale in Xero and biz-e counts once (SALES-NX-OVERLAP, spec sales_without_xero AC19)."""
 
 from __future__ import annotations
 
@@ -66,7 +66,7 @@ def xero(db, shop, monkeypatch):
 
 @pytest.fixture
 def sold(db, shop):
-    """3 of 25 sold to Corner Store in Biz-E for $34.50."""
+    """3 of 25 sold to Corner Store in biz-e for $34.50."""
     return _approve(shop, _draft(shop)["id"])
 
 
@@ -360,7 +360,7 @@ def test_a_total_that_changes_in_xero_after_the_decision_asks_again(db, shop, xe
     _xero_total(xero, imported, 13)
     for full in (True, False):
         sync(db, shop.org_id, full=full)
-        # Only the Biz-E sale counts until somebody decides again.
+        # Only the biz-e sale counts until somebody decides again.
         assert (_figures(db, shop.org_id)[0], _stock(db, shop)) == (SOLD, 22)
         body = _pairs(shop)
         (again,) = body["items"]
@@ -433,7 +433,7 @@ def test_editing_the_biz_e_sale_away_from_it_counts_both(db, shop, imported):
 
 
 def _xero_first(db, shop, xero):
-    """The sale is in Xero, counted and out of stock, before it is entered in Biz-E."""
+    """The sale is in Xero, counted and out of stock, before it is entered in biz-e."""
     remote = remote_contact("Corner Store")
     xero.contacts.append(remote)
     xero.invoices.append(remote_invoice(remote, [remote_line(CODE, 3)], invoice_number="INV-7"))
@@ -474,7 +474,7 @@ def test_a_xero_sale_with_a_return_is_suspected_but_says_both_count(db, shop, xe
     (pair,) = body["items"]
     assert (pair["held"], pair["stock_tied"]) == (False, True)
     assert (body["held"]["count"], body["held"]["counted_twice"]) == (0, 1)
-    assert _stock(db, shop) == 20  # 3 out and 1 back in Xero's sale, 3 out in Biz-E's
+    assert _stock(db, shop) == 20  # 3 out and 1 back in Xero's sale, 3 out in biz-e's
     resp = _decide(shop, pair["id"], True)
     assert (resp.status_code, resp.get_json()["code"]) == (409, "stock_tied")
     assert _stock(db, shop) == 20
@@ -560,7 +560,7 @@ def _syncing(shop):
 
 @pytest.mark.parametrize("returned", [False, True])
 def test_a_sync_that_holds_one_sale_and_undoes_another_locks_them_in_order(db, shop, xero, sold, returned):
-    """One Xero sale is voided and another now matches the Biz-E sale. A credit note return across both locks
+    """One Xero sale is voided and another now matches the biz-e sale. A credit note return across both locks
     their sale lines in id order; the sync must too, or each waits for the other."""
     remote = remote_contact("Corner Store")
     xero.contacts.append(remote)

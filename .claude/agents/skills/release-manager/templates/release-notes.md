@@ -1,4 +1,4 @@
-# Release {{version / date}} — Biz-E
+# Release {{version / date}} — biz-e
 
 ## Release readiness — {{GO / NO-GO}}
 | Check | Status | Notes |

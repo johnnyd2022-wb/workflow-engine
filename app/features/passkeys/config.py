@@ -19,7 +19,7 @@ from app.observability import get_logger
 
 logger = get_logger(__name__)
 
-DEFAULT_RP_NAME = "Biz-E"
+DEFAULT_RP_NAME = "biz-e"
 
 
 class PasskeyConfigError(ValueError):

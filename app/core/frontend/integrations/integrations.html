@@ -17,7 +17,7 @@
     <header class="workspace-header">
       <div>
         <h1>Integrations</h1>
-        <p class="workspace-caption">The accounting software Biz-E reads invoices and contacts from. Connect one; how sales are matched to batches is in Sales settings.</p>
+        <p class="workspace-caption">The accounting software biz-e reads invoices and contacts from. Connect one; how sales are matched to batches is in Sales settings.</p>
       </div>
     </header>
 
@@ -49,7 +49,7 @@
               <div class="ig-row" x-show="connected && tenantName"><dt>Organisation</dt><dd x-text="tenantName"></dd></div>
               <div class="ig-row" x-show="!connected && !reconnect && lastTenant"><dt>Last connected</dt><dd x-text="lastTenant"></dd></div>
               <div class="ig-row" x-show="connected && countsFrom"><dt>Sales count from</dt><dd><span x-text="dateWords(countsFrom)"></span> <button type="button" class="ig-link" @click="askDate()">Change</button></dd></div>
-              <div class="ig-row" x-show="connected"><dt>In Biz-E</dt><dd x-text="countsWords"></dd></div>
+              <div class="ig-row" x-show="connected"><dt>In biz-e</dt><dd x-text="countsWords"></dd></div>
               <div class="ig-row" x-show="connected"><dt>Sync</dt><dd><template x-if="connected">{% include "crm/_xero_sync.html" %}</template></dd></div>
             </dl>
             <p class="ig-note" x-show="reconnect" x-cloak>Xero's permission has run out. Connect again to carry on syncing; nothing already synced is lost.</p>
@@ -84,7 +84,7 @@
     <dialog class="ig-dialog" x-ref="disconnect" aria-labelledby="ig-disconnect-title">
       <div class="ig-dialog__body">
         <h2 id="ig-disconnect-title">Disconnect Xero?</h2>
-        <p>Sales stops receiving new invoices, payments and contacts. Everything already here stays: customers, sales, batches and stock. New invoices are issued in Biz-E until you connect again.</p>
+        <p>Sales stops receiving new invoices, payments and contacts. Everything already here stays: customers, sales, batches and stock. New invoices are issued in biz-e until you connect again.</p>
         <div class="ig-dialog__actions">
           <button type="button" class="workspace-button" @click="$refs.disconnect.close()">Cancel</button>
           <button type="button" class="workspace-button ig-danger" @click="doDisconnect()" :disabled="disconnecting === true" x-text="disconnecting ? 'Disconnecting…' : 'Disconnect'"></button>

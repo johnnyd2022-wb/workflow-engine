@@ -644,7 +644,7 @@ function crmCustomerDetail(contactId) {
       this.applyInvoiceDueDateDefault(false);
     },
 
-    // The shared sheet asks where this invoice is issued (Biz-E or Xero) and shows the Biz-E form itself.
+    // The shared sheet asks where this invoice is issued (biz-e or Xero) and shows the biz-e form itself.
     // For Xero it answers with crm-invoice-in-xero, which opens the form below.
     newInvoice(typed = {}) {
       window.dispatchEvent(new CustomEvent('crm-invoice-new', {
@@ -660,7 +660,7 @@ function crmCustomerDetail(contactId) {
     invoiceStatus(inv) { return invoiceStatusWords(inv, invoiceToday()); },
     notCounted(inv) { return notCountedWords(inv); },
 
-    // A Biz-E invoice was saved, approved, paid, voided or deleted: the list and the figures above follow.
+    // A biz-e invoice was saved, approved, paid, voided or deleted: the list and the figures above follow.
     async afterInvoiceChange() {
       await Promise.all([this.loadInvoices(this.invoicePage || 1), this.loadAllTimeSales(), this.refreshRecentInvoices()]);
     },
@@ -943,7 +943,7 @@ function crmCustomerDetail(contactId) {
         }
         alert(e.message || 'Failed to create invoice.');
         if (e.body?.code === 'invoice_destination_changed') {
-          // Issued in Biz-E now: carry what was typed over to that form.
+          // Issued in biz-e now: carry what was typed over to that form.
           this.closeInvoiceModal();
           this.newInvoice({
             invoice_date: this.invoiceForm.invoice_date, due_date: this.invoiceForm.due_date,
@@ -1060,7 +1060,7 @@ function crmCustomerDetail(contactId) {
         const status = saved.xero_sync.push_status;
         if (!this.xeroSync.syncs) this.syncMessage = 'Saved.';
         else if (status === 'synced') this.syncMessage = 'Saved and sent to Xero.';
-        else this.syncMessage = 'Saved in Biz-E. Xero has not got these changes yet.';
+        else this.syncMessage = 'Saved in biz-e. Xero has not got these changes yet.';
       } catch (e) {
         this.confirming = false;
         this.editError = e.message || 'Could not save the details.';
@@ -1078,7 +1078,7 @@ function crmCustomerDetail(contactId) {
         Object.assign(this.customer, saved.customer);
         this.xeroSync = { ...this.xeroSync, ...saved.xero_sync };
         if (this.xeroSync.syncs && this.xeroSync.push_status === 'synced') this.syncMessage = 'Sent to Xero. Later edits follow when you save them.';
-        else if (!this.xeroSync.syncs && this.xeroSync.in_xero) this.syncMessage = 'Edits now stay in Biz-E. The customer is not removed from Xero.';
+        else if (!this.xeroSync.syncs && this.xeroSync.in_xero) this.syncMessage = 'Edits now stay in biz-e. The customer is not removed from Xero.';
       } catch (e) {
         this.error = e.message || 'Could not change the Xero setting.';
       } finally {

@@ -1,4 +1,4 @@
-DejaVu Sans (DejaVuSans.ttf, DejaVuSans-Bold.ttf), used to draw Biz-E invoice PDFs (SALES-NX-PRINT)
+DejaVu Sans (DejaVuSans.ttf, DejaVuSans-Bold.ttf), used to draw biz-e invoice PDFs (SALES-NX-PRINT)
 so that macrons (ā ē ī ō ū) and other non-ASCII letters print. Source: https://dejavu-fonts.github.io/
 Copied unmodified from Debian fonts-dejavu-core 2.37. Licence, as distributed:
 

@@ -3,7 +3,7 @@
 Sales settings (`/crm/configuration`) is where an admin decides:
 - how Xero invoices are matched to batches;
 - which Xero lines are which products;
-- whether customers created in Biz-E go to Xero;
+- whether customers created in biz-e go to Xero;
 - what the Sales overview shows.
 
 **What the page is for, in one sentence:** *what is Sales set to, and how do I change one thing without disturbing the rest?*
@@ -20,7 +20,7 @@ Observed in `00-before`, on main `bf069927`:
   - "Save Traceability Settings", "Save Task Settings" and "Save Revenue Settings" all call one function that sends every value.
   - So saving Tasks also saves a half-typed revenue target. *(Bug, fixed.)*
 - **One checkbox saves the moment it is ticked.**
-  - "Send customers created in Biz-E to Xero" saves as soon as it is ticked, and doing so sends waiting customers to Xero.
+  - "Send customers created in biz-e to Xero" saves as soon as it is ticked, and doing so sends waiting customers to Xero.
   - It is the only setting on the page that does that.
 - **The Xero card repeats Settings › Integrations.** Integrations redirected here whenever Sales was on, so Xero had no single home (fixed in !562).
 - **The mapping form takes the bottom third of the page**, open all the time, above the mappings it creates. The list itself is a row of badges with raw words such as "exact" and "active".
@@ -56,7 +56,7 @@ Read 25 October 2026. The research decides the structure only. The house style d
 | Gives up | Every input on show, so the page is long | A wide screen to work well; the bar can be missed on a phone | A click before any change |
 
 **What all three share:**
-- **The sections**, in this order: Xero, Product mappings, Matching sales to batches, Customers created in Biz-E, Revenue on the overview, Sales tasks.
+- **The sections**, in this order: Xero, Product mappings, Matching sales to batches, Customers created in biz-e, Revenue on the overview, Sales tasks.
 - **Plain words:**
   - "Automatically, oldest batch first", not "FIFO Auto-Match";
   - "Not seen lately", not "stale".

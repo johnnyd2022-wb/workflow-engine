@@ -43,7 +43,7 @@ Read 25 October 2026. The research decides the structure only. The house style d
 
 **Shared by all three:**
 - Status in words (Connected, Not connected, Needs reconnecting).
-- The organisation, the last sync, and contacts and invoices in Biz-E.
+- The organisation, the last sync, and contacts and invoices in biz-e.
 - **Sync now**, **Sales settings**, and **Disconnect**, which asks in the page.
 - A failed connection explained in words.
 

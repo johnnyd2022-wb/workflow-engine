@@ -1,15 +1,15 @@
 {# ACCOUNT-CLOSE: the close-account bottom sheet (Settings). Opened by [data-ac-open]; script: account-close.js. #}
 <dialog class="ac-sheet" data-ac-sheet aria-labelledby="ac-sheet-title">
   <form method="dialog" class="ac-sheet__form" data-ac-form novalidate>
-    <h2 id="ac-sheet-title" tabindex="-1" autofocus>Close your Biz-E account?</h2>
-    <p class="ac-sheet__lead">Download your records first. Biz-E will not keep a copy. You're responsible for keeping excise and tax records for as long as the law requires (usually 7 years).</p>
+    <h2 id="ac-sheet-title" tabindex="-1" autofocus>Close your biz-e account?</h2>
+    <p class="ac-sheet__lead">Download your records first. biz-e will not keep a copy. You're responsible for keeping excise and tax records for as long as the law requires (usually 7 years).</p>
     <a class="workspace-button ac-sheet__export" href="/api/core/export/records.zip" download hx-boost="false">Download records (.zip)</a>
 
     <div class="ac-sheet__section">
       <h3>What stops straight away</h3>
       <ul class="ac-list">
         <li>Sign-in for everyone in your business. Administrators can still sign in to reopen it.</li>
-        <li>Your Xero connection (Biz-E asks Xero to withdraw its access and deletes its copy).</li>
+        <li>Your Xero connection (biz-e asks Xero to withdraw its access and deletes its copy).</li>
         <li>AI assistants you've connected.</li>
         <li>Your customers' portal access, and any pending invitations.</li>
         <li>Your Hub profile and listings.</li>

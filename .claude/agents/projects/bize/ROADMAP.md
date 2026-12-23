@@ -1,6 +1,6 @@
-# Biz-E — Roadmap
+# biz-e — Roadmap
 
-Strategic product direction. Owned by the **Biz-E Product Manager** skill (PRDs and
+Strategic product direction. Owned by the **biz-e Product Manager** skill (PRDs and
 prioritisation via `skills/bize-product-manager/`); this file is the lightweight view.
 
 ## Now (⏸ paused — Q3 2026: founder evenings → Whistlebird liquor licence)

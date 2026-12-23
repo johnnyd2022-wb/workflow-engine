@@ -1,4 +1,4 @@
-"""Biz-E credit notes against what can change around them (!852 review, SALES-NX-CREDITS).
+"""biz-e credit notes against what can change around them (!852 review, SALES-NX-CREDITS).
 
 * a credit note and the goods returned against it never disagree, however void and return interleave;
 * the sale line a unit came back from is counted once, whether the return names the sale or the credit;

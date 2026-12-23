@@ -1,15 +1,15 @@
-# Public MCP server for Biz-E — plan
+# Public MCP server for biz-e — plan
 
 Status: **approved by the founder, 15 Nov 2026** (work board `MCP-PUBLIC`). Decisions in §10.
-Founder brief (14 Nov 2026): a public MCP for the app that wraps the user's existing Biz-E
+Founder brief (14 Nov 2026): a public MCP for the app that wraps the user's existing biz-e
 credentials, with access levels *read* and *read and write*; MVP is read only. It lives in this
 repo but has its own directory and entrypoint outside the main app, and the deploy scripts run
 it as its own container.
 
 ## 1. What it is, in one paragraph
 
-A producer connects Claude (or ChatGPT, Cursor, any MCP client) to Biz-E by pasting
-`https://mcp.biz-e.app/mcp`. The client sends them to the normal Biz-E sign-in page (password +
+A producer connects Claude (or ChatGPT, Cursor, any MCP client) to biz-e by pasting
+`https://mcp.biz-e.app/mcp`. The client sends them to the normal biz-e sign-in page (password +
 2FA, or Google), they pick an access level on a consent screen ("Read only" now; "Read and write"
 shown as coming later), and from then on the assistant can answer "what's my stock of orris
 root", "trace lot 2026-041", "what did batch 88 cost", "which compliance checks are overdue",
@@ -19,7 +19,7 @@ under Settings → Connected apps and can be revoked there.
 ## 2. Scope
 
 **MVP (this plan's build):**
-- OAuth 2.1 sign-in on existing Biz-E accounts (no new passwords, no API keys to copy).
+- OAuth 2.1 sign-in on existing biz-e accounts (no new passwords, no API keys to copy).
 - One access level live: **Read only**. "Read and write" exists in the data model and consent
   screen as disabled, so adding it later is a policy change, not a redesign.
 - ~12 read tools over data people already ask about (§6).
@@ -38,7 +38,7 @@ MCP client (Claude, ChatGPT…)
    ▼
 mcp.biz-e.app  ── bize_mcp container (new; stateless; no DB credentials)
    │  /.well-known/oauth-protected-resource → points at the app as authorization server
-   │  each tool = one call to an existing Biz-E JSON API route, same bearer token
+   │  each tool = one call to an existing biz-e JSON API route, same bearer token
    ▼
 app.biz-e.app  ── existing app container
       /oauth/*            new: authorization server (authlib), consent screen, token endpoint
@@ -62,7 +62,7 @@ the bearer path, both in one place.
 
 ### Decision B: the app is the authorization server; the MCP server is only a resource server
 
-"Wrap the existing user credentials" = the person signs in on the real Biz-E login (password +
+"Wrap the existing user credentials" = the person signs in on the real biz-e login (password +
 TOTP, Google sign-in, trusted devices, rate limits, the 2FA policy all apply unchanged) and the
 app issues a token bound to that user, their org and the chosen access level. `authlib` is
 already a dependency (Google sign-in) and has a Flask OAuth 2.0 server.
@@ -135,7 +135,7 @@ scripts/run_mcp.sh            build + run the container, test|prod (modelled on 
 ## 6. MVP tools: three layers, three tools (revised 16 Nov 2026, founder)
 
 Replaced the per-route tool list with the founder's design: business knowledge (layer 1), an
-OpenAPI catalogue with `x-bize` metadata (layer 2) and Biz-E's own calculations exposed as
+OpenAPI catalogue with `x-bize` metadata (layer 2) and biz-e's own calculations exposed as
 operations (layer 3). The model gets three tools, `discover`, `docs` and `execute`, and works as
 discover → docs → execute → explain. `execute` is a declarative list of up to five
 allowlisted GET calls with references and projections, not model-written code (Code Mode's

@@ -8,10 +8,10 @@ url_prefix: /crm, /api/crm, /crm/xero
 ## Description
 Customer relationship + invoicing integration layered on top of Xero. Every Xero contact,
 invoice and payment term is pulled in by OAuth2 sync from a connected Xero organisation.
-Since 2026-10-16 customers can also be created in Biz-E: they stay in Biz-E unless their own
+Since 2026-10-16 customers can also be created in biz-e: they stay in biz-e unless their own
 "sync to Xero" choice, or the Sales default (`sync_contacts_to_xero` on the CRM config), sends
 them to Xero; edits to any customer that is in Xero are sent back after an on-screen warning
-listing the changes (see "Contacts created in Biz-E" below). On top of the synced Xero data it adds app-native CRM objects (notes,
+listing the changes (see "Contacts created in biz-e" below). On top of the synced Xero data it adds app-native CRM objects (notes,
 tasks, product-to-Xero-description mappings, a sales-traceability matching config) and
 sales analytics (monthly revenue, customer/product rankings, churn risk).
 
@@ -20,7 +20,7 @@ blueprint's registration (`app_factory.py:112`), not a per-route check. ASSUMPTI
 the flag gate is structural (blueprint never registered when off), no individual route
 needs its own flag check, and none has one.
 
-## Contacts created in Biz-E (2026-10-16)
+## Contacts created in biz-e (2026-10-16)
 - `xero_contacts.source` is `xero` or `bize`; a `bize` contact has no Xero id until it is sent
   (a check constraint keeps the Xero id required for `xero` rows).
 - `sync_to_xero` on the contact (true, false, or null to follow the Sales default) decides
@@ -30,7 +30,7 @@ needs its own flag check, and none has one.
   default phone, and the postal (POBOX) and street addresses) — unless Xero is behind on more
   than this edit (never had the contact, or the last send failed or never finished): then the
   edit sends every field, so the pull cannot undo what Xero missed (review 2026-10-18). A changed address is sent
-  with both types Biz-E holds and every part, including lines 3 and 4 and "attention to",
+  with both types biz-e holds and every part, including lines 3 and 4 and "attention to",
   which the pull now stores, so an edit never blanks what the page does not show. The local save commits first; a failed send is recorded on the contact
   (`xero_push_status=failed`, reason) with a retry, and the Xero pull leaves those fields
   alone until a send succeeds. The pull links a `bize` contact also made in Xero by hand by
@@ -93,7 +93,7 @@ the mechanism tenant isolation actually relies on here).
 ### Customers (`routes/api_routes.py`)
 - `GET /api/crm/customers` — paginated, searchable (`q`), filterable (`status`), sortable
   list, org-scoped. `page_size` clamped to [1, 100]. A contact with no Xero status (made in
-  Biz-E, not yet pulled back) counts as `ACTIVE` for the status filter.
+  biz-e, not yet pulled back) counts as `ACTIVE` for the status filter.
 - `GET /api/crm/customers/<id>` — single customer with recent invoices (last 5), notes,
   tasks, and all org product mappings. 404 `Customer not found` if the id doesn't resolve
   in this org (including a different org's real id — cross-tenant read must 404, not leak).
@@ -118,7 +118,7 @@ the mechanism tenant isolation actually relies on here).
   retry after a 5xx cannot make a second invoice. The client's `Idempotency-Key` header is
   required (400 `idempotency_key_required` before any routing or write, !848 review): a
   keyless retry after a lost Xero reply can't be recognised as a retry, so it could have been
-  issued in Biz-E as a second invoice. The invoice sheet sends one key per opened sheet.
+  issued in biz-e as a second invoice. The invoice sheet sends one key per opened sheet.
 - All three Xero-calling invoice routes (create, pdf, view-url): an expired Xero
   connection → 401 with `action: reconnect_xero`; a Xero refusal → 400 with Xero's message;
   Xero unreachable → 502 with a message. A non-Xero exception stays a 500.

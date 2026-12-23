@@ -6,7 +6,7 @@ mapping to 1 (a new single-bottle product, or a correction going forward), a re-
 invoice used to re-match the line at the new size: 10 bottles went back into the batch that the
 customer still has. A line's sale lines now record the size they were matched at, so a re-sync
 whose Xero quantity hasn't changed leaves them be. A real change of the line's quantity in Xero is
-a fresh match of that line, at the mapping's size now (as a Biz-E invoice edit is, !852).
+a fresh match of that line, at the mapping's size now (as a biz-e invoice edit is, !852).
 """
 
 from decimal import Decimal

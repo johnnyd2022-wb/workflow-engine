@@ -389,7 +389,7 @@ def test_sale_nodes_carry_presold_and_review_status(world):
 
 @pytest.fixture
 def draft_invoice(world, monkeypatch):
-    """A draft invoice, as Biz-E creates them. Biz-E never authorises one (founder, 2026-12-08):
+    """A draft invoice, as biz-e creates them. biz-e never authorises one (founder, 2026-12-08):
     someone approves it in Xero, and the next sync brings it in. The stubbed sync does what the real
     one does: take Xero's status for the invoice, then reconcile every invoice against stock
     (XeroSyncService._sync_invoices)."""

@@ -1,4 +1,4 @@
-/* The Invoices page: every sales invoice, from Biz-E and Xero. The invoice itself opens in js/invoice-sheet.js. */
+/* The Invoices page: every sales invoice, from biz-e and Xero. The invoice itself opens in js/invoice-sheet.js. */
 function crmInvoices() {
   let turn = 0;
   let timer = null;

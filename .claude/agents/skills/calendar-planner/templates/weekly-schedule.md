@@ -15,13 +15,13 @@ _{{state the real availability — don't assume the default pattern}}._
 | Tue | {{distillery night?}} | {{Whistlebird task}} | |
 | Wed | {{off?}} | {{—}} | |
 | Thu | {{distillery night?}} | {{Whistlebird task}} | |
-| Fri | {{eve — Biz-E?}} | {{deep work}} | high |
-| Sat | {{Biz-E?}} | {{build}} | |
+| Fri | {{eve — biz-e?}} | {{deep work}} | high |
+| Sat | {{biz-e?}} | {{build}} | |
 | Sun | {{~1h?}} | {{plan/admin}} | low |
 
 ## Follow-ups placed (specific days)
 - [ ] {{Whistlebird reorder nudge}} — {{day}}
-- [ ] {{Biz-E demo follow-up}} — {{day}}
+- [ ] {{biz-e demo follow-up}} — {{day}}
 
 ## Deep-work protected
 - {{window}} → {{what}}

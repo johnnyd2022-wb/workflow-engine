@@ -61,7 +61,7 @@ awards, wholesale relationships, and store presence — not idea-stage.
   with ethanol/vodka then to bottling ABV → ~**78 × 700 ml** commercial bottles.
 - Scale-up interest: to **10 L input @ 20% ABV**; considering a less-concentrated 3:1
   version; wants more vibrant, sweet, aromatic flavour expression.
-- Repeatable production, inventory, and compliance records belong in **Biz-E**, not here.
+- Repeatable production, inventory, and compliance records belong in **biz-e**, not here.
 
 ## What the business needs help with
 

@@ -23,7 +23,7 @@ Settings are per workflow, for example whether input lots are auto-selected firs
 ## How the records relate
 
 - A workflow has many steps (production.steps). Running it creates a **batch**, which the API calls an execution (production.batches).
-- Every change to a workflow or its steps writes an immutable version snapshot. That is how Biz-E answers "what procedure was being followed when this batch ran".
+- Every change to a workflow or its steps writes an immutable version snapshot. That is how biz-e answers "what procedure was being followed when this batch ran".
 - A made lot points at the workflow output that made it (`source_output_id`), so a product is identified by its output, not only by its name.
 - A workflow cannot be deleted once it has batches, and deleting one needs an admin.
 - A draft workflow cannot be used to plan batches.

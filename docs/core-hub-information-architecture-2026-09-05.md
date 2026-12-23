@@ -43,7 +43,7 @@ live inventory (`/core/inventory/live`) and active batches (`/core/executions/li
    all tenant work runs in `tenant_scope(org.id)`. This preserves the global tenant filter
    and removes misleading `tenant_filter.no_context` warnings. `Whistlebird Ltd` is the
    disposable real-data validation fixture, not a product-specific frontend behaviour.
-5. Resolve the Dashboard mobile follow-up without concealing a signal. Biz-E currently
+5. Resolve the Dashboard mobile follow-up without concealing a signal. biz-e currently
    distinguishes only `ADMIN` and `MEMBER`, not named operating roles, and both roles need
    to see urgent system findings. Keep Dashboard metrics shared until a tenant-configured
    role/view model exists; use the Core landing page as the action-first workspace for
@@ -57,7 +57,7 @@ live inventory (`/core/inventory/live`) and active batches (`/core/executions/li
 - Do not add a fourth page or duplicate the existing live inventory/active-batch screens.
 - Do not make the default overview fetch full inventory or execution history.
 - Do not make dashboard or Core content tenant-specific: the information architecture and
-  accessibility contract apply uniformly to every Biz-E organisation. The Whistlebird
+  accessibility contract apply uniformly to every biz-e organisation. The Whistlebird
   fixture is used only to exercise a realistically populated organisation.
 - Keep the Whistlebird importer locked to its explicitly named disposable target. Its legacy
   source data must never be replayed into another customer organisation; its reusable

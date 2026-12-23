@@ -63,7 +63,7 @@ class SharedStore:
         except self._redis.RedisError as error:
             logger.warning("ratelimit_store_unavailable error=%s", type(error).__name__)
             raise ToolFailureError(
-                "Biz-E is briefly unavailable. Try again in a few seconds.",
+                "biz-e is briefly unavailable. Try again in a few seconds.",
                 kind="unavailable",
                 retry_after_seconds=UNAVAILABLE_RETRY_SECONDS,
             ) from None

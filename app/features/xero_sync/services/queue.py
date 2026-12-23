@@ -26,14 +26,14 @@ WEBHOOK_RECEIPT_PREFIX = "xero-webhook:"
 # What the page says about a run that didn't finish. Never the exception text: it can carry SQL or Xero data.
 ERROR_MESSAGES = {
     "reconnect_required": "Xero needs reconnecting. Reconnect it in Settings › Integrations.",
-    "rate_limited": "Xero asked Biz-E to slow down. The sync will carry on by itself shortly.",
+    "rate_limited": "Xero asked biz-e to slow down. The sync will carry on by itself shortly.",
     "partial": "The last Xero sync didn't bring everything in. The next sync will try again.",
     "failed": "The last Xero sync didn't finish. It will try again by itself.",
 }
 DISABLED_MESSAGE = "Xero sync is switched off on this server."
 HISTORICAL_MESSAGES = {
-    "reconnect_required": "Biz-E needs permission to read purchases. Reconnect Xero in Settings, then try again.",
-    "rate_limited": "Xero asked Biz-E to slow down. The purchases will load by themselves shortly.",
+    "reconnect_required": "biz-e needs permission to read purchases. Reconnect Xero in Settings, then try again.",
+    "rate_limited": "Xero asked biz-e to slow down. The purchases will load by themselves shortly.",
     "failed": "Loading purchases from Xero failed. Try again in a minute.",
 }
 

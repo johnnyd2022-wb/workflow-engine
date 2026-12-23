@@ -6,7 +6,7 @@ _Maintained by Marketing Director. Mirror the live version into
 ## Seasonal / event hooks to plan around
 - **Whistlebird:** Christmas & gifting, weddings/events season, Dry July (zero% concept),
   awards windows, new-release moments, cocktail seasons.
-- **Biz-E:** feature releases, compliance/audit-season angles, competitor-alternative
+- **biz-e:** feature releases, compliance/audit-season angles, competitor-alternative
   content, founder-credibility stories, distiller-community moments.
 
 ## Calendar
@@ -20,7 +20,7 @@ _Status: planned · briefed · in-production · scheduled · published._
 
 ## This week's focus
 - Whistlebird: {{1–2 items}}
-- Biz-E: {{1–2 items}}
+- biz-e: {{1–2 items}}
 
 ## Handoffs
 - Briefed items → **Content Producer**.

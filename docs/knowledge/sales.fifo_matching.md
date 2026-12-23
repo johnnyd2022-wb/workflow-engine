@@ -18,7 +18,7 @@ features:
 
 ## What it means
 
-For each mapped invoice line on an authorised or paid sale, Biz-E takes the quantity from `final_product` lots of that product and stores an **allocation**: invoice line, lot and quantity. The allocations are what the to-sale trace, cost of sales and excise use.
+For each mapped invoice line on an authorised or paid sale, biz-e takes the quantity from `final_product` lots of that product and stores an **allocation**: invoice line, lot and quantity. The allocations are what the to-sale trace, cost of sales and excise use.
 
 Lots are taken in this order: **label batch number** ascending (lots with no number last), then purchase date, then created time. It is not by expiry, and not by when the invoice was paid.
 

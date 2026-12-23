@@ -1,15 +1,15 @@
-"""The Xero sync never touches an invoice issued in Biz-E (founder decision 1, 2026-12-16).
+"""The Xero sync never touches an invoice issued in biz-e (founder decision 1, 2026-12-16).
 
 Every Xero sync path (full, incremental, webhook-triggered via the worker, and the full sync's
 missing-invoice cleanup) only reads, writes, deletes or re-matches ``source = 'xero'`` rows. Each test
 sets a trap that only the source filter stops, so removing that filter turns it red:
 
-- upsert: Xero returns an invoice whose InvoiceID is the Biz-E invoice's own key. Contrived (Xero ids
-  are UUIDs), but it is the one way to prove the upsert never finds a Biz-E row.
-- missing-invoice cleanup: the Biz-E row is given the connected tenant's id (the CHECK allows it), so
+- upsert: Xero returns an invoice whose InvoiceID is the biz-e invoice's own key. Contrived (Xero ids
+  are UUIDs), but it is the one way to prove the upsert never finds a biz-e row.
+- missing-invoice cleanup: the biz-e row is given the connected tenant's id (the CHECK allows it), so
   only ``source = 'xero'`` keeps it from being marked DELETED.
 - matching: the product's pack size changes after approval. A re-match would take more stock; the
-  sync's reconcile must leave Biz-E lines alone.
+  sync's reconcile must leave biz-e lines alone.
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ TENANT = str(uuid4())
 
 @pytest.fixture
 def approved(db, shop, monkeypatch):
-    """A Biz-E invoice approved with no Xero, then Xero connected and scripted. Traps set (see above)."""
+    """A biz-e invoice approved with no Xero, then Xero connected and scripted. Traps set (see above)."""
     invoice = _draft(shop, lines=[_line(shop, quantity=3)])
     resp = shop.client.post(f"/api/crm/invoices/{invoice['id']}/approve")
     assert resp.status_code == 200, resp.get_json()
@@ -94,7 +94,7 @@ def _connect(db, org_id):
 
 
 def _remote(invoice_id):
-    """What Xero might say about an invoice with this id: everything different from the Biz-E row."""
+    """What Xero might say about an invoice with this id: everything different from the biz-e row."""
     return SimpleNamespace(
         invoice_id=invoice_id,
         contact=None,
@@ -210,7 +210,7 @@ def test_a_webhook_triggered_sync_never_updates_or_rematches_a_biz_e_invoice(db,
 
 
 def test_a_users_rerun_of_matching_does_include_biz_e_invoices(db, shop, approved):
-    """The guard is the sync's only: "re-run matching" by a person re-matches Biz-E lines too (G8)."""
+    """The guard is the sync's only: "re-run matching" by a person re-matches biz-e lines too (G8)."""
     from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 
     SalesTraceabilityService(db).reconcile_org(shop.org_id)
@@ -219,7 +219,7 @@ def test_a_users_rerun_of_matching_does_include_biz_e_invoices(db, shop, approve
 
 
 def test_a_sync_never_confirms_a_biz_e_lines_overdue_review(db, shop, approved):
-    """Hybrid review (plan 1.1): a sync auto-confirms overdue pending matches, but only Xero's. A Biz-E
+    """Hybrid review (plan 1.1): a sync auto-confirms overdue pending matches, but only Xero's. A biz-e
     line waiting for review stays waiting for a person, however long overdue (cross-review !845)."""
     from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 
@@ -239,6 +239,6 @@ def test_a_sync_never_confirms_a_biz_e_lines_overdue_review(db, shop, approved):
     assert statuses() == {"pending_review"}
 
     XeroSyncService(db).incremental_sync(shop.org_id, triggered_by="test")
-    assert statuses() == {"pending_review"}, "the sync confirmed a Biz-E line's review"
+    assert statuses() == {"pending_review"}, "the sync confirmed a biz-e line's review"
     XeroSyncService(db).full_sync(shop.org_id, triggered_by="test")
     assert statuses() == {"pending_review"}

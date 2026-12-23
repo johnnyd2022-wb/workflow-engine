@@ -1,6 +1,6 @@
 # Returns, credit notes and duty
 
-How Biz-E handles goods that come back from a customer (go-live item GL-P01). It has one rule:
+How biz-e handles goods that come back from a customer (go-live item GL-P01). It has one rule:
 
 > **Money, goods and duty are three separate records.** A credit note doesn't prove stock came
 > back, and stock coming back doesn't prove Customs owes you duty. Each one is recorded on its
@@ -20,21 +20,21 @@ How Biz-E handles goods that come back from a customer (go-live item GL-P01). It
    *Did stock come back?*
 2. Enter how many came back, choose **Fine: back into stock**, the date received and **where it
    was received** (bond or a duty-paid area such as the shop), then press **Record return**.
-3. Received where the batch is, the goods go back into the batch the sale came from (Biz-E finds
-   the sale line on the credited invoice). Received anywhere else, or when Biz-E can't tell the
+3. Received where the batch is, the goods go back into the batch the sale came from (biz-e finds
+   the sale line on the credited invoice). Received anywhere else, or when biz-e can't tell the
    batch, they become a new lot at that place, carrying the batch number so the trace reads through.
 4. If they were received into the licensed area (bond), the excise draft for that month lists them
    as a possible credit. That's decided by where they were *received*, not where the lot is moved
    later. Decide with Customs whether to claim it.
 
 The return goes on the customer the credit note is for in Xero (its ContactID), or the customer on
-the credited invoice. Biz-E never matches a customer by name: when Xero hasn't told it which customer
+the credited invoice. biz-e never matches a customer by name: when Xero hasn't told it which customer
 (an older credit note, or a customer not synced yet), the line shows a **Customer** list and asks you
 to choose. Two customers with the same name are told apart by email and Xero status. If the credit
 note and sale identify different customers, check the records in Xero before recording the return.
 
 From a customer's page you can do the same without a credit note: open the invoice, press **Record a
-return**, pick the product (Biz-E shows how many of each sale line can still come back) and save.
+return**, pick the product (biz-e shows how many of each sale line can still come back) and save.
 The customer's **Returns** list shows every return and what happened to it.
 
 **Damaged goods**
@@ -56,7 +56,7 @@ an admin releases the hold with a note. If you write them off, record the lot as
 Record each part separately: say 2 of 3 back now and 1 later. The line stays on the list until
 what came back covers the credited quantity, or someone records **Credit only** for the rest
 (after a partial return that means "no more goods are coming"; the record keeps how many did come
-back). Biz-E refuses to record more back than was credited, or more than was sold on a sale line.
+back). biz-e refuses to record more back than was credited, or more than was sold on a sale line.
 
 **Voided or deleted invoice**
 
@@ -86,5 +86,5 @@ all, the API takes a return with just a product name (`POST /api/crm/returns` wi
 - **The duty:** the excise draft's possible-credit lines read "Customer return: <product>
   (<condition>)".
 
-This describes how Biz-E records returns. It isn't tax advice: check duty refunds and drawback
+This describes how biz-e records returns. It isn't tax advice: check duty refunds and drawback
 with NZ Customs.

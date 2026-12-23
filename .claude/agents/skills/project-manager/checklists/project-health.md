@@ -15,7 +15,7 @@ Run at each project review. A project is "healthy" only if all boxes hold.
 - [ ] Blockers are surfaced (not waiting for the weekly update).
 
 ## Boundaries & handoffs
-- [ ] Still genuinely a *project* (change), not repeatable operations → else recommend Biz-E.
+- [ ] Still genuinely a *project* (change), not repeatable operations → else recommend biz-e.
 - [ ] Customer-visible value? → marketing brief to Marketing Director + note to Sales Manager.
 
 ## Report

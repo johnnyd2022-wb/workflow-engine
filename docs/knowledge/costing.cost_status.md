@@ -25,7 +25,7 @@ features:
 
 ## What it means
 
-Biz-E costs each lot by tracing it back through production to purchase prices. Costs are **computed when read**, never stored, so a late price or a changed setting shows on the next read.
+biz-e costs each lot by tracing it back through production to purchase prices. Costs are **computed when read**, never stored, so a late price or a changed setting shows on the next read.
 
 Each cost has a `status`, worst last:
 

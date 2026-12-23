@@ -2,7 +2,7 @@
 
 Roadmap **8.1b — Xero purchases in** (spec `.agents/specs/live-cogs.md`, "8.1b build contract"). Stacked on !689 (8.1a); targets `feat/live-cogs` and retargets to `main` when !689 merges.
 
-Biz-E now pulls the org's spending from Xero and classifies every line, ready for 8.1c to record it into stock. Nothing is shown to users yet and nothing is linked to stock.
+biz-e now pulls the org's spending from Xero and classifies every line, ready for 8.1c to record it into stock. Nothing is shown to users yet and nothing is linked to stock.
 
 - **Chart of accounts** cached in `xero_accounts` with a default treatment per account (`stock`, `not_stock`, `duty`, `overhead`, by type and exact name keywords) and a person-set `treatment_override` that sync never touches.
 - **Spend and receive money** (`BankTransactions` of type `SPEND` / `RECEIVE`) stored as `purchase_documents` / `purchase_lines`: ex-GST, base currency, refunds negative. Only expense-account lines are stored. Missing amounts stay null, never $0.

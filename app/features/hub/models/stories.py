@@ -1,4 +1,4 @@
-"""Producer stories: written by Biz-e (platform admins), approved by the featured business."""
+"""Producer stories: written by biz-e (platform admins), approved by the featured business."""
 
 from sqlalchemy import CheckConstraint, Column, DateTime, String, Text
 from sqlalchemy.dialects.postgresql import JSONB, UUID

@@ -27,8 +27,8 @@ class SettingsError(Exception):
 
 
 SHARED_STORE_MESSAGE = (
-    "Assistants can't be switched on yet: this Biz-E server is missing a security setting that limits "
-    "how often an assistant can ask for data. Contact Biz-E support."
+    "Assistants can't be switched on yet: this biz-e server is missing a security setting that limits "
+    "how often an assistant can ask for data. Contact biz-e support."
 )
 
 

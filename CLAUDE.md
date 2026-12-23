@@ -245,6 +245,8 @@ session ends, a new sign-in included, records it (`tests/test_admin_sign_out_rev
 
 ### Frontend
 
+The name is always written **biz-e**, lower case, even at the start of a sentence or heading (founder, 2026-12-23).
+
 Vanilla JS SPA — no React/Vue. HTML templates live alongside their feature blueprints (`app/core/frontend/`, `app/features/*/frontend/`). Shared JS/CSS is in `app/ui/shared/`.
 
 Settled UI decisions: the sidebar tabs are **Home / Production / Compliance / Sales / Hub / Settings**
@@ -358,7 +360,7 @@ Full details, ports, and RUM config reference: `docs/observability-local-dev.md`
 ## Founder operating workspace (`.claude/agents/`)
 
 `.claude/agents/` is a separate, unrelated workspace for running the founder's two
-businesses (Whistlebird, Biz-E) — project plans, marketing, sales, compliance — not part
+businesses (Whistlebird, biz-e) — project plans, marketing, sales, compliance — not part
 of this codebase's engineering surface. Its skills are registered as project-level Claude
 Code skills via symlinks in `.claude/skills/` (e.g. `/sales-manager`, `/business-operator`)
 so they're invocable from any session in this repo. See `.claude/agents/README.md` for

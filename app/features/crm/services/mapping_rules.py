@@ -1,6 +1,6 @@
 """How product mappings agree, clash and get suggested (spec sales_without_xero, SALES-NX-MAPPING).
 
-An organisation sets up its products and invoice items in Biz-E, and may add Xero later. Its Xero
+An organisation sets up its products and invoice items in biz-e, and may add Xero later. Its Xero
 lines then arrive with codes and words of their own. The rules here keep the two catalogues honest:
 
 - Two rules that match one Xero line and name the same product at the same pack size agree: the

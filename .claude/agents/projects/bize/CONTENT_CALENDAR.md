@@ -1,4 +1,4 @@
-# Biz-E — Content Calendar
+# biz-e — Content Calendar
 
 Live calendar. Maintained via **Marketing Director**; assets by **Content Producer**.
 Voice: `context/brand-bize.md` (direct, pain-led, founder-credible, no buzzwords).
@@ -18,5 +18,5 @@ _Status: planned · briefed · in-production · scheduled · published._
 - "Audit prep shouldn't take 20 hours" — the core pain post.
 - "Why we didn't build another rigid ERP" — positioning/education.
 - Xero integration announcement (when shipped).
-- Founder story: Biz-E came from running Whistlebird.
+- Founder story: biz-e came from running Whistlebird.
 - Trace-every-input-to-every-output explainer.

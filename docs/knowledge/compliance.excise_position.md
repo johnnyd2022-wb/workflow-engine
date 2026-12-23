@@ -43,4 +43,4 @@ Stock position and stocktake reconciliation tie the physical count to what was d
 - **The year's figure mixes lodged and estimated duty.** Report both parts.
 - **A threshold flag is not a decision.** It says what the choice of frequency allows.
 - **Estimates need complete setup.** With incomplete products the period estimate is empty, not zero.
-- **Remissions are for the owner to claim.** Biz-E lists them and claims nothing.
+- **Remissions are for the owner to claim.** biz-e lists them and claims nothing.

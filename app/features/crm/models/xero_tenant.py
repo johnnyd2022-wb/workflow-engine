@@ -1,4 +1,4 @@
-"""XeroTenant — tracks a connected Xero organisation per Biz-e org."""
+"""XeroTenant — tracks a connected Xero organisation per biz-e org."""
 
 import uuid
 

@@ -1,6 +1,6 @@
-"""SaleOverlap: one sale recorded in both Xero and Biz-E, or suspected to be (SALES-NX-OVERLAP).
+"""SaleOverlap: one sale recorded in both Xero and biz-e, or suspected to be (SALES-NX-OVERLAP).
 
-A pair names a Xero document and a Biz-E one: two invoices, or two credit notes. Whether the Xero document
+A pair names a Xero document and a biz-e one: two invoices, or two credit notes. Whether the Xero document
 counts is kept on the document itself (``xero_invoices.overlap``, ``xero_credit_notes.overlap``)."""
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-/* The review page for sales in both Xero and Biz-E (SALES-NX-OVERLAP): one card per pair, decide, undo, and
+/* The review page for sales in both Xero and biz-e (SALES-NX-OVERLAP): one card per pair, decide, undo, and
    link two invoices by hand. Uses the sheet helpers of customer-link.js. */
 (function () {
   const root = document.querySelector('[data-same-sales]');
@@ -41,7 +41,7 @@
     const doc = pair[source];
     const counts = source === 'bize' || !pair.held;
     return el('div', { class: `so-doc${counts ? '' : ' so-doc--held'}` },
-      el('div', { class: 'so-doc__source' }, el('span', {}, source === 'bize' ? 'Biz-E' : 'Xero'),
+      el('div', { class: 'so-doc__source' }, el('span', {}, source === 'bize' ? 'biz-e' : 'Xero'),
         el('span', { class: `so-tag${counts ? '' : ' so-tag--held'}` }, counts ? 'Counted' : 'Not counted')),
       el('div', { class: 'so-doc__number' }, doc.number || 'No number'),
       el('div', { class: 'so-doc__total' }, money(doc.total, doc.currency)),
@@ -54,14 +54,14 @@
     const what = pair.kind === 'invoice' ? 'sale' : 'credit';
     const amount = money(pair.xero.total, pair.xero.currency);
     if (pair.changed.length && pair.status === 'pending') {
-      const list = pair.changed.map(({ source, before, after }) => `the ${source === 'bize' ? 'Biz-E' : 'Xero'} total went from `
+      const list = pair.changed.map(({ source, before, after }) => `the ${source === 'bize' ? 'biz-e' : 'Xero'} total went from `
         + `${money(before, pair[source].currency)} to ${money(after, pair[source].currency)}`).join(' and ');
-      return `You said this was one ${what}. Since then ${list}. Only the Biz-E one counts until you decide again.`;
+      return `You said this was one ${what}. Since then ${list}. Only the biz-e one counts until you decide again.`;
     }
     if (pair.stock_tied && !pair.held && pair.status === 'pending') {
-      return 'Both count, because the Xero sale has a return or was sold at an outing. If they are one sale, void the Biz-E invoice.';
+      return 'Both count, because the Xero sale has a return or was sold at an outing. If they are one sale, void the biz-e invoice.';
     }
-    if (pair.status === 'duplicate') return `One ${what}. Only the Biz-E one counts.`;
+    if (pair.status === 'duplicate') return `One ${what}. Only the biz-e one counts.`;
     if (pair.status === 'distinct') return `Two ${what}s. Both count.`;
     return pair.kind === 'invoice'
       ? `If they are two sales, ${amount} is added to your sales and its stock is taken.`
@@ -84,7 +84,7 @@
           pair.against.map((reason) => el('span', { class: 'cl-reason cl-reason--against' }, reason)))),
       el('div', { class: 'so-docs' }, documentCard(pair, 'bize'), documentCard(pair, 'xero')),
       pair.paid_in_xero_only
-        ? el('p', { class: 'so-note' }, 'Xero says this is paid, and Biz-E doesn’t. If they are one sale, mark the Biz-E invoice as paid.') : null,
+        ? el('p', { class: 'so-note' }, 'Xero says this is paid, and biz-e doesn’t. If they are one sale, mark the biz-e invoice as paid.') : null,
       el('div', { class: 'so-actions' }, el('p', { class: 'so-note' }, explain(pair)), actions));
   }
 
@@ -93,7 +93,7 @@
       el('h2', {}, decided ? 'No decisions yet' : 'Nothing to decide'),
       el('p', { class: 'so-note' }, decided
         ? 'Pairs you decide on are listed here, and can be undone.'
-        : 'When a sale from Xero looks like one already in Biz-E, it appears here.'));
+        : 'When a sale from Xero looks like one already in biz-e, it appears here.'));
   }
 
   async function load() {
@@ -180,8 +180,8 @@
     });
     const pick = (source) => (id) => { chosen[source] = id; confirm.disabled = !(chosen.bize && chosen.xero); };
     confirm.disabled = true;
-    sheet.body.append(el('p', { class: 'cl-muted' }, 'Pick the same sale on each side. Only the Biz-E invoice will count.'), notice,
-      el('div', { class: 'so-picks' }, picker('bize', 'Biz-E invoices', pick('bize')), picker('xero', 'Xero invoices', pick('xero'))));
+    sheet.body.append(el('p', { class: 'cl-muted' }, 'Pick the same sale on each side. Only the biz-e invoice will count.'), notice,
+      el('div', { class: 'so-picks' }, picker('bize', 'biz-e invoices', pick('bize')), picker('xero', 'Xero invoices', pick('xero'))));
     sheet.foot.append(confirm);
   }
 

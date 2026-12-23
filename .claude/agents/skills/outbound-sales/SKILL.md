@@ -2,7 +2,7 @@
 name: outbound-sales
 description: >-
   Drafts first-touch cold outreach emails in Gmail for Whistlebird (new stockists,
-  distributors, hospitality) and Biz-E (manufacturer prospects). Pass in email addresses,
+  distributors, hospitality) and biz-e (manufacturer prospects). Pass in email addresses,
   names where known, and the topic or hook; it creates one tailored Gmail draft per
   contact in the founder's own voice (calibrated from sent mail). Drafts only — it NEVER
   sends. Email is usually the first touch point to get us in front of these contacts.
@@ -68,7 +68,7 @@ Also read `../sales-manager/objection-handling/` for the segment's top objection
 
 - **From the founder (required):** contact list — email address per contact; name,
   business name, and any context where we have them — plus the topic/hook to lead with
-  (e.g. "Green Gold launch", "intro + award mention", "Biz-E pilot").
+  (e.g. "Green Gold launch", "intro + award mention", "biz-e pilot").
 - Gmail (authenticated as **sales@whistlebird.co.nz**): `search_threads`, `get_thread`,
   `list_drafts`, `create_draft`.
 - Segment facts: `context/audiences.md`; product/pricing: `context/offers-pricing.md`;
@@ -89,7 +89,7 @@ Also read `../sales-manager/objection-handling/` for the segment's top objection
 2. For each address: search Gmail for history; drop or reroute any warm contacts.
 3. Check `SALES_PIPELINE.md` — skip anyone already being worked by **Sales Manager**.
 4. Calibrate voice from sent mail.
-5. Segment each contact (retail / distributor / hospitality / Biz-E prospect) and pick
+5. Segment each contact (retail / distributor / hospitality / biz-e prospect) and pick
    the register + likely objection from `audiences.md` and objection-handling notes.
 6. Draft each email: named greeting where we have a name ("Hi there" beats a wrong
    guess), the hook in the first line, one proof point max, one small ask, founder
@@ -106,7 +106,7 @@ Also read `../sales-manager/objection-handling/` for the segment's top objection
   beats generic flattery; if we have nothing true to say, say less.
 - Volume stays sustainable: cap drafting to what the founder can follow up
   (Whistlebird cadence ~4 new stores/week; check current goals in `founder.md`).
-- Whistlebird and Biz-E outreach never mix in one email or one contact list.
+- Whistlebird and biz-e outreach never mix in one email or one contact list.
 
 ## Escalation rules
 
@@ -131,7 +131,7 @@ Also read `../sales-manager/objection-handling/` for the segment's top objection
 - **Whistlebird:** founder passes 6 bottle-store emails + "lead with the Green Gold
   release" → 6 drafts, each mentioning the store where context exists, ask = drop in a
   sample bottle; log handed to CRM Updater with follow-ups set for next week.
-- **Biz-E:** 3 distillery contacts + "audit-prep pain" hook → 3 drafts opening on
+- **biz-e:** 3 distillery contacts + "audit-prep pain" hook → 3 drafts opening on
   20-hour audit prep, ask = 20-minute look at their process traced end to end.
 
 ## Handoffs

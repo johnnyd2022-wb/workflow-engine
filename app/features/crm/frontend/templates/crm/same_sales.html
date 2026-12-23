@@ -1,5 +1,5 @@
 {% extends "shared/base_spa.html" %}
-{% block title %}Sales in both Xero and Biz-E · Sales{% endblock %}
+{% block title %}Sales in both Xero and biz-e · Sales{% endblock %}
 {% block body_class %}crm-page{% endblock %}
 {% block content %}
 {% include "crm/_customer_link_sheet.html" %}
@@ -7,8 +7,8 @@
 <div class="max-content crm-root workspace-overview so-page" data-same-sales data-can-decide="{{ 'true' if can('sales.invoice.approve') else 'false' }}">
   <header class="workspace-header">
     <div>
-      <h1>Sales in both Xero and Biz-E</h1>
-      <p>These look like one sale entered twice. Until someone decides, only the Biz-E invoice counts.</p>
+      <h1>Sales in both Xero and biz-e</h1>
+      <p>These look like one sale entered twice. Until someone decides, only the biz-e invoice counts.</p>
     </div>
     {% if can('sales.invoice.approve') %}
     <div class="workspace-header__actions"><button type="button" class="workspace-button" data-link-sales>Link two invoices</button></div>

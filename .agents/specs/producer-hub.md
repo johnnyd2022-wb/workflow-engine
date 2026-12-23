@@ -9,7 +9,7 @@ board: wb area `HUB` (HUB-00, HUB-OFFERS, HUB-FEED, HUB-DM, HUB-GROUPS, HUB-EVEN
 
 ## Description
 
-Producer Hub is a private network for Biz-e producers and their employees. It helps members sell
+Producer Hub is a private network for biz-e producers and their employees. It helps members sell
 to each other (member offers), build relationships (newsfeed, DMs, groups, events) and raise
 awareness of their brands (producer stories). It is reached from a new main tab, **Hub**, in the
 left sidebar rail and the phone tab bar. It is the first surface in the app where people from
@@ -68,7 +68,7 @@ HUB-GROUPS, HUB-EVENTS, HUB-STORIES, HUB-SAFETY.
   ORM), never operational data. A flush hook also marks the member row inactive when those writes
   happen, as a belt. Departed members' posts stay but show as "Former member". Their own access is
   checked live on every request.
-- ASSUMPTION A7 (stories): stories are written by platform admins (Biz-e staff) about a featured
+- ASSUMPTION A7 (stories): stories are written by platform admins (biz-e staff) about a featured
   business. Media are embeds from an allow-list of hosts (YouTube, Vimeo, Spotify, Apple Podcasts,
   SoundCloud) rendered as sandboxed iframes; there are no uploads. A story can be published only
   after someone with `hub.manage` at the featured business approves it. `visibility=public` makes
@@ -80,7 +80,7 @@ HUB-GROUPS, HUB-EVENTS, HUB-STORIES, HUB-SAFETY.
   a timer for missed events or a disconnected stream (AC44). Notifications are in-app only; preferences choose which kinds are created. No email
   is sent (the brief forbids external comms, and there's no Hub email template yet).
 - ASSUMPTION A10 (checkout links): a checkout link must be `https://`, at most 500 characters, and is
-  shown with `rel="noopener noreferrer nofollow"`. No payment is handled in Biz-e.
+  shown with `rel="noopener noreferrer nofollow"`. No payment is handled in biz-e.
 - ASSUMPTION A11 (groups): platform admins create groups directly. Members propose groups, which
   stay `proposed` (invisible to others) until a platform admin approves or rejects them, and a
   member can have at most 3 open proposals. Any member may join an active group. Group posts show in

@@ -1,4 +1,4 @@
--- Biz-E development metrics store (database `bize_dev`, schema `metrics`).
+-- biz-e development metrics store (database `bize_dev`, schema `metrics`).
 --
 -- Replaces the append-only repo files that conflicted on every MR:
 --   .agents/metrics/runs.jsonl, .agents/metrics/outcomes.jsonl  -> skill_runs, skill_outcomes

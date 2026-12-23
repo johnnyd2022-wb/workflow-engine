@@ -1,7 +1,7 @@
 """Invoice items (spec .agents/specs/sales_without_xero.md, founder decision 5, SALES-NX-ITEMS).
 
 Set up under Sales settings: code unique per org, description, unit price, GST yes/no, optional
-product. Picked on a Biz-E invoice line, an item pre-fills it and the line keeps the link. An item
+product. Picked on a biz-e invoice line, an item pre-fills it and the line keeps the link. An item
 on an invoice is archived, never deleted. Every request goes through the real routes and access
 policy; stock moves through the real FIFO path; no Xero client is ever built.
 """
@@ -33,7 +33,7 @@ from tests.factories import OrganisationFactory
 from tests.product_outputs import link_product
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- fixture re-export
 
-# The Biz-E invoice suite's fixtures and helpers: an org with no Xero, a customer, two batches of gin
+# The biz-e invoice suite's fixtures and helpers: an org with no Xero, a customer, two batches of gin
 # and its product, invoice details set up, a signed-in admin.
 db = bize.db
 xero_calls = bize.xero_calls

@@ -15,7 +15,7 @@
   <header class="crm-page-header">
     <div>
       <h1 class="crm-page-title">Move to {{ 'this' if to_name in review.from_names else 'another' }} Xero organisation?</h1>
-      <p class="crm-page-subtitle"><span>Biz-E has been using <strong>{{ from_name }}</strong>. You're about to connect
+      <p class="crm-page-subtitle"><span>biz-e has been using <strong>{{ from_name }}</strong>. You're about to connect
         <strong>{{ to_name }}</strong>{% if to_name in review.from_names %}, a different organisation with the same name{% endif %}.</span></p>
     </div>
   </header>
@@ -31,9 +31,9 @@
     <section class="crm-card xs-card">
       <h2>What you have now stays</h2>
       <p>{{ count(review.sales, 'sale', 'sales') }} and {{ count(review.customers, 'customer', 'customers') }} from {{ from_name }}
-        stay in Biz-E, and still count.</p>
+        stay in biz-e, and still count.</p>
       {% if review.unpaid %}
-      <p>{{ count(review.unpaid, 'sale is', 'of those sales are') }} not fully paid. Biz-E won't hear about any payment
+      <p>{{ count(review.unpaid, 'sale is', 'of those sales are') }} not fully paid. biz-e won't hear about any payment
         while {{ from_name }} isn't connected.</p>
       {% endif %}
       <p>Customers from {{ to_name }} come in as new ones. Nobody is joined up until you say so.</p>

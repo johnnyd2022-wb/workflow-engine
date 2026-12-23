@@ -2,7 +2,7 @@
 
 // What the Xero OAuth routes send back in ?error=, in words.
 var XERO_CONNECT_ERRORS = {
-  xero_not_configured: "Xero isn't set up on this server yet. Ask whoever runs Biz-E to add the Xero app details.",
+  xero_not_configured: "Xero isn't set up on this server yet. Ask whoever runs biz-e to add the Xero app details.",
   xero_state_mismatch: "The Xero sign-in didn't match this session. Try connecting again.",
   xero_access_denied: "Xero wasn't given access. Try again and choose Allow access in Xero.",
   xero_no_code: "Xero didn't send an answer back. Try connecting again.",

@@ -16,7 +16,7 @@ external use._
 - **Gross / case:** ${{× 6}} _(≈ $131)_
 - **Sensitivity:** at +{{x}}% cost → gross/case ≈ ${{…}}.
 
-## Biz-E — cost-to-serve & MRR
+## biz-e — cost-to-serve & MRR
 | Input | Value | Source / assumption |
 |---|---|---|
 | Core price | $150 + GST/mo | `offers-pricing.md` |

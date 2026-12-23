@@ -1,4 +1,4 @@
-"""Credit notes issued in Biz-E against Biz-E invoices (spec .agents/specs/sales_without_xero.md,
+"""Credit notes issued in biz-e against biz-e invoices (spec .agents/specs/sales_without_xero.md,
 "Credit notes", SALES-NX-CREDITS, AC13).
 
 Every request goes through the real routes and access policy; stock moves only through the real
@@ -51,7 +51,7 @@ def drop_credit_notes(db, org_id):
 
 @pytest.fixture
 def shop(db, flask_app, xero_calls):  # noqa: F811
-    """The invoices suite's shop (no Xero, a Biz-E customer, batches of 5 and 20 gin), with its credit
+    """The invoices suite's shop (no Xero, a biz-e customer, batches of 5 and 20 gin), with its credit
     notes cleared before the org is."""
     generator = invoices.shop.__wrapped__(db, flask_app, xero_calls)
     value = next(generator)
@@ -61,7 +61,7 @@ def shop(db, flask_app, xero_calls):  # noqa: F811
 
 
 def _sold(shop, quantity=3, unit_amount="10.00", **fields):
-    """An approved Biz-E invoice: ``quantity`` gin at ``unit_amount`` + GST, from the oldest batch."""
+    """An approved biz-e invoice: ``quantity`` gin at ``unit_amount`` + GST, from the oldest batch."""
     invoice = _draft(shop, lines=[_line(shop, quantity=quantity, unit_amount=unit_amount)], **fields)
     resp = shop.client.post(f"/api/crm/invoices/{invoice['id']}/approve")
     assert resp.status_code == 200, resp.get_json()
@@ -127,7 +127,7 @@ def test_ac13_a_credit_note_takes_its_ex_gst_off_revenue_and_its_goods_come_back
     rankings = shop.client.get(f"/api/crm/analytics/rankings?entity=products&{window}").get_json()
     assert rankings["revenue"]["total"] == "20.00"
     assert [(p["description"], p["total_revenue"]) for p in rankings["rankings"]] == [(PRODUCT, 20.0)], (
-        "the credit comes off the product the Biz-E line names, never matched by its words"
+        "the credit comes off the product the biz-e line names, never matched by its words"
     )
     repo = XeroInvoiceRepository(db)
     assert [(c["contact_id"], c["total"]) for c in repo.customer_sales_breakdown(shop.org_id)] == [
@@ -489,7 +489,7 @@ def test_concurrent_approvals_never_share_a_number_and_never_pass_the_limit(db, 
     assert [e.split(":")[0] for e in errors] == ["Credit can't exceed the invoice total less earlier credits"]
     assert _invoice(shop, invoice)["amount_due"] == 0.0
 
-    # The database refuses a second Biz-E credit note with a number already used in the org.
+    # The database refuses a second biz-e credit note with a number already used in the org.
     db.expire_all()
     dup = uuid4()
     db.add(

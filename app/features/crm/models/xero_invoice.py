@@ -1,4 +1,4 @@
-"""XeroInvoice — a sales invoice: synced in from Xero, or issued in Biz-E (spec sales_without_xero)."""
+"""XeroInvoice — a sales invoice: synced in from Xero, or issued in biz-e (spec sales_without_xero)."""
 
 import uuid
 
@@ -34,9 +34,9 @@ class XeroInvoice(TenantScoped, Base):
             "overlap IS NULL OR (source = 'xero' AND overlap IN ('pending', 'duplicate', 'earlier'))",
             name="ck_xero_invoices_overlap",
         ),
-        # Only an invoice issued in Biz-E may have no Xero connection.
+        # Only an invoice issued in biz-e may have no Xero connection.
         CheckConstraint("source = 'bize' OR xero_tenant_id IS NOT NULL", name="ck_xero_invoices_tenant_unless_bize"),
-        # Biz-E numbers are unique per org (AC6); Xero's own numbers are Xero's business.
+        # biz-e numbers are unique per org (AC6); Xero's own numbers are Xero's business.
         Index(
             "uq_xero_invoices_org_bize_number",
             "org_id",
@@ -47,14 +47,14 @@ class XeroInvoice(TenantScoped, Base):
     )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    # The internal sale key every allocation, return and trace joins on. A Biz-E invoice's is
+    # The internal sale key every allocation, return and trace joins on. A biz-e invoice's is
     # 'bize:<id>', set at creation and never changed.
     xero_invoice_id = Column(String(100), nullable=False)
     xero_tenant_id = Column(String(100), nullable=True)
-    # "xero": synced in from Xero; the Xero sync reads and writes only these. "bize": issued in Biz-E,
+    # "xero": synced in from Xero; the Xero sync reads and writes only these. "bize": issued in biz-e,
     # never sent to Xero and never touched by a sync (founder decision 1, 2026-12-16).
     source = Column(String(10), nullable=False, default="xero", server_default="xero")
-    # Set while this Xero invoice is held out of sales, balances and stock because Biz-E has the same one:
+    # Set while this Xero invoice is held out of sales, balances and stock because biz-e has the same one:
     # "pending" until somebody decides, "duplicate" once they confirm it. "earlier": dated before
     # its Xero organisation's sales start counting. NULL counts (sale_overlaps.py).
     overlap = Column(String(10), nullable=True)

@@ -35,7 +35,7 @@ class XeroInvoiceLineItem(TenantScoped, Base):
             ["product_mappings.org_id", "product_mappings.id"],
             name="fk_xero_invoice_line_org_mapping",
         ),
-        # A Biz-E line picked from an invoice item (decision 5): only one of its own org's items. NO
+        # A biz-e line picked from an invoice item (decision 5): only one of its own org's items. NO
         # ACTION, so an item on a line can be archived but never deleted.
         ForeignKeyConstraint(
             ["org_id", "invoice_item_id"],
@@ -58,16 +58,16 @@ class XeroInvoiceLineItem(TenantScoped, Base):
     invoice_id = Column(
         UUID(as_uuid=True), ForeignKey("xero_invoices.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    # Biz-E lines: 'bize:<id>', so their FIFO line key is stable when lines are reordered.
+    # biz-e lines: 'bize:<id>', so their FIFO line key is stable when lines are reordered.
     xero_line_item_id = Column(String(100), nullable=True)
-    # The product a Biz-E line sells, picked by the user; matching uses it before any text rule.
+    # The product a biz-e line sells, picked by the user; matching uses it before any text rule.
     product_mapping_id = Column(UUID(as_uuid=True), nullable=True)
-    # Biz-E lines only: stock units in one sold unit (a case of 3 is 3), fixed when the invoice is
+    # biz-e lines only: stock units in one sold unit (a case of 3 is 3), fixed when the invoice is
     # approved, and again only when an edit matches the line's sale again. A credit of this line
     # inherits it, so editing the mapping's pack size never changes what a credit of an existing
     # sale brings back (!852 review). None on a draft, an unmapped line, or a Xero line.
     units_per_line = Column(Integer, nullable=True)
-    # The invoice item a Biz-E line was picked from, if any (it pre-filled the line; the line keeps
+    # The invoice item a biz-e line was picked from, if any (it pre-filled the line; the line keeps
     # its own description, price, GST and product, which may since have been changed).
     invoice_item_id = Column(UUID(as_uuid=True), nullable=True)
     description = Column(Text, nullable=True)

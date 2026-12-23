@@ -298,7 +298,7 @@ and the cut-off rules.
 | Chronological feed with comments and reactions | AC15-AC17 | ok |
 | Groups: admins create, members propose, no fragmentation | A11, AC21, AC22 | ok (low: feed AC) |
 | Events with RSVPs | AC23, AC24 | ok |
-| Stories: Biz-e authored, embeds, approval, public/private | A7, AC25-AC27 | gaps G3 (body), G4, G12 |
+| Stories: biz-e authored, embeds, approval, public/private | A7, AC25-AC27 | gaps G3 (body), G4, G12 |
 | Notification preferences | AC28 | ok |
 | Addendum: master and per-pillar switches, per org with platform default, 404 and no traces when off, both states tested, on in local/test and off in prod | none | **gap G0** |
 | No real-time needed | A9 | ok |
