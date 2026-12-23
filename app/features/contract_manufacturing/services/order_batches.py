@@ -31,12 +31,13 @@ from app.features.contract_manufacturing.services.order_facts import (
     _plus,
     _receipt_of,
     number,
+    on_the_way,
 )
 from app.features.contract_manufacturing.services.orders import batch_view
 from app.features.planning.batch_models import PlanningBatch
 from app.features.traceability.dagtraversal import index_recorded_outputs, recorded_output_row
 
-CLEARED, ON_HOLD, BEING_MADE = "cleared", "on_hold", "being_made"
+CLEARED, ON_HOLD, BEING_MADE, NONE_LEFT = "cleared", "on_hold", "being_made", "none_left"
 
 
 @dataclass
@@ -56,6 +57,7 @@ class BatchFacts:
     failed: bool = False
     has_lots: bool = False
     held: bool = False
+    some_here: bool = False  # in stock or between sites, in any unit
     use_by: set[date] = field(default_factory=set)
     sent: list[tuple[date, Decimal | None]] = field(default_factory=list)
     materials: list[tuple[str, str | None]] = field(default_factory=list)
@@ -64,7 +66,10 @@ class BatchFacts:
     def quality(self) -> str:
         if self.held:
             return ON_HOLD
-        return CLEARED if self.done and self.has_lots and not self.failed else BEING_MADE
+        if not self.done or not self.has_lots or self.failed:
+            return BEING_MADE
+        # Written off before any reached the customer: never cleared, whatever became of its hold.
+        return CLEARED if self.some_here or self.sent else NONE_LEFT
 
 
 def batches_for(db, org_id: UUID, orders) -> dict[UUID, list[BatchFacts]]:
@@ -123,6 +128,7 @@ def _add_lots(db, org_id, owners, found) -> dict[UUID, InventoryItem]:
         and owners[item.source_execution_id][1].source_output_id in (None, item.source_output_id)
     }
     holds = lot_holds.open_holds(db, org_id, lots)
+    moving = on_the_way(db, org_id, lots)
     recorded = {
         step.id: index_recorded_outputs(step.actual_outputs)
         for _order, _line, run in owners.values()
@@ -132,8 +138,9 @@ def _add_lots(db, org_id, owners, found) -> dict[UUID, InventoryItem]:
     for item in lots.values():
         batch = found[item.source_execution_id]
         batch.has_lots = True
-        quantity = parse_stored_quantity_to_decimal(item.quantity)
+        quantity = parse_stored_quantity_to_decimal(item.quantity) + moving.get(item.id, 0)
         if quantity > 0:
+            batch.some_here = True
             batch.here = _plus(batch.here, _converted(quantity, item.unit, batch.unit))
             batch.held = batch.held or item.id in holds or stock_availability.flagged(item)
         if item.expiry_date:

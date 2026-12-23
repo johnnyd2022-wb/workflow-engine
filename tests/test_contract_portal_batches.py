@@ -11,8 +11,11 @@ from sqlalchemy import delete
 
 from app.core.db.models.execution import Execution, ExecutionStatus
 from app.core.db.models.execution_step import ExecutionStep, ExecutionStepStatus
+from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.lot_hold import LotHold
+from app.core.db.models.site_transfer import SiteStockTransfer
 from app.core.db.models.step import Step
+from app.core.db.models.user import User
 from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.features.contract_manufacturing.models import (
     ContractDispatch,
@@ -20,7 +23,7 @@ from app.features.contract_manufacturing.models import (
     PortalDocument,
     PortalPublication,
 )
-from app.features.contract_manufacturing.services import order_batches
+from app.features.contract_manufacturing.services import order_batches, order_facts
 from app.features.contract_manufacturing.services.orders import ContractOrderService
 from app.features.planning.batch_models import PlanningBatch, PlanningWorkflowSetting
 from app.features.planning.models import PlanningDemand
@@ -55,6 +58,7 @@ def made(contract, db):  # noqa: F811
     assert response.status_code == 200, response.get_json()
     yield execution, step, _order_of(db, contract, execution)
     db.rollback()
+    db.execute(delete(SiteStockTransfer).where(SiteStockTransfer.org_id == org_id))
     db.execute(delete(PlanningBatch).where(PlanningBatch.org_id == org_id))
     db.execute(delete(PlanningDemand).where(PlanningDemand.org_id == org_id))
     db.execute(delete(PlanningWorkflowSetting).where(PlanningWorkflowSetting.org_id == org_id))
@@ -213,6 +217,125 @@ def test_an_unfinished_batch_has_no_yield_and_is_not_cleared(contract, db):  # n
     assert order_batches.yield_dto([facts]) == []
 
 
+def _write_off(w, item, quantity):
+    response = w["clients"][0].post(
+        "/api/core/inventory/wastage",
+        json={"entries": [{"inventory_item_id": str(item.id), "quantity_wasted": quantity, "reason": "Failed"}]},
+    )
+    assert response.status_code in (200, 201), response.get_json()
+
+
+def _hold(w, item):
+    response = w["clients"][0].post(f"/api/core/inventory/{item.id}/holds", json={"reason": "Haze"})
+    assert response.status_code in (200, 201), response.get_json()
+
+
+def _release(db, w):
+    db.query(LotHold).filter_by(org_id=w["orgs"][0].id).update({"released_at": datetime.now(UTC), "release_note": "Ok"})
+    db.commit()
+
+
+def _clearance(db, w, order_id):
+    """What the customer's quality section and the order's own milestones each say."""
+    (item,) = _shared(w["customer"], order_id)["quality"]["items"]
+    db.expire_all()
+    org_id = w["orgs"][0].id
+    order = ContractOrderService(db, org_id).order(order_id)
+    statuses = order_facts.facts_for(db, org_id, [order])[order.id].statuses
+    passed = _shared(w["customer"], order_id)["quality"]["qc_passed"]
+    return item["status"], passed, statuses["quality_cleared"], statuses["ready"]
+
+
+CLEARED = ("cleared", True, "completed", "completed")
+NONE_LEFT = ("none_left", False, "pending", "pending")
+
+
+@pytest.fixture
+def seen(contract, db, made):  # noqa: F811
+    """The finished lot, with quality shared and the customer signed in."""
+    execution, _step, order_id = made
+    assert _publish(contract, order_id, share_quality=True).status_code == 201
+    contract["customer"] = _accept(contract)
+    assert _clearance(db, contract, order_id) == CLEARED
+    return order_id, lambda: _made(db, contract, execution)
+
+
+@pytest.mark.parametrize("held, released", [(False, False), (True, False), (True, True)])
+def test_a_batch_that_was_all_written_off_is_never_called_cleared(contract, db, seen, held, released):  # noqa: F811
+    order_id, item = seen
+    if held:
+        _hold(contract, item())
+        assert _clearance(db, contract, order_id) == ("on_hold", False, "in_progress", "pending")
+    if released:
+        _release(db, contract)
+    _write_off(contract, item(), "2")
+    assert _clearance(db, contract, order_id) == NONE_LEFT
+    page = contract["customer"].get(f"/portal/orders/{order_id}").get_data(as_text=True)
+    assert "<strong>None left</strong>" in page and "<strong>Cleared</strong>" not in page
+
+
+@pytest.mark.parametrize("written_off", [None, "0.5"])
+def test_a_batch_that_reached_the_customer_stays_cleared(contract, db, seen, written_off):  # noqa: F811
+    order_id, item = seen
+    if written_off:
+        _write_off(contract, item(), written_off)
+    _dispatch(contract, order_id, item(), "1.5" if written_off else "2")
+    assert item().quantity == 0
+    assert _clearance(db, contract, order_id) == CLEARED
+
+
+def test_a_hold_left_on_a_written_off_part_neither_blocks_nor_clears_the_rest(contract, db, seen):  # noqa: F811
+    order_id, item = seen
+    first = item()
+    second = InventoryRepository(db).create_inventory_item(
+        first.org_id, name=first.name, quantity="1", unit="kg", inventory_type=first.inventory_type
+    )
+    for key in ("source_execution_id", "source_execution_step_id", "source_output_id"):
+        setattr(second, key, getattr(first, key))
+    db.commit()
+    first_id, second_id = first.id, second.id
+    _hold(contract, first)
+    assert _clearance(db, contract, order_id)[0] == "on_hold"
+    _write_off(contract, db.get(InventoryItem, first_id), "2")
+    assert db.query(LotHold).filter_by(org_id=first.org_id, released_at=None).count() == 1
+    assert _clearance(db, contract, order_id) == CLEARED
+    _write_off(contract, db.get(InventoryItem, second_id), "1")
+    assert _clearance(db, contract, order_id) == NONE_LEFT
+
+
+def test_stock_on_its_way_between_sites_is_neither_gone_nor_free_of_its_hold(contract, db, seen):  # noqa: F811
+    order_id, item = seen
+    lot_row = item()
+    site = lot_row.site_id
+    db.add(
+        SiteStockTransfer(
+            org_id=lot_row.org_id,
+            source_item_id=lot_row.id,
+            source_site_id=site,
+            destination_site_id=site,
+            quantity=2,
+            unit="kg",
+            carrier="Van",
+            consignment_reference="Docket",
+            occurred_on=date(2026, 12, 1),
+            source_snapshot={},
+            decision_snapshot={},
+            idempotency_key=str(uuid4()),
+            request_hash="x",
+            created_by_user_id=db.query(User).filter_by(org_id=lot_row.org_id).first().id,
+        )
+    )
+    db.query(InventoryItem).filter_by(org_id=lot_row.org_id, id=lot_row.id).update({"quantity": 0})
+    db.commit()
+    assert _clearance(db, contract, order_id) == CLEARED
+    _hold(contract, item())
+    assert _clearance(db, contract, order_id) == ("on_hold", False, "in_progress", "pending")
+    _release(db, contract)
+    db.query(SiteStockTransfer).filter_by(org_id=lot_row.org_id).update({"loss_quantity": 2})
+    db.commit()
+    assert _clearance(db, contract, order_id) == NONE_LEFT
+
+
 def test_a_batch_still_running_has_no_yield_even_with_stock_made(contract, db, made):  # noqa: F811
     execution, _step, order_id = made
     assert len(order_batches.yield_dto(_facts(db, contract, order_id))) == 1
@@ -317,7 +440,14 @@ def test_a_lab_result_needs_a_shared_file_a_batch_and_a_person_saying_it_passed(
         ({"document_ids": [], "lab_results": [good], "lab_results_final": True}, "Share the document"),
         (
             {"document_ids": [document], "lab_results": [{"document_id": document}], "lab_results_final": True},
-            "which of this order's batches",
+            "batch_id must be a UUID",
+        ),
+        *(
+            (
+                {"document_ids": [document], "lab_results": [{**good, "batch_id": odd}], "lab_results_final": True},
+                "batch_id must be a UUID",
+            )
+            for odd in ([str(execution.id)], {"id": str(execution.id)}, 7, None)
         ),
         (
             {

@@ -35,7 +35,7 @@
 <p>Your materials are named here. The producer's own ingredients aren't: ask them if you need the full trace, such as for a recall.</p>{% endif %}</section>
 <section>
 <h2>5. Quality</h2>{% if order.quality.actual_abv is not none %}<p>Shared actual ABV: {{ order.quality.actual_abv }}%</p>{% endif %}{% if order.quality.spec_abv is not none %}<p>Shared specification ABV: {{ order.quality.spec_abv }}%</p>{% endif %}{% for document in order.documents['items'] if document.lab_batch %}<p data-lab-result>Lab result for {{ document.lab_batch }}: <a href="/portal/api/orders/{{ order.order_id }}/documents/{{ document.id }}">{{ document.title }}</a></p>
-{% endfor %}{% if order.quality['items'] %}<ul class="portal-milestones" data-quality>{% for batch in order.quality['items'] %}<li data-status="{{ 'completed' if batch.status == 'cleared' else 'pending' }}"><span>{{ batch.batch_name }} · {{ batch.product_name }}</span> <strong>{{ {'cleared': 'Cleared', 'on_hold': 'On quality hold', 'being_made': 'Being made'}[batch.status] }}</strong></li>{% endfor %}</ul>
+{% endfor %}{% if order.quality['items'] %}<ul class="portal-milestones" data-quality>{% for batch in order.quality['items'] %}<li data-status="{{ 'completed' if batch.status == 'cleared' else 'pending' }}"><span>{{ batch.batch_name }} · {{ batch.product_name }}</span> <strong>{{ {'cleared': 'Cleared', 'on_hold': 'On quality hold', 'being_made': 'Being made', 'none_left': 'None left'}[batch.status] }}</strong></li>{% endfor %}</ul>
 {% endif %}<p>{{ order.quality.reason }}</p>
 </section>
 <section>

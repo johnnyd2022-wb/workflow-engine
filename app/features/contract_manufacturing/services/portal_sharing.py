@@ -169,7 +169,7 @@ def _batches_now(result, payload, batches):
         result["quality"].update(
             items=items,
             qc_passed=all(item["status"] == order_batches.CLEARED for item in items) if items else None,
-            reason="A batch is cleared when it's finished and nothing from it is on quality hold."
+            reason="Cleared means finished, not on quality hold, and still here or sent to you."
             if items
             else "No batches yet",
         )
@@ -198,11 +198,12 @@ def _lab_results(data, shared, order):
         document_id = str(identifier(row.get("document_id"), "document_id"))
         if document_id not in shared:
             raise OrderError("Share the document before showing it as a lab result")
-        if row.get("batch_id") not in batches:
+        batch_id = str(identifier(row.get("batch_id"), "batch_id"))
+        if batch_id not in batches:
             raise OrderError("Choose which of this order's batches the lab result is for")
         if document_id in found:
             raise OrderError("A lab result is for one batch")
-        found[document_id] = row["batch_id"]
+        found[document_id] = batch_id
     if found and not _flag(data, "lab_results_final"):
         raise OrderError("Confirm that the lab results are final and passed")
     return found
