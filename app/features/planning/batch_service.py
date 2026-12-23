@@ -516,7 +516,7 @@ def _netting_inputs(db, org_id, demand, unit, site, *, today):
         exclude_demand_ids=(demand.id,),
     )
     shared = same_need_batches(db, org_id, demand, unit, site, owner, today=today)
-    made, finished = order_goods(db, org_id, demands, unit, today=today)
+    made, finished = order_goods(db, org_id, demands, unit)
     key = stock_key(demand.source_output_id, unit, site, owner)
     return wants(demands, key, made), (*stock, *planned, *shared), key, finished
 
