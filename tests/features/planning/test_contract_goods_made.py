@@ -136,14 +136,14 @@ def test_a_finished_order_does_not_take_what_is_planned_for_the_customers_next_o
     ]
     from app.features.contract_manufacturing.models import ContractOrder
 
-    for extra in lines:
-        db.query(ContractOrder).filter(ContractOrder.org_id == org_id, ContractOrder.id == extra.order_id).update(
-            {"customer_id": first.customer_id, "finished_goods_owner": "customer"}
-        )
-        db.query(ContractOrderLine).filter(
-            ContractOrderLine.org_id == org_id, ContractOrderLine.order_id == extra.order_id
-        ).delete()
-        db.add(extra)
+    order_ids = [extra.order_id for extra in lines]
+    db.query(ContractOrder).filter(ContractOrder.org_id == org_id, ContractOrder.id.in_(order_ids)).update(
+        {"customer_id": first.customer_id, "finished_goods_owner": "customer"}
+    )
+    db.query(ContractOrderLine).filter(
+        ContractOrderLine.org_id == org_id, ContractOrderLine.order_id.in_(order_ids)
+    ).delete()
+    db.add_all(lines)
     db.flush()
     db.expire_all()
     contract_sync.sync_contract_demand(db, org_id)
