@@ -20,16 +20,14 @@
   // can't call an arbitrary page function by naming it.
   var ACTIONS = [
     'addAnotherStep', 'addGuidedInput', 'addGuidedOutput', 'addGuidedPrompt', 'addInput',
-    'addInventoryItem', 'addNewStepFromEditView', 'addOutput', 'cancelDeleteInventory',
-    'cancelFlows2DeleteProcess', 'cancelResumeDraft', 'clearAllGuidedInputs', 'clearAllGuidedOutputs',
-    'closeModal', 'closeNotification', 'closeResetDbModal', 'confirmDeleteInventory',
-    'confirmFinishProcess', 'confirmFlows2DeleteProcess', 'confirmResetDb', 'confirmResumeDraft',
-    'createProcessFromGuidedFlow', 'createProcessNextStep', 'executeNextStepFromInventory',
+    'addInventoryItem', 'addNewStepFromEditView', 'addOutput', 'cancelFlows2DeleteProcess',
+    'cancelResumeDraft', 'clearAllGuidedInputs', 'clearAllGuidedOutputs', 'closeModal',
+    'closeNotification', 'closeResetDbModal', 'confirmFinishProcess', 'confirmFlows2DeleteProcess',
+    'confirmResetDb', 'confirmResumeDraft', 'createProcessFromGuidedFlow', 'createProcessNextStep',
     'finishProcess', 'goFromProcessOverviewToStepName', 'handleAccountInfoLogout', 'handleSignup',
-    'loadSettings', 'openEditInventoryModal', 'openModal', 'print', 'saveSettings',
-    'savePendingStepFromFlowWizard', 'showDeleteInventoryConfirmation', 'smClearTrace',
-    'startExecution', 'startNewFromEditView', 'submitExecution', 'toggleInventoryItemDetails',
-    'toggleSidebar', 'toggleStep', 'updateInventoryItem', 'updateProcess',
+    'loadSettings', 'openModal', 'print', 'saveSettings', 'savePendingStepFromFlowWizard',
+    'smClearTrace', 'startExecution', 'startNewFromEditView', 'submitExecution', 'toggleSidebar',
+    'toggleStep', 'updateProcess',
   ];
   var allowed = {};
   ACTIONS.forEach(function (name) { allowed[name] = true; });
