@@ -44,7 +44,7 @@
 <button type="submit" class="btn">Upload copy</button>
 </form>{% for document in documents %}<p>{{ document.title }} <button type="button" class="btn" data-sharing-delete="/api/core/contract-orders/{{ order.id }}/portal-documents/{{ document.id }}">Withdraw document</button>
 </p>{% endfor %}</section>
-<section class="contract-card">
+<section class="contract-card" data-approvals>
 <h2>Customer approvals</h2>
 <p>Ask the customer to approve something on their order page. Their answer can't be changed once given.</p>
 {% if not publication or publication.revoked_at %}<p>Publish the order first.</p>{% endif %}
@@ -63,6 +63,7 @@
 <button type="submit" class="btn">Request approval</button>
 </form>{% endif %}
 {% endif %}
+<h3>What you've asked for</h3>
 {% for approval in approval_requests %}<p data-approval>{{ approval.title }} · {{ approval.prompt }} · {{ {'approved': 'Approved', 'changes_requested': 'Changes requested'}.get(approval.decision, 'Awaiting customer') }}{% if approval.response_note %} · {{ approval.response_note }}{% endif %}{% if not approval.document_id and not approval.decision %} <button type="button" class="btn" data-sharing-delete="/api/core/contract-orders/{{ order.id }}/portal-approvals/{{ approval.id }}">Withdraw request</button>{% endif %}</p>{% else %}<p>No approval requests yet.</p>{% endfor %}
 </section>
 <section class="contract-card">

@@ -133,3 +133,5 @@ html[data-spa-theme="dark"] .contract-dispatch__chip--failed { background: rgba(
 .contracts-col-ready { white-space: nowrap; }
 .contracts-ready-note { font-size: 12px; color: var(--ui-text-muted, #64748b); }
 @media (max-width: 640px) { .contracts-col-ready { display: none; } }
+#page-content [data-approvals] h3 { margin: 24px 0 6px; }
+#page-content [data-approval] { margin: 0 0 12px; }
