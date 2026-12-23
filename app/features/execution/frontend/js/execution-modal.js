@@ -122,7 +122,7 @@
   window.openExecutionModal = async function(executionId, executionStep, stepDefinition, options) {
     // The shell can swap between a standalone recording screen and the Core dialog.
     config = window.ExecutionModalConfig || defaultConfig;
-    window.ExecutionModalSecondary.install({ config: config, CoreAPI: window.CoreAPI });
+    window.ExecutionModalSecondary.install({ CoreAPI: window.CoreAPI });
     return window.ExecutionOpenStep.openExecutionModal(
       {
         SessionAPI: SessionAPI,

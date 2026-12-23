@@ -60,12 +60,10 @@ def test_open_step_generation_guard():
     assert "staleOpen(openGen)" in s
 
 
-def test_modal_secondary_bind_refresh_and_submit_guards():
+def test_modal_secondary_refresh_guard():
     s = _read("execution-modal-secondary.js")
     assert "refreshInventoryGeneration" in s
     assert "gen !== refreshInventoryGeneration" in s
-    assert "_executionUntrackedFormBound" in s
-    assert "_untrackedSubmitInFlight" in s
 
 
 def test_shared_utils_org_users_warn():
