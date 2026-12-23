@@ -375,7 +375,31 @@ def report(db: Session, org_id: UUID, start: date, end: date) -> dict:
         "sales_date_basis": "document_date",
         "rows": out,
         "unmapped": _unmapped_total(unmapped, base_currency),
+        "closed_months": _closed_months(db, org_id, start, end, out),
     }
+
+
+def _closed_months(db: Session, org_id: UUID, start: date, end: date, rows: list[dict]) -> list[dict]:
+    """Each closed month's cost of stock sold, beside what this report makes it (design review X2)."""
+    from app.features.costing.closed_months import closed_months
+
+    out = []
+    for closed in closed_months(db, org_id, start, end):
+        month = closed["month"].strftime("%Y-%m")
+        costs = [row["cost"] for row in rows if row["month"] == month]
+        here = None if None in costs else sum((Decimal(cost) for cost in costs), ZERO)
+        frozen = closed["cost"].quantize(CENT, rounding=ROUND_HALF_UP)
+        out.append(
+            {
+                "month": month,
+                "closed_at": closed["closed_at"].isoformat() if closed["closed_at"] else None,
+                "margins_cost": _m(here),
+                "closed_cost": _m(frozen),
+                "difference": None if here is None else _m(here - frozen),
+                "missing_costs": closed["missing_costs"],
+            }
+        )
+    return out
 
 
 def _products(db: Session, org_id: UUID, lines, credits, outputs) -> dict:
