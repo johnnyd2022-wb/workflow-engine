@@ -324,10 +324,12 @@ unmapped in stock matching, manual assignment and every report, whatever its des
   with it (`app/features/billing/contacts.py`); two billed contacts are never joined (409 `billing_conflict`).
 - **R4b** The same sale in Xero and Biz-E counts once (`app/features/crm/services/sale_overlaps.py`). The Biz-E
   invoice counts; the Xero one is kept and *held* (`xero_invoices.overlap`): out of revenue, balances and stock.
-  - Suspected when Xero names the Biz-E invoice number, or when customer, total and currency match within 3 days and
+  - Suspected when Xero names the Biz-E invoice number and the customer or total matches, or when customer, total and currency match within 3 days and
     the date or the quantities match too, or with the same reference within 31 days. A name or an amount alone never is.
   - A suspected sale is held until someone with `sales.invoice.approve` says one sale or two. Pages with a sales total
     show the count and amount held, with a link to `/crm/same-sales`. Decisions survive syncs and can be undone.
+  - "One sale" holds for the totals it was said of. If either total changes, the pair goes back to being decided, and
+    the Biz-E invoice alone counts meanwhile. If the Xero invoice is voided, the pair closes, so a re-issued one is matched.
   - A Xero sale with a customer return, or sold at an outing, is suspected but not held, because its stock can't go
     back whole. The notice says it may be counted twice.
   - Every query that adds up sales must filter on `overlap IS NULL`.

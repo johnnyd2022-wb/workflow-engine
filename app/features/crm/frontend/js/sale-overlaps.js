@@ -53,6 +53,11 @@
   function explain(pair) {
     const what = pair.kind === 'invoice' ? 'sale' : 'credit';
     const amount = money(pair.xero.total, pair.xero.currency);
+    if (pair.changed.length && pair.status === 'pending') {
+      const list = pair.changed.map(({ source, before, after }) => `the ${source === 'bize' ? 'Biz-E' : 'Xero'} total went from `
+        + `${money(before, pair[source].currency)} to ${money(after, pair[source].currency)}`).join(' and ');
+      return `You said this was one ${what}. Since then ${list}. Only the Biz-E one counts until you decide again.`;
+    }
     if (pair.stock_tied && !pair.held && pair.status === 'pending') {
       return 'Both count, because the Xero sale has a return or was sold at an outing. If they are one sale, void the Biz-E invoice.';
     }

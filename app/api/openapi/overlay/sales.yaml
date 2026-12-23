@@ -522,7 +522,7 @@ operations:
             type: array
             items: &sale_overlap
               type: object
-              required: [id, kind, status, held, stock_tied, same, against, xero, bize]
+              required: [id, kind, status, held, stock_tied, same, against, changed, xero, bize]
               properties:
                 id: {type: string, format: uuid}
                 kind: {type: string, enum: [invoice, credit_note]}
@@ -531,6 +531,10 @@ operations:
                 stock_tied: {type: boolean, description: "The Xero sale has a customer return, or was sold at an outing, so it can't be held and both count."}
                 same: {type: array, items: {type: string}}
                 against: {type: array, items: {type: string}}
+                changed:
+                  type: array
+                  description: Totals that changed after somebody said the two were one, so it needs deciding again.
+                  items: {type: object, properties: {source: {type: string, enum: [xero, bize]}, before: {type: number}, after: {type: number}}}
                 xero: {type: object, description: "The Xero document: number, date, customer, total, amount due and lines."}
                 bize: {type: object, description: "The Biz-E document, same fields."}
                 paid_in_xero_only: {type: boolean}
@@ -538,12 +542,16 @@ operations:
           total: {type: integer}
           held: &sales_held
             type: object
-            required: [count, amounts, counted_twice, credit_notes]
+            required: [count, amounts, counted_twice, credit_notes, changed]
             properties:
               count: {type: integer, description: Xero sales left out until somebody decides.}
               amounts: {type: array, items: {type: object, properties: {currency: {type: string}, total: {type: number}}}}
               counted_twice: {type: integer, description: Suspected pairs where both still count.}
               credit_notes: {type: integer, description: Xero credit notes left out until somebody decides.}
+              changed:
+                type: array
+                description: Up to three documents whose total changed after they were matched.
+                items: {type: object, properties: {source: {type: string, enum: [xero, bize]}, number: {type: [string, "null"]}, before: {type: number}, after: {type: number}, currency: {type: string}}}
   crm_crm_overlaps_held_sales:
     summary: See how many Xero sales the totals leave out
     description: The Xero sales held because Biz-E may already have them, by count and amount.

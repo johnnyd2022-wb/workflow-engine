@@ -109,3 +109,23 @@ def test_two_invoices_nothing_suspected_are_linked_by_hand(both, sales_page, db,
     confirm.click()
     expect(sheet).to_have_count(0)
     expect(page.locator("[data-status]")).to_contain_text("Kept as one sale.")
+
+
+def test_a_matched_sale_that_changes_says_what_changed(both, sales_page, db, org):
+    page = sales_page
+    page.goto("https://crm.test/crm/same-sales")
+    page.locator("[data-pair]").get_by_role("button", name="Same sale").click()
+    expect(page.locator("[data-status]")).to_contain_text("Kept as one sale.")
+
+    bigger = remote_invoice(both.contacts[0], [remote_line("WG700", 13)], invoice_number="INV-7")
+    bigger.invoice_id = both.invoices[0].invoice_id
+    both.invoices[:] = [bigger]
+    sync(db, org.id)
+    page.goto("https://crm.test/crm")
+    expect(page.locator(".so-held")).to_contain_text("INV-7 in Xero went from $34.50 to $149.50 after it was matched.")
+    expect(page.locator(".sales-kpi", has_text="Outstanding").locator(".crm-kpi-value")).to_have_text("$34.50")
+    page.locator(".so-held").get_by_role("link", name="Review").click()
+    pair = page.locator("[data-pair]")
+    expect(pair).to_contain_text("You said this was one sale. Since then the Xero total went from $34.50 to $149.50.")
+    pair.get_by_role("button", name="Same sale").click()
+    expect(page.get_by_role("heading", name="Nothing to decide")).to_be_visible()

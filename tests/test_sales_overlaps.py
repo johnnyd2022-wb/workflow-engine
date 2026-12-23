@@ -145,11 +145,13 @@ def _doc(total="34.50", days=0, number=None, reference=None, currency="NZD", qua
         pytest.param(_doc(days=4), _doc(), True, False, id="four-days"),
         pytest.param(_doc(days=20, reference="PO 9"), _doc(reference="po 9"), True, True, id="same-order-number"),
         pytest.param(_doc(days=32, reference="PO 9"), _doc(reference="PO 9"), True, False, id="order-number-too-far"),
-        pytest.param(_doc("99.00", 40, "BZ-0001"), _doc(number="BZ-0001"), False, True, id="names-the-number"),
+        pytest.param(_doc("99.00", 40, "BZ-0001"), _doc(number="BZ-0001"), True, True, id="number-and-customer"),
+        pytest.param(_doc(days=40, number="BZ-0001"), _doc(number="BZ-0001"), False, True, id="number-and-total"),
+        pytest.param(_doc("99.00", 40, "BZ-0001"), _doc(number="BZ-0001"), False, False, id="a-number-alone"),
         pytest.param(
-            _doc("99.00", 40, reference="for BZ-0001"), _doc(number="BZ-0001"), False, True, id="number-in-reference"
+            _doc("99.00", 40, reference="for BZ-0001"), _doc(number="BZ-0001"), True, True, id="number-in-reference"
         ),
-        pytest.param(_doc("99.00", 40, "BZ-00012"), _doc(number="BZ-0001"), False, False, id="a-longer-number"),
+        pytest.param(_doc("99.00", 40, "BZ-00012"), _doc(number="BZ-0001"), True, False, id="a-longer-number"),
     ],
 )
 def test_what_is_suspected(xero, bize, same_customer, suspected):
@@ -173,6 +175,7 @@ def test_the_same_sale_counts_once_before_anyone_decides(db, shop, imported):
         "amounts": [{"currency": "NZD", "total": SOLD}],
         "counted_twice": 0,
         "credit_notes": 0,
+        "changed": [],
     }
 
 
@@ -296,6 +299,110 @@ def test_voiding_the_xero_copy_leaves_the_biz_e_sale(db, shop, xero, imported):
     assert _pairs(shop)["total"] == 0
     assert _figures(db, shop.org_id) == (SOLD, 1, SOLD)
     assert _stock(db, shop) == 22
+
+
+def test_a_sale_xero_voids_and_issues_again_is_matched_again(db, shop, xero, imported):
+    (pair,) = _pairs(shop)["items"]
+    assert _decide(shop, pair["id"], True).status_code == 200
+    imported.invoice.status = "VOIDED"
+    number = imported.bize["invoice_number"]
+    xero.invoices.append(
+        remote_invoice(imported.contact, [remote_line(CODE, 3)], invoice_number="INV-8", reference=number)
+    )
+    for full in (True, False):
+        sync(db, shop.org_id, full=full)
+        assert (_figures(db, shop.org_id), _stock(db, shop)) == ((SOLD, 1, SOLD), 22)
+        (again,) = _pairs(shop)["items"]
+        assert (again["xero"]["number"], again["held"]) == ("INV-8", True)
+    assert _xero_row(db, shop.org_id, imported.invoice).overlap is None
+    assert _decide(shop, again["id"], True).status_code == 200
+
+
+def test_the_same_number_in_both_systems_is_not_enough(db, shop, xero, sold):
+    db.query(XeroInvoice).filter_by(org_id=shop.org_id, source="bize").update({"invoice_number": "INV-0001"})
+    db.commit()
+    remote = remote_contact("Someone Else")
+    xero.contacts.append(remote)
+    old = sales_today() - timedelta(days=400)
+    xero.invoices.append(remote_invoice(remote, [remote_line(CODE, 1)], invoice_number="INV-0001", date=old))
+    xero.connect(db, shop.org_id)
+    sync(db, shop.org_id)
+    assert _pairs(shop)["total"] == 0
+    assert _xero_row(db, shop.org_id, xero.invoices[0]).overlap is None
+    assert _stock(db, shop) == 21
+
+
+def _xero_total(xero, imported, quantity):
+    changed = remote_invoice(imported.contact, [remote_line(CODE, quantity)], invoice_number="INV-7")
+    changed.invoice_id = imported.invoice.invoice_id
+    xero.invoices[:] = [changed]
+
+
+def test_a_total_that_changes_in_xero_after_the_decision_asks_again(db, shop, xero, imported):
+    (pair,) = _pairs(shop)["items"]
+    assert _decide(shop, pair["id"], True).status_code == 200
+    _xero_total(xero, imported, 13)
+    for full in (True, False):
+        sync(db, shop.org_id, full=full)
+        # Only the Biz-E sale counts until somebody decides again.
+        assert (_figures(db, shop.org_id)[0], _stock(db, shop)) == (SOLD, 22)
+        body = _pairs(shop)
+        (again,) = body["items"]
+        assert (again["id"], again["held"]) == (pair["id"], True)
+        assert again["changed"] == [{"source": "xero", "before": SOLD, "after": 149.5}]
+        assert body["held"]["changed"] == [
+            {"source": "xero", "before": SOLD, "after": 149.5, "number": "INV-7", "currency": "NZD"}
+        ]
+        assert body["held"]["count"] == 1
+    # Said again of the new totals, it stays settled.
+    assert _decide(shop, pair["id"], True).status_code == 200
+    sync(db, shop.org_id)
+    assert _pairs(shop)["total"] == 0 and _pairs(shop)["held"]["changed"] == []
+    # And back to the old total is a change from what was said last.
+    _xero_total(xero, imported, 3)
+    sync(db, shop.org_id)
+    assert _pairs(shop)["total"] == 1
+    assert _decide(shop, pair["id"], False).status_code == 200
+    sync(db, shop.org_id)
+    assert (_figures(db, shop.org_id)[0], _stock(db, shop), _pairs(shop)["total"]) == (2 * SOLD, 19, 0)
+
+
+def test_a_total_that_changes_and_changes_back_needs_no_second_answer(db, shop, xero, imported):
+    (pair,) = _pairs(shop)["items"]
+    _decide(shop, pair["id"], True)
+    _xero_total(xero, imported, 13)
+    sync(db, shop.org_id)
+    assert _pairs(shop)["total"] == 1
+    _xero_total(xero, imported, 3)
+    sync(db, shop.org_id)
+    assert _pairs(shop)["total"] == 0 and _pairs(shop, decided="true")["items"][0]["status"] == "duplicate"
+    assert (_figures(db, shop.org_id)[0], _stock(db, shop)) == (SOLD, 22)
+
+
+def test_editing_the_biz_e_total_after_the_decision_asks_again(db, shop, imported):
+    (pair,) = _pairs(shop)["items"]
+    assert _decide(shop, pair["id"], True).status_code == 200
+    line = imported.bize["line_items"][0]["id"]
+    resp = shop.client.patch(
+        f"/api/crm/invoices/{imported.bize['id']}", json={"line_items": [_line(shop, quantity=1, id=line)]}
+    )
+    assert resp.status_code == 200, resp.get_json()
+    (again,) = _pairs(shop)["items"]
+    assert again["changed"] == [{"source": "bize", "before": SOLD, "after": 11.5}]
+    assert (_figures(db, shop.org_id)[0], _stock(db, shop)) == (11.5, 24)
+
+
+def test_two_sales_looks_for_the_next_match_at_once(db, shop, xero, imported):
+    xero.invoices.append(remote_invoice(imported.contact, [remote_line(CODE, 3)], invoice_number="INV-8"))
+    sync(db, shop.org_id)
+    (pair,) = _pairs(shop)["items"]
+    assert _decide(shop, pair["id"], False).status_code == 200
+    after = _figures(db, shop.org_id), _stock(db, shop)
+    assert after == ((2 * SOLD, 2, 2 * SOLD), 19)
+    (following,) = _pairs(shop)["items"]
+    assert following["id"] != pair["id"]
+    sync(db, shop.org_id)
+    assert (_figures(db, shop.org_id), _stock(db, shop)) == after
 
 
 def test_editing_the_biz_e_sale_away_from_it_counts_both(db, shop, imported):
@@ -460,6 +567,20 @@ def test_the_same_credit_in_both_counts_once_until_decided(db, shop, xero, impor
     assert _decide(shop, credit["id"], False).status_code == 200
     sync(db, shop.org_id)
     assert _revenue(db, shop.org_id) == 10.0, "two credits, each counted"
+    assert _decide(shop, credit["id"], True).status_code == 200
+
+    # A matched credit whose total changes in Xero is asked about again, and held meanwhile.
+    bigger = _remote_credit(imported.contact, imported.invoice, quantity=2)
+    bigger.credit_note_id = xero.credit_notes[0].credit_note_id
+    xero.credit_notes[:] = [bigger]
+    sync(db, shop.org_id)
+    again = next(p for p in _pairs(shop)["items"] if p["kind"] == "credit_note")
+    assert (again["id"], again["held"], again["changed"]) == (
+        credit["id"],
+        True,
+        [{"source": "xero", "before": 11.5, "after": 23.0}],
+    )
+    assert _revenue(db, shop.org_id) == 20.0
 
 
 # --- linking by hand ----------------------------------------------------------------------------
@@ -537,7 +658,13 @@ def _held(shop, client=None, **query):
 
 
 def test_what_is_held_is_told_for_everyone_and_for_one_customer(db, shop, imported):
-    held = {"count": 1, "amounts": [{"currency": "NZD", "total": SOLD}], "counted_twice": 0, "credit_notes": 0}
+    held = {
+        "count": 1,
+        "amounts": [{"currency": "NZD", "total": SOLD}],
+        "counted_twice": 0,
+        "credit_notes": 0,
+        "changed": [],
+    }
     copy = db.query(XeroContact).filter_by(org_id=shop.org_id, xero_contact_id=imported.contact.contact_id).one().id
     assert _held(shop) == _held(shop, contact_id=shop.contact.id) == _held(shop, contact_id=copy) == held
     assert _held(shop, contact_id=uuid4())["count"] == 0

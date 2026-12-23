@@ -52,6 +52,8 @@ def upgrade():
         ),
         sa.Column("status", sa.String(10), nullable=False),
         sa.Column("evidence", JSONB, nullable=False),
+        sa.Column("same_xero_total", sa.Numeric(18, 4), nullable=True),
+        sa.Column("same_bize_total", sa.Numeric(18, 4), nullable=True),
         sa.Column("found_at", sa.TIMESTAMP(timezone=True), nullable=False),
         sa.Column("decided_at", sa.TIMESTAMP(timezone=True), nullable=True),
         sa.Column("decided_by", uuid, sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True),

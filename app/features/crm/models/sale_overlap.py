@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import TIMESTAMP, CheckConstraint, Column, ForeignKey, Index, String, text
+from sqlalchemy import TIMESTAMP, CheckConstraint, Column, ForeignKey, Index, Numeric, String, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 import app.features.crm.models.xero_credit_note  # noqa: F401 -- registers "xero_credit_notes"
@@ -57,6 +57,10 @@ class SaleOverlap(TenantScoped, Base):
     # or one of the two was voided.
     status = Column(String(10), nullable=False, default=PENDING)
     evidence = Column(JSONB, nullable=False, default=dict)
+    # The two totals when somebody said they were one sale. When either changes, the pair waits for a decision
+    # again. Set on a pending pair, they mean it was decided once.
+    same_xero_total = Column(Numeric(18, 4), nullable=True)
+    same_bize_total = Column(Numeric(18, 4), nullable=True)
     found_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utc_now)
     decided_at = Column(TIMESTAMP(timezone=True), nullable=True)
     decided_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)

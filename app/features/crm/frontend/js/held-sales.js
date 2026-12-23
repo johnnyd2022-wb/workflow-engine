@@ -21,6 +21,10 @@
       parts.push(`${held.credit_notes} Xero credit ${held.credit_notes === 1 ? 'note' : 'notes'} may already be in Biz-E, `
         + `so ${held.credit_notes === 1 ? 'it isn’t' : 'they aren’t'} counted yet.`);
     }
+    (held.changed || []).forEach(({ source, number, before, after, currency }) => {
+      parts.push(`${number || 'An invoice'} in ${source === 'bize' ? 'Biz-E' : 'Xero'} went from ${money([{ currency, total: before }])} `
+        + `to ${money([{ currency, total: after }])} after it was matched.`);
+    });
     return parts.join(' ');
   }
 
