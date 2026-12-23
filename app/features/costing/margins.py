@@ -419,7 +419,7 @@ def _credits(db: Session, org_id: UUID, start: date, end: date) -> list[dict]:
     from app.features.crm.models.sales_return import SalesReturn
     from app.features.crm.models.xero_credit_note import XeroCreditNote
     from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
-    from app.features.crm.services.sales_returns import returned_on_copies
+    from app.features.crm.services.sales_returns import credited_units_per_line, returned_on_copies
 
     returned = (
         db.query(
@@ -476,8 +476,7 @@ def _credits(db: Session, org_id: UUID, start: date, end: date) -> list[dict]:
         quantity = Decimal(str(line.quantity or 0))
         if not quantity.is_finite() or quantity <= 0:
             continue
-        units_per_line = int(mapping.units_per_line or 1)
-        units = quantity * units_per_line
+        units = quantity * credited_units_per_line(line, mapping)
         back = Decimal(str(returned_quantity)) + on_copies.get(line.id, ZERO)
         returned_units = min(back, units)  # returns are recorded in stock units
         from app.features.crm.services.sales_sources import _ex_gst, _tax_inclusive

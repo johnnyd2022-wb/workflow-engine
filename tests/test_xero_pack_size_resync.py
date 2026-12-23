@@ -137,6 +137,8 @@ def test_migration_backfills_each_sale_line_with_its_mappings_size_and_reverses(
     with db.bind.connect() as conn:
         transaction = conn.begin()
         try:
+            # Later migrations' cache triggers wait for the commit, and this alters the table before one.
+            conn.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
             with Operations.context(MigrationContext.configure(conn)):
                 migration.downgrade()
                 columns = conn.execute(
