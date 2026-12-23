@@ -4973,6 +4973,10 @@
             },
             {
               "origin": "xero",
+              "path": "draft.returns[].reference"
+            },
+            {
+              "origin": "xero",
               "path": "draft.cca_transfers[].reference"
             }
           ],

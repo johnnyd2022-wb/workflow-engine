@@ -236,6 +236,7 @@ operations:
         - {path: "draft.lines[].removals[].reference", origin: xero}
         - {path: "draft.cca_transfers[].customer", origin: xero}
         - {path: "draft.adjustments[].reference", origin: xero}
+        - {path: "draft.returns[].reference", origin: xero}
         - {path: "draft.cca_transfers[].reference", origin: xero}
       concepts: [compliance.excise_periods, compliance.cca_movements]
       related_operations: [compliant_compliant_api_list_excise_periods, compliant_compliant_api_get_excise_position]

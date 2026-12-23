@@ -63,12 +63,17 @@ class DeclaredSales:
         self._resolve_invoices(facts, SalesFifoAllocation)
         self.sold = defaultdict(list)
         if self.invoices:
-            for allocation in session.query(SalesFifoAllocation).filter(
-                SalesFifoAllocation.org_id == org_id,
-                SalesFifoAllocation.xero_invoice_id.in_(self.invoices),
-                # Sold at a tasting or event: declared when it left, never as this sale.
-                SalesFifoAllocation.tasting_allocation_id.is_(None),
-            ):
+            allocations = (
+                session.query(SalesFifoAllocation)
+                .filter(
+                    SalesFifoAllocation.org_id == org_id,
+                    SalesFifoAllocation.xero_invoice_id.in_(self.invoices),
+                    # Sold at a tasting or event: declared when it left, never as this sale.
+                    SalesFifoAllocation.tasting_allocation_id.is_(None),
+                )
+                .all()
+            )
+            for allocation in allocations:
                 self.sold[allocation.xero_invoice_id].append(allocation)
         self._load_returns()
         lots = {as_uuid(fact.get("item_id")) for fact in facts} - {None}
@@ -136,11 +141,16 @@ class DeclaredSales:
         if not self.invoices:
             return
         standing = {a.id for rows in self.sold.values() for a in rows}
-        for ret in self.session.query(SalesReturn).filter(
-            SalesReturn.org_id == self.org_id,
-            SalesReturn.xero_invoice_id.in_(self.invoices),
-            SalesReturn.allocation_id.isnot(None),
-        ):
+        returns = (
+            self.session.query(SalesReturn)
+            .filter(
+                SalesReturn.org_id == self.org_id,
+                SalesReturn.xero_invoice_id.in_(self.invoices),
+                SalesReturn.allocation_id.isnot(None),
+            )
+            .all()
+        )
+        for ret in returns:
             if ret.allocation_id not in standing:
                 self.sent_back[ret.xero_invoice_id].append((ret.original_lot_id, Decimal(ret.quantity)))
 
