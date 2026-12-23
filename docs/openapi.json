@@ -8947,7 +8947,7 @@
     },
     "/api/core/costing/margins": {
       "get": {
-        "description": "Revenue, cost, duty and margin for each product in each month, with the batches behind the cost. Revenue is product revenue: ex GST, in the base currency, from sale lines mapped to a product only; lines that map to no product (freight, other charges, unmapped items) are totalled in `unmapped`, never in a row. So this is not the same figure as monthly sales (invoice revenue, every line): don't compare the two. A foreign-currency sale's revenue is null, never converted. Revenue is sales data, so the caller needs sales.view as well as costs.view; without it the route returns 403. A cost that cannot be stated is null with its status, and the margin is then null too. Defaults to the last six months. At most a fixed number of months at a time. Sales and credits are grouped by document date. Production cost is recalculated from current records, including for months with a closed stock valuation.",
+        "description": "Revenue, cost, duty and margin for each product in each month, with the batches behind the cost. Revenue is product revenue: ex GST, in the base currency, from sale lines mapped to a product only; lines that map to no product (freight, other charges, unmapped items) are totalled in `unmapped`, never in a row. So this is not the same figure as monthly sales (invoice revenue, every line): don't compare the two. A foreign-currency sale's revenue is null, never converted. Revenue is sales data, so the caller needs sales.view as well as costs.view; without it the route returns 403. A cost that cannot be stated is null with its status, and the margin is then null too. Defaults to the last six months. At most a fixed number of months at a time. Sales and credits are grouped by document date. Production cost is recalculated from current records, including for months with a closed stock valuation; `closed_months` gives the cost each closed month fixed, and the gap.",
         "operationId": "costing_margins_report",
         "parameters": [
           {
@@ -8975,6 +8975,16 @@
               "application/json": {
                 "example": {
                   "as_of": "2026-11-16T00:00:00+00:00",
+                  "closed_months": [
+                    {
+                      "closed_at": "2026-11-20T00:00:00+00:00",
+                      "closed_cost": "3210.00",
+                      "difference": null,
+                      "margins_cost": null,
+                      "missing_costs": false,
+                      "month": "2026-10"
+                    }
+                  ],
                   "currency": "NZD",
                   "from": "2026-06",
                   "rows": [
@@ -9009,6 +9019,57 @@
                       "description": "When this report calculation started.",
                       "format": "date-time",
                       "type": "string"
+                    },
+                    "closed_months": {
+                      "description": "Months in the range whose stock value is closed, newest first. Margins date a sale by its invoice at today's costs; a closed month dates it by the day the stock left, at the cost when it was closed. A month is listed only when the month before it is closed too.",
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "closed_at": {
+                            "format": "date-time",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "closed_cost": {
+                            "description": "The cost of stock sold as fixed when the month closed.",
+                            "type": "string"
+                          },
+                          "difference": {
+                            "description": "margins_cost less closed_cost.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "margins_cost": {
+                            "description": "The month's cost in this report; null when a product's cost isn't known.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "missing_costs": {
+                            "description": "Some stock sold had no known cost at the close, so closed_cost is too low.",
+                            "type": "boolean"
+                          },
+                          "month": {
+                            "description": "YYYY-MM.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "month",
+                          "closed_at",
+                          "margins_cost",
+                          "closed_cost",
+                          "difference",
+                          "missing_costs"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
                     },
                     "currency": {
                       "description": "The base currency every amount is in.",
@@ -9165,7 +9226,8 @@
                     "valuation_basis",
                     "sales_date_basis",
                     "rows",
-                    "unmapped"
+                    "unmapped",
+                    "closed_months"
                   ],
                   "type": "object"
                 }
