@@ -58,7 +58,7 @@ class LineFacts:
     planned: bool = False
     has_lots: bool = False
     any_good: bool = False  # some of it is still here or went to the customer
-    on_hand: Decimal | None = Decimal(0)
+    on_hand: Decimal | None = Decimal(0)  # in stock or on its way between sites
     dispatched: Decimal | None = Decimal(0)
 
     @property
@@ -188,22 +188,19 @@ def _add_finished_goods(db, org_id, facts, line_of, now) -> None:
         and line_of[item.source_execution_id][1].source_output_id in (None, item.source_output_id)
     }
     held = lot_holds.open_holds(db, org_id, lots)
-    here = {key: item for key, item in lots.items() if parse_stored_quantity_to_decimal(item.quantity) > 0}
     moving = on_the_way(db, org_id, lots)
-    ready = stock_availability.ready_dates(db, org_id, list(here.values()))
+    remaining = {key: parse_stored_quantity_to_decimal(lots[key].quantity) + moving.get(key, 0) for key in lots}
+    ready = stock_availability.ready_dates(db, org_id, [lots[key] for key in lots if remaining[key] > 0])
     for key, item in lots.items():
         order, line = line_of[item.source_execution_id]
         order_facts, row = facts[order.id], facts[order.id].lines[line.id]
         row.has_lots = True
-        if key in here or key in moving:  # a hold on stock that's been written off has nothing left to stop
-            row.any_good = True
-            order_facts.held = order_facts.held or key in held or stock_availability.flagged(item)
-        if key not in here:
+        if remaining[key] <= 0:  # a hold on stock that's been written off has nothing left to stop
             continue
-        row.on_hand = _plus(
-            row.on_hand, _converted(parse_stored_quantity_to_decimal(item.quantity), item.unit, row.unit)
-        )
+        row.any_good = True
+        row.on_hand = _plus(row.on_hand, _converted(remaining[key], item.unit, row.unit))
         order_facts.lots_left = True
+        order_facts.held = order_facts.held or key in held or stock_availability.flagged(item)
         ready_at, _known = ready[key]
         order_facts.resting = order_facts.resting or (ready_at is not None and ready_at > now)
     left = (
