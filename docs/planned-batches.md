@@ -63,7 +63,8 @@ cancel a batch. Started batches can't be changed.
 **Start** works only when every check passes at that moment:
 
 - **Inputs another workflow makes**: the material check looks for the other workflow's output in stock,
-  then for batches of it being made or planned, from the day they can be ready. A batch that counts on
+  then for batches of it being made or planned, from the day they can be ready. Batches made for a contract
+  order never count: that stock goes to the order. A batch that counts on
   one not made yet waits: it can't start until that stock exists and you check materials again.
 - **Materials**: the latest material check found enough, and the lots it holds are still there,
   not on hold, not expired and not taken by another batch.

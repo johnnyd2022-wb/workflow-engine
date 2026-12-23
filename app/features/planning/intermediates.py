@@ -6,7 +6,8 @@ workflow's output by id, so its supply is, soonest usable first:
 - lots of that output on hand, by the same rule as finished stock (``stock.on_hand``: the producer's own,
   not held or expired, from their Ready Date);
 - batches of it being made now, or planned, from the day this same check says they can be ready. A planned
-  batch short of its own materials, or whose timings aren't known, promises nothing.
+  batch short of its own materials, or whose timings aren't known, promises nothing. Nor does a batch
+  planned for a contract order: what it makes goes to that order, whoever owns the finished goods.
 
 A batch is checked after the batches that make its inputs, whatever order they start in. Workflows that feed
 each other in a circle only get what is on hand: neither can be the other's promise. A lot is held for the
@@ -28,6 +29,7 @@ from app.core.utils.unit_conversion import convert_quantity_decimal
 from app.features.planning.batch_models import PlanningBatch
 from app.features.planning.engine import StockKey, Supply
 from app.features.planning.materials import MaterialSource, MaterialSupply, assess_materials
+from app.features.planning.models import PlanningDemand
 from app.features.planning.stock import LIVE_EXECUTION, on_hand
 
 MADE, BATCH = "output:", "batch:"
@@ -45,6 +47,7 @@ class MadeInputs:
     # (batch id, key) -> what a blocked batch still lacks once everything on its way is counted
     lacking: dict[tuple[str, StockKey], Decimal] = field(default_factory=dict)
     makers: dict[str, PlanningBatch] = field(default_factory=dict)  # supply id -> the batch making it
+    contract_demands: set[UUID] = field(default_factory=set)  # their batches are never offered to another
 
 
 def is_batch(supply_id) -> bool:
@@ -107,6 +110,14 @@ def gather(db, org_id: UUID, batches, needs, uses, made_by, *, today: date) -> M
             "expiry_date": item.expiry_date.isoformat() if item.expiry_date else None,
             "reasons": [],
         }
+    found.contract_demands = {
+        row.id
+        for row in db.query(PlanningDemand.id).filter(
+            PlanningDemand.org_id == org_id,
+            PlanningDemand.source == "contract",
+            PlanningDemand.source_output_id.in_(set(keys.values())),
+        )
+    }
     _being_made(db, org_id, keys, found, today=today)
     return found
 
@@ -140,7 +151,9 @@ def _being_made(db, org_id, keys, found, *, today):
 
 
 def _offer(org_id, keys, found, supplies, batch, ready):
-    """What ``batch`` will make becomes supply from the day it is ready."""
+    """What ``batch`` will make becomes supply from the day it is ready, unless it's for a contract order."""
+    if batch.demand_id in found.contract_demands:
+        return
     site = str(batch.site_id) if batch.site_id else None
     for key, output in keys.items():
         if output != batch.source_output_id or key.site_id != site:
