@@ -444,9 +444,9 @@ def test_a_signed_webhook_goes_through_the_same_checks(db, shop, xero, imported,
     db.commit()
     _client, deliver = receiver
     org_id, lots = shop.org_id, [lot.id for lot in shop.lots]
-    for _ in range(2):
+    for ran in (1, 0):  # Xero repeating the same message queues nothing more
         assert deliver([webhooks._event(xero.tenant_id)]).status_code == 200
-        assert len(drain(org_id)) == 1
+        assert len(drain(org_id)) == ran
         with Session(engine) as fresh:  # the worker closed the request's session
             stock = sum(float(q) for (q,) in fresh.query(InventoryItem.quantity).filter(InventoryItem.id.in_(lots)))
             assert (_figures(fresh, org_id)[0], stock) == (SALE + 23, 20)
