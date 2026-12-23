@@ -31,7 +31,7 @@ def _fmt(day: date | None) -> str:
     return f"{day.day} {day:%b}" if day else ""
 
 
-def line_dates(db, org_id: UUID, line_ids: list) -> dict[str, dict]:
+def line_dates(db, org_id: UUID, line_ids: list, *, today: date | None = None) -> dict[str, dict]:
     """{line_id: {planned, forecast, reason}} for contract lines that feed the planner."""
     refs = [str(line_id) for line_id in line_ids]
     if not refs:
@@ -58,10 +58,11 @@ def line_dates(db, org_id: UUID, line_ids: list) -> dict[str, dict]:
             .all()
         ):
             batches.setdefault(batch.demand_id, []).append(batch)
+    today = today or date.today()
     waiting = [row for row in demands if row.status == "open"]
     made: dict[UUID, Decimal] = {}
     for unit in {row.unit for row in waiting}:
-        made.update(order_goods(db, org_id, [row for row in waiting if row.unit == unit], unit)[0])
+        made.update(order_goods(db, org_id, [row for row in waiting if row.unit == unit], unit, today=today)[0])
     out: dict[str, dict] = {}
     for demand in demands:
         rows = batches.get(demand.id, [])

@@ -73,13 +73,14 @@ def demand_owners(db, org_id: UUID, demands) -> dict[UUID, UUID | None]:
     return {row.id: customers.get(row.source_ref) if row.source == "contract" else None for row in demands}
 
 
-def _order_lots(db, org_id: UUID, demands, unit: str):
+def _order_lots(db, org_id: UUID, demands, unit: str, *, today: date):
     """What the batches linked to these contract demands' order lines have made: ({execution id: demand},
     those the planner started that are still running, the lots still here, {execution id: quantity sent}).
 
     Whoever owns the finished goods. Goods here count at any site, and while on hold or resting: a batch
     waiting for its checks isn't a reason to make the order again. Written-off goods don't, nor goods out
-    of date before the order is due, nor anything else the batch made."""
+    of date before the order is due, or by today if it is overdue, nor anything else the batch made.
+    What was sent counts whatever its expiry."""
     from app.features.contract_manufacturing.models import ContractDispatchLine
     from app.features.contract_manufacturing.models.orders import ContractOrder, ContractOrderExecution
 
@@ -128,7 +129,10 @@ def _order_lots(db, org_id: UUID, demands, unit: str):
         lot
         for lot in found
         if its_own(lot.item)
-        and (lot.item.expiry_date is None or lot.item.expiry_date >= made_by[lot.item.source_execution_id].due_date)
+        and (
+            lot.item.expiry_date is None
+            or lot.item.expiry_date >= max(made_by[lot.item.source_execution_id].due_date, today)
+        )
     ]
     sent: dict[UUID, Decimal] = {}
     dispatched = (
@@ -152,13 +156,13 @@ def _order_lots(db, org_id: UUID, demands, unit: str):
     return made_by, {execution_id for execution_id, _, live in linked if live}, here, sent
 
 
-def order_goods(db, org_id: UUID, demands, unit: str):
+def order_goods(db, org_id: UUID, demands, unit: str, *, today: date):
     """({demand id: how much of it its own order has already made}, the finished batches that made it).
 
     A contract order's goods cover the order line their batch is linked to, whether still here or
     dispatched, and no other contract order, surplus included. A batch the planner started that is still
     running counts as planned, not made: never both."""
-    made_by, running, here, sent = _order_lots(db, org_id, demands, unit)
+    made_by, running, here, sent = _order_lots(db, org_id, demands, unit, today=today)
     made: dict[UUID, Decimal] = {}
     for execution_id, quantity in [*((lot.item.source_execution_id, lot.quantity) for lot in here), *sent.items()]:
         if execution_id not in running:
@@ -167,7 +171,7 @@ def order_goods(db, org_id: UUID, demands, unit: str):
     return made, set(made_by) - running
 
 
-def set_aside(db, org_id: UUID, output_id: UUID, unit: str) -> dict[UUID, Decimal]:
+def set_aside(db, org_id: UUID, output_id: UUID, unit: str, *, today: date) -> dict[UUID, Decimal]:
     """{lot id: how much of it an open contract order still needs}, for goods the order's own batches made.
 
     Those goods cover the order (``order_goods``), so they can't be the producer's spare stock as well.
@@ -183,7 +187,7 @@ def set_aside(db, org_id: UUID, output_id: UUID, unit: str) -> dict[UUID, Decima
         )
         .all()
     )
-    made_by, _, here, sent = _order_lots(db, org_id, demands, unit)
+    made_by, _, here, sent = _order_lots(db, org_id, demands, unit, today=today)
     needed: dict[UUID, Decimal] = {}
     for demand in {row.id: row for row in made_by.values()}.values():
         try:
@@ -247,7 +251,7 @@ def on_hand(db, org_id: UUID, output_id: UUID, unit: str, site, owner_id, *, tod
         leave_out=lambda item: item.source_output_id is None and (item.extra_data or {}).get("library_stock"),
     )
     key = stock_key(output_id, unit, site, owner_id)
-    kept = set_aside(db, org_id, output_id, unit) if owner_id is None and lots else {}
+    kept = set_aside(db, org_id, output_id, unit, today=today) if owner_id is None and lots else {}
     aside = Decimal(0)
     supplies = []
     for lot in lots:

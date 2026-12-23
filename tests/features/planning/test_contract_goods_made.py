@@ -261,7 +261,7 @@ def test_another_organisations_order_keeps_nothing_back(db, demand_world):
     org_id, output_id, _ = sources._setup(db, demand_world)
     _, line, _ = _order(db, org_id, output_id, 250, owner="producer")
     _made(db, org_id, output_id, line, 250)
-    assert stock.set_aside(db, uuid4(), output_id, "bottles") == {}
+    assert stock.set_aside(db, uuid4(), output_id, "bottles", today=TODAY) == {}
 
 
 @OWNERS
@@ -300,3 +300,40 @@ def test_goods_on_hold_still_cover_the_order_and_out_of_date_ones_do_not(db, dem
     lot.expiry_date = demand.due_date - timedelta(days=1)
     db.flush()
     assert len(_plan(db, org_id, demand)) == 1
+
+
+def _expired(db, lot):
+    """Good on the day the order was due, out of date now."""
+    lot.expiry_date = TODAY - timedelta(days=14)
+    db.flush()
+
+
+@OWNERS
+def test_an_overdue_order_whose_goods_have_expired_is_planned_again(db, demand_world, owner):
+    org_id, output_id, _ = sources._setup(db, demand_world)
+    _, line, demand = _order(db, org_id, output_id, 250, owner, due_in_days=-23)
+    _expired(db, _made(db, org_id, output_id, line, 250))
+    assert promise.line_dates(db, org_id, [line.id])[str(line.id)]["reason"] == "Not planned yet"
+    assert len(_plan(db, org_id, demand)) == 1
+
+
+@OWNERS
+def test_a_good_lot_covers_an_overdue_order_when_an_older_one_has_expired(db, demand_world, owner):
+    org_id, output_id, _ = sources._setup(db, demand_world)
+    _, line, demand = _order(db, org_id, output_id, 250, owner, due_in_days=-23)
+    _expired(db, _made(db, org_id, output_id, line, 250))
+    _made(db, org_id, output_id, line, 100)
+    assert _spare(db, org_id, output_id)[0] == 0
+    (batch,) = _plan(db, org_id, demand)
+    assert Decimal(batch.snapshot["covered_quantity"]) == 100
+
+
+@OWNERS
+def test_goods_sent_before_they_expired_still_count(db, demand_world, owner):
+    org_id, output_id, _ = sources._setup(db, demand_world)
+    order, line, demand = _order(db, org_id, output_id, 250, owner, due_in_days=-23)
+    lot = _made(db, org_id, output_id, line, 250)
+    _dispatch(db, org_id, order, lot, 250)
+    _expired(db, lot)
+    assert promise.line_dates(db, org_id, [line.id])[str(line.id)]["reason"] == "Made and finished"
+    assert _plan(db, org_id, demand) == []
