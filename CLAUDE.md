@@ -131,9 +131,8 @@ on the WB board (Postgres `bize_dev`, schema `work`, CLI `wb`; protocol in
 
 - Don't add new tracking md files (reports, checklists, status logs, assessment write-ups,
   sweep results) under `.agents/` or `docs/`, and don't add progress sections to docs.
-- The existing md trackers (`docs/source-to-sale-plan.md`, `docs/go-live-checklist.md`,
-  `.agents/findings-index.md`, `.agents/reports/`) are moving onto the board (task
-  `TRACKING-TO-BOARD`). Until each one moves, keep it accurate when your MR delivers an
+- The md trackers still to move (`.agents/findings-index.md`, `.agents/reports/`) are moving
+  onto the board (task `TRACKING-TO-BOARD`). Until each one moves, keep it accurate when your MR delivers an
   item, but put anything new on the board.
 - A skill or script that writes a tracking md file is out of date: point it at the board.
 
@@ -323,11 +322,11 @@ Tests use a real PostgreSQL instance (not mocks). The test suite covers executio
 
 ### Product plan
 
-`docs/source-to-sale-plan.md` is the product roadmap: a checklist with stable item IDs
-(e.g. `1.3`, `4.7c`). Before starting product work, check whether it covers the change.
-It is moving onto the board (`TRACKING-TO-BOARD`); until then, when an MR delivers an
-item, tick it in the same MR with the MR number. Don't reopen its "Decisions already
-made" without the founder.
+The product roadmap is on the board, with stable item IDs (e.g. `1.3`, `4.7c`):
+`docs/source-to-sale-plan.md` says how to read it and holds the decisions already made.
+Before starting product work, check whether an item covers the change. When an MR delivers
+one, update its task and its row in assessment `S2S-2026-09-25`, not a file. Don't reopen
+the "Decisions already made" without the founder.
 
 ## Observability
 
