@@ -2,8 +2,10 @@
 
 from io import BytesIO
 
+import pytest
 from PIL import Image as PilImage
-from pypdf import PdfReader
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import ArrayObject, DictionaryObject, NameObject, NullObject
 from reportlab.pdfgen.canvas import Canvas
 
 from app.features.compliant.np3_evidence_pdf import build_np3_evidence_register_pdf
@@ -153,3 +155,108 @@ def test_staff_training_is_one_row_per_person_per_date_with_names_and_competency
     assert "hand-washing-clean-clothing" not in text  # readable names, not stored keys
     assert text.count("Competent") >= 3
     assert text.index("Johnny Dempsey") < text.index("Nikolai Scott")
+
+
+# --- an upload that can't be shown is said to be, and its original goes with the pack -----------
+
+UPLOAD_WIDTH = 99  # no page of the register itself is this wide
+
+
+def _upload(damage=None, pages=3) -> bytes:
+    writer = PdfWriter()
+    for _ in range(pages):
+        writer.add_blank_page(UPLOAD_WIDTH, 200)
+    if damage:
+        damage(writer)
+    output = BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
+def _wrong_page_type(*numbers):
+    def damage(writer):
+        # Looked up before any is damaged: pypdf stops counting a page once its type is wrong.
+        for page in [writer.pages[number].get_object() for number in numbers]:
+            page[NameObject("/Type")] = NameObject("/Pagex")
+
+    return damage
+
+
+def _tree(writer):
+    return writer._root_object["/Pages"].get_object()
+
+
+def _no_pages(writer):
+    _tree(writer)[NameObject("/Kids")] = ArrayObject()
+
+
+def _missing_page(kid):
+    def damage(writer):
+        _tree(writer)["/Kids"][1] = kid
+
+    return damage
+
+
+def _pack(content, mime_type="application/pdf"):
+    """The pack with this one upload: ``(its text, the upload's own pages in it, embedded files)``."""
+    upload = {"file_name": "certificate", "mime_type": mime_type, "content": content}
+    reader = PdfReader(BytesIO(build_np3_evidence_register_pdf(_audit(), [upload])))
+    text = " ".join(" ".join((page.extract_text() or "").split()) for page in reader.pages)
+    assert "Trace and recall" in text, "the rest of the register is still there"
+    return text, sum(page.mediabox.width == UPLOAD_WIDTH for page in reader.pages), dict(reader.attachments)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        pytest.param(_wrong_page_type(0, 1, 2), id="opens but has no readable page"),
+        pytest.param(_no_pages, id="opens but lists no pages"),
+        pytest.param(_wrong_page_type(1), id="one page of three unreadable"),
+        pytest.param(_missing_page(NullObject()), id="one page of three missing"),
+        pytest.param(_missing_page(DictionaryObject()), id="one page of three empty"),
+    ],
+)
+def test_a_pdf_whose_pages_cannot_all_be_read_says_so_and_is_embedded(damage):
+    content = _upload(damage)
+    text, pages, embedded = _pack(content)
+    assert "The PDF could not be rendered. Its original file is embedded below." in text
+    assert pages == 0, "never part of a document passed off as all of it"
+    assert embedded == {"certificate": [content]}
+
+
+def test_a_pdf_that_fails_part_way_leaves_no_stray_pages(monkeypatch):
+    append = PdfWriter.append
+
+    def fails_after_a_page(self, source, *args, **kwargs):
+        reader = source if isinstance(source, PdfReader) else PdfReader(source)
+        if reader.pages[0].mediabox.width != UPLOAD_WIDTH:
+            return append(self, source, *args, **kwargs)
+        self.add_page(reader.pages[0])
+        raise ValueError("second page is damaged")
+
+    monkeypatch.setattr(PdfWriter, "append", fails_after_a_page)
+    content = _upload()
+    text, pages, embedded = _pack(content)
+    assert "The PDF could not be rendered." in text and pages == 0
+    assert embedded == {"certificate": [content]}
+
+
+@pytest.mark.parametrize("image_format, mime_type", [("JPEG", "image/jpeg"), ("PNG", "image/png")])
+def test_an_image_cut_short_does_not_stop_the_pack(image_format, mime_type):
+    output = BytesIO()
+    PilImage.effect_noise((300, 300), 60).convert("RGB").save(output, format=image_format)
+    content = output.getvalue()[: len(output.getvalue()) // 2]
+    text, _pages, embedded = _pack(content, mime_type)
+    assert "This image could not be rendered, but its original file is embedded with this PDF." in text
+    assert embedded == {"certificate": [content]}
+
+
+def test_an_empty_upload_is_named_as_unavailable():
+    text, pages, embedded = _pack(b"")
+    assert "certificate" in text and "The original uploaded file was unavailable" in text
+    assert (pages, embedded) == (0, {})
+
+
+def test_a_sound_pdf_goes_in_whole_and_is_not_embedded_as_well():
+    text, pages, embedded = _pack(_upload())
+    assert (pages, embedded) == (3, {}) and "could not be rendered" not in text

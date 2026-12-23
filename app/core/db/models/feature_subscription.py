@@ -19,10 +19,11 @@ from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, String, Uni
 from sqlalchemy.dialects.postgresql import UUID
 
 from app.core.db.models.models import Base
+from app.core.db.models.tenant_mixin import TenantScoped
 from app.core.utils.time import utc_now
 
 
-class FeatureSubscription(Base):
+class FeatureSubscription(TenantScoped, Base):
     __tablename__ = "feature_subscriptions"
     __table_args__ = (
         UniqueConstraint("org_id", "feature_key", name="uq_feature_subscriptions_org_feature"),

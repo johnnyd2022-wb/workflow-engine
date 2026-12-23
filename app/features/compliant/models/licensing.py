@@ -6,10 +6,11 @@ from sqlalchemy import TIMESTAMP, Boolean, Column, Date, ForeignKey, ForeignKeyC
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from app.core.db.models.models import Base
+from app.core.db.models.tenant_mixin import TenantScoped
 from app.core.utils.time import utc_now
 
 
-class LiquorLicence(Base):
+class LiquorLicence(TenantScoped, Base):
     __tablename__ = "liquor_licences"
     __table_args__ = (
         ForeignKeyConstraint(
@@ -43,7 +44,7 @@ class LiquorLicence(Base):
     updated_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)
 
 
-class ManagerCertificate(Base):
+class ManagerCertificate(TenantScoped, Base):
     __tablename__ = "manager_certificates"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -60,7 +61,7 @@ class ManagerCertificate(Base):
     updated_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)
 
 
-class LicensingLogEntry(Base):
+class LicensingLogEntry(TenantScoped, Base):
     __tablename__ = "licensing_log_entries"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)

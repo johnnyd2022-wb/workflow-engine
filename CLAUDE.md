@@ -155,6 +155,11 @@ they share one test DB and one git stash list. Most past breakage came from that
 
 ## Tests and CI: traps
 
+- **Main is red, or a security advisory fails `uv_audit` on main: the repair goes first**
+  (`docs/main-repair.md`). Label its MR `fixes-main` when you create it, so it gets its own CI queue, and
+  merge it with a `Repairs-Main: !<mr>` line in the merge commit. Everyone else then carries on without
+  waiting for main's full suite, and MRs that failed only on `main_green` are rerun automatically. If you
+  aren't the one repairing main, leave your MR alone.
 - Run pytest as `env -u ENVIRONMENT uv run pytest ...`. An *empty* `ENVIRONMENT=` breaks
   config loading. A fresh worktree needs `uv sync --extra dev` first. Without it,
   conftest fails on `import factory` and `uv run ruff` picks up a stale system ruff (CI
