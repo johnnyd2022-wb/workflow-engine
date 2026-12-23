@@ -13,7 +13,11 @@ from app.features.contract_manufacturing.models.portal import PortalDocument, Po
 from app.features.contract_manufacturing.routes.orders import bp, handled, service
 from app.features.contract_manufacturing.routes.request_payloads import PortalDocumentForm, read_contract_body
 from app.features.contract_manufacturing.services.orders import OrderError
-from app.features.contract_manufacturing.services.portal_approvals import request_approval, staff_approvals
+from app.features.contract_manufacturing.services.portal_approvals import (
+    request_approval,
+    staff_approvals,
+    withdraw_approval,
+)
 from app.features.contract_manufacturing.services.portal_auth import audit, issue_invite, portal_people, revoke_access
 from app.features.contract_manufacturing.services.portal_messages import (
     message_dto,
@@ -160,6 +164,15 @@ def portal_request_approval(order_id):
     row = request_approval(db_session(), UUID(g.org_id), g.current_user.id, order_id, read_contract_body())
     db_session().commit()
     return jsonify({"approval_id": str(row.id)}), 201
+
+
+@bp.delete("/api/core/contract-orders/<uuid:order_id>/portal-approvals/<uuid:approval_id>")
+@requires_auth
+@handled
+def portal_withdraw_approval(order_id, approval_id):
+    withdraw_approval(db_session(), UUID(g.org_id), order_id, approval_id)
+    db_session().commit()
+    return "", 204
 
 
 @bp.delete("/api/core/contract-orders/<uuid:order_id>/portal-publications")

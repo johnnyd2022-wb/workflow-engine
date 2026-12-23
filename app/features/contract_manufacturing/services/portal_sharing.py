@@ -352,7 +352,7 @@ def shared_order(db, principal, order_id):
     result["waiting_on_you"]["approvals"] = approvals
     if approvals:
         result["waiting_on_you"]["available"] = True
-        result["waiting_on_you"]["reason"] = "Label proof approval requests and responses"
+        result["waiting_on_you"]["reason"] = "Approval requests and responses"
     from app.features.contract_manufacturing.services.portal_timeline import order_timeline
 
     result["timeline"] = order_timeline(db, principal, row.order_id, result)
