@@ -425,3 +425,100 @@ def test_the_mapping_list_names_the_items_that_depend_on_each_rule(store):
     store.client.patch(f"{items.ITEMS}/{gone['id']}", json={"archived": True})
     (row,) = store.client.get(MAPPINGS).get_json()["product_mappings"]
     assert row["invoice_item_codes"] == ["WG700"]
+
+
+# --- a product turned off while a draft sells it (SALES-NX-OFF-PRODUCT-WARN) ---------------------
+
+
+def _turn(store, mapping_id, on):
+    resp = store.client.put(f"{MAPPINGS}/{mapping_id}", json={"is_active": on})
+    assert resp.status_code == 200, resp.get_json()
+
+
+def _gin_draft(store):
+    gin = str(store.mapping.id)
+    lines = [
+        {"description": "Gin", "quantity": 1, "unit_amount": 40, "product_mapping_id": gin},
+        {"description": "Gin, gift wrapped", "quantity": 1, "unit_amount": 45, "product_mapping_id": gin},
+        {"description": "Freight", "quantity": 1, "unit_amount": 10},
+    ]
+    resp = items._invoice(store, lines)
+    assert resp.status_code == 201, resp.get_json()
+    return resp.get_json()["invoice"]
+
+
+def _seen(store, invoice_id):
+    return store.client.get(f"/api/crm/invoices/{invoice_id}").get_json()["invoice"]
+
+
+def _approve(store, invoice, products_off):
+    shown = {"updated_at": invoice["updated_at"], "gst_registered": True, "products_off": products_off}
+    return store.client.post(f"/api/crm/invoices/{invoice['id']}/approve", json={"shown": shown})
+
+
+def test_a_draft_names_the_products_on_it_that_are_turned_off(db, store):
+    draft = _gin_draft(store)
+    assert draft["products_off"] == []
+    _turn(store, store.mapping.id, False)
+    off = [{"product_mapping_id": str(store.mapping.id), "name": PRODUCT, "lines": 2}]
+    assert _seen(store, draft["id"])["products_off"] == off
+    before = _stock(db, store)
+    resp = _approve(store, _seen(store, draft["id"]), [str(store.mapping.id)])
+    assert resp.status_code == 200, resp.get_json()
+    assert resp.get_json()["invoice"]["products_off"] == off
+    assert resp.get_json()["matching"]["unmapped"] == 3, "two for the product that is off, one for freight"
+    assert _stock(db, store) == before
+
+
+@pytest.mark.parametrize("off_when_asked", [False, True])
+def test_approving_is_refused_when_a_product_was_turned_on_or_off_since_it_was_shown(db, store, off_when_asked):
+    draft = _gin_draft(store)
+    before = _stock(db, store)
+    if off_when_asked:
+        _turn(store, store.mapping.id, False)
+    asked = _seen(store, draft["id"])
+    _turn(store, store.mapping.id, off_when_asked)
+    resp = _approve(store, asked, [row["product_mapping_id"] for row in asked["products_off"]])
+    assert resp.status_code == 409, resp.get_json()
+    assert "nothing was approved" in resp.get_json()["error"]
+    now = _seen(store, draft["id"])
+    assert (now["status"], now["invoice_number"], _stock(db, store)) == ("DRAFT", None, before)
+    again = _approve(store, now, [row["product_mapping_id"] for row in now["products_off"]])
+    assert again.status_code == 200, again.get_json()
+
+
+def test_a_sale_before_go_live_and_a_xero_sale_warn_of_no_product_off(db, store):
+    from datetime import timedelta
+
+    from app.core.db.models.organisation import Organisation
+    from app.features.crm.services.mapping_rules import products_off
+
+    draft = _gin_draft(store)
+    _turn(store, store.mapping.id, False)
+    org = db.get(Organisation, store.org_id)
+    for days, named in ((1, 0), (0, 1)):  # sales dated before go-live take no stock, product off or not
+        org.go_live_date = sales_today() + timedelta(days=days)
+        db.commit()
+        assert len(_seen(store, draft["id"])["products_off"]) == named, days
+    xero_id = _xero_sale(db, store.org_id, words=PRODUCT)
+    sale = (
+        db.query(XeroInvoice).filter(XeroInvoice.org_id == store.org_id, XeroInvoice.xero_invoice_id == xero_id).one()
+    )
+    line = db.query(XeroInvoiceLineItem).filter(XeroInvoiceLineItem.invoice_id == sale.id).one()
+    line.product_mapping_id = store.mapping.id
+    db.flush()
+    assert products_off(db, sale) == []
+    db.rollback()
+
+
+def test_another_organisations_product_is_never_named(db, store):
+    from app.features.crm.services.mapping_rules import products_off
+
+    draft = _gin_draft(store)
+    _turn(store, store.mapping.id, False)
+    invoice = db.query(XeroInvoice).filter(XeroInvoice.org_id == store.org_id, XeroInvoice.source == "bize").one()
+    assert str(invoice.id) == draft["id"] and products_off(db, invoice)
+    from types import SimpleNamespace
+
+    elsewhere = SimpleNamespace(id=invoice.id, org_id=uuid4(), source="bize", date=invoice.date)
+    assert products_off(db, elsewhere) == []

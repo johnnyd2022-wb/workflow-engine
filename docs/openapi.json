@@ -452,6 +452,31 @@
               "null"
             ]
           },
+          "products_off": {
+            "description": "Products on this biz-e invoice that are turned off now: approving takes no stock for their lines. Left out of invoice lists.",
+            "items": {
+              "properties": {
+                "lines": {
+                  "description": "How many of the invoice's lines sell it.",
+                  "type": "integer"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "product_mapping_id": {
+                  "format": "uuid",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "product_mapping_id",
+                "name",
+                "lines"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "reference": {
             "type": [
               "string",
@@ -23779,6 +23804,14 @@
                     "properties": {
                       "gst_registered": {
                         "type": "boolean"
+                      },
+                      "products_off": {
+                        "description": "The `product_mapping_id` of each entry in the draft's `products_off`, in that order.",
+                        "items": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "type": "array"
                       },
                       "updated_at": {
                         "description": "The draft's `updated_at`.",

@@ -84,3 +84,43 @@ def test_batch_matching_says_which_products_a_line_could_be(sales_page, store, d
     expect(row).to_contain_text("Barrel Gin")
     row.get_by_role("link", name="Check mappings").click()
     expect(sales_page.locator("#ss-mappings-title")).to_be_visible()
+
+
+@pytest.mark.parametrize("width", [1440, 1280, 390])
+def test_the_approve_question_says_a_product_is_off_and_is_refused_once_it_is_on(sales_page, store, db, width):
+    gin = store.mapping.id  # read now: a request detaches the row
+    draft = rules._gin_draft(store)
+    rules._turn(store, gin, False)
+    before = rules._stock(db, store)
+    page = sales_page
+    page.set_viewport_size({"width": width, "height": 844})
+    page.goto(f"{HOST}/crm/invoices")
+    page.locator("[data-invoices-list] .iv-item").first.click()
+    sheet = page.get_by_role("dialog")
+    approve = sheet.get_by_role("button", name="Approve", exact=True)
+    approve.click()
+    warning = sheet.locator("[data-invoice-off-warning]")
+    expect(warning).to_contain_text(f"{rules.PRODUCT} is turned off, so approving takes no stock for it.")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    link = warning.get_by_role("link", name="Open product mappings")
+    expect(link).to_have_attribute("href", "/crm/configuration#mappings")
+
+    # Turned on while the question is open: nothing is approved on what it said before.
+    rules._turn(store, gin, True)
+    sheet.locator("[data-invoice-confirm-button]").click()
+    expect(sheet.locator("[data-invoice-error]")).to_contain_text("nothing was approved")
+    approve.click()
+    expect(sheet.locator("[data-invoice-confirm]")).to_be_visible()
+    expect(warning).to_have_count(0)
+
+    # Off again, and approved anyway: the note gives the real reason.
+    sheet.get_by_role("button", name="Back", exact=True).click()
+    rules._turn(store, gin, False)
+    approve.click()
+    expect(warning).to_be_visible()
+    sheet.locator("[data-invoice-confirm-button]").click()
+    expect(sheet.locator("[data-invoice-stock-note]")).to_contain_text(
+        f"2 lines took no stock, because {rules.PRODUCT} is turned off; 1 line took no stock"
+    )
+    assert rules._seen(store, draft["id"])["status"] == "AUTHORISED"
+    assert rules._stock(db, store) == before
