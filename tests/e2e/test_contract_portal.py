@@ -62,8 +62,19 @@ def test_publish_invite_and_customer_readonly_portal_at_phone_width(browser, app
         publish.locator('[name="actual_abv"]').fill("40.2")
         publish.locator('[name="spec_abv"]').fill("40")
         publish.locator('[name="document_ids"]').check()
+        scheduled = publish.locator('[data-live-milestone="scheduled"]')
+        scheduled.locator('[name="live_key"]').check()
+        scheduled.locator('[name="live_label"]').fill("In our <i>plan</i>")
+        publish.locator('[name="share_materials"]').check()
         publish.get_by_role("button", name="Publish update").click()
         expect(page.get_by_text("Last revision: 1")).to_be_visible()
+        # The next update starts from what is shared now.
+        expect(page.locator('[data-live-milestone="scheduled"] [name="live_key"]')).to_be_checked()
+        expect(page.locator('[data-live-milestone="packed"] [name="live_key"]')).not_to_be_checked()
+        page.goto(f"/core/contracts/{order['id']}")
+        expect(page.locator('[data-milestone="scheduled"]')).to_have_attribute("data-status", "pending")
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+        page.goto(f"/core/contracts/{order['id']}/portal-sharing")
         approval = page.request.post(
             f"/api/core/contract-orders/{order['id']}/portal-approvals",
             headers=csrf_headers(page),
@@ -105,6 +116,8 @@ def test_publish_invite_and_customer_readonly_portal_at_phone_width(browser, app
         if directory := os.environ.get("MOBILE_AUDIT_SCREENSHOTS"):
             portal.screenshot(path=str(Path(directory) / f"portal__orders__seeded-{width}.png"), full_page=True)
         expect(portal.get_by_text("Shared actual ABV: 40.2%")).to_be_visible()
+        expect(portal.locator("[data-live-milestones] li")).to_have_text(["In our <i>plan</i> Not yet"])
+        expect(portal.get_by_text("No materials received yet")).to_be_visible()
         expect(portal.get_by_text("Approve the shared label proof")).to_be_visible()
         portal.get_by_role("button", name="Approve proof").click()
         expect(portal.locator("form[data-approval-api]")).to_have_count(0)

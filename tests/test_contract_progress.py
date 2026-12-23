@@ -1,0 +1,365 @@
+"""S2S 7.2b, d: a contract order's materials totals and milestones come from what was recorded, on the
+staff page and, only when the producer chooses it, live in the customer's portal."""
+
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from uuid import uuid4
+
+import pytest
+
+from app.core.db.models.execution_step import ExecutionStep
+from app.core.db.models.inventory_item import InventoryItem
+from app.core.db.models.lot_hold import LotHold
+from app.features.contract_manufacturing.models import (
+    ContractDispatch,
+    ContractDispatchLine,
+    PortalInvite,
+    PortalPrincipal,
+    PortalPublication,
+    PortalSession,
+)
+from app.features.contract_manufacturing.services import order_facts
+from app.features.contract_manufacturing.services.orders import ContractOrderService
+from app.features.site_transfers import routes as transfer_routes
+from tests.factories import grant_multi_site
+from tests.test_compliant_routes import flask_app  # noqa: F401
+from tests.test_contract_material_ownership import (  # noqa: F401
+    Decision,
+    batch,
+    complete,
+    lot,
+    owned,
+    receipt,
+)
+from tests.test_contract_orders import _order, world  # noqa: F401
+from tests.test_contract_portal import _accept, _portal_limiters
+
+
+@pytest.fixture
+def contract(owned, db):  # noqa: F811
+    limiters = [(limiter, limiter.enabled) for limiter in _portal_limiters(owned["app"])]
+    for limiter, _ in limiters:
+        limiter.enabled = False
+    yield owned
+    for limiter, was_enabled in limiters:
+        limiter.enabled = was_enabled
+    db.rollback()
+    ids = [org.id for org in owned["orgs"]]
+    for model in (
+        ContractDispatchLine,
+        ContractDispatch,
+        PortalSession,
+        PortalInvite,
+        PortalPublication,
+        PortalPrincipal,
+        LotHold,
+    ):
+        db.query(model).filter(model.org_id.in_(ids)).delete(synchronize_session=False)
+    db.commit()
+
+
+def _facts(db, w, order_id):
+    db.expire_all()
+    org_id = w["orgs"][0].id
+    order = ContractOrderService(db, org_id).order(order_id)
+    return order_facts.facts_for(db, org_id, [order])[order.id]
+
+
+def _order_of(db, w, execution):
+    from app.features.contract_manufacturing.models import ContractOrderExecution
+
+    link = db.query(ContractOrderExecution).filter_by(org_id=w["orgs"][0].id, execution_id=execution.id).one()
+    return str(link.order_id)
+
+
+def _made(db, w, execution):
+    db.expire_all()
+    return db.query(InventoryItem).filter_by(org_id=w["orgs"][0].id, source_execution_id=execution.id).one()
+
+
+def _dispatch(w, order_id, item, quantity):
+    response = w["clients"][0].post(
+        f"/api/core/contract-orders/{order_id}/dispatches",
+        json={
+            "moved_at": "2026-10-12T10:00",
+            "carrier": "Mainfreight",
+            "lines": [{"inventory_item_id": str(item.id), "quantity": quantity}],
+        },
+    )
+    assert response.status_code == 201, response.get_json()
+
+
+def _publish(w, order_id, **data):
+    return w["clients"][0].post(f"/api/core/contract-orders/{order_id}/portal-publications", json=data)
+
+
+def test_every_milestone_follows_the_records(contract, db):
+    w = contract
+    execution, step = batch(db, w)
+    order_id = _order_of(db, w, execution)
+    seen = [_facts(db, w, order_id).statuses]
+    assert seen[0] == {
+        "materials_received": "pending",
+        "scheduled": "completed",  # it has a batch
+        "in_production": "in_progress",  # and the batch is started
+        "packed": "pending",
+        "quality_cleared": "pending",
+        "ready": "pending",
+        "dispatched": "pending",
+    }
+    material = lot(db, w, receipt(w))
+    assert _facts(db, w, order_id).statuses["materials_received"] == "completed"
+
+    response = complete(w["clients"][0], execution, step, material)
+    assert response.status_code == 200, response.get_json()
+    made = _made(db, w, execution)
+    now = _facts(db, w, order_id)
+    assert [now.statuses[k] for k in ("in_production", "packed", "quality_cleared", "ready", "dispatched")] == [
+        "completed",
+        "completed",
+        "completed",
+        "completed",
+        "pending",
+    ]
+    line_id = next(iter(now.lines))
+    assert order_facts.quantities_dto(now, line_id) == {"finished": "2", "dispatched": "0", "unit": "kg"}
+
+    hold = w["clients"][0].post(f"/api/core/inventory/{made.id}/holds", json={"reason": "Haze"})
+    assert hold.status_code in (200, 201), hold.get_json()
+    held = _facts(db, w, order_id).statuses
+    assert held["quality_cleared"] == "in_progress"
+    assert held["ready"] == "pending"
+    db.query(LotHold).filter_by(org_id=w["orgs"][0].id).update(
+        {"released_at": datetime.now(UTC), "release_note": "Clear after filtering"}
+    )
+    db.commit()
+
+    _dispatch(w, order_id, made, "0.5")
+    partly = _facts(db, w, order_id)
+    assert partly.statuses["dispatched"] == "in_progress"
+    assert order_facts.quantities_dto(partly, line_id) == {"finished": "2", "dispatched": "0.5", "unit": "kg"}
+    _dispatch(w, order_id, _made(db, w, execution), "1.5")
+    gone = _facts(db, w, order_id)
+    assert set(gone.statuses.values()) == {"completed"}
+    assert order_facts.quantities_dto(gone, line_id)["finished"] == "2"
+
+
+def test_a_resting_lot_is_packed_but_not_ready(contract, db, monkeypatch):
+    execution, step = batch(db, contract)
+    complete(contract["clients"][0], execution, step, lot(db, contract, receipt(contract)))
+    tomorrow = datetime.now(UTC) + timedelta(days=1)
+    monkeypatch.setattr(
+        order_facts.stock_availability, "ready_dates", lambda db, org, items: {i.id: (tomorrow, True) for i in items}
+    )
+    statuses = _facts(db, contract, _order_of(db, contract, execution)).statuses
+    assert statuses["quality_cleared"] == "completed"
+    assert statuses["ready"] == "pending"
+
+
+def _producer_supplies(w):
+    return _order(
+        w["clients"][0],
+        w["customers"][0]["id"],
+        lines=[{"product_name": "Gin", "quantity": "600", "unit": "bottles", "materials_source": "producer"}],
+    )
+
+
+def test_an_order_the_producer_supplies_has_no_materials_milestone(contract, db):
+    receipt(contract)  # the customer has materials here, for some other order
+    order = _producer_supplies(contract)
+    facts = _facts(db, contract, order["id"])
+    assert facts.uses_customer_materials is False
+    assert "materials_received" not in facts.statuses
+    assert facts.materials == []
+
+
+def test_materials_add_up_and_belong_to_one_customer(contract, db):
+    w = contract
+    first, first_step = batch(db, w)
+    other, other_step = batch(db, w)
+    mine = receipt(w, quantity="10")
+    receipt(w, 1, name="Another brand's juniper")
+    item = lot(db, w, mine)
+    assert complete(w["clients"][0], first, first_step, item).status_code == 200
+    assert complete(w["clients"][0], other, other_step, lot(db, w, mine)).status_code == 200
+    wasted = w["clients"][0].post(
+        "/api/core/inventory/wastage",
+        json={"entries": [{"inventory_item_id": str(item.id), "quantity_wasted": "1", "reason": "Spilled"}]},
+    )
+    assert wasted.status_code in (200, 201), wasted.get_json()
+
+    (row,) = order_facts.materials_dto(_facts(db, w, _order_of(db, w, first)))
+    assert row == {
+        "name": "Botanicals",
+        "batch": "BATCH",
+        "unit": "kg",
+        "received": "10",
+        "used": "2",
+        "used_elsewhere": "2",
+        "lost": "1",
+        "left": "5",
+    }
+
+
+def test_materials_on_the_way_between_sites_are_still_theirs(contract, db, monkeypatch):
+    w = contract
+    execution, _ = batch(db, w)
+    item, client = lot(db, w, receipt(w)), w["clients"][0]
+    grant_multi_site(db, item.org_id)
+    assert client.put("/api/core/sites/settings", json={"enabled": True}).status_code == 200
+    remote = client.post("/api/core/sites", json={"name": "Remote", "kind": "warehouse"}).get_json()
+    monkeypatch.setattr(transfer_routes, "_policy", lambda *_: Decision())
+    monkeypatch.setattr(transfer_routes, "_requirements", lambda: {"fields": [], "authority_permission": None})
+    sent = client.post(
+        "/api/core/site-transfers",
+        json={
+            "source_item_id": str(item.id),
+            "destination_site_id": remote["id"],
+            "quantity": "6",
+            "carrier": "Van",
+            "consignment_reference": "Docket",
+            "occurred_on": str(date.today()),
+        },
+        headers={"Idempotency-Key": str(uuid4())},
+    )
+    assert sent.status_code == 201, sent.get_json()
+
+    def totals():
+        (row,) = order_facts.materials_dto(_facts(db, w, _order_of(db, w, execution)))
+        return row["left"], row["lost"], row["used_elsewhere"]
+
+    assert totals() == ("10", "0", "0")
+    arrived = client.post(
+        f"/api/core/site-transfers/{sent.get_json()['transfer']['id']}/receipts",
+        json={"quantity": "2"},
+        headers={"Idempotency-Key": str(uuid4())},
+    )
+    assert arrived.status_code == 201, arrived.get_json()
+    assert totals() == ("10", "0", "0")
+
+
+def test_a_use_in_another_unit_is_converted_and_an_unknown_one_is_not_guessed(contract, db):
+    w = contract
+    execution, step = batch(db, w)
+    item = lot(db, w, receipt(w))
+    assert complete(w["clients"][0], execution, step, item).status_code == 200
+    order_id = _order_of(db, w, execution)
+
+    def recorded(quantity, unit):
+        db.query(ExecutionStep).filter_by(org_id=w["orgs"][0].id, id=step.id).update(
+            {"actual_inputs": [{"inventory_item_id": str(item.id), "quantity": quantity, "unit": unit}]}
+        )
+        db.commit()
+        return _facts(db, w, order_id).materials[0]["used"]
+
+    assert recorded(500, "g") == Decimal("0.5")
+    assert recorded(3, "bottles") is None
+
+
+def test_the_staff_page_shows_progress_and_materials(contract, db):
+    w = contract
+    execution, step = batch(db, w)
+    complete(w["clients"][0], execution, step, lot(db, w, receipt(w)))
+    page = w["clients"][0].get(f"/core/contracts/{_order_of(db, w, execution)}").get_data(as_text=True)
+    assert 'data-milestone="packed" data-status="completed"' in page
+    assert "2 of 2 kg finished · 0 dispatched" in page
+    assert page.count("<tr data-material>") == 1
+
+
+# ── The customer's portal ──────────────────────────────────────────────────────
+
+
+def test_nothing_is_shared_until_the_producer_chooses_it(contract, db):
+    w = contract
+    execution, _ = batch(db, w)
+    receipt(w)
+    order_id = _order_of(db, w, execution)
+    assert _publish(w, order_id).status_code == 201
+    shared = _accept(w).get(f"/portal/api/orders/{order_id}").get_json()["order"]
+    assert shared["progress"]["live_milestones"] == []
+    assert shared["materials"] == {"available": False, "reason": "Not shared yet", "items": []}
+
+
+def test_chosen_milestones_and_materials_move_without_publishing_again(contract, db):
+    w = contract
+    execution, step = batch(db, w)
+    order_id = _order_of(db, w, execution)
+    published = _publish(
+        w,
+        order_id,
+        live_milestones=[{"key": "packed", "label": "Bottled"}, {"key": "materials_received", "label": "Got it all"}],
+        share_materials=True,
+    )
+    assert published.status_code == 201, published.get_json()
+    customer = _accept(w)
+
+    def shared():
+        return customer.get(f"/portal/api/orders/{order_id}").get_json()["order"]
+
+    before = shared()
+    assert [(m["label"], m["status"]) for m in before["progress"]["live_milestones"]] == [
+        ("Got it all", "pending"),  # the order they happen in, not the order they were sent in
+        ("Bottled", "pending"),
+    ]
+    assert before["progress"]["stage_label"] == "Not started yet"
+    assert before["materials"] == {"available": True, "reason": "No materials received yet", "items": []}
+
+    complete(w["clients"][0], execution, step, lot(db, w, receipt(w)))
+    after = shared()
+    assert [m["status"] for m in after["progress"]["live_milestones"]] == ["completed", "completed"]
+    assert after["progress"]["stage_label"] == "Bottled"
+    (item,) = after["materials"]["items"]
+    assert (item["received"], item["used"], item["left"]) == ("10", "2", "8")
+    assert after["revision"] == before["revision"]
+    # Only what was chosen, and nothing about how it was worked out.
+    assert set(item) == {"name", "batch", "unit", "received", "used", "used_elsewhere", "lost", "left"}
+    (listed,) = customer.get("/portal/api/orders").get_json()["orders"]
+    assert listed["progress"]["stage_label"] == "Bottled"
+    page = customer.get(f"/portal/orders/{order_id}").get_data(as_text=True)
+    assert "Bottled" in page and "Used on this order" in page
+
+    assert w["clients"][0].delete(f"/api/core/contract-orders/{order_id}/portal-publications").status_code == 204
+    assert customer.get(f"/portal/api/orders/{order_id}").status_code == 404
+
+
+def test_part_way_is_never_called_done(contract, db):
+    w = contract
+    execution, step = batch(db, w)
+    order_id = _order_of(db, w, execution)
+    complete(w["clients"][0], execution, step, lot(db, w, receipt(w)))
+    _dispatch(w, order_id, _made(db, w, execution), "0.5")
+    chosen = [{"key": "dispatched", "label": "Sent to you"}]
+    assert _publish(w, order_id, live_milestones=chosen).status_code == 201
+    shared = _accept(w).get(f"/portal/api/orders/{order_id}").get_json()["order"]
+    assert shared["progress"]["stage_label"] == "Sent to you (under way)"
+
+
+def test_another_customer_never_sees_these_materials(contract, db):
+    w = contract
+    receipt(w)  # customer 0's
+    order = _order(
+        w["clients"][0],
+        w["customers"][1]["id"],
+        lines=[{"product_name": "Finished", "quantity": "2", "unit": "kg", "materials_source": "customer"}],
+    )
+    assert _publish(w, order["id"], share_materials=True).status_code == 201
+    shared = _accept(w, 1).get(f"/portal/api/orders/{order['id']}").get_json()["order"]
+    assert shared["materials"]["items"] == []
+
+
+@pytest.mark.parametrize(
+    "chosen",
+    [
+        "packed",
+        [{"key": "packed"}],
+        [{"key": "profit", "label": "Profit"}],
+        [{"key": ["packed"], "label": "Packed"}],
+        [{"key": "packed", "label": " "}],
+        [{"key": "packed", "label": "A"}, {"key": "packed", "label": "B"}],
+        [{"key": "materials_received", "label": "Materials"}],  # the producer supplies this order
+    ],
+)
+def test_a_choice_that_makes_no_sense_is_refused(contract, chosen):
+    order = _producer_supplies(contract)
+    assert _publish(contract, order["id"], live_milestones=chosen).status_code == 400
+    assert _publish(contract, order["id"], share_materials="yes").status_code == 400

@@ -12,6 +12,7 @@ from app.core.security.permissions import requires_auth
 from app.features.contract_manufacturing.models.portal import PortalDocument, PortalInvite, PortalPublication
 from app.features.contract_manufacturing.routes.orders import bp, handled, service
 from app.features.contract_manufacturing.routes.request_payloads import PortalDocumentForm, read_contract_body
+from app.features.contract_manufacturing.services import order_facts
 from app.features.contract_manufacturing.services.orders import OrderError
 from app.features.contract_manufacturing.services.portal_approvals import request_approval, staff_approvals
 from app.features.contract_manufacturing.services.portal_auth import audit, issue_invite, portal_people, revoke_access
@@ -60,6 +61,9 @@ def portal_sharing_page(order_id):
         }
         if publication and _can_record()
         else {},
+        live_milestones=_live_choices(order, publication) if _can_record() else [],
+        share_materials=bool(publication and (publication.payload.get("materials") or {}).get("available")),
+        customer_supplies=_customer_supplies(order),
         approval_requests=staff_approvals(db_session(), UUID(g.org_id), order.id) if _can_record() else [],
         messages=messages_for_order(db_session(), UUID(g.org_id), order.customer_id, order.id) if _can_record() else [],
         reorder_request=reorder_for_order(db_session(), UUID(g.org_id), order.customer_id, order.id)
@@ -69,6 +73,21 @@ def portal_sharing_page(order_id):
         if g.current_user and _manage_people()
         else None,
     )
+
+
+def _customer_supplies(order):
+    return any(line.materials_source in order_facts.SUPPLIED for line in order.lines)
+
+
+def _live_choices(order, publication):
+    """Every milestone this order can share, with where it stands and what was chosen last time."""
+    facts = order_facts.facts_for(db_session(), UUID(g.org_id), [order])[order.id]
+    progress = (publication.payload.get("progress") or {}) if publication else {}
+    chosen = {item["key"]: item["label"] for item in progress.get("live_selection") or []}
+    return [
+        {**step, "label": chosen.get(step["key"], step["label"]), "checked": step["key"] in chosen}
+        for step in order_facts.milestones_dto(facts)
+    ]
 
 
 def _manage_people():
