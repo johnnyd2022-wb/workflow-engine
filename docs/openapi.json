@@ -22650,6 +22650,228 @@
         }
       }
     },
+    "/api/crm/invoice-export": {
+      "get": {
+        "description": "What the CSV for these dates would hold: approved invoices and credit notes issued in biz-e, their totals by currency (credit notes taken off), what is left out, and which may already be in Xero.",
+        "operationId": "crm_crm_export_preview_export",
+        "parameters": [
+          {
+            "description": "The first invoice date to include.",
+            "in": "query",
+            "name": "from",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The last invoice date to include.",
+            "in": "query",
+            "name": "to",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "credit_notes": {
+                      "type": "integer"
+                    },
+                    "drafts": {
+                      "description": "Drafts dated in the period. They are left out.",
+                      "type": "integer"
+                    },
+                    "from": {
+                      "format": "date",
+                      "type": "string"
+                    },
+                    "in_xero": {
+                      "description": "Numbers somebody confirmed are also in Xero.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "invoices": {
+                      "type": "integer"
+                    },
+                    "maybe_in_xero": {
+                      "description": "Numbers that look the same as a Xero sale.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "to": {
+                      "format": "date",
+                      "type": "string"
+                    },
+                    "totals": {
+                      "items": {
+                        "properties": {
+                          "currency": {
+                            "type": "string"
+                          },
+                          "excl_gst": {
+                            "description": "An exact decimal.",
+                            "type": "string"
+                          },
+                          "gst": {
+                            "type": "string"
+                          },
+                          "incl_gst": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "currency",
+                          "excl_gst",
+                          "gst",
+                          "incl_gst"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "voided": {
+                      "description": "Numbers of voided documents. They are left out.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "from",
+                    "to",
+                    "invoices",
+                    "credit_notes",
+                    "drafts",
+                    "voided",
+                    "totals",
+                    "in_xero",
+                    "maybe_in_xero"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Counts, totals and duplicate warnings."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Preview an export of biz-e invoices",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.view",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/crm/invoice-export/file": {
+      "get": {
+        "description": "One row per line of each approved invoice and credit note issued in biz-e, with credit notes as minus amounts. Nothing is sent to Xero. Every download is recorded, and each person can make 20 an hour.",
+        "operationId": "crm_crm_export_download_export",
+        "parameters": [
+          {
+            "description": "The first invoice date to include.",
+            "in": "query",
+            "name": "from",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The last invoice date to include.",
+            "in": "query",
+            "name": "to",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "csv": {
+                      "description": "The whole file, starting with a byte order mark so Excel reads macrons.",
+                      "type": "string"
+                    },
+                    "filename": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "filename",
+                    "csv"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The file's name and its text."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Download biz-e invoices as a CSV",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.view",
+          "schema_status": "documented"
+        }
+      }
+    },
     "/api/crm/invoice-items": {
       "get": {
         "description": "The items Biz-E invoice lines can pick from Sales settings, by code. Archived items only with include_archived.",
