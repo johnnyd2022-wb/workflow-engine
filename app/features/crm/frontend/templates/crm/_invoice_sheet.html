@@ -8,7 +8,7 @@
      data-xero-connected="{{ 'true' if xero_connected else 'false' }}"
      data-customer-id="{{ invoice_customer_id or '' }}"
      @crm-invoice-new.window="openNew($event.detail)" @crm-invoice-open.window="openInvoice($event.detail)"
-     @keydown.escape.window="onEscape()">
+     @crm-invoice-credited.window="afterCredit($event.detail)" @keydown.escape.window="onEscape()">
   <div class="crm-task-sheet-overlay" x-show="isOpen" x-cloak @click.self="close()">
     <section class="crm-task-sheet iv-sheet" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="iv-sheet-title" :aria-busy="loading ? 'true' : 'false'">
       <header class="crm-task-sheet__header">
@@ -78,6 +78,19 @@
               <div x-show="showsGst"><dt>GST</dt><dd x-text="money(invoice.total_tax, invoice.currency_code)"></dd></div>
               <div class="iv-totals__grand"><dt>Total</dt><dd x-text="money(invoice.total, invoice.currency_code)"></dd></div>
             </dl>
+            <div class="iv-alert iv-alert--bad" role="alert" x-show="creditsError" x-cloak><span x-text="creditsError"></span><button type="button" class="crm-btn crm-btn--secondary crm-btn--sm" @click="loadCredits()">Try again</button></div>
+            <section class="iv-credits" x-show="credits.length > 0" x-cloak aria-labelledby="iv-credits-title" data-invoice-credits>
+              <h3 class="iv-subtitle" id="iv-credits-title">Credit notes</h3>
+              <ul class="iv-results">
+                <template x-for="credit in credits" :key="credit.id">
+                  <li><button type="button" class="iv-credits__open" @click="openCredit(credit)">
+                    <span><span x-text="credit.number || 'Draft credit note'"></span><small x-text="date(credit.date)"></small></span>
+                    <span class="crm-badge" :class="creditClass(credit)" x-text="creditWords(credit)"></span>
+                    <strong x-text="'−' + money(credit.total, invoice.currency_code)"></strong>
+                  </button></li>
+                </template>
+              </ul>
+            </section>
             <p class="iv-hint" x-show="!isBize">{% if xero_connected %}This invoice is in Xero. Change, approve or void it there; it updates here after the next sync.{% else %}This invoice came from Xero, which is no longer connected, so it can only be read here.{% endif %}</p>
           </div>
         </template>
@@ -201,6 +214,7 @@
             <button type="button" class="crm-btn crm-btn--secondary" x-show="!isBize" @click="download()">Download PDF</button>
             <button type="button" class="crm-btn crm-btn--primary" x-show="!isBize" @click="viewInXero()">View in Xero</button>
             {% endif %}
+            <button type="button" class="crm-btn crm-btn--secondary" x-show="canCredit" @click="openCredit(null)" data-new-credit>Credit note</button>
             <button type="button" class="crm-btn crm-btn--secondary" x-show="canEdit" @click="startEdit()">Edit</button>
             <button type="button" class="crm-btn crm-btn--primary" x-show="canApproveThis" @click="ask('approve')">Approve</button>
             <button type="button" class="crm-btn crm-btn--primary" x-show="canMarkPaid" @click="ask('mark-paid')">Mark as paid</button>

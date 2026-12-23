@@ -98,6 +98,10 @@
                     "null"
                   ]
                 },
+                "gst": {
+                  "description": "Whether the line was set to add GST. Approving applies it if the business is registered then.",
+                  "type": "boolean"
+                },
                 "id": {
                   "format": "uuid",
                   "type": "string"

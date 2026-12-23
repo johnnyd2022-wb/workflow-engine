@@ -505,6 +505,17 @@ def test_a_non_gst_org_credits_without_gst(db, shop):
 # --- tenancy and permissions --------------------------------------------------------------------
 
 
+def test_the_gst_choice_is_told_apart_from_the_gst_charged(db, shop):
+    """The screen works out what approving will make it: a line set to add GST gets it once registered."""
+    invoice = _sold(shop)
+    settings = db.query(SalesInvoiceSettings).filter(SalesInvoiceSettings.org_id == shop.org_id).one()
+    settings.gst_registered = False
+    db.commit()
+    lines = [_credit_line(shop, gst=True), {"description": "Freight", "quantity": 1, "unit_amount": "2", "gst": False}]
+    note = _credit(shop, invoice, lines)
+    assert [(ln["tax_type"], ln["gst"]) for ln in note["line_items"]] == [("NONE", True), ("NONE", False)]
+
+
 def test_another_org_gets_404_for_every_credit_note_action(db, shop, flask_app):  # noqa: F811
     invoice = _sold(shop)
     note = _credit(shop, invoice)
@@ -582,6 +593,15 @@ def test_recording_sales_drafts_credit_notes_and_approving_needs_invoice_approve
     drafted = _credit(shop, invoice, client=recorder)
     assert recorder.patch(base, json={"reference": "checked"}).status_code == 200
     assert recorder.post(f"{base}/approve").status_code == 403
+    for client, record, approve in (
+        (viewer, "false", "false"),
+        (recorder, "true", "false"),
+        (shop.client, "true", "true"),
+    ):
+        for page in ("/crm/invoices", f"/crm/customers/{shop.contact.id}"):
+            html = client.get(page).get_data(as_text=True)
+            sheet = html[html.index("data-credit-sheet") :][:200]
+            assert f'data-can-record="{record}"' in sheet and f'data-can-approve="{approve}"' in sheet, page
     seller = user_client(db, flask_app, shop.org, role=UserRole.SALES)
     _approve(shop, note, client=seller)
     assert recorder.post(f"{base}/void").status_code == 403, "voiding needs invoice approve, as for an invoice"

@@ -201,6 +201,7 @@ schemas:
             line_amount: {type: [number, "null"], description: "Ex GST."}
             tax_type: {type: [string, "null"], description: "GST15 adds 15% GST; NONE adds none."}
             tax_amount: {type: [number, "null"]}
+            gst: {type: boolean, description: "Whether the line was set to add GST. Approving applies it if the business is registered then."}
             product_mapping_id: {type: [string, "null"], description: "The product credited (a return may follow); null for an amount-only adjustment."}
   BizeCreditNoteWrite:
     type: object

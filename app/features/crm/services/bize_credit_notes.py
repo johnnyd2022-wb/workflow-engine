@@ -653,6 +653,7 @@ class BizeCreditNoteService:
 def serialise_credit_note(db: Session, note: XeroCreditNote) -> dict:
     rows = BizeCreditNoteService(db).lines(note.org_id, note.id)
     raw = note.raw_fields or {}
+    chosen = raw.get(GST_CHOICES) or {}
 
     def num(value):
         return float(value) if value is not None else None
@@ -683,6 +684,8 @@ def serialise_credit_note(db: Session, note: XeroCreditNote) -> dict:
                 "line_amount": num(r.line_amount),
                 "tax_type": r.tax_type,
                 "tax_amount": num(r.tax_amount),
+                # The choice made for the line, which outlives a change of GST registration.
+                "gst": bool(chosen.get(r.line_key, (r.tax_type or NO_GST) != NO_GST)),
                 "product_mapping_id": str(r.product_mapping_id) if r.product_mapping_id else None,
             }
             for r in rows

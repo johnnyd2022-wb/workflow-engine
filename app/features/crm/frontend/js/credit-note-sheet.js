@@ -1,0 +1,299 @@
+/* The credit note sheet (SALES-NX-CREDIT-UI): write, approve, void or delete a credit note against a Biz-E
+   invoice. It opens on top of the invoice sheet, whose helpers it uses (js/invoice-sheet.js), with
+
+     crm-credit-open       detail {invoice, credits, settings, credit}: `credit` is null for a new one
+
+   and answers crm-invoice-credited when something was saved, so the invoice and lists reload.
+
+   A credit note is money. The server never moves stock for one: a credited product then waits under
+   "Did stock come back?" on the Sales overview. */
+
+const COUNTS_AS_CREDIT = ['AUTHORISED', 'PAID'];
+
+// What identifies an invoice line's product when counting how much of it is already credited.
+function creditKey(line) { return line.product_mapping_id || `words:${line.description || ''}`; }
+
+// One row per invoice line, with how much of it is still there to credit.
+function creditRows(invoice, credits) {
+  const gone = {};
+  for (const credit of credits) {
+    if (!COUNTS_AS_CREDIT.includes(credit.status)) continue;
+    for (const line of credit.line_items || []) gone[creditKey(line)] = (gone[creditKey(line)] || 0) + Number(line.quantity || 0);
+  }
+  return (invoice.line_items || []).map((line) => {
+    const sold = Number(line.quantity || 0);
+    const taken = Math.min(sold, gone[creditKey(line)] || 0);
+    gone[creditKey(line)] = (gone[creditKey(line)] || 0) - taken;
+    return {
+      key: crypto.randomUUID(), extra: false, product_mapping_id: line.product_mapping_id || null, description: line.description || '',
+      sold, left: Number((sold - taken).toFixed(4)), quantity: '', unit_amount: String(line.unit_amount ?? 0), gst: line.tax_type !== 'NONE',
+    };
+  });
+}
+
+function extraCreditRow(values = {}) {
+  return {
+    key: crypto.randomUUID(), extra: true, counted: false, product_mapping_id: null, description: '', sold: 0, left: 0,
+    quantity: '1', unit_amount: '', gst: true, ...values,
+  };
+}
+
+function crmCreditNoteSheet() {
+  let root = null;
+  let openedAs = '';
+  let openedFrom = null;
+  let requestKey = '';
+
+  return {
+    mode: '',              // '', 'view' or 'edit'
+    invoice: null,
+    credits: [],
+    settings: {},
+    credit: null,          // the credit note being seen or edited; null for a new one
+    form: { date: '', reference: '', rows: [] },
+    confirming: '',        // '', 'approve', 'void' or 'delete'
+    saving: false,
+    error: '',
+    notice: '',
+    canRecord: false,
+    canApprove: false,
+
+    init() {
+      root = this.$root;
+      this.canRecord = root.dataset.canRecord === 'true';
+      this.canApprove = root.dataset.canApprove === 'true';
+    },
+
+    open(detail) {
+      if (!detail?.invoice || (!detail.credit && !this.canRecord)) return;
+      openedFrom = document.activeElement;
+      Object.assign(this, {
+        invoice: detail.invoice, credits: detail.credits || [], settings: detail.settings || {}, credit: detail.credit || null,
+        confirming: '', saving: false, error: '', notice: '',
+      });
+      if (this.credit) this.mode = 'view';
+      else this.write();
+      this.$nextTick(() => root.querySelector('[role="dialog"]')?.focus({ preventScroll: true }));
+    },
+
+    get isOpen() { return this.mode !== ''; },
+    get isDirty() { return this.mode === 'edit' && this.snapshot() !== openedAs; },
+    snapshot() { return JSON.stringify([this.form.date, this.form.reference, this.form.rows.map((r) => [r.description, r.quantity, r.unit_amount, r.gst])]); },
+
+    close() {
+      if (this.saving) return;
+      if (this.isDirty && !window.confirm('Close without saving? What you typed will be lost.')) return;
+      this.mode = '';
+      this.confirming = '';
+      if (openedFrom?.isConnected) openedFrom.focus({ preventScroll: true });
+    },
+
+    onEscape() {
+      if (!this.isOpen) return;
+      if (this.confirming) { if (!this.saving) this.confirming = ''; return; }
+      this.close();
+    },
+
+    cancelEdit() {
+      if (!this.credit) { this.close(); return; }
+      if (this.saving || (this.isDirty && !window.confirm('Leave without saving? Your changes will be lost.'))) return;
+      this.error = '';
+      this.mode = 'view';
+    },
+
+    money(value) { return invoiceMoney(value, this.invoice?.currency_code); },
+    date(value) { return invoiceDate(value); },
+    quantity(value) { return Number(value || 0).toLocaleString('en-NZ', { maximumFractionDigits: 4 }); },
+    get invoiceNumber() { return this.invoice?.invoice_number || 'this invoice'; },
+    get title() {
+      if (!this.credit) return 'New credit note';
+      if (this.mode === 'edit') return 'Edit draft credit note';
+      return this.credit.number ? `Credit note ${this.credit.number}` : 'Draft credit note';
+    },
+    get isDraft() { return this.credit?.status === 'DRAFT'; },
+    get isApproved() { return COUNTS_AS_CREDIT.includes(this.credit?.status); },
+    get statusWords() { return creditStatusWords(this.credit); },
+    get statusClass() { return creditStatusClass(this.credit); },
+    get canVoid() { return this.isApproved && this.canApprove && this.invoice?.status === 'AUTHORISED'; },
+    get waitingForApprover() { return this.isDraft && !this.canApprove; },
+    get hasProducts() { return (this.credit?.line_items || []).some((line) => line.product_mapping_id); },
+    lineSummary(line) { return `${this.quantity(line.quantity)} × ${this.money(line.unit_amount)}${Number(line.tax_amount) > 0 ? ' + GST' : ' · No GST'}`; },
+
+    // ── the form ─────────────────────────────────────────────────
+    write() {
+      const rows = creditRows(this.invoice, this.credits);
+      for (const line of this.credit?.line_items || []) {
+        const same = rows.find((row) => !row.extra && row.quantity === '' && row.product_mapping_id === (line.product_mapping_id || null)
+          && row.description === line.description && Number(row.unit_amount) === Number(line.unit_amount) && row.gst === line.gst);
+        if (same) same.quantity = String(line.quantity);
+        else rows.push(extraCreditRow({
+          counted: Boolean(line.product_mapping_id) || Number(line.quantity) !== 1,  // its quantity needs showing
+          product_mapping_id: line.product_mapping_id || null, description: line.description || '',
+          quantity: String(line.quantity), unit_amount: String(line.unit_amount), gst: line.gst,
+        }));
+      }
+      const today = invoiceToday();
+      this.form = {
+        date: this.credit?.date || (this.invoice.date > today ? this.invoice.date : today),
+        reference: this.credit?.reference || '', rows,
+      };
+      openedAs = this.snapshot();
+      requestKey = crypto.randomUUID();
+      this.error = '';
+      this.notice = '';
+      this.mode = 'edit';
+    },
+
+    get gstRegistered() { return this.settings.gst_registered !== false; },
+    get soldRows() { return this.form.rows.filter((row) => !row.extra); },
+    get extraRows() { return this.form.rows.filter((row) => row.extra); },
+    get canCreditEverything() { return this.soldRows.some((row) => row.left > 0 && Number(row.quantity) !== row.left); },
+    creditEverything() { this.soldRows.forEach((row) => { if (row.left > 0) row.quantity = String(row.left); }); },
+    soldWords(row) {
+      const words = `${this.quantity(row.sold)} sold at ${this.money(row.unit_amount)}`;
+      if (row.left <= 0) return `${words} · all credited`;
+      return row.left < row.sold ? `${words} · ${this.quantity(row.left)} left to credit` : words;
+    },
+
+    addAmount() {
+      const row = extraCreditRow();
+      this.form.rows.push(row);
+      this.$nextTick(() => root.querySelector(`[data-row="${row.key}"] input`)?.focus());
+    },
+    removeAmount(row) { this.form.rows = this.form.rows.filter((r) => r.key !== row.key); },
+
+    rowAmount(row) { return invoiceCents(Number(row.quantity || 0) * Number(row.unit_amount || 0)); },
+    rowTax(row) { return row.gst && this.gstRegistered ? invoiceCents(this.rowAmount(row) * INVOICE_GST_RATE) : 0; },
+    // A line with no quantity isn't being credited; an amount nobody filled in is left out.
+    get chosen() {
+      return this.form.rows.filter((row) => (row.extra ? row.description.trim() || String(row.unit_amount).trim() : String(row.quantity).trim() && Number(row.quantity) !== 0));
+    },
+    get subtotal() { return invoiceCents(this.chosen.reduce((sum, row) => sum + this.rowAmount(row), 0)); },
+    get gstTotal() { return invoiceCents(this.chosen.reduce((sum, row) => sum + this.rowTax(row), 0)); },
+    get total() { return invoiceCents(this.subtotal + this.gstTotal); },
+
+    // Approved credits come off what can still be credited; drafts don't count until they are approved.
+    get leftToCredit() {
+      const approved = this.credits.filter((c) => COUNTS_AS_CREDIT.includes(c.status)).reduce((sum, c) => sum + Number(c.total || 0), 0);
+      return Math.max(0, invoiceCents(Number(this.invoice?.total || 0) - approved));
+    },
+
+    // What's wrong, and the field to put the cursor in.
+    problem() {
+      if (!this.form.date) return ['Enter the credit note date.', '[data-credit-date]'];
+      if (this.invoice.date && this.form.date < this.invoice.date) return ['The date can’t be before the invoice’s.', '[data-credit-date]'];
+      for (const row of this.chosen) {
+        const at = (field) => `[data-row="${row.key}"] [data-field="${field}"]`;
+        const name = row.description.trim() || 'The amount you added';
+        if (row.extra && !row.description.trim()) return ['Say what the amount is for.', at('desc')];
+        if (!(Number(row.quantity) > 0)) return [`${name}: enter a quantity above 0.`, at('quantity')];
+        if (!row.extra && Number(row.quantity) > row.left) {
+          return [`${name}: ${row.left > 0 ? `only ${this.quantity(row.left)} can be credited` : 'it is already all credited'}.`, at('quantity')];
+        }
+        if (row.extra && !(String(row.unit_amount).trim() && Number(row.unit_amount) > 0)) return [`${name}: enter an amount above 0.`, at('price')];
+      }
+      if (!this.chosen.length) return ['Enter how many to credit, or add an amount.', '[data-row] [data-field="quantity"]'];
+      if (this.total > this.leftToCredit) return [`Only ${this.money(this.leftToCredit)} is left to credit on this invoice.`, null];
+      return null;
+    },
+
+    async save() {
+      if (this.saving) return;
+      const wrong = this.problem();
+      this.error = wrong ? wrong[0] : '';
+      if (wrong) { if (wrong[1]) root.querySelector(wrong[1])?.focus(); return; }
+      this.saving = true;
+      const body = {
+        date: this.form.date, reference: this.form.reference.trim() || null,
+        line_items: this.chosen.map((row) => ({
+          product_mapping_id: row.product_mapping_id, description: row.description.trim(), quantity: String(row.quantity),
+          unit_amount: String(row.unit_amount), gst: row.gst,
+        })),
+      };
+      try {
+        const data = this.credit
+          ? await CRMAPI.updateCreditNote(this.credit.id, body, requestKey)
+          : await CRMAPI.createCreditNote(this.invoice.id, body, requestKey);
+        this.credit = data.credit_note;
+        this.notice = 'Draft saved. It doesn’t count until it is approved.';
+        this.mode = 'view';
+        this.changed();
+      } catch (e) {
+        this.error = e.message || 'The credit note could not be saved. Try again.';
+      } finally {
+        this.saving = false;
+      }
+    },
+
+    // ── confirmations ────────────────────────────────────────────
+    async ask(action) {
+      this.error = '';
+      this.notice = '';
+      requestKey = crypto.randomUUID();
+      if (action === 'approve') {
+        try { this.settings = (await CRMAPI.getInvoiceSettings()).settings || this.settings; } catch (_) { /* as opened */ }
+      }
+      this.confirming = action;
+    },
+
+    // Approving works GST out again from what each line was set to and whether you are registered now.
+    get approvedTotal() {
+      return invoiceCents((this.credit?.line_items || []).reduce((sum, line) => {
+        const amount = Number(line.line_amount || 0);
+        return sum + amount + (line.gst && this.gstRegistered ? invoiceCents(amount * INVOICE_GST_RATE) : 0);
+      }, 0));
+    },
+
+    get confirmTitle() {
+      return { approve: 'Approve this credit note?', void: `Void ${this.credit?.number || 'this credit note'}?`, delete: 'Delete this draft?' }[this.confirming] || '';
+    },
+    get confirmText() {
+      const number = this.invoiceNumber;
+      const due = Number(this.invoice?.amount_due || 0);
+      if (this.confirming === 'approve') {
+        const money = this.invoice?.status === 'PAID'
+          ? `${number} is already paid, so pay the refund to your customer yourself. Once approved, this credit note can’t be voided.`
+          : `${this.money(Math.max(0, invoiceCents(due - this.approvedTotal)))} will be left to pay on ${number}.`;
+        return `It credits ${this.money(this.approvedTotal)}. ${money}${this.hasProducts ? ' No stock moves until you record what came back.' : ''}`;
+      }
+      return {
+        void: `It stays in your records as void, and ${this.money(this.credit?.total)} is owed on ${number} again. This can’t be undone.`,
+        delete: 'It has no number yet, so nothing is kept. This can’t be undone.',
+      }[this.confirming] || '';
+    },
+    get confirmButton() {
+      if (this.saving) return 'Working…';
+      return { approve: 'Approve credit note', void: 'Void credit note', delete: 'Delete draft' }[this.confirming] || '';
+    },
+
+    async confirmAction() {
+      const action = this.confirming;
+      if (!action || this.saving) return;
+      this.saving = true;
+      this.error = '';
+      try {
+        if (action === 'delete') {
+          await CRMAPI.deleteCreditNote(this.credit.id);
+          this.mode = '';
+        } else {
+          this.credit = (await CRMAPI.creditNoteAction(this.credit.id, action, requestKey)).credit_note;
+          this.notice = action === 'void' ? 'This credit note is void.' : `Approved as ${this.credit.number}.`;
+        }
+        this.confirming = '';
+        this.changed();
+      } catch (e) {
+        this.error = e.message || 'That did not work. Try again.';
+      } finally {
+        this.saving = false;
+      }
+    },
+
+    changed() { window.dispatchEvent(new CustomEvent('crm-invoice-credited', { detail: { invoice_id: this.invoice.id } })); },
+    // The invoice sheet reloaded what this one was opened with.
+    refresh(detail) {
+      if (!this.isOpen || detail?.invoice?.id !== this.invoice?.id) return;
+      this.invoice = detail.invoice;
+      this.credits = detail.credits || [];
+    },
+  };
+}
