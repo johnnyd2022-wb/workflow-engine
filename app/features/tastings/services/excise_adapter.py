@@ -29,6 +29,7 @@ def legacy_removals(db, org_id, start, end):
                 quantity=lot.quantity,
                 reference="tasting-stock:" + str(lot.id),
                 frozen_basis=fact,
+                record=f"tasting:{lot.id}",
             )
         )
     return result
@@ -69,6 +70,7 @@ def add_frozen_lines(result, removals):
             "removals": [
                 {
                     "kind": "tasting",
+                    "record": getattr(removal, "record", None),
                     "item_id": _lot_id(removal),
                     "date": removal.occurred_on.isoformat(),
                     "reference": removal.reference,
