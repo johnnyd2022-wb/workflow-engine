@@ -22,6 +22,7 @@ from app.features.planning.batch_models import PlanningBatch, PlanningWorkflowSe
 from app.features.planning.demand_service import MAX_QUANTITY
 from app.features.planning.engine import BatchRule, Demand, StepTiming, build_plan, workflow_duration
 from app.features.planning.models import PlanningDemand
+from app.features.planning.site_choice import choose_site
 from app.features.planning.stock import demand_owners, on_hand, order_goods, planned_output, stock_key
 
 MAX_PLAN_BATCHES = 500
@@ -523,7 +524,10 @@ def _netting_inputs(db, org_id, demand, unit, site, *, today):
 def plan_demand(db, org_id, demand_id, data, *, today):
     from app.features.planning.sales_sync import current_batches
 
-    _body(data, ("site_id",))
+    _body(data, ("site_id", "choose_site"))
+    pick = data.get("choose_site", False)
+    if not isinstance(pick, bool) or (pick and data.get("site_id") is not None):
+        raise ValueError("Pick a site, or let the planner choose one")
     org = _lock_org(db, org_id)
     demand = (
         db.query(PlanningDemand)
@@ -548,7 +552,7 @@ def plan_demand(db, org_id, demand_id, data, *, today):
     )
     existing = current_batches(db, org_id, demand, existing)
     if existing:
-        if any(row.site_id != (site.id if site else None) for row in existing):
+        if not pick and any(row.site_id != (site.id if site else None) for row in existing):
             raise PlanningConflictError("Demand already has a plan at another site; review that plan first")
         return existing, False
     setting = (
@@ -564,28 +568,40 @@ def plan_demand(db, org_id, demand_id, data, *, today):
     process, steps, output, unit, fingerprint = _workflow(db, org_id, setting.process_id, demand.source_output_id)
     if setting.unit != unit or demand.unit != unit or setting.workflow_fingerprint != fingerprint:
         raise PlanningConflictError("Workflow or output units changed; review demand and planning settings")
-    demands, supplies, key, _ = _netting_inputs(db, org_id, demand, unit, site, today=today)
-    try:
-        plan = build_plan(
-            demands,
-            supplies,
-            (
-                BatchRule(
-                    key,
-                    str(process.id),
-                    setting.batch_quantity,
-                    timedelta(seconds=setting.snapshot["elapsed_seconds"]),
-                    **_use_by_rule(setting.snapshot),
+
+    def plan_at(place):
+        demands, supplies, key, _ = _netting_inputs(db, org_id, demand, unit, place, today=today)
+        try:
+            return build_plan(
+                demands,
+                supplies,
+                (
+                    BatchRule(
+                        key,
+                        str(process.id),
+                        setting.batch_quantity,
+                        timedelta(seconds=setting.snapshot["elapsed_seconds"]),
+                        **_use_by_rule(setting.snapshot),
+                    ),
                 ),
-            ),
-            today=today,
-            plan_for=frozenset({str(demand.id)}),
-        )
-    except OverflowError as exc:
-        raise ValueError("Workflow timing exceeds the supported calendar") from exc
+                today=today,
+                plan_for=frozenset({str(demand.id)}),
+            )
+        except OverflowError as exc:
+            raise ValueError("Workflow timing exceeds the supported calendar") from exc
+
+    plan = plan_at(site)
     if not plan.batches:
         # Stock on hand, batches already planned or its own order's goods cover it: nothing new to make.
         return [], False
+    choice = choose_site(
+        db, org, site, demand.source_output_id, max(plan.batches[0].start_date, today), chosen=not pick
+    )
+    if site and choice.site.id != site.id:
+        site = choice.site
+        plan = plan_at(site)
+        if not plan.batches:
+            return [], False  # that site's own stock covers it
     position = next(row for row in plan.positions if row.demand_id == str(demand.id))
     group = plan.batches[0]
     if group.batch_count > MAX_PLAN_BATCHES:
@@ -629,6 +645,7 @@ def plan_demand(db, org_id, demand_id, data, *, today):
         "due_date": demand.due_date.isoformat(),
         "batch_quantity": str(setting.batch_quantity),
         "site_name": site.name if site else "Main site",
+        "site_reason": choice.reason,
         "timing_reason": group.reason,
         "elapsed_days": (group.ready_date - group.start_date).days,
         "use_by_date": group.use_by_date.isoformat() if group.use_by_date else None,
