@@ -656,6 +656,24 @@ def compute_lines(session: Session, org_id: UUID, removals: list[Removal], rate_
     return _period_lines(session, removals, rate_date, profiles, rates)
 
 
+def _setup_problem(item: InventoryItem, profiles: ProductProfiles, profile, litres, abv) -> dict | None:
+    """Why this stock's alcohol can't be worked out, or None when it can."""
+    if profile is not None and litres is not None and abv is not None:
+        return None
+    output_id = profiles.setup_output_id(item.source_output_id)
+    return {
+        "product": profiles.label(profile, item.source_output_id, _base_name(item.name)),
+        "reason": (
+            "Not set up as an excise product"
+            if profile is None
+            else ("Pack volume missing" if litres is None else "No ABV recorded for this batch or product")
+        ),
+        # Ids for the Settings link, never shown: which product row to open.
+        "profile_id": str(profile.id) if profile is not None else None,
+        "output_id": str(output_id) if output_id is not None else None,
+    }
+
+
 def _period_lines(
     session: Session, removals: list[Removal], rate_date: date, profiles: ProductProfiles, rates: list[ExciseRate]
 ) -> dict:
@@ -701,26 +719,10 @@ def _period_lines(
                 }
             )
             continue
-        if profile is None or litres is None or abv is None:
-            reason = (
-                "Not set up as an excise product"
-                if profile is None
-                else ("Pack volume missing" if litres is None else "No ABV recorded for this batch or product")
-            )
-            output_id = profiles.setup_output_id(r.item.source_output_id)
-            key = (profiles.key(profile, output_id, product), reason)
-            entry = problems.setdefault(
-                key,
-                {
-                    "product": product,
-                    "reason": reason,
-                    "removals": 0,
-                    # Ids for the Settings link, never shown: which product row to open.
-                    "profile_id": str(profile.id) if profile is not None else None,
-                    "output_id": str(output_id) if output_id is not None else None,
-                },
-            )
-            entry["removals"] += 1
+        problem = _setup_problem(r.item, profiles, profile, litres, abv)
+        if problem is not None:
+            key = (profiles.key(profile, as_uuid(problem["output_id"]), product), problem["reason"])
+            problems.setdefault(key, {**problem, "removals": 0})["removals"] += 1
             continue
         lal = litres * abv / 100
         tariff = tariff_item_for(profile, abv) or "—"
@@ -1120,9 +1122,7 @@ def draft(
     add_frozen_adjustments(current, adjustments)
     for adjustment in adjustments:
         if adjustment.get("unresolved"):
-            current["problems"].append(
-                {"product": adjustment["product"], "reason": adjustment["reason"], "removals": 1}
-            )
+            _add_late_problem(current["problems"], adjustment)
             current["entry"]["complete"] = False
     if licence_id is not None:
         unassigned = unassigned_tastings(session, org_id, start, end)
@@ -1131,6 +1131,19 @@ def draft(
             if current.get("entry"):
                 current["entry"]["complete"] = False
     return {**base, **current, "status": "draft", "adjustments": adjustments}
+
+
+def _add_late_problem(problems: list[dict], adjustment: dict) -> None:
+    """A late removal that can't be worked out stops the entry, on one line with others needing the same setup."""
+    if "profile_id" not in adjustment:  # a tasting: its own recorded reason
+        problems.append({"product": adjustment["product"], "reason": adjustment["reason"], "removals": 1})
+        return
+    problem = {k: adjustment[k] for k in ("product", "reason", "profile_id", "output_id")}
+    same = next((p for p in problems if all(p.get(k) == v for k, v in problem.items())), None)
+    if same is None:
+        problems.append({**problem, "removals": 1})
+    else:
+        same["removals"] += 1
 
 
 def _alike(adjustment: dict) -> tuple:
@@ -1187,6 +1200,7 @@ def _late_adjustments(session: Session, org_id: UUID, before: date, licence_id: 
         for adj in (later.snapshot or {}).get("adjustments", [])
     ]
     out = []
+    profiles = ProductProfiles(session, org_id) if lodgements else None
     for lodgement in lodgements:
         cutoff = lodgement.created_at
         removals = [
@@ -1223,6 +1237,31 @@ def _late_adjustments(session: Session, org_id: UUID, before: date, licence_id: 
                         "reason": "; ".join(removal.frozen_basis["problems"]),
                     }
                 )
+            elif removal.frozen_basis is None:
+                profile = profiles.for_item(removal.item)
+                litres = _litres(removal.quantity, removal.item.unit, profile)
+                problem = _setup_problem(
+                    removal.item, profiles, profile, litres, _lot_abv(session, removal.item, profile)
+                )
+                if problem is not None:
+                    out.append(
+                        {
+                            "belongs_to": lodgement.period_start.isoformat(),
+                            "belongs_to_label": period_label(
+                                lodgement.period_start, lodgement.period_end + timedelta(days=1)
+                            ),
+                            **problem,
+                            "item_id": str(removal.item.id),
+                            "record": removal.record,
+                            "tariff_item": None,
+                            "reference": removal.reference,
+                            "date": removal.occurred_on.isoformat(),
+                            "quantity": _s(removal.quantity),
+                            "lal": None,
+                            "kind": removal.kind,
+                            "unresolved": True,
+                        }
+                    )
         for line in computed["lines"]:
             for removal in line["removals"]:
                 out.append(
@@ -1251,7 +1290,6 @@ def _late_adjustments(session: Session, org_id: UUID, before: date, licence_id: 
     # An entry can name a carried removal's lot but not its product: the lot's own product, by id, then.
     lots = {as_uuid(c.get("item_id")) for c in carried if c.get("item_id") and not c.get("output_id")} if out else set()
     if lots:
-        profiles = ProductProfiles(session, org_id)
         products = {
             str(lot): str(output)
             for lot, source in session.query(InventoryItem.id, InventoryItem.source_output_id).filter(
