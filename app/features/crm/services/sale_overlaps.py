@@ -251,6 +251,8 @@ class SaleOverlapService:
             if x.id in tied:
                 x.overlap = None
         self.db.flush()
+        if tied:
+            self.stage_credits(org_id)  # a credit held only because its sale was counts again too
 
     def _counting_from(self, org_id: UUID) -> dict:
         """The Xero organisations this business moved to, and the date each one's sales count from."""

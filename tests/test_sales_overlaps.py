@@ -532,6 +532,20 @@ def test_saying_two_sales_does_not_deadlock_with_a_return(db, shop, xero):
     assert _stock(db, shop) == 21, "the next sync matches the line: 3 and 2 out, 1 back"
 
 
+def _syncing(shop):
+    """A full sync on a connection of its own, to start; its errors land in the returned dict."""
+    result = {}
+
+    def run():
+        with Session(engine) as session:
+            try:
+                result["errors"] = XeroSyncService(session).full_sync(shop.org_id, triggered_by="test").errors
+            except Exception as exc:  # noqa: BLE001 - the test asserts on it
+                result["errors"] = [exc]
+
+    return threading.Thread(target=run), result
+
+
 @pytest.mark.parametrize("returned", [False, True])
 def test_a_sync_that_holds_one_sale_and_undoes_another_locks_them_in_order(db, shop, xero, sold, returned):
     """One Xero sale is voided and another now matches the Biz-E sale. A credit note return across both locks
@@ -551,16 +565,7 @@ def test_a_sync_that_holds_one_sale_and_undoes_another_locks_them_in_order(db, s
         setattr(matching, field, getattr(edited, field))
     low_id, high_id = low.id, high.id
     db.rollback()
-    result = {}
-
-    def run():
-        with Session(engine) as session:
-            try:
-                result["errors"] = XeroSyncService(session).full_sync(shop.org_id, triggered_by="test").errors
-            except Exception as exc:  # noqa: BLE001 - the test asserts on it
-                result["errors"] = [exc]
-
-    worker = threading.Thread(target=run)
+    worker, result = _syncing(shop)
     with Session(engine) as other:
         _lock_line(other, low_id)
         worker.start()
@@ -645,15 +650,54 @@ def test_a_xero_credit_on_a_held_sale_counts_and_its_return_is_on_the_biz_e_sale
     assert _stock(db, shop) == 23
 
 
-def test_the_same_credit_in_both_counts_once_until_decided(db, shop, xero, imported):
+def _credit_in_biz_e(shop, invoice_id):
     note = shop.client.post(
-        f"/api/crm/invoices/{imported.bize['id']}/credit-notes",
+        f"/api/crm/invoices/{invoice_id}/credit-notes",
         json={"line_items": [_line(shop, quantity=1)], "reason": "Broken"},
         headers={"Idempotency-Key": str(uuid4())},
     )
     assert note.status_code == 201, note.get_json()
     note_id = note.get_json()["credit_note"]["id"]
     assert shop.client.post(f"/api/crm/credit-notes/{note_id}/approve").status_code == 200
+
+
+def test_a_credit_counts_with_its_sale_when_a_return_is_saved_while_matching_waits(db, shop, xero):
+    """Re-running matching was about to hold the sale and its credit. The return means the sale counts, so the
+    credit does. (A sync looks at credits again after its sales; this has no such second look.)"""
+    draft = _xero_first(db, shop, xero)
+    xero.credit_notes.append(_remote_credit(xero.contacts[0], xero.invoices[0]))
+    sync(db, shop.org_id)
+    (line,) = _lines_by_id(db, shop)
+    line_id = line.id
+    with Session(engine) as other:
+        _lock_line(other, line_id)  # so approving can't hold the Xero sale
+        _approve(shop, draft["id"])
+    _credit_in_biz_e(shop, draft["id"])
+    assert _revenue(db, shop.org_id) == 40.0, "both sales and both credits"
+    db.rollback()
+    result = {}
+
+    def match():
+        with shop.app.app_context():
+            result["resp"] = shop.client.post("/api/crm/matching/run")
+
+    worker = threading.Thread(target=match)
+    with Session(engine) as other:
+        _lock_line(other, line_id)
+        worker.start()
+        _until_blocked_or_done(worker)
+        _return_one(db, shop, session=other, allocation_id=line_id)
+        other.commit()
+    worker.join(15)
+    assert not worker.is_alive() and result["resp"].status_code == 200, result
+    assert _revenue(db, shop.org_id) == 40.0
+    (pair,) = _pairs(shop)["items"]
+    assert (pair["kind"], pair["held"], pair["stock_tied"]) == ("invoice", False, True)
+    assert db.query(XeroCreditNote).filter_by(org_id=shop.org_id, source="xero").one().overlap is None
+
+
+def test_the_same_credit_in_both_counts_once_until_decided(db, shop, xero, imported):
+    _credit_in_biz_e(shop, imported.bize["id"])
     xero.credit_notes.append(_remote_credit(imported.contact, imported.invoice))
     sync(db, shop.org_id)
     assert _revenue(db, shop.org_id) == 20.0
