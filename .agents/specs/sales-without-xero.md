@@ -322,6 +322,15 @@ unmapped in stock matching, manual assignment and every report, whatever its des
   An edit to a linked customer that isn't sent to Xero is kept: the pull skips the details named in
   `xero_contacts.xero_kept_fields` until they are sent. A contact billed for a Biz-E plan takes its billing
   with it (`app/features/billing/contacts.py`); two billed contacts are never joined (409 `billing_conflict`).
+- **R4b** The same sale in Xero and Biz-E counts once (`app/features/crm/services/sale_overlaps.py`). The Biz-E
+  invoice counts; the Xero one is kept and *held* (`xero_invoices.overlap`): out of revenue, balances and stock.
+  - Suspected when Xero names the Biz-E invoice number, or when customer, total and currency match within 3 days and
+    the date or the quantities match too, or with the same reference within 31 days. A name or an amount alone never is.
+  - A suspected sale is held until someone with `sales.invoice.approve` says one sale or two. Pages with a sales total
+    show the count and amount held, with a link to `/crm/same-sales`. Decisions survive syncs and can be undone.
+  - A Xero sale with a customer return, or sold at an outing, is suspected but not held, because its stock can't go
+    back whole. The notice says it may be counted twice.
+  - Every query that adds up sales must filter on `overlap IS NULL`.
 - **Retries**: the key is required on create (see "Invoice routing"). An `Idempotency-Key` replays only for the same route target (invoice or customer id)
   and body; the same key sent for another invoice is 409, never the first invoice's answer.
 - **Sizes**: a line over 10^12 (with GST) or an invoice over 10^13 is a 400 naming the line or the

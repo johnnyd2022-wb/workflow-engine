@@ -10,6 +10,8 @@ import uuid
 from sqlalchemy import TIMESTAMP, CheckConstraint, Column, ForeignKey, Index, String, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
+import app.features.crm.models.xero_credit_note  # noqa: F401 -- registers "xero_credit_notes"
+import app.features.crm.models.xero_invoice  # noqa: F401 -- registers "xero_invoices"
 from app.core.db.models.models import Base
 from app.core.db.models.tenant_mixin import TenantScoped
 from app.core.utils.time import utc_now
