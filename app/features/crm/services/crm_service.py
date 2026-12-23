@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
+import requests
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
@@ -106,7 +107,12 @@ class CRMService:
         from app.features.xero_sync.services.queue import sync_enabled, sync_status
 
         if not tenant:
-            return {"connected": False, "is_connected": False}
+            last = self.tenant_repo.latest(org_id)
+            return {
+                "connected": False,
+                "is_connected": False,
+                "last_tenant_name": last.xero_tenant_name if last else None,
+            }
 
         sync = sync_status(
             self.db, org_id, connected=True, tenant_id=tenant.xero_tenant_id, connected_at=tenant.connected_at
@@ -122,6 +128,8 @@ class CRMService:
                 XeroOAuthService(self.db).get_valid_token(org_id)
             except XeroTokenExpiredError:
                 return {"connected": False, "is_connected": False, "reconnect_required": True, "sync": sync}
+            except requests.RequestException as exc:  # Xero is down: still connected (spec R3)
+                logger.warning("crm_xero_status_refresh_failed", org_id=str(org_id), error_type=type(exc).__name__)
 
         if sync["error_code"] == "reconnect_required":
             return {"connected": False, "is_connected": False, "reconnect_required": True, "sync": sync}
@@ -131,6 +139,7 @@ class CRMService:
             "is_connected": True,
             "tenant_name": tenant.xero_tenant_name,
             "tenant_id": tenant.xero_tenant_id,
+            "counts_from": tenant.counts_from.isoformat() if tenant.counts_from else None,
             "last_successful_sync_at": tenant.last_successful_sync_at.isoformat()
             if tenant.last_successful_sync_at
             else None,
@@ -348,7 +357,9 @@ class CRMService:
             try:
                 from app.features.crm.services.xero_api_client import XeroAPIClient
 
-                terms = XeroAPIClient(self.db, org_id).get_contact_payment_terms(contact.xero_contact_id)
+                terms = XeroAPIClient(
+                    self.db, org_id, expected_tenant_id=contact.xero_tenant_id
+                ).get_contact_payment_terms(contact.xero_contact_id)
                 if terms:
                     contact.payment_terms = terms
                     self.db.commit()
@@ -606,7 +617,9 @@ class CRMService:
                 "Approve it in Xero or sync the latest status, then retry."
             )
 
-        pdf_bytes = XeroAPIClient(self.db, org_id).get_invoice_pdf(xero_invoice_id=inv.xero_invoice_id)
+        pdf_bytes = XeroAPIClient(self.db, org_id, expected_tenant_id=inv.xero_tenant_id).get_invoice_pdf(
+            xero_invoice_id=inv.xero_invoice_id
+        )
         filename_seed = (inv.invoice_number or str(inv.id)[:8] or "invoice").strip().replace("/", "-")
         return pdf_bytes, f"{filename_seed}.pdf"
 
@@ -627,7 +640,9 @@ class CRMService:
             return _xero_invoice_app_url(inv.xero_invoice_id, inv.invoice_type)
 
         try:
-            return XeroAPIClient(self.db, org_id).get_online_invoice_url(xero_invoice_id=inv.xero_invoice_id)
+            return XeroAPIClient(self.db, org_id, expected_tenant_id=inv.xero_tenant_id).get_online_invoice_url(
+                xero_invoice_id=inv.xero_invoice_id
+            )
         except ValueError:
             # Some statuses/tenants do not expose OnlineInvoiceUrl; fallback to Xero app view.
             return _xero_invoice_app_url(inv.xero_invoice_id, inv.invoice_type)

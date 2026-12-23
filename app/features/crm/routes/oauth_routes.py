@@ -13,6 +13,8 @@ from pydantic import StringConstraints
 from app.core.db import db_session
 from app.core.security.permissions import requires_auth
 from app.core.utils.emit_event import emit_event
+from app.features.crm.services import xero_switch
+from app.features.crm.services.sale_overlaps import OverlapError, SaleOverlapService
 from app.features.crm.services.xero_oauth_service import XeroOAuthService
 from app.features.phone_app.hand_back import mark_state
 from app.features.xero_sync.services.queue import (
@@ -23,7 +25,7 @@ from app.features.xero_sync.services.queue import (
 )
 from app.observability import get_logger
 from app.utils.config_loader import config
-from app.utils.request_validation import CleanName, InvalidInputError, JsonInput, query_text, read_form
+from app.utils.request_validation import CleanName, InvalidInputError, JsonInput, query_text, read_form, read_json
 
 logger = get_logger(__name__)
 
@@ -36,6 +38,13 @@ _XERO_SELECTION_SESSION_KEY = "_xero_pending_selection"
 class XeroTenantInput(JsonInput):
     selection_id: Annotated[CleanName, StringConstraints(max_length=36)]
     tenant_id: Annotated[CleanName, StringConstraints(max_length=128)]
+    # A move from another Xero organisation, once reviewed: which one, and the date sales count from.
+    switch_from: Annotated[str, StringConstraints(max_length=36)] = ""
+    counts_from: Annotated[str, StringConstraints(max_length=10)] = ""
+
+
+class CountsFromInput(JsonInput):
+    counts_from: Annotated[str, StringConstraints(max_length=10)]
 
 
 @oauth_bp.route("/crm/xero/auth", methods=["GET"])
@@ -139,8 +148,8 @@ def xero_callback():
         logger.exception("xero_oauth_exchange_failed", org_id=str(org_id))
         return redirect("/core/integrations?error=xero_exchange_failed")
 
-    if len(connections) == 1:
-        # Single tenant — auto-connect immediately
+    if len(connections) == 1 and xero_switch.review(db, org_id, connections[0]["tenantId"]) is None:
+        # One Xero organisation, and not a change of organisation: connect now
         return _complete_connection(org_id, service, token_data, connections[0])
 
     choices = [
@@ -168,6 +177,24 @@ def _selection_id() -> UUID | None:
     return UUID(raw_id) if raw_id else None
 
 
+def _render_review(selection_id, connection, *, org_id: UUID, error=None):
+    """Moving to a different Xero organisation: what happens, and the date its sales count from."""
+    review = xero_switch.review(db_session(), org_id, connection["tenantId"])
+    if review is None:  # changed back meanwhile, so there is nothing to review: just confirm it
+        return _render_selection(selection_id, [connection], error)
+    response = make_response(
+        render_template(
+            "crm/xero_switch.html",
+            selection_id=str(selection_id),
+            connection=connection,
+            review=review,
+            error=error,
+        )
+    )
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
 def _render_selection(selection_id, connections, error=None):
     response = make_response(
         render_template(
@@ -190,6 +217,8 @@ def xero_select_tenant_page():
         service = XeroOAuthService(db_session())
         pending = service.pending_repo.get(g.current_org_id, g.current_user.id, selection_id)
         if pending is not None:
+            if len(pending.connections) == 1:  # only here because it is a different one from before
+                return _render_review(selection_id, pending.connections[0], org_id=g.current_org_id)
             return _render_selection(selection_id, pending.connections)
     return redirect("/core/integrations")
 
@@ -211,7 +240,8 @@ def xero_select_tenant_submit():
 
     connections = pending.connections
     try:
-        selected_tenant_id = read_form(XeroTenantInput).tenant_id
+        data = read_form(XeroTenantInput)
+        selected_tenant_id = data.tenant_id
     except InvalidInputError:
         selected_tenant_id = None
     connection = next((c for c in connections if c["tenantId"] == selected_tenant_id), None)
@@ -221,7 +251,18 @@ def xero_select_tenant_submit():
         )
 
     try:
-        service.activate_selection(pending, connection)
+        switch = None
+        if data.switch_from:
+            counts_from = xero_switch.parse_date(data.counts_from) if data.counts_from else None
+            switch = {"from_id": data.switch_from, "counts_from": counts_from}
+        service.activate_selection(pending, connection, switch=switch)
+    except xero_switch.SwitchError as exc:
+        db.rollback()
+        return _render_review(selection_id, connection, org_id=org_id, error=exc.message)
+    except xero_switch.XeroSwitchNeedsReviewError:
+        db.rollback()
+        changed = "The connected Xero organisation has changed since. Check this again." if data.switch_from else None
+        return _render_review(selection_id, connection, org_id=org_id, error=changed)
     except Exception:
         db.rollback()
         logger.exception("xero_tenant_selection_finalize_failed", org_id=str(org_id))
@@ -310,6 +351,24 @@ def xero_sync():
     return jsonify({"queued": True, "created": created, **request_state(row)}), 202
 
 
+@oauth_bp.route("/api/crm/xero/counts-from", methods=["PUT"])
+@requires_auth
+def xero_counts_from():
+    """Change the date this Xero organisation's sales count from, after a move from another one."""
+    db = db_session()
+    try:
+        counts_from = xero_switch.parse_date(read_json(CountsFromInput).counts_from)
+        tenant = xero_switch.set_counts_from(
+            db, g.current_org_id, counts_from, actor_id=UUID(g.user_id) if g.user_id else None
+        )
+    except (xero_switch.SwitchError, OverlapError) as exc:
+        db.rollback()
+        return jsonify({"error": exc.message, "code": exc.code}), exc.status
+    return jsonify(
+        {"counts_from": tenant.counts_from.isoformat(), "held": SaleOverlapService(db).held(g.current_org_id)}
+    ), 200
+
+
 @oauth_bp.route("/api/crm/xero/disconnect", methods=["POST"])
 @requires_auth
 def xero_disconnect():
@@ -330,6 +389,7 @@ def xero_disconnect():
             actor_label=g.user_email,
         )
         return jsonify({"ok": True}), 200
-    except Exception as e:
+    except Exception:
+        db.rollback()
         logger.exception("xero_disconnect_failed", org_id=str(org_id))
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": "Xero couldn't be disconnected. Try again."}), 500

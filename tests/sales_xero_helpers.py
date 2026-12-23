@@ -6,7 +6,7 @@ fake doesn't answer fails the test instead of reaching Xero.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -140,14 +140,18 @@ class ScriptedXero:
             monkeypatch.setattr(client, name, value)
         return self
 
-    def connect(self, db, org_id):
+    def connect(self, db, org_id, *, counts_from=date(2000, 1, 1)):
+        """Connect it, confirming the move when the organisation had another one before."""
         from app.features.crm.repositories.xero_token_repo import XeroTokenRepository
+        from app.features.crm.services import xero_switch
         from app.features.crm.services.xero_oauth_service import XeroOAuthService
 
+        review = xero_switch.review(db, org_id, self.tenant_id)
         XeroOAuthService(db).store_tokens(
             org_id,
             {"access_token": "fake", "refresh_token": "fake", "expires_in": 1800, "scope": FULL_SCOPES},
             {"tenantId": self.tenant_id, "tenantName": self.name, "tenantType": "ORGANISATION"},
+            switch=review and {"from_id": review["from_id"], "counts_from": counts_from},
         )
         XeroTokenRepository(db).get(org_id).expires_at = datetime.now(UTC) + timedelta(hours=1)
         db.commit()

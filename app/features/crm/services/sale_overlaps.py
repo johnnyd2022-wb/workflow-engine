@@ -16,6 +16,9 @@ double the revenue and take the stock twice. So:
 is every way a Xero invoice arrives (first, full, incremental, webhook, retry, reconnect), and after a Biz-E
 invoice is approved, edited or voided. The caller holds the org's sync lock.
 
+A business that moved to another Xero organisation has a second reason to hold (``earlier``): sales in the new
+one dated before it starts counting (``xero_switch``). ``stage`` keeps those right as well.
+
 A Xero invoice that already has a customer return, or was sold at an outing, is suspected but never held:
 its stock can't be put back whole. The review says so.
 """
@@ -33,13 +36,14 @@ from sqlalchemy.orm import Session
 
 from app.core.backend.event_writer import EventWriter
 from app.core.utils.time import utc_now
-from app.features.crm.models.sale_overlap import CLOSED, DISTINCT, DUPLICATE, PENDING, SaleOverlap
+from app.features.crm.models.sale_overlap import CLOSED, DISTINCT, DUPLICATE, EARLIER, PENDING, SaleOverlap
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from app.features.crm.models.sales_return import SalesReturn
 from app.features.crm.models.xero_contact import XeroContact
 from app.features.crm.models.xero_credit_note import XeroCreditNote
 from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
+from app.features.crm.models.xero_tenant import XeroTenant
 from app.observability import get_logger
 
 logger = get_logger(__name__)
@@ -147,15 +151,15 @@ class SaleOverlapService:
         calls ``release_tied``. A sync does: locking some here first would break that order."""
         self._newly_held = []
         self.db.flush()
+        changed = {x.id: x for x in self._stage_earlier(org_id, locks_after)}
         bize = {row.id: row for row in self._issued(org_id, "bize")}
         pairs = self.db.query(SaleOverlap).filter(SaleOverlap.org_id == org_id).all()
         if not bize and not pairs:
-            return []
+            return list(changed.values())
         xero = self._candidates(org_id, bize.values(), pairs)
         lines = self._lines(org_id, [*xero, *bize])
         customers = _Customers(self.db, org_id, [*xero.values(), *bize.values()])
         tied = self._tied(org_id, xero.values())
-        changed: dict[UUID, XeroInvoice] = {}
 
         def verdict(x, b):
             return compare_invoices(
@@ -166,10 +170,14 @@ class SaleOverlapService:
                 bize_lines=lines.get(b.id, ()),
             )
 
+        dates = self._counting_from(org_id)
+
         def can_hold(x) -> bool:
             return x.id not in tied and (locks_after or self._lock_stock(org_id, x))
 
         def hold(x, value):
+            if value is None and x.overlap is not None:  # one that counts now was looked at above
+                value = self._resting(x, dates)
             if x.overlap != value:
                 if x.overlap is None:
                     self._newly_held.append(x)
@@ -205,7 +213,7 @@ class SaleOverlapService:
         numbered = [b for b in bize.values() if b.invoice_number]
         found = []
         for x in xero.values():
-            if x.id in taken:
+            if x.id in taken or x.overlap == EARLIER:
                 continue
             near = {b.id: b for b in by_total.get((_money(x.total), _currency(x)), ())}
             if x.reference or x.invoice_number:
@@ -242,6 +250,65 @@ class SaleOverlapService:
         for x in self._newly_held:
             if x.id in tied:
                 x.overlap = None
+        self.db.flush()
+
+    def _counting_from(self, org_id: UUID) -> dict:
+        """The Xero organisations this business moved to, and the date each one's sales count from."""
+        return dict(
+            self.db.query(XeroTenant.xero_tenant_id, XeroTenant.counts_from).filter(
+                XeroTenant.org_id == org_id, XeroTenant.counts_from.isnot(None)
+            )
+        )
+
+    @staticmethod
+    def _resting(document, dates: dict) -> str | None:
+        """What a document is when no pair holds it: counted, or held for its date."""
+        start = dates.get(document.xero_tenant_id)
+        return EARLIER if start and document.date and document.date < start else None
+
+    def _before(self, model, org_id: UUID, dates: dict):
+        """(documents to hold for their date, documents held for it that no longer should be)."""
+        early = sa.or_(
+            sa.false(), *((model.xero_tenant_id == tenant) & (model.date < start) for tenant, start in dates.items())
+        )
+        rows = self.db.query(model).filter(model.org_id == org_id, model.source == "xero")
+        hold = rows.filter(early, model.overlap.is_(None), model.status.in_(ISSUED)).all() if dates else []
+        return hold, rows.filter(model.overlap == EARLIER, sa.not_(sa.func.coalesce(early, sa.false()))).all()
+
+    def _stage_earlier(self, org_id: UUID, locks_after: bool) -> list[XeroInvoice]:
+        """Hold or release sales by the date their Xero organisation counts from."""
+        dates = self._counting_from(org_id)
+        if not dates:  # the date is only ever set or moved, so nothing is held without one
+            return []
+        hold, release = self._before(XeroInvoice, org_id, dates)
+        hold = [x for x in hold if x.invoice_type == "ACCREC"]
+        tied = self._tied(org_id, hold)
+        sold = {
+            key
+            for (key,) in self.db.query(SalesFifoAllocation.xero_invoice_id).filter(
+                SalesFifoAllocation.org_id == org_id,
+                SalesFifoAllocation.xero_invoice_id.in_([x.xero_invoice_id for x in hold]),
+            )
+        }
+        changed = []
+        for x in hold:
+            if x.id not in tied and (locks_after or x.xero_invoice_id not in sold or self._lock_stock(org_id, x)):
+                self._newly_held.append(x)
+                x.overlap = EARLIER
+                changed.append(x)
+        for x in release:
+            x.overlap = None
+            changed.append(x)
+        self.db.flush()
+        self._stage_earlier_credits(org_id, dates)
+        return changed
+
+    def _stage_earlier_credits(self, org_id: UUID, dates: dict) -> None:
+        hold, release = self._before(XeroCreditNote, org_id, dates)
+        for note in hold:
+            note.overlap = EARLIER
+        for note in release:
+            note.overlap = None
         self.db.flush()
 
     def settle(self, org_id: UUID) -> None:
@@ -370,8 +437,12 @@ class SaleOverlapService:
     def stage_credits(self, org_id: UUID) -> None:
         """A Xero credit note on a held invoice still counts, against the Biz-E sale, unless Biz-E credited
         that sale by the same amount: then it is suspected too."""
+        if dates := self._counting_from(org_id):
+            self._stage_earlier_credits(org_id, dates)
         issued = self.db.query(XeroCreditNote).filter(
-            XeroCreditNote.org_id == org_id, XeroCreditNote.status.in_(ISSUED)
+            XeroCreditNote.org_id == org_id,
+            XeroCreditNote.status.in_(ISSUED),
+            XeroCreditNote.overlap.is_distinct_from(EARLIER),
         )
         pairs = self.db.query(SaleOverlap).filter(SaleOverlap.org_id == org_id).all()
         sales = {
@@ -550,6 +621,8 @@ class SaleOverlapService:
     def _apply(self, org_id: UUID, pair: SaleOverlap, status: str, actor_id: UUID | None) -> None:
         document = self._xero_document(org_id, pair)
         overlap = DUPLICATE if status == DUPLICATE else None
+        if overlap is None and document is not None:
+            overlap = self._resting(document, self._counting_from(org_id))
         before = pair.status
         if document is not None and pair.xero_invoice_id and overlap and document.overlap is None:
             if self._tied(org_id, [document]):
@@ -659,6 +732,7 @@ class SaleOverlapService:
             "counted_twice": sum(count for _c, overlap, count, _t in rows if overlap is None),
             "credit_notes": int(credits or 0),
             "changed": self._changed(org_id, contact_id),
+            "earlier": self._held_earlier(org_id, contact_id),
         }
 
     def _changed(self, org_id: UUID, contact_id: UUID | None) -> list[dict]:
@@ -684,6 +758,39 @@ class SaleOverlapService:
                 out.append({**change, "number": document["number"], "currency": document["currency"]})
         return out[:3]
 
+    def _held_earlier(self, org_id: UUID, contact_id: UUID | None) -> list[dict]:
+        """Sales held because they are dated before their Xero organisation counts, by organisation and currency."""
+        currency = sa.func.upper(sa.func.coalesce(XeroInvoice.currency_code, "NZD"))
+        rows = (
+            self.db.query(
+                XeroTenant.xero_tenant_name,
+                XeroTenant.counts_from,
+                currency,
+                sa.func.count(),
+                sa.func.sum(XeroInvoice.total),
+            )
+            .join(XeroInvoice, XeroInvoice.xero_tenant_id == XeroTenant.xero_tenant_id)
+            .filter(
+                XeroTenant.org_id == org_id,
+                XeroInvoice.org_id == org_id,
+                XeroInvoice.overlap == EARLIER,
+                XeroInvoice.status.in_(ISSUED),
+            )
+        )
+        if contact_id is not None:
+            rows = rows.filter(XeroInvoice.contact_id == contact_id)
+        rows = rows.group_by(XeroTenant.id, XeroTenant.xero_tenant_name, XeroTenant.counts_from, currency)
+        return [
+            {
+                "organisation": name,
+                "from": start.isoformat() if start else None,
+                "count": count,
+                "currency": code,
+                "total": float(_money(total)),
+            }
+            for name, start, code, count, total in rows.order_by(XeroTenant.xero_tenant_name, currency)
+        ]
+
     def linkable(self, org_id: UUID, source: str, search: str | None) -> list[dict]:
         paired = sa.select(SaleOverlap.xero_invoice_id if source == "xero" else SaleOverlap.bize_invoice_id).where(
             SaleOverlap.org_id == org_id,
@@ -694,7 +801,7 @@ class SaleOverlapService:
             self._issued(org_id, source)
             .add_columns(XeroContact.name)
             .outerjoin(XeroContact, (XeroContact.org_id == org_id) & (XeroContact.id == XeroInvoice.contact_id))
-            .filter(XeroInvoice.id.notin_(paired))
+            .filter(XeroInvoice.id.notin_(paired), XeroInvoice.overlap.is_(None))
         )
         if search:
             fields = (XeroInvoice.invoice_number, XeroInvoice.reference, XeroContact.name)

@@ -577,7 +577,9 @@ class XeroAPIClient:
             raise ValueError(
                 f"Xero does not render PDF for invoice status {live_status}. Use SUBMITTED, AUTHORISED, or PAID."
             )
-        access_token, tenant_id = self._oauth_service.get_valid_token(self.org_id)
+        access_token, tenant_id = self._oauth_service.get_valid_token(
+            self.org_id, expected_tenant_id=self._expected_tenant_id
+        )
         headers = {
             "Authorization": f"Bearer {access_token}",
             "xero-tenant-id": tenant_id,

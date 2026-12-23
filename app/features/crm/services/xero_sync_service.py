@@ -729,11 +729,15 @@ class XeroSyncService:
                 with self.db.begin_nested():
                     settings = self._costing_settings_for_update(org_id, CostingSettings)
                     bootstrap = settings.purchases_cursor is None or settings.purchases_tenant_id != tenant_id
+                    # Books moved here from another Xero organisation: its purchases before the date its sales
+                    # count from came from the earlier one (xero_switch.py).
+                    counts_from = self.tenant_repo.get(org_id, tenant_id).counts_from
+                    start_date = max(filter(None, (settings.start_date, counts_from)), default=None)
                     base_currency = api_client.get_base_currency()
                     accounts = sync_accounts(self.db, org_id, api_client.get_accounts())
                     window = {
                         "modified_after": None if bootstrap else settings.purchases_cursor,
-                        "from_date": settings.start_date if bootstrap else None,
+                        "from_date": start_date if bootstrap else None,
                     }
                     transactions = api_client.get_bank_transactions(**window)
                     bills = api_client.get_bills(**window)  # 8.1f-1: same cursor rules
@@ -741,7 +745,7 @@ class XeroSyncService:
                     common = {
                         "accounts": accounts,
                         "base_currency": base_currency,
-                        "start_date": settings.start_date,
+                        "start_date": start_date,
                         "xero_tenant_id": tenant_id,
                     }
                     stats = _add_stats(

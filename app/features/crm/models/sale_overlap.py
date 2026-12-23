@@ -17,6 +17,8 @@ from app.core.db.models.tenant_mixin import TenantScoped
 from app.core.utils.time import utc_now
 
 PENDING, DUPLICATE, DISTINCT, CLOSED = "pending", "duplicate", "distinct", "closed"
+# On a document only, never a pair: dated before its Xero organisation's sales start counting.
+EARLIER = "earlier"
 
 
 def _reference(target):

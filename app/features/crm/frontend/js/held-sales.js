@@ -28,6 +28,15 @@
     return parts.join(' ');
   }
 
+  // Sales dated before the day a new Xero organisation starts counting (SALES-NX-CONNECT).
+  function earlierWords(rows) {
+    return rows.map(({ organisation, from, count, currency, total }) => {
+      const day = from ? new Date(`${from}T00:00:00`).toLocaleDateString('en-NZ', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+      return `${count} ${count === 1 ? 'sale' : 'sales'} (${money([{ currency, total }])}) from ${organisation || 'Xero'} `
+        + `${count === 1 ? 'is' : 'are'} dated before ${day}, so ${count === 1 ? 'it isn’t' : 'they aren’t'} counted.`;
+    }).join(' ');
+  }
+
   class HeldSales extends HTMLElement {
     connectedCallback() {
       this.refresh = () => this.load();
@@ -44,14 +53,18 @@
       try {
         held = await CRMAPI.request(`/sale-overlaps/held${customer ? `?contact_id=${encodeURIComponent(customer)}` : ''}`);
       } catch (_) {
+        this.replaceChildren();
         this.show('Couldn’t check whether any Xero sales are left out of these totals.');
         return;
       }
       const text = words(held);
-      if (text) this.show(text); else this.replaceChildren();
+      const earlier = earlierWords(held.earlier || []);
+      this.replaceChildren();
+      if (text) this.show(text);
+      if (earlier) this.show(earlier, '/core/integrations', 'Change the date');
     }
 
-    show(text) {
+    show(text, href = REVIEW, label = 'Review') {
       const row = document.createElement('div');
       row.className = 'so-held';
       row.setAttribute('role', 'status');
@@ -59,10 +72,10 @@
       message.textContent = text;
       const link = document.createElement('a');
       link.className = 'workspace-button';
-      link.href = REVIEW;
-      link.textContent = 'Review';
+      link.href = href;
+      link.textContent = label;
       row.append(message, link);
-      this.replaceChildren(row);
+      this.append(row);
     }
   }
 

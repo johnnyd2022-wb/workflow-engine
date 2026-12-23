@@ -179,6 +179,7 @@ def test_the_same_sale_counts_once_before_anyone_decides(db, shop, imported):
         "counted_twice": 0,
         "credit_notes": 0,
         "changed": [],
+        "earlier": [],
     }
 
 
@@ -758,6 +759,7 @@ def test_what_is_held_is_told_for_everyone_and_for_one_customer(db, shop, import
         "counted_twice": 0,
         "credit_notes": 0,
         "changed": [],
+        "earlier": [],
     }
     copy = db.query(XeroContact).filter_by(org_id=shop.org_id, xero_contact_id=imported.contact.contact_id).one().id
     assert _held(shop) == _held(shop, contact_id=shop.contact.id) == _held(shop, contact_id=copy) == held

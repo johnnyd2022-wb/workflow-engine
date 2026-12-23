@@ -177,6 +177,13 @@ _XERO_CALL_ERRORS = (OpenApiException, requests.RequestException, Urllib3HTTPErr
 
 def _xero_failure(exc: Exception, action: str):
     """The answer for a Xero call that failed, in words the page can show."""
+    if isinstance(exc, XeroConnectionChangedError):
+        return jsonify(
+            {
+                "error": "This is from a Xero organisation that isn't connected now. Open it in Xero instead.",
+                "code": "earlier_xero_organisation",
+            }
+        ), 409
     if isinstance(exc, XeroInsufficientScopeError):
         return jsonify({"error": "xero_insufficient_scope", "message": str(exc), "action": "reconnect_xero"}), 401
     if isinstance(exc, XeroTokenExpiredError):

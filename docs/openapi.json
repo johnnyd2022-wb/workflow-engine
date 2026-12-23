@@ -24863,6 +24863,37 @@
                         "credit_notes": {
                           "description": "Xero credit notes left out until somebody decides.",
                           "type": "integer"
+                        },
+                        "earlier": {
+                          "description": "Sales left out because they are dated before their Xero organisation's sales start counting.",
+                          "items": {
+                            "properties": {
+                              "count": {
+                                "type": "integer"
+                              },
+                              "currency": {
+                                "type": "string"
+                              },
+                              "from": {
+                                "format": "date",
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "organisation": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "total": {
+                                "type": "number"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "type": "array"
                         }
                       },
                       "required": [
@@ -24870,7 +24901,8 @@
                         "amounts",
                         "counted_twice",
                         "credit_notes",
-                        "changed"
+                        "changed",
+                        "earlier"
                       ],
                       "type": "object"
                     },
@@ -25105,6 +25137,37 @@
                         "credit_notes": {
                           "description": "Xero credit notes left out until somebody decides.",
                           "type": "integer"
+                        },
+                        "earlier": {
+                          "description": "Sales left out because they are dated before their Xero organisation's sales start counting.",
+                          "items": {
+                            "properties": {
+                              "count": {
+                                "type": "integer"
+                              },
+                              "currency": {
+                                "type": "string"
+                              },
+                              "from": {
+                                "format": "date",
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "organisation": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "total": {
+                                "type": "number"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "type": "array"
                         }
                       },
                       "required": [
@@ -25112,7 +25175,8 @@
                         "amounts",
                         "counted_twice",
                         "credit_notes",
-                        "changed"
+                        "changed",
+                        "earlier"
                       ],
                       "type": "object"
                     },
@@ -25335,6 +25399,37 @@
                     "credit_notes": {
                       "description": "Xero credit notes left out until somebody decides.",
                       "type": "integer"
+                    },
+                    "earlier": {
+                      "description": "Sales left out because they are dated before their Xero organisation's sales start counting.",
+                      "items": {
+                        "properties": {
+                          "count": {
+                            "type": "integer"
+                          },
+                          "currency": {
+                            "type": "string"
+                          },
+                          "from": {
+                            "format": "date",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "organisation": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "total": {
+                            "type": "number"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
                     }
                   },
                   "required": [
@@ -25342,7 +25437,8 @@
                     "amounts",
                     "counted_twice",
                     "credit_notes",
-                    "changed"
+                    "changed",
+                    "earlier"
                   ],
                   "type": "object"
                 }
@@ -25570,6 +25666,37 @@
                         "credit_notes": {
                           "description": "Xero credit notes left out until somebody decides.",
                           "type": "integer"
+                        },
+                        "earlier": {
+                          "description": "Sales left out because they are dated before their Xero organisation's sales start counting.",
+                          "items": {
+                            "properties": {
+                              "count": {
+                                "type": "integer"
+                              },
+                              "currency": {
+                                "type": "string"
+                              },
+                              "from": {
+                                "format": "date",
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "organisation": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "total": {
+                                "type": "number"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "type": "array"
                         }
                       },
                       "required": [
@@ -25577,7 +25704,8 @@
                         "amounts",
                         "counted_twice",
                         "credit_notes",
-                        "changed"
+                        "changed",
+                        "earlier"
                       ],
                       "type": "object"
                     },
@@ -25814,6 +25942,37 @@
                         "credit_notes": {
                           "description": "Xero credit notes left out until somebody decides.",
                           "type": "integer"
+                        },
+                        "earlier": {
+                          "description": "Sales left out because they are dated before their Xero organisation's sales start counting.",
+                          "items": {
+                            "properties": {
+                              "count": {
+                                "type": "integer"
+                              },
+                              "currency": {
+                                "type": "string"
+                              },
+                              "from": {
+                                "format": "date",
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "organisation": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "total": {
+                                "type": "number"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "type": "array"
                         }
                       },
                       "required": [
@@ -25821,7 +25980,8 @@
                         "amounts",
                         "counted_twice",
                         "credit_notes",
-                        "changed"
+                        "changed",
+                        "earlier"
                       ],
                       "type": "object"
                     },
@@ -26848,6 +27008,184 @@
           "mcp": false,
           "permission": "sales.manage",
           "schema_status": "skeleton"
+        }
+      }
+    },
+    "/api/crm/xero/counts-from": {
+      "put": {
+        "description": "Only after a move from another Xero organisation. Sales dated earlier are kept, and left out of sales, balances and stock. Stock is put right in the same request.",
+        "operationId": "crm_crm_oauth_xero_counts_from",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "counts_from": {
+                    "description": "Tomorrow at the latest.",
+                    "format": "date",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "counts_from"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "counts_from": {
+                      "format": "date",
+                      "type": "string"
+                    },
+                    "held": {
+                      "properties": {
+                        "amounts": {
+                          "items": {
+                            "properties": {
+                              "currency": {
+                                "type": "string"
+                              },
+                              "total": {
+                                "type": "number"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "changed": {
+                          "description": "Up to three documents whose total changed after they were matched.",
+                          "items": {
+                            "properties": {
+                              "after": {
+                                "type": "number"
+                              },
+                              "before": {
+                                "type": "number"
+                              },
+                              "currency": {
+                                "type": "string"
+                              },
+                              "number": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "source": {
+                                "enum": [
+                                  "xero",
+                                  "bize"
+                                ],
+                                "type": "string"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "count": {
+                          "description": "Xero sales left out until somebody decides.",
+                          "type": "integer"
+                        },
+                        "counted_twice": {
+                          "description": "Suspected pairs where both still count.",
+                          "type": "integer"
+                        },
+                        "credit_notes": {
+                          "description": "Xero credit notes left out until somebody decides.",
+                          "type": "integer"
+                        },
+                        "earlier": {
+                          "description": "Sales left out because they are dated before their Xero organisation's sales start counting.",
+                          "items": {
+                            "properties": {
+                              "count": {
+                                "type": "integer"
+                              },
+                              "currency": {
+                                "type": "string"
+                              },
+                              "from": {
+                                "format": "date",
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "organisation": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "total": {
+                                "type": "number"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "count",
+                        "amounts",
+                        "counted_twice",
+                        "credit_notes",
+                        "changed",
+                        "earlier"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "counts_from",
+                    "held"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The date, and what the totals leave out now."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Change the date a Xero organisation's sales count from",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.manage",
+          "schema_status": "documented"
         }
       }
     },

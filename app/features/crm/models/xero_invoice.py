@@ -31,7 +31,7 @@ class XeroInvoice(TenantScoped, Base):
         Index("ix_xero_invoices_org_date", "org_id", "date"),
         CheckConstraint("source IN ('xero', 'bize')", name="ck_xero_invoices_source"),
         CheckConstraint(
-            "overlap IS NULL OR (source = 'xero' AND overlap IN ('pending', 'duplicate'))",
+            "overlap IS NULL OR (source = 'xero' AND overlap IN ('pending', 'duplicate', 'earlier'))",
             name="ck_xero_invoices_overlap",
         ),
         # Only an invoice issued in Biz-E may have no Xero connection.
@@ -55,7 +55,8 @@ class XeroInvoice(TenantScoped, Base):
     # never sent to Xero and never touched by a sync (founder decision 1, 2026-12-16).
     source = Column(String(10), nullable=False, default="xero", server_default="xero")
     # Set while this Xero invoice is held out of sales, balances and stock because Biz-E has the same one:
-    # "pending" until somebody decides, "duplicate" once they confirm it. NULL counts (sale_overlaps.py).
+    # "pending" until somebody decides, "duplicate" once they confirm it. "earlier": dated before
+    # its Xero organisation's sales start counting. NULL counts (sale_overlaps.py).
     overlap = Column(String(10), nullable=True)
     authorised_at = Column(TIMESTAMP(timezone=True), nullable=True)
     authorised_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)

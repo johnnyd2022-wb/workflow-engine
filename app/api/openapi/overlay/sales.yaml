@@ -542,7 +542,7 @@ operations:
           total: {type: integer}
           held: &sales_held
             type: object
-            required: [count, amounts, counted_twice, credit_notes, changed]
+            required: [count, amounts, counted_twice, credit_notes, changed, earlier]
             properties:
               count: {type: integer, description: Xero sales left out until somebody decides.}
               amounts: {type: array, items: {type: object, properties: {currency: {type: string}, total: {type: number}}}}
@@ -552,6 +552,17 @@ operations:
                 type: array
                 description: Up to three documents whose total changed after they were matched.
                 items: {type: object, properties: {source: {type: string, enum: [xero, bize]}, number: {type: [string, "null"]}, before: {type: number}, after: {type: number}, currency: {type: string}}}
+              earlier:
+                type: array
+                description: Sales left out because they are dated before their Xero organisation's sales start counting.
+                items:
+                  type: object
+                  properties:
+                    organisation: {type: [string, "null"]}
+                    from: {type: [string, "null"], format: date}
+                    count: {type: integer}
+                    currency: {type: string}
+                    total: {type: number}
   crm_crm_overlaps_held_sales:
     summary: See how many Xero sales the totals leave out
     description: The Xero sales held because Biz-E may already have them, by count and amount.
@@ -1220,6 +1231,27 @@ operations:
     summary: Update task lane
   crm_crm_api_update_traceability_config:
     summary: Update traceability config
+  crm_crm_oauth_xero_counts_from:
+    summary: Change the date a Xero organisation's sales count from
+    description: >-
+      Only after a move from another Xero organisation. Sales dated earlier are kept, and left out of sales,
+      balances and stock. Stock is put right in the same request.
+    request_body:
+      required: true
+      schema:
+        type: object
+        required: [counts_from]
+        properties:
+          counts_from: {type: string, format: date, description: Tomorrow at the latest.}
+    errors: [400, 409]
+    response:
+      description: The date, and what the totals leave out now.
+      schema:
+        type: object
+        required: [counts_from, held]
+        properties:
+          counts_from: {type: string, format: date}
+          held: *sales_held
   crm_crm_oauth_xero_disconnect:
     summary: Xero disconnect
   crm_crm_oauth_xero_status:

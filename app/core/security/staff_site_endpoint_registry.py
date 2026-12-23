@@ -355,6 +355,7 @@ ENDPOINT_COVERAGE = {
     ("crm.crm_oauth.xero_auth", "GET"): "blocked",
     ("crm.crm_oauth.xero_auth_url", "GET"): "blocked",
     ("crm.crm_oauth.xero_callback", "GET"): "blocked",
+    ("crm.crm_oauth.xero_counts_from", "PUT"): "blocked",
     ("crm.crm_oauth.xero_disconnect", "POST"): "blocked",
     ("crm.crm_oauth.xero_select_tenant_page", "GET"): "blocked",
     ("crm.crm_oauth.xero_select_tenant_submit", "POST"): "blocked",

@@ -350,6 +350,14 @@ unmapped in stock matching, manual assignment and every report, whatever its des
 - **Delete**: drafts only (no number was used).
 - Idempotency: create/edit/approve/void/mark-paid go through `idempotent_write` (`ApiIdempotencyKey`).
 - Every transition emits an `EntityEvent` (`crm_invoice.created|updated|approved|voided|marked_paid|deleted`).
+- **R7** Connecting (`app/features/crm/services/xero_switch.py`). The same Xero organisation again just carries
+  on, after a disconnect or an expiry. A different one, when an earlier one left records, waits for a review;
+  `XeroOAuthService.store_tokens` refuses it otherwise. The earlier organisation's records stay as they are and
+  still count, are never linked to the new one's, and are never looked up in it. The new one's sales count from
+  a date (`xero_tenants.counts_from`), by default the day after the earlier one's last sale. Sales and credit
+  notes dated before it are held (`overlap = 'earlier'`), and the pages with a total say so. Purchases for
+  costing start from the same date. Going back to an organisation keeps the date it had, or none. A first
+  connection never has a date, so every sale counts, as before. An outage isn't a disconnection (R3).
 
 ### Routes (all under the `crm` blueprint, `idempotent_write` on every POST/PATCH)
 | Route | Permission |
