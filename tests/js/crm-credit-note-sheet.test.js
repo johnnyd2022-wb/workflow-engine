@@ -13,11 +13,18 @@ const vm = require('node:vm');
 const DIR = path.join(__dirname, '..', '..', 'app', 'features', 'crm', 'frontend', 'js');
 const load = (name) => fs.readFileSync(path.join(DIR, name), 'utf8');
 
+// Lines as the server returns them: with the amounts it worked out.
+const cents = (value) => Math.round(Number((value * 100).toFixed(6))) / 100;
+function priced(line) {
+  const amount = cents(line.quantity * line.unit_amount);
+  const taxType = line.tax_type || (line.gst === false ? 'NONE' : 'GST15');
+  return { ...line, tax_type: taxType, line_amount: amount, tax_amount: taxType === 'NONE' ? 0 : cents(amount * 0.15) };
+}
 const LINES = [
   { product_mapping_id: 'm1', description: 'Gin', quantity: 6, unit_amount: 40, tax_type: 'GST15' },
   { product_mapping_id: 'm1', description: 'Gin, extra', quantity: 4, unit_amount: 38, tax_type: 'GST15' },
   { product_mapping_id: null, description: 'Freight', quantity: 1, unit_amount: 18.5, tax_type: 'NONE' },
-];
+].map(priced);
 const INVOICE = { id: 'i', invoice_number: 'BZ-0001', status: 'AUTHORISED', date: '2026-12-01', total: 469.3, amount_due: 469.3, line_items: LINES };
 
 function sheet({ invoice = INVOICE, credits = [], credit = null, settings = { gst_registered: true }, api = {} } = {}) {
@@ -35,7 +42,7 @@ function sheet({ invoice = INVOICE, credits = [], credit = null, settings = { gs
   return s;
 }
 const rows = (s) => s.form.rows.map((r) => [r.description, r.left, r.quantity]);
-const credited = (status, quantity, line = LINES[0]) => ({ status, total: quantity * line.unit_amount * 1.15, line_items: [{ ...line, quantity }] });
+const credited = (status, quantity, line = LINES[0]) => ({ status, total: quantity * line.unit_amount * 1.15, line_items: [priced({ ...line, quantity })] });
 
 test('what is left to credit counts approved credits of a product across its lines, and no drafts', () => {
   const s = sheet({ credits: [credited('AUTHORISED', 7), credited('DRAFT', 2), credited('VOIDED', 1)] });
@@ -51,7 +58,7 @@ test('what is left to credit counts approved credits of a product across its lin
 });
 
 test('one product sold at two prices is credited from the line it was credited on', () => {
-  const lines = [{ ...LINES[0], quantity: 3 }, { ...LINES[0], quantity: 2, unit_amount: 10 }];
+  const lines = [{ ...LINES[0], quantity: 3 }, { ...LINES[0], quantity: 2, unit_amount: 10 }].map(priced);
   const s = sheet({ invoice: { ...INVOICE, total: 161, line_items: lines }, credits: [credited('AUTHORISED', 2, lines[1])] });
   assert.deepEqual(rows(s).map((r) => r[1]), [3, 0]);
   s.creditEverything();
@@ -72,7 +79,7 @@ function serverHas({ invoice = INVOICE, credit, settings = { gst_registered: tru
     getInvoiceSettings: async () => ({ settings }), ...api,
   };
 }
-const DRAFT = { id: 'c', status: 'DRAFT', updated_at: 'then', line_items: [{ line_amount: 10, gst: true, product_mapping_id: 'm1' }] };
+const DRAFT = { id: 'c', status: 'DRAFT', updated_at: 'then', line_items: [priced({ quantity: 1, unit_amount: 10, gst: true, product_mapping_id: 'm1' })] };
 
 test('approving asks about the invoice as it is now, and sends what it showed', async () => {
   const sent = [];
@@ -83,12 +90,12 @@ test('approving asks about the invoice as it is now, and sends what it showed', 
   await s.ask('approve');
   assert.match(s.confirmText, /already paid, so pay the refund/);
   await s.confirmAction();
-  assert.equal(JSON.stringify(sent[0][3]), JSON.stringify({ shown: { updated_at: 'then', invoice_status: 'PAID', amount_due: 0, gst_registered: true } }));
+  assert.equal(JSON.stringify(sent[0][3]), JSON.stringify({ shown: { updated_at: 'then', invoice_status: 'PAID', amount_due: 0, gst_registered: true, amount: 11.5 } }));
   assert.equal(s.canVoid, false);
 });
 
 test('a draft someone else edited is shown again before anything is asked', async () => {
-  const edited = { ...DRAFT, updated_at: 'later', line_items: [{ line_amount: 30, gst: true }] };
+  const edited = { ...DRAFT, updated_at: 'later', line_items: [priced({ quantity: 3, unit_amount: 10, gst: true, product_mapping_id: 'm1' })] };
   const s = sheet({ credit: DRAFT, api: serverHas({ credit: edited }) });
   await s.ask('approve');
   assert.equal(s.confirming, '');
@@ -132,7 +139,10 @@ test('a saved draft opens on the lines it credits, and anything else as its own 
 });
 
 test('the approve question uses each line’s GST choice and the registration the invoice was issued under', async () => {
-  const credit = { id: 'c', status: 'DRAFT', updated_at: 'then', total: 100, line_items: [{ line_amount: 100, tax_amount: 0, gst: true }, { line_amount: 10, tax_amount: 0, gst: false }] };
+  const credit = { id: 'c', status: 'DRAFT', updated_at: 'then', total: 100, line_items: [
+    { description: 'A', quantity: 1, unit_amount: 100, line_amount: 100, tax_type: 'NONE', tax_amount: 0, gst: true },
+    { description: 'B', quantity: 1, unit_amount: 10, line_amount: 10, tax_type: 'NONE', tax_amount: 0, gst: false },
+  ] };
   const asked = async (invoice, gst_registered) => {
     const held = { invoice: { ...INVOICE, ...invoice }, credit, settings: { gst_registered } };
     const s = sheet({ ...held, api: serverHas(held) });
@@ -149,4 +159,20 @@ test('the approve question uses each line’s GST choice and the registration th
   assert.equal((await asked({ issuer_gst_registered: null, total_tax: 0 }, true))[1], true);
   assert.equal((await asked({ issuer_gst_registered: null, total_tax: 15 }, false))[1], true);
   assert.equal((await asked({ issuer_gst_registered: null, total_tax: 0 }, false))[1], false);
+});
+
+test('the last unit credits what is left, a cent off what one costs by itself', () => {
+  const line = priced({ product_mapping_id: 'm1', description: 'Gin', quantity: 3, unit_amount: 34.78, tax_type: 'GST15' });
+  const invoice = { ...INVOICE, total: 119.99, line_items: [line] };
+  const one = { status: 'AUTHORISED', total: 40, line_items: [priced({ ...line, quantity: 1 })] };
+  const s = sheet({ invoice, credits: [one] });
+  s.soldRows[0].quantity = '1';
+  assert.equal(s.total, 39.99);
+  s.creditEverything();
+  assert.equal(s.total, 79.99);
+  assert.equal(s.problem(), null);
+  const last = sheet({ invoice, credits: [one, { ...one, total: 39.99, line_items: [{ ...one.line_items[0], tax_amount: 5.21 }] }] });
+  last.creditEverything();
+  assert.equal(last.total, 40);
+  assert.equal(last.problem(), null);
 });

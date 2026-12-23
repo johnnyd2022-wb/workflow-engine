@@ -121,6 +121,13 @@ class _CreditLine:
     gst: bool = False  # what was chosen; ``tax_type`` is what the invoice's GST registration allows
 
 
+def _same_sale(mapping_id: UUID | None, description: str | None, unit_amount: Any, tax_type: str | None) -> tuple:
+    """What makes a credited line part of an invoice line's sale: the product (or, with no product, the
+    words), at that price and GST."""
+    words = None if mapping_id is not None else (description or "").strip()
+    return (mapping_id, words, Decimal(str(unit_amount or 0)), tax_type or NO_GST)
+
+
 GST_CHOICES = "gst_chosen"  # raw_fields key: {line_key: bool}, the GST each line was asked for
 
 
@@ -361,17 +368,70 @@ class BizeCreditNoteService:
                     f"{format(sold.normalize(), 'f')})"
                 )
 
+    def _amounts(self, invoice: XeroInvoice, lines: list[_CreditLine]) -> list[tuple[Decimal, Decimal]]:
+        """``(amount ex GST, GST)`` of each line. Rounding every credit by itself can add up to more than
+        the invoice line did (3 at 34.78 + GST is 119.99, one is 40.00), and the last unit was then
+        refused. So a line credits what everything credited of that sale comes to, this line included,
+        less what approved credits already took: credited in any steps, it adds up to the invoice line."""
+        nothing = (Decimal("0"),) * 3
+
+        def totals(rows) -> dict[tuple, tuple[Decimal, ...]]:
+            out: dict[tuple, tuple[Decimal, ...]] = {}
+            for row in rows:
+                key = _same_sale(row.product_mapping_id, row.description, row.unit_amount, row.tax_type)
+                now = (Decimal(str(v or 0)) for v in (row.quantity, row.line_amount, row.tax_amount))
+                out[key] = tuple(a + b for a, b in zip(out.get(key, nothing), now, strict=True))
+            return out
+
+        sold = totals(
+            self.db.query(XeroInvoiceLineItem).filter(
+                XeroInvoiceLineItem.org_id == invoice.org_id, XeroInvoiceLineItem.invoice_id == invoice.id
+            )
+        )
+        credited = totals(
+            self.db.query(XeroCreditNoteLine)
+            .join(
+                XeroCreditNote,
+                (XeroCreditNote.org_id == XeroCreditNoteLine.org_id)
+                & (XeroCreditNote.id == XeroCreditNoteLine.credit_note_id),
+            )
+            .filter(
+                XeroCreditNote.org_id == invoice.org_id,
+                XeroCreditNote.source == SOURCE,
+                XeroCreditNote.invoice_id == invoice.id,
+                XeroCreditNote.status.in_(ACTIVE),
+                XeroCreditNoteLine.is_current.is_(True),
+            )
+        )
+        out = []
+        for line in lines:
+            key = _same_sale(line.product_mapping_id, line.description, line.unit_amount, line.tax_type)
+            before = credited.get(key, nothing)
+            quantity = before[0] + line.quantity
+            if key not in sold or quantity > sold[key][0]:
+                amounts = line_amounts(line.quantity, line.unit_amount, line.tax_type)
+            else:
+                whole = sold[key][1:]
+                upto = whole if quantity == sold[key][0] else line_amounts(quantity, line.unit_amount, line.tax_type)
+                amounts = tuple(
+                    money(max(min(a, most) - b, Decimal("0")))
+                    for a, most, b in zip(upto, whole, before[1:], strict=True)
+                )
+            credited[key] = (quantity, before[1] + amounts[0], before[2] + amounts[1])
+            out.append(amounts)
+        return out
+
     # writing
 
-    def _write_lines(self, note: XeroCreditNote, lines: list[_CreditLine]) -> None:
+    def _write_lines(self, note: XeroCreditNote, invoice: XeroInvoice, lines: list[_CreditLine]) -> None:
         """Make the draft's lines exactly ``lines`` (a draft has no returns, so lines are replaced)."""
         self.db.query(XeroCreditNoteLine).filter(
             XeroCreditNoteLine.org_id == note.org_id, XeroCreditNoteLine.credit_note_id == note.id
         ).delete(synchronize_session=False)
         base = utc_now()
         chosen: dict[str, bool] = {}
-        for position, line in enumerate(lines):
-            amount, tax = line_amounts(line.quantity, line.unit_amount, line.tax_type)
+        amounts = self._amounts(invoice, lines)
+        for position, (line, (amount, tax)) in enumerate(zip(lines, amounts, strict=True)):
             row_id = uuid.uuid4()
             chosen[f"{KEY_PREFIX}{row_id}"] = line.gst
             self.db.add(
@@ -509,7 +569,7 @@ class BizeCreditNoteService:
             self._apply_fields(note, invoice, data)
             self.db.add(note)
             self.db.flush()
-            self._write_lines(note, lines)
+            self._write_lines(note, invoice, lines)
             self._check_limits(invoice, lines, money(Decimal(str(note.total))))
             self._emit(note, "crm_credit_note.created", actor_id, line_item_count=len(lines))
             self.db.commit()
@@ -525,7 +585,7 @@ class BizeCreditNoteService:
         self._apply_fields(note, invoice, data)
         if "line_items" in data:
             lines = self._parse_lines(invoice, data.get("line_items"))
-            self._write_lines(note, lines)
+            self._write_lines(note, invoice, lines)
             self._check_limits(invoice, lines, money(Decimal(str(note.total))))
         note.updated_at = utc_now()
         self._emit(note, "crm_credit_note.updated", actor_id, fields=sorted(k for k in data if isinstance(k, str)))
@@ -564,8 +624,24 @@ class BizeCreditNoteService:
                 or (settings.gst_registered and not (settings.gst_number or "").strip())
             ):
                 raise InvoiceConflictError("Set up invoice details first")
-            # A credit follows the registration its invoice was issued under, so that is what was shown.
+            # Totals are frozen against the registration the invoice was issued under (F3: no GST unless
+            # registered then), applying each line's own GST choice. That is also what was shown.
             registered = self._charged_gst(invoice)
+            rows = self.lines(org_id, note.id)
+            chosen = (note.raw_fields or {}).get(GST_CHOICES) or {}
+            lines = []
+            for row in rows:
+                wanted = chosen.get(row.line_key, (row.tax_type or NO_GST) != NO_GST)
+                lines.append(
+                    _CreditLine(
+                        row.description or "",
+                        Decimal(str(row.quantity)),
+                        Decimal(str(row.unit_amount)),
+                        GST if wanted and registered else NO_GST,
+                        row.product_mapping_id,
+                    )
+                )
+            amounts = self._amounts(invoice, lines)
             require_as_shown(
                 shown,
                 {
@@ -573,11 +649,11 @@ class BizeCreditNoteService:
                     "invoice_status": invoice.status,
                     "amount_due": money(Decimal(str(invoice.amount_due or 0))),
                     "gst_registered": registered,
+                    "amount": sum((a + t for a, t in amounts), Decimal("0")),
                 },
                 "This credit note or its invoice changed while you were looking at it, so nothing was "
                 "approved. Check it, then approve again.",
             )
-            rows = self.lines(org_id, note.id)
             if not rows:
                 raise InvoiceError("At least one line item is required")
             # The invoice may have been edited since the draft was saved (decision 3): checked here,
@@ -589,18 +665,8 @@ class BizeCreditNoteService:
                     + "; ".join(stale)
                     + ". Edit the draft and save it again, then approve."
                 )
-            # Freeze totals against the registration the invoice was issued under (F3: no GST unless
-            # registered then), applying each line's own GST choice.
-            chosen = (note.raw_fields or {}).get(GST_CHOICES) or {}
-            for row in rows:
-                wanted = chosen.get(row.line_key)
-                if wanted is None:
-                    wanted = (row.tax_type or NO_GST) != NO_GST
-                row.tax_type = GST if wanted and registered else NO_GST
-                amount, tax = line_amounts(
-                    Decimal(str(row.quantity)), Decimal(str(row.unit_amount)), row.tax_type or NO_GST
-                )
-                row.line_amount, row.tax_amount = amount, tax
+            for row, line, (amount, tax) in zip(rows, lines, amounts, strict=True):
+                row.tax_type, row.line_amount, row.tax_amount = line.tax_type, amount, tax
             # A credited case is a case as the invoice sold it: each line takes the pack size the
             # invoice line it credits recorded when the invoice was approved (!852 review), never the
             # mapping's as it is now, so a pack size edited between the sale and this credit can't
@@ -612,16 +678,6 @@ class BizeCreditNoteService:
                 row.units_per_line = sold_sizes[row.product_mapping_id] if row.product_mapping_id is not None else None
             self.db.flush()
             self._set_totals(note)
-            lines = [
-                _CreditLine(
-                    r.description or "",
-                    Decimal(str(r.quantity)),
-                    Decimal(str(r.unit_amount)),
-                    r.tax_type or NO_GST,
-                    r.product_mapping_id,
-                )
-                for r in rows
-            ]
             self._check_limits(invoice, lines, money(Decimal(str(note.total))))
             note.number = format_invoice_number(settings.credit_note_prefix, settings.next_credit_note_number)
             settings.next_credit_note_number = settings.next_credit_note_number + 1

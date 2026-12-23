@@ -730,6 +730,7 @@ operations:
               invoice_status: {type: string}
               amount_due: {type: number, description: "The invoice's amount due."}
               gst_registered: {type: boolean, description: "Whether the invoice was issued under a GST registration."}
+              amount: {type: number, description: "What the credit note credits, including GST."}
     errors: [400, 404, 409]
     response:
       description: The approved credit note.

@@ -53,6 +53,41 @@ function creditRows(invoice, credits) {
   });
 }
 
+// What each line credits, worked out as the server does (bize_credit_notes._amounts): what everything credited
+// of that sale comes to, less what approved credits already took, so the last unit credits exactly what is left.
+function creditAmounts(invoice, credits, lines, registered) {
+  const taxed = (line) => (line.gst === undefined ? line.tax_type !== 'NONE' : line.gst && registered);
+  const saleOf = (line, gst) => JSON.stringify([line.product_mapping_id || (line.description || '').trim(), Boolean(line.product_mapping_id), Number(line.unit_amount || 0), Boolean(gst)]);
+  const plain = (quantity, line, gst) => {
+    const amount = invoiceCents(quantity * Number(line.unit_amount || 0));
+    return [amount, gst ? invoiceCents(amount * INVOICE_GST_RATE) : 0];
+  };
+  const totals = (rows) => rows.reduce((all, line) => {
+    const key = saleOf(line, line.tax_type !== 'NONE');  // as it was charged, whatever was chosen
+    const [quantity, amount, tax] = all[key] || [0, 0, 0];
+    all[key] = [
+      Number((quantity + Number(line.quantity || 0)).toFixed(4)),
+      invoiceCents(amount + Number(line.line_amount || 0)), invoiceCents(tax + Number(line.tax_amount || 0)),
+    ];
+    return all;
+  }, {});
+  const sold = totals(invoice?.line_items || []);
+  const credited = totals(credits.filter((credit) => COUNTS_AS_CREDIT.includes(credit.status)).flatMap((credit) => credit.line_items || []));
+  return lines.map((line) => {
+    const key = saleOf(line, taxed(line));
+    const before = credited[key] || [0, 0, 0];
+    const quantity = Number((before[0] + Number(line.quantity || 0)).toFixed(4));
+    let amounts = plain(Number(line.quantity || 0), line, taxed(line));
+    if (sold[key] && quantity <= sold[key][0]) {
+      const whole = sold[key].slice(1);
+      const upto = quantity === sold[key][0] ? whole : plain(quantity, line, taxed(line));
+      amounts = upto.map((value, i) => invoiceCents(Math.max(0, Math.min(value, whole[i]) - before[i + 1])));
+    }
+    credited[key] = [quantity, invoiceCents(before[1] + amounts[0]), invoiceCents(before[2] + amounts[1])];
+    return { amount: amounts[0], tax: amounts[1] };
+  });
+}
+
 function extraCreditRow(values = {}) {
   return {
     key: crypto.randomUUID(), extra: true, counted: false, product_mapping_id: null, description: '', sold: 0, left: 0,
@@ -190,14 +225,13 @@ function crmCreditNoteSheet() {
     },
     removeAmount(row) { this.form.rows = this.form.rows.filter((r) => r.key !== row.key); },
 
-    rowAmount(row) { return invoiceCents(Number(row.quantity || 0) * Number(row.unit_amount || 0)); },
-    rowTax(row) { return row.gst && this.gstRegistered ? invoiceCents(this.rowAmount(row) * INVOICE_GST_RATE) : 0; },
+    get amounts() { return creditAmounts(this.invoice, this.credits, this.chosen, this.gstRegistered); },
     // A line with no quantity isn't being credited; an amount nobody filled in is left out.
     get chosen() {
       return this.form.rows.filter((row) => (row.extra ? row.description.trim() || String(row.unit_amount).trim() : String(row.quantity).trim() && Number(row.quantity) !== 0));
     },
-    get subtotal() { return invoiceCents(this.chosen.reduce((sum, row) => sum + this.rowAmount(row), 0)); },
-    get gstTotal() { return invoiceCents(this.chosen.reduce((sum, row) => sum + this.rowTax(row), 0)); },
+    get subtotal() { return invoiceCents(this.amounts.reduce((sum, row) => sum + row.amount, 0)); },
+    get gstTotal() { return invoiceCents(this.amounts.reduce((sum, row) => sum + row.tax, 0)); },
     get total() { return invoiceCents(this.subtotal + this.gstTotal); },
 
     // Approved credits come off what can still be credited; drafts don't count until they are approved.
@@ -300,15 +334,15 @@ function crmCreditNoteSheet() {
       return {
         updated_at: this.credit.updated_at, invoice_status: this.invoice.status,
         amount_due: this.invoice.amount_due, gst_registered: this.gstRegistered,
+        amount: this.approvedTotal,
       };
     },
 
-    // Approving works GST out again from what each line was set to and whether you are registered now.
+    // Approving works the amounts out again, from what is credited already, what each line was set to and
+    // whether the invoice was issued under a GST registration.
     get approvedTotal() {
-      return invoiceCents((this.credit?.line_items || []).reduce((sum, line) => {
-        const amount = Number(line.line_amount || 0);
-        return sum + amount + (line.gst && this.gstRegistered ? invoiceCents(amount * INVOICE_GST_RATE) : 0);
-      }, 0));
+      const amounts = creditAmounts(this.invoice, this.credits, this.credit?.line_items || [], this.gstRegistered);
+      return invoiceCents(amounts.reduce((sum, line) => sum + line.amount + line.tax, 0));
     },
 
     get confirmTitle() {

@@ -20496,6 +20496,10 @@
                   "shown": {
                     "additionalProperties": false,
                     "properties": {
+                      "amount": {
+                        "description": "What the credit note credits, including GST.",
+                        "type": "number"
+                      },
                       "amount_due": {
                         "description": "The invoice's amount due.",
                         "type": "number"
