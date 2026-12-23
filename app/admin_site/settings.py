@@ -29,6 +29,7 @@ class AdminSettings:
     google_client_secret: str
     google_redirect_uri: str
     customer_app_url: str
+    demo_reset: bool = False  # the Demo page may delete and rebuild the demo businesses
 
     def permits(self, email: str | None) -> bool:
         return isinstance(email, str) and email.strip().lower() in self.allowed_emails
@@ -56,6 +57,11 @@ def _secret_key(config) -> str:
     return value
 
 
+def _demo_reset(environment: str, value: str) -> bool:
+    """Off unless switched on by name, and never on in production, whatever the setting says."""
+    return environment in {"local", "test"} and value.lower() in {"on", "true", "yes", "1"}
+
+
 def load_settings(config) -> AdminSettings:
     def setting(key: str, fallback: str = "") -> str:
         return (os.getenv(f"ADMIN_{key.upper()}") or config.get("admin_site", key, fallback) or "").strip()
@@ -69,4 +75,5 @@ def load_settings(config) -> AdminSettings:
         google_client_secret=setting("google_client_secret") or config.google_client_secret,
         google_redirect_uri=setting("google_redirect_uri", "https://admin.biz-e.app/auth/google/callback"),
         customer_app_url=setting("customer_app_url", "https://biz-e.app").rstrip("/"),
+        demo_reset=_demo_reset(config.environment, setting("demo_reset", "off")),
     )

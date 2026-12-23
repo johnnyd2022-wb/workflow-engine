@@ -457,7 +457,7 @@ def test_a_person_is_only_reachable_through_their_own_organisation(site, db, org
 def test_demo_and_system_pages_render(site):
     _, browser = site
     _signed_in(browser)
-    assert "Not available yet" in browser.get("/demo").get_data(as_text=True)
+    assert "Resetting demos is switched off here" in browser.get("/demo").get_data(as_text=True)
     system = browser.get("/system").get_data(as_text=True)
     assert JOHNNY in system and NIKO in system and "Reachable" in system
 

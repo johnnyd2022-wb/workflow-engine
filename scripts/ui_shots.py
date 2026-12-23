@@ -35,6 +35,7 @@ import inspect
 import json
 import os
 import re
+import secrets
 import socket
 import ssl
 import subprocess
@@ -111,6 +112,16 @@ def _state() -> dict:
         say("nothing seeded; run `seed` first")
         raise SystemExit(2)
     return json.loads(STATE.read_text())
+
+
+def seed_user(db, org_id, email: str, role, **details):
+    """A person in a seeded org whose password nobody knows. The demo orgs also run on a deployed test
+    site (app/admin_site/demo.py), so no seeded person there may have the test factories' password."""
+    from app.core.db.repositories.user_repo import UserRepository
+    from app.core.security.auth_service import AuthService
+
+    password_hash = AuthService.hash_password(secrets.token_urlsafe(24))
+    return UserRepository(db).create_user(org_id=org_id, email=email, password_hash=password_hash, role=role, **details)
 
 
 # ── Helpers for scenario files ──────────────────────────────────────────────────────────
@@ -1727,12 +1738,13 @@ def _seed_contract_dispatch(db, org_id, inv) -> None:
     from datetime import time as clock
     from zoneinfo import ZoneInfo
 
+    from app.core.db.repositories.execution_repo import ExecutionRepository
+    from app.core.db.repositories.process_repo import ProcessRepository
     from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
     from app.features.contract_manufacturing.models.dispatch import ContractDispatch, ContractDispatchLine
     from app.features.contract_manufacturing.models.orders import ContractOrder, ContractOrderExecution
-    from tests.factories import ExecutionFactory, ProcessFactory
 
-    process = ProcessFactory(org_id=org_id, name="Contract bottling")
+    process = ProcessRepository(db).create_process(org_id=org_id, name="Contract bottling", description="")
     today = date.today()
     for reference, product, made, batch_code in (
         ("HS-1042", "Harbour Navy Gin 700 mL", 600, "HNG-0412"),
@@ -1740,7 +1752,7 @@ def _seed_contract_dispatch(db, org_id, inv) -> None:
     ):
         order = db.query(ContractOrder).filter_by(org_id=org_id, reference=reference).one()
         line = order.lines[0]
-        batch = ExecutionFactory(org_id=org_id, process_id=process.id)
+        batch = ExecutionRepository(db).create_execution(org_id=org_id, process_id=process.id)
         db.add(ContractOrderExecution(org_id=org_id, order_id=order.id, line_id=line.id, execution_id=batch.id))
         lot = inv.create_inventory_item(
             org_id=org_id,
@@ -2388,15 +2400,15 @@ def _seed_tasks(db, org_id, inv) -> None:
     from app.core.db.models.user import User, UserRole
     from app.features.crm.models.crm_task import CRMTask
     from app.features.crm.models.xero_contact import XeroContact
-    from tests.factories import UserFactory
 
     contacts = db.query(XeroContact).filter(XeroContact.org_id == org_id).order_by(XeroContact.name).all()
     if not contacts:
         raise ValueError("tasks requires the lineage seed for customer contacts")
     owner = db.query(User).filter(User.org_id == org_id).first()
     owner.first_name, owner.last_name = "Jordan", "Lee"
-    sam = UserFactory(
-        org_id=org_id,
+    sam = seed_user(
+        db,
+        org_id,
         email=owner.email.replace("@", "-sam@"),
         first_name="Sam",
         last_name="Ngata",
