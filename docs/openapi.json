@@ -199,6 +199,13 @@
               "null"
             ]
           },
+          "updated_at": {
+            "description": "Changes whenever the credit note does.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "voided_at": {
             "type": [
               "string",
@@ -20400,7 +20407,7 @@
     },
     "/api/crm/credit-notes/{credit_note_id}/approve": {
       "post": {
-        "description": "Give the draft the next gapless credit-note number (CN-0001) and make it count: its ex-GST amount comes off revenue, it comes off the invoice's amount due, and its product lines wait in pending returns. It moves no stock; recording the return does. Needs the sales.invoice.approve permission and invoice settings ready to approve (409), and must still fit the invoice's limits (400). Send an Idempotency-Key header.",
+        "description": "Give the draft the next gapless credit-note number (CN-0001) and make it count: its ex-GST amount comes off revenue, it comes off the invoice's amount due, and its product lines wait in pending returns. It moves no stock; recording the return does. Needs the sales.invoice.approve permission and invoice settings ready to approve (409), and must still fit the invoice's limits (400). Send an Idempotency-Key header. Optionally send `shown`, what the person was looking at when they agreed; if any value in it is no longer true, nothing is approved (409).",
         "operationId": "crm_crm_api_approve_credit_note",
         "parameters": [
           {
@@ -20412,6 +20419,38 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "shown": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "amount_due": {
+                        "description": "The invoice's amount due.",
+                        "type": "number"
+                      },
+                      "gst_registered": {
+                        "type": "boolean"
+                      },
+                      "invoice_status": {
+                        "type": "string"
+                      },
+                      "updated_at": {
+                        "description": "The draft's `updated_at`.",
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
           "200": {
             "content": {

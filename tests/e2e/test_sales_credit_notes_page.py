@@ -148,3 +148,31 @@ def test_a_paid_invoice_is_credited_as_a_refund_that_cannot_be_voided(page, shop
     sheet.locator("[data-credit-confirm-button]").click()
     expect(sheet.locator("[data-credit-notice]")).to_have_text("Approved as CN-0002.")
     expect(sheet.get_by_role("button", name="Void", exact=True)).to_be_hidden()
+
+
+def test_a_change_made_elsewhere_is_shown_before_anything_is_approved(page, shop):
+    """Two people: the sheet is open on one screen while the draft, then the invoice, change on another."""
+    invoice = _sold(shop, quantity=3)
+    draft = _credit(shop, invoice, [_credit_line(shop, quantity=1)])
+    sheet = _open(page)
+    page.locator("[data-invoice-credits]").get_by_role("button", name=re.compile("Draft credit note")).click()
+    approve = sheet.get_by_role("button", name="Approve", exact=True)
+    expect(sheet.locator("[data-credit-totals]")).to_contain_text("$11.50")
+
+    three = {"line_items": [_credit_line(shop, quantity=3)]}
+    assert shop.client.patch(f"/api/crm/credit-notes/{draft['id']}", json=three).status_code == 200
+    approve.click()
+    expect(sheet.locator("[data-credit-error]")).to_contain_text("changed since you opened it")
+    expect(sheet.locator("[data-credit-totals]")).to_contain_text("$34.50")
+
+    # Paid while the question is on screen: the server refuses it, and the next question says so.
+    approve.click()
+    expect(sheet.locator("[data-credit-confirm-text]")).to_contain_text("It credits $34.50. $0.00 will be left to pay")
+    _pay(shop, invoice)
+    sheet.locator("[data-credit-confirm-button]").click()
+    expect(sheet.locator("[data-credit-error]")).to_contain_text("changed while you were looking at it")
+    approve.click()
+    expect(sheet.locator("[data-credit-confirm-text]")).to_contain_text("already paid, so pay the refund")
+    sheet.locator("[data-credit-confirm-button]").click()
+    expect(sheet.locator("[data-credit-notice]")).to_have_text("Approved as CN-0001.")
+    expect(sheet.get_by_role("button", name="Void", exact=True)).to_be_hidden()

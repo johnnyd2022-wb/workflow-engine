@@ -62,6 +62,7 @@ from app.features.crm.services.bize_invoices import (
     line_amounts,
     money,
 )
+from app.features.crm.services.shown import require_as_shown
 from app.observability import get_logger, start_span
 
 logger = get_logger(__name__)
@@ -532,10 +533,11 @@ class BizeCreditNoteService:
         self.db.delete(note)
         self.db.commit()
 
-    def approve(self, org_id: UUID, note_id: UUID, actor_id: UUID | None) -> XeroCreditNote:
+    def approve(self, org_id: UUID, note_id: UUID, actor_id: UUID | None, *, shown: Any = None) -> XeroCreditNote:
         """Number the draft from the credit-note sequence and make it count, in one transaction. The
         invoice row is locked first (as an invoice edit or void locks it), so two approvals can't both
-        fit under the invoice's limit, and an invoice edit can't slip between."""
+        fit under the invoice's limit, and an invoice edit can't slip between. ``shown`` is what the
+        person was looking at when they said yes (``shown.py``); if any of it has changed, nothing happens."""
         with start_span("crm.bize_credit_note.approve", attributes={"org_id": str(org_id)}):
             # Look first without locking, so another org's id answers 404 without waiting.
             unlocked = self._note(org_id, note_id)
@@ -552,6 +554,17 @@ class BizeCreditNoteService:
                 or (settings.gst_registered and not (settings.gst_number or "").strip())
             ):
                 raise InvoiceConflictError("Set up invoice details first")
+            require_as_shown(
+                shown,
+                {
+                    "updated_at": note.updated_at,
+                    "invoice_status": invoice.status,
+                    "amount_due": money(Decimal(str(invoice.amount_due or 0))),
+                    "gst_registered": bool(settings.gst_registered),
+                },
+                "This credit note or its invoice changed while you were looking at it, so nothing was "
+                "approved. Check it, then approve again.",
+            )
             rows = self.lines(org_id, note.id)
             if not rows:
                 raise InvoiceError("At least one line item is required")
@@ -675,6 +688,7 @@ def serialise_credit_note(db: Session, note: XeroCreditNote) -> dict:
         "total": num(note.total),
         "authorised_at": note.authorised_at.isoformat() if note.authorised_at else None,
         "voided_at": note.voided_at.isoformat() if note.voided_at else None,
+        "updated_at": note.updated_at.isoformat() if note.updated_at else None,
         "line_items": [
             {
                 "id": str(r.id),

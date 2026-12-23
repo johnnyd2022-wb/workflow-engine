@@ -327,6 +327,46 @@ def test_drafts_edit_and_delete_and_approved_notes_do_neither(db, shop):
     assert shop.client.delete(f"/api/crm/credit-notes/{draft['id']}").status_code == 409
 
 
+def test_approving_is_refused_when_what_was_shown_has_changed(db, shop):
+    """The question was built from the draft and invoice as they were; under the locks they must still be."""
+    invoice = _sold(shop, quantity=3)  # 34.50
+    note = _credit(shop, invoice)
+    url = f"/api/crm/credit-notes/{note['id']}"
+
+    def shown(**changes):
+        now = _invoice(shop, invoice)
+        listed = shop.client.get(url).get_json()["credit_note"]
+        return {
+            "updated_at": listed["updated_at"],
+            "invoice_status": now["status"],
+            "amount_due": now["amount_due"],
+            "gst_registered": True,
+            **changes,
+        }
+
+    def approve(sent, status):
+        resp = shop.client.post(f"{url}/approve", json={"shown": sent})
+        assert resp.status_code == status, resp.get_json()
+        return resp.get_json()
+
+    before = shown()
+    edited = shop.client.patch(url, json={"line_items": [_credit_line(shop, quantity=3)]})
+    assert edited.status_code == 200
+    assert "changed while you were looking" in approve(before, 409)["error"]
+
+    unpaid = shown()
+    paid = shop.client.post(f"/api/crm/invoices/{invoice['id']}/mark-paid", json={"confirm": True})
+    assert paid.status_code == 200
+    approve(unpaid, 409)
+    for wrong in ({"amount_due": 1}, {"gst_registered": False}, {"updated_at": None}, {"invoice_status": "AUTHORISED"}):
+        approve(shown(**wrong), 409)
+    approve({"total": 1}, 400)
+    approve("yes", 400)
+    left = shop.client.get(url).get_json()["credit_note"]
+    assert (left["status"], left["number"]) == ("DRAFT", None), "nothing was approved and no number used"
+    assert approve(shown(), 200)["credit_note"]["number"] == "CN-0001"
+
+
 def test_numbering_is_its_own_gapless_sequence_and_locks_once_used(db, shop):
     first = _sold(shop, quantity=1)
     second = _sold(shop, quantity=1)
