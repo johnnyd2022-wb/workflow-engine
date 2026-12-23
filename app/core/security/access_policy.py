@@ -487,6 +487,8 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("crm.crm_api.*mapping*", None, "sales.manage"),
     ("crm.crm_api.*contact_sync_settings", _READ, "sales.view"),
     ("crm.crm_api.*contact_sync_settings", None, "sales.manage"),
+    ("crm.crm_api.*sales_channel_sites", _READ, "sales.view"),
+    ("crm.crm_api.*sales_channel_sites", None, "sales.manage"),
     ("crm.crm_api.*traceability_config", _READ, "sales.view"),
     ("crm.crm_api.*traceability_config", None, "sales.manage"),
     ("crm.crm_api.list_pending_returns", _READ, "sales.view"),

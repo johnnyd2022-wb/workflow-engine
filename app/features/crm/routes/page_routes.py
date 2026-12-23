@@ -125,13 +125,15 @@ def crm_configuration():
         and org_has_feature(db_session, UUID(str(g.org_id)), "costing")
     )
     # Invoice details (SALES-NX-PRINT): for an org that can issue invoices in Biz-E, or has set them up.
-    show_invoice_details = False
+    show_invoice_details = show_ship_from = False
     if getattr(g, "org_id", None):
+        from app.core.db.site_entitlement import sites_on
         from app.features.crm.models.sales_invoice import SalesInvoiceSettings
         from app.features.crm.services.invoice_routing import XERO, effective_destination
 
         org_id = UUID(str(g.org_id))
         session = db_session()
+        show_ship_from = sites_on(session, org_id, g.current_org.multiple_sites_enabled)
         show_invoice_details = effective_destination(session, org_id) != XERO or (
             session.query(SalesInvoiceSettings.id).filter(SalesInvoiceSettings.org_id == org_id).first() is not None
         )
@@ -140,6 +142,7 @@ def crm_configuration():
         active_page="crm",
         show_purchase_rules=show_rules,
         show_invoice_details=show_invoice_details,
+        show_ship_from=show_ship_from,
         xero_connected=_xero_connected(),
     )
 

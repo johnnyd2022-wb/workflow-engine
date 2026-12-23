@@ -29,6 +29,7 @@ from app.features.crm.routes.crm_payloads import (
     AssignLaneInput,
     AssignMatchingLineInput,
     BulkMappingsInput,
+    ChannelSitesInput,
     ContactImportInput,
     ContactSyncInput,
     ContactSyncSettingsInput,
@@ -1764,6 +1765,40 @@ def update_traceability_config():
         db_session.rollback()
         return jsonify({"error": str(e)}), 400
     return jsonify(updated), 200
+
+
+@api_bp.route("/api/crm/channel-sites", methods=["GET"])
+@requires_auth
+def get_sales_channel_sites():
+    """Which site each Xero tracking option ships from (plan 7.1f)."""
+    from app.features.crm.services import ship_from
+
+    return jsonify(ship_from.overview(db_session(), UUID(g.org_id))), 200
+
+
+# Which site a waiting sale takes stock from, so it needs inventory.adjust beside sales.manage, like the matching mode.
+@api_bp.route("/api/crm/channel-sites", methods=["PUT"])
+@requires_auth
+@requires_permission("inventory.adjust")
+def update_sales_channel_sites():
+    from sqlalchemy.exc import IntegrityError
+
+    from app.core.utils.log_action import log_action
+    from app.features.crm.services import ship_from
+
+    data = read_json(ChannelSitesInput)
+    org_id = UUID(g.org_id)
+    wanted = {channel.option_id: channel.site_id for channel in data.channels}
+    try:
+        changes = ship_from.save(db_session(), org_id, wanted)
+        db_session.commit()
+    except (ValueError, IntegrityError) as error:
+        db_session.rollback()
+        message = "Someone else changed these at the same time. Reload and try again"
+        return jsonify({"error": str(error) if isinstance(error, ValueError) else message}), 400
+    if changes:
+        log_action("sales_channel_sites_changed", "sales_channel_site", metadata={"changes": changes})
+    return jsonify(ship_from.overview(db_session(), org_id)), 200
 
 
 # ------------------------------------------------------------------

@@ -130,14 +130,14 @@ function crmMatching() {
       if (line.conflict === 'pick_batches') return 'Edited after return';
       if (line.group === 'pick') return 'Ready to match';
       return {
-        no_stock: 'Short on stock', unmapped: 'Unmapped item', ambiguous: 'Two mappings match', mapping_off: 'Mapping turned off', needs_product: 'Product needed',
+        no_stock: 'Short on stock', unmapped: 'Unmapped item', ambiguous: 'Two mappings match', mapping_off: 'Mapping turned off', site_unclear: 'Site needed', needs_product: 'Product needed',
         returned_conflict: 'Check in Xero', invalid_quantity: 'Check quantity',
         awaiting_replay: 'Stock available', allocation_mismatch: 'Quantity changed',
       }[line.reason] || 'Needs attention';
     },
 
     hasFixLink(line) {
-      return ['unmapped', 'ambiguous', 'mapping_off', 'invalid_quantity', 'no_stock'].includes(line.reason);
+      return ['unmapped', 'ambiguous', 'mapping_off', 'site_unclear', 'invalid_quantity', 'no_stock'].includes(line.reason);
     },
 
     fmtDate(iso) {
@@ -157,6 +157,7 @@ function crmMatching() {
         return `/crm/configuration?map=${encodeURIComponent(phrase)}`;
       }
       if (line.reason === 'ambiguous' || line.reason === 'mapping_off') return '/crm/configuration#mappings';
+      if (line.reason === 'site_unclear') return '/crm/configuration#ship-from';
       if (line.reason === 'invalid_quantity') return '/crm';
       return '/core/inventory/add';
     },
@@ -164,6 +165,7 @@ function crmMatching() {
     fixLabel(line) {
       if (line.reason === 'unmapped') return 'Map product';
       if (line.reason === 'ambiguous' || line.reason === 'mapping_off') return 'Check mappings';
+      if (line.reason === 'site_unclear') return 'Check sites';
       if (line.reason === 'invalid_quantity') return 'Review invoice';
       return 'Receive stock';
     },
@@ -172,14 +174,14 @@ function crmMatching() {
       if (line.conflict === 'pick_batches') return `${line.returned} returned · ${line.to_pick} left to match`;
       if (line.group === 'review') return '';
       if (line.reason === 'unmapped') return 'No product mapping';
-      if (line.reason === 'ambiguous' || line.reason === 'mapping_off') return line.message;
+      if (['ambiguous', 'mapping_off', 'site_unclear'].includes(line.reason)) return line.message;
       if (line.reason === 'invalid_quantity') return 'Invoice line has no valid positive quantity';
       if (line.group === 'pick') return line.available != null ? line.available + ' available before this sale' : 'Choose one or more batches.';
       if (line.reason === 'needs_product') return line.message || 'Pick which product this mapping sells';
       if (line.reason === 'returned_conflict') return line.message || 'Some of this sale came back before Xero changed it';
       if (line.reason === 'awaiting_replay') return 'Re-run matching to allocate this stock.';
       if (line.reason === 'allocation_mismatch') return `Needs ${line.quantity || '—'}; ${line.available} allocated to batches`;
-      return `Only ${line.available} available for this sale.`;
+      return `Only ${line.available} available ${line.site_name ? 'at ' + line.site_name : 'for this sale'}.`;
     },
 
     async update(action) {
