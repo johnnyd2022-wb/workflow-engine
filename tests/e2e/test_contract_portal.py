@@ -230,7 +230,7 @@ def test_a_lab_result_is_published_only_with_its_batch_and_a_person_saying_it_pa
                 ],
             },
         )["order"]
-        org_id = admin["org_id"]
+        org_id = UUID(admin["org_id"])
         batch = ExecutionFactory(org_id=org_id, process_id=ProcessFactory(org_id=org_id).id)
         db.add(
             ContractOrderExecution(
