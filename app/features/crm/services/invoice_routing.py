@@ -1,34 +1,34 @@
-"""Where "New invoice" issues an invoice: Xero or Biz-E (founder decision 9, SALES-NX-ROUTING).
+"""Where "New invoice" issues an invoice: Xero or biz-e (founder decision 9, SALES-NX-ROUTING).
 
-Decision 9 (Johnny, 2026-12-16): an org chooses "Issue invoices in: Xero | Biz-E" in Sales settings
+Decision 9 (Johnny, 2026-12-16): an org chooses "Issue invoices in: Xero | biz-e" in Sales settings
 (``sales.manage``). With Xero connected the default is Xero (today's Xero-draft flow). With no live
-connection it is Biz-E. Switching only affects new invoices.
+connection it is biz-e. Switching only affects new invoices.
 
 The rules (WB SALES-NX-ROUTING, transition brief of 2026-12-16):
 
 - The choice is kept as made (``sales_invoice_routing.issue_invoices_in``). ``NULL`` or no row means
   the default.
-- Chose Biz-E: Biz-E, whether or not Xero is connected.
+- Chose biz-e: biz-e, whether or not Xero is connected.
 - Chose to be asked (founder, 2026-12-22): while Xero is connected each create must say which
   (``destination``), and one that doesn't is refused (``invoice_destination_required``), never
-  guessed. With no connection there is nothing to ask: Biz-E.
+  guessed. With no connection there is nothing to ask: biz-e.
 - Connecting Xero asks once whether to make it the default (``connect_prompt``), unless Xero is
   already the choice. Saving any choice while connected answers it for that Xero organisation, so
   signing in to the same one again doesn't ask twice. Until then the default applies.
 - Chose Xero, or no choice, and Xero is connected: Xero. Only a live connection
   (``xero_tenants.is_connected``) counts, and only a deliberate disconnect (in Sales settings, or by
-  staff on the admin site) clears it. Then the org issues in Biz-E, and a chosen Xero is kept so it
+  staff on the admin site) clears it. Then the org issues in biz-e, and a chosen Xero is kept so it
   applies again once Xero is reconnected.
 - Expired credentials and Xero outages never change the destination. The connection stays live, the
   write goes to Xero, and it fails with the reconnect or try-again answer. Nothing is quietly issued
-  in Biz-E instead.
+  in biz-e instead.
 - The page sends the destination it showed (``destination`` on create). If the destination has
   changed since, the create is refused with ``invoice_destination_changed`` and the current state,
   so nothing is issued where the person didn't expect it. A retry with the same ``Idempotency-Key``
   replays its first answer whatever the destination is now (``app/core/backend/idempotency.py``).
-- A change touches no existing invoice. Biz-E drafts started before a switch to Xero stay editable,
-  approvable and deletable in Biz-E (decision 3), and Xero's own drafts stay in Xero.
-- A customer that exists only in Biz-E has no Xero contact, so Xero can't take an invoice for them.
+- A change touches no existing invoice. biz-e drafts started before a switch to Xero stay editable,
+  approvable and deletable in biz-e (decision 3), and Xero's own drafts stay in Xero.
+- A customer that exists only in biz-e has no Xero contact, so Xero can't take an invoice for them.
   Until somebody links them (``customer_identity``) or creates them there, that is reported up front
   (``link_required``). A create is refused with ``customer_link_required``: never a bare 400 from
   Xero, and never a second customer made in Xero.
@@ -176,8 +176,8 @@ def _link_required_state(contact_id: UUID, can_manage: bool) -> dict:
         "link_required": True,
         "code": LINK_REQUIRED,
         "message": (
-            "This customer is only in Biz-E, so Xero can't take an invoice for them yet. Link them to "
-            "their Xero contact, or issue invoices in Biz-E from Sales settings."
+            "This customer is only in biz-e, so Xero can't take an invoice for them yet. Link them to "
+            "their Xero contact, or issue invoices in biz-e from Sales settings."
         ),
         "actions": [
             {
@@ -233,7 +233,7 @@ def describe(db: Session, org_id: UUID, *, contact_id: UUID | None = None, can_m
         "connect_prompt": bool(can_manage and connected and chosen != XERO and answered_for != tenant_id),
         # Expired credentials keep Xero as the destination: the page offers to reconnect instead.
         "xero_reconnect_required": bool(effective in (XERO, ASK) and not _credentials_valid(db, org_id)),
-        # Biz-E drafts already started stay in Biz-E whatever is chosen (shown next to the switch).
+        # biz-e drafts already started stay in biz-e whatever is chosen (shown next to the switch).
         "open_bize_drafts": int(open_bize_drafts or 0),
     }
     if contact_id is not None:
@@ -257,7 +257,7 @@ def check_create(db: Session, org_id: UUID, contact_id: UUID, expected: object, 
         if expected not in DESTINATIONS:
             raise DestinationError("destination must be 'xero' or 'bize'")
         if expected != effective and effective != ASK:
-            where = "Xero" if effective == XERO else "Biz-E"
+            where = "Xero" if effective == XERO else "biz-e"
             raise DestinationConflictError(
                 f"Invoices are now issued in {where}. Check the invoice, then create it again.",
                 DESTINATION_CHANGED,
@@ -266,7 +266,7 @@ def check_create(db: Session, org_id: UUID, contact_id: UUID, expected: object, 
     if effective == ASK:
         if expected is None:
             raise DestinationError(
-                "Choose where to issue this invoice: Xero or Biz-E.",
+                "Choose where to issue this invoice: Xero or biz-e.",
                 DESTINATION_REQUIRED,
                 destination=describe(db, org_id, can_manage=can_manage),
             )
@@ -284,7 +284,7 @@ def set_preference(db: Session, org_id: UUID, value: object, actor_id: UUID | No
     tenant_id = connected_tenant_id(db, org_id)
     if value in (XERO, ASK) and tenant_id is None:
         raise DestinationConflictError(
-            "Connect Xero before choosing this. Without Xero, invoices are issued in Biz-E.",
+            "Connect Xero before choosing this. Without Xero, invoices are issued in biz-e.",
             XERO_NOT_CONNECTED,
         )
     row = _locked_row(db, org_id)

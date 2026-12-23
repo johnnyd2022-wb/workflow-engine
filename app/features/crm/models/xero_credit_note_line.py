@@ -58,12 +58,12 @@ class XeroCreditNoteLine(TenantScoped, Base):
     quantity = Column(Numeric(18, 4), nullable=True)
     unit_amount = Column(Numeric(18, 4), nullable=True)
     line_amount = Column(Numeric(18, 4), nullable=True)
-    # Biz-E lines only (a Xero line's tax is in its note's ``raw_fields``): GST15 or NONE, and its GST.
+    # biz-e lines only (a Xero line's tax is in its note's ``raw_fields``): GST15 or NONE, and its GST.
     tax_type = Column(String(20), nullable=True)
     tax_amount = Column(Numeric(18, 4), nullable=True)
     product_mapping_id = Column(UUID(as_uuid=True), nullable=True)
     # Stock units in one credited unit (a case of 3 is 3), fixed when the line is first mapped (a Xero
-    # line at sync, a Biz-E line at approve), so editing the mapping's pack size later never changes
+    # line at sync, a biz-e line at approve), so editing the mapping's pack size later never changes
     # how many units an existing credit expects back (!852 review). None on an unmapped line.
     units_per_line = Column(Integer, nullable=True)
     is_current = Column(Boolean, nullable=False, default=True, server_default="true")

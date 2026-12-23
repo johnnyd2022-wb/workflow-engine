@@ -1,4 +1,4 @@
-"""Producer stories (HUB-STORIES): Biz-e writes them, the featured business approves (A7, A26)."""
+"""Producer stories (HUB-STORIES): biz-e writes them, the featured business approves (A7, A26)."""
 
 from __future__ import annotations
 
@@ -131,7 +131,7 @@ def serialize(db: Session, story: HubStory, viewer=None, *, public: bool = False
         data["can_edit"] = viewer.is_platform_admin
         data["can_approve"] = _is_manager_of(viewer, story) and viewer.speaks_for_business
         if viewer.is_platform_admin or _is_manager_of(viewer, story):
-            # The working copy and the featured business's note to Biz-e are between those two only.
+            # The working copy and the featured business's note to biz-e are between those two only.
             data |= {
                 "body": story.body,
                 "media_links": [
@@ -231,7 +231,7 @@ def update(db: Session, viewer, story_id, values: dict) -> dict:
         story.approved_at = None
         story.approved_by_user_id = None
         _hide_post(db, story)
-        _notify_managers(db, viewer, story, f"Biz-e changed the story about you: {story.title}. Please review it.")
+        _notify_managers(db, viewer, story, f"biz-e changed the story about you: {story.title}. Please review it.")
     audit(db, viewer, "story_updated", "story", story.id, {})
     db.commit()
     return serialize(db, story, viewer)
@@ -255,7 +255,7 @@ def request_approval(db: Session, viewer, story_id) -> dict:
         raise ConflictError("Only a draft can be sent for approval.")
     _lock_revision(db, story)
     story.status = "awaiting_approval"
-    _notify_managers(db, viewer, story, f"Biz-e wrote a story about your business: {story.title}. Please review it.")
+    _notify_managers(db, viewer, story, f"biz-e wrote a story about your business: {story.title}. Please review it.")
     audit(db, viewer, "story_sent_for_approval", "story", story.id, {})
     db.commit()
     return serialize(db, story, viewer)

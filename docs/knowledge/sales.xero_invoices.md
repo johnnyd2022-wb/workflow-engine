@@ -18,9 +18,9 @@ features:
 
 ## What it means
 
-Biz-E does not issue sales invoices as the record of sale. It syncs them from Xero. A sales invoice has type `ACCREC`. Sales reports count invoices with status `AUTHORISED` or `PAID`, and subtract credit notes with those statuses. Drafts, submitted and voided invoices do not count.
+biz-e does not issue sales invoices as the record of sale. It syncs them from Xero. A sales invoice has type `ACCREC`. Sales reports count invoices with status `AUTHORISED` or `PAID`, and subtract credit notes with those statuses. Drafts, submitted and voided invoices do not count.
 
-Each invoice has line items. To be used for stock and unit figures a line must be **mapped** to a Biz-E product. A mapping can say that one line unit is several stock units, such as a case of six.
+Each invoice has line items. To be used for stock and unit figures a line must be **mapped** to a biz-e product. A mapping can say that one line unit is several stock units, such as a case of six.
 
 ## How the records relate
 

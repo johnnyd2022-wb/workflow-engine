@@ -34,5 +34,5 @@ Follows the founder decisions of 2026-12-16 (`wb doc SALES-NX-SPEC decisions`), 
   serves that lookup, so I didn't add it. The DB has other drift that predates this revision.
 - AC14 is pinned by `tests/test_sales_bize_invoices.py::test_ac14_*` against a throwaway schema.
   Existing Xero rows read `source = 'xero'` and keep their keys. The downgrade refuses while a
-  Biz-E row exists and succeeds without one, and `xero_tenant_id` is NOT NULL again afterwards.
+  biz-e row exists and succeeds without one, and `xero_tenant_id` is NOT NULL again afterwards.
   `test_custom_roles_that_record_sales_*` pins 002 (grant, re-run, Auditor excluded, downgrade).

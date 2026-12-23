@@ -30,4 +30,4 @@
 - **Rating:** 🟢/🟡/🔴 — {{reason}} · **Next action:** {{…}}
 
 ## Handoffs
-- Feature gaps → **Biz-E PM**. Bugs → **CTO**. Expansion/churn → **Sales Manager**.
+- Feature gaps → **biz-e PM**. Bugs → **CTO**. Expansion/churn → **Sales Manager**.

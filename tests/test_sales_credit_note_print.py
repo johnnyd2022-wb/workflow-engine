@@ -1,4 +1,4 @@
-"""Printing a Biz-E credit note (SALES-NX-CREDIT-PRINT): the page and PDF a customer is sent.
+"""Printing a biz-e credit note (SALES-NX-CREDIT-PRINT): the page and PDF a customer is sent.
 
 Same harness as ``tests/test_sales_invoice_print.py``: real routes and access policy, no Xero client.
 """

@@ -166,7 +166,7 @@ def test_ac1_first_passkey_turns_2fa_on_and_returns_backup_codes_once(world, db)
 def test_ac1_options_carry_configured_rp_preferred_uv_and_exclude_existing(world, db):
     auth, _, c = enrol(world, "alice")
     opts = c.post("/api/core/passkeys/register/options", json={}).get_json()["options"]
-    assert opts["rp"] == {"id": RP_ID, "name": "Biz-E"}
+    assert opts["rp"] == {"id": RP_ID, "name": "biz-e"}
     assert opts["authenticatorSelection"]["userVerification"] == "preferred"
     assert opts["attestation"] == "none"
     assert [d["id"] for d in opts["excludeCredentials"]] == [b64url(auth.credentials[0].credential_id)]

@@ -8,7 +8,7 @@ operations:
     description: >-
       For every product that sells or has a cover target: its sales rate per week over the window, the stock
       available, the date it runs out, and how many batches to plan and by when. Each row carries a sentence
-      Biz-E has already worked out (`sentence`), so use it rather than redoing the arithmetic. Soonest to run
+      biz-e has already worked out (`sentence`), so use it rather than redoing the arithmetic. Soonest to run
       out first. `available` follows the planner's rules: stock on hold or expired is not counted, open orders
       are taken off, and a blocked batch is not counted (`blocked`, `blocked_note`). A lot still waiting for its
       Ready Date is not stock today: `on_hand` is what is ready now and `resting` what is waiting (`resting_note`),

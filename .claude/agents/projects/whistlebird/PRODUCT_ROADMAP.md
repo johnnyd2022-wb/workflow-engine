@@ -1,6 +1,6 @@
 # Whistlebird — Product Roadmap
 
-Strategic product view. Detailed, repeatable production belongs in **Biz-E**; this is the
+Strategic product view. Detailed, repeatable production belongs in **biz-e**; this is the
 project/strategy layer, owned by the **Distillery Strategy Advisor** skill (launch
 execution → **Project Manager**; go-to-market → **Marketing Director**).
 
@@ -17,7 +17,7 @@ execution → **Project Manager**; go-to-market → **Marketing Director**).
 - Current: ultra-concentrate; lab batch 1.8 L @ 20% ABV → ~1080 ml distillate → ~78 bottles.
 - Interest: scale to 10 L @ 20%; consider a less-concentrated 3:1 version; more vibrant,
   sweet, aromatic expression.
-- When production becomes repeatable → move execution/records to **Biz-E**.
+- When production becomes repeatable → move execution/records to **biz-e**.
 
 ## Awards calendar
 _TODO: list upcoming award submission windows and deadlines; track submissions as projects._

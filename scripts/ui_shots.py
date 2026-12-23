@@ -2625,7 +2625,7 @@ def _seed_customer_invoices(db, org_id, inv) -> None:
 
 
 def _seed_bize_invoices(db, org_id, inv) -> None:
-    """A business that invoices from Biz-E: its details, what it sells, an invoice in every state, and
+    """A business that invoices from biz-e: its details, what it sells, an invoice in every state, and
     credit notes (one approved, one draft) against the overdue one."""
     from app.features.crm.models.product_mapping import ProductMapping
     from app.features.crm.models.sales_invoice_item import SalesInvoiceItem
@@ -2730,7 +2730,7 @@ def _seed_xero_connected(db, org_id, inv) -> None:
 
 
 def _seed_xero_codes(db, org_id, inv) -> None:
-    """Products and invoice items set up in Biz-E, then sales from Xero that carry the items' codes:
+    """Products and invoice items set up in biz-e, then sales from Xero that carry the items' codes:
     one ready to link, one with no product, one whose product is off, and a clash. No sync runs."""
     from app.features.crm.models.product_mapping import ProductMapping
     from app.features.crm.models.sales_invoice_item import SalesInvoiceItem

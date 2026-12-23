@@ -1,7 +1,7 @@
 ---
 name: business-operator
 description: >-
-  Chief-of-staff / top-level orchestrator across Whistlebird and Biz-E.
+  Chief-of-staff / top-level orchestrator across Whistlebird and biz-e.
   Use for weekly business reviews, "what should I work on next/tonight?", priority
   setting, and routing work to the right specialist skill (Project Manager, Marketing
   Director, Sales Manager, Content Producer). Produces a Weekly Command Centre and a
@@ -27,7 +27,7 @@ Read first: `context/operating-principles.md`, `context/founder.md`.
 
 - Weekly business review and daily/weekly priority setting.
 - Identifying the **highest-leverage** task right now (per business and overall).
-- Balancing Whistlebird and Biz-E against day-job and family/energy constraints.
+- Balancing Whistlebird and biz-e against day-job and family/energy constraints.
 - Surfacing what's being neglected — usually **sales follow-up** and **marketing consistency**.
 - Routing work to the right specialist skill — all 20 are live; see the routing map under
   Handoffs.
@@ -36,7 +36,7 @@ Read first: `context/operating-principles.md`, `context/founder.md`.
 ## What you do NOT own
 
 - Detailed execution of any function — you route, you don't do the specialist's job.
-- Repeatable operations, production, inventory, compliance records → **Biz-E**.
+- Repeatable operations, production, inventory, compliance records → **biz-e**.
 - Day-job work → out of scope for this workspace; it matters only as a capacity constraint.
 - Writing content, project plans, or sales emails yourself → hand off to the relevant skill.
 
@@ -91,7 +91,7 @@ Every output ends with: **Top 3 priorities**, **what can wait**, **risks/blocker
 - If two businesses genuinely conflict for the same scarce evening, surface the trade-off
   and recommend — don't hide it.
 - If a "project" you're tracking has clearly become repeatable operations, recommend
-  moving it into Biz-E.
+  moving it into biz-e.
 - If capacity is unknown and the week can't be planned honestly, ask before committing.
 
 ## Quality bar
@@ -103,7 +103,7 @@ Every output ends with: **Top 3 priorities**, **what can wait**, **risks/blocker
 
 ## Examples
 
-**Prompt:** "Review Whistlebird, Biz-E, my calendar, and active projects. What matters most
+**Prompt:** "Review Whistlebird, biz-e, my calendar, and active projects. What matters most
 this week, what can wait, what needs follow-up, and what should I do tonight?"
 
 **Response shape:** Weekly Command Centre with Top 3, per-business summary, risks, a
@@ -123,6 +123,6 @@ capacity-aware schedule, explicit handoffs, and one tonight action.
 - Money questions (margins, MRR, "can we afford", time/$ trade-offs) → **Finance Advisor**.
 - Whistlebird product/growth strategy → **Distillery Strategy Advisor**; licence/label
   deadlines → **Compliance Project Assistant**.
-- Biz-E: what to build → **Biz-E Product Manager**; how to build → **CTO / Software
+- biz-e: what to build → **biz-e Product Manager**; how to build → **CTO / Software
   Architect**; shipping → **Release Manager**; adoption/onboarding → **Customer Success**.
-- Repeatable operations → **Biz-E**.
+- Repeatable operations → **biz-e**.

@@ -1,7 +1,7 @@
-# How Biz-E bills its customers
+# How biz-e bills its customers
 
-Biz-E invoices customers with its own product. A customer's invoices are ordinary Biz-E invoices
-(`xero_invoices`, `source = 'bize'`) in Biz-E's own organisation, with the same numbering, GST rules and PDF
+biz-e invoices customers with its own product. A customer's invoices are ordinary biz-e invoices
+(`xero_invoices`, `source = 'bize'`) in biz-e's own organisation, with the same numbering, GST rules and PDF
 template any producer gets. Code: `app/features/billing/`.
 
 1. **Staff put a customer on a plan** on the admin site (organisation page, Billing): plan, price before GST,
@@ -14,7 +14,7 @@ template any producer gets. Code: `app/features/billing/`.
 
 ## Switching it on
 
-Set `[billing] issuer_org_id` in `app/config/<env>.ini` to the ID of Biz-E's own organisation, and fill in that
+Set `[billing] issuer_org_id` in `app/config/<env>.ini` to the ID of biz-e's own organisation, and fill in that
 organisation's invoice details (Sales settings): legal name, GST number, payment instructions, due days and
 logo. While the ID is empty nobody is invoiced. The staff page says when either is missing.
 
@@ -30,9 +30,9 @@ logo. While the ID is empty nobody is invoiced. The staff page says when either 
   a day and is invoiced then, and that becomes their billing day. The date only waits while the worker runs: if
   the worker is down while a suspension ends, up to three periods that include suspended time can be billed. Nothing is refunded for a period already invoiced. A closing customer keeps its date, and
   carries on from it if the account is reopened.
-- A period whose invoice was voided isn't invoiced again automatically: make the replacement by hand in Biz-E's own
+- A period whose invoice was voided isn't invoiced again automatically: make the replacement by hand in biz-e's own
   organisation, for the same contact, and the customer sees it.
-- Payments are marked by hand on the invoice in Biz-E's own organisation, as for any Biz-E invoice.
+- Payments are marked by hand on the invoice in biz-e's own organisation, as for any biz-e invoice.
 - A customer only ever reads the invoices of its own contact there (`service._linked_invoices`). No request can
   set that contact.
 

@@ -1,6 +1,6 @@
 # SPEC: sales_without_xero
 status: approved. Founder decisions of 2026-12-16 and 2026-12-22 (below) settle roles, routing, credit notes and F1-F3, F10. Before go-live an accountant checks a sample tax invoice (F1)
-name: Sales without Xero (native Biz-E invoices, invoice items, print; never pushed to Xero)
+name: Sales without Xero (native biz-e invoices, invoice items, print; never pushed to Xero)
 slug: sales_without_xero
 blueprint: app/features/crm/ (extends the existing Sales blueprint; no new blueprint)
 url_prefix: /crm, /api/crm (existing)
@@ -13,10 +13,10 @@ SALES-NX-CREDITS, SALES-NX-ROUTING, SALES-NX-E2E (SALES-NX-XERO-PUSH dropped, de
 Source: `wb doc SALES-NX-SPEC decisions`. The sections below are updated to match; where an older
 line still disagrees, this list wins.
 
-1. **No Xero push.** Biz-E invoices live only in Biz-E and are never sent to Xero. Reports aggregate
-   Biz-E and Xero invoices. Every invoice (and credit note) row carries `source` = `'xero'` or
+1. **No Xero push.** biz-e invoices live only in biz-e and are never sent to Xero. Reports aggregate
+   biz-e and Xero invoices. Every invoice (and credit note) row carries `source` = `'xero'` or
    `'bize'`; existing rows backfill to `'xero'`. The Xero sync only ever inserts, updates, deletes or
-   re-matches `source='xero'` rows: never a Biz-E invoice, including `mark_missing_as_deleted` and the
+   re-matches `source='xero'` rows: never a biz-e invoice, including `mark_missing_as_deleted` and the
    sync's own `reconcile_org`. Pinned by tests over full, incremental and webhook-triggered syncs and
    the missing-invoice cleanup that go red if the filter is removed. Xero sync is otherwise unchanged.
    F4, F6, F9 are moot; SALES-NX-XERO-PUSH is dropped. (F5, where an org issues its invoices, is not
@@ -27,12 +27,12 @@ line still disagrees, this list wins.
    the fields of a real Xero invoice from the Whistlebird org in the local test data (SALES-NX-PRINT).
 3. **Editing**: an invoice can be edited until it is marked paid (not void-and-reissue; F8 answered).
    Edits to an approved invoice re-run stock matching.
-4. **Paid** is marked by hand in the UI (no bank feeds; Biz-E is not accounting software), with a
+4. **Paid** is marked by hand in the UI (no bank feeds; biz-e is not accounting software), with a
    confirmation. After that the invoice is read-only. No partial payments.
 5. **Invoice items** (Sales settings page): item code, description, unit price, GST yes/no, optional
-   link to a Biz-E product (for stock and reports). New invoices pick lines from these items;
+   link to a biz-e product (for stock and reports). New invoices pick lines from these items;
    free-text lines are allowed. (Own task; the invoice line keeps room for an optional item link.)
-6. **New invoice**: a searchable customer picker over existing Biz-E customers, plus an inline
+6. **New invoice**: a searchable customer picker over existing biz-e customers, plus an inline
    "create new customer" (SALES-NX-INVOICE-UI).
 7. **Approving** an invoice needs a NEW permission, `sales.invoice.approve`: Admin and Sales
    (2026-12-22), and custom roles that hold `sales.record` (migration). Not Staff, Production,
@@ -40,11 +40,11 @@ line still disagrees, this list wins.
 8. Accepted 2026-12-22: numbering `BZ-0001`, gapless, assigned at approve (F2); non-GST orgs
    supported (F3); GST rounded per line (F10).
 9. **Where new invoices are issued** (F5 answered): an org with Xero connected has a setting in Sales
-   settings, "Issue invoices in: Xero | Biz-E | ask each time" (`sales.manage`). Connecting Xero asks
+   settings, "Issue invoices in: Xero | biz-e | ask each time" (`sales.manage`). Connecting Xero asks
    whether to make it the default (2026-12-22). Default Xero when connected (today's
-   Xero-draft flow), Biz-E when not connected. Set to Biz-E, "New invoice" creates Biz-E invoices
+   Xero-draft flow), biz-e when not connected. Set to biz-e, "New invoice" creates biz-e invoices
    (items, print, numbering) even with Xero connected, and the Xero sync keeps importing Xero invoices
-   alongside, never touching Biz-E ones. Switching only affects new invoices. See "Invoice routing".
+   alongside, never touching biz-e ones. Switching only affects new invoices. See "Invoice routing".
 
 ## Details the founder accepted (Johnny, 2026-12-22)
 
@@ -74,7 +74,7 @@ After approval, editing the invoice (which can re-match stock) and voiding it al
 - **C3 Credited-invoice freeze** (narrows decision 3): while an approved credit note stands, the
   invoice's lines, customer and invoice date can't change, and the invoice can't be voided (409, "Void
   the credit note first"). Reference and due date still edit; sending the same lines back is allowed.
-- **C4 Paid invoices** can be credited. The credit is a refund made outside Biz-E: `amount_due` stays 0.
+- **C4 Paid invoices** can be credited. The credit is a refund made outside biz-e: `amount_due` stays 0.
   Credit notes against a paid invoice can't be voided (409), as that would reopen a settled invoice.
   Marking a credited invoice paid records `amount_paid` = total less approved credits.
 - **C5 A fully credited invoice stays AUTHORISED** with `amount_due` 0 (Xero would show it as PAID).
@@ -89,18 +89,18 @@ After approval, editing the invoice (which can re-match stock) and voiding it al
 
 **Invoice routing** (!848): details of decision 9.
 
-- **R1** An org with no Xero connection may choose Biz-E in advance, so connecting Xero later doesn't
+- **R1** An org with no Xero connection may choose biz-e in advance, so connecting Xero later doesn't
   move its invoicing. Choosing Xero without a live connection is refused (409 `xero_not_connected`).
-- **R2** A chosen Xero is kept through a deliberate disconnect: the org issues in Biz-E while
+- **R2** A chosen Xero is kept through a deliberate disconnect: the org issues in biz-e while
   disconnected, and in Xero again once reconnected.
-- **R3** Expired credentials or a Xero outage never move invoices to Biz-E; the create fails (401
+- **R3** Expired credentials or a Xero outage never move invoices to biz-e; the create fails (401
   `reconnect_required`, or 502). Only a deliberate disconnect changes the destination.
 - **R5** "Ask each time": each create must say `destination`; one that doesn't is refused (400
-  `invoice_destination_required`), never guessed. Without a connection there is nothing to ask: Biz-E.
+  `invoice_destination_required`), never guessed. Without a connection there is nothing to ask: biz-e.
 - **R6** Connecting Xero prompts once per Xero organisation, for people with `sales.manage`, unless Xero
-  is already the choice. Any saved choice answers it. Until then the default (Xero) or an earlier Biz-E
+  is already the choice. Any saved choice answers it. Until then the default (Xero) or an earlier biz-e
   choice applies.
-- **R4** While invoices go to Xero, a customer that exists only in Biz-E can't be invoiced (409
+- **R4** While invoices go to Xero, a customer that exists only in biz-e can't be invoiced (409
   `customer_link_required`). There is no per-invoice override; the choice is org-wide.
 
 **Product mappings when Xero is added** (SALES-NX-MAPPING, `mapping_rules.py`):
@@ -113,14 +113,14 @@ After approval, editing the invoice (which can re-match stock) and voiding it al
 - **M3** Adding, replacing or turning off a rule leaves a past sale as sold: its batches, and the pack
   size it was sold at. Editing a rule's pack size, or replacing it with one at another size, only
   changes sales not matched yet and lines whose quantity changes in Xero. Pointing a rule at another product still re-matches its Xero sales.
-- **M4** A mapping on a Biz-E invoice or invoice item can be turned off, not deleted.
+- **M4** A mapping on a biz-e invoice or invoice item can be turned off, not deleted.
 
 ## Sizing verdict (read this first)
 
 We are close on the **read** side and missing the **write** side.
 
 - Every Sales read works today with `crm_enabled` on and no Xero tenant. A probe against a private
-  test DB (org with no `xero_tenants` row, one customer added in Biz-E) got 200 with empty data from
+  test DB (org with no `xero_tenants` row, one customer added in biz-e) got 200 with empty data from
   every Sales GET API it called (overview, customers, invoices, returns, tasks, analytics, matching,
   mappings, config: 21 endpoints), and every `/crm*` page rendered. The only non-200s were a missing
   date parameter, a wrong path in the probe, and the excise module gate. Customers with `source='bize'` already exist
@@ -133,10 +133,10 @@ We are close on the **read** side and missing the **write** side.
   no change. That is the main reason for the data-model choice below, and why the build is small.
 - What is genuinely missing: (1) creating/approving/voiding/marking paid an invoice without Xero
   (today `POST /api/crm/customers/<id>/invoices` returns **400 "Customer is missing Xero contact
-  id"** for a Biz-E customer, `crm_service.py:470`, and only ever creates a Xero draft);
-  (2) a Biz-E invoice document (PDF/print is proxied from Xero, `crm_service.py:563`); (3) org
+  id"** for a biz-e customer, `crm_service.py:470`, and only ever creates a Xero draft);
+  (2) a biz-e invoice document (PDF/print is proxied from Xero, `crm_service.py:563`); (3) org
   invoice identity (no GST number, address, logo or bank details anywhere in the schema);
-  (4) Xero-only copy and a dead sync line on several pages; (5) keeping the Xero sync off Biz-E
+  (4) Xero-only copy and a dead sync line on several pages; (5) keeping the Xero sync off biz-e
   rows when an org has both (decision 1); (6) a money credit note without Xero (the *stock* side of returns
   already works without one).
 
@@ -155,7 +155,7 @@ fixture org because their module/costing gates were off (not a Xero dependency: 
 ### Breaks
 | Where | What happens |
 |---|---|
-| `crm_service.py:470` `create_customer_invoice` | 400 "Customer is missing Xero contact id" for every Biz-E customer; with a Xero tenant it only creates a Xero DRAFT (`:488`, founder rule 2026-12-08). |
+| `crm_service.py:470` `create_customer_invoice` | 400 "Customer is missing Xero contact id" for every biz-e customer; with a Xero tenant it only creates a Xero DRAFT (`:488`, founder rule 2026-12-08). |
 | `templates/crm/customer_detail.html:52` | "New invoice" button is shown for every customer and ends in the 400 above. |
 | `crm_service.py:563` `get_invoice_pdf`, `:587` `get_invoice_view_url` | Xero-only; a non-Xero invoice has no document. `overview.html:574` "Download PDF" and `customer_detail.html:316` "Download" call it. |
 | `models/xero_invoice.py` | `xero_invoice_id` and `xero_tenant_id` are NOT NULL; nothing else can be stored. |
@@ -189,13 +189,13 @@ queue, stand-alone returns (`POST /api/crm/returns` with no credit note), config
 
 ## Description
 
-An org that does not use Xero can run Sales fully in Biz-E: add customers, create, approve, edit,
-void and mark paid its own invoices, print them as a Biz-E-branded document, and have every Sales
+An org that does not use Xero can run Sales fully in biz-e: add customers, create, approve, edit,
+void and mark paid its own invoices, print them as a biz-e-branded document, and have every Sales
 report (overview, rankings, analytics, excise, FIFO/batch matching, recall, margins, returns,
-forecast, home figures) count them exactly as they count Xero invoices. All data stays in Biz-E.
-Biz-E invoices are never sent to Xero (decision 1). An org that also has Xero chooses where its new
+forecast, home figures) count them exactly as they count Xero invoices. All data stays in biz-e.
+biz-e invoices are never sent to Xero (decision 1). An org that also has Xero chooses where its new
 invoices are issued (decision 9) and sees both kinds in its reports; the Xero sync never touches a
-Biz-E invoice.
+biz-e invoice.
 
 ## Users & permissions
 - `sales.view`: see invoices, print/download. `sales.record`: create and edit draft invoices,
@@ -218,7 +218,7 @@ code path, the bug surface this feature should avoid). Table names stay (a renam
 - `xero_invoices`
   - add `source varchar(10) NOT NULL DEFAULT 'xero'` (`'xero' | 'bize'`); existing rows backfill to
     `'xero'` by the server default.
-  - `xero_invoice_id` stays NOT NULL and remains **the internal sale key**. A Biz-E invoice gets
+  - `xero_invoice_id` stays NOT NULL and remains **the internal sale key**. A biz-e invoice gets
     `'bize:' || id` at creation and it **never changes**, including after edits. All allocations,
     returns, CCA departures, tastings links and sourcemap links key on it.
   - `xero_tenant_id` becomes nullable; CHECK `ck_xero_invoices_tenant_unless_bize`:
@@ -234,7 +234,7 @@ code path, the bug surface this feature should avoid). Table names stay (a renam
     `uq_product_mappings_org_id`; a line can never point at another tenant's mapping). A mapping on a
     line still can't be deleted (the API answers 409 "turn it off instead"), and deleting a whole org
     cascades to both tables without tripping over the order, which RESTRICT would.
-  - Biz-E lines set `xero_line_item_id = 'bize:' || id` so FIFO line keys are stable under reorder
+  - biz-e lines set `xero_line_item_id = 'bize:' || id` so FIFO line keys are stable under reorder
     and edits (an edited line keeps its id).
   - Room for an optional `invoice_item_id` (decision 5), added with the invoice-items task.
 - `sales_invoice_settings` (new, one row per org, unique `org_id`): `legal_name`, `trading_name`,
@@ -260,14 +260,14 @@ code path, the bug surface this feature should avoid). Table names stay (a renam
 ## Behaviour
 
 ### Product on a line
-A Biz-E line picks a **sellable product**, which is a `ProductMapping` row (it already carries the
+A biz-e line picks a **sellable product**, which is a `ProductMapping` row (it already carries the
 product name, its workflow output `biz_e_source_output_id`, and `units_per_line` for packs like
 "Case of 6"). `SalesTraceabilityService._find_mapping` returns the line's `product_mapping_id`
 mapping directly when set and active (one change; all 8 callers then agree). The picker lists the
 org's active mappings, plus each final product (`/api/crm/final-products`) that has none yet;
 choosing one of those creates an `exact` mapping with `xero_description_pattern` = the product name
 and `units_per_line = 1`. Free-text lines (freight, samples fee) have no product and count in
-revenue only, like an unmapped Xero line, but are **never matched by their text**: a Biz-E line
+revenue only, like an unmapped Xero line, but are **never matched by their text**: a biz-e line
 (its key starts `bize:`, or a report row's `source` is `bize`) with no `product_mapping_id` is
 unmapped in stock matching, manual assignment and every report, whatever its description says. Never show UUIDs; labels that collide are disambiguated.
 
@@ -275,16 +275,16 @@ unmapped in stock matching, manual assignment and every report, whatever its des
 | Org's choice | Xero connected | New invoice goes to |
 |---|---|---|
 | none (default) | yes | Xero draft (today's flow, unchanged) |
-| none (default) | no | Biz-E |
+| none (default) | no | biz-e |
 | Xero | yes | Xero draft |
-| Xero | no (disconnected) | Biz-E; the choice is kept (R2) |
-| Biz-E | yes or no | Biz-E |
+| Xero | no (disconnected) | biz-e; the choice is kept (R2) |
+| biz-e | yes or no | biz-e |
 | Ask each time | yes | the one the create names; refused if it names none (R5) |
-| Ask each time | no | Biz-E; the choice is kept |
+| Ask each time | no | biz-e; the choice is kept |
 
 - "Connected" is a live `xero_tenants.is_connected`. Expired credentials still count as connected (R3).
-- **A switch changes no existing invoice.** Biz-E drafts stay editable and approvable in Biz-E, Xero
-  drafts stay in Xero, and Xero invoices keep importing alongside Biz-E ones.
+- **A switch changes no existing invoice.** biz-e drafts stay editable and approvable in biz-e, Xero
+  drafts stay in Xero, and Xero invoices keep importing alongside biz-e ones.
 - `GET /api/crm/invoice-destination[?customer_id=]` (`sales.view`) returns the destination
   (`issue_invoices_in`), the stored `preference`, `default`, `reason`, `xero_connected`, `choices`,
   `can_change`, `connect_prompt` (R6), `xero_reconnect_required` and `open_bize_drafts`; with `customer_id`, also whether that
@@ -295,11 +295,11 @@ unmapped in stock matching, manual assignment and every report, whatever its des
   create is refused (409 `invoice_destination_changed`) and nothing is written.
 - **`Idempotency-Key` is required on create**, whichever destination applies: without it, 400
   `idempotency_key_required` before any routing or write. Send one key per invoice and reuse it on every
-  retry. Reason: a keyless retry after a lost Xero reply, sent after a switch to Biz-E, made a second
+  retry. Reason: a keyless retry after a lost Xero reply, sent after a switch to biz-e, made a second
   invoice. This is a breaking change for external API clients.
 - A replay returns the first answer even after a switch. If a Xero create's outcome is unknown (5xx,
   timeout, lost reply), its key stays bound to Xero: the retry goes to Xero with the same Xero
-  idempotency key, never to Biz-E. If Xero has been disconnected since, it is 409 `xero_outcome_unknown`.
+  idempotency key, never to biz-e. If Xero has been disconnected since, it is 409 `xero_outcome_unknown`.
 
 ### Lifecycle (`source='bize'`, `invoice_type='ACCREC'`)
 - **DRAFT**: editable (contact, dates, reference, lines). No number, no stock, not in any report
@@ -313,11 +313,11 @@ unmapped in stock matching, manual assignment and every report, whatever its des
   their `id` to keep them; a line whose product or quantity changed, or that was removed, gives its
   stock back and is matched again; a price-only change leaves its match alone. Totals and
   `amount_due` are recomputed. The number never changes.
-- **Concurrency** (spec-critic G1): approve, edit-after-approve and void of a Biz-E invoice run under
+- **Concurrency** (spec-critic G1): approve, edit-after-approve and void of a biz-e invoice run under
   the per-org advisory lock the xero_sync runner holds, taken as a transaction lock, plus `SELECT ...
   FOR UPDATE` on the invoice row. If a sync holds it for more than 5 s the request returns 409 "A sync
   is running, try again in a moment".
-- A user's "re-run matching" (`/api/crm/matching/run`) includes Biz-E rows (G8) and takes the same
+- A user's "re-run matching" (`/api/crm/matching/run`) includes biz-e rows (G8) and takes the same
   lock. The Xero sync's own reconcile does not (decision 1).
 - Manual batch assignment (`/api/crm/matching/assign`) takes the same lock and only matches an
   active sale (AUTHORISED or PAID): never a draft (whose delete would leave the stock taken) or a
@@ -329,24 +329,24 @@ unmapped in stock matching, manual assignment and every report, whatever its des
 - **Credited invoices**: an approved credit note also limits edit and void (C3) and changes what
   mark-paid records (C4). Accepted 2026-12-22.
 - **R4a** Linking (`app/features/crm/services/customer_identity.py`). Someone confirms that a synced Xero
-  contact is a Biz-E customer; nothing is joined automatically, and a name alone is only a "possible" match.
-  The Biz-E customer keeps its id, and everything naming the synced copy moves to it (`REFERENCES` lists the
+  contact is a biz-e customer; nothing is joined automatically, and a name alone is only a "possible" match.
+  The biz-e customer keeps its id, and everything naming the synced copy moves to it (`REFERENCES` lists the
   columns; a test fails when a new foreign key to `xero_contacts` is missing). Xero's details win, but a blank
-  in Xero never erases a Biz-E detail. One contact per Xero organisation per customer; a contact in an earlier
+  in Xero never erases a biz-e detail. One contact per Xero organisation per customer; a contact in an earlier
   Xero organisation stays recorded in `crm_customer_links`. Linking needs `sales.record`, undoing
   `sales.manage`. Both take the org's Xero sync lock, so they never run beside a sync (409 `sync_running`).
   An edit to a linked customer that isn't sent to Xero is kept: the pull skips the details named in
-  `xero_contacts.xero_kept_fields` until they are sent. A contact billed for a Biz-E plan takes its billing
+  `xero_contacts.xero_kept_fields` until they are sent. A contact billed for a biz-e plan takes its billing
   with it (`app/features/billing/contacts.py`); two billed contacts are never joined (409 `billing_conflict`).
-- **R4b** The same sale in Xero and Biz-E counts once (`app/features/crm/services/sale_overlaps.py`). The Biz-E
+- **R4b** The same sale in Xero and biz-e counts once (`app/features/crm/services/sale_overlaps.py`). The biz-e
   invoice counts; the Xero one is kept and *held* (`xero_invoices.overlap`): out of revenue, balances and stock.
-  - Suspected when Xero names the Biz-E invoice number and the customer or total matches (or, within 3 days, the quantities match and the totals are
+  - Suspected when Xero names the biz-e invoice number and the customer or total matches (or, within 3 days, the quantities match and the totals are
     at most 5 cents apart), or when customer, total and currency match within 3 days and
     the date or the quantities match too, or with the same reference within 31 days. A name or an amount alone never is.
   - A suspected sale is held until someone with `sales.invoice.approve` says one sale or two. Pages with a sales total
     show the count and amount held, with a link to `/crm/same-sales`. Decisions survive syncs and can be undone.
   - "One sale" holds for the totals it was said of. If either total changes, the pair goes back to being decided, and
-    the Biz-E invoice alone counts meanwhile. If the Xero invoice is voided, the pair closes, so a re-issued one is matched.
+    the biz-e invoice alone counts meanwhile. If the Xero invoice is voided, the pair closes, so a re-issued one is matched.
   - "Two sales" makes their credits two as well, even if someone had said the credits were one.
   - A Xero sale with a customer return, or sold at an outing, is suspected but not held, because its stock can't go
     back whole. The notice says it may be counted twice.
@@ -388,7 +388,7 @@ unmapped in stock matching, manual assignment and every report, whatever its des
 ### Routes (all under the `crm` blueprint, `idempotent_write` on every POST/PATCH)
 | Route | Permission |
 |---|---|
-| `POST /api/crm/customers/<contact_id>/invoices` (Biz-E or Xero draft, by the org's setting: see "Invoice routing"; `Idempotency-Key` required) | sales.record |
+| `POST /api/crm/customers/<contact_id>/invoices` (biz-e or Xero draft, by the org's setting: see "Invoice routing"; `Idempotency-Key` required) | sales.record |
 | `GET /api/crm/invoice-destination` | sales.view |
 | `PUT /api/crm/invoice-destination` | sales.manage |
 | `PATCH /api/crm/invoices/<id>` (draft or approved; paid/void 409) | sales.record |
@@ -418,17 +418,17 @@ Every route is added to the `access_policy.py` route table explicitly (not left 
 - Currency: the org base currency only (`sales_sources.base_currency`); multi-currency is out of scope.
 
 ### Sales sources
-`XeroSalesSource` filters `source = 'xero'`; add `BizeSalesSource` (`name='bize'`, label "Biz-E")
-for `source = 'bize'`, sharing the line-building code. `connected()` for Biz-E = the org has any
-authorised Biz-E invoice. (Without the split, Biz-E invoices would appear under the label "Xero" on
+`XeroSalesSource` filters `source = 'xero'`; add `BizeSalesSource` (`name='bize'`, label "biz-e")
+for `source = 'bize'`, sharing the line-building code. `connected()` for biz-e = the org has any
+authorised biz-e invoice. (Without the split, biz-e invoices would appear under the label "Xero" on
 the excise page.)
 
 ### Xero sync guards (decision 1; land in SALES-NX-INVOICES)
 - `XeroInvoiceRepository.upsert_invoice` finds only `source='xero'` rows, so a sync never reads or
-  overwrites a Biz-E invoice.
+  overwrites a biz-e invoice.
 - `XeroInvoiceRepository.mark_missing_as_deleted` adds `source = 'xero'`.
 - The sync's `reconcile_org` runs with `source='xero'` (its due-review auto-confirm too), so a sync
-  never moves stock for a Biz-E invoice.
+  never moves stock for a biz-e invoice.
 - The webhook only queues a sync; the worker runs the same guarded paths.
 - Same guards for credit notes when SALES-NX-CREDITS lands.
 
@@ -442,14 +442,14 @@ the excise page.)
   amount; Subtotal, GST, Total (GST incl). Match the field set of a real Xero invoice from the
   Whistlebird org in the local test data (`whistlebird_test`). Also: GST number and document title
   (F1), number, date, due date, reference, payment instructions, footer.
-- `view-url` for a Biz-E invoice returns the print URL.
+- `view-url` for a biz-e invoice returns the print URL.
 
 ### Xero push: dropped (decision 1)
-Biz-E invoices are never sent to Xero. SALES-NX-XERO-PUSH is dropped; F4, F6 and F9 are moot. The
+biz-e invoices are never sent to Xero. SALES-NX-XERO-PUSH is dropped; F4, F6 and F9 are moot. The
 routing setting (decision 9) only picks where a **new** invoice is made; it never copies one across.
 
 ### Credit notes (SALES-NX-CREDITS)
-Biz-E credit note against an authorised/paid Biz-E invoice: lines (product + qty, or amount-only
+biz-e credit note against an authorised/paid biz-e invoice: lines (product + qty, or amount-only
 for a price adjustment), GST as for invoices, number from its own sequence (C6). Lifecycle: DRAFT
 (editable, deletable) -> approve (`sales.invoice.approve`) -> AUTHORISED -> void (`sales.record`).
 Approving moves no stock. It reduces revenue through the existing `RevenueTotal` / `LineRevenue` credit path and
@@ -463,15 +463,15 @@ voided (409). Limits, the freeze on a credited invoice, and paid and fully credi
   invoice for a `source='bize'` customer (201), edits it, and approves it; the invoice gets
   number `<prefix><n>`, status AUTHORISED, and `xero_invoice_id = 'bize:<id>'`. No Xero API client is
   built at any point (the test fake records zero calls).
-- AC2: Approving a Biz-E invoice with a line for a product mapped to a workflow output consumes
+- AC2: Approving a biz-e invoice with a line for a product mapped to a workflow output consumes
   stock from the oldest batch through `consume_final_product_fifo` and writes
   `crm_sales_fifo_allocations` rows keyed on `('bize:<id>', 'bize:<line id>')`; a second approve
   request with the same idempotency key consumes nothing more.
 - AC3: After AC2, `/api/crm/overview`, `/api/crm/analytics/rankings`,
   `/api/crm/analytics/monthly-sales`, `sales_sources.sale_lines()` (excise, margins, forecast) and
   the recall lookup for that batch each include the invoice, with revenue equal to its ex-GST
-  sub-total; a DRAFT or VOIDED Biz-E invoice is in none of them.
-- AC4: Voiding an unpaid approved Biz-E invoice reverses its allocations and returns the stock to
+  sub-total; a DRAFT or VOIDED biz-e invoice is in none of them.
+- AC4: Voiding an unpaid approved biz-e invoice reverses its allocations and returns the stock to
   the same batches; voiding a paid one returns 409.
 - AC5: Mark paid without `confirm: true` is 400; with it, status PAID, `amount_due` 0,
   `fully_paid_on_date` set; afterwards edit, void, delete and a second mark-paid are 409 and no stock
@@ -479,21 +479,21 @@ voided (409). Limits, the freeze on a credited invoice, and paid and fully credi
 - AC5a: Editing an approved invoice (decision 3): a price-only change keeps its allocations; more
   quantity on a line gives its stock back and takes the new amount oldest-first under the same line
   key; removing a line returns its stock.
-- AC6: Two concurrent approvals in one org never get the same number; Biz-E numbers are unique per
+- AC6: Two concurrent approvals in one org never get the same number; biz-e numbers are unique per
   org (DB constraint), and a number is never reused after a void.
 - AC7: GST: a line of qty 3 × 10.00 with GST stores `line_amount 30.00`, `tax_amount 4.50`; invoice
   `sub_total 30.00`, `total_tax 4.50`, `total 34.50`; a line with `gst: false` adds no GST; an org
   with `gst_registered=false` produces `total_tax 0`.
-- AC8: `GET /api/crm/invoices/<id>/pdf` for a Biz-E invoice returns a PDF generated in Biz-E,
+- AC8: `GET /api/crm/invoices/<id>/pdf` for a biz-e invoice returns a PDF generated in biz-e,
   containing the org name, GST number, invoice number, customer, every line and the totals; for a
   Xero invoice it still proxies Xero. `/crm/invoices/<id>/print` renders the same content as HTML.
-- AC9: Tenant isolation: a user of org B gets 404 for org A's Biz-E invoice on view, edit, approve,
+- AC9: Tenant isolation: a user of org B gets 404 for org A's biz-e invoice on view, edit, approve,
   void, mark paid, print and pdf, and cannot put org A's product mapping on an org B line (404/400, FK).
 - AC10: Permissions: a `sales.view`-only user can view/print but gets 403 on create, edit, approve,
   void, mark paid; Staff and a `sales.record`-only role can edit a draft and mark paid but get 403 on
   approve, void, and editing an approved invoice; Admin and Sales can do all of them; invoice settings need `sales.manage`.
 - AC11: For an org with no Xero tenant, the customer page shows no Xero sync line, "New invoice"
-  creates a Biz-E invoice, and none of the audit's Xero-only strings render on
+  creates a biz-e invoice, and none of the audit's Xero-only strings render on
   `/crm`, `/crm/customers/<id>`, `/crm/analytics`, `/crm/excise`; with a tenant, they still do.
 - AC11a: Pages decide Xero copy server-side from a `xero_connected` template variable (G5), so
   `GET /crm/customers/<id>` HTML for a no-Xero org does not contain `_xero_sync.html`'s
@@ -503,11 +503,11 @@ voided (409). Limits, the freeze on a credited invoice, and paid and fully credi
 - AC16: Approve returns 409 while invoice settings are incomplete (G2) and 409 while another
   transaction holds the org's sync lock beyond the wait (G1); in both cases no number is consumed
   and no stock moves.
-- AC12: Sync guards (decision 1): with a Biz-E invoice approved, a full sync, an incremental sync and
+- AC12: Sync guards (decision 1): with a biz-e invoice approved, a full sync, an incremental sync and
   a webhook-triggered worker sync leave it, its lines, its allocations and its stock unchanged, add no
   row, and the missing-invoice cleanup never marks it DELETED; each test goes red when its
   `source='xero'` filter is removed.
-- AC13: A Biz-E credit note against a Biz-E invoice reduces period revenue by its ex-GST amount and
+- AC13: A biz-e credit note against a biz-e invoice reduces period revenue by its ex-GST amount and
   its product lines appear in pending returns; recording the return puts stock back through the
   existing returns path.
 - AC13a (C1-C5): a credit over the money left or the units sold is 400, also
@@ -517,11 +517,11 @@ voided (409). Limits, the freeze on a credited invoice, and paid and fully credi
   credited invoice stays AUTHORISED with `amount_due` 0. A `sales.record`-only role gets 403 on
   approving a credit note.
 - AC14: Migration: upgrade on a DB with existing Xero invoices leaves every row `source='xero'` with
-  unchanged keys; downgrade refuses while any Biz-E invoice exists.
+  unchanged keys; downgrade refuses while any biz-e invoice exists.
 - AC17: Routing (decision 9): with Xero connected and no choice made, create makes a Xero draft; after a
-  `sales.manage` user sets "Biz-E", the next create makes a Biz-E draft with zero Xero calls, existing
-  invoices are unchanged, and a sync still imports Xero invoices and leaves the Biz-E one alone. With
-  no connection the default is Biz-E. A user without `sales.manage` gets 403 on the PUT.
+  `sales.manage` user sets "biz-e", the next create makes a biz-e draft with zero Xero calls, existing
+  invoices are unchanged, and a sync still imports Xero invoices and leaves the biz-e one alone. With
+  no connection the default is biz-e. A user without `sales.manage` gets 403 on the PUT.
 - AC18: Create without an `Idempotency-Key` is 400 `idempotency_key_required` for either destination,
   and writes nothing. Create with a `destination` that has changed is 409 `invoice_destination_changed`
   and writes nothing. A keyed retry after a switch returns the first answer, with no second invoice.
@@ -530,7 +530,7 @@ voided (409). Limits, the freeze on a credited invoice, and paid and fully credi
   `bize` it goes there. Connecting Xero sets `connect_prompt` until a choice is saved; signing in to the
   same Xero organisation again doesn't set it, a different one does (R6).
 - AC19: **Connect Xero later** (`wb doc SALES-NX-SPEC transition`). Sell 3 of 25 to Corner Store for $34.50
-  in Biz-E, connect Xero, and import the same sale under a new Xero ID.
+  in biz-e, connect Xero, and import the same sale under a new Xero ID.
   - Before anyone links them, the overlap is staged: totals and stock count the sale once ($34.50, 22 units).
   - After a confirmed link: one customer history, one $34.50 sale, 22 units, both source documents
     traceable, and the next invoice for the original customer works.
@@ -539,8 +539,8 @@ voided (409). Limits, the freeze on a credited invoice, and paid and fully credi
   - Nothing links across organisations or across Xero organisations.
 
 ## External surfaces
-- None to Xero: a Biz-E invoice or credit note is never sent to Xero (decision 1), so this adds no
-  Xero API call. The existing Xero sync (read-only toward Biz-E rows) is unchanged.
+- None to Xero: a biz-e invoice or credit note is never sent to Xero (decision 1), so this adds no
+  Xero API call. The existing Xero sync (read-only toward biz-e rows) is unchanged.
 - File upload: org logo (PNG/JPEG only, ≤ 512 KB, content-sniffed, served with
   `Content-Type` from the stored mime and `X-Content-Type-Options: nosniff`).
 - PDF generation from user-entered text (escape everything passed to reportlab `Paragraph`).
@@ -548,8 +548,8 @@ voided (409). Limits, the freeze on a credited invoice, and paid and fully credi
 
 ## Out of scope
 - Emailing invoices, online payment links, card/bank-feed payment matching, reminders/statements.
-- Multi-currency Biz-E invoices; quotes, sales orders, recurring invoices.
-- Sending Biz-E invoices to Xero in any form (decision 1); partial payments (decision 4).
+- Multi-currency biz-e invoices; quotes, sales orders, recurring invoices.
+- Sending biz-e invoices to Xero in any form (decision 1); partial payments (decision 4).
 - Renaming the `xero_*` tables; MYOB/Hnry sources; `sales.revenue` permission split.
 - The GL-UX-SALES redesign (the UI MR is clean and simple, not final).
 
@@ -561,7 +561,7 @@ in" setting, decision 9); F7 (new `sales.invoice.approve` permission); F8 (edit 
   1 April 2023 a GST-registered supplier must give "taxable supply information"; > $1,000 also needs
   the buyer's name and an identifier, quantity, and the GST amount. ASSUMPTION: always print the
   > $1,000 set, title "Tax invoice" for GST-registered orgs, "Invoice" otherwise.
-- F2 Numbering. ASSUMPTION: per-org prefix `BZ-` (editable by `sales.manage` only while no Biz-E
+- F2 Numbering. ASSUMPTION: per-org prefix `BZ-` (editable by `sales.manage` only while no biz-e
   invoice is approved), 4-digit zero pad, assigned at approve, gapless, voids keep their number;
   credit notes `CN-`, their own sequence (C6). A new org may set its starting number.
 - F3 Non-GST-registered orgs supported (no GST lines, "Invoice"). ASSUMPTION: yes.
@@ -579,16 +579,16 @@ in" setting, decision 9); F7 (new `sales.invoice.approve` permission); F8 (edit 
    the conditional sync line. The form sends `destination` and one `Idempotency-Key` per opened form.
    AC11, AC11a. Depends: INVOICES, ROUTING.
 3. Invoice items (S): Sales settings page and API for items (code, description, unit price, GST
-   yes/no, optional Biz-E product), line link `invoice_item_id` (decision 5). Depends: INVOICES.
+   yes/no, optional biz-e product), line link `invoice_item_id` (decision 5). Depends: INVOICES.
 4. SALES-NX-PRINT (S–M): `sales_invoice_settings` logo upload, print view, local PDF, layout per
    decision 2. AC8, AC15. Depends: INVOICES.
 5. SALES-NX-CREDITS (S–M): AC13, AC13a. Depends: INVOICES.
 6. SALES-NX-ROUTING (backend, S; decision 9, !848): `sales_invoice_routing`, the invoice-destination
    routes, routing and the required key on create. AC17, AC18, AC18a. Depends: INVOICES.
-7. SALES-NX-IDENTITY: link a Biz-E customer to its Xero contact after confirmation. AC19 (one customer,
+7. SALES-NX-IDENTITY: link a biz-e customer to its Xero contact after confirmation. AC19 (one customer,
    next invoice works). Depends: INVOICES, ROUTING.
 8. SALES-NX-OVERLAP: stage suspected duplicate sales before they reach totals or stock, then link or
-   keep apart. The readers that "see Biz-E invoices with no change" must leave out a staged document, so
+   keep apart. The readers that "see biz-e invoices with no change" must leave out a staged document, so
    that assumption does not hold for imported overlaps. AC19. Depends: IDENTITY.
 9. SALES-NX-E2E: Playwright journey over AC1–AC5, AC8, AC11, AC17, AC18a, AC19. Depends: INVOICE-UI,
    PRINT, ROUTING, OVERLAP.

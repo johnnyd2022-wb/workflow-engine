@@ -1,4 +1,4 @@
-"""Linking a Biz-E customer to its Xero contact in the browser (SALES-NX-IDENTITY). Xero is scripted."""
+"""Linking a biz-e customer to its Xero contact in the browser (SALES-NX-IDENTITY). Xero is scripted."""
 
 from __future__ import annotations
 

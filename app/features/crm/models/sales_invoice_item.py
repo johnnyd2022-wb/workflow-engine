@@ -1,4 +1,4 @@
-"""Invoice items: the things an org sells on its Biz-E invoices (spec sales_without_xero, decision 5).
+"""Invoice items: the things an org sells on its biz-e invoices (spec sales_without_xero, decision 5).
 
 Set up under Sales settings: an item code (unique in the org, case ignored), a description, a unit
 price (GST exclusive, as invoice lines are), GST or not, and optionally the product it is, by its

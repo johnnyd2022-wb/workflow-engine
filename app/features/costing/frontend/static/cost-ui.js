@@ -231,7 +231,7 @@
         var others = (cost.missing || []).filter(function (m) { return m.inventory_item_id !== cost.inventory_item_id; });
         if (others.length) body.appendChild(missingLine(others));
         if ((cost.warnings || []).indexOf('overhead_litres_unknown') >= 0) {
-          body.appendChild(el('p', 'cost-muted', 'Overheads per litre couldn’t be worked out for the batch that made this. Tell Biz-E the bottle size on the product, or count it in litres.'));
+          body.appendChild(el('p', 'cost-muted', 'Overheads per litre couldn’t be worked out for the batch that made this. Tell biz-e the bottle size on the product, or count it in litres.'));
         }
         if ((cost.warnings || []).indexOf('refund_exceeds_cost') >= 0) {
           body.appendChild(el('p', 'cost-muted', 'A refund on this lot is bigger than what it cost, so its cost shows as $0.'));
@@ -504,7 +504,7 @@
     }
     if (over.note === 'litres_unknown') {
       box.appendChild(pill('warn', 'Overheads per litre not worked out'));
-      box.appendChild(el('p', 'cost-muted', 'Biz-E needs the bottle size to turn bottles into litres. Add it to the product, or count it in litres, and the cost completes.'));
+      box.appendChild(el('p', 'cost-muted', 'biz-e needs the bottle size to turn bottles into litres. Add it to the product, or count it in litres, and the cost completes.'));
     }
     return box;
   }
@@ -551,7 +551,7 @@
 
       function update() {
         var raw = input.value.trim();
-        if (!raw) { hint.textContent = options.hint || 'Lets Biz-E cost every batch made from this stock.'; wrap.classList.remove('is-invalid'); return; }
+        if (!raw) { hint.textContent = options.hint || 'Lets biz-e cost every batch made from this stock.'; wrap.classList.remove('is-invalid'); return; }
         var amount = parseMoney(raw);
         if (amount == null) { hint.textContent = 'Enter an amount, like 45.00'; wrap.classList.add('is-invalid'); return; }
         wrap.classList.remove('is-invalid');

@@ -48,7 +48,7 @@ from bize_mcp.validation import check_arguments
 logger = logging.getLogger("bize_mcp.server")
 
 INSTRUCTIONS = (
-    "Biz-E is a manufacturing and inventory system for small producers. Work in four steps: "
+    "biz-e is a manufacturing and inventory system for small producers. Work in four steps: "
     "discover (find the concept and the operations), docs (read them), execute (run read-only "
     "operations, up to 5 at a time), then explain using the actual records. Never assume physically "
     "present stock is usable, and never treat a null cost as zero."
@@ -133,7 +133,7 @@ def build_server(config: Config, client: AppClient, knowledge: Knowledge) -> tup
             structured = await tool.handler(tool_context, arguments)
         except UnauthorizedError:
             current.unauthorized = True
-            return _failure("Your Biz-E sign-in is no longer valid.", {"error": {"kind": "unauthorized"}})
+            return _failure("Your biz-e sign-in is no longer valid.", {"error": {"kind": "unauthorized"}})
         except ToolFailureError as failure:
             logger.info("tool_call tool=%s outcome=%s", tool.name, failure.kind)
             return _failure(failure.message, failure.as_data())

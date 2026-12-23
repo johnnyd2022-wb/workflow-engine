@@ -235,7 +235,7 @@ function crmCustomers() {
         // A blank choice follows the Sales default; ticking or unticking makes it this customer's own.
         defaultSync: settings.sync_contacts_to_xero === true,
         hint: !xero.connected
-          ? 'Xero is not connected, so it stays in Biz-E until Xero is connected and you try again.'
+          ? 'Xero is not connected, so it stays in biz-e until Xero is connected and you try again.'
           : !xero.can_write_contacts
             ? 'The Xero connection only allows reading contacts. Reconnect Xero to send customers.'
             : `Later edits are sent to ${xero.tenant_name || 'Xero'} when you save them.`,

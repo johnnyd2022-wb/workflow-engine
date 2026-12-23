@@ -28,7 +28,7 @@ _Produced by Sales Manager. Mirrors/summarises `projects/<business>/SALES_PIPELI
 
 ## New outreach to hit cadence
 - Whistlebird target: ~4 new stores/week — {{who to approach}}.
-- Biz-E: {{likely early adopters to contact}}.
+- biz-e: {{likely early adopters to contact}}.
 
 ## Handoffs
 - Assets needed → **Marketing Director / Content Producer**.

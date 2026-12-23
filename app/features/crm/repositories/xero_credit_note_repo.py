@@ -1,4 +1,4 @@
-"""Tenant-scoped credit note upserts (Xero sync) and return-decision queries (Xero and Biz-E notes)."""
+"""Tenant-scoped credit note upserts (Xero sync) and return-decision queries (Xero and biz-e notes)."""
 
 import uuid
 from datetime import date
@@ -29,7 +29,7 @@ class XeroCreditNoteRepository:
         **fields,
     ) -> XeroCreditNote:
         # The Xero sync's write path: it only ever reads or updates a credit note that came from Xero
-        # (founder decision 1). A Biz-E note is never found here, so it is never overwritten.
+        # (founder decision 1). A biz-e note is never found here, so it is never overwritten.
         note = (
             self.db.query(XeroCreditNote)
             .filter(
@@ -151,7 +151,7 @@ class XeroCreditNoteRepository:
 
     def mark_missing_as_deleted(self, org_id: UUID, xero_tenant_id: str, seen_ids: set[str]) -> int:
         """During a full sync, mark this tenant's credit notes Xero no longer lists as DELETED. Only
-        notes that came from Xero: a Biz-E credit note is never marked DELETED by a sync, or its credit
+        notes that came from Xero: a biz-e credit note is never marked DELETED by a sync, or its credit
         would drop out of revenue and its pending returns (founder decision 1)."""
         query = self.db.query(XeroCreditNote).filter(
             XeroCreditNote.org_id == org_id,

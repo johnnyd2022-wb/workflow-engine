@@ -1,6 +1,6 @@
 # Whistlebird production-history import — field mapping
 
-Source row → Biz-E target. See `docs/whistlebird-production-import.md` for the model and
+Source row → biz-e target. See `docs/whistlebird-production-import.md` for the model and
 `docs/whistlebird-import-decisions.md` for how ambiguous cases were resolved.
 
 ## Cross-cutting

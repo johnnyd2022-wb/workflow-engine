@@ -168,7 +168,7 @@ worktree-sweep
 Only meaningful when `HERDR_ENV=1`. When routing code front doors inside Herdr, this
 skill is the verification transport, not a destination on its own — see SKILL.md Step 3.
 
-### 5. Business — cross-business operations (Whistlebird + Biz-E)
+### 5. Business — cross-business operations (Whistlebird + biz-e)
 
 Front door for "what should I work on" / weekly review / overwhelm: **`business-operator`**.
 
@@ -189,10 +189,10 @@ Front door for "what should I work on" / weekly review / overwhelm: **`business-
 | Cold first-touch drafts from a contact list | `outbound-sales` |
 | Build a cold-call list of stores/bars for a region | `call-list-builder` |
 | Log a sales action, flag a stale lead | `crm-updater` |
-| Daily subreddit/community scan for Biz-E angles | `community-triage` |
+| Daily subreddit/community scan for biz-e angles | `community-triage` |
 | Debrief a demo/discovery call transcript | `discovery-synthesis` |
 | Weekly competitor pricing/changelog/review check | `competitor-watch` |
-| "Research this market", size TAM/SAM, find buyers or channels, monthly market pulse | `market-research` (sourced baseline/repeat pulse; for Whistlebird launch decisions use `distillery-strategy-advisor`, for Biz-E roadmap decisions use `bize-product-manager`) |
+| "Research this market", size TAM/SAM, find buyers or channels, monthly market pulse | `market-research` (sourced baseline/repeat pulse; for Whistlebird launch decisions use `distillery-strategy-advisor`, for biz-e roadmap decisions use `bize-product-manager`) |
 
 ### 7. Whistlebird-specific
 
@@ -202,7 +202,7 @@ Front door for "what should I work on" / weekly review / overwhelm: **`business-
 | Licence/label project tracking (not legal advice) | `compliance-project-assistant` |
 | "Quiz me", mock interview for the duty manager's cert | `licence-study-coach` |
 
-### 8. Biz-E-specific
+### 8. biz-e-specific
 
 | Ask sounds like | Skill |
 |---|---|

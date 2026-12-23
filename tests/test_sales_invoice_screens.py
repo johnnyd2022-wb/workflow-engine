@@ -69,7 +69,7 @@ def _xero_invoice(db, shop, **values):
 
 @pytest.fixture
 def listed(db, shop):
-    """One Biz-E invoice in every state, two from Xero, and a supplier's bill that isn't a sale."""
+    """One biz-e invoice in every state, two from Xero, and a supplier's bill that isn't a sale."""
     bar = XeroContact(org_id=shop.org_id, source="bize", name="100% Bar")
     db.add(bar)
     db.commit()
@@ -164,13 +164,13 @@ def test_without_xero_no_page_talks_about_syncing(shop):
         html = resp.get_data(as_text=True).lower()
         assert [word for word in XERO_ONLY if word in html] == [], path
     html = shop.client.get("/crm/invoices").get_data(as_text=True)
-    assert "data-invoice-where" not in html and "View in Xero" not in html and "Biz-E and Xero" not in html
+    assert "data-invoice-where" not in html and "View in Xero" not in html and "biz-e and Xero" not in html
 
 
 def test_with_xero_the_controls_are_back(db, shop):
     _connect(db, shop)
     html = shop.client.get("/crm/invoices").get_data(as_text=True)
-    for hook in ("data-invoice-destination-prompt", "data-invoice-where", "View in Xero", "Biz-E and Xero"):
+    for hook in ("data-invoice-destination-prompt", "data-invoice-where", "View in Xero", "biz-e and Xero"):
         assert hook in html
     assert "data-xero-sync" in shop.client.get(f"/crm/customers/{shop.contact.id}").get_data(as_text=True)
 
@@ -178,7 +178,7 @@ def test_with_xero_the_controls_are_back(db, shop):
 def test_invoices_from_a_connection_that_ended_can_still_be_told_apart(db, shop):
     _xero_invoice(db, shop, invoice_number="INV-1", date=sales_today())
     html = shop.client.get("/crm/invoices").get_data(as_text=True)
-    assert "Biz-E and Xero" in html and "no longer connected" in html
+    assert "biz-e and Xero" in html and "no longer connected" in html
     assert "View in Xero" not in html and "data-xero-sync" not in html
 
 

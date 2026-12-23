@@ -1,4 +1,4 @@
-"""A scripted Xero organisation for tests of a business that sold through Biz-E and then connects Xero.
+"""A scripted Xero organisation for tests of a business that sold through biz-e and then connects Xero.
 
 Only the remote calls are faked: the sync, matching, routes and database are the real ones. A call this
 fake doesn't answer fails the test instead of reaching Xero.

@@ -1,7 +1,7 @@
-"""Where an org's new invoices are issued: Xero or Biz-E (founder decision 9, SALES-NX-ROUTING).
+"""Where an org's new invoices are issued: Xero or biz-e (founder decision 9, SALES-NX-ROUTING).
 
 One row per org, written only when someone with ``sales.manage`` chooses. No row (or a NULL choice)
-means the default: Xero while Xero is connected, Biz-E otherwise. ``services/invoice_routing.py``
+means the default: Xero while Xero is connected, biz-e otherwise. ``services/invoice_routing.py``
 resolves it. Existing invoices never read this table. It is a table of its own, not a column on
 ``sales_invoice_settings``: making a choice must not make the invoice identity look "configured".
 """
@@ -27,7 +27,7 @@ class SalesInvoiceRouting(TenantScoped, Base):
     )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    # NULL: the default (Xero when connected, Biz-E when not).
+    # NULL: the default (Xero when connected, biz-e when not).
     issue_invoices_in = Column(String(10), nullable=True)
     # The Xero organisation someone answered "make Xero the default?" for; another one asks again.
     connect_prompt_answered_for = Column(String(100), nullable=True)

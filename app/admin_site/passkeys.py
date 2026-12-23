@@ -29,7 +29,7 @@ def configure(app, redirect_uri):
     # The configured callback pins the trusted origin, regardless of request headers.
     try:
         url = urlsplit(redirect_uri)
-        rp = config.validate(url.hostname, [f"{url.scheme}://{url.netloc}"], "Biz-E admin")
+        rp = config.validate(url.hostname, [f"{url.scheme}://{url.netloc}"], "biz-e admin")
     except ValueError:
         logger.warning("admin_passkeys_disabled")
         return

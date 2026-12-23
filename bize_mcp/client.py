@@ -1,4 +1,4 @@
-"""A thin HTTP client for the Biz-E app. The only place bize_mcp talks to it.
+"""A thin HTTP client for the biz-e app. The only place bize_mcp talks to it.
 
 Rules this module keeps (each is pinned by a test):
 
@@ -92,7 +92,7 @@ class AppClient:
                 response = await self._http.get(path, params=params, headers={"Authorization": f"Bearer {token}"})
         except httpx2.TimeoutException:
             logger.warning("app_call outcome=timeout")
-            raise ToolFailureError("Biz-E took too long to answer. Try again shortly.", kind="timeout") from None
+            raise ToolFailureError("biz-e took too long to answer. Try again shortly.", kind="timeout") from None
         except (httpx2.HTTPError, ValueError) as error:
             logger.warning("app_call outcome=transport_error type=%s", type(error).__name__)
             raise ToolFailureError(PROBLEM, kind="upstream_error") from None
@@ -141,12 +141,12 @@ class AppClient:
             wait = _retry_after(response)
             when = f"in {wait} seconds" if wait is not None else "shortly"
             raise ToolFailureError(
-                f"Biz-E is limiting how fast this connection can ask. Try again {when}.",
+                f"biz-e is limiting how fast this connection can ask. Try again {when}.",
                 kind="rate_limited",
                 retry_after_seconds=wait,
             )
         if status in {400, 409, 422} and text:
-            raise ToolFailureError(f"Biz-E couldn't use that request: {clip_text(text, 300)}", kind="bad_request")
+            raise ToolFailureError(f"biz-e couldn't use that request: {clip_text(text, 300)}", kind="bad_request")
         if 300 <= status < 400:
             logger.warning("app_call outcome=redirect_not_followed status=%s", status)
         raise ToolFailureError(PROBLEM, kind="upstream_error")

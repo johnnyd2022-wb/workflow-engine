@@ -1,10 +1,10 @@
 # Claude Ops — Founder Operating Workspace
 
-A lightweight AI operating layer for running **Whistlebird** (craft gin) and **Biz-E**
-(SaaS for manufacturers) — without duplicating Biz-E or drowning in process. Personal
+A lightweight AI operating layer for running **Whistlebird** (craft gin) and **biz-e**
+(SaaS for manufacturers) — without duplicating biz-e or drowning in process. Personal
 businesses only: the day job stays in its own systems and matters here only as a capacity
 constraint. This layer manages *change* (projects, strategy, marketing, sales, planning).
-Biz-E manages *repeatable operations*. See `context/operating-principles.md`.
+biz-e manages *repeatable operations*. See `context/operating-principles.md`.
 
 > **Projects create systems. Operations run systems.**
 
@@ -30,7 +30,7 @@ agents/                     ← workspace root (location-independent; currently 
     outbound-sales/         ← cold first-touch email drafts (drafts only, never sends)
     call-list-builder/      ← verified store/bar cold-call sheets for sales contractors
     crm-updater/            ← pipeline hygiene after sales actions
-    community-triage/       ← subreddit scan for Biz-E angles, drafted replies (never posts)
+    community-triage/       ← subreddit scan for biz-e angles, drafted replies (never posts)
     discovery-synthesis/    ← call transcript → pains/objections/feature asks/quotes
     competitor-watch/       ← weekly diff of competitor pricing/changelog/reviews
     market-research/        ← sourced market sizing, trends, gaps, and monthly pulses
@@ -38,10 +38,10 @@ agents/                     ← workspace root (location-independent; currently 
     distillery-strategy-advisor/  ← Whistlebird product/growth strategy
     compliance-project-assistant/ ← licence/label projects (not legal advice)
     licence-study-coach/    ← duty manager's cert Inspector-interview drilling
-    bize-product-manager/   ← Biz-E roadmap, PRDs, prioritisation
-    cto-software-architect/ ← Biz-E architecture, ADRs, security/data review
-    release-manager/        ← ship Biz-E safely; changelog; GTM handoffs
-    customer-success-onboarding/  ← Biz-E adoption, demos, onboarding
+    bize-product-manager/   ← biz-e roadmap, PRDs, prioritisation
+    cto-software-architect/ ← biz-e architecture, ADRs, security/data review
+    release-manager/        ← ship biz-e safely; changelog; GTM handoffs
+    customer-success-onboarding/  ← biz-e adoption, demos, onboarding
   projects/                 ← the source of truth for personal-business work
     whistlebird/  bize/
   skill-pages/              ← cofounder-friendly HTML page per skill (turn into artifacts;
@@ -90,7 +90,7 @@ done
 | Outbound Sales | Cold first-touch email drafts from a contact list + topic (never sends) | New stockist/prospect list to approach |
 | Call List Builder | Verified store/bar call sheets per region + coverage log (never contacts venues) | Contractors need the next region |
 | CRM Updater | Pipeline hygiene, stale-lead flags, follow-up tasks | After an email/call/demo |
-| Community Triage | Subreddit scan for Biz-E angles; scored fit; drafted replies (never posts) | Daily community scan |
+| Community Triage | Subreddit scan for biz-e angles; scored fit; drafted replies (never posts) | Daily community scan |
 | Discovery Synthesis | Demo/call transcript → pains, objections, feature asks, quotes | After a demo/discovery call |
 | Competitor Watch | Weekly diff of competitor pricing/changelog/reviews | Weekly / "what are competitors doing" |
 | Market Research | TAM/SAM, trends, competitors, user signals, gaps, channels | New market / monthly pulse |
@@ -102,10 +102,10 @@ done
 | Compliance Project Assistant | Licence/label projects (organises & drafts; not legal advice) | Compliance deadline |
 | Licence Study Coach | Duty manager's cert Inspector-interview drilling and readiness tracking | "Quiz me", mock interview |
 
-### Biz-E
+### biz-e
 | Skill | Owns | Typical trigger |
 |---|---|---|
-| Biz-E Product Manager | Roadmap, PRDs, prioritisation, MVP scope | "Should we build this?" |
+| biz-e Product Manager | Roadmap, PRDs, prioritisation, MVP scope | "Should we build this?" |
 | CTO / Software Architect | Architecture, ADRs, security & data-model review | Before build / design review |
 | Release Manager | Ship safely, changelog, GTM handoffs | Feature merged / git tag |
 | Customer Success / Onboarding | Adoption, demos, onboarding, support drafts | Won deal / onboarding |

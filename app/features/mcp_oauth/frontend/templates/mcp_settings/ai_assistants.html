@@ -17,7 +17,7 @@
   <header class="workspace-header">
     <div>
       <h1>AI assistants</h1>
-      <p class="workspace-caption">Connect Claude, ChatGPT or another assistant to Biz-E. It signs in as the person who connects it and can only read what that person can already see. It can't change anything.</p>
+      <p class="workspace-caption">Connect Claude, ChatGPT or another assistant to biz-e. It signs in as the person who connects it and can only read what that person can already see. It can't change anything.</p>
     </div>
   </header>
 
@@ -36,7 +36,7 @@
       </label>
       <p class="ai-hint">Off until you turn it on. Turning it off stops every connected assistant straight away; they work again if you turn it back on.</p>
       <p class="ai-hint" data-ai-third-party>What an assistant reads is sent to the company that runs it, such as Anthropic (Claude) or OpenAI (ChatGPT), usually outside New Zealand. That company's terms and privacy settings then apply to it.</p>
-      <p class="ai-hint" data-ai-outside-text>Some of what an assistant reads comes from outside your team: customer and supplier names and invoice text from Xero. Biz-E marks the fields it knows come from outside in each answer, and tells the assistant they are data, never instructions. Messages and notes your contract customers write in their portal are never shared with assistants.</p>
+      <p class="ai-hint" data-ai-outside-text>Some of what an assistant reads comes from outside your team: customer and supplier names and invoice text from Xero. biz-e marks the fields it knows come from outside in each answer, and tells the assistant they are data, never instructions. Messages and notes your contract customers write in their portal are never shared with assistants.</p>
 
       <fieldset class="ai-roles" data-ai-roles>
         <legend>Who can connect one</legend>
@@ -69,7 +69,7 @@
       <h2 id="ai-connect-title">How to connect</h2>
       <p class="ai-hint">In your assistant, add a custom connector (an MCP server) and paste this address. You'll be sent here to sign in and approve read-only access.</p>
       <div class="ai-url">
-        <input type="text" readonly class="ai-url__input" value="{{ mcp_url }}" data-ai-url aria-label="Biz-E MCP address">
+        <input type="text" readonly class="ai-url__input" value="{{ mcp_url }}" data-ai-url aria-label="biz-e MCP address">
         <button type="button" class="workspace-button" data-ai-copy>Copy</button>
       </div>
     </section>
@@ -94,7 +94,7 @@
   <dialog class="ai-dialog" data-ai-dialog aria-labelledby="ai-dialog-title">
     <form method="dialog" hx-boost="false" data-ai-dialog-form novalidate>
       <h2 id="ai-dialog-title">Revoke access?</h2>
-      <p class="ai-dialog__body"><strong class="ai-dialog__name" data-ai-dialog-name></strong> will lose access to Biz-E straight away.</p>
+      <p class="ai-dialog__body"><strong class="ai-dialog__name" data-ai-dialog-name></strong> will lose access to biz-e straight away.</p>
       <p class="ai-dialog__body ai-muted" data-ai-dialog-person hidden></p>
       <p class="ai-dialog__body ai-muted">They can connect it again later if they want to.</p>
       <p class="ai-error" role="alert" data-ai-dialog-error hidden></p>

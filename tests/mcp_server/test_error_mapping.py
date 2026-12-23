@@ -5,7 +5,7 @@
 | 403 mcp_not_allowed/insufficient_scope| tool error with a plain message                |
 | 404                                   | "Not found"                                    |
 | 429                                   | tool error with retry-after                    |
-| 5xx                                   | "Biz-E had a problem"                          |
+| 5xx                                   | "biz-e had a problem"                          |
 
 Real app responses are used wherever the app can produce them; a stand-in app produces the rest.
 """
@@ -191,7 +191,7 @@ def test_more_than_30_execute_calls_a_minute_for_one_caller_are_limited():
 @pytest.mark.parametrize("status", [500, 502, 503, 504])
 def test_ac28_a_5xx_is_biz_e_had_a_problem_and_leaks_nothing(status):
     _, entry = run_holds(stub_app({HOLDS: json_response(status, {"error": "Traceback: secret detail at /srv/app.py"})}))
-    assert "Biz-E had a problem" in entry["error"]["message"] and entry["error"]["kind"] == "upstream_error"
+    assert "biz-e had a problem" in entry["error"]["message"] and entry["error"]["kind"] == "upstream_error"
     assert "Traceback" not in str(entry) and "secret" not in str(entry)
 
 
@@ -205,7 +205,7 @@ def test_ac28_a_dead_or_slow_app_is_biz_e_had_a_problem(failure):
         return base.handler(request) if request.url.path in {ME_PATH, "/api/openapi.json"} else failure
 
     _, entry = run_holds(StubTransport(handler))
-    assert "Biz-E" in entry["error"]["message"]
+    assert "biz-e" in entry["error"]["message"]
     assert entry["error"]["kind"] in {"upstream_error", "timeout"}
 
 
@@ -225,14 +225,14 @@ def test_a_redirect_is_never_followed_and_the_token_never_leaves():
         return httpx2.Response(301, headers={"Location": "https://evil.example.test/steal"})
 
     _, entry = run_holds(StubTransport(handler), token="bza_secrettoken")
-    assert "Biz-E had a problem" in entry["error"]["message"]
+    assert "biz-e had a problem" in entry["error"]["message"]
     assert all(r.url.host != "evil.example.test" for r in hits)
     assert len([r for r in hits if r.url.path == HOLDS]) == 1
 
 
 def test_a_200_that_is_not_json_is_biz_e_had_a_problem():
     _, entry = run_holds(stub_app({HOLDS: httpx2.Response(200, text="<html>maintenance</html>")}))
-    assert "Biz-E had a problem" in entry["error"]["message"]
+    assert "biz-e had a problem" in entry["error"]["message"]
 
 
 def test_a_call_that_takes_too_long_times_out_without_stopping_the_others(monkeypatch):

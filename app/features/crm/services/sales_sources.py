@@ -1,10 +1,10 @@
 """Sales lines from accounting software, in one shape whatever the source.
 
 Reports that need "what was sold" (Sales -> Excise) read ``sale_lines()`` and never touch
-a provider's tables. Sources today: Xero (synced invoices) and Biz-E (invoices issued in Biz-E,
+a provider's tables. Sources today: Xero (synced invoices) and biz-e (invoices issued in biz-e,
 spec sales_without_xero). Both live in ``xero_invoices``, told apart by ``source``. To add another (MYOB, Hnry, ...),
 write a class with ``name``, ``connected()`` and ``lines()`` that returns ``SaleLine``s
-already mapped to Biz-E products in stock units, then add it to ``SALES_SOURCES``.
+already mapped to biz-e products in stock units, then add it to ``SALES_SOURCES``.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ class SaleLine:
     source: str
     sold_on: date
     reference: str  # invoice number, for drill-down
-    product_name: str  # the Biz-E final product
+    product_name: str  # the biz-e final product
     units: Decimal  # in the product's stock units: a "Case of 6" line of 2 is 12
     # Batches this line was matched to, with the units each gave. Units not covered
     # (sale before go-live, not yet matched) are units - sum(batches).
@@ -240,11 +240,11 @@ class XeroSalesSource:
 
 
 class BizeSalesSource(XeroSalesSource):
-    """Authorised and paid invoices issued in Biz-E (spec sales_without_xero). Same rows and matching
-    as Xero's, its own label, so the excise page never calls a Biz-E sale "Xero"."""
+    """Authorised and paid invoices issued in biz-e (spec sales_without_xero). Same rows and matching
+    as Xero's, its own label, so the excise page never calls a biz-e sale "Xero"."""
 
     name = "bize"
-    label = "Biz-E"
+    label = "biz-e"
     invoice_source = "bize"
 
     def connected(self, session: Session, org_id: UUID) -> bool:

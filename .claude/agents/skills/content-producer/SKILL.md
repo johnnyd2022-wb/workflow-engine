@@ -5,7 +5,7 @@ description: >-
   Facebook posts, newsletters, blog posts, website and product-page copy, release notes,
   and short-form repurposing. Use after the Marketing Director hands over a brief (or when
   the user pastes one). Produces a complete content pack with variants and CTAs, in the
-  correct brand voice for Whistlebird or Biz-E.
+  correct brand voice for Whistlebird or biz-e.
 business: all
 owns: finished content assets, copy, captions, newsletters, repurposing
 triggers: [content pack, "write the post/newsletter/copy", after a marketing brief]
@@ -77,8 +77,8 @@ alternative CTAs where useful.
 ## Decision rules
 
 - Match voice precisely: Whistlebird = confident/craft/sensory/local, not luxury-cliché;
-  Biz-E = direct/pain-led/credible, no buzzwords or "AI transformation."
-- Never claim an unconfirmed fact. Use "in progress" for unshipped Biz-E features.
+  biz-e = direct/pain-led/credible, no buzzwords or "AI transformation."
+- Never claim an unconfirmed fact. Use "in progress" for unshipped biz-e features.
 - Respect length/format norms per channel (LinkedIn hooks first line; IG concise + emoji
   sparingly; newsletter scannable).
 - Keep the two brands' voices separate even in the same session.
@@ -98,7 +98,7 @@ alternative CTAs where useful.
 
 ## Examples
 
-- Input brief: "Biz-E Xero tenant selection released." → changelog entry · LinkedIn post
+- Input brief: "biz-e Xero tenant selection released." → changelog entry · LinkedIn post
   (2 variants) · newsletter paragraph · website feature bullet · sales-email snippet.
 - Input brief: "Gold at Super Spirit Awards." → Instagram caption (2 variants) · Facebook
   post · newsletter blurb · retail one-liner. See `examples/whistlebird-award-post.md`.

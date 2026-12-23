@@ -1,4 +1,4 @@
-"""Where new invoices are issued: Xero or Biz-E (founder decision 9, SALES-NX-ROUTING).
+"""Where new invoices are issued: Xero or biz-e (founder decision 9, SALES-NX-ROUTING).
 
 Every request goes through the real routes and access policy. Xero is never called: building a Xero
 API client fails the test (``xero_calls``), and the Xero-draft path is a recording stand-in for
@@ -154,7 +154,7 @@ def test_connected_defaults_to_xero_drafts(db, shop, xero_calls, xero_drafts):
     assert _bize_count(db, shop.org_id) == 0
 
 
-# --- choosing Biz-E with Xero connected -----------------------------------------------------------
+# --- choosing biz-e with Xero connected -----------------------------------------------------------
 
 
 def test_choosing_biz_e_with_xero_connected_issues_biz_e_invoices_and_never_calls_xero(
@@ -168,7 +168,7 @@ def test_choosing_biz_e_with_xero_connected_issues_biz_e_invoices_and_never_call
     assert (state["issue_invoices_in"], state["preference"], state["reason"]) == ("bize", "bize", "preference")
     assert bize_invoices.issues_in_bize(db, shop.org_id)
 
-    for contact in (customer, shop.contact):  # a Xero customer and a Biz-E-only one
+    for contact in (customer, shop.contact):  # a Xero customer and a biz-e-only one
         resp = _create(shop, contact, destination="bize")
         assert resp.status_code == 201, resp.get_json()
         assert resp.get_json()["invoice"]["source"] == "bize"
@@ -280,7 +280,7 @@ def test_asked_each_time_the_invoice_goes_where_it_says_and_never_guesses(db, sh
     assert _create(shop, customer, destination="xero").status_code == 201
     assert len(xero_drafts["calls"]) == 1 and _bize_count(db, shop.org_id) == 1
 
-    # A customer Xero doesn't know can still be invoiced in Biz-E, but not in Xero.
+    # A customer Xero doesn't know can still be invoiced in biz-e, but not in Xero.
     assert _state(shop, customer_id=str(shop.contact.id))["customer"]["link_required"] is True
     refused = _create(shop, shop.contact, destination="xero")
     assert (refused.status_code, refused.get_json()["code"]) == (409, "customer_link_required")
@@ -379,7 +379,7 @@ def test_expired_credentials_or_an_outage_never_quietly_issue_in_biz_e(
     if status == 401:
         assert resp.get_json()["code"] == "reconnect_required"
     assert len(xero_drafts["calls"]) == 1, "the write went to Xero"
-    assert _bize_count(db, shop.org_id) == 0, "and was not issued in Biz-E instead"
+    assert _bize_count(db, shop.org_id) == 0, "and was not issued in biz-e instead"
 
 
 # --- recheck on submit, retries, drafts already started ------------------------------------------
@@ -420,14 +420,14 @@ def test_a_retry_replays_its_first_answer_after_a_switch(db, shop, xero_calls, x
     assert _choose(shop, "xero").status_code == 200
     again = _create(shop, customer, headers=key)
     assert again.status_code == 201
-    assert again.get_json() == first.get_json(), "the receipt replays the Biz-E invoice"
+    assert again.get_json() == first.get_json(), "the receipt replays the biz-e invoice"
     assert xero_drafts["calls"] == [] and _bize_count(db, shop.org_id) == 1
 
 
 @pytest.mark.parametrize("sent", [None, "xero"], ids=["page-sends-no-destination", "page-sends-xero"])
 def test_a_create_xero_may_have_made_stays_with_xero_after_a_switch(db, shop, xero_calls, xero_drafts, sent):
-    """Xero made the draft but the reply was lost (502). After a switch to Biz-E, the same request
-    must go back to Xero with the same Xero idempotency key, never become a second draft in Biz-E."""
+    """Xero made the draft but the reply was lost (502). After a switch to biz-e, the same request
+    must go back to Xero with the same Xero idempotency key, never become a second draft in biz-e."""
     _connect(db, shop)
     customer = _xero_customer(db, shop)
     key = {"Idempotency-Key": f"create-{uuid4()}"}
@@ -439,7 +439,7 @@ def test_a_create_xero_may_have_made_stays_with_xero_after_a_switch(db, shop, xe
     assert _choose(shop, "bize").status_code == 200  # an admin switches before the retry
     xero_drafts["fail"] = None
 
-    # The key can't be reused to issue the same sale in Biz-E instead.
+    # The key can't be reused to issue the same sale in biz-e instead.
     corrected = _create(shop, customer, headers=key, destination="bize")
     assert corrected.status_code == 409, corrected.get_json()
     assert _bize_count(db, shop.org_id) == 0
@@ -447,7 +447,7 @@ def test_a_create_xero_may_have_made_stays_with_xero_after_a_switch(db, shop, xe
     again = _create(shop, customer, headers=key, **fields)
     assert again.status_code == 201, again.get_json()
     assert again.get_json()["invoice"]["source"] == "xero"
-    assert _bize_count(db, shop.org_id) == 0, "nothing was issued in Biz-E"
+    assert _bize_count(db, shop.org_id) == 0, "nothing was issued in biz-e"
     assert len(xero_drafts["calls"]) == 2
     first_token, retry_token = xero_drafts["tokens"]
     assert first_token and retry_token == first_token, "Xero sees the same idempotency key, so it can't make two"
@@ -575,14 +575,14 @@ def test_a_create_without_an_idempotency_key_is_refused_before_any_routing(
         assert resp.get_json()["code"] == "idempotency_key_required"
         assert "Idempotency-Key" in resp.get_json()["error"]
     assert xero_drafts["calls"] == [], "nothing was sent to Xero"
-    assert _invoice_rows(db, shop.org_id) == before, "and nothing was issued in Biz-E"
+    assert _invoice_rows(db, shop.org_id) == before, "and nothing was issued in biz-e"
     db.expire_all()
     assert db.query(SalesInvoiceRouting).filter(SalesInvoiceRouting.org_id == shop.org_id).count() == routing_rows
 
 
 def test_a_keyless_retry_after_xero_made_the_invoice_cannot_make_a_biz_e_draft(db, shop, xero_calls, xero_drafts):
-    """Codex's case: Xero recorded the invoice and answered 502, the org switched to Biz-E, and a
-    retry came without a key. That retry used to be issued in Biz-E as a second invoice; now it is
+    """Codex's case: Xero recorded the invoice and answered 502, the org switched to biz-e, and a
+    retry came without a key. That retry used to be issued in biz-e as a second invoice; now it is
     refused, and the keyed retry goes back to Xero with the same Xero idempotency key."""
     _connect(db, shop)
     customer = _xero_customer(db, shop)
@@ -595,7 +595,7 @@ def test_a_keyless_retry_after_xero_made_the_invoice_cannot_make_a_biz_e_draft(d
     keyless = _create(shop, customer, headers={})
     assert keyless.status_code == 400, keyless.get_json()
     assert keyless.get_json()["code"] == "idempotency_key_required"
-    assert _bize_count(db, shop.org_id) == 0, "no Biz-E draft beside the one Xero made"
+    assert _bize_count(db, shop.org_id) == 0, "no biz-e draft beside the one Xero made"
     assert len(xero_drafts["calls"]) == 1
 
     again = _create(shop, customer, headers=key)
@@ -632,7 +632,7 @@ def test_a_xero_5xx_with_a_json_body_stays_held_and_never_becomes_a_biz_e_draft(
     db, shop, xero_calls, xero_drafts, status
 ):
     """A 5xx is Xero failing, whatever its body says: the draft may exist. It is a retryable error
-    (not a 400 to correct), and the key stays held to Xero, so after a switch to Biz-E the identical
+    (not a 400 to correct), and the key stays held to Xero, so after a switch to biz-e the identical
     request goes back to Xero with the same Xero idempotency key instead of making a second draft."""
     _connect(db, shop)
     customer = _xero_customer(db, shop)
@@ -646,7 +646,7 @@ def test_a_xero_5xx_with_a_json_body_stays_held_and_never_becomes_a_biz_e_draft(
     again = _create(shop, customer, headers=key)
     assert again.status_code == 201, again.get_json()
     assert again.get_json()["invoice"]["source"] == "xero"
-    assert _bize_count(db, shop.org_id) == 0, "no second draft in Biz-E"
+    assert _bize_count(db, shop.org_id) == 0, "no second draft in biz-e"
     first_token, retry_token = xero_drafts["tokens"]
     assert first_token and retry_token == first_token
 
@@ -700,7 +700,7 @@ def test_switching_changes_no_invoice_and_biz_e_drafts_carry_on_in_biz_e(db, sho
         assert _invoice_rows(db, shop.org_id) == before, f"choosing {value!r} changed an invoice"
     assert _state(shop)["issue_invoices_in"] == "xero"
 
-    # The Biz-E draft and the approved Biz-E invoice stay editable in Biz-E (decision 3).
+    # The biz-e draft and the approved biz-e invoice stay editable in biz-e (decision 3).
     resp = shop.client.patch(f"/api/crm/invoices/{started['id']}", json={"reference": "after the switch"})
     assert resp.status_code == 200, resp.get_json()
     assert shop.client.post(f"/api/crm/invoices/{started['id']}/approve").status_code == 200
@@ -709,7 +709,7 @@ def test_switching_changes_no_invoice_and_biz_e_drafts_carry_on_in_biz_e(db, sho
     assert xero_drafts["calls"] == [] and xero_calls == []
 
 
-# --- customers only in Biz-E while invoices go to Xero --------------------------------------------
+# --- customers only in biz-e while invoices go to Xero --------------------------------------------
 
 
 def test_a_biz_e_only_customer_needs_linking_before_a_xero_invoice(db, shop, xero_calls, xero_drafts):
@@ -721,7 +721,7 @@ def test_a_biz_e_only_customer_needs_linking_before_a_xero_invoice(db, shop, xer
     assert state["customer"]["code"] == "customer_link_required"
     actions = {a["action"]: a for a in state["customer"]["actions"]}
     assert actions["link_xero_contact"]["available"] is True, "SALES-NX-IDENTITY"
-    assert actions["issue_in_bize"]["available"] is True, "an admin can switch to Biz-E"
+    assert actions["issue_in_bize"]["available"] is True, "an admin can switch to biz-e"
     assert _state(shop, customer_id=str(customer.id))["customer"]["link_required"] is False
 
     resp = _create(shop, shop.contact, destination="xero")
@@ -737,7 +737,7 @@ def test_a_biz_e_only_customer_needs_linking_before_a_xero_invoice(db, shop, xer
     assert {a["action"]: a["available"] for a in state["customer"]["actions"]}["issue_in_bize"] is False
     assert state["can_change"] is False
 
-    # Issuing in Biz-E clears it: the same customer can be invoiced there.
+    # Issuing in biz-e clears it: the same customer can be invoiced there.
     assert _choose(shop, "bize").status_code == 200
     assert _state(shop, customer_id=str(shop.contact.id))["customer"]["link_required"] is False
     assert _create(shop, shop.contact, destination="bize").status_code == 201

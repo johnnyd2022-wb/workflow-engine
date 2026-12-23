@@ -37,10 +37,10 @@ gaps against the spec's own block and switch rules (AC29, A23, A10).
   `app/features/hub/services/stories.py:328-336`. `serialize()` adds `approval_note` (also `status`,
   `body`, `media_links`) for any non-public viewer. `can_edit` and `can_approve` gate only the
   buttons, not the field. `hub-pages.js:734` hides the note in the UI, but the API still returns it.
-  The note is the featured business's private message to Biz-e staff: its approval note, or its
+  The note is the featured business's private message to biz-e staff: its approval note, or its
   "request changes" or withdrawal reason (`decide`: line 459, `withdraw`: line 475).
   - **Exploit:** org A's manager approves with the note "drop the line about our supplier Acme".
-    Biz-e publishes the story. Any member of org B calls `GET /api/hub/stories` or
+    biz-e publishes the story. Any member of org B calls `GET /api/hub/stories` or
     `/api/hub/stories/<id>` and reads the note.
   - **Probe result:** `P1 approval_note seen by org B member: internal: please drop the line about
     our supplier Acme can_edit False`. It is the same through the list endpoint.
@@ -137,7 +137,7 @@ gaps against the spec's own block and switch rules (AC29, A23, A10).
   An edit made during `awaiting_approval`, including `visibility: members → public`, keeps the
   status. A manager who loaded the page earlier then approves a version they never saw.
   - **Probe result:** `P9 edit while awaiting: 200 awaiting_approval`.
-  - **Risk:** platform admins are trusted Biz-e staff, so this is approval integrity, not
+  - **Risk:** platform admins are trusted biz-e staff, so this is approval integrity, not
     escalation.
   - **Fix:** either refuse edits in `awaiting_approval` (409), or have `decide` take a version or
     `updated_at` precondition. Recommend the 409.

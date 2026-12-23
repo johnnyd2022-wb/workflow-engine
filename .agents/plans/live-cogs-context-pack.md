@@ -20,7 +20,7 @@ P&L, permissions, UI surfaces, acceptance criteria, phased MVP). Not code.
 `grep` for `unit_cost|cost_per|price|cogs` across `app/core`, `app/features/inventory`,
 `compliant`, `contract_manufacturing` models returns nothing. No cost/price columns on any
 inventory or step model. `docs/source-to-sale-plan.md` has no costing item (only 6.3 "Price by
-what's included", which is Biz-E subscription pricing, unrelated). This is greenfield — it
+what's included", which is biz-e subscription pricing, unrelated). This is greenfield — it
 needs a new roadmap item ID.
 
 ### 2. Whistlebird's real Xero data (pulled live 2026-11-10)
@@ -48,7 +48,7 @@ unreconciled bank transactions Apr–Oct, yet ~$6k of purchases hit COGS. So Whi
 purchases most likely go in as **spend-money bank transactions** (card/eftpos at Moore Wilson,
 Countdown etc.), already reconciled, possibly with no line items or quantities. A bills-only
 design would see almost none of Whistlebird's real costs. The design must handle:
-- bills (ACCPAY) with line items + quantities (Biz-E's other prospects),
+- bills (ACCPAY) with line items + quantities (biz-e's other prospects),
 - spend-money bank transactions (`BankTransactions` endpoint, Type=SPEND) — often one line, a
   total, no quantity,
 - receipts with no Xero record at all (manual cost entry on a stock lot),
@@ -57,7 +57,7 @@ design would see almost none of Whistlebird's real costs. The design must handle
 The founder's own memory notes also say botanicals are bought as whole real packs at
 supermarkets/wholesalers with often no email evidence (`project_whistlebird_pack_sizes`,
 `feedback_whistlebird_botanical_no_email_evidence`) — quantities on the Xero side will often be
-missing; the stock lot in Biz-E already has the real quantity.
+missing; the stock lot in biz-e already has the real quantity.
 
 ### 3. Xero integration today (`app/features/crm/`)
 - OAuth scopes: `openid profile email accounting.contacts accounting.invoices
@@ -75,7 +75,7 @@ missing; the stock lot in Biz-E already has the real quantity.
   unit_amount, line_amount, **account_code**, tax_type, tax_amount, tracking JSONB
   (`models/xero_invoice_line_item.py`). Bills could reuse these tables; bank transactions would
   need a new one.
-- `ProductMapping` maps Xero sales descriptions → a Biz-E final product, with `match_type`
+- `ProductMapping` maps Xero sales descriptions → a biz-e final product, with `match_type`
   exact|contains|alias and `units_per_line` (case of 6 → 6) (`models/product_mapping.py`). A
   purchase-side mapping (supplier line → raw-material identity) is the natural mirror.
 - Sales → stock: `SalesFifoAllocation` (`crm_sales_fifo_allocations`) links each Xero sales line
@@ -155,11 +155,11 @@ quantities on them** — just a supplier/payee, date, amount and account.
 The founder's preferred direction (the designer should treat this as a strong steer and improve
 on it, not as a fixed spec):
 
-- **Biz-E pulls every cost transaction from Xero** and uses a **mapping from Xero accounts (and
+- **biz-e pulls every cost transaction from Xero** and uses a **mapping from Xero accounts (and
   optionally payee/description patterns) to "this is cost of goods"** — e.g. anything coded to
   Purchases - Ingredients or Purchases - Packaging is a COGS purchase. Flexible mapping setup,
   with sensible defaults so it "just works".
-- **Each mapped purchase becomes a prompt in Biz-E** to record what was bought into inventory:
+- **Each mapped purchase becomes a prompt in biz-e** to record what was bought into inventory:
   item, quantity, supplier batch number, expiry, etc. — linked to that transaction, so the
   transaction's amount becomes the cost of the lot(s) created.
 - The founder sees this as a **feature in its own right, not just costing plumbing**: it's the
@@ -178,7 +178,7 @@ transactions that later change or are deleted in Xero.
 
 ## Design questions the session should answer (with a recommendation each)
 
-1. **Costing method:** FIFO by actual lot (exact; Biz-E already has lot-level lineage and FIFO
+1. **Costing method:** FIFO by actual lot (exact; biz-e already has lot-level lineage and FIFO
    sales matching) vs weighted average per material (simpler, matches "average over time"). Likely
    answer: actual lot cost as the stored truth, with moving average shown as the trend/report view.
 2. **Purchase → lot link** (see Founder input above — the purchase-prompt flow is the steer): how a Xero bill line / spend transaction becomes cost on one or more
@@ -194,9 +194,9 @@ transactions that later change or are deleted in Xero.
 5. **Missing data:** lots with no cost (opening stock, gifts, untracked fresh peel). Standard
    cost fallback per material? Completeness % shown on every cost figure?
 6. **Duty:** include per-unit excise from the excise module in bottle COGS.
-7. **Reconciliation to Xero:** Biz-E's COGS for a period (cost of units sold) vs Xero's
+7. **Reconciliation to Xero:** biz-e's COGS for a period (cost of units sold) vs Xero's
    cost-of-sales accounts (periodic: purchases expensed). They will **not** match by design
-   (Xero expenses purchases when bought, Biz-E costs when sold); the report should show the
+   (Xero expenses purchases when bought, biz-e costs when sold); the report should show the
    bridge (stock-on-hand value change) rather than pretend they agree. Possibly offer a monthly
    stock-on-hand valuation figure the accountant can post as Closing Stock journal — a
    strong value prop.

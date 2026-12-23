@@ -1,4 +1,4 @@
-# Wine compliance in Biz-E: build plan
+# Wine compliance in biz-e: build plan
 
 **Status:** plan, 2026-11-09. Builds on the desk research in
 [`nz-wine-producer-compliance-research.md`](nz-wine-producer-compliance-research.md) (!662).
@@ -25,7 +25,7 @@ I re-checked the facts the build enforces against primary or regulator sources (
 | Annual simulated recall | Yes | Consistent with the WSMP model | Reuses the recall drill from GL-P03 (!647); the Wine page shows when the last drill was |
 
 Gaps in the research the plan adds: none legal. Two product points it understates: (a) wine
-composition can be **derived** from the trace graph Biz-E already keeps (each step's
+composition can be **derived** from the trace graph biz-e already keeps (each step's
 `actual_inputs` lists the lots and quantities it consumed), so nobody types a blend sheet; and
 (b) the most-repeated typing at vintage is grower/variety/vintage at intake, which can be
 **prefilled from the grower's last delivery**.
@@ -119,7 +119,7 @@ winery checking them would be guessing.
 - Rules aren't effective-dated yet: the 85% and 10 mg/kg thresholds are constants with their
   source cited. Effective-dating comes with W2's rule calendar.
 
-## 6. Requirement coverage (every requirement in the research → where Biz-E meets it)
+## 6. Requirement coverage (every requirement in the research → where biz-e meets it)
 
 Founder, 2026-11-09: wine compliance must cover *every* requirement in !662, not a first slice.
 Each row is a requirement from the research, the feature that meets it, and how the
@@ -127,11 +127,11 @@ winemaker meets it without extra work. "Record" means a dated compliance record 
 evidence, owner and due date (`ComplianceRecord`, the same evidence register Customs and
 NP use), shown on the Wine page's WSMP checklist.
 
-| § | Requirement (research) | Type | Where Biz-E meets it | How |
+| § | Requirement (research) | Type | Where biz-e meets it | How |
 |---|---|---|---|---|
 | 3.1 | Activity/product scope matches what's made, packed, stored, exported | Law | Compliance configuration + Wine plan dialog | Product types, exporter, SWNZ, organic switches; frameworks apply from them |
 | 3.2 | Registered WSMP (operator, site, plan, verifier) | Law | Wine → plan card; control `wsmp-registration` | Plan reference, verifier, next verification; record with the registration evidence |
-| 3.2 | Records accurate, who/what/when, kept ≥7 years | Law | Every production record (actor, timestamp); control `record-retention` | Automatic; Biz-E never deletes production records |
+| 3.2 | Records accurate, who/what/when, kept ≥7 years | Law | Every production record (actor, timestamp); control `record-retention` | Automatic; biz-e never deletes production records |
 | 3.2 | Trace records retrievable within 24 h; other records within 2 working days | Law | Wine → each lot's **trace and mass balance**, CSV | One click per lot |
 | 3.2 | Significant-change and minor-change notifications (2026 amendment) | Law | Control `wsmp-changes` | Record each notification with its due date; overdue shows on the checklist |
 | 3.2 | Small winemaker exemption: <20,000 L / 2 yrs, notified, no export, 2-yr expiry | Law | Wine → exemption meter; export refused while exempt | Litres from ferment steps; amber at 80% or 60 days to expiry |
@@ -170,6 +170,6 @@ NP use), shown on the Wine page's WSMP checklist.
 | 11 | Seasonal cycle (pre-vintage, vintage, release, periodic) | Workflow | Due dates on records; production prompts | Checklist orders by what's due |
 
 What the platform still leaves to people, deliberately: the WSMP's own content, the verifier's
-judgement, filing with MPI Trade Certification and Customs TSW, and artwork review. Biz-E
+judgement, filing with MPI Trade Certification and Customs TSW, and artwork review. biz-e
 records that they happened and checks the facts behind them; it never files or approves on
 anyone's behalf.

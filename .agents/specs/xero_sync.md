@@ -129,7 +129,7 @@ generation. The UI's "Sync now" enqueues and shows "Syncing…", and every Xero 
   `TestManualSyncFailures`, test_sales_matching.py:516, test_costing_rules.py ac18/ac20/ac85,
   test_costing_bills.py ac100, test_costing_auto_record.py:291, test_xero_oauth_routes.py. Each keeps
   its assertion; only the trigger changes.
-- ASSUMPTION (G11): a newly created invoice appears in Biz-E lists after the queued sync (seconds with
+- ASSUMPTION (G11): a newly created invoice appears in biz-e lists after the queued sync (seconds with
   the worker on; after enabling while prod's switch is off). The create response already carries the
   number, status, total and dates, which the dialog shows. Rejected: writing the invoice locally from
   the create response (a second sync path that skips FIFO allocation).
@@ -199,7 +199,7 @@ generation. The UI's "Sync now" enqueues and shows "Syncing…", and every Xero 
   rate-limited requeues at `Retry-After` without spending an attempt.
 - ASSUMPTION: the per-record `last_synced_at` now means "last changed by a sync"; the customer drawer's
   label becomes "Updated from Xero". The org-level "Last synced from Xero" is the freshness signal.
-- ASSUMPTION: `_link_contact_made_in_bize` (links a Biz-E contact to a Xero contact by exact unique
+- ASSUMPTION: `_link_contact_made_in_bize` (links a biz-e contact to a Xero contact by exact unique
   name, pre-existing) is unchanged here; wb AUDIT-NAME-AS-ID owns it. Flagged in the MR.
 - ASSUMPTION: the rate limiter is in-process per Xero tenant (one worker process per environment);
   the daily budget resets on restart, which is conservative enough with 4,900 used as the cap.

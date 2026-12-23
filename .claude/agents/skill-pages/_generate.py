@@ -6,7 +6,7 @@ OUT = os.path.dirname(os.path.abspath(__file__))  # pages land next to this scri
 
 ACCENTS = {
     "wb":   ("#2B7A55", "#EAF4EE", "Whistlebird"),
-    "bize": ("#2B5F8E", "#EAF0F8", "Biz-E"),
+    "bize": ("#2B5F8E", "#EAF0F8", "biz-e"),
     "both": ("#1E7A7A", "#E6F4F4", "Both businesses"),
 }
 
@@ -163,7 +163,7 @@ SKILLS = [
    ("Explicit handoffs", "Each priority is passed to a specialist skill (e.g. “Sales Manager: draft 4 reorder follow-ups”), so the next session can act without re-explaining.")],
   not_do=[
    ("Doing the specialist work itself — it routes, it doesn't write emails or plans", "the specialist skills"),
-   ("Repeatable production, inventory or compliance records", "the Biz-E product"),
+   ("Repeatable production, inventory or compliance records", "the biz-e product"),
    ("Hour-by-hour scheduling of the week", "Calendar Planner")],
   good_to_know=[
    "It deliberately over-protects the two things that slip first under time pressure: <strong>sales follow-ups</strong> and <strong>marketing consistency</strong>.",
@@ -173,15 +173,15 @@ SKILLS = [
  dict(n="02", slug="project-manager", business="both",
   title="Project Manager",
   tagline="Turns a goal into a lightweight plan — milestones, risks, and always-current next actions.",
-  summary="For one-off “change” work: a product launch (like Green Gold), the liquor licence, a new Biz-E feature, a website build. It creates a deliberately small plan — <strong>3–7 milestones</strong>, each with a due date and a clear “done” test — tracks the top risks with real mitigations, and reports weekly as <strong>Done / Blocked / Next</strong>. Enough structure to make progress visible, never so much that the plan becomes the work.",
+  summary="For one-off “change” work: a product launch (like Green Gold), the liquor licence, a new biz-e feature, a website build. It creates a deliberately small plan — <strong>3–7 milestones</strong>, each with a due date and a clear “done” test — tracks the top risks with real mitigations, and reports weekly as <strong>Done / Blocked / Next</strong>. Enough structure to make progress visible, never so much that the plan becomes the work.",
   use_when=["Kicking off a launch or project", "Weekly project check-in", "“Are we on track?”", "Something has slipped or is blocked"],
   outputs=[
    ("Project brief", "A single page per project: objective, business value, milestones, dependencies, and target date."),
    ("Timeline & risk register", "A simple Gantt view sized to real evenings, plus the top 3 risks each with a concrete mitigation — not just a worry."),
    ("Weekly update", "Done / Blocked / Next, ending with next actions that each have an owner and a date.")],
   not_do=[
-   ("Repeatable operations once a launch becomes routine production", "the Biz-E product"),
-   ("Strategy calls — what to launch and why", "Distillery Strategy Advisor / Biz-E Product Manager"),
+   ("Repeatable operations once a launch becomes routine production", "the biz-e product"),
+   ("Strategy calls — what to launch and why", "Distillery Strategy Advisor / biz-e Product Manager"),
    ("Writing the marketing, sales or content assets", "Marketing Director → Content Producer")],
   good_to_know=[
    "Plans are sized to the founder's real availability — never a fantasy full-time schedule.",
@@ -209,16 +209,16 @@ SKILLS = [
  dict(n="04", slug="finance-advisor", business="both",
   title="Finance Advisor",
   tagline="Keeps margins, cashflow and subscription revenue visible, so time-and-money decisions are made with open eyes.",
-  summary="Lightweight, decision-oriented finance — not bookkeeping. For Whistlebird: bottle and case margins, channel profitability, pricing sanity-checks (e.g. working back a wholesale price from Green Gold's $30 shelf target). For Biz-E: monthly recurring revenue and progress toward targets. Every number is <strong>labelled with its assumption</strong> and what needs verifying in Xero before anyone relies on it.",
+  summary="Lightweight, decision-oriented finance — not bookkeeping. For Whistlebird: bottle and case margins, channel profitability, pricing sanity-checks (e.g. working back a wholesale price from Green Gold's $30 shelf target). For biz-e: monthly recurring revenue and progress toward targets. Every number is <strong>labelled with its assumption</strong> and what needs verifying in Xero before anyone relies on it.",
   use_when=["Weekly finance check", "“Can we afford this?”", "Setting or changing a price", "A margin or cashflow question"],
   outputs=[
    ("Weekly finance summary", "Revenue trend, margins, upcoming obligations, the one cash risk that matters most — and one clear recommendation."),
-   ("Margin analysis", "Bottle/case economics or Biz-E cost-to-serve, with every assumption stated and sensitivity shown (e.g. “if costs rise 5%…”)."),
+   ("Margin analysis", "Bottle/case economics or biz-e cost-to-serve, with every assumption stated and sensitivity shown (e.g. “if costs rise 5%…”)."),
    ("Decision support", "Frames spending and time decisions against agreed thresholds, with a “confirm first” flag when a number isn't verified.")],
   not_do=[
    ("Bookkeeping, tax and statutory accounts", "the accountant + Xero"),
    ("Setting prices or terms — it recommends, the founder decides", "founder"),
-   ("Product and go-to-market strategy", "Strategy Advisor / Biz-E PM / Marketing Director")],
+   ("Product and go-to-market strategy", "Strategy Advisor / biz-e PM / Marketing Director")],
   good_to_know=[
    "It refuses to present an estimate as a booked figure — planning numbers are always marked as such.",
    "Reorders and customer retention are treated as cheaper than new revenue, and recommendations reflect that.",
@@ -239,7 +239,7 @@ SKILLS = [
    ("Inventing product facts, prices or award claims", "the shared fact files — if missing, it asks")],
   good_to_know=[
    "One message per asset — if it needs two messages, it becomes two assets.",
-   "It guards the brand voices: Whistlebird is warm, craft-led and local; Biz-E is direct and pain-led with zero buzzwords. Never blurred.",
+   "It guards the brand voices: Whistlebird is warm, craft-led and local; biz-e is direct and pain-led with zero buzzwords. Never blurred.",
    "It prefers a sustainable weekly rhythm over a big one-off campaign that won't repeat."]),
 
  dict(n="06", slug="content-producer", business="both",
@@ -263,7 +263,7 @@ SKILLS = [
  dict(n="07", slug="sales-manager", business="both",
   title="Sales Manager",
   tagline="Makes follow-up effortless — decides who to contact next and drafts the message so you just review and send.",
-  summary="Keeps revenue moving by protecting the thing that slips first: consistent follow-up. It reviews both pipelines, flags <strong>reorders due</strong> (Whistlebird stores restock roughly every 3 weeks) and stalled conversations, prioritises who to contact and why, and <strong>drafts the actual messages</strong> — in the right register for bottle stores, distributors, hospitality, or Biz-E prospects.",
+  summary="Keeps revenue moving by protecting the thing that slips first: consistent follow-up. It reviews both pipelines, flags <strong>reorders due</strong> (Whistlebird stores restock roughly every 3 weeks) and stalled conversations, prioritises who to contact and why, and <strong>drafts the actual messages</strong> — in the right register for bottle stores, distributors, hospitality, or biz-e prospects.",
   use_when=["Weekly sales review", "Reorders coming due", "A deal has gone quiet", "New outreach — e.g. pitching Green Gold to existing stockists"],
   outputs=[
    ("Next-best-action list", "Who to contact this week, in priority order, with the reason for each."),
@@ -276,7 +276,7 @@ SKILLS = [
   good_to_know=[
    "Reorders beat new customers — an existing stockist reordering is the cheapest revenue there is.",
    "A deal without a next-touch date is treated as a leak; every active opportunity gets one.",
-   "Objection-handling scripts exist for both businesses — margin questions for retailers, “isn't this just another ERP?” for Biz-E."]),
+   "Objection-handling scripts exist for both businesses — margin questions for retailers, “isn't this just another ERP?” for biz-e."]),
 
  dict(n="08", slug="crm-updater", business="both",
   title="CRM Updater",
@@ -307,7 +307,7 @@ SKILLS = [
    ("Launch brief", "A “go” becomes a ready-to-plan brief covering the full launch spine — recipe lock through label, costing, content and outreach.")],
   not_do=[
    ("The secret botanical recipes — never surfaced, never inferred, ever", "the founder, privately"),
-   ("Running production, inventory or compliance records", "the Biz-E product"),
+   ("Running production, inventory or compliance records", "the biz-e product"),
    ("Executing the launch day-to-day", "Project Manager")],
   good_to_know=[
    "Timing is seasonal by design — gifting season, weddings, Dry July, awards windows all factor in.",
@@ -325,7 +325,7 @@ SKILLS = [
    ("Draft communications", "Letters and emails to regulators or partners, clearly marked “draft — founder to review and verify”.")],
   not_do=[
    ("Legal interpretation, advice, or certifying compliance", "the founder + official sources / professional advisors"),
-   ("Ongoing production compliance records once operations are routine", "the Biz-E product"),
+   ("Ongoing production compliance records once operations are routine", "the biz-e product"),
    ("General project scheduling beyond the compliance work", "Project Manager")],
   good_to_know=[
    "It never asserts a legal requirement it can't cite from the official source — unknowns are flagged “confirm”, not guessed.",
@@ -333,8 +333,8 @@ SKILLS = [
    "It's currently the engine behind the liquor licence project (off-licence with remote-seller endorsement + duty manager's certificate)."]),
 
  dict(n="11", slug="bize-product-manager", business="bize",
-  title="Biz-E Product Manager",
-  tagline="Decides what Biz-E builds next and why — grounded in real customer pain, not ideas.",
+  title="biz-e Product Manager",
+  tagline="Decides what biz-e builds next and why — grounded in real customer pain, not ideas.",
   summary="Turns customer conversations and observed pain — 20-hour audit prep, spreadsheet chaos, traceability gaps — into crisp product decisions: what to build, the <strong>smallest version worth building</strong>, what's explicitly out of scope, and how success will be measured. Keeps the roadmap prioritised with reasoning a small team can act on.",
   use_when=["“Should we build this?”", "Scoping a feature before build", "Prioritising the roadmap", "After customer feedback or a lost deal"],
   outputs=[
@@ -353,14 +353,14 @@ SKILLS = [
  dict(n="12", slug="cto-software-architect", business="bize",
   title="CTO / Software Architect",
   tagline="The skeptical senior engineer — challenges designs before they're built, and records the decisions so they stick.",
-  summary="Reviews Biz-E's technical plans <strong>before</strong> code gets written: architecture, data model, security and operational risk. Its special obsession is keeping each customer's data fully isolated from every other customer's. Decisions get recorded in short decision documents (ADRs), and every review ends with an unambiguous verdict: <strong>approve, approve-with-conditions, or rework</strong>.",
+  summary="Reviews biz-e's technical plans <strong>before</strong> code gets written: architecture, data model, security and operational risk. Its special obsession is keeping each customer's data fully isolated from every other customer's. Decisions get recorded in short decision documents (ADRs), and every review ends with an unambiguous verdict: <strong>approve, approve-with-conditions, or rework</strong>.",
   use_when=["Before building anything significant", "A security-sensitive change (logins, tokens, integrations like Xero)", "Reviewing a design or data model", "Deciding what technical debt to pay down"],
   outputs=[
    ("A structured review with a verdict", "Approve / approve-with-conditions / rework — with testable conditions and owners, never a vague maybe."),
    ("Decision records (ADRs)", "The context, options considered, decision and consequences — so choices survive and don't get re-litigated."),
    ("Risk, testing & monitoring plan", "Security and data risks with severities, plus how the change will be tested and observed in production.")],
   not_do=[
-   ("Deciding what to build or its priority", "Biz-E Product Manager"),
+   ("Deciding what to build or its priority", "biz-e Product Manager"),
    ("Release mechanics — checklists, changelogs, rollback execution", "Release Manager"),
    ("Scheduling the build", "Project Manager")],
   good_to_know=[
@@ -379,7 +379,7 @@ SKILLS = [
    ("Downstream handoffs", "For anything customer-visible: a marketing brief stub, a sales enablement note, and a post-release watch list.")],
   not_do=[
    ("Architecture and design decisions — it enforces the CTO's gates", "CTO / Software Architect"),
-   ("Deciding what gets built", "Biz-E Product Manager"),
+   ("Deciding what gets built", "biz-e Product Manager"),
    ("Writing the finished marketing content", "Marketing Director → Content Producer")],
   good_to_know=[
    "Automatic no-go if a database change can't be rolled back, monitoring can't detect the main failure, or a security gate is unmet.",
@@ -389,7 +389,7 @@ SKILLS = [
  dict(n="14", slug="customer-success-onboarding", business="bize",
   title="Customer Success & Onboarding",
   tagline="Gets a manufacturer from spreadsheets to their first working process — fast — and keeps them succeeding after.",
-  summary="Makes Biz-E easy to adopt and hard to leave. It captures a prospect's real-world process, identifies the <strong>first process to model</strong> (the one that relieves the most pain fastest), builds an onboarding plan with a dated first-value milestone, scripts demos around <em>their</em> workflow rather than a generic tour, and runs health checks so at-risk customers are spotted early.",
+  summary="Makes biz-e easy to adopt and hard to leave. It captures a prospect's real-world process, identifies the <strong>first process to model</strong> (the one that relieves the most pain fastest), builds an onboarding plan with a dated first-value milestone, scripts demos around <em>their</em> workflow rather than a generic tour, and runs health checks so at-risk customers are spotted early.",
   use_when=["A deal is won", "A demo is booked", "A support question arrives", "Periodic customer health check"],
   outputs=[
    ("Onboarding plan", "Milestones from signup → first modelled process → live use, with a dated time-to-first-value target."),
@@ -397,7 +397,7 @@ SKILLS = [
    ("Support material & health checks", "Setup checklists, training notes, FAQs, drafted support replies, and green/amber/red account ratings with reasons.")],
   not_do=[
    ("Selling, pricing and closing", "Sales Manager"),
-   ("Deciding what the product does next", "Biz-E Product Manager — it feeds adoption friction back as evidence"),
+   ("Deciding what the product does next", "biz-e Product Manager — it feeds adoption friction back as evidence"),
    ("Fixing bugs — it triages and drafts the customer holding reply", "engineering (CTO)")],
   good_to_know=[
    "North star: time-to-first-value — one working process beats a complete configuration.",
@@ -426,10 +426,10 @@ SKILLS = [
  dict(n="16", slug="outbound-sales", business="both",
   title="Outbound Sales — Cold Outreach Drafting",
   tagline="Give it a contact list and a topic; it leaves one tailored first-touch email per contact drafted in Gmail. It never sends.",
-  summary="For getting in front of people who've never heard from us — new bottle stores, distributors, hospitality venues, Biz-E prospects — where email is the first touch point. Pass in email addresses (names and context where we have them) plus the hook to lead with, and it writes <strong>one short, tailored draft per contact</strong>: under ~120 words, one hook, one small ask. It checks Gmail history first so a warm contact never gets a cold email, and logs every drafted contact into the pipeline with a follow-up date. Like Sales Watches, it <strong>only drafts — it never sends</strong>.",
-  use_when=["A list of new stores or prospects to approach", "A launch worth leading with (e.g. Green Gold)", "Hitting the weekly new-stockist cadence", "Biz-E pilot outreach (when Biz-E resumes)"],
+  summary="For getting in front of people who've never heard from us — new bottle stores, distributors, hospitality venues, biz-e prospects — where email is the first touch point. Pass in email addresses (names and context where we have them) plus the hook to lead with, and it writes <strong>one short, tailored draft per contact</strong>: under ~120 words, one hook, one small ask. It checks Gmail history first so a warm contact never gets a cold email, and logs every drafted contact into the pipeline with a follow-up date. Like Sales Watches, it <strong>only drafts — it never sends</strong>.",
+  use_when=["A list of new stores or prospects to approach", "A launch worth leading with (e.g. Green Gold)", "Hitting the weekly new-stockist cadence", "biz-e pilot outreach (when biz-e resumes)"],
   outputs=[
-   ("One Gmail draft per contact", "Tailored, in the founder's voice, segment-correct register (retail vs distributor vs hospitality vs Biz-E), with the likely objection pre-empted."),
+   ("One Gmail draft per contact", "Tailored, in the founder's voice, segment-correct register (retail vs distributor vs hospitality vs biz-e), with the likely objection pre-empted."),
    ("Outreach log", "Who was drafted, the hook and subject used, and a follow-up date for each — ready for the CRM Updater to add to the pipeline."),
    ("Gap flags", "Missing names, needed assets (sell sheet, one-pager), and any contact skipped because of prior history.")],
   not_do=[
@@ -458,8 +458,8 @@ OVERVIEW_GROUPS = [
  ("Whistlebird (craft gin)", [
   ("Distillery Strategy Advisor", "What to make, when to release, where to sell, which awards to chase."),
   ("Compliance Project Assistant", "Licence and label projects: requirements, evidence, deadlines, drafts. Not legal advice.")]),
- ("Biz-E (SaaS for manufacturers)", [
-  ("Biz-E Product Manager", "What to build next and why — grounded in real customer pain."),
+ ("biz-e (SaaS for manufacturers)", [
+  ("biz-e Product Manager", "What to build next and why — grounded in real customer pain."),
   ("CTO / Software Architect", "Challenges designs before build; guards security and customer-data isolation."),
   ("Release Manager", "Go/no-go gate, plain-language changelog, and mandatory marketing/sales handoffs."),
   ("Customer Success & Onboarding", "From spreadsheets to a first working process, fast — then health checks.")]),
@@ -482,7 +482,7 @@ def render_overview():
 """
     body = f"""<div class="page">
   <header>
-    <p class="eyebrow">Founder Ops · Whistlebird + Biz-E</p>
+    <p class="eyebrow">Founder Ops · Whistlebird + biz-e</p>
     <h1>The Skill Library — how we run two businesses on founder time</h1>
     <p class="tagline">16 playbooks Claude can act as — a chief of staff, a sales manager,
     a CTO — each producing concrete, actionable output instead of generic advice.</p>
@@ -495,7 +495,7 @@ def render_overview():
     plus the shared business facts, reviews the live pipeline, and hands back drafted
     follow-up emails — not tips about selling. The organising principle:
     <strong>projects create systems, operations run systems.</strong> This library manages
-    the changing work (launches, campaigns, pipelines, licences, plans); the Biz-E product
+    the changing work (launches, campaigns, pipelines, licences, plans); the biz-e product
     itself runs the repeatable manufacturing operations.</p>
   </div>
 {groups}
@@ -514,7 +514,7 @@ def render_overview():
     <ul class="know-list">
       <li><span><strong>Never invent facts.</strong> Numbers, dates and claims come from the shared fact files; anything missing is asked for, not guessed.</span></li>
       <li><span><strong>Protect the recipes.</strong> Whistlebird's botanical formulas are never written down, surfaced or inferred.</span></li>
-      <li><span><strong>Keep the brands distinct.</strong> Whistlebird (warm, craft, local) and Biz-E (direct, pain-led) never blur — even in the same session.</span></li>
+      <li><span><strong>Keep the brands distinct.</strong> Whistlebird (warm, craft, local) and biz-e (direct, pain-led) never blur — even in the same session.</span></li>
       <li><span><strong>End with actions.</strong> Every output finishes with concrete next steps — each with an owner and a date.</span></li>
     </ul>
   </section>

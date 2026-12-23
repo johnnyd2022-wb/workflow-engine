@@ -1,4 +1,4 @@
-"""Whether an organisation's people may use Biz-E right now (SUSPENDED-ORG-LOCKOUT).
+"""Whether an organisation's people may use biz-e right now (SUSPENDED-ORG-LOCKOUT).
 
 One gate, used by every way in that a person signs in or carries a session: password sign-in, the
 2FA step after it, Google, passwordless passkeys, every signed-in request (``tenant_context``), and the
@@ -23,7 +23,7 @@ from app.observability import get_logger
 
 LOGGER = get_logger(__name__)
 
-SUSPENDED_MESSAGE = "This organisation's account is suspended. Contact Biz-E support."
+SUSPENDED_MESSAGE = "This organisation's account is suspended. Contact biz-e support."
 
 
 def org_is_open(status) -> bool:

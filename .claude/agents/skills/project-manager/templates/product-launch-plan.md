@@ -2,7 +2,7 @@
 
 _For a new Whistlebird product (e.g. Solstice). Pairs with Marketing Director, Content
 Producer, Sales Manager, and Compliance Project Assistant. **Handoff rule:** once
-repeatable commercial production begins, execution moves to **Biz-E**._
+repeatable commercial production begins, execution moves to **biz-e**._
 
 ```yaml
 project_name: "Launch {{product_name}}"
@@ -60,4 +60,4 @@ gantt
 - → **Marketing Director:** launch marketing brief once positioning + date are set.
 - → **Sales Manager:** distributor/retailer outreach + reorder tracking.
 - → **Compliance Project Assistant:** label approval / licensing tasks.
-- → **Biz-E:** production, inventory, and compliance records once production is repeatable.
+- → **biz-e:** production, inventory, and compliance records once production is repeatable.

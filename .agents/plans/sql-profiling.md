@@ -46,11 +46,11 @@ on trust:
 
 ## Founder brief (verbatim)
 
-Biz-e — SQL Performance Profiling & Regression Detection
+biz-e — SQL Performance Profiling & Regression Detection
 
 ### Objective
 
-Review and, where beneficial, extend Biz-e's existing performance instrumentation to provide centralised SQL profiling, endpoint-level query metrics, automated regression detection and N+1 query identification.
+Review and, where beneficial, extend biz-e's existing performance instrumentation to provide centralised SQL profiling, endpoint-level query metrics, automated regression detection and N+1 query identification.
 
 The goal is to establish a repeatable, low-overhead mechanism for identifying database performance bottlenecks across the application and preventing regressions as new features are developed.
 

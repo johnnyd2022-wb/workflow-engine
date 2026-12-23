@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="same-origin">
   <meta name="robots" content="noindex">
-  <title>{% block title %}Biz-E{% endblock %}</title>
+  <title>{% block title %}biz-e{% endblock %}</title>
   <script nonce="{{ csp_nonce() }}">
     try { if (localStorage.getItem('spa-theme') === 'dark') document.documentElement.setAttribute('data-spa-theme', 'dark'); } catch (e) {}
   </script>
@@ -60,7 +60,7 @@
 </head>
 <body>
 <main>
-  <p class="brand">Biz-E</p>
+  <p class="brand">biz-e</p>
   <div class="card">
     {% block body %}{% endblock %}
   </div>

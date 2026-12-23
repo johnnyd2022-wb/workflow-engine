@@ -119,7 +119,7 @@ function makeInvoicePage({ fail = [], alert = null } = {}) {
   return { page, sent };
 }
 
-test('the invoice sent to Xero carries no status: Biz-E only ever creates drafts', async () => {
+test('the invoice sent to Xero carries no status: biz-e only ever creates drafts', async () => {
   const { page, sent } = makeInvoicePage();
   page.resetInvoiceForm();
   Object.assign(page.invoiceForm.line_items[0], { description: 'Harbour Gin 700 mL', quantity: 2, unit_amount: 42.5 });

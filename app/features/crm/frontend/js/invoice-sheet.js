@@ -1,4 +1,4 @@
-/* The Biz-E invoice sheet (SALES-NX-INVOICE-UI): see an invoice, write one, approve it, mark it paid,
+/* The biz-e invoice sheet (SALES-NX-INVOICE-UI): see an invoice, write one, approve it, mark it paid,
    void or delete it. One component, on the Invoices page and on a customer's page. A page opens it with
    a window event:
 

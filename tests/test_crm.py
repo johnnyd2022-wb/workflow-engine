@@ -830,7 +830,7 @@ class TestCRMInvoiceCreation:
         db.commit()
 
     def test_create_invoice_never_asks_xero_for_anything_but_a_draft(self, db, org, monkeypatch):
-        """Founder, 2026-12-08: invoices created in Biz-E are always DRAFT. The service must not
+        """Founder, 2026-12-08: invoices created in biz-e are always DRAFT. The service must not
         hand Xero a status at all; XeroAPIClient.create_invoice drafts unconditionally."""
         from types import SimpleNamespace
 
@@ -2441,7 +2441,7 @@ class TestXeroFailuresOnInvoiceRoutes:
     def test_xero_refusing_an_invoice_create_is_a_400_in_xeros_words(self, app_client, db, org, monkeypatch):
         from app.features.crm.services import xero_api_client as xero_api_client_module
 
-        _connect_xero(db, org.id)  # an org with no Xero connection issues its invoices in Biz-E instead
+        _connect_xero(db, org.id)  # an org with no Xero connection issues its invoices in biz-e instead
         contact = _xero_customer(db, org.id)
 
         def refuse(self, **kwargs):
@@ -2459,8 +2459,8 @@ class TestXeroFailuresOnInvoiceRoutes:
         assert "Account code '999' is not a valid code" in json.loads(resp.data)["error"]
 
     def test_a_xero_invoice_cannot_be_approved_from_biz_e(self, app_client, db, org, user):
-        """Founder, 2026-12-08: Biz-E never authorises a Xero invoice; it is approved in Xero. The
-        approve route that exists now is for invoices issued in Biz-E only (sales_without_xero,
+        """Founder, 2026-12-08: biz-e never authorises a Xero invoice; it is approved in Xero. The
+        approve route that exists now is for invoices issued in biz-e only (sales_without_xero,
         founder decisions 2026-12-16): on a Xero draft, even for an admin with sales.invoice.approve,
         it refuses, and the draft stays a draft."""
         from app.core.db.models.user import UserRole
@@ -2585,8 +2585,8 @@ class TestCRMTaskAssignee:
 
 
 class TestCustomerStatusFilter:
-    """A customer created in Biz-E has no Xero contact status until Xero sends one, so choosing
-    "Active" on the customers list hid every customer just added in Biz-E."""
+    """A customer created in biz-e has no Xero contact status until Xero sends one, so choosing
+    "Active" on the customers list hid every customer just added in biz-e."""
 
     def test_the_active_filter_includes_customers_made_in_bize(self, app_client, db, org):
         from app.features.crm.services.contact_service import ContactSyncService

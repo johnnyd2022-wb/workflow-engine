@@ -1,1 +1,1 @@
-"""What the server does for the Biz-E phone app (android/)."""
+"""What the server does for the biz-e phone app (android/)."""

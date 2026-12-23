@@ -1,4 +1,4 @@
-"""Printing a Biz-E invoice (spec sales_without_xero, Print and PDF; SALES-NX-PRINT).
+"""Printing a biz-e invoice (spec sales_without_xero, Print and PDF; SALES-NX-PRINT).
 
 AC8 (PDF and print page carry the same document; Xero invoices still go to Xero), AC9 for print and
 PDF, AC10 for printing and the logo, AC15 (logo upload), plus the F1 title and the layout of founder

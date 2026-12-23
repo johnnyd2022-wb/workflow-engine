@@ -1,4 +1,4 @@
-"""XeroOAuthToken — encrypted OAuth2 token set per Biz-e org (one active set)."""
+"""XeroOAuthToken — encrypted OAuth2 token set per biz-e org (one active set)."""
 
 import uuid
 

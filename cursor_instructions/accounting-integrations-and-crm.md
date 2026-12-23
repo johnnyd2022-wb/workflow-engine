@@ -1,8 +1,8 @@
-# Biz-e Xero Integration + Lightweight CRM Implementation Brief
+# biz-e Xero Integration + Lightweight CRM Implementation Brief
 
 ## Objective
 
-Design and implement a production-grade integration between the Biz-e platform and Xero that is robust enough for long-term maintenance and eventual submission to the Xero App Marketplace.
+Design and implement a production-grade integration between the biz-e platform and Xero that is robust enough for long-term maintenance and eventual submission to the Xero App Marketplace.
 
 The implementation must prioritize:
 
@@ -16,7 +16,7 @@ The implementation must prioritize:
 - Marketplace-readiness
 - Maintainability for future developers
 
-The system should integrate tightly with Biz-e’s existing source-to-sale tracing workflows while introducing a lightweight CRM experience powered primarily by synchronized Xero data.
+The system should integrate tightly with biz-e’s existing source-to-sale tracing workflows while introducing a lightweight CRM experience powered primarily by synchronized Xero data.
 
 ---
 
@@ -24,7 +24,7 @@ The system should integrate tightly with Biz-e’s existing source-to-sale traci
 
 ## 1. Xero Integration
 
-Implement a secure OAuth2 integration with Xero that allows Biz-e users to:
+Implement a secure OAuth2 integration with Xero that allows biz-e users to:
 
 - Connect their Xero organization from `/integrations`
 - Authorize via a simple one-click OAuth flow
@@ -53,17 +53,17 @@ The CRM should:
 - Ability to add notes, tasks and a way to view a schedule for tasks - a calendar type gantt chart style view that can be zoomed in daily, weekly, monthly would be neat
 - Ability to see total sales for the month using invoice totals, breakdown totals per customer and see customers repeat purchase cadence to highlight potential churn and where to focus contact points - whatever else you think works here
 
-This CRM is not intended to replace Xero — it is a Biz-e operational view optimized for source-to-sale tracing and workflow visibility.
+This CRM is not intended to replace Xero — it is a biz-e operational view optimized for source-to-sale tracing and workflow visibility.
 
 ---
 
 ## 3. Product Correlation / Matching System
 
-Implement a flexible product matching layer that allows Biz-e workflow outputs to correlate against Xero invoice line items.
+Implement a flexible product matching layer that allows biz-e workflow outputs to correlate against Xero invoice line items.
 
 Example:
 
-A Biz-e final product:
+A biz-e final product:
 
 - `Whistlebird Wildflower Gin`
 
@@ -323,8 +323,8 @@ Support:
 - Exact matching
 - Alias matching
 - Manual mapping
-- Multiple Xero line items → single Biz-e product
-- Single Xero line item → multiple Biz-e products if needed later
+- Multiple Xero line items → single biz-e product
+- Single Xero line item → multiple biz-e products if needed later
 
 ---
 

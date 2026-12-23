@@ -1,13 +1,13 @@
-"""One customer, one history, when a business that sold through Biz-E connects Xero (SALES-NX-IDENTITY).
+"""One customer, one history, when a business that sold through biz-e connects Xero (SALES-NX-IDENTITY).
 
-A customer made in Biz-E and the contact the Xero sync brings in for the same business are two rows. This
+A customer made in biz-e and the contact the Xero sync brings in for the same business are two rows. This
 module suggests which are the same, and joins them when somebody confirms it:
 
 - **Nothing is joined on its own.** Matches are suggested from account number, GST number, email, phone and
   name, with the reasons for and against. A person confirms (transition brief, 2026-12-16). The one exception
-  is a Xero contact Biz-E itself made from that customer: Xero's answer names it.
+  is a Xero contact biz-e itself made from that customer: Xero's answer names it.
 - **The customer's id never changes.** The synced copy is folded into the customer: its invoices, credit
-  notes, notes, tasks and everything else that names it move across. Biz-E and Xero invoices keep their own
+  notes, notes, tasks and everything else that names it move across. biz-e and Xero invoices keep their own
   source, number and actions.
 - **It can be undone.** The link keeps the synced copy as it was and the ids that moved.
 - **A sync can't interleave.** Linking and undoing hold the org's Xero sync lock, or answer 409.
@@ -57,7 +57,7 @@ REFERENCES: tuple[tuple[str, str], ...] = (
 # Moves on its own (app/features/billing/contacts.py): the row belongs to the billed customer's organisation.
 BILLING = "org_billing"
 
-# What the customer takes from its Xero contact. An empty Xero value never replaces one Biz-E holds.
+# What the customer takes from its Xero contact. An empty Xero value never replaces one biz-e holds.
 ADOPTED = (
     "name",
     "first_name",
@@ -73,7 +73,7 @@ ADOPTED = (
 _COMPANY_WORDS = {"ltd", "limited", "co", "company", "the", "nz", "inc", "pty", "llc", "and"}
 
 
-UNSENT = ("pending", "failed")  # xero_push_status while Biz-E holds edits Xero has not seen
+UNSENT = ("pending", "failed")  # xero_push_status while biz-e holds edits Xero has not seen
 
 
 class IdentityError(Exception):
@@ -403,7 +403,7 @@ class CustomerIdentityService:
             )
         if customer.id in billed and other.id in billed:
             raise IdentityConflictError(
-                "Both customers are billed for a Biz-E plan of their own, so they can't be one customer.",
+                "Both customers are billed for a biz-e plan of their own, so they can't be one customer.",
                 "billing_conflict",
             )
         tenant_id, xero_id, folded_id = other.xero_tenant_id, other.xero_contact_id, other.id

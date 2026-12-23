@@ -33,7 +33,7 @@ _LINE_KEYS = (
 
 def note_customer(contact):
     """Join condition: ``contact`` is the customer of the credit note. A Xero note names its customer
-    by Xero ContactID (``xero_contacts.xero_contact_id``); a Biz-E note by ``contact_id``. Never by name.
+    by Xero ContactID (``xero_contacts.xero_contact_id``); a biz-e note by ``contact_id``. Never by name.
     Each kind leaves the other column empty, so a note matches one customer at most."""
     return (contact.xero_contact_id == XeroCreditNote.xero_contact_id) | (contact.id == XeroCreditNote.contact_id)
 
@@ -74,7 +74,7 @@ class XeroInvoiceRepository:
         **fields,
     ) -> XeroInvoice:
         # The Xero sync's write path: it only ever reads or updates an invoice that came from Xero
-        # (founder decision 1). A Biz-E row is never found here, so it is never overwritten.
+        # (founder decision 1). A biz-e row is never found here, so it is never overwritten.
         inv = (
             self.db.query(XeroInvoice)
             .filter(
@@ -134,7 +134,7 @@ class XeroInvoiceRepository:
     def mark_missing_as_deleted(self, org_id: UUID, xero_tenant_id: str, seen_xero_invoice_ids: set[str]) -> int:
         """During a full sync, mark local ACCREC invoices as DELETED if they are absent from Xero snapshot.
 
-        Only invoices that came from Xero: a Biz-E invoice is never marked DELETED by a sync, or
+        Only invoices that came from Xero: a biz-e invoice is never marked DELETED by a sync, or
         reconcile would put its stock back (founder decision 1)."""
         q = self.db.query(XeroInvoice).filter(
             XeroInvoice.org_id == org_id,
@@ -203,7 +203,7 @@ class XeroInvoiceRepository:
         )
         return rows, total
 
-    # The Invoices page's status choices, over Biz-E and Xero invoices alike.
+    # The Invoices page's status choices, over biz-e and Xero invoices alike.
     LIST_STATUSES = {
         "draft": ("DRAFT", "SUBMITTED"),
         "awaiting": ("AUTHORISED",),
@@ -599,11 +599,11 @@ class XeroInvoiceRepository:
         """Invoice and credit-note lines grouped by ``key(line)`` into ``LineRevenue`` (the X1 rule).
 
         Authorised and paid sales invoices and credit notes dated in [start, end). A credit note belongs
-        to a customer through its Xero ContactID (``xero_contacts.xero_contact_id``), or a Biz-E note
+        to a customer through its Xero ContactID (``xero_contacts.xero_contact_id``), or a biz-e note
         through its ``contact_id``; never its contact name. ``by_customer`` (or ``contact_id``) leaves out documents with no known customer. Each line
         passed to ``key`` carries ``contact_id``, ``contact_name``, ``item_code``, ``description``,
-        ``product_mapping_id`` (the product a Biz-E line names; None otherwise), ``source`` ('xero' or
-        'bize': a Biz-E line with no product is revenue only, never matched by its words) and
+        ``product_mapping_id`` (the product a biz-e line names; None otherwise), ``source`` ('xero' or
+        'bize': a biz-e line with no product is revenue only, never matched by its words) and
         ``document_id``. ``sizes`` also splits the units by the pack size recorded with each sale."""
         from types import SimpleNamespace
 
@@ -747,7 +747,7 @@ class XeroInvoiceRepository:
                     contact_name=row.contact_name,
                     item_code=row.item_code,
                     description=row.description,
-                    # A Biz-E credit line names its product as a Biz-E invoice line does; a Xero
+                    # A biz-e credit line names its product as a biz-e invoice line does; a Xero
                     # credit line is grouped by its words, as it always has been.
                     product_mapping_id=row.product_mapping_id if row.source == "bize" else None,
                     source=row.source,
@@ -947,7 +947,7 @@ class XeroInvoiceRepository:
         end_date: date | None = None,
     ) -> list[dict]:
         """One customer's monthly invoice revenue, oldest first, by the same rule. A credit note comes
-        off the customer its Xero ContactID names (``xero_contacts.xero_contact_id``), or a Biz-E note's
+        off the customer its Xero ContactID names (``xero_contacts.xero_contact_id``), or a biz-e note's
         ``contact_id`` names, in its own month."""
         from app.features.crm.models.xero_contact import XeroContact
 
@@ -957,8 +957,8 @@ class XeroInvoiceRepository:
             .filter(XeroContact.org_id == org_id, XeroContact.id == contact_id)
             .scalar()
         )
-        # A Biz-E credit note names its customer; a Xero one, its Xero ContactID. Never ``== None``:
-        # that would read as IS NULL and take every other customer's Biz-E credit too.
+        # A biz-e credit note names its customer; a Xero one, its Xero ContactID. Never ``== None``:
+        # that would read as IS NULL and take every other customer's biz-e credit too.
         mine = XeroCreditNote.contact_id == contact_id
         if xero_contact_id is not None:
             mine = mine | (XeroCreditNote.xero_contact_id == xero_contact_id)
@@ -986,7 +986,7 @@ class XeroInvoiceRepository:
         descending: bool = True,
     ) -> list[dict]:
         """Per-customer invoice revenue by the X1 rule (``RevenueTotal``): ex GST, base currency, the
-        customer's credit notes (matched by Xero ContactID, or a Biz-E note's ``contact_id``) taken off. ``total`` is a 2-dp float, as this
+        customer's credit notes (matched by Xero ContactID, or a biz-e note's ``contact_id``) taken off. ``total`` is a 2-dp float, as this
         has always returned; ``invoiced_inc_gst`` keeps the old figure (Xero totals, every currency)."""
         from app.features.crm.models.xero_contact import XeroContact
         from app.features.crm.services.sales_sources import RevenueTotal

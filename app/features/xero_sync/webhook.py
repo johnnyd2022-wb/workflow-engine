@@ -63,7 +63,7 @@ def _enqueue(db: Session, tenants: set[str], digest: str) -> None:
     db.execute(text("SET LOCAL lock_timeout = '500ms'"))
     db.execute(text("SET LOCAL statement_timeout = '2s'"))
     # One signed delivery may span multiple customers. Only resolve connected organisation
-    # IDs here. Neither a session nor an event-supplied Biz-E ID can select the destination.
+    # IDs here. Neither a session nor an event-supplied biz-e ID can select the destination.
     with unscoped():
         orgs = (
             db.query(XeroTenant.org_id)

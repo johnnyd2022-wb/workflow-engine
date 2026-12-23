@@ -92,7 +92,7 @@ belongs to), `context/audiences.md`, `context/offers-pricing.md`.
    **spam-ish** (leave alone).
 4. Calibrate voice from `in:sent` and from our earlier messages in each thread.
 5. Draft replies for every needs-reply thread: answer what was asked, one clear next
-   step, correct brand register (Whistlebird vs Biz-E — never blurred).
+   step, correct brand register (Whistlebird vs biz-e — never blurred).
 6. Produce the triage report; list what is awaiting-them with dates so the **Sales
    Manager** can chase if it goes stale.
 7. Hand pipeline-relevant updates to **CRM Updater**.
@@ -162,7 +162,7 @@ characters, lead with the number that matters:
 ## Examples
 
 - Monday catch-up: 31 inbox threads → 6 reply drafts (2 stockist reorders, 1 tasting
-  request, 2 supplier questions, 1 Biz-E enquiry), 3 flagged for founder decisions,
+  request, 2 supplier questions, 1 biz-e enquiry), 3 flagged for founder decisions,
   rest FYI. CRM Updater gets the 2 reorders and the enquiry.
 - A store asks "can we get another case before Friday?" → draft confirms the case,
   `[CONFIRM: delivery day]` placeholder, one-line thanks in the founder's usual sign-off.

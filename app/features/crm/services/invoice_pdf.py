@@ -1,4 +1,4 @@
-"""The PDF of a Biz-E invoice or credit note, drawn in Biz-E with reportlab (SALES-NX-PRINT).
+"""The PDF of a biz-e invoice or credit note, drawn in biz-e with reportlab (SALES-NX-PRINT).
 
 Laid out like a Xero invoice (founder decision 2): the title top left and the logo top right; the
 customer's billing details on the left and the business's name, address and GST number on the right;

@@ -1,4 +1,4 @@
-# Biz-E navigation and page loading: how it works and why
+# biz-e navigation and page loading: how it works and why
 
 From the UX overhaul of October 2026. Code comments refer to its item IDs (`1.3`, `2.2`), so the
 ones they need are explained here. The audit, the work plan and what is still open are on the WB

@@ -16,10 +16,10 @@ MAX_LIMIT = 20
 DESCRIPTION = (
     f"Start here. Search with a query up to {MAX_QUERY_LENGTH} characters and a limit from 1 to {MAX_LIMIT} "
     f"per result group (default {DEFAULT_LIMIT}). Optional filters: kind (concepts, operations or all, "
-    f"default all) and domain (up to {MAX_DOMAIN_LENGTH} characters). Search Biz-E's business knowledge "
+    f"default all) and domain (up to {MAX_DOMAIN_LENGTH} characters). Search biz-e's business knowledge "
     "and the read-only operations you can run for this person. An empty query returns the overview and "
     "full topic list. Then call docs for a topic or operation, then execute. Use operations marked "
-    "kind=calculation for Biz-E's authoritative figures."
+    "kind=calculation for biz-e's authoritative figures."
 )
 
 INPUT = schema(

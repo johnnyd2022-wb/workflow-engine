@@ -3,7 +3,7 @@
 CRM is feature-flagged; the E2E boot runs with crm_enabled on (local.ini), so these run
 rather than skip — a flag regression surfaces here as a failure, not silent absence.
 
-Customers mostly arrive from Xero sync; adding one in Biz-E and sending it to Xero is driven
+Customers mostly arrive from Xero sync; adding one in biz-e and sending it to Xero is driven
 against a faked Xero in test_crm_contact_sync_ui.py, which a live-server test cannot fake. What matters and is reliably testable: the Xero OAuth
 entry degrades safely when unconfigured (it must never 500 or leak), the CRM API is
 auth-gated, and CRM data is org-scoped like everything else.
@@ -249,7 +249,7 @@ def test_xero_callback_rejects_mismatched_oauth_state(logged_in_page):
 
 def test_invoice_actions_404_cleanly_for_unknown_invoice(logged_in_page):
     """PDF/view-url against an invoice id that doesn't exist in this org must return a clean
-    404 with a JSON error body, never a bare 500 (sales-without-xero AC9). (Authorise was removed on 2026-12-08: Biz-E
+    404 with a JSON error body, never a bare 500 (sales-without-xero AC9). (Authorise was removed on 2026-12-08: biz-e
     never authorises invoices, so that route is a 404/405 now.)"""
     fake_id = str(uuid.uuid4())
 

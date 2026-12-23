@@ -1,4 +1,4 @@
-"""One customer history when a business that sold through Biz-E connects Xero (SALES-NX-IDENTITY)."""
+"""One customer history when a business that sold through biz-e connects Xero (SALES-NX-IDENTITY)."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ def xero(db, shop, monkeypatch):
 
 @pytest.fixture
 def linked_up(db, shop, xero):
-    """Corner Store sold through Biz-E. Xero, now connected, has the same shop with a sale of its own."""
+    """Corner Store sold through biz-e. Xero, now connected, has the same shop with a sale of its own."""
     shop.contact.email_address = "hello@corner.example"
     shop.contact.sync_to_xero = False
     db.add(CRMNote(org_id=shop.org_id, contact_id=shop.contact.id, content="Likes the pink one"))
@@ -602,7 +602,7 @@ def test_the_review_compares_only_customers_that_share_a_detail(db, shop, xero, 
     assert len(calls) == 1
 
 
-# --- customers billed for a Biz-E plan ----------------------------------------------------------
+# --- customers billed for a biz-e plan ----------------------------------------------------------
 
 
 @pytest.fixture
@@ -640,7 +640,7 @@ def test_a_billed_contact_keeps_its_customer_through_link_and_undo(db, shop, lin
     other = billed(None)
     assert _link(shop, linked_up.customer_id, linked_up.copy_id).status_code == 200
     assert _billed_as(db, org_id) == linked_up.customer_id
-    # A plan invoice made since the link belongs to the billed customer; another Biz-E invoice doesn't.
+    # A plan invoice made since the link belongs to the billed customer; another biz-e invoice doesn't.
     body = {
         "invoice_date": sales_today().isoformat(),
         "line_items": [{"description": "Plan", "quantity": "1", "unit_amount": "10"}],

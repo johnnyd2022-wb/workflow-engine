@@ -1,7 +1,7 @@
-"""Sales contacts created in Biz-E and sent to Xero (app/features/crm/services/contact_service.py).
+"""Sales contacts created in biz-e and sent to Xero (app/features/crm/services/contact_service.py).
 
 Xero itself is faked at the XeroAPIClient boundary: `FakeXero` records every create and update
-and can be told to fail, so each test says exactly what Biz-E sent and what it did with the
+and can be told to fail, so each test says exactly what biz-e sent and what it did with the
 answer. The database is real.
 """
 
@@ -120,7 +120,7 @@ def _events(db, org_id, event_type):
     return db.query(EntityEvent).filter(EntityEvent.org_id == org_id, EntityEvent.event_type == event_type).all()
 
 
-# ─── Creating in Biz-E ──────────────────────────────────────────────────────
+# ─── Creating in biz-e ──────────────────────────────────────────────────────
 
 
 def test_a_contact_created_in_bize_stays_local_while_sync_is_off(db, org, xero):
@@ -227,7 +227,7 @@ def test_a_failed_send_keeps_the_edit_the_pull_leaves_it_alone_and_retry_sends_i
     assert XeroSyncService(db).full_sync(org.id, triggered_by="test").success
     db.refresh(contact)
     assert contact.phone_number == "04 555 0999"
-    assert contact.account_number == "HS-1"  # fields Biz-E does not edit still follow Xero
+    assert contact.account_number == "HS-1"  # fields biz-e does not edit still follow Xero
 
     xero.fail_with = None
     contact, state = service.retry(org.id, contact.id)

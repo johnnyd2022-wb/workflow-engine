@@ -240,7 +240,7 @@
       if (x.state === 'not_connected') {
         box.appendChild(el('p', 'cost-muted', 'Xero isn’t connected, so there’s nothing to compare with. Everything above works without it.'));
       } else if (x.state === 'needs_reconnect') {
-        box.appendChild(el('p', 'cost-muted', 'Reconnect Xero to let Biz-E read its profit and loss report.'));
+        box.appendChild(el('p', 'cost-muted', 'Reconnect Xero to let biz-e read its profit and loss report.'));
       } else if (x.state === 'same_day') {
         box.appendChild(el('p', 'cost-muted', 'These two snapshots are on the same day. Pick snapshots on different days to compare with Xero.'));
       } else if (x.state === 'failed') {
@@ -248,7 +248,7 @@
       } else if (b.tie_out) {
         var t = b.tie_out;
         box.appendChild(el('h4', '', 'Against Xero’s stock accounts'));
-        box.appendChild(kv([['Xero stock accounts', $(t.xero_stock_total)], ['Recorded as stock in Biz-E', $(t.recorded)],
+        box.appendChild(kv([['Xero stock accounts', $(t.xero_stock_total)], ['Recorded as stock in biz-e', $(t.recorded)],
           ['Not recorded as stock', $(t.difference), true]]));
         var list = el('ul', 'co-bridge__lines');
         t.not_recorded.forEach(function (n) {
@@ -269,7 +269,7 @@
       var duty = b.duty || {};
       if (duty.xero_total != null) {
         box.appendChild(kv([['Xero excise duty', $(duty.xero_total)],
-          ['Duty Biz-E worked out', duty.tracked ? (duty.computed != null ? $(duty.computed) : 'Not available') : 'Not tracked']]));
+          ['Duty biz-e worked out', duty.tracked ? (duty.computed != null ? $(duty.computed) : 'Not available') : 'Not tracked']]));
       }
       if (b.overhead && b.overhead.xero_total != null) box.appendChild(kv([['Xero overhead direct costs (not changed)', $(b.overhead.xero_total)]]));
     }

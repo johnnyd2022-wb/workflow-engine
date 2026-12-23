@@ -43,7 +43,7 @@
     if (!plan.configured) {
       chipEl.className = 'wine-chip wine-chip--missing';
       chipEl.textContent = 'Not set';
-      body.append(el('p', { className: 'wine-note', text: 'Tell Biz-E whether you run a registered plan or the small winemaker exemption, so it can track the right things.' }));
+      body.append(el('p', { className: 'wine-note', text: 'Tell biz-e whether you run a registered plan or the small winemaker exemption, so it can track the right things.' }));
       if (root.dataset.canManage === '1') body.append(el('button', { type: 'button', className: 'workspace-button', 'data-open-plan': '', text: 'Add plan details' }));
       return;
     }

@@ -62,7 +62,7 @@ operations:
     description: >-
       Starting from any lot (raw, intermediate or finished), every lot it was made from, the steps in between
       and the supplier and batch of each raw material. Use it to answer where an ingredient came from. The
-      walk is computed by Biz-E over the recorded batches, so quote it rather than inferring from names.
+      walk is computed by biz-e over the recorded batches, so quote it rather than inferring from names.
     parameters:
       - name: inventory_item_id
         in: path
@@ -181,7 +181,7 @@ operations:
     description: >-
       The whole graph around one lot: the source materials, the production steps and, where sales are
       connected, the invoices and customers the lot reached. The authoritative answer to who bought a
-      given batch. Biz-E builds the graph, so read it rather than reconstructing it.
+      given batch. biz-e builds the graph, so read it rather than reconstructing it.
     parameters:
       - name: inventory_item_id
         in: path
@@ -234,7 +234,7 @@ operations:
                 expiry_date: {type: [string, "null"]}
                 sale_date: {type: [string, "null"], description: "A sale node's invoice date."}
                 invoice_status: {type: [string, "null"], description: "A sale node's Xero invoice status."}
-                customer_id: {type: [string, "null"], description: "A sale node's customer (the Xero contact's id in Biz-E)."}
+                customer_id: {type: [string, "null"], description: "A sale node's customer (the Xero contact's id in biz-e)."}
                 presold:
                   type: [boolean, "null"]
                   description: True when the sale line was filled from a batch made after the invoice.

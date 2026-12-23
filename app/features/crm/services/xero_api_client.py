@@ -270,7 +270,7 @@ class XeroAPIClient:
         return contacts
 
     def create_contact(self, fields: dict, *, idempotency_key: str | None = None):
-        """Create a contact in Xero from Biz-E fields (see _contact_model) and return Xero's copy.
+        """Create a contact in Xero from biz-e fields (see _contact_model) and return Xero's copy.
 
         The idempotency key makes a retried create (after a lost response) return the first
         contact instead of making a second one."""
@@ -286,10 +286,10 @@ class XeroAPIClient:
         return _first_contact(result)
 
     def update_contact(self, contact_xero_id: str, fields: dict):
-        """Send changed Biz-E fields to an existing Xero contact and return Xero's copy.
+        """Send changed biz-e fields to an existing Xero contact and return Xero's copy.
 
-        Only the fields given are sent, so Xero keeps anything Biz-E does not hold (other phone
-        types, tax settings). Addresses go as both types Biz-E holds, every part included, so a
+        Only the fields given are sent, so Xero keeps anything biz-e does not hold (other phone
+        types, tax settings). Addresses go as both types biz-e holds, every part included, so a
         changed postal address cannot blank the street one."""
         from xero_python.accounting import AccountingApi
         from xero_python.accounting.models import Contacts
@@ -504,8 +504,8 @@ class XeroAPIClient:
     ):
         """Create a DRAFT ACCREC invoice in Xero and return the created invoice model.
 
-        Always DRAFT: Biz-E never approves an invoice; that is done in Xero (founder, 2026-12-08).
-        ``request_token`` (the Biz-E request's ``receipt_token()``) makes Xero's idempotency key the
+        Always DRAFT: biz-e never approves an invoice; that is done in Xero (founder, 2026-12-08).
+        ``request_token`` (the biz-e request's ``receipt_token()``) makes Xero's idempotency key the
         same on a retry of that request, so Xero returns the invoice it already made, not a second.
         """
         from xero_python.accounting import AccountingApi

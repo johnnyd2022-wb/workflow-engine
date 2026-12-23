@@ -1,6 +1,6 @@
-"""Invoices issued in Biz-E (spec .agents/specs/sales_without_xero.md, SALES-NX-INVOICES).
+"""Invoices issued in biz-e (spec .agents/specs/sales_without_xero.md, SALES-NX-INVOICES).
 
-A Biz-E invoice is a ``xero_invoices`` row with ``source = 'bize'`` and the permanent sale key
+A biz-e invoice is a ``xero_invoices`` row with ``source = 'bize'`` and the permanent sale key
 ``'bize:<id>'``, so every Sales report, FIFO match, return and recall reads it exactly as it reads an
 invoice synced from Xero. This module is its lifecycle (founder decisions, 2026-12-16):
 
@@ -9,9 +9,9 @@ invoice synced from Xero. This module is its lifecycle (founder decisions, 2026-
     delete              void (unpaid) --> VOIDED
 
 Approving numbers the invoice and takes its stock through the same
-``SalesTraceabilityService._reconcile_invoice`` a synced Xero invoice goes through. Biz-E invoices are
+``SalesTraceabilityService._reconcile_invoice`` a synced Xero invoice goes through. biz-e invoices are
 never sent to Xero, and nothing here ever builds a Xero API client (decision 1). Paid is marked by
-hand: Biz-E is not accounting software (decision 4). Each line has GST (15%) or none (decision 2).
+hand: biz-e is not accounting software (decision 4). Each line has GST (15%) or none (decision 2).
 
 Still assumptions: F2 numbering (prefix, padding, start: see ``models/sales_invoice.py``), F3 non-GST
 orgs supported, F10 GST rounded per line.
@@ -99,10 +99,10 @@ def sale_key(row_id: UUID) -> str:
 
 
 def issues_in_bize(db: Session, org_id: UUID) -> bool:
-    """Whether "New invoice" makes a Biz-E invoice for this org (founder decision 9).
+    """Whether "New invoice" makes a biz-e invoice for this org (founder decision 9).
 
-    The org's choice in Sales settings, else Xero while connected and Biz-E otherwise. The rules are
-    in ``invoice_routing``. Biz-E invoices are never sent to Xero either way.
+    The org's choice in Sales settings, else Xero while connected and biz-e otherwise. The rules are
+    in ``invoice_routing``. biz-e invoices are never sent to Xero either way.
     """
     from app.features.crm.services.invoice_routing import BIZE, effective_destination
 
@@ -859,7 +859,7 @@ class BizeInvoiceService:
         return invoice
 
     def mark_paid(self, org_id: UUID, invoice_id: UUID, data: dict, actor_id: UUID | None) -> XeroInvoice:
-        """Mark an approved invoice paid in full, by hand (decision 4: no bank feeds; Biz-E is not
+        """Mark an approved invoice paid in full, by hand (decision 4: no bank feeds; biz-e is not
         accounting software). The caller must confirm; after this the invoice is read-only."""
         if data.get("confirm") is not True:
             raise InvoiceError("Confirm that this invoice has been paid in full")

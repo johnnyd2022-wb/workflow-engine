@@ -1,4 +1,4 @@
-"""HUB-STORIES: Biz-e writes, the featured business approves (spec AC25-AC27, AC38, AC41, A7, A26)."""
+"""HUB-STORIES: biz-e writes, the featured business approves (spec AC25-AC27, AC38, AC41, A7, A26)."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""A sale in both Xero and Biz-E, in the browser (SALES-NX-OVERLAP). Xero is scripted."""
+"""A sale in both Xero and biz-e, in the browser (SALES-NX-OVERLAP). Xero is scripted."""
 
 from __future__ import annotations
 
@@ -30,12 +30,12 @@ def user(db, staff):
     return staff
 
 
-NOTICE = "1 Xero sale ($34.50) may already be in Biz-E, so it isn’t counted yet."
+NOTICE = "1 Xero sale ($34.50) may already be in biz-e, so it isn’t counted yet."
 
 
 @pytest.fixture
 def both(db, org, monkeypatch):
-    """Corner Store's $34.50 sale, issued in Biz-E and then synced from Xero under another number."""
+    """Corner Store's $34.50 sale, issued in biz-e and then synced from Xero under another number."""
     fake = ScriptedXero().install(monkeypatch)
     remote = remote_contact("Corner Store", email_address="hello@corner.example")
     fake.contacts.append(remote)

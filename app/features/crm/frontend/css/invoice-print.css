@@ -1,4 +1,4 @@
-/* A Biz-E invoice, printable on A4 (SALES-NX-PRINT). Laid out like a Xero invoice: title and logo
+/* A biz-e invoice, printable on A4 (SALES-NX-PRINT). Laid out like a Xero invoice: title and logo
    on top, the customer on the left, the business on the right, then the facts, lines and totals. */
 @page { size: A4; margin: 16mm; }
 

@@ -78,7 +78,7 @@ def test_moving_is_reviewed_and_the_date_can_be_changed(move, sales_page, db, mo
     page = sales_page
     page.goto(move.back)
     expect(page.get_by_role("heading", name="Move to another Xero organisation?")).to_be_visible()
-    expect(page.locator(".xs-page")).to_contain_text("1 sale and 1 customer from First Books stay in Biz-E")
+    expect(page.locator(".xs-page")).to_contain_text("1 sale and 1 customer from First Books stay in biz-e")
     start = page.get_by_label("Count sales from Second Books dated from")
     expect(start).to_have_value((sales_today() - timedelta(days=9)).isoformat())
 

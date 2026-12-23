@@ -1,6 +1,6 @@
 """Invoice items (spec sales_without_xero, founder decision 5, SALES-NX-ITEMS).
 
-What an org sells on its Biz-E invoices, set up once under Sales settings: an item code, a
+What an org sells on its biz-e invoices, set up once under Sales settings: an item code, a
 description, a unit price (GST exclusive), GST or not, and optionally the product it is. A new
 invoice line picked from an item is pre-filled from it (``bize_invoices._parse_lines``); the line
 keeps its own copy, so changing an item never changes an invoice already written.
@@ -102,7 +102,7 @@ class InvoiceItemService:
         return item
 
     def _usage(self, org_id: UUID, item_ids: list[UUID] | None = None) -> dict[UUID, int]:
-        """How many invoices each item is on (any status, Biz-E lines only can name an item)."""
+        """How many invoices each item is on (any status, biz-e lines only can name an item)."""
         query = self.db.query(
             XeroInvoiceLineItem.invoice_item_id, func.count(func.distinct(XeroInvoiceLineItem.invoice_id))
         ).filter(XeroInvoiceLineItem.org_id == org_id, XeroInvoiceLineItem.invoice_item_id.isnot(None))

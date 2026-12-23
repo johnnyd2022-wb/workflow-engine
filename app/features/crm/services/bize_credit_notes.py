@@ -1,7 +1,7 @@
-"""Credit notes issued in Biz-E against Biz-E invoices (spec .agents/specs/sales_without_xero.md,
+"""Credit notes issued in biz-e against biz-e invoices (spec .agents/specs/sales_without_xero.md,
 "Credit notes", SALES-NX-CREDITS, AC13).
 
-A Biz-E credit note is a ``xero_credit_notes`` row with ``source = 'bize'`` and the permanent key
+A biz-e credit note is a ``xero_credit_notes`` row with ``source = 'bize'`` and the permanent key
 ``'bize:<id>'``, so it reaches every Sales figure through the path a Xero credit note already takes:
 
 * money: ``raw_fields`` carries the same ``sub_total`` / ``total_tax`` / per-line snapshot the Xero sync
@@ -19,7 +19,7 @@ Lifecycle::
 
 Approving numbers it from its own gapless sequence (``CN-0001``, F2) and needs
 ``sales.invoice.approve``, as approving an invoice does (decision 7). The credit allowed on an invoice
-is its total less the credit notes already approved against it (G7, 400). Biz-E credit notes are never
+is its total less the credit notes already approved against it (G7, 400). biz-e credit notes are never
 sent to Xero, and the Xero sync never reads or writes them (decision 1).
 """
 
@@ -74,7 +74,7 @@ CREDIT_TYPE = "ACCRECCREDIT"  # Xero's type for a sales credit note; kept in raw
 
 
 def credited_total(db: Session, org_id: UUID, invoice_id: UUID) -> Decimal:
-    """GST-inclusive total of the approved Biz-E credit notes against one invoice."""
+    """GST-inclusive total of the approved biz-e credit notes against one invoice."""
     total = (
         db.query(func.coalesce(func.sum(XeroCreditNote.total), 0))
         .filter(
@@ -104,7 +104,7 @@ def has_active_credit(db: Session, org_id: UUID, invoice_id: UUID) -> bool:
 
 def refresh_amount_due(db: Session, invoice: XeroInvoice) -> None:
     """An approved, unpaid invoice is owed its total less what was paid and credited. A paid one is
-    settled (decision 4): a credit on it is a refund made outside Biz-E, and it stays at nothing due."""
+    settled (decision 4): a credit on it is a refund made outside biz-e, and it stays at nothing due."""
     if invoice.status != "AUTHORISED":
         return
     paid = Decimal(str(invoice.amount_paid or 0))

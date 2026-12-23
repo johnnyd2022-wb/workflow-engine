@@ -1,4 +1,4 @@
-"""Invoices issued in Biz-E, with no Xero (spec .agents/specs/sales_without_xero.md, SALES-NX-INVOICES).
+"""Invoices issued in biz-e, with no Xero (spec .agents/specs/sales_without_xero.md, SALES-NX-INVOICES).
 
 ACs 1-7, 9, 10, 14, 16 plus the sync guards. Every request goes through the real routes and access
 policy; stock moves through the real FIFO path. A Xero API client is never built here: any attempt
@@ -93,7 +93,7 @@ def xero_calls(monkeypatch):
 
 @pytest.fixture
 def shop(db, flask_app, xero_calls):  # noqa: F811
-    """An org with no Xero tenant: a Biz-E customer, two batches of gin, the gin's mapping, invoice
+    """An org with no Xero tenant: a biz-e customer, two batches of gin, the gin's mapping, invoice
     details set up, and a signed-in admin."""
     org = OrganisationFactory()
     db.commit()
@@ -341,7 +341,7 @@ def test_ac3_every_sales_report_counts_an_approved_biz_e_invoice_and_no_draft_or
     lines, unmapped = sales_sources.sale_lines(db, shop.org.id, today.replace(day=1), today + timedelta(days=1))
     assert unmapped == []
     assert [(sl.source, sl.reference, sl.units, sl.revenue) for sl in lines] == [("bize", "BZ-0001", D("2"), D("100"))]
-    assert [s.label for s in sales_sources.connected_sources(db, shop.org.id)] == ["Biz-E"]
+    assert [s.label for s in sales_sources.connected_sources(db, shop.org.id)] == ["biz-e"]
 
     _, customers = scope_for(db, shop.org.id, shop.lots[0].id)
     assert [(c["customer_name"], c["quantity"], c["invoices"]) for c in customers] == [
@@ -481,7 +481,7 @@ def test_ac6_concurrent_approvals_never_share_a_number_and_a_void_keeps_its_numb
     resp = shop.client.post(f"/api/crm/invoices/{after['id']}/approve").get_json()["invoice"]
     assert resp["invoice_number"] == "BZ-0004", "a voided number is never given again"
 
-    # The database refuses a second Biz-E invoice with a number already used in the org.
+    # The database refuses a second biz-e invoice with a number already used in the org.
     db.expire_all()
     dup_id = uuid4()
     db.add(
@@ -720,7 +720,7 @@ def test_a_product_on_a_biz_e_line_cannot_be_deleted_and_matching_uses_the_line_
 
 
 def test_pdf_and_view_of_a_biz_e_invoice_are_made_in_biz_e_without_calling_xero(shop, xero_calls):
-    # SALES-NX-PRINT: Biz-E draws the PDF and serves the print page; Xero is never asked.
+    # SALES-NX-PRINT: biz-e draws the PDF and serves the print page; Xero is never asked.
     invoice = _draft(shop)
     pdf = shop.client.get(f"/api/crm/invoices/{invoice['id']}/pdf")
     assert pdf.status_code == 200 and pdf.data[:5] == b"%PDF-"

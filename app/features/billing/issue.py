@@ -1,7 +1,7 @@
 """Make each customer's invoice from its plan when the period starts (BILLING-INVOICES; Johnny, 2026-12-23).
 
 Runs hourly in the background worker and by hand (``workflow issue-customer-invoices``). For a customer, one
-transaction makes the invoice in Biz-E's own organisation, numbers it, records the period and moves the next
+transaction makes the invoice in biz-e's own organisation, numbers it, records the period and moves the next
 date on: a crash leaves all of it or none, and ``org_billing_invoices``' key refuses a second invoice for a
 period. Invoices are for the period ahead. A run that was missed is caught up, one invoice for each period.
 
@@ -45,14 +45,14 @@ def next_period(start: date, period: str, billing_day: int) -> date:
 
 
 def due_date(issued: date, due_days: int | None) -> date:
-    """Biz-E's own invoice terms, else the 20th of the following month."""
+    """biz-e's own invoice terms, else the 20th of the following month."""
     if due_days is not None:
         return issued + timedelta(days=due_days)
     return next_period(issued, "month", 20)
 
 
 def _contact(db: Session, issuer: UUID, org: Organisation, row: OrgBilling):
-    """The customer as a contact in Biz-E's organisation, named and addressed as it is now."""
+    """The customer as a contact in biz-e's organisation, named and addressed as it is now."""
     from app.core.db.models.user import User, UserRole
     from app.features.crm.models.xero_contact import XeroContact
 

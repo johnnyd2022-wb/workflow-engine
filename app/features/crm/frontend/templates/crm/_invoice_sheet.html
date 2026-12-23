@@ -1,4 +1,4 @@
-{#- The Biz-E invoice sheet (SALES-NX-INVOICE-UI), a bottom sheet: see, write, approve, mark paid, void or
+{#- The biz-e invoice sheet (SALES-NX-INVOICE-UI), a bottom sheet: see, write, approve, mark paid, void or
     delete an invoice. Component and window events: js/invoice-sheet.js. Include it once per page, with
     xero_connected set; `invoice_customer_id` on a customer's own page. One root element. -#}
 <div x-data="crmInvoiceSheet()" data-invoice-sheet
@@ -148,7 +148,7 @@
             {% if xero_connected %}
             <fieldset class="iv-block iv-where" x-show="asksWhere" data-invoice-where>
               <legend class="iv-label">Where should this invoice be issued?</legend>
-              <label class="iv-choice"><input type="radio" name="iv-where" value="bize" x-model="where"><span><strong>Biz-E</strong><small>Approve, print and send it from here. It isn’t copied to Xero.</small></span></label>
+              <label class="iv-choice"><input type="radio" name="iv-where" value="bize" x-model="where"><span><strong>biz-e</strong><small>Approve, print and send it from here. It isn’t copied to Xero.</small></span></label>
               <label class="iv-choice"><input type="radio" name="iv-where" value="xero" x-model="where"><span><strong>Xero</strong><small>Saved to Xero as a draft, for you to approve there.</small></span></label>
             </fieldset>
             <p class="iv-hint" x-show="isXero && !asksWhere">Your invoices are issued in Xero. Choose a customer, then fill in the invoice.</p>

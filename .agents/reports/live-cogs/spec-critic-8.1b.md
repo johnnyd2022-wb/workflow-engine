@@ -94,7 +94,7 @@ Build-readiness grade: not ready. I found seven high-impact and six medium-impac
 
    Spec: [1151–1158](</home/johnny/wt-live-cogs-xero/.agents/specs/live-cogs.md:1151>).
 
-   Accounts and documents are unique only per Biz-E org. The current OAuth model can retain multiple `XeroTenant` rows, while purchase cursor/settings are per Biz-E org. Selecting a different Xero organisation can mix account codes and reuse the old cursor.
+   Accounts and documents are unique only per biz-e org. The current OAuth model can retain multiple `XeroTenant` rows, while purchase cursor/settings are per biz-e org. Selecting a different Xero organisation can mix account codes and reuse the old cursor.
 
    **Fix:** Store `xero_tenant_id` on Xero accounts and purchase documents, include it in source uniqueness, and store which tenant owns `purchases_cursor`. On tenant change, reset that cursor without discarding old purchase facts. Add a tenant-switch AC.
 

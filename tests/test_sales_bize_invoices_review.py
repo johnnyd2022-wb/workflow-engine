@@ -2,9 +2,9 @@
 
 1. A void or a stock-changing edit never puts back stock a customer return already put back.
 2. Manual batch assignment only takes stock for an active sale, under the org's sync lock.
-3. A Biz-E line with no product is revenue only: never matched to stock or a product by its text.
+3. A biz-e line with no product is revenue only: never matched to stock or a product by its text.
 4. An Idempotency-Key replays only for the same invoice (or customer) it was first used on.
-5. An org that disconnected Xero issues invoices in Biz-E.
+5. An org that disconnected Xero issues invoices in biz-e.
 7. A line or invoice too large to store is a 400 that names it, not a database error.
 Then the re-review (1b, 2b) at the end of the file.
 """
