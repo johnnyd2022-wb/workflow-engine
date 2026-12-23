@@ -7,7 +7,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "google_second_factor_001"
-down_revision = "billing_001"
+down_revision = "demo_organisations_001"
 branch_labels = None
 depends_on = None
 

@@ -7,7 +7,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "demo_organisations_001"
-down_revision = "billing_001"
+down_revision = "sales_nx_report_units_001"
 branch_labels = None
 depends_on = None
 

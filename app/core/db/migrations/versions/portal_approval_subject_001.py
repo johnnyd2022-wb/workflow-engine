@@ -8,7 +8,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "portal_approval_subject_001"
-down_revision = "billing_001"
+down_revision = "contract_goods_owner_001"
 branch_labels = None
 depends_on = None
 

@@ -6,14 +6,14 @@ Written-off stock keeps its site, so each site needs its own place to hold it. P
 Downgrade refuses, rather than moving anything, while an organisation has a kind at two sites.
 
 Revision ID: stocktake_site_places_001
-Revises: billing_001
+Revises: portal_approval_subject_001
 """
 
 from alembic import op
 from sqlalchemy import text
 
 revision = "stocktake_site_places_001"
-down_revision = "billing_001"
+down_revision = "portal_approval_subject_001"
 branch_labels = None
 depends_on = None
 

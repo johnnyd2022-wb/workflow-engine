@@ -9,7 +9,7 @@ commit. Reversible and additive: triggers only, no data touched. Both directions
 from alembic import op
 
 revision = "sales_nx_report_units_001"
-down_revision = "sales_nx_connect_001"
+down_revision = "sales_nx_onboard_001"
 branch_labels = None
 depends_on = None
 

@@ -6,7 +6,7 @@ lines it counts and which a person dismissed by cancelling it. No existing row c
 as planning_demand_sources_001 does, so it never loses where a planned batch came from.
 
 Revision ID: planning_sales_demand_001
-Revises: billing_001
+Revises: google_second_factor_001
 """
 
 import sqlalchemy as sa
@@ -15,7 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.dialects import postgresql
 
 revision = "planning_sales_demand_001"
-down_revision = "billing_001"
+down_revision = "google_second_factor_001"
 branch_labels = None
 depends_on = None
 
