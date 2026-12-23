@@ -19,7 +19,11 @@ from app.features.contract_manufacturing.services.orders import (
     text_value,
 )
 from app.features.contract_manufacturing.services.portal_auth import audit
-from app.features.contract_manufacturing.services.portal_progress import derived_progress
+from app.features.contract_manufacturing.services.portal_progress import (
+    derived_progress,
+    live_selection,
+    with_live_milestones,
+)
 
 UNAVAILABLE = {"available": False, "reason": "Not shared yet"}
 MAX_DOCUMENT_BYTES = 5 * 1024 * 1024
@@ -94,12 +98,17 @@ def publish_order(db, org_id, actor_id, order_id, data):
             "document_ids",
             "bottling_dates",
             "share_ready_dates",
+            "live_milestones",
+            "share_materials",
         },
     )
     order = ContractOrderService(db, org_id).order(order_id, lock=True, with_batches=True)
     share_ready = data.get("share_ready_dates", True)
     if not isinstance(share_ready, bool):
         raise OrderError("share_ready_dates must be true or false")
+    share_materials = data.get("share_materials", False)
+    if not isinstance(share_materials, bool):
+        raise OrderError("share_materials must be true or false")
     timing = {
         "available": False,
         "planned_ready_date": None,
@@ -146,6 +155,8 @@ def publish_order(db, org_id, actor_id, order_id, data):
             "selection": [],
         }
     )
+    # Only what to show is stored: the customer's page reads where each one stands (shared_order).
+    progress_snapshot["live_selection"] = live_selection(order, data.get("live_milestones") or [])
     actual_abv = measurement(data.get("actual_abv"), "actual_abv")
     spec_abv = measurement(data.get("spec_abv"), "spec_abv")
     document_ids = data.get("document_ids", [])
@@ -228,7 +239,7 @@ def publish_order(db, org_id, actor_id, order_id, data):
             "qc_passed": None,
             "reason": "QC status has not been shared",
         },
-        "materials": copy.deepcopy(UNAVAILABLE),
+        "materials": {"available": True, "reason": None} if share_materials else copy.deepcopy(UNAVAILABLE),
         "yield": copy.deepcopy(UNAVAILABLE),
         "delivery": {
             "available": False,
@@ -257,6 +268,33 @@ def publish_order(db, org_id, actor_id, order_id, data):
     db.flush()
     audit(db, org_id, "order_published", row)
     return row
+
+
+def _with_live_facts(db, org_id, payloads):
+    """Published orders as the customer sees them, with what the producer chose to keep up to date.
+
+    Only the milestones and materials named in the publication are worked out, and only their label,
+    status and totals leave here."""
+    from app.features.contract_manufacturing.services import order_facts
+
+    shared = [publication_dto(payload) for payload in payloads]  # refuses a payload it doesn't recognise
+    chosen = {
+        identifier(result["order_id"], "order_id"): (payload["progress"], result)
+        for payload, result in zip(payloads, shared, strict=True)
+        if payload["progress"].get("live_selection") or result["materials"]["available"]
+    }
+    if not chosen:
+        return shared
+    facts = order_facts.facts_for(db, org_id, ContractOrderService(db, org_id).orders_by_id(list(chosen)))
+    for order_id, (published, result) in chosen.items():
+        found = facts.get(order_id)
+        if found is None:
+            continue
+        result["progress"] = with_live_milestones(result["progress"], published, found)
+        if result["materials"]["available"]:
+            items = order_facts.materials_dto(found)
+            result["materials"].update(items=items, reason=None if items else "No materials received yet")
+    return shared
 
 
 def publication_dto(payload):
@@ -309,6 +347,8 @@ def publication_dto(payload):
         if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
             raise OrderError("Published order is unavailable", 404)
         result[section][container] = [{key: copy.deepcopy(item.get(key)) for key in keys} for item in items]
+    result["progress"]["live_milestones"] = []  # filled in by _with_live_facts
+    result["materials"]["items"] = []
     # Pending approval/message integrations cannot expose arbitrary internal threads.
     result["waiting_on_you"].update(approvals=[], messages=[])
     return result
@@ -325,7 +365,7 @@ def shared_orders(db, principal):
     latest = {}
     for row in rows:
         latest.setdefault(row.order_id, row)
-    return [publication_dto(row.payload) for row in latest.values() if row.revoked_at is None]
+    return _with_live_facts(db, principal.org_id, [row.payload for row in latest.values() if row.revoked_at is None])
 
 
 def shared_order(db, principal, order_id):
@@ -343,7 +383,7 @@ def shared_order(db, principal, order_id):
         raise OrderError("Order not found", 404)
     from app.features.contract_manufacturing.services.portal_messages import messages_for_order
 
-    result = publication_dto(row.payload)
+    (result,) = _with_live_facts(db, principal.org_id, [row.payload])
     from app.features.contract_manufacturing.services.portal_reorders import reorder_for_order
 
     result["reorder_request"] = reorder_for_order(db, principal.org_id, principal.customer_id, row.order_id)

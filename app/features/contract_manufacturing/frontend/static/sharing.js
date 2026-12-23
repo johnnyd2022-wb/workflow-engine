@@ -19,10 +19,17 @@
         if (form.hasAttribute('data-publication')) {
           body.document_ids = data.getAll('document_ids');
           body.share_ready_dates = data.has('share_ready_dates');
-          body.shared_steps = [...form.querySelectorAll('[data-shared-step]')].filter((row) => row.querySelector('[name="shared_step_id"]').checked).map((row) => ({
+          body.shared_steps = [...form.querySelectorAll('[data-shared-step]:not([data-live-milestone])')].filter((row) => row.querySelector('[name="shared_step_id"]').checked).map((row) => ({
             execution_step_id: row.querySelector('[name="shared_step_id"]').value,
             label: row.querySelector('[name="shared_step_label"]').value,
           }));
+          body.live_milestones = [...form.querySelectorAll('[data-live-milestone]')].filter((row) => row.querySelector('[name="live_key"]').checked).map((row) => ({
+            key: row.dataset.liveMilestone,
+            label: row.querySelector('[name="live_label"]').value,
+          }));
+          body.share_materials = data.has('share_materials');
+          delete body.live_key;
+          delete body.live_label;
           delete body.shared_step_id;
           delete body.shared_step_label;
         }
