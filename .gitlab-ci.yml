@@ -36,8 +36,8 @@ stages:
 variables:
   # Pinned (not floating `pip install uv`) so every job resolves the lockfile the same
   # way and `uv audit` (preview-stage as of this pin) is guaranteed present. Bump
-  # deliberately, not via drift — see the uv-audit-migration workstream in
-  # .agents/plans/repo-modernisation-plan.md.
+  # deliberately, not via drift: `uv_audit` blocks, and this pin is what protects it from
+  # changes in a preview command.
   UV_VERSION: "0.11.29"
   # The pre-built CI image (ci/Dockerfile.ci): tools and locked dependencies the Python
   # jobs would otherwise install on every run. The tag is `scripts/ci_image_tag.py`'s hash
