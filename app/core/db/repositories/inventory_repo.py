@@ -1046,8 +1046,11 @@ class InventoryRepository:
         site_id: UUID | None = None,
         producer_owned_only: bool = False,
         non_empty_only: bool = False,
+        site_ids: frozenset[UUID] | None = None,
     ) -> list[InventoryItem]:
         """List inventory items for an organisation, optionally filtered by type or process.
+
+        ``site_ids`` keeps only lots at those sites; an empty set is no lots, not every lot.
 
         ``limit``/``cursor`` are opt-in keyset pagination: with no ``limit`` the full list
         is returned exactly as before. ``cursor`` is (created_at, id) of the last row a
@@ -1061,7 +1064,7 @@ class InventoryRepository:
         from sqlalchemy import tuple_ as _tuple
 
         query = self._inventory_list_query(
-            org_id, inventory_type, process_id, site_id, producer_owned_only, non_empty_only
+            org_id, inventory_type, process_id, site_id, producer_owned_only, non_empty_only, site_ids
         )
         if cursor is not None:
             query = query.filter(_tuple(InventoryItem.created_at, InventoryItem.id) < _tuple(cursor[0], cursor[1]))
@@ -1071,7 +1074,14 @@ class InventoryRepository:
         return query.all()
 
     def _inventory_list_query(
-        self, org_id, inventory_type, process_id, site_id, producer_owned_only=False, non_empty_only=False
+        self,
+        org_id,
+        inventory_type,
+        process_id,
+        site_id,
+        producer_owned_only=False,
+        non_empty_only=False,
+        site_ids=None,
     ):
         query = self.db.query(InventoryItem).filter(InventoryItem.org_id == org_id)
         if non_empty_only:
@@ -1080,6 +1090,8 @@ class InventoryRepository:
             query = query.filter(producer_stock_predicate())
         if site_id is not None:
             query = query.filter(InventoryItem.site_id == site_id)
+        if site_ids is not None:
+            query = query.filter(InventoryItem.site_id.in_(site_ids))
         if inventory_type:
             query = query.filter(InventoryItem.inventory_type == inventory_type)
         if process_id:
@@ -1095,9 +1107,11 @@ class InventoryRepository:
             )
         return query
 
-    def inventory_list_totals(self, org_id, inventory_type, process_id, site_id, *, non_empty_only):
+    def inventory_list_totals(self, org_id, inventory_type, process_id, site_id, *, non_empty_only, site_ids=None):
         rows = (
-            self._inventory_list_query(org_id, inventory_type, process_id, site_id, non_empty_only=non_empty_only)
+            self._inventory_list_query(
+                org_id, inventory_type, process_id, site_id, non_empty_only=non_empty_only, site_ids=site_ids
+            )
             .with_entities(InventoryItem.unit, func.sum(InventoryItem.quantity), func.count(InventoryItem.id))
             .group_by(InventoryItem.unit)
             .order_by(InventoryItem.unit)

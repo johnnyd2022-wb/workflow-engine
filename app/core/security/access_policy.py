@@ -29,6 +29,7 @@ from fnmatch import fnmatchcase
 from flask import current_app, g, jsonify, redirect, request, session
 
 from app.core.db.models.user import UserRole
+from app.core.security.staff_site_scope import SELECTED_PERMISSIONS, selected_scope
 from app.observability import get_logger
 
 logger = get_logger(__name__)
@@ -163,6 +164,14 @@ def _custom_role(user):
 
 
 def permissions_for(user) -> frozenset[str]:
+    held = _role_permissions(user)
+    scope = selected_scope()
+    if scope is not None and scope.user_id == getattr(user, "id", None):
+        return held & SELECTED_PERMISSIONS
+    return held
+
+
+def _role_permissions(user) -> frozenset[str]:
     if user is None:
         return frozenset()
     custom = _custom_role(user)

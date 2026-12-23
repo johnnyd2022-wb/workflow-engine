@@ -1,0 +1,220 @@
+"""What someone limited to some sites can see and do (S2S-SITES-STAFF): the stock at their own sites, nothing else.
+
+``SELECTED_SITE_ROLES_ACTIVE`` stays off in the code; these tests turn it on to prove what it would open."""
+
+# ruff: noqa: F811 -- re-exported pytest fixtures
+from uuid import UUID, uuid4
+
+import pytest
+
+from app.core.db.models.inventory_item import InventoryItem
+from app.core.db.models.lot_hold import LotHold
+from app.core.db.models.stock_location import StockLocation
+from app.core.db.models.user import User
+from app.core.security import staff_site_policy, staff_site_roles
+from app.core.security.staff_site_endpoint_registry import ENDPOINT_COVERAGE
+from app.core.services.lot_holds import place_hold
+from tests.factories import InventoryItemFactory, grant_multi_site
+from tests.test_compliant_routes import flask_app  # noqa: F401
+from tests.test_custom_roles import _login, org  # noqa: F401
+from tests.test_staff_site_roles import _person, _role, _sites
+
+PAGE = {"Accept": "text/html"}
+
+
+@pytest.fixture
+def switched_on(monkeypatch):
+    for module in (staff_site_policy, staff_site_roles):
+        monkeypatch.setattr(module, "SELECTED_SITE_ROLES_ACTIVE", True)
+
+
+@pytest.fixture
+def two_sites(org, db):
+    """Stock at two sites; the bond store's lots name things only the bond store should know."""
+    o, admin = org
+    shed, bond = _sites(db, o.id)
+    grant_multi_site(db, o.id)
+    o.multiple_sites_enabled = True
+    db.commit()
+    area = StockLocation(org_id=o.id, name="Cool room", site_id=shed.id)
+    db.add(area)
+    db.flush()
+    mine = InventoryItemFactory(
+        org_id=o.id,
+        site_id=shed.id,
+        location_id=area.id,
+        name="Juniper",
+        supplier="Hill Farm",
+        extra_data={"variable_inputs": [{"name": "Secret bond gin"}], "producing_process_name": "Secret recipe"},
+    )
+    theirs = InventoryItemFactory(org_id=o.id, site_id=bond.id, name="Secret bond gin")
+    db.commit()
+    yield o, admin, shed, bond, mine, theirs
+    db.rollback()
+    db.query(LotHold).filter(LotHold.org_id == o.id).delete(synchronize_session=False)
+    db.commit()
+
+
+def _staff(flask_app, admin, *sites, **role):
+    made = _role(admin, site_access_mode="selected", site_ids=[str(site.id) for site in sites], **role)
+    person, email = _person(admin, made["value"])
+    return _login(flask_app, email), person, made
+
+
+def test_the_release_gate_is_off():
+    """Johnny decides when a person can be limited to some sites. Change this with that decision."""
+    from app.core.security.staff_site_roles import SELECTED_SITE_ROLES_ACTIVE
+
+    assert SELECTED_SITE_ROLES_ACTIVE is False
+
+
+def test_they_see_the_stock_at_their_site_and_nothing_of_another(two_sites, db, flask_app, switched_on):
+    o, admin, shed, bond, mine, theirs = two_sites
+    place_hold(db, o.id, mine.id, "Broken seal", None)
+    db.commit()
+    staff, _, _ = _staff(flask_app, admin, shed)
+    body = staff.get("/api/core/inventory").get_json()
+    assert [line["id"] for line in body["inventory_items"]] == [str(mine.id)]
+    line = body["inventory_items"][0]
+    assert line["location_name"] == "Cool room" and line["supplier"] == "Hill Farm"
+    assert line["quality_hold"]["reason"] == "Broken seal"
+    assert body["total_count"] == 1
+    assert "Secret" not in staff.get("/api/core/inventory").get_data(as_text=True)
+    # The full list, for someone at every site, has both: the lot really does carry what was left out.
+    everything = admin.get("/api/core/inventory").get_data(as_text=True)
+    assert str(theirs.id) in everything and "Secret recipe" in everything
+
+
+@pytest.mark.parametrize("query", ["", "?view=compact", "?limit=1", "?type=raw_material"])
+def test_no_form_of_the_list_reaches_another_site(two_sites, flask_app, switched_on, query):
+    _o, admin, shed, _bond, mine, _theirs = two_sites
+    staff, _, _ = _staff(flask_app, admin, shed)
+    body = staff.get("/api/core/inventory" + query).get_json()
+    assert [line["id"] for line in body["inventory_items"]] == [str(mine.id)] and body["total_count"] == 1
+    assert not body.get("has_more")
+
+
+def test_asking_for_another_site_returns_nothing(two_sites, flask_app, switched_on):
+    _o, admin, shed, bond, _mine, _theirs = two_sites
+    staff, _, _ = _staff(flask_app, admin, shed)
+    for site_id in (bond.id, uuid4()):
+        body = staff.get(f"/api/core/inventory?site_id={site_id}").get_json()
+        assert body["inventory_items"] == [] and body["total_count"] == 0
+    assert staff.get(f"/api/core/inventory?process_id={uuid4()}").status_code == 400
+
+
+def test_pages_through_only_their_own_lots(two_sites, db, flask_app, switched_on):
+    o, admin, shed, bond, mine, _theirs = two_sites
+    for site in (bond, shed, bond, shed):
+        InventoryItemFactory(org_id=o.id, site_id=site.id, name="Later")
+    db.commit()
+    staff, _, _ = _staff(flask_app, admin, shed)
+    seen, cursor = [], ""
+    for _ in range(5):
+        body = staff.get("/api/core/inventory?limit=1" + cursor).get_json()
+        seen += [line["site_id"] for line in body["inventory_items"]]
+        if not body["has_more"]:
+            break
+        cursor = "&cursor=" + body["next_cursor"]
+    assert seen == [str(shed.id)] * 3
+
+
+def test_a_lot_with_no_site_is_at_nobodys_site(two_sites, db, flask_app, switched_on):
+    _o, admin, shed, _bond, mine, _theirs = two_sites
+    staff, _, _ = _staff(flask_app, admin, shed)
+    db.query(InventoryItem).filter(InventoryItem.id == mine.id).update({"site_id": None}, synchronize_session=False)
+    db.commit()
+    assert db.query(InventoryItem.site_id).filter(InventoryItem.id == mine.id).scalar() is None
+    assert staff.get("/api/core/inventory").get_json()["inventory_items"] == []
+
+
+def test_the_site_picker_names_only_their_sites(two_sites, flask_app, switched_on):
+    _o, admin, shed, bond, _mine, _theirs = two_sites
+    everyone = admin.get("/api/core/sites/choices").get_json()
+    assert {str(shed.id), str(bond.id)} <= {site["id"] for site in everyone["sites"]}
+    staff, _, _ = _staff(flask_app, admin, shed)
+    mine = staff.get("/api/core/sites/choices").get_json()
+    assert [site["id"] for site in mine["sites"]] == [str(shed.id)]
+    assert mine["default_id"] is None and bond.name not in str(mine)
+
+
+def test_every_page_leads_to_their_stock_and_the_page_offers_nothing_else(two_sites, flask_app, switched_on):
+    _o, admin, shed, bond, _mine, _theirs = two_sites
+    staff, _, _ = _staff(flask_app, admin, shed)
+    for path in ("/core/dashboard", "/core", "/core/people", "/core/settings"):
+        assert staff.get(path, headers=PAGE).location == "/core/inventory/view", path
+    # Anything that isn't a page being opened is refused, not answered with a page.
+    assert staff.get("/core/people", headers={"Accept": "*/*"}).status_code == 403
+    assert staff.get("/api/core/executions", headers=PAGE).status_code == 403
+    page = staff.get("/core/inventory/view", headers=PAGE).get_data(as_text=True)
+    assert "What is on hand at your sites." in page and bond.name not in page
+    for path in ("/core/inventory/live", "/core/notifications", "/core/settings", "/core/dashboard"):
+        assert f'href="{path}"' not in page, path
+        assert f'href="{path}"' in admin.get("/core/inventory/view", headers=PAGE).get_data(as_text=True), path
+    assert 'data-can-adjust="false"' in page and "live-sync.js" not in page
+
+
+def test_the_role_can_only_look_whatever_else_it_grants(two_sites, db, flask_app, switched_on):
+    _o, admin, shed, _bond, mine, _theirs = two_sites
+    staff, _, role = _staff(flask_app, admin, shed)
+    assert "inventory.adjust" in role["permissions"]
+    assert staff.get("/auth/me").get_json()["user"]["permissions"] == ["inventory.view"]
+    before = mine.quantity
+    for method, path in (
+        ("post", "/api/core/inventory"),
+        ("put", f"/api/core/inventory/{mine.id}"),
+        ("post", f"/api/core/inventory/{mine.id}/adjust"),
+        ("post", f"/api/core/inventory/{mine.id}/move"),
+        ("delete", f"/api/core/inventory/{mine.id}"),
+        ("get", "/api/core/inventory/out-of-stock"),
+        ("get", f"/api/core/entities/inventory_item/{mine.id}/story"),
+        ("get", "/api/core/executions"),
+        ("get", "/api/core/changes"),
+    ):
+        response = getattr(staff, method)(path)
+        assert response.status_code == 403 and response.get_json()["code"] == "site_scope_not_available", path
+    db.expire_all()
+    assert db.get(InventoryItem, mine.id).quantity == before
+
+
+def test_a_role_without_stock_gets_a_plain_refusal_not_a_loop(two_sites, flask_app, switched_on):
+    _o, admin, shed, _bond, _mine, _theirs = two_sites
+    staff, _, _ = _staff(flask_app, admin, shed, base_role="sales", permissions=["sales.view"])
+    assert staff.get("/core/dashboard", headers=PAGE).status_code == 403
+    assert staff.get("/api/core/inventory").status_code == 403
+
+
+def test_with_the_gate_off_even_a_role_set_in_the_database_opens_nothing(two_sites, db, flask_app):
+    _o, admin, shed, _bond, _mine, _theirs = two_sites
+    role = _role(admin, site_access_mode="selected", site_ids=[str(shed.id)])
+    person, email = _person(admin, "member")
+    db.query(User).filter(User.id == UUID(person["id"])).update(
+        {User.custom_role_id: UUID(role["id"])}, synchronize_session=False
+    )
+    db.commit()
+    staff = _login(flask_app, email)
+    for path, value in ENDPOINT_COVERAGE.items():
+        if value == "scoped":
+            url = {
+                "auth.get_current_user": "/auth/me",
+                "core.inventory_view": "/core/inventory/view",
+                "core.list_inventory": "/api/core/inventory",
+                "serve_ui_shared": "/ui/shared/page-init.js",
+                "sites.site_choices": "/api/core/sites/choices",
+            }[path[0]]
+            assert staff.get(url).status_code == 403, url
+
+
+def test_switching_it_on_lets_an_admin_give_someone_the_role(two_sites, flask_app, switched_on):
+    _o, admin, shed, _bond, _mine, _theirs = two_sites
+    role = _role(admin, site_access_mode="selected", site_ids=[str(shed.id)])
+    assert role["assignable"] is True
+    assert _person(admin, role["value"])[0]["id"]
+
+
+def test_everyone_else_keeps_their_permissions(two_sites, flask_app, switched_on):
+    _o, admin, _shed, _bond, _mine, _theirs = two_sites
+    _person_, email = _person(admin, "member")
+    staff = _login(flask_app, email)
+    assert "inventory.adjust" in staff.get("/auth/me").get_json()["user"]["permissions"]
+    assert staff.get("/core/dashboard", headers=PAGE).status_code == 200

@@ -62,6 +62,8 @@
   ];
 
   var canAdjust = root.dataset.canAdjust === 'true';
+  // Someone limited to some sites: the lot's own facts only, so no cost, history or past holds.
+  var limited = root.dataset.limited === 'true';
   var canRelease = root.dataset.canRelease === 'true';
   var items = [];
   var loadSeq = 0;
@@ -834,7 +836,7 @@
     els.drawerBody.appendChild(details);
 
     // Live cost (8.1e-2): renders nothing for someone who can't see cost.
-    if (window.BizECost) {
+    if (window.BizECost && !limited) {
       var costMount = el('div', 'inv-drawer__cost');
       costMount.hidden = true;
       els.drawerBody.appendChild(costMount);
@@ -869,14 +871,16 @@
       els.drawerBody.appendChild(more);
     }
 
-    var history = section('Audit history');
-    history.classList.add('inv-audit-history');
-    var historyBody = el('div', 'inv-audit-history__body');
-    historyBody.appendChild(el('span', 'inv-muted', 'Loading history…'));
-    history.appendChild(historyBody);
-    els.drawerBody.appendChild(history);
-    loadHistory(item.id, history, historyBody);
-    loadHolds(item);
+    if (!limited) {
+      var history = section('Audit history');
+      history.classList.add('inv-audit-history');
+      var historyBody = el('div', 'inv-audit-history__body');
+      historyBody.appendChild(el('span', 'inv-muted', 'Loading history…'));
+      history.appendChild(historyBody);
+      els.drawerBody.appendChild(history);
+      loadHistory(item.id, history, historyBody);
+      loadHolds(item);
+    }
 
     els.drawerFoot.replaceChildren();
     // GL-P02: releasing a hold is its own permission (compliance.manage): a Compliance role
