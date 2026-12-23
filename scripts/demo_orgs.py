@@ -22,9 +22,13 @@ Both are built from the screenshot harness's seeds (scripts/ui_shots.py), which 
 but synthetic. Whistlebird's own replay (scripts/replay_whistlebird.sh) has real customers and
 suppliers, so it is not used for demos.
 
-Local test database only, like the harness:
+This command works on the local test database only, like the harness:
 
   env -u ENVIRONMENT uv run python scripts/demo_orgs.py load
+
+The admin site's Demo page (app/admin_site/demo.py) builds and resets the same businesses through
+`build`, on a deployed test site too, where `tests/` and the dev packages are missing: nothing
+`build` runs may import them (tests/test_admin_demo_reset.py checks).
 """
 
 from __future__ import annotations
@@ -42,9 +46,11 @@ sys.path.insert(0, str(REPO / "scripts"))
 
 import ui_shots  # noqa: E402 -- the seeds and the purge live there
 
+from app.admin_site.demo_companies import ESTABLISHED as ESTABLISHED_COMPANY  # noqa: E402
+from app.admin_site.demo_companies import NEW as NEW_COMPANY  # noqa: E402
+
 PREFIX = "Demo · "
-NEW = PREFIX + "Kōwhai Distillery (new)"
-ESTABLISHED = PREFIX + "Harbour Spirits (established)"
+NEW, ESTABLISHED = NEW_COMPANY.name, ESTABLISHED_COMPANY.name
 # The established org's history, in the order the seeds depend on each other.
 ESTABLISHED_SEEDS = (
     "stock", "lineage", "sales", "customers", "suppliers", "compliance", "excise", "transfers",
@@ -125,8 +131,16 @@ def _seed_exceptions(db, org_id, user) -> None:
             if allocation.product_mapping_id
             else None
         )
+        sold_lot = db.get(InventoryItem, allocation.inventory_item_id)
+        if mapping is None and sold_lot is not None and sold_lot.source_output_id is not None:
+            # The seeds already matched some products, and a second match of the same one is refused.
+            mapping = (
+                db.query(ProductMapping)
+                .filter(ProductMapping.org_id == org_id)
+                .filter(ProductMapping.biz_e_source_output_id == sold_lot.source_output_id)
+                .first()
+            )
         if mapping is None:
-            sold_lot = db.get(InventoryItem, allocation.inventory_item_id)
             mapping = ProductMapping(
                 org_id=org_id,
                 biz_e_product_name=allocation.product_name,
@@ -228,14 +242,16 @@ def _orgs(db):
     return db.query(Organisation).filter(Organisation.id.in_(_org_ids())).all()
 
 
-def _make_org(db, name: str, email: str, password: str):
+def _make_org(db, name: str, email: str, password: str, on_created=None):
     from app.core.db.models.user import UserRole
     from app.core.db.repositories.feature_subscription_repo import FeatureSubscriptionRepository
+    from app.core.db.repositories.organisation_repo import OrganisationRepository
     from app.core.security.auth_service import AuthService
-    from tests.factories import OrganisationFactory, UserFactory
 
-    org = OrganisationFactory(name=name)
-    user = UserFactory(org_id=org.id, email=email, role=UserRole.ADMIN)
+    org = OrganisationRepository(db).create_org(name)
+    if on_created:
+        on_created(org)
+    user = ui_shots.seed_user(db, org.id, email, UserRole.ADMIN)
     user.password_hash = AuthService.hash_password(password)
     # The offer being demonstrated is Compliance (NZ Alcohol).
     FeatureSubscriptionRepository(db).grant(org.id, "compliant")
@@ -243,11 +259,28 @@ def _make_org(db, name: str, email: str, password: str):
     return org, user
 
 
+def build(db, company: str, name: str, email: str, password: str, *, on_created=None):
+    """Make one demo org ("new" or "established") with its history. Returns it and its admin.
+
+    `on_created` is called with the org as soon as it exists, so a build that fails half way can
+    still be found and deleted."""
+    from app.core.db.repositories.inventory_repo import InventoryRepository
+
+    org, user = _make_org(db, name, email, password, on_created)
+    if company == ESTABLISHED_COMPANY.key:
+        inv = InventoryRepository(db)
+        for kind in ESTABLISHED_SEEDS:
+            getattr(ui_shots, f"_seed_{kind}")(db, org.id, inv)
+            say(f"seeded {kind}")
+        _seed_exceptions(db, org.id, user)
+        say("seeded exceptions (hold, credit and return, recall drill)")
+    return org, user
+
+
 def cmd_load(_args) -> int:
     ui_shots._require_local()
     from app.core.db import db_session
     from app.core.db.models.organisation import Organisation
-    from app.core.db.repositories.inventory_repo import InventoryRepository
 
     db = db_session()
     if _org_ids():
@@ -261,16 +294,11 @@ def cmd_load(_args) -> int:
         return 2
     run = uuid.uuid4().hex[:6]
     password = secrets.token_urlsafe(12)
-    new_org, new_user = _make_org(db, NEW, f"demo-new-{run}@example.test", password)
-    _record(new_org)  # each before the next step, so a load that fails half way can still be purged
-    org, user = _make_org(db, ESTABLISHED, f"demo-established-{run}@example.test", password)
-    _record(org)
-    inv = InventoryRepository(db)
-    for kind in ESTABLISHED_SEEDS:
-        getattr(ui_shots, f"_seed_{kind}")(db, org.id, inv)
-        say(f"seeded {kind}")
-    _seed_exceptions(db, org.id, user)
-    say("seeded exceptions (hold, credit and return, recall drill)")
+    # Each recorded before its history is seeded, so a load that fails half way can still be purged.
+    _, new_user = build(db, "new", NEW, f"demo-new-{run}@example.test", password, on_created=_record)
+    _, user = build(
+        db, "established", ESTABLISHED, f"demo-established-{run}@example.test", password, on_created=_record
+    )
     say("ready. Sign in at /, with the password below for both:")
     say(f"  {NEW}: {new_user.email}")
     say(f"  {ESTABLISHED}: {user.email}")
