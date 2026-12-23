@@ -931,6 +931,8 @@ operations:
     summary: Get customer line item descriptions
   crm_crm_api_get_customer_line_item_pricing:
     summary: Get customer line item pricing
+  crm_crm_api_get_credit_note_pdf:
+    summary: Get a Biz-E credit note as a PDF
   crm_crm_api_get_invoice_pdf:
     summary: Get invoice pdf
   crm_crm_api_get_invoice_view_url:

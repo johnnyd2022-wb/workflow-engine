@@ -136,40 +136,53 @@ def crm_excise():
     return render_template("crm/excise.html", active_page="crm", crm_heading="Excise", xero_connected=_xero_connected())
 
 
-@page_bp.route("/crm/invoices/<invoice_id>/print", methods=["GET"])
-@requires_auth
-def print_invoice(invoice_id: str):
-    """A Biz-E invoice as a printable A4 page (SALES-NX-PRINT): the same document as its PDF."""
+def _print_page(build, model, document_id: str, pdf_url: str):
+    """One of this org's own documents as a printable A4 page: the same document as its PDF."""
     from uuid import UUID
 
     from app.core.db import db_session
     from app.features.crm.services.bize_invoices import InvoiceNotFoundError
-    from app.features.crm.services.invoice_document import build_invoice_document, money_with_symbol
+    from app.features.crm.services.invoice_document import money_with_symbol
 
     try:
-        invoice_uuid = UUID(invoice_id)
+        document_uuid = UUID(document_id)
     except ValueError:
         abort(404)
+    org_id = UUID(str(g.org_id))
     session = db_session()
     try:
-        document = build_invoice_document(session, UUID(str(g.org_id)), invoice_uuid)
+        document = build(session, org_id, document_uuid)
     except InvoiceNotFoundError:
         abort(404)
-    from app.features.crm.models.xero_invoice import XeroInvoice
-
-    contact_id = (
-        session.query(XeroInvoice.contact_id)
-        .filter(XeroInvoice.org_id == UUID(str(g.org_id)), XeroInvoice.id == invoice_uuid)
-        .scalar()
-    )
+    contact_id = session.query(model.contact_id).filter(model.org_id == org_id, model.id == document_uuid).scalar()
     response = make_response(
         render_template(
             "crm/invoice_print.html",
             doc=document,
-            invoice_id=str(invoice_uuid),
+            pdf_url=pdf_url.format(document_uuid),
             back_url=f"/crm/customers/{contact_id}" if contact_id else "/crm/customers",
             money=money_with_symbol,
         )
     )
     response.headers["Cache-Control"] = "private, no-store"
     return response
+
+
+@page_bp.route("/crm/invoices/<invoice_id>/print", methods=["GET"])
+@requires_auth
+def print_invoice(invoice_id: str):
+    """A Biz-E invoice as a printable A4 page (SALES-NX-PRINT)."""
+    from app.features.crm.models.xero_invoice import XeroInvoice
+    from app.features.crm.services.invoice_document import build_invoice_document
+
+    return _print_page(build_invoice_document, XeroInvoice, invoice_id, "/api/crm/invoices/{}/pdf")
+
+
+@page_bp.route("/crm/credit-notes/<credit_note_id>/print", methods=["GET"])
+@requires_auth
+def print_credit_note(credit_note_id: str):
+    """A Biz-E credit note as a printable A4 page (SALES-NX-CREDIT-PRINT)."""
+    from app.features.crm.models.xero_credit_note import XeroCreditNote
+    from app.features.crm.services.invoice_document import build_credit_note_document
+
+    return _print_page(build_credit_note_document, XeroCreditNote, credit_note_id, "/api/crm/credit-notes/{}/pdf")

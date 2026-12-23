@@ -1129,15 +1129,14 @@ def delete_invoice_logo():
     return _bize_invoice_call(lambda svc: {"settings": serialise_settings(clear_logo(svc.db, org_id))})
 
 
-def _bize_invoice_pdf(invoice_uuid: UUID, org_id: UUID, inline: bool):
-    """A Biz-E invoice's PDF, drawn here (SALES-NX-PRINT); None when it isn't one of this org's."""
+def _bize_pdf(build, document_id: UUID, org_id: UUID, inline: bool):
+    """One of this org's own documents as a PDF, drawn here (SALES-NX-PRINT); None when it isn't one."""
     from app.features.crm.services.bize_invoices import BizeInvoiceService, InvoiceNotFoundError
-    from app.features.crm.services.invoice_document import build_invoice_document
     from app.features.crm.services.invoice_pdf import render_invoice_pdf
 
     session = db_session()
     try:
-        document = build_invoice_document(session, org_id, invoice_uuid)
+        document = build(session, org_id, document_id)
     except InvoiceNotFoundError:
         return None
     settings = BizeInvoiceService(session).settings(org_id)
@@ -1147,6 +1146,24 @@ def _bize_invoice_pdf(invoice_uuid: UUID, org_id: UUID, inline: bool):
     )
     response.headers["Cache-Control"] = "private, no-store"
     return response
+
+
+def _wants_inline() -> bool:
+    return str(request.args.get("inline") or "").strip().lower() in {"1", "true", "yes"}
+
+
+@api_bp.route("/api/crm/credit-notes/<credit_note_id>/pdf", methods=["GET"])
+@requires_auth
+def get_credit_note_pdf(credit_note_id: str):
+    """A Biz-E credit note as a PDF. One synced from Xero is Xero's document: 404."""
+    from app.features.crm.services.invoice_document import build_credit_note_document
+
+    note_uuid = _uuid_or_none(credit_note_id)
+    if note_uuid is not None:
+        response = _bize_pdf(build_credit_note_document, note_uuid, UUID(g.org_id), _wants_inline())
+        if response is not None:
+            return response
+    return jsonify({"error": "Credit note not found"}), 404
 
 
 def _invoice_exists(invoice_uuid: UUID, org_id: UUID) -> bool:
@@ -1167,9 +1184,11 @@ def get_invoice_pdf(invoice_id: str):
     invoice_uuid = _invoice_uuid(invoice_id)
     if invoice_uuid is None:
         return jsonify({"error": "Invoice not found"}), 404
+    from app.features.crm.services.invoice_document import build_invoice_document
+
     org_id = UUID(g.org_id)
-    inline = str(request.args.get("inline") or "").strip().lower() in {"1", "true", "yes"}
-    local = _bize_invoice_pdf(invoice_uuid, org_id, inline)
+    inline = _wants_inline()
+    local = _bize_pdf(build_invoice_document, invoice_uuid, org_id, inline)
     if local is not None:
         return local
     if not _invoice_exists(invoice_uuid, org_id):
