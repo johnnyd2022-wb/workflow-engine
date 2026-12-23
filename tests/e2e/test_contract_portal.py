@@ -130,7 +130,7 @@ def test_publish_invite_and_customer_readonly_portal_at_phone_width(browser, app
         expect(portal.get_by_text("Order declaration: producer licensee responsible for excise.")).to_be_visible()
         expect(portal.get_by_text("Nothing has left yet")).to_be_visible()
         expect(portal.locator("[data-quantity] dd")).to_have_text(
-            ["Ordered 600 bottles", "Made 0 bottles", "Left for you 0 bottles", "Still to make 600 bottles"]
+            ["Ordered 600 bottles", "Made 0 bottles", "Sent to you 0 bottles", "Still to make 600 bottles"]
         )
         portal.locator('textarea[name="body"]').fill("Can you confirm the bottling date? <b>Thanks</b>")
         portal.get_by_role("button", name="Send message").click()

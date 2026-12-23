@@ -9,7 +9,7 @@
 {% if can('production.record') %}<section class="contract-card">
 <h2>Publish an order update</h2>
 <p>Only selected facts and documents are copied to the portal. Batch steps are copied when you publish. Milestones, materials and the facts you choose below keep themselves up to date.</p>{% if publication %}<p>Last revision: {{ publication.revision }} · {% if publication.revoked_at %}Withdrawn{% else %}Shared{% endif %}</p>{% endif %}<form hx-boost="false" data-sharing-api="/api/core/contract-orders/{{ order.id }}/portal-publications" data-publication>
-<label><input type="checkbox" name="share_ready_dates" value="1" checked> Share the ready date from the planner{% if order.forecast_ready_date %} (can be ready {{ order.forecast_ready_date }}){% elif order.planned_ready_date %} (planned for {{ order.planned_ready_date }}, not yet promised){% else %} (none yet){% endif %}. It's copied when you publish, unless you keep it up to date below.</label>
+<label class="share-materials"><input type="checkbox" name="share_ready_dates" value="1" checked><span>Share the ready date from the planner{% if order.forecast_ready_date %} (can be ready {{ order.forecast_ready_date }}){% elif order.planned_ready_date %} (planned for {{ order.planned_ready_date }}, not yet promised){% else %} (none yet){% endif %}. It's copied when you publish, unless you keep it up to date below.</span></label>
 {% if live_milestones %}<fieldset data-live-choices>
 <legend>Milestones that update themselves</legend>
 <p>The customer sees each one you choose change as you record production, stock and dispatches, without you publishing again. The furthest one reached is their headline, in place of any stage, step or percentage you type below. Withdraw the order to stop.</p>

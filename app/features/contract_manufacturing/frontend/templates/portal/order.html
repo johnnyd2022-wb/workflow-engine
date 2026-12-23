@@ -14,7 +14,7 @@
 <dt>{{ line.product_name }}</dt>
 <dd>Ordered <strong>{{ line.ordered }} {{ line.unit }}</strong></dd>
 <dd>Made <strong>{% if line.finished is none %}Not known{% else %}{{ line.finished }} {{ line.unit }}{% endif %}</strong></dd>
-<dd>Left for you <strong>{% if line.dispatched is none %}Not known{% else %}{{ line.dispatched }} {{ line.unit }}{% endif %}</strong></dd>
+<dd>Sent to you <strong>{% if line.dispatched is none %}Not known{% else %}{{ line.dispatched }} {{ line.unit }}{% endif %}</strong></dd>
 {% if line.still_to_come is not none %}<dd>Still to make <strong>{{ line.still_to_come }} {{ line.unit }}</strong></dd>{% endif %}
 </dl>{% endif %}{% endfor %}
 {% if order.quantities.reason %}<p>{{ order.quantities.reason }}</p>{% endif %}
@@ -52,7 +52,7 @@
 {% for delivery in order.delivery['items'] %}
 <dl class="portal-material" data-delivery>
 <dt>Left {{ delivery.left_on }} with {{ delivery.carrier }}</dt>
-{% for line in delivery.lines %}<dd>{{ line.product_name }} <strong>{{ line.quantity }} {{ line.unit }}</strong></dd>{% endfor %}
+{% for line in delivery.lines %}<dd>{{ line.product_name }} <strong class="portal-amount">{{ line.quantity }} {{ line.unit }}</strong></dd>{% endfor %}
 {% if delivery.consignment_note %}<dd>Consignment note <strong>{{ delivery.consignment_note }}</strong></dd>{% endif %}
 {% if delivery.treatment == 'cca_transfer' %}<dd>Moved under bond to <strong>{{ delivery.destination_cca }}</strong></dd>{% endif %}
 {% if delivery.received_on %}<dd>Received <strong>{{ delivery.received_on }}</strong></dd>{% endif %}
