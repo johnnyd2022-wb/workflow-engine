@@ -25,6 +25,7 @@ from app.features.crm.repositories.xero_tenant_repo import XeroTenantRepository
 from app.features.crm.repositories.xero_token_repo import XeroTokenRepository
 from app.features.crm.sales_calendar import SALES_TZ, sales_today
 from app.features.crm.services.mapping_rules import clashes_with, lock_mappings, refuse_clash, suggestions
+from app.features.crm.services.sales_sources import stock_units
 from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 from app.features.crm.services.xero_oauth_service import XeroOAuthService, XeroTokenExpiredError
 from app.observability import get_logger, start_span
@@ -944,7 +945,7 @@ class CRMService:
                     }
                 )
                 continue
-            quantity = Decimal(str(row["total_qty"])) * int(mapping.units_per_line or 1)
+            quantity = stock_units(row, mapping)
             revenue = Decimal(str(row["total_revenue"]))
             customer_id = row["contact_id"]
             # By identity (wb NAMEID-MARGINS): the mapping's workflow output, never its name.
@@ -1186,8 +1187,7 @@ class CRMService:
             )
             # A Xero line can represent a case while the mapped product is counted
             # in bottles. Keep grouped quantities in the product's stock units.
-            units_per_line = int(getattr(match, "units_per_line", 1) or 1)
-            product["total_qty"] += Decimal(str(row["total_qty"])) * units_per_line
+            product["total_qty"] += stock_units(row, match)
             product["total_revenue"] += Decimal(str(row["total_revenue"]))
             product["invoiced_inc_gst"] += Decimal(str(row.get("invoiced_inc_gst") or 0))
             product["xero_items"].append(entry)

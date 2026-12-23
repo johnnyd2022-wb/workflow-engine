@@ -34,6 +34,7 @@ def _month_starts(today: date) -> tuple[date, date, date]:
     "sales_overview_analytics",
     depends_on=(
         "costing_settings",
+        "crm_sales_fifo_allocations",
         "crm_sales_traceability_config",
         "product_mappings",
         "xero_contacts",
