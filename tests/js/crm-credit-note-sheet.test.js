@@ -131,13 +131,22 @@ test('a saved draft opens on the lines it credits, and anything else as its own 
   assert.equal(s.total, 91.9);
 });
 
-test('the approve question uses each line’s GST choice and the registration as it is now', async () => {
+test('the approve question uses each line’s GST choice and the registration the invoice was issued under', async () => {
   const credit = { id: 'c', status: 'DRAFT', updated_at: 'then', total: 100, line_items: [{ line_amount: 100, tax_amount: 0, gst: true }, { line_amount: 10, tax_amount: 0, gst: false }] };
-  const now = (gst_registered) => serverHas({ credit, settings: { gst_registered } });
-  const on = sheet({ credit, settings: { gst_registered: false }, api: now(true) });
-  await on.ask('approve');
-  assert.match(on.confirmText, /credits \$125\.00\. \$344\.30 will be left to pay/);
-  const off = sheet({ credit, api: now(false) });
-  await off.ask('approve');
-  assert.match(off.confirmText, /credits \$110\.00\./);
+  const asked = async (invoice, gst_registered) => {
+    const held = { invoice: { ...INVOICE, ...invoice }, credit, settings: { gst_registered } };
+    const s = sheet({ ...held, api: serverHas(held) });
+    await s.ask('approve');
+    return [s.confirmText, s.shown.gst_registered];
+  };
+  const [on, onShown] = await asked({ issuer_gst_registered: true }, false);
+  assert.match(on, /credits \$125\.00\. \$344\.30 will be left to pay/);
+  assert.equal(onShown, true);
+  const [off, offShown] = await asked({ issuer_gst_registered: false }, true);
+  assert.match(off, /credits \$110\.00\./);
+  assert.equal(offShown, false);
+  // From before the registration was kept with the invoice: the settings, or GST it did charge.
+  assert.equal((await asked({ issuer_gst_registered: null, total_tax: 0 }, true))[1], true);
+  assert.equal((await asked({ issuer_gst_registered: null, total_tax: 15 }, false))[1], true);
+  assert.equal((await asked({ issuer_gst_registered: null, total_tax: 0 }, false))[1], false);
 });

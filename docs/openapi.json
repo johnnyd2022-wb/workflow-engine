@@ -20501,6 +20501,7 @@
                         "type": "number"
                       },
                       "gst_registered": {
+                        "description": "Whether the invoice was issued under a GST registration.",
                         "type": "boolean"
                       },
                       "invoice_status": {

@@ -729,7 +729,7 @@ operations:
               updated_at: {type: string, description: "The draft's `updated_at`."}
               invoice_status: {type: string}
               amount_due: {type: number, description: "The invoice's amount due."}
-              gst_registered: {type: boolean}
+              gst_registered: {type: boolean, description: "Whether the invoice was issued under a GST registration."}
     errors: [400, 404, 409]
     response:
       description: The approved credit note.
