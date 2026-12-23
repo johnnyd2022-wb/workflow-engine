@@ -220,3 +220,72 @@ def test_change_password_invalidates_the_old_one(page: Page, app_url: str, fresh
     # New password must work.
     page.context.clear_cookies()
     login_through_ui(page, user["email"], new_password)
+
+
+@pytest.mark.parametrize("how", ["close button", "Escape", "outside"])
+def test_leaving_the_2fa_step_ends_the_half_finished_sign_in(page: Page, app_url: str, fresh_user, how):
+    """The password was right, so the server is holding a sign-in that only needs a code. Walking away
+    from the form must end it: the next person at this browser would need the code alone."""
+    user = fresh_user()
+    login_through_ui(page, user["email"], user["password"])
+    secret = _totp_post(page, "enroll").json()["secret"]
+    token1, token2 = _two_tokens(secret)
+    assert _totp_post(page, "enable", {"token1": token1, "token2": token2}).status == 200
+    page.request.post("/auth/logout")
+    page.context.clear_cookies()
+
+    page.goto("/")
+    page.get_by_role("button", name="Sign In").first.click()
+    page.locator("#login-email").fill(user["email"])
+    page.locator("#login-password").fill(user["password"])
+    page.locator("#login-submit-btn").click()
+    expect(page.locator("#login-2fa-section")).to_be_visible()
+
+    with page.expect_response("**/auth/2fa/cancel", timeout=5_000) as cancelled:
+        if how == "close button":
+            page.locator("#loginModal [data-action='closeModal']").first.click()
+        elif how == "Escape":
+            page.keyboard.press("Escape")
+        else:
+            page.locator("#loginModal").click(position={"x": 5, "y": 5})
+    assert cancelled.value.json() == {"cancelled": True, "had_pending": True}
+    expect(page.locator("#login-2fa-section")).to_be_hidden()
+
+    late = page.request.post("/auth/verify-2fa", data={"token": pyotp.TOTP(secret).at(int(time.time()) + 60)})
+    assert late.status in (400, 401), f"a code still finished the sign-in: {late.status}"
+    page.goto("/dashboard")
+    assert not re.search(r"/(core/)?dashboard", page.url), "signed in after cancelling"
+
+
+def test_a_new_sign_in_after_leaving_the_2fa_step_stays_signed_in(page: Page, app_url: str, fresh_user):
+    """Cancelling clears the session cookie. It must not clear the one a sign-in straight after it gets."""
+    first, second = fresh_user(), fresh_user()
+    login_through_ui(page, first["email"], first["password"])
+    secret = _totp_post(page, "enroll").json()["secret"]
+    token1, token2 = _two_tokens(secret)
+    assert _totp_post(page, "enable", {"token1": token1, "token2": token2}).status == 200
+    page.request.post("/auth/logout")
+    page.context.clear_cookies()
+
+    page.goto("/")
+    page.get_by_role("button", name="Sign In").first.click()
+    page.locator("#login-email").fill(first["email"])
+    page.locator("#login-password").fill(first["password"])
+    page.locator("#login-submit-btn").click()
+    expect(page.locator("#login-2fa-section")).to_be_visible()
+
+    # The cancel is still on its way when the next person signs in.
+    held, sign_ins = [], []
+    page.route("**/auth/2fa/cancel", lambda route: held.append(route))
+    page.on("request", lambda r: sign_ins.append(r.url) if r.url.endswith("/auth/login") else None)
+    page.keyboard.press("Escape")
+    page.get_by_role("button", name="Sign In").first.click()
+    page.locator("#login-email").fill(second["email"])
+    page.locator("#login-password").fill(second["password"])
+    page.locator("#login-submit-btn").click()
+    page.wait_for_timeout(500)
+    assert len(held) == 1 and sign_ins == [], "the new sign-in didn't wait for the cancel"
+    held[0].continue_()
+    page.wait_for_url(re.compile(r"/(core/)?dashboard"), timeout=15_000)
+    assert page.goto("/core/settings").ok
+    assert "/core/settings" in page.url, "the late cancel signed the new person out"
