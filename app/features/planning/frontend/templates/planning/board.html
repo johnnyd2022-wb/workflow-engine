@@ -96,6 +96,20 @@
           </form>
         </div>
       </details>
+      <details class="workspace-disclosure board-settings-disclosure" data-closed-days>
+        <summary class="workspace-disclosure__summary"><span class="workspace-disclosure__text"><span class="workspace-disclosure__title">Closed days</span></span></summary>
+        <div class="workspace-disclosure__body">
+          <p class="workspace-caption">Add the day a site can't make anything, such as a verification visit or a stocktake. Batches move off it, except ones you've pinned or moved yourself.</p>
+          <form class="workspace-form" data-closed-day-form hx-boost="false">
+            <label data-closed-day-site-field>Site<select name="site_id" required data-closed-day-site></select></label>
+            <label>Day<input name="day" type="date" required></label>
+            <label>Reason<input name="reason" maxlength="100" required list="closed-day-reasons" autocomplete="off"></label>
+            <datalist id="closed-day-reasons"><option value="Verification visit"></option><option value="Stocktake"></option></datalist>
+            <button type="submit" class="workspace-button">Close this day</button>
+          </form>
+          <ul class="board-closed-days" data-closed-day-list></ul>
+        </div>
+      </details>
     </section>
     {% endif %}
   </div>

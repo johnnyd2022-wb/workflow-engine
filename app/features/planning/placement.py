@@ -9,22 +9,27 @@ Placement keeps a batch on time when it can: the latest start on or before its p
 (backward-scheduled) start that fits, never before today. Only when nothing fits in time does
 it take the earliest start after that, and the batch says it is late because of capacity.
 Sites without a capacity setting, and steps no group is assigned to, are not constrained.
+
+A site can also be closed for a day, for a verification visit or a stocktake (S2S 7.3h). No step of any
+batch works there that day, whether or not a group is assigned to it. Waiting time is unaffected.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from types import SimpleNamespace
+from typing import NamedTuple
 
 from app.core.db.models.execution import Execution, ExecutionStatus
 from app.features.planning.batch_models import PlanningBatch
 from app.features.planning.capacity_models import PlanningCapacitySetting
-from app.features.planning.capacity_service import _batch_load, day_capacity
+from app.features.planning.capacity_service import _batch_load, closed_days, day_capacity
 
 HORIZON_DAYS = 120
 LIVE_EXECUTION = (ExecutionStatus.PENDING, ExecutionStatus.IN_PROGRESS)
+NO_GROUP = ""
 
 
 @dataclass
@@ -33,6 +38,18 @@ class SiteCapacity:
     assignments: dict[str, str]
     # (group id, day) -> minutes already taken by other live batches
     load: dict[tuple[str, date], int]
+    # day -> why the whole site is closed
+    closed: dict[date, str] = field(default_factory=dict)
+
+
+class Overload(NamedTuple):
+    """Why a batch doesn't fit on a day: a full resource, or the site is closed."""
+
+    name: str
+    day: date
+    needed: int
+    limit: int
+    closed: str | None = None
 
 
 def _day_minutes(spans, start: date):
@@ -53,15 +70,17 @@ def spans_for(snapshot, assignments):
     when its timing can't be laid out (e.g. a ready date only known during production)."""
     probe = SimpleNamespace(snapshot=snapshot, proposed_start_date=date.min)
     try:
-        spans, _ = _batch_load(probe, assignments)
+        # Steps with no group still count on a day the site is closed.
+        steps = {str(step["step_id"]): NO_GROUP for step in snapshot.get("steps") or ()}
+        spans, _ = _batch_load(probe, {**steps, **assignments})
     except (ValueError, TypeError, OverflowError, KeyError) as exc:
         return None, str(exc)
     return spans, None
 
 
 def site_capacity(db, org_id, site_id, *, exclude_ids=()) -> SiteCapacity | None:
-    """The site's groups and what every other live batch there already takes, or None when the
-    site has no capacity setting (nothing to place against)."""
+    """The site's groups and closed days, and what every other live batch there already takes, or
+    None when it has neither (nothing to place against)."""
     if site_id is None:
         return None
     setting = (
@@ -69,11 +88,11 @@ def site_capacity(db, org_id, site_id, *, exclude_ids=()) -> SiteCapacity | None
         .filter(PlanningCapacitySetting.org_id == org_id, PlanningCapacitySetting.site_id == site_id)
         .one_or_none()
     )
-    if setting is None or not setting.config.get("groups"):
+    if setting is None or not (setting.config.get("groups") or setting.config.get("closed_days")):
         return None
     groups = {group["id"]: group for group in setting.config["groups"]}
     assignments = {row["step_id"]: row["group_id"] for row in setting.config["assignments"]}
-    capacity = SiteCapacity(groups, assignments, defaultdict(int))
+    capacity = SiteCapacity(groups, assignments, defaultdict(int), closed_days(setting))
     excluded = set(exclude_ids)
     rows = (
         db.query(PlanningBatch)
@@ -105,18 +124,23 @@ def remove(capacity: SiteCapacity, snapshot, start: date) -> None:
 
 
 def overloads(capacity: SiteCapacity, snapshot, start: date, *, today: date):
-    """[(group name, day, minutes needed, capacity)] where this batch at `start` doesn't fit,
-    counting the load already in `capacity` (which must not include this batch)."""
+    """[Overload] where this batch at `start` doesn't fit, counting the load already in `capacity`
+    (which must not include this batch)."""
     spans, _ = spans_for(snapshot, capacity.assignments)
-    found = []
+    found, closed = [], set()
     for (group_id, day), minutes in sorted(_day_minutes(spans or [], start).items(), key=lambda item: item[0][1]):
+        if day >= today and day in capacity.closed:
+            if minutes and day not in closed:
+                closed.add(day)
+                found.append(Overload("", day, minutes, 0, capacity.closed[day]))
+            continue
         group = capacity.groups.get(group_id)
         if group is None or day < today:
             continue
         limit = day_capacity(group, day)
         needed = capacity.load[(group_id, day)] + minutes
         if needed > limit:
-            found.append((group["name"], day, needed, limit))
+            found.append(Overload(group["name"], day, needed, limit))
     return found
 
 
@@ -137,11 +161,17 @@ def place(capacity: SiteCapacity, snapshot, preferred: date, *, today: date):
     for offset in range(1, HORIZON_DAYS + 1):
         day = preferred + timedelta(days=offset)
         if not overloads(capacity, snapshot, day, today=today):
-            return day, "Capacity is full until then"
+            why = next(
+                (row.closed for row in overloads(capacity, snapshot, preferred, today=today) if row.closed), None
+            )
+            return day, f"The site is closed before then ({why})" if why else "Capacity is full until then"
     return None, f"No capacity in the next {HORIZON_DAYS} days"
 
 
 def describe(problems) -> list[str]:
     return [
-        f"{name} is full on {day.day} {day:%b} ({needed} of {limit} minutes)" for name, day, needed, limit in problems
+        f"The site is closed on {row.day.day} {row.day:%b} ({row.closed})"
+        if row.closed
+        else f"{row.name} is full on {row.day.day} {row.day:%b} ({row.needed} of {row.limit} minutes)"
+        for row in problems
     ]

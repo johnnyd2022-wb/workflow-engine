@@ -267,8 +267,12 @@ def _relieve(db, org_id, capacity, batches, *, today, trigger, events):
             placement.add(capacity, row.snapshot, row.proposed_start_date)
             batches = [other for other in batches if other.id != row.id]
             continue
-        name, day, needed, limit = problems[0]
-        reason = f"{name} was full on {_day(day)} ({needed} of {limit} minutes)"
+        first = problems[0]
+        reason = (
+            f"The site is closed on {_day(first.day)} ({first.closed})"
+            if first.closed
+            else f"{first.name} was full on {_day(first.day)} ({first.needed} of {first.limit} minutes)"
+        )
         before = _move(row, start, reason + (f"; {note.lower()}" if note else ""))
         placement.add(capacity, row.snapshot, start)
         events.append(_event(db, org_id, row, "moved", reason, trigger, before, start))

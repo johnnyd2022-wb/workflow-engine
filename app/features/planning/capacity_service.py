@@ -14,6 +14,9 @@ from app.core.db.models.step import Step
 from app.features.planning.batch_models import PlanningBatch
 from app.features.planning.capacity_models import PlanningCapacitySetting
 
+MAX_CLOSED_DAYS = 366
+MAX_CLOSED_AHEAD = 730
+
 
 def _uuid(value):
     try:
@@ -121,6 +124,7 @@ def save_setting(db, org_id, site_id, data):
         db.query(PlanningCapacitySetting)
         .filter(PlanningCapacitySetting.org_id == org_id, PlanningCapacitySetting.site_id == site_id)
         .with_for_update()
+        .populate_existing()
         .one_or_none()
     )
     expected = _whole(data["expected_revision"], 0, 1_000_000, "Expected revision")
@@ -131,7 +135,70 @@ def save_setting(db, org_id, site_id, data):
         db.add(row)
     else:
         row.revision += 1
-    row.config = {"groups": clean_groups, "assignments": clean_assignments}
+    # Closed days are saved on their own (`save_closed_day`); saving resources never touches them.
+    row.config = {**row.config, "groups": clean_groups, "assignments": clean_assignments}
+    db.flush()
+    return row
+
+
+def closed_days(row) -> dict[date, str]:
+    """The days the whole site is closed, each with its reason."""
+    return {
+        date.fromisoformat(item["day"]): item["reason"] for item in (row.config if row else {}).get("closed_days", [])
+    }
+
+
+def save_closed_day(db, org_id, site_id, data, *, today):
+    """Close a site for one day, with a reason, or open it again (no reason). Only that day changes, on
+    the latest saved settings, so two people saving at once, or somebody saving resources, both keep
+    their change."""
+    if not isinstance(data, dict) or set(data) != {"day", "reason"}:
+        raise ValueError("Expected a day and a reason")
+    try:
+        day = date.fromisoformat(data["day"])
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Choose the day the site is closed") from exc
+    reason = data["reason"]
+    if reason is not None:
+        if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 100 or "\x00" in reason:
+            raise ValueError("Say why the site is closed, in up to 100 characters")
+        if day < today or day > today + timedelta(days=MAX_CLOSED_AHEAD):
+            raise ValueError("Choose a day from today to two years ahead")
+        reason = reason.strip()
+    site_id = _uuid(site_id)
+    org = db.query(Organisation).filter(Organisation.id == org_id).with_for_update().one_or_none()
+    site = (
+        db.query(Site)
+        .filter(Site.org_id == org_id, Site.id == site_id, Site.is_active.is_(True))
+        .with_for_update(read=True)
+        .one_or_none()
+    )
+    if org is None or site is None or (not org.multiple_sites_enabled and not site.is_default):
+        raise ValueError("Choose an active planning site belonging to this business")
+    row = (
+        db.query(PlanningCapacitySetting)
+        .filter(PlanningCapacitySetting.org_id == org_id, PlanningCapacitySetting.site_id == site_id)
+        .with_for_update()
+        .populate_existing()
+        .one_or_none()
+    )
+    days = closed_days(row)
+    if reason is None:
+        days.pop(day, None)
+    else:
+        days[day] = reason
+    if len(days) > MAX_CLOSED_DAYS:
+        raise ValueError(f"Close at most {MAX_CLOSED_DAYS} days")
+    if row is None:
+        row = PlanningCapacitySetting(
+            org_id=org_id, site_id=site_id, revision=1, config={"groups": [], "assignments": []}
+        )
+        db.add(row)
+    # The revision guards the resources, which this leaves alone: an open resources form still saves.
+    row.config = {
+        **row.config,
+        "closed_days": [{"day": key.isoformat(), "reason": days[key]} for key in sorted(days)],
+    }
     db.flush()
     return row
 
@@ -220,7 +287,7 @@ def review(db, org_id, start, end):
     loads, unresolved = defaultdict(lambda: {"minutes": 0, "batches": []}), []
     for batch in batches:
         config = by_site.get(batch.site_id)
-        if config is None:
+        if config is None or not config.config["groups"]:
             unresolved.append({"batch_id": str(batch.id), "reason": "Site resource groups are not configured"})
             continue
         assignments = {item["step_id"]: item["group_id"] for item in config.config["assignments"]}
@@ -253,6 +320,7 @@ def review(db, org_id, start, end):
                 cursor = min(next_day, boundary)
     days = []
     for setting in settings:
+        site_closed = closed_days(setting)
         for group in setting.config["groups"]:
             working_days, closed_dates = _calendar(group)
             for offset in range((end - start).days + 1):
@@ -261,8 +329,10 @@ def review(db, org_id, start, end):
                 load = loads.get((str(setting.site_id), group["id"], day), {"minutes": 0, "batches": []})
                 if not load["minutes"]:
                     continue
-                closed = calendar_day.weekday() not in working_days or day in closed_dates
-                capacity = day_capacity(group, calendar_day)
+                closed = (
+                    calendar_day in site_closed or calendar_day.weekday() not in working_days or day in closed_dates
+                )
+                capacity = 0 if calendar_day in site_closed else day_capacity(group, calendar_day)
                 overloaded = load["minutes"] > capacity
                 movable = sorted(
                     (item for item in load["batches"] if not item["pinned"]),
@@ -277,6 +347,7 @@ def review(db, org_id, start, end):
                         "load_minutes": load["minutes"],
                         "capacity_minutes": capacity,
                         "calendar_closed": closed,
+                        "site_closed_reason": site_closed.get(calendar_day),
                         "overloaded": overloaded,
                         "batches": load["batches"],
                         "suggest_move_batch_id": movable[0]["batch_id"] if overloaded and movable else None,

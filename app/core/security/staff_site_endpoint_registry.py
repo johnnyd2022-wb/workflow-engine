@@ -512,6 +512,7 @@ ENDPOINT_COVERAGE = {
     ("planning.get_promise", "GET"): "blocked",
     ("planning.get_capacity", "GET"): "blocked",
     ("planning.save_capacity", "POST"): "blocked",
+    ("planning.save_closed_day", "POST"): "blocked",
     ("planning.get_material_assessment", "GET"): "blocked",
     ("planning.assess_materials", "POST"): "blocked",
     ("planning.get_planning_batches", "GET"): "blocked",
