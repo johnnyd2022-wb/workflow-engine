@@ -83,7 +83,7 @@ def _visible_posts(db: Session, viewer: Viewer, query, *, include_concealed: boo
         query = query.filter(HubPost.kind != "story")
     else:
         # A story post follows its story: gone when the featured business switches stories off,
-        # leaves Hub, or withdraws the story (the post is authored by Biz-e, so its own org can't say).
+        # leaves Hub, or withdraws the story (the post is authored by biz-e, so its own org can't say).
         from app.features.hub.models import HubStory
 
         live_stories = select(HubStory.id).where(

@@ -1,4 +1,4 @@
-/* The Invoices page and the Biz-E invoice sheet (SALES-NX-INVOICE-UI). */
+/* The Invoices page and the biz-e invoice sheet (SALES-NX-INVOICE-UI). */
 #page-content :is(.iv-page, .iv-sheet, .iv-prompt) :is(h2, h3, p, ul, ol, dl, dd, fieldset) { margin: 0; }
 #page-content :is(.iv-page, .iv-sheet) :is(ul, ol) { padding: 0; list-style: none; }
 #page-content .iv-page *, #page-content .iv-sheet * { box-sizing: border-box; }

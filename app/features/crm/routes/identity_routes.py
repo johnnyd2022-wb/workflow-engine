@@ -1,4 +1,4 @@
-"""One customer history across Biz-E and Xero (SALES-NX-IDENTITY): match, link, create in Xero, undo."""
+"""One customer history across biz-e and Xero (SALES-NX-IDENTITY): match, link, create in Xero, undo."""
 
 from uuid import UUID
 

@@ -48,3 +48,29 @@ def test_an_order_made_in_full_leaves_the_need_and_the_typed_order_as_one(db, st
     assert len(needs._live(db, still.org, still.spirit)) == 1
     row = world._check(still)[str(gin.id)]
     assert row["allocations"] == [] and len(row["waiting_for"]) == 1
+
+
+@pytest.mark.parametrize("started", [False, True])
+@pytest.mark.parametrize("owner", ["producer", "customer"])
+def test_our_gin_never_waits_for_spirit_made_for_a_contract_order(db, still, owner, started):
+    """PLAN-CONTRACT-BATCH-OFFER: whoever owns the finished goods, that spirit goes to the order."""
+    world._ready(still)
+    _customer, order, line = sources._contract(db, still.org, still.spirit, 100)
+    order.finished_goods_owner, line.unit = owner, "L"
+    db.flush()
+    contract_sync.sync_contract_demand(db, still.org)
+    contract = db.query(PlanningDemand).filter_by(org_id=still.org, source="contract").one()
+    ((contract_batch,), _) = needs.batch_service.plan_demand(db, still.org, contract.id, {}, today=world.TODAY)
+    if started:
+        execution = world.ExecutionRepository(db).create_execution(still.org, still.distil.process_id, commit=False)
+        execution.status = ExecutionStatus.IN_PROGRESS
+        contract_batch.status, contract_batch.execution_id = "started", execution.id
+        db.flush()
+    (gin,) = world._plan(still, still.gin, 250)
+    row = world._check(still)[str(gin.id)]
+    assert row["waiting_for"] == [] and row["material_status"] == "blocked"
+    assert [short["quantity"] for short in row["shortages"]] == ["100"], "it still says to make our own"
+
+    (ours,) = world._plan(still, still.spirit, 100)
+    row = world._check(still)[str(gin.id)]
+    assert [waiting["batch_id"] for waiting in row["waiting_for"]] == [str(ours.id)]

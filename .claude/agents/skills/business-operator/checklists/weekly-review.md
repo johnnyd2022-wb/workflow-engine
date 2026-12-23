@@ -14,7 +14,7 @@ Run this at the start of each week (or Monday cron). Tick as you go.
 - [ ] Any sales follow-up silent >1 week? → Top-3 candidate.
 - [ ] Any marketing/content silent >1 week? → Top-3 candidate.
 - [ ] Any deadline with an external dependency this week/next?
-- [ ] Any "project" that has become repeatable operations? → recommend Biz-E.
+- [ ] Any "project" that has become repeatable operations? → recommend biz-e.
 - [ ] Score candidates by leverage ÷ effort.
 
 ## Decide & schedule

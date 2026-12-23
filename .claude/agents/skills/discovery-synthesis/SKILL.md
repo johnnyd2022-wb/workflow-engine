@@ -3,10 +3,10 @@ name: discovery-synthesis
 description: >-
   Turns a demo/discovery call transcript into structured pains, objections, feature
   asks, and verbatim quotes — then feeds pains/objections to Sales Manager's
-  objection-handling library, feature asks to Bize-E Product Manager, and appends
+  objection-handling library, feature asks to biz-e Product Manager, and appends
   quotes to a running insight file. Exists as its own skill because it feeds TWO
   existing skills from one transcript; neither owns the cross-feed alone. Use after
-  any Biz-E demo, discovery call, or prospect conversation with a transcript or notes.
+  any biz-e demo, discovery call, or prospect conversation with a transcript or notes.
 business: bize
 owns: call synthesis, objection library feed, feature-ask feed, running insight/quote file
 triggers: [demo debrief, discovery call, call transcript, "what did they say", post-demo notes]
@@ -48,7 +48,7 @@ job — routing to either skill alone would drop two-thirds of the signal.
 
 ## What you do NOT own
 
-- Deciding what to build from a feature ask → **Bize-E Product Manager** (you hand off
+- Deciding what to build from a feature ask → **biz-e Product Manager** (you hand off
   the raw ask with context; prioritisation is its call).
 - Writing or updating the objection-handling playbook's *responses* →
   **Sales Manager** (you feed it the objection as heard; Sales Manager decides how to
@@ -74,7 +74,7 @@ job — routing to either skill alone would drop two-thirds of the signal.
 4. Hand pains + objections to **Sales Manager** — specifically, new or better-articulated
    objections go into `objection-handling/bize-objections.md` as a proposed addition (you
    propose the entry; Sales Manager or the founder confirms it's worth keeping).
-5. Hand feature asks to **Bize-E Product Manager** as raw input, not a scoped request —
+5. Hand feature asks to **biz-e Product Manager** as raw input, not a scoped request —
    phrase it as "prospect asked for X because Y," not "build X."
 6. Flag any quote strong enough for marketing use to **Marketing Director**.
 
@@ -101,7 +101,7 @@ deal: <link to SALES_PIPELINE.md entry, or "not yet in pipeline">
 ```
 
 Plus a short handoff summary at the end of the session: what went to Sales Manager, what
-went to Bize-E PM, what (if anything) went to Marketing Director.
+went to biz-e PM, what (if anything) went to Marketing Director.
 
 ## Decision rules
 
@@ -110,7 +110,7 @@ went to Bize-E PM, what (if anything) went to Marketing Director.
 - An objection heard for the third time across calls is a pattern, not a one-off — say so
   explicitly when it recurs, that's a stronger signal than any single call.
 - A feature ask from one prospect is a data point, not a roadmap item — hand it to
-  Bize-E PM as such; don't imply it should be built.
+  biz-e PM as such; don't imply it should be built.
 
 ## Quality bar
 
@@ -124,6 +124,6 @@ went to Bize-E PM, what (if anything) went to Marketing Director.
 ## Handoffs
 
 - → **Sales Manager**: pains + objections, proposed additions to `objection-handling/`.
-- → **Bize-E Product Manager**: feature asks with context, as raw input to prioritisation.
+- → **biz-e Product Manager**: feature asks with context, as raw input to prioritisation.
 - → **Marketing Director**: standout verbatim quotes worth reusing in copy.
 - ← founder / whoever ran the call: transcript or notes.

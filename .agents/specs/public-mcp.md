@@ -1,6 +1,6 @@
 # SPEC: public-mcp
 status: approved (founder decisions 15 Nov 2026 in `.agents/plans/public-mcp.md` §10)
-name: Public MCP server on existing Biz-E logins (read-only MVP)
+name: Public MCP server on existing biz-e logins (read-only MVP)
 slug: public-mcp
 blueprint:
 - app: new slice `app/features/mcp_oauth/` (authorization server, consent page, bearer path,
@@ -13,8 +13,8 @@ source: founder, 14–15 Nov 2026.
 
 ## Description
 
-A person connects their own AI assistant (Claude, ChatGPT, Cursor, any MCP client) to Biz-E. They
-sign in on the normal Biz-E login, approve **Read only** access, and the assistant can then read
+A person connects their own AI assistant (Claude, ChatGPT, Cursor, any MCP client) to biz-e. They
+sign in on the normal biz-e login, approve **Read only** access, and the assistant can then read
 what that person can read in the app, through about a dozen tools. Nothing can be changed
 through it in this MVP. It is off for every org until an org admin turns it on and ticks which
 roles may use it. It is in every plan.
@@ -167,7 +167,7 @@ In `tenant_context`, only when the request has **no session user** and has
    `mcp_allowed_roles` (the custom role key if they have one, else the built-in one), checked on
    **every request**. Otherwise `403 {"error":"mcp_not_allowed"}`. The grant is not revoked, so
    turning the setting back on restores it.
-   A client switched off by Biz-E gets `401 invalid_token`.
+   A client switched off by biz-e gets `401 invalid_token`.
 4. Set `g.current_user`, `g.current_org`, the tenant filter, and `g.auth_via = "mcp"`, plus
    `g.mcp_scope`, `g.mcp_client_id` and `g.mcp_grant_id`. Bump `last_used_at` at most once a
    minute.
@@ -240,7 +240,7 @@ In `tenant_context`, only when the request has **no session user** and has
   | 403 `mcp_not_allowed` / `insufficient_scope` | Tool error with a plain message |
   | 404 | "Not found" |
   | 429 | Tool error with retry-after |
-  | 5xx | "Biz-E had a problem" |
+  | 5xx | "biz-e had a problem" |
 
   The server never retries a non-idempotent call; there are none in the MVP.
 - Every capability is filtered per caller. The server calls `GET /api/core/mcp/me` (new in 8.2b;
@@ -255,16 +255,16 @@ In `tenant_context`, only when the request has **no session user** and has
 ### Three layers, three tools (8.2c; founder design 16 Nov 2026)
 
 The server does not expose one MCP tool per route. A dozen bespoke tools go stale, cover a
-fraction of the API and teach the model nothing about how Biz-E works. Following the same idea
+fraction of the API and teach the model nothing about how biz-e works. Following the same idea
 as Cloudflare's Code Mode (a small fixed surface over a searchable catalogue), the server gives
 the model three tools over three layers of knowledge. The model works as **discover → read
 docs → execute → explain**.
 
 | Layer | What it holds | Source of truth | Where |
 |---|---|---|---|
-| 1. Business knowledge | What Biz-E concepts mean and how records relate: lots vs available stock, intermediates and ready dates, batches and steps, holds, traceability, excise, cost status. Written by domain, not by endpoint. | Hand-written docs, reviewed by the founder | `docs/knowledge/*.md` (8.2g) |
+| 1. Business knowledge | What biz-e concepts mean and how records relate: lots vs available stock, intermediates and ready dates, batches and steps, holds, traceability, excise, cost status. Written by domain, not by endpoint. | Hand-written docs, reviewed by the founder | `docs/knowledge/*.md` (8.2g) |
 | 2. API catalogue | Every operation: summary, parameters, response schema, permission, domain, related concepts and operations | The app's OpenAPI 3.1 document, with `x-bize` extensions | `GET /api/openapi.json` (8.2f) |
-| 3. Deterministic intelligence | Calculations Biz-E already does authoritatively: cost and readiness, stock value, margins, excise position, stock cover and planning, ready and expiry dates, trace graphs | Existing API operations, marked `x-bize.kind: calculation` | Same catalogue |
+| 3. Deterministic intelligence | Calculations biz-e already does authoritatively: cost and readiness, stock value, margins, excise position, stock cover and planning, ready and expiry dates, trace graphs | Existing API operations, marked `x-bize.kind: calculation` | Same catalogue |
 
 The model is told to prefer a layer-3 operation over doing the arithmetic itself, so answers
 match the app whichever AI client asks. New calculations, such as production capacity
@@ -359,7 +359,7 @@ catalogue, by the app's own tests and by anyone integrating.
 - `docs/knowledge/`: one Markdown file per topic. Frontmatter fields: `topic` (e.g.
   `inventory.availability`), `title`, `domain`, `summary` (one line), `related_topics`,
   `related_operations` (operationIds) and `features` (e.g. `crm`, `compliant`).
-- `overview.md` is about 300 words on how Biz-E models a producer's work end to end.
+- `overview.md` is about 300 words on how biz-e models a producer's work end to end.
 - **First set**, by domain:
   - inventory: lots, units and packs, availability vs on-hand, ready dates, expiry, holds,
     untracked items, sites and locations, stocktakes;

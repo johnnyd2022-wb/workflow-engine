@@ -73,7 +73,7 @@ test('a line with something missing is refused, and the cursor goes to it', asyn
   assert.equal(sent, 0);
 });
 
-test('an untouched line is left out of what is sent, and Biz-E is named as the destination', async () => {
+test('an untouched line is left out of what is sent, and biz-e is named as the destination', async () => {
   const sent = [];
   const { s, events } = sheet({
     createCustomerInvoice: async (id, body) => { sent.push([id, body]); return { invoice: { id: 'i1', status: 'DRAFT' } }; },

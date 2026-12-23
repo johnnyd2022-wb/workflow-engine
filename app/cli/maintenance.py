@@ -87,7 +87,7 @@ def erase_closed_accounts() -> None:
 
 @click.command(name="issue-customer-invoices")
 def issue_customer_invoices() -> None:
-    """Make the invoices Biz-E's customers are due today (BILLING-INVOICES).
+    """Make the invoices biz-e's customers are due today (BILLING-INVOICES).
 
     The background worker already does this every hour. Safe to run again: a period is only invoiced once.
     """
@@ -99,7 +99,7 @@ def issue_customer_invoices() -> None:
 
     configure_mappers()
     if issuer_org_id() is None:
-        raise click.ClickException("Set [billing] issuer_org_id to Biz-E's own organisation first.")
+        raise click.ClickException("Set [billing] issuer_org_id to biz-e's own organisation first.")
     db = db_session()
     try:
         result = issue_due(db)

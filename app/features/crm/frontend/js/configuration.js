@@ -122,7 +122,7 @@ function crmConfiguration() {
     deletingItem: false,
     restoringId: null,
 
-    // Invoice details (SALES-NX-PRINT): shown only for an org that issues invoices in Biz-E.
+    // Invoice details (SALES-NX-PRINT): shown only for an org that issues invoices in biz-e.
     routing: {}, // where new invoices are issued (founder decision 9); asked only with Xero connected
     routingEnabled: false,
     invoiceEnabled: false,
@@ -224,7 +224,7 @@ function crmConfiguration() {
     async saveRouting(choice) {
       try {
         this.routing = (await CRMAPI.setInvoiceDestination(choice)).destination || {};
-        // Invoice details are on the page only for an organisation that can issue in Biz-E: bring them in.
+        // Invoice details are on the page only for an organisation that can issue in biz-e: bring them in.
         if (choice !== 'xero' && !this.invoiceEnabled) window.location.reload();
         return true;
       } catch (e) {
@@ -236,7 +236,7 @@ function crmConfiguration() {
     get openDraftWords() {
       const n = Number(this.routing.open_bize_drafts || 0);
       if (!n || this.draft.routing.choice !== 'xero') return '';
-      return `Your ${n === 1 ? 'draft' : `${n} drafts`} in Biz-E ${n === 1 ? 'stays' : 'stay'} in Biz-E. Finish ${n === 1 ? 'it' : 'them'} from Invoices.`;
+      return `Your ${n === 1 ? 'draft' : `${n} drafts`} in biz-e ${n === 1 ? 'stays' : 'stay'} in biz-e. Finish ${n === 1 ? 'it' : 'them'} from Invoices.`;
     },
 
     // --- invoice details --------------------------------------------------------------------
@@ -503,7 +503,7 @@ function crmConfiguration() {
       try {
         const saved = await CRMAPI.updateContactSyncSettings(enabled);
         Object.assign(this.contactSync, saved);
-        const parts = [enabled ? 'On.' : 'Off. Customers created in Biz-E stay in Biz-E unless their own page says otherwise.'];
+        const parts = [enabled ? 'On.' : 'Off. Customers created in biz-e stay in biz-e unless their own page says otherwise.'];
         if (saved.sent) parts.push(`${saved.sent} waiting customer${saved.sent === 1 ? '' : 's'} sent to Xero.`);
         if (saved.failed) parts.push(`${saved.failed} could not be sent; open them to see why and try again.`);
         this.contactSync.message = parts.join(' ');

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Guarded, reproducible tooling that loads Whistlebird's production history into Biz-E.
+"""Guarded, reproducible tooling that loads Whistlebird's production history into biz-e.
 
 The default/profile and dry-run actions are read-only and produce aggregate-only reports:
 no contacts, email addresses, free-text notes, product names, or credentials are emitted.
@@ -1005,7 +1005,7 @@ def _raw_material_records(connection: Connection | LegacySnapshot) -> Iterator[R
 
 
 def _disambiguate_reused_supplier_batches(records: list[RawMaterialRecord]) -> list[RawMaterialRecord]:
-    """Respect Biz-E's name/batch uniqueness while retaining every purchase row."""
+    """Respect biz-e's name/batch uniqueness while retaining every purchase row."""
     batch_keys = Counter((record.name, record.supplier_batch_number) for record in records)
     disambiguated: list[RawMaterialRecord] = []
     for record in records:

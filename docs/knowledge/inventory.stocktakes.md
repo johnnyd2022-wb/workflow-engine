@@ -17,7 +17,7 @@ features: []
 
 ## What it means
 
-A stocktake counts reality against what Biz-E holds. It covers **finished and in-progress lots with quantity above zero**, optionally at one location. Raw material is not counted. Customs requires at least an annual stocktake of a licensed area, and Biz-E schedules counts monthly, quarterly, six-monthly or annually. A stocktake is `scheduled` or a `customs_visit`.
+A stocktake counts reality against what biz-e holds. It covers **finished and in-progress lots with quantity above zero**, optionally at one location. Raw material is not counted. Customs requires at least an annual stocktake of a licensed area, and biz-e schedules counts monthly, quarterly, six-monthly or annually. A stocktake is `scheduled` or a `customs_visit`.
 
 Each lot is a line. The **expected** quantity is taken when the line is counted, not when the stocktake starts, so a sale made during the count does not show up as a difference.
 
@@ -39,7 +39,7 @@ The reconciliation is per product since the last completed stocktake: opening co
 ## Do not assume
 
 - **A difference is not a loss until it is resolved.** An open line's listed difference has not been applied to stock. A line under investigation can be partly resolved already: those parts have changed stock, although the open differences list still shows the whole difference.
-- **A surplus is not automatically good news.** Customs' published guidance does not cover surpluses, and Biz-E marks a gain for review rather than treating it as settled.
+- **A surplus is not automatically good news.** Customs' published guidance does not cover surpluses, and biz-e marks a gain for review rather than treating it as settled.
 - **Unexplained loss is dutiable.** Do not describe it as a write-off.
 - **A held lot is still counted.** A hold does not remove a lot from a stocktake.
-- **The count is not the stock position.** The position is what Biz-E holds now. A count is what a person found.
+- **The count is not the stock position.** The position is what biz-e holds now. A count is what a person found.

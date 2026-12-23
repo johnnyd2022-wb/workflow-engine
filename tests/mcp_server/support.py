@@ -1,7 +1,7 @@
 """Helpers for the public-MCP 8.2c tests (spec .agents/specs/public-mcp.md, "bize_mcp server").
 
 ``bize_mcp`` is driven in-process: its ASGI app is called through an httpx2 ASGI transport, and
-its calls to Biz-E go to the real Flask app through ``FlaskTransport`` (what the Docker network is
+its calls to biz-e go to the real Flask app through ``FlaskTransport`` (what the Docker network is
 in production). Nothing here talks to a socket. Tokens are minted with 8.2b's ``mint_grant``.
 """
 
@@ -109,7 +109,7 @@ class FlaskTransport(httpx2.AsyncBaseTransport):
 
 
 class CatalogueTransport(httpx2.AsyncBaseTransport):
-    """Biz-E's real routes plus the fixture OpenAPI document (the app's own arrives with 8.2f).
+    """biz-e's real routes plus the fixture OpenAPI document (the app's own arrives with 8.2f).
 
     Like the real endpoint it answers ``/api/openapi.json`` only to a caller with a token.
     """
@@ -129,7 +129,7 @@ class CatalogueTransport(httpx2.AsyncBaseTransport):
 
 
 class StubTransport(httpx2.AsyncBaseTransport):
-    """A stand-in Biz-E: ``handler(request) -> httpx2.Response`` (or raises, to simulate a dead hop)."""
+    """A stand-in biz-e: ``handler(request) -> httpx2.Response`` (or raises, to simulate a dead hop)."""
 
     def __init__(self, handler):
         self.handler = handler

@@ -24,7 +24,7 @@ slice. These are planning artifacts; implementation and pilot validation are pen
 
 ## Product thesis, customer and proof of value
 
-Biz-E wins when a small regulated manufacturer can run one real workflow with less
+biz-e wins when a small regulated manufacturer can run one real workflow with less
 spreadsheet coordination, less audit anxiety and less founder-only knowledge than before.
 These investments are therefore designed for the people who must make a decision now, not
 for a hypothetical executive-analytics persona:
@@ -38,7 +38,7 @@ for a hypothetical executive-analytics persona:
 
 The first target cohort is small regulated manufacturers with a live Core workflow and a
 named operating owner. Distilleries, breweries and wineries are the initial validation
-cohort; the data model and UX must remain industry-neutral for every Biz-E organisation.
+cohort; the data model and UX must remain industry-neutral for every biz-e organisation.
 Whistlebird data is a realistic test fixture and discovery reference, never a tenant-only
 product behaviour or an implied default configuration.
 

@@ -1,4 +1,4 @@
-"""Invoices issued in Biz-E: the org's invoice settings (who invoices are from, and their numbering).
+"""Invoices issued in biz-e: the org's invoice settings (who invoices are from, and their numbering).
 
 Spec .agents/specs/sales_without_xero.md. The invoices themselves are ``xero_invoices`` rows with
 ``source = 'bize'``, so every Sales report reads them as it reads Xero's.

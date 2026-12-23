@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Biz-E development metrics database: connection, storage helpers and admin CLI.
+"""biz-e development metrics database: connection, storage helpers and admin CLI.
 
 Skill-run ledger and perf results used to live in repo files (.agents/metrics/*.jsonl,
 .agents/reports/perf/last-run.json) that every MR rewrote, so they conflicted constantly.

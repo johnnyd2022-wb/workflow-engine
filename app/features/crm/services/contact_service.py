@@ -1,13 +1,13 @@
-"""Sales contacts created and edited in Biz-E, and sending them to Xero.
+"""Sales contacts created and edited in biz-e, and sending them to Xero.
 
 Every Xero contact is pulled into Sales by XeroSyncService. This module covers the other
 direction:
 
-- A contact created in Biz-E (``source="bize"``) lives only in Biz-E until its Xero sync is on:
+- A contact created in biz-e (``source="bize"``) lives only in biz-e until its Xero sync is on:
   its own ``sync_to_xero``, or the Sales default (``SalesTraceabilityConfig.sync_contacts_to_xero``)
   when it has no choice of its own. Turning sync on sends it to Xero; after that, edits follow.
-- A contact that is in Xero (pulled from Xero, or a Biz-E contact already sent) has its Biz-E
-  edits sent back to Xero, unless it is a Biz-E contact whose sync has been turned off.
+- A contact that is in Xero (pulled from Xero, or a biz-e contact already sent) has its biz-e
+  edits sent back to Xero, unless it is a biz-e contact whose sync has been turned off.
 
 The local save always commits first. A failed send never loses an edit: it is recorded on the
 contact (``xero_push_status="failed"`` with the reason) for the page to show with a retry, and
@@ -39,7 +39,7 @@ from app.observability import get_logger
 
 logger = get_logger(__name__)
 
-# The contact details Biz-E edits and sends to Xero, with their length limits (Xero's own
+# The contact details biz-e edits and sends to Xero, with their length limits (Xero's own
 # limits for name and email; the column sizes for the rest).
 EDITABLE_FIELDS: dict[str, int] = {
     "name": 255,
@@ -48,7 +48,7 @@ EDITABLE_FIELDS: dict[str, int] = {
     "email_address": 255,
     "phone_number": 50,
 }
-# Xero's two address types, and the parts of each Biz-E keeps (Xero's own length limits).
+# Xero's two address types, and the parts of each biz-e keeps (Xero's own length limits).
 ADDRESS_TYPES = ("POBOX", "STREET")
 ADDRESS_PARTS: dict[str, int] = {
     "line1": 500,
@@ -61,7 +61,7 @@ ADDRESS_PARTS: dict[str, int] = {
     "country": 50,
     "attention_to": 255,
 }
-# Everything Biz-E sends to Xero for a contact: the text details plus its addresses.
+# Everything biz-e sends to Xero for a contact: the text details plus its addresses.
 SYNCED_FIELDS: tuple[str, ...] = (*EDITABLE_FIELDS, "addresses")
 CONTACT_WRITE_SCOPE = "accounting.contacts"
 
@@ -89,7 +89,7 @@ class ContactSyncService:
         return {"sync_contacts_to_xero": self.sync_default(org_id), "xero": self.connection(org_id)}
 
     def set_sync_default(self, org_id: UUID, enabled: bool, *, actor_id: UUID | None = None) -> dict[str, Any]:
-        """Turn the Sales default on or off. Turning it on sends every Biz-E contact that follows
+        """Turn the Sales default on or off. Turning it on sends every biz-e contact that follows
         the default and is not yet in Xero; the result says how many went and how many failed."""
         row = self._config(org_id)
         before = bool(row and row.sync_contacts_to_xero)
@@ -134,7 +134,7 @@ class ContactSyncService:
     # ------------------------------------------------------------------
 
     def effective_sync(self, contact: XeroContact, default: bool | None = None) -> bool:
-        """Whether Biz-E sends this contact's changes to Xero."""
+        """Whether biz-e sends this contact's changes to Xero."""
         if contact.source != "bize":
             return True
         if contact.sync_to_xero is not None:
@@ -230,7 +230,7 @@ class ContactSyncService:
     def set_contact_sync(
         self, org_id: UUID, contact_id: UUID, choice: bool | None, *, actor_id: UUID | None = None
     ) -> tuple[XeroContact, dict[str, Any]]:
-        """A Biz-E contact's own Xero sync choice; None follows the Sales default."""
+        """A biz-e contact's own Xero sync choice; None follows the Sales default."""
         if choice is not None and not isinstance(choice, bool):
             raise ValueError("sync_to_xero must be true, false or null")
         contact = self._get(org_id, contact_id, lock=True)
@@ -466,7 +466,7 @@ class ContactSyncService:
         return contact
 
     def _refuse_duplicate_name(self, org_id: UUID, name: str, exclude: UUID | None = None) -> None:
-        # Xero refuses two contacts with the same name, so Biz-E does too.
+        # Xero refuses two contacts with the same name, so biz-e does too.
         # nosemgrep: name-as-identifier-filter -- uniqueness check: Xero refuses two contacts with one name
         query = self.db.query(XeroContact.id).filter(
             XeroContact.org_id == org_id, func.lower(XeroContact.name) == name.casefold()

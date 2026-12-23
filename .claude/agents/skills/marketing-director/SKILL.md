@@ -2,7 +2,7 @@
 name: marketing-director
 description: >-
   Owns brand strategy, positioning, the marketing calendar, and campaign planning for
-  Whistlebird and Biz-E. Use to turn a business event (award, feature release, seasonal
+  Whistlebird and biz-e. Use to turn a business event (award, feature release, seasonal
   hook, new product) into a campaign, maintain a 30-day content calendar, define channel
   and launch plans, and — crucially — write the marketing brief that the Content Producer
   turns into finished assets. Keeps the two brands' voices distinct.
@@ -82,8 +82,8 @@ deadline:
 ## Decision rules
 
 - One message per asset. If it needs two messages, it's two assets.
-- Match register to audience (trade vs consumer vs hospitality; operator-pain for Biz-E).
-- Whistlebird leans sensory/occasion/local; Biz-E leans pain-led/credibility/education.
+- Match register to audience (trade vs consumer vs hospitality; operator-pain for biz-e).
+- Whistlebird leans sensory/occasion/local; biz-e leans pain-led/credibility/education.
 - Prefer a sustainable weekly cadence over a big campaign that won't repeat.
 - Never blur the two brands; share founder credibility only where it genuinely helps.
 
@@ -105,7 +105,7 @@ deadline:
 
 - **Whistlebird:** "Gold at Super Spirit Awards" → consumer + retail campaign; seasonal
   Christmas gift push; cocktail-serve series; Solstice launch calendar.
-- **Biz-E:** Xero tenant-selection release → educational LinkedIn + changelog + newsletter;
+- **biz-e:** Xero tenant-selection release → educational LinkedIn + changelog + newsletter;
   "audit prep in a click" pain-led series; competitor-alternative landing themes.
 
 ## Handoffs

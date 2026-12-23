@@ -1,6 +1,6 @@
 """Read a customer's plan and invoices; let staff set them (BILLING-INVOICES; brief: ``wb doc BILLING-INVOICES``).
 
-Biz-E bills its customers with its own product: their invoices are ordinary Biz-E invoices in Biz-E's own
+biz-e bills its customers with its own product: their invoices are ordinary biz-e invoices in biz-e's own
 organisation (``[billing] issuer_org_id``), made by ``issue.py`` from each customer's plan. A customer sees the
 invoices of the one contact that stands for it there. This is the only place that reads another
 organisation's invoices, so every read goes through ``_linked_invoices``: the issuer comes from configuration
@@ -46,7 +46,7 @@ class Invoice:
 
 
 def issuer_org_id() -> UUID | None:
-    """Biz-E's own organisation, or None until it is configured (then nobody has invoices to show)."""
+    """biz-e's own organisation, or None until it is configured (then nobody has invoices to show)."""
     raw = (config.get("billing", "issuer_org_id", "") or "").strip()
     if not raw:
         return None
@@ -128,7 +128,7 @@ def list_invoices(db: Session, org_id: UUID, *, today: date | None = None) -> li
 
 
 def how_to_pay(db: Session, org_id: UUID) -> str | None:
-    """The payment instructions Biz-E prints on its own invoices. Only for a linked customer."""
+    """The payment instructions biz-e prints on its own invoices. Only for a linked customer."""
     from app.features.crm.models.sales_invoice import SalesInvoiceSettings
 
     linked = _linked_invoices(db, org_id)

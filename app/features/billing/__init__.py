@@ -1,1 +1,1 @@
-"""Settings -> Billing: a customer's Biz-E plan and the invoices Biz-E has issued them (BILLING-INVOICES)."""
+"""Settings -> Billing: a customer's biz-e plan and the invoices biz-e has issued them (BILLING-INVOICES)."""

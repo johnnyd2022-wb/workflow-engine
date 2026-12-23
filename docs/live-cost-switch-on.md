@@ -4,7 +4,7 @@ Roadmap 8.1. First used for Whistlebird (`whistlebird_test`, which becomes the l
 its records are accurate).
 
 1. **Xero has the purchases permissions.** Settings › Integrations › reconnect Xero once, so
-   Biz-E can read bank transactions and the chart of accounts (read-only). Without this the
+   biz-e can read bank transactions and the chart of accounts (read-only). Without this the
    rest still works; only loading purchases from Xero waits.
 2. **Switch it on** (safe to run again):
 

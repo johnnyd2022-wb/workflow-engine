@@ -254,14 +254,14 @@ def _sale_line_for(session: Session, org_id: UUID, note: XeroCreditNote, mapping
 
 
 def _voided_sale_put_back(session: Session, org_id: UUID, invoice_ids: list[str], mapping: ProductMapping) -> bool:
-    """Did one of these invoices, now voided, sell this product out of Biz-E stock?
+    """Did one of these invoices, now voided, sell this product out of biz-e stock?
 
     If so, every unit it sold is accounted for already: put back by the void, or by a return
     recorded before it. A sale that took stock leaves a stock event referenced
     ``xero:<invoice>:<line>`` on its batch (taken by FIFO or by hand, or put back), and that
     record stays when the void deletes the sale lines, even when everything had come back and the
     void put nothing back (Codex on !872). Read after the sale lines are locked, so a void
-    committed while this waited is seen. A voided sale that never took Biz-E stock (unmatched,
+    committed while this waited is seen. A voided sale that never took biz-e stock (unmatched,
     or before go-live) has no such event: its goods coming back are new stock.
     """
     from app.core.db.models.entity_event import EntityEvent
@@ -340,7 +340,7 @@ def _customer_identity(
 
     invoice_ids = {str(value) for value in (note.allocated_invoice_ids or [])} if note else set()
     if invoice_id and invoice_id not in invoice_ids and invoice_id in sale_keys(session, org_id, invoice_ids):
-        # Xero credited its copy of a Biz-E sale (SALES-NX-OVERLAP): the sale that counts says whose it is.
+        # Xero credited its copy of a biz-e sale (SALES-NX-OVERLAP): the sale that counts says whose it is.
         note, invoice_ids = None, set()
     if invoice_id:
         invoice_ids.add(invoice_id)
@@ -365,7 +365,7 @@ def _customer_identity(
             XeroContact,
             (XeroContact.id == XeroInvoice.contact_id)
             & (XeroContact.org_id == org_id)
-            # A Biz-E invoice has no Xero connection: its contact is the one it names.
+            # A biz-e invoice has no Xero connection: its contact is the one it names.
             & (
                 (XeroContact.xero_tenant_id == XeroInvoice.xero_tenant_id)
                 | XeroContact.xero_tenant_id.is_(None)
@@ -519,7 +519,7 @@ def _customer_for(
         return chosen.id
     if credit_note is not None and (remote_id or (credit_note.contact or "").strip()):
         raise ReturnNeedsCustomerError(
-            "Choose which customer sent this back: Biz-E can't tell from the credit note",
+            "Choose which customer sent this back: biz-e can't tell from the credit note",
             customer_choices(session, org_id, credit_note, remote_id),
         )
     return None
@@ -597,7 +597,7 @@ def record_return(
     chosen = _chosen_contact(session, org_id, contact_id)
     # One lock order for every return and every Xero sync: the credited line, then sale lines by
     # id, then the batch. Two returns naming the same credit (one also naming its sale line) can't
-    # then hold each other's next lock. A Biz-E credit's void takes the same line locks before it
+    # then hold each other's next lock. A biz-e credit's void takes the same line locks before it
     # commits, so the read of the credit's status below, a statement after this lock, sees a void
     # that this return waited for.
     if credit_note_line_id is not None:
@@ -685,13 +685,13 @@ def record_return(
         already = _returned_on_line(session, org_id, line.id) + on_copy
         if credited is not None and already + qty > credited:
             if on_copy:
-                other = "Biz-E" if credit_note.source == "xero" else "Xero"
+                other = "biz-e" if credit_note.source == "xero" else "Xero"
                 left = credited - already
                 more = f"only {left.normalize():f} more" if left > 0 else "no more"
                 raise ReturnError(
                     f"{on_copy.normalize():f} already came back on the matching {other} credit, so {more} can be "
                     "returned here. If they are two separate "
-                    "credits, say so in Sales in both Xero and Biz-E, then record this return."
+                    "credits, say so in Sales in both Xero and biz-e, then record this return."
                 )
             raise ReturnError(f"Only {(credited - already).normalize():f} more can be returned against this credit")
         if allocation is None:

@@ -72,7 +72,7 @@ def review(db: Session, org_id: UUID, tenant_id: str, *, lock: bool = False) -> 
     counted = XeroInvoice.overlap.is_(None)
     sales = db.query(
         sa.func.count().filter(counted),
-        sa.func.max(XeroInvoice.date),  # a held copy of a Biz-E sale too: the new organisation may have it as well
+        sa.func.max(XeroInvoice.date),  # a held copy of a biz-e sale too: the new organisation may have it as well
         sa.func.count().filter(counted, XeroInvoice.amount_due > 0),
     ).filter(
         XeroInvoice.org_id == org_id,

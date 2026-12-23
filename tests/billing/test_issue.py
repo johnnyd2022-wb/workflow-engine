@@ -36,7 +36,7 @@ def world(db, monkeypatch):
     db.add(
         SalesInvoiceSettings(
             org_id=w.issuer,
-            legal_name="Biz-E Limited",
+            legal_name="biz-e Limited",
             gst_registered=True,
             gst_number="123-456-789",
             payment_instructions="Pay 12-3456-7890123-00",

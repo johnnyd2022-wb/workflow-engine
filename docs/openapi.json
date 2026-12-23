@@ -47,7 +47,7 @@
     },
     "schemas": {
       "BizeCreditNote": {
-        "description": "A credit note issued in Biz-E against a Biz-E invoice (source bize), never sent to Xero. Its status is DRAFT, AUTHORISED (approved and numbered: its ex-GST amount comes off revenue and its product lines wait in pending returns) or VOIDED. Money is GST exclusive per line; totals are numbers in its currency.",
+        "description": "A credit note issued in biz-e against a biz-e invoice (source bize), never sent to Xero. Its status is DRAFT, AUTHORISED (approved and numbered: its ex-GST amount comes off revenue and its product lines wait in pending returns) or VOIDED. Money is GST exclusive per line; totals are numbers in its currency.",
         "properties": {
           "authorised_at": {
             "type": [
@@ -83,7 +83,7 @@
             "type": "string"
           },
           "invoice_id": {
-            "description": "The Biz-E invoice it credits.",
+            "description": "The biz-e invoice it credits.",
             "type": [
               "string",
               "null"
@@ -213,7 +213,7 @@
             ]
           },
           "xero_credit_note_id": {
-            "description": "Its permanent key, bize:<id> for a Biz-E credit note.",
+            "description": "Its permanent key, bize:<id> for a biz-e credit note.",
             "type": "string"
           }
         },
@@ -283,7 +283,7 @@
         "type": "object"
       },
       "BizeInvoice": {
-        "description": "One sales invoice with its line items. A Biz-E invoice (source bize) is issued here and never sent to Xero; its status is DRAFT, AUTHORISED (approved and numbered), PAID (marked by hand, then read-only) or VOIDED. Money is GST exclusive per line; totals are numbers in the invoice's currency.",
+        "description": "One sales invoice with its line items. A biz-e invoice (source bize) is issued here and never sent to Xero; its status is DRAFT, AUTHORISED (approved and numbered), PAID (marked by hand, then read-only) or VOIDED. Money is GST exclusive per line; totals are numbers in the invoice's currency.",
         "properties": {
           "amount_due": {
             "type": [
@@ -402,7 +402,7 @@
                   ]
                 },
                 "product_mapping_id": {
-                  "description": "The Biz-E product the line sells; null for free text.",
+                  "description": "The biz-e product the line sells; null for free text.",
                   "type": [
                     "string",
                     "null"
@@ -421,7 +421,7 @@
                   ]
                 },
                 "tax_type": {
-                  "description": "On a Biz-E line GST15 adds 15% GST and NONE adds none; a Xero line keeps Xero's tax type.",
+                  "description": "On a biz-e line GST15 adds 15% GST and NONE adds none; a Xero line keeps Xero's tax type.",
                   "type": [
                     "string",
                     "null"
@@ -526,7 +526,7 @@
             ]
           },
           "xero_invoice_id": {
-            "description": "Null for a Biz-E invoice.",
+            "description": "Null for a biz-e invoice.",
             "type": [
               "string",
               "null"
@@ -2084,7 +2084,7 @@
       },
       "Invoice": {
         "additionalProperties": false,
-        "description": "A Xero invoice (or credit) synced into Biz-E, with its line items.",
+        "description": "A Xero invoice (or credit) synced into biz-e, with its line items.",
         "properties": {
           "amount_due": {
             "type": [
@@ -2269,7 +2269,7 @@
         "type": "object"
       },
       "InvoiceItem": {
-        "description": "A line a Biz-E invoice can pick (founder decision 5). Lines already on invoices keep what they were written with.",
+        "description": "A line a biz-e invoice can pick (founder decision 5). Lines already on invoices keep what they were written with.",
         "properties": {
           "archived": {
             "description": "An archived item stays on its lines but no new line can pick it.",
@@ -2301,7 +2301,7 @@
             "type": "integer"
           },
           "product_mapping_id": {
-            "description": "The Biz-E product whose stock a line takes; null for none.",
+            "description": "The biz-e product whose stock a line takes; null for none.",
             "type": [
               "string",
               "null"
@@ -2372,7 +2372,7 @@
         "type": "object"
       },
       "InvoiceSettings": {
-        "description": "How this organisation's Biz-E invoices look and are numbered.",
+        "description": "How this organisation's biz-e invoices look and are numbered.",
         "properties": {
           "address": {
             "type": [
@@ -2426,7 +2426,7 @@
             ]
           },
           "next_credit_note": {
-            "description": "The number the next approved Biz-E credit note gets, such as CN-0001.",
+            "description": "The number the next approved biz-e credit note gets, such as CN-0001.",
             "type": "string"
           },
           "next_credit_note_number": {
@@ -2482,7 +2482,7 @@
             "type": "object"
           },
           "xero_sync": {
-            "description": "Whether it is in Xero and Biz-E sends its changes there.",
+            "description": "Whether it is in Xero and biz-e sends its changes there.",
             "type": "object"
           }
         },
@@ -3300,9 +3300,9 @@
     }
   },
   "info": {
-    "description": "The Biz-E JSON API: production, stock, traceability, compliance, sales and cost.\n\n**Signing in.** A browser session uses the `session` cookie. An AI assistant uses an access token\n(`Authorization: Bearer bza_...`) with the read-only scope `bize.read`, which reaches only the GET\noperations marked `x-bize.mcp`, plus this document and `/api/core/mcp/me`. Every operation lists the schemes that work for it under `security`.\n\n**Who may call what.** `x-bize.permission` is the permission the route requires: one name, or a list\nmeaning \"any of these\". `signed_in` means any signed-in person, `public` anyone. This document shows a\ncaller only the operations their own permissions reach.\n\n**Reading the `x-bize` fields.** `domain` groups operations; `feature` is set when the operation exists\nonly for an organisation that has that product area (`crm`, `compliant`, `costing`); `kind` is `record`, `list` or\n`calculation` (a figure Biz-E computes authoritatively, which should be read, not recomputed);\n`mcp` marks the operations an assistant may call; `concepts` name the business-knowledge topics that\nexplain the fields; `related_operations` are the operations usually read next. `schema_status` is\n`documented` when the response is described and `skeleton` when only the summary and permission are.\n\n**Costs.** A cost that is not known is `null` beside a status that says why. It is never `0`.\n",
+    "description": "The biz-e JSON API: production, stock, traceability, compliance, sales and cost.\n\n**Signing in.** A browser session uses the `session` cookie. An AI assistant uses an access token\n(`Authorization: Bearer bza_...`) with the read-only scope `bize.read`, which reaches only the GET\noperations marked `x-bize.mcp`, plus this document and `/api/core/mcp/me`. Every operation lists the schemes that work for it under `security`.\n\n**Who may call what.** `x-bize.permission` is the permission the route requires: one name, or a list\nmeaning \"any of these\". `signed_in` means any signed-in person, `public` anyone. This document shows a\ncaller only the operations their own permissions reach.\n\n**Reading the `x-bize` fields.** `domain` groups operations; `feature` is set when the operation exists\nonly for an organisation that has that product area (`crm`, `compliant`, `costing`); `kind` is `record`, `list` or\n`calculation` (a figure biz-e computes authoritatively, which should be read, not recomputed);\n`mcp` marks the operations an assistant may call; `concepts` name the business-knowledge topics that\nexplain the fields; `related_operations` are the operations usually read next. `schema_status` is\n`documented` when the response is described and `skeleton` when only the summary and permission are.\n\n**Costs.** A cost that is not known is `null` beside a status that says why. It is never `0`.\n",
     "summary": "Production, stock, traceability, compliance, sales and cost for a small producer.",
-    "title": "Biz-E API",
+    "title": "biz-e API",
     "version": "1.0.0"
   },
   "openapi": "3.1.0",
@@ -5270,7 +5270,7 @@
     },
     "/api/compliant/nz-alcohol/excise/position": {
       "get": {
-        "description": "The excise position: the year's duty so far (lodged and estimated), this period's estimate and due date, periods not yet lodged, remissions, the stocktake status and what setup is still missing. Biz-E computes this from the recorded removals and the rates in force, so quote it rather than calculating duty yourself. Only for organisations with the NZ alcohol module.",
+        "description": "The excise position: the year's duty so far (lodged and estimated), this period's estimate and due date, periods not yet lodged, remissions, the stocktake status and what setup is still missing. biz-e computes this from the recorded removals and the rates in force, so quote it rather than calculating duty yourself. Only for organisations with the NZ alcohol module.",
         "operationId": "compliant_compliant_api_get_excise_position",
         "parameters": [],
         "responses": {
@@ -6900,7 +6900,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "The organisation's Biz-E plan and the invoices issued to it",
+        "summary": "The organisation's biz-e plan and the invoices issued to it",
         "tags": [
           "platform"
         ],
@@ -6978,7 +6978,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Change who Biz-E's invoices are addressed to",
+        "summary": "Change who biz-e's invoices are addressed to",
         "tags": [
           "platform"
         ],
@@ -7020,7 +7020,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Download one of the organisation's Biz-E invoices as a PDF",
+        "summary": "Download one of the organisation's biz-e invoices as a PDF",
         "tags": [
           "platform"
         ],
@@ -8956,7 +8956,7 @@
     },
     "/api/core/costing/lots/{item_id}/cost": {
       "get": {
-        "description": "What a lot cost per unit and how that was worked out: the price entries behind it, anything missing and any warning. For a lot made in a batch the cost is carried from its inputs. A lot with no price returns `unit_cost: null` with a status that says why, never 0. Biz-E computes this; quote it rather than multiplying quantities yourself. Only for organisations that have costing.",
+        "description": "What a lot cost per unit and how that was worked out: the price entries behind it, anything missing and any warning. For a lot made in a batch the cost is carried from its inputs. A lot with no price returns `unit_cost: null` with a status that says why, never 0. biz-e computes this; quote it rather than multiplying quantities yourself. Only for organisations that have costing.",
         "operationId": "costing_get_lot_cost",
         "parameters": [
           {
@@ -13337,7 +13337,7 @@
     },
     "/api/core/inventory/expired-materials": {
       "get": {
-        "description": "Raw materials that are past their expiry date and still in stock, the finished and intermediate lots made with them, and the connections between them. Biz-E walks the production graph to find impacted lots, so use this instead of matching names yourself. The result is cached per organisation until midnight (New Zealand time) or the next change to stock, batches or workflows.",
+        "description": "Raw materials that are past their expiry date and still in stock, the finished and intermediate lots made with them, and the connections between them. biz-e walks the production graph to find impacted lots, so use this instead of matching names yourself. The result is cached per organisation until midnight (New Zealand time) or the next change to stock, batches or workflows.",
         "operationId": "core_list_expired_materials",
         "parameters": [],
         "responses": {
@@ -13499,7 +13499,7 @@
     },
     "/api/core/inventory/output-ready-date": {
       "get": {
-        "description": "Finished and intermediate lots whose ready date has not arrived (for example a spirit resting or a ferment maturing). Such a lot is on hand but not available until its ready date. Biz-E computes the date from the step that produced it, so quote it rather than estimating.",
+        "description": "Finished and intermediate lots whose ready date has not arrived (for example a spirit resting or a ferment maturing). Such a lot is on hand but not available until its ready date. biz-e computes the date from the step that produced it, so quote it rather than estimating.",
         "operationId": "core_list_output_ready_date",
         "parameters": [],
         "responses": {
@@ -13664,7 +13664,7 @@
     },
     "/api/core/inventory/trace-backward/{inventory_item_id}": {
       "get": {
-        "description": "Starting from any lot (raw, intermediate or finished), every lot it was made from, the steps in between and the supplier and batch of each raw material. Use it to answer where an ingredient came from. The walk is computed by Biz-E over the recorded batches, so quote it rather than inferring from names.",
+        "description": "Starting from any lot (raw, intermediate or finished), every lot it was made from, the steps in between and the supplier and batch of each raw material. Use it to answer where an ingredient came from. The walk is computed by biz-e over the recorded batches, so quote it rather than inferring from names.",
         "operationId": "core_trace_inventory_backward",
         "parameters": [
           {
@@ -13885,7 +13885,7 @@
     },
     "/api/core/inventory/trace-graph/{inventory_item_id}": {
       "get": {
-        "description": "The whole graph around one lot: the source materials, the production steps and, where sales are connected, the invoices and customers the lot reached. The authoritative answer to who bought a given batch. Biz-E builds the graph, so read it rather than reconstructing it.",
+        "description": "The whole graph around one lot: the source materials, the production steps and, where sales are connected, the invoices and customers the lot reached. The authoritative answer to who bought a given batch. biz-e builds the graph, so read it rather than reconstructing it.",
         "operationId": "core_trace_inventory_to_sale_graph",
         "parameters": [
           {
@@ -13943,7 +13943,7 @@
                             ]
                           },
                           "customer_id": {
-                            "description": "A sale node's customer (the Xero contact's id in Biz-E).",
+                            "description": "A sale node's customer (the Xero contact's id in biz-e).",
                             "type": [
                               "string",
                               "null"
@@ -15890,7 +15890,7 @@
     },
     "/api/core/planner/cover": {
       "get": {
-        "description": "For every product that sells or has a cover target: its sales rate per week over the window, the stock available, the date it runs out, and how many batches to plan and by when. Each row carries a sentence Biz-E has already worked out (`sentence`), so use it rather than redoing the arithmetic. Soonest to run out first. `available` follows the planner's rules: stock on hold or expired is not counted, open orders are taken off, and a blocked batch is not counted (`blocked`, `blocked_note`). A lot still waiting for its Ready Date is not stock today: `on_hand` is what is ready now and `resting` what is waiting (`resting_note`), and a lot whose Ready Date wasn't recorded counts as ready now, with a reason in `unknowns`. `availability_rule` names the stock rule used. `available` is a total; the run-out date accounts for timing: each resting lot and each batch counts only from its ready date and each order is taken on its due date, so a late batch does not hide an earlier stock-out. A product first sold inside the window is rated over the weeks since then (`rate_weeks`, `rate_note`). Needs sales connected to give a rate.",
+        "description": "For every product that sells or has a cover target: its sales rate per week over the window, the stock available, the date it runs out, and how many batches to plan and by when. Each row carries a sentence biz-e has already worked out (`sentence`), so use it rather than redoing the arithmetic. Soonest to run out first. `available` follows the planner's rules: stock on hold or expired is not counted, open orders are taken off, and a blocked batch is not counted (`blocked`, `blocked_note`). A lot still waiting for its Ready Date is not stock today: `on_hand` is what is ready now and `resting` what is waiting (`resting_note`), and a lot whose Ready Date wasn't recorded counts as ready now, with a reason in `unknowns`. `availability_rule` names the stock rule used. `available` is a total; the run-out date accounts for timing: each resting lot and each batch counts only from its ready date and each order is taken on its due date, so a late batch does not hide an earlier stock-out. A product first sold inside the window is rated over the weeks since then (`rate_weeks`, `rate_note`). Needs sales connected to give a rate.",
         "operationId": "planning_get_stock_cover",
         "parameters": [
           {
@@ -18238,7 +18238,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "The customer's notice, drafted for a person to send. Biz-E never sends it.",
+        "summary": "The customer's notice, drafted for a person to send. biz-e never sends it.",
         "tags": [
           "traceability"
         ],
@@ -19704,7 +19704,7 @@
     },
     "/api/core/stocktakes/{stocktake_id}/reconciliation": {
       "get": {
-        "description": "For one stocktake, per product since the previous completed stocktake: opening plus what came in, less removals and losses, equals what is expected; then what was counted, the variance, and how much of it is already explained. Biz-E computes this, so quote its figures instead of redoing the sums. A count that is not finished leaves `counted` and `variance` null for the product. Where a compliance module tracks regulated flows, only the controlled area is counted. With several sites each stocktake counts one site (`site`) and is reconciled on that site's stock alone; what it dispatched to other sites is `sent_to_sites`, which is taken off like a removal. Lodged declarations without a matching stock row appear with `declared_only` set, without stock quantities.",
+        "description": "For one stocktake, per product since the previous completed stocktake: opening plus what came in, less removals and losses, equals what is expected; then what was counted, the variance, and how much of it is already explained. biz-e computes this, so quote its figures instead of redoing the sums. A count that is not finished leaves `counted` and `variance` null for the product. Where a compliance module tracks regulated flows, only the controlled area is counted. With several sites each stocktake counts one site (`site`) and is reconciled on that site's stock alone; what it dispatched to other sites is `sent_to_sites`, which is taken off like a removal. Lodged declarations without a matching stock row appear with `declared_only` set, without stock quantities.",
         "operationId": "stocktake_get_stocktake_reconciliation",
         "parameters": [
           {
@@ -21012,7 +21012,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "The Sales default for contacts created in Biz-E. Turning it on sends those not yet in Xero.",
+        "summary": "The Sales default for contacts created in biz-e. Turning it on sends those not yet in Xero.",
         "tags": [
           "sales"
         ],
@@ -21077,7 +21077,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Delete a Biz-E draft credit note",
+        "summary": "Delete a biz-e draft credit note",
         "tags": [
           "sales"
         ],
@@ -21091,7 +21091,7 @@
         }
       },
       "get": {
-        "description": "One credit note issued in Biz-E, with its lines. A Xero credit note answers 409.",
+        "description": "One credit note issued in biz-e, with its lines. A Xero credit note answers 409.",
         "operationId": "crm_crm_api_get_credit_note",
         "parameters": [
           {
@@ -21140,7 +21140,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Get a Biz-E credit note",
+        "summary": "Get a biz-e credit note",
         "tags": [
           "sales"
         ],
@@ -21216,7 +21216,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Edit a Biz-E draft credit note",
+        "summary": "Edit a biz-e draft credit note",
         "tags": [
           "sales"
         ],
@@ -21321,7 +21321,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Approve a Biz-E credit note",
+        "summary": "Approve a biz-e credit note",
         "tags": [
           "sales"
         ],
@@ -21425,7 +21425,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Get a Biz-E credit note as a PDF",
+        "summary": "Get a biz-e credit note as a PDF",
         "tags": [
           "sales"
         ],
@@ -21489,7 +21489,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Void a Biz-E credit note",
+        "summary": "Void a biz-e credit note",
         "tags": [
           "sales"
         ],
@@ -21651,7 +21651,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Create a contact in Biz-E. It goes to Xero now if its sync (or the Sales default) is on.",
+        "summary": "Create a contact in biz-e. It goes to Xero now if its sync (or the Sales default) is on.",
         "tags": [
           "sales"
         ],
@@ -21938,7 +21938,7 @@
         }
       },
       "post": {
-        "description": "Make a draft invoice where the organisation issues invoices: in Biz-E, or in Xero when Xero is connected and chosen (founder decision 9). Send `destination` from GET /api/crm/invoice-destination; if it changed since, the request is refused (409 `invoice_destination_changed`) rather than issued somewhere else. It is required when the organisation chose to be asked each time (400 `invoice_destination_required`). The Idempotency-Key header is required: a unique value for this invoice, sent again unchanged on every retry of it. Without one the request is refused (400 `idempotency_key_required`) before anything is routed or written. A create Xero may have made (a 5xx, a timeout, a lost reply; answered 502) keeps its key bound to Xero: the retry with the same key goes back to Xero with the same Xero idempotency key, whatever the destination is now, and is never issued in Biz-E instead. It goes only to the Xero organisation it was first sent to: while that one isn't connected the retry is refused (409 `xero_outcome_unknown`) and the key stays held. If the connected organisation changes during a first attempt, nothing is sent (409 `xero_connection_changed`). Reusing a key for a different body is a 409.",
+        "description": "Make a draft invoice where the organisation issues invoices: in biz-e, or in Xero when Xero is connected and chosen (founder decision 9). Send `destination` from GET /api/crm/invoice-destination; if it changed since, the request is refused (409 `invoice_destination_changed`) rather than issued somewhere else. It is required when the organisation chose to be asked each time (400 `invoice_destination_required`). The Idempotency-Key header is required: a unique value for this invoice, sent again unchanged on every retry of it. Without one the request is refused (400 `idempotency_key_required`) before anything is routed or written. A create Xero may have made (a 5xx, a timeout, a lost reply; answered 502) keeps its key bound to Xero: the retry with the same key goes back to Xero with the same Xero idempotency key, whatever the destination is now, and is never issued in biz-e instead. It goes only to the Xero organisation it was first sent to: while that one isn't connected the retry is refused (409 `xero_outcome_unknown`) and the key stays held. If the connected organisation changes during a first attempt, nothing is sent (409 `xero_connection_changed`). Reusing a key for a different body is a 409.",
         "operationId": "crm_crm_api_create_customer_invoice",
         "parameters": [
           {
@@ -22005,7 +22005,7 @@
                 }
               }
             },
-            "description": "The draft invoice, in Biz-E or as Xero returned it."
+            "description": "The draft invoice, in biz-e or as Xero returned it."
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
@@ -22242,7 +22242,7 @@
     },
     "/api/crm/customers/{contact_id}/xero-link": {
       "delete": {
-        "description": "Puts the Xero contact back as a customer of its own, with its Xero invoices, credits and returns. Invoices made in Biz-E stay with this customer. Needs sales.manage.",
+        "description": "Puts the Xero contact back as a customer of its own, with its Xero invoices, credits and returns. Invoices made in biz-e stay with this customer. Needs sales.manage.",
         "operationId": "crm_crm_identity_unlink_customer",
         "parameters": [
           {
@@ -22577,7 +22577,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "A Biz-E contact's own Xero sync: true, false, or null to follow the Sales default.",
+        "summary": "A biz-e contact's own Xero sync: true, false, or null to follow the Sales default.",
         "tags": [
           "sales"
         ],
@@ -22733,7 +22733,7 @@
     },
     "/api/crm/invoice-destination": {
       "get": {
-        "description": "Whether \"New invoice\" creates a Xero draft or a Biz-E invoice, and why (founder decision 9). The org's choice applies; with none, Xero while Xero is connected and Biz-E otherwise. Expired Xero credentials keep Xero as the destination and set xero_reconnect_required. With customer_id, also whether that customer exists only in Biz-E and so must be linked to a Xero contact before a Xero invoice.",
+        "description": "Whether \"New invoice\" creates a Xero draft or a biz-e invoice, and why (founder decision 9). The org's choice applies; with none, Xero while Xero is connected and biz-e otherwise. Expired Xero credentials keep Xero as the destination and set xero_reconnect_required. With customer_id, also whether that customer exists only in biz-e and so must be linked to a Xero contact before a Xero invoice.",
         "operationId": "crm_crm_api_get_invoice_destination",
         "parameters": [
           {
@@ -22836,7 +22836,7 @@
                           "type": "string"
                         },
                         "open_bize_drafts": {
-                          "description": "Biz-E drafts already started; they stay in Biz-E.",
+                          "description": "biz-e drafts already started; they stay in biz-e.",
                           "type": "integer"
                         },
                         "preference": {
@@ -22991,7 +22991,7 @@
                           "type": "string"
                         },
                         "open_bize_drafts": {
-                          "description": "Biz-E drafts already started; they stay in Biz-E.",
+                          "description": "biz-e drafts already started; they stay in biz-e.",
                           "type": "integer"
                         },
                         "preference": {
@@ -23298,7 +23298,7 @@
     },
     "/api/crm/invoice-items": {
       "get": {
-        "description": "The items Biz-E invoice lines can pick from Sales settings, by code. Archived items only with include_archived.",
+        "description": "The items biz-e invoice lines can pick from Sales settings, by code. Archived items only with include_archived.",
         "operationId": "crm_crm_api_list_invoice_items",
         "parameters": [
           {
@@ -23583,7 +23583,7 @@
     },
     "/api/crm/invoice-settings": {
       "get": {
-        "description": "The business details, GST registration and numbering printed on this organisation's Biz-E invoices.",
+        "description": "The business details, GST registration and numbering printed on this organisation's biz-e invoices.",
         "operationId": "crm_crm_api_get_invoice_settings",
         "parameters": [],
         "responses": {
@@ -23631,7 +23631,7 @@
         }
       },
       "put": {
-        "description": "Change the business details printed on Biz-E invoices. The number prefix and next number can't change once an invoice has been approved (409).",
+        "description": "Change the business details printed on biz-e invoices. The number prefix and next number can't change once an invoice has been approved (409).",
         "operationId": "crm_crm_api_update_invoice_settings",
         "parameters": [],
         "requestBody": {
@@ -23780,7 +23780,7 @@
     },
     "/api/crm/invoice-settings/logo": {
       "delete": {
-        "description": "Biz-E invoices print without a logo from now on.",
+        "description": "biz-e invoices print without a logo from now on.",
         "operationId": "crm_crm_api_delete_invoice_logo",
         "parameters": [],
         "responses": {
@@ -23828,7 +23828,7 @@
         }
       },
       "get": {
-        "description": "The PNG or JPEG printed at the top of this organisation's Biz-E invoices, served as the type its bytes were checked as.",
+        "description": "The PNG or JPEG printed at the top of this organisation's biz-e invoices, served as the type its bytes were checked as.",
         "operationId": "crm_crm_api_get_invoice_logo",
         "parameters": [],
         "responses": {
@@ -23872,7 +23872,7 @@
         }
       },
       "put": {
-        "description": "Replace the logo on Biz-E invoices. PNG or JPEG, 512 KB at most, judged by its bytes, sent as the multipart field logo.",
+        "description": "Replace the logo on biz-e invoices. PNG or JPEG, 512 KB at most, judged by its bytes, sent as the multipart field logo.",
         "operationId": "crm_crm_api_upload_invoice_logo",
         "parameters": [],
         "requestBody": {
@@ -24233,7 +24233,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Biz-E and Xero sales invoices together, newest first, without their lines (the Invoices page).",
+        "summary": "biz-e and Xero sales invoices together, newest first, without their lines (the Invoices page).",
         "tags": [
           "sales"
         ],
@@ -24248,7 +24248,7 @@
     },
     "/api/crm/invoices/{invoice_id}": {
       "delete": {
-        "description": "Delete a Biz-E invoice that is still a draft. An approved invoice is voided instead (409).",
+        "description": "Delete a biz-e invoice that is still a draft. An approved invoice is voided instead (409).",
         "operationId": "crm_crm_api_delete_invoice",
         "parameters": [
           {
@@ -24298,7 +24298,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Delete a Biz-E draft invoice",
+        "summary": "Delete a biz-e draft invoice",
         "tags": [
           "sales"
         ],
@@ -24312,7 +24312,7 @@
         }
       },
       "get": {
-        "description": "One invoice in this organisation, Xero-synced or issued in Biz-E, with its line items.",
+        "description": "One invoice in this organisation, Xero-synced or issued in biz-e, with its line items.",
         "operationId": "crm_crm_api_get_invoice",
         "parameters": [
           {
@@ -24372,7 +24372,7 @@
         }
       },
       "patch": {
-        "description": "Change a Biz-E invoice until it is marked paid (founder decision 3). Editing an approved invoice re-runs stock matching for the lines whose product, quantity or date changed. A line with a stock return can't be removed or re-matched (409). Editing an approved invoice needs the sales.invoice.approve permission (403). Send an Idempotency-Key header.",
+        "description": "Change a biz-e invoice until it is marked paid (founder decision 3). Editing an approved invoice re-runs stock matching for the lines whose product, quantity or date changed. A line with a stock return can't be removed or re-matched (409). Editing an approved invoice needs the sales.invoice.approve permission (403). Send an Idempotency-Key header.",
         "operationId": "crm_crm_api_update_invoice",
         "parameters": [
           {
@@ -24438,7 +24438,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Edit a Biz-E invoice",
+        "summary": "Edit a biz-e invoice",
         "tags": [
           "sales"
         ],
@@ -24543,7 +24543,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Approve a Biz-E invoice",
+        "summary": "Approve a biz-e invoice",
         "tags": [
           "sales"
         ],
@@ -24559,7 +24559,7 @@
     },
     "/api/crm/invoices/{invoice_id}/credit-notes": {
       "get": {
-        "description": "Every credit note issued in Biz-E against this Biz-E invoice, drafts and voids included, oldest first.",
+        "description": "Every credit note issued in biz-e against this biz-e invoice, drafts and voids included, oldest first.",
         "operationId": "crm_crm_api_list_invoice_credit_notes",
         "parameters": [
           {
@@ -24611,7 +24611,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "List a Biz-E invoice's credit notes",
+        "summary": "List a biz-e invoice's credit notes",
         "tags": [
           "sales"
         ],
@@ -24625,7 +24625,7 @@
         }
       },
       "post": {
-        "description": "Draft a credit note against an approved or paid Biz-E invoice (409 otherwise, and for a Xero invoice). Credit can't pass the invoice total less the credit notes already approved against it, and a product can't be credited for more units than the invoice sold (400). A draft counts nowhere. Send an Idempotency-Key header.",
+        "description": "Draft a credit note against an approved or paid biz-e invoice (409 otherwise, and for a Xero invoice). Credit can't pass the invoice total less the credit notes already approved against it, and a product can't be credited for more units than the invoice sold (400). A draft counts nowhere. Send an Idempotency-Key header.",
         "operationId": "crm_crm_api_create_invoice_credit_note",
         "parameters": [
           {
@@ -24687,7 +24687,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Draft a credit note against a Biz-E invoice",
+        "summary": "Draft a credit note against a biz-e invoice",
         "tags": [
           "sales"
         ],
@@ -24703,7 +24703,7 @@
     },
     "/api/crm/invoices/{invoice_id}/mark-paid": {
       "post": {
-        "description": "Record that an approved Biz-E invoice was paid (founder decision 4: by hand, no bank feed). Needs confirm true; after this the invoice is read-only. Send an Idempotency-Key header.",
+        "description": "Record that an approved biz-e invoice was paid (founder decision 4: by hand, no bank feed). Needs confirm true; after this the invoice is read-only. Send an Idempotency-Key header.",
         "operationId": "crm_crm_api_mark_invoice_paid",
         "parameters": [
           {
@@ -24779,7 +24779,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Mark a Biz-E invoice paid",
+        "summary": "Mark a biz-e invoice paid",
         "tags": [
           "sales"
         ],
@@ -24921,7 +24921,7 @@
     },
     "/api/crm/invoices/{invoice_id}/void": {
       "post": {
-        "description": "Void an approved, unpaid Biz-E invoice and put back the stock it took. Needs the sales.invoice.approve permission. An invoice with a stock return can't be voided (409). Send an Idempotency-Key header.",
+        "description": "Void an approved, unpaid biz-e invoice and put back the stock it took. Needs the sales.invoice.approve permission. An invoice with a stock return can't be voided (409). Send an Idempotency-Key header.",
         "operationId": "crm_crm_api_void_invoice",
         "parameters": [
           {
@@ -24970,7 +24970,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Void a Biz-E invoice",
+        "summary": "Void a biz-e invoice",
         "tags": [
           "sales"
         ],
@@ -25684,7 +25684,7 @@
     },
     "/api/crm/sale-overlaps": {
       "get": {
-        "description": "Pairs of a Xero document and a Biz-E one that look like the same sale (or the same credit note), with the reasons for and against. While a pair is pending only the Biz-E one counts in sales, balances and stock.",
+        "description": "Pairs of a Xero document and a biz-e one that look like the same sale (or the same credit note), with the reasons for and against. While a pair is pending only the biz-e one counts in sales, balances and stock.",
         "operationId": "crm_crm_overlaps_review_overlaps",
         "parameters": [
           {
@@ -25814,7 +25814,7 @@
                             "type": "array"
                           },
                           "bize": {
-                            "description": "The Biz-E document, same fields.",
+                            "description": "The biz-e document, same fields.",
                             "type": "object"
                           },
                           "changed": {
@@ -25931,7 +25931,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "List sales that may be in both Xero and Biz-E",
+        "summary": "List sales that may be in both Xero and biz-e",
         "tags": [
           "sales"
         ],
@@ -25944,7 +25944,7 @@
         }
       },
       "post": {
-        "description": "For two invoices nothing suspected. Only the Biz-E one counts afterwards, and the Xero one's stock is put back. Sending the same pair again changes nothing. 409 `not_a_sale`, `different_currency`, `already_linked`, `pending`, `stock_tied`, `sale_busy`, or `sync_running` while a Xero sync runs. Needs sales.invoice.approve.",
+        "description": "For two invoices nothing suspected. Only the biz-e one counts afterwards, and the Xero one's stock is put back. Sending the same pair again changes nothing. 409 `not_a_sale`, `different_currency`, `already_linked`, `pending`, `stock_tied`, `sale_busy`, or `sync_running` while a Xero sync runs. Needs sales.invoice.approve.",
         "operationId": "crm_crm_overlaps_link_sales",
         "parameters": [],
         "requestBody": {
@@ -26087,7 +26087,7 @@
                           "type": "array"
                         },
                         "bize": {
-                          "description": "The Biz-E document, same fields.",
+                          "description": "The biz-e document, same fields.",
                           "type": "object"
                         },
                         "changed": {
@@ -26207,7 +26207,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Link a Xero invoice and a Biz-E invoice as one sale",
+        "summary": "Link a Xero invoice and a biz-e invoice as one sale",
         "tags": [
           "sales"
         ],
@@ -26222,7 +26222,7 @@
     },
     "/api/crm/sale-overlaps/held": {
       "get": {
-        "description": "The Xero sales held because Biz-E may already have them, by count and amount.",
+        "description": "The Xero sales held because biz-e may already have them, by count and amount.",
         "operationId": "crm_crm_overlaps_held_sales",
         "parameters": [
           {
@@ -26616,7 +26616,7 @@
                           "type": "array"
                         },
                         "bize": {
-                          "description": "The Biz-E document, same fields.",
+                          "description": "The biz-e document, same fields.",
                           "type": "object"
                         },
                         "changed": {
@@ -26746,7 +26746,7 @@
         }
       },
       "post": {
-        "description": "With `same_sale` true only the Biz-E document counts. With false both count and the Xero sale takes its stock; later syncs keep that. The other answer replaces an earlier one. 409 `closed`, `stock_tied`, `sale_busy`, or `sync_running` while a Xero sync runs. Needs sales.invoice.approve.",
+        "description": "With `same_sale` true only the biz-e document counts. With false both count and the Xero sale takes its stock; later syncs keep that. The other answer replaces an earlier one. 409 `closed`, `stock_tied`, `sale_busy`, or `sync_running` while a Xero sync runs. Needs sales.invoice.approve.",
         "operationId": "crm_crm_overlaps_decide_overlap",
         "parameters": [
           {
@@ -26892,7 +26892,7 @@
                           "type": "array"
                         },
                         "bize": {
-                          "description": "The Biz-E document, same fields.",
+                          "description": "The biz-e document, same fields.",
                           "type": "object"
                         },
                         "changed": {
@@ -32804,7 +32804,7 @@
   },
   "servers": [
     {
-      "description": "The Biz-E host this document was fetched from.",
+      "description": "The biz-e host this document was fetched from.",
       "url": "/"
     }
   ],

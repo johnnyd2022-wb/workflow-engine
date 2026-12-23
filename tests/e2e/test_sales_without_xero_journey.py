@@ -1,4 +1,4 @@
-"""A business with no Xero sells, prints, reports, recalls and voids, all in Biz-E, in a browser
+"""A business with no Xero sells, prints, reports, recalls and voids, all in biz-e, in a browser
 (SALES-NX-E2E; spec .agents/specs/sales-without-xero.md AC1-AC5, AC8, AC11, AC13).
 
 One journey through the real pages, from empty Sales settings to a voided sale and a refunded one. Requests go into the
@@ -171,7 +171,7 @@ def test_a_business_without_xero_sells_reports_recalls_voids_and_credits(page, s
     page.goto(HOST + "/crm/excise")
     expect(page.locator(".ex-figure", has_text="LAL")).to_contain_text("from 4.9 L sold")
 
-    # The printed invoice, made in Biz-E.
+    # The printed invoice, made in biz-e.
     page.goto(printed)
     for words in ("Tax invoice", "BZ-0001", "Harbour Street Distilling Limited", "123-456-789", "Harbour Bar", "80.50"):
         expect(page.locator("body")).to_contain_text(words)

@@ -49,7 +49,7 @@ def mixed(db, shop, xero, monkeypatch):
     enabled = {"enabled": True, "settings": {"alcohol_product_types": ["spirits"]}}
     assert shop.client.put("/api/compliant/profile", json=enabled).status_code == 200
     old = (sales_today() - timedelta(days=5)).isoformat()
-    # In Biz-E: 3 (with a credit of 1), and 5 more.
+    # In biz-e: 3 (with a credit of 1), and 5 more.
     both = _approve(shop, _draft(shop, invoice_date=old)["id"])
     _credit_in_biz_e(shop, both["id"])
     _approve(shop, _draft(shop, [_line(shop, quantity=5)], invoice_date=old)["id"])
@@ -258,7 +258,7 @@ def _credit_lines(db, shop):
 
 @pytest.fixture
 def credited(db, shop, xero, sold):
-    """3 sold in Biz-E and again in Xero, where one of them was credited."""
+    """3 sold in biz-e and again in Xero, where one of them was credited."""
     corner = remote_contact("Corner Store")
     xero.contacts.append(corner)
     xero.credit_notes.append(_remote_credit(corner, connect._sale(xero, 3, 0, "INV-1")))
@@ -270,7 +270,7 @@ def credited(db, shop, xero, sold):
 
 @pytest.mark.parametrize("first", ["xero", "bize"])
 def test_goods_back_on_one_copy_of_a_credit_are_not_put_back_again(db, shop, credited, first):
-    """The Xero credit's bottle came back. The same credit, then written in Biz-E, isn't a second bottle."""
+    """The Xero credit's bottle came back. The same credit, then written in biz-e, isn't a second bottle."""
     if first == "xero":
         assert _back(shop, _credit_lines(db, shop)["xero"]).status_code == 201
         _credit_in_biz_e(shop, credited["id"])
@@ -281,11 +281,11 @@ def test_goods_back_on_one_copy_of_a_credit_are_not_put_back_again(db, shop, cre
     second = lines["bize" if first == "xero" else "xero"]
     assert _get(shop, "/api/crm/returns/pending")["items"] == []
     refused = _back(shop, second)
-    other = "Xero" if first == "xero" else "Biz-E"
+    other = "Xero" if first == "xero" else "biz-e"
     assert (refused.status_code, refused.get_json()["error"]) == (
         400,
         f"1 already came back on the matching {other} credit, so no more can be returned here. If they are two "
-        "separate credits, say so in Sales in both Xero and Biz-E, then record this return.",
+        "separate credits, say so in Sales in both Xero and biz-e, then record this return.",
     )
     assert _stock(db, shop) == 23
     today = sales_today()

@@ -1,4 +1,4 @@
-"""Writing, approving and voiding a credit note from a Biz-E invoice, in a browser (SALES-NX-CREDIT-UI).
+"""Writing, approving and voiding a credit note from a biz-e invoice, in a browser (SALES-NX-CREDIT-UI).
 
 Same harness as test_sales_invoices_page.py: every request goes into the Flask test client, and ``shop``
 fails any test in which a Xero API client is built.

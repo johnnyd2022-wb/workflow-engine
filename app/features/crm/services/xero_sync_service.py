@@ -396,7 +396,7 @@ class XeroSyncService:
                 with self.db.begin_nested():
                     existing = self.contact_repo.get_by_xero_id(xero_contact_id, org_id)
                     if existing is not None and existing.xero_push_status in ("pending", "failed"):
-                        # Biz-E holds edits Xero has not seen yet; keep them until a send succeeds.
+                        # biz-e holds edits Xero has not seen yet; keep them until a send succeeds.
                         for key in SYNCED_FIELDS:
                             fields.pop(key, None)
                         name = existing.name
@@ -407,7 +407,7 @@ class XeroSyncService:
                         if "name" in existing.xero_kept_fields:
                             name = existing.name
                     if existing is not None and existing.source == "bize" and self._is_linked(org_id, existing.id):
-                        # Linked by a person: a detail Xero leaves empty doesn't erase the one Biz-E holds.
+                        # Linked by a person: a detail Xero leaves empty doesn't erase the one biz-e holds.
                         fields = {k: v for k, v in fields.items() if v is not None or k not in ADOPTED}
                     stored = self.contact_repo.upsert(
                         org_id=org_id,
@@ -535,7 +535,7 @@ class XeroSyncService:
 
         # FIFO reconciles the entire local invoice view in date order. Commit the invoice
         # writes and their stock allocations together, in the caller's phase commit.
-        # Only invoices that came from Xero: a sync never moves stock for a Biz-E invoice (founder decision 1).
+        # Only invoices that came from Xero: a sync never moves stock for a biz-e invoice (founder decision 1).
         allocation_summary = SalesTraceabilityService(self.db).reconcile_org(
             org_id, sync_job_id=sync_job_id, source="xero"
         )
@@ -634,7 +634,7 @@ class XeroSyncService:
                 result.credit_notes_synced += 1
                 result.records_changed += 1 if changed else 0
                 if result.credit_notes_synced % COMMIT_EVERY == 0:
-                    overlaps.stage_credits(org_id)  # never save a credit Biz-E already has as a second one
+                    overlaps.stage_credits(org_id)  # never save a credit biz-e already has as a second one
                 self._commit_every(result.credit_notes_synced)
             except Exception as e:
                 logger.warning("xero_credit_note_sync_record_failed", credit_note_id=xero_id, error=str(e))
@@ -801,7 +801,7 @@ class XeroSyncService:
         if not granted and token is None:
             raise PurchasesNeedReconnectError("Xero isn't connected")
         if granted and not self.PURCHASE_SCOPES <= set(granted):
-            raise PurchasesNeedReconnectError("Reconnect Xero to allow Biz-E to read purchases")
+            raise PurchasesNeedReconnectError("Reconnect Xero to allow biz-e to read purchases")
         api_client = XeroAPIClient(self.db, org_id, expected_tenant_id=tenant.xero_tenant_id)
         try:
             with start_span("xero.sync.purchases_history", attributes={"org_id": str(org_id)}):
@@ -827,7 +827,7 @@ class XeroSyncService:
                     settings.last_history_from = date_from
                     settings.last_history_to = date_to
         except client_module.XeroInsufficientScopeError:
-            raise PurchasesNeedReconnectError("Reconnect Xero to allow Biz-E to read purchases") from None
+            raise PurchasesNeedReconnectError("Reconnect Xero to allow biz-e to read purchases") from None
         return stats
 
     def _fail_expired(self, job_id: UUID, org_id: UUID) -> None:

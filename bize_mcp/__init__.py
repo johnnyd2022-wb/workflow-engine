@@ -1,7 +1,7 @@
-"""bize_mcp: the public MCP server for Biz-E (roadmap 8.2c).
+"""bize_mcp: the public MCP server for biz-e (roadmap 8.2c).
 
 A protocol adapter. It speaks MCP (Streamable HTTP, stateless) to an assistant such as Claude or
-ChatGPT, and turns each tool call into one read-only ``GET`` on the Biz-E app, forwarding the
+ChatGPT, and turns each tool call into one read-only ``GET`` on the biz-e app, forwarding the
 caller's bearer token. All authority (who the person is, what their role may read, tenant
 isolation) stays in the app; this package holds no database credentials and no app secrets.
 

@@ -15,7 +15,7 @@ from ui_shots import LAPTOP, PHONE, _state, settle, shot
 
 CLIENTS = {
     "claude": ("shots-claude", "Claude", "https://claude.ai/api/mcp/auth_callback", False),
-    "verified": ("shots-verified", "Biz-E Assistant", "https://assistant.biz-e.app/callback", True),
+    "verified": ("shots-verified", "biz-e Assistant", "https://assistant.biz-e.app/callback", True),
     "long": (
         "shots-long",
         "Acme Distillery Production Planning and Compliance Assistant for Multi-Site Operations (beta)",

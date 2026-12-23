@@ -1,12 +1,12 @@
-"""The Xero sync never touches a credit note issued in Biz-E (founder decision 1, SALES-NX-CREDITS).
+"""The Xero sync never touches a credit note issued in biz-e (founder decision 1, SALES-NX-CREDITS).
 
 Every Xero sync path (full, incremental, webhook-triggered via the worker, the full sync's
 missing-note cleanup, and the per-line tax backfill) only reads or writes ``source = 'xero'`` credit
 notes. Each test sets a trap that only the source filter stops, so removing that filter turns it red:
 
-- upsert: Xero returns a credit note whose CreditNoteID is the Biz-E note's own key. Contrived (Xero
-  ids are UUIDs), but it is the one way to prove the upsert never finds a Biz-E row.
-- missing-note cleanup and tax backfill: the Biz-E note is given the connected tenant's id (the CHECK
+- upsert: Xero returns a credit note whose CreditNoteID is the biz-e note's own key. Contrived (Xero
+  ids are UUIDs), but it is the one way to prove the upsert never finds a biz-e row.
+- missing-note cleanup and tax backfill: the biz-e note is given the connected tenant's id (the CHECK
   allows it) and no per-line tax snapshot, so only ``source = 'xero'`` keeps the cleanup from marking it
   DELETED and the backfill from rewriting its snapshot.
 """
@@ -46,7 +46,7 @@ xero_calls = invoices.xero_calls
 
 @pytest.fixture
 def credited(db, shop, monkeypatch):
-    """A Biz-E invoice and a Biz-E credit note approved with no Xero, then Xero connected and scripted.
+    """A biz-e invoice and a biz-e credit note approved with no Xero, then Xero connected and scripted.
     Traps set (see above)."""
     invoice = _sold(shop, quantity=3)
     note = _approve(shop, _credit(shop, invoice))
@@ -75,7 +75,7 @@ def credited(db, shop, monkeypatch):
 
 
 def _remote(credit_note_id):
-    """What Xero might say about a credit note with this id: everything different from the Biz-E row."""
+    """What Xero might say about a credit note with this id: everything different from the biz-e row."""
     return SimpleNamespace(
         credit_note_id=credit_note_id,
         credit_note_number="XERO-CN-99",

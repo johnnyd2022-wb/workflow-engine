@@ -1,4 +1,4 @@
-"""Accounts-receivable credit notes: synced in from Xero, or issued in Biz-E (spec sales_without_xero,
+"""Accounts-receivable credit notes: synced in from Xero, or issued in biz-e (spec sales_without_xero,
 SALES-NX-CREDITS)."""
 
 import uuid
@@ -35,11 +35,11 @@ class XeroCreditNote(TenantScoped, Base):
             "overlap IS NULL OR (source = 'xero' AND overlap IN ('pending', 'duplicate', 'earlier'))",
             name="ck_xero_credit_notes_overlap",
         ),
-        # Only a credit note issued in Biz-E may have no Xero connection.
+        # Only a credit note issued in biz-e may have no Xero connection.
         CheckConstraint(
             "source = 'bize' OR xero_tenant_id IS NOT NULL", name="ck_xero_credit_notes_tenant_unless_bize"
         ),
-        # Biz-E numbers are unique per org (F2); Xero's own numbers are Xero's business.
+        # biz-e numbers are unique per org (F2); Xero's own numbers are Xero's business.
         Index(
             "uq_xero_credit_notes_org_bize_number",
             "org_id",
@@ -53,17 +53,17 @@ class XeroCreditNote(TenantScoped, Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     xero_credit_note_id = Column(String(100), nullable=False)
     xero_tenant_id = Column(String(100), nullable=True)
-    # "xero": synced in from Xero; the Xero sync reads and writes only these. "bize": issued in Biz-E,
-    # never sent to Xero and never touched by a sync (founder decision 1, 2026-12-16). A Biz-E note's
+    # "xero": synced in from Xero; the Xero sync reads and writes only these. "bize": issued in biz-e,
+    # never sent to Xero and never touched by a sync (founder decision 1, 2026-12-16). A biz-e note's
     # ``xero_credit_note_id`` is its permanent key 'bize:<id>'.
     source = Column(String(10), nullable=False, default="xero", server_default="xero")
-    # A Biz-E note's customer and the Biz-E invoice it credits (a Xero note has neither: its customer is
+    # A biz-e note's customer and the biz-e invoice it credits (a Xero note has neither: its customer is
     # ``xero_contact_id`` and its invoices ``allocated_invoice_ids``). ``allocated_invoice_ids`` of a
-    # Biz-E note holds that invoice's sale key, so customer returns find the sale line as for Xero's.
+    # biz-e note holds that invoice's sale key, so customer returns find the sale line as for Xero's.
     contact_id = Column(UUID(as_uuid=True), ForeignKey("xero_contacts.id", ondelete="SET NULL"), nullable=True)
     invoice_id = Column(UUID(as_uuid=True), ForeignKey("xero_invoices.id"), nullable=True)
     reference = Column(String(255), nullable=True)
-    # Set while this Xero credit note is held out of sales, balances and stock because Biz-E has the same one:
+    # Set while this Xero credit note is held out of sales, balances and stock because biz-e has the same one:
     # "pending" until somebody decides, "duplicate" once they confirm it. "earlier": dated before
     # its Xero organisation's sales start counting. NULL counts (sale_overlaps.py).
     overlap = Column(String(10), nullable=True)

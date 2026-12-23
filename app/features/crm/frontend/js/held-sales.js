@@ -1,5 +1,5 @@
 /* <crm-held-sales customer-id>: says how many Xero sales the totals on this page leave out, and how much,
-   because Biz-E may already have them (SALES-NX-OVERLAP). Empty when there are none. */
+   because biz-e may already have them (SALES-NX-OVERLAP). Empty when there are none. */
 (function () {
   const REVIEW = '/crm/same-sales';
 
@@ -11,18 +11,18 @@
   function words(held) {
     const parts = [];
     if (held.count) {
-      parts.push(`${held.count} Xero ${held.count === 1 ? 'sale' : 'sales'} (${money(held.amounts)}) may already be in Biz-E, `
+      parts.push(`${held.count} Xero ${held.count === 1 ? 'sale' : 'sales'} (${money(held.amounts)}) may already be in biz-e, `
         + `so ${held.count === 1 ? 'it isn’t' : 'they aren’t'} counted yet.`);
     }
     if (held.counted_twice) {
       parts.push(`${held.counted_twice} ${held.counted_twice === 1 ? 'sale' : 'sales'} may be counted twice.`);
     }
     if (held.credit_notes) {
-      parts.push(`${held.credit_notes} Xero credit ${held.credit_notes === 1 ? 'note' : 'notes'} may already be in Biz-E, `
+      parts.push(`${held.credit_notes} Xero credit ${held.credit_notes === 1 ? 'note' : 'notes'} may already be in biz-e, `
         + `so ${held.credit_notes === 1 ? 'it isn’t' : 'they aren’t'} counted yet.`);
     }
     (held.changed || []).forEach(({ source, number, before, after, currency }) => {
-      parts.push(`${number || 'An invoice'} in ${source === 'bize' ? 'Biz-E' : 'Xero'} went from ${money([{ currency, total: before }])} `
+      parts.push(`${number || 'An invoice'} in ${source === 'bize' ? 'biz-e' : 'Xero'} went from ${money([{ currency, total: before }])} `
         + `to ${money([{ currency, total: after }])} after it was matched.`);
     });
     return parts.join(' ');

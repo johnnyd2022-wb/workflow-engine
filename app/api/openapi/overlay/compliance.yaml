@@ -46,7 +46,7 @@ operations:
     summary: Where the organisation stands with Customs
     description: >-
       The excise position: the year's duty so far (lodged and estimated), this period's estimate and due date,
-      periods not yet lodged, remissions, the stocktake status and what setup is still missing. Biz-E computes
+      periods not yet lodged, remissions, the stocktake status and what setup is still missing. biz-e computes
       this from the recorded removals and the rates in force, so quote it rather than calculating duty
       yourself. Only for organisations with the NZ alcohol module.
     response:

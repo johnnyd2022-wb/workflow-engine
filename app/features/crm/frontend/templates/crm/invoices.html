@@ -32,7 +32,7 @@
       </label>
       {% if has_xero_invoices %}
       <label class="iv-select"><span class="iv-sr">Issued in</span>
-        <select x-model="source" @change="filter()"><option value="">Biz-E and Xero</option><option value="bize">Biz-E only</option><option value="xero">Xero only</option></select>
+        <select x-model="source" @change="filter()"><option value="">biz-e and Xero</option><option value="bize">biz-e only</option><option value="xero">Xero only</option></select>
       </label>
       {% endif %}
       <p class="iv-count" role="status" x-text="loading ? 'Loading…' : countWords"></p>
@@ -52,7 +52,7 @@
       <template x-for="inv in invoices" :key="inv.id">
         <li>
           <button type="button" class="iv-item" :aria-label="rowLabel(inv)" @click="open(inv.id)">
-            <span class="iv-item__who"><strong x-text="inv.contact_name || 'No customer'"></strong><small><span x-text="number(inv)"></span>{% if has_xero_invoices %} · <span x-text="inv.source === 'bize' ? 'Biz-E' : 'Xero'"></span>{% endif %}<span x-show="inv.reference" x-text="' · ' + inv.reference"></span></small></span>
+            <span class="iv-item__who"><strong x-text="inv.contact_name || 'No customer'"></strong><small><span x-text="number(inv)"></span>{% if has_xero_invoices %} · <span x-text="inv.source === 'bize' ? 'biz-e' : 'Xero'"></span>{% endif %}<span x-show="inv.reference" x-text="' · ' + inv.reference"></span></small></span>
             <span class="iv-item__dates"><span x-text="date(inv.date)"></span><small x-show="inv.due_date" x-text="'Due ' + date(inv.due_date)"></small></span>
             <span class="iv-item__status"><span class="crm-badge" :class="statusClass(inv)" x-text="statusWords(inv)"></span><span class="so-badge" x-show="inv.overlap" x-cloak x-text="notCounted(inv)"></span></span>
             <strong class="iv-item__total" x-text="money(inv.total, inv.currency_code)"></strong>

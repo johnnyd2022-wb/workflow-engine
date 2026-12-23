@@ -228,7 +228,7 @@ def overview(session: Session, org_id: UUID, today: date | None = None) -> dict:
             f"{plan['litres_made']:,.0f} L of 20,000 L; ends {plan['exemption_expires']}",
         )
     else:
-        live["wsmp-registration"] = ("missing", "Tell Biz-E your plan in Plan details")
+        live["wsmp-registration"] = ("missing", "Tell biz-e your plan in Plan details")
     return {
         "enabled": True,
         "settings": {flag: bool(settings.get(flag)) for flag in register.SETTING_FLAGS},

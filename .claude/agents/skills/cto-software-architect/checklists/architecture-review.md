@@ -1,6 +1,6 @@
 # Architecture Review Checklist (CTO / Software Architect)
 
-Run before approving any consequential Biz-E design. Verdict = approve / approve-with-
+Run before approving any consequential biz-e design. Verdict = approve / approve-with-
 conditions / rework.
 
 ## Correctness & fit
@@ -34,4 +34,4 @@ conditions / rework.
 ## Output
 - [ ] ADR written for the decision.
 - [ ] Verdict + conditions + next actions (owner/date).
-- [ ] Release gates handed to **Release Manager**; scope issues to **Biz-E PM**.
+- [ ] Release gates handed to **Release Manager**; scope issues to **biz-e PM**.

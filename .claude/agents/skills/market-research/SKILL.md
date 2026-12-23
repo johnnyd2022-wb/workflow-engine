@@ -1,6 +1,6 @@
 ---
 name: market-research
-description: "Research any product or field for launch or opportunity discovery: 'research this market', 'size TAM/SAM', 'market trends', 'who else does X', 'where do buyers hang out', 'go-to-market channels', or a monthly market pulse. Produces a sourced baseline or change report. Not for Biz-E's weekly competitor watch (competitor-watch), a customer interview (discovery-synthesis), a Whistlebird launch decision (distillery-strategy-advisor), Biz-E roadmap scoping (bize-product-manager), or campaign drafting (marketing-director)."
+description: "Research any product or field for launch or opportunity discovery: 'research this market', 'size TAM/SAM', 'market trends', 'who else does X', 'where do buyers hang out', 'go-to-market channels', or a monthly market pulse. Produces a sourced baseline or change report. Not for biz-e's weekly competitor watch (competitor-watch), a customer interview (discovery-synthesis), a Whistlebird launch decision (distillery-strategy-advisor), biz-e roadmap scoping (bize-product-manager), or campaign drafting (marketing-director)."
 metadata:
   business: any
   owns: market sizing, trends, competitive landscape, user signals, positioning and channel research
@@ -11,7 +11,7 @@ metadata:
 
 This skill turns scattered market claims into a decision-ready, repeatable research record. It exists so a first look can expose a credible opportunity and a later look can distinguish real change from a different search result or a louder forum thread.
 
-Read `.agents/autonomy.md` for this repository's operating policy. For Whistlebird or Biz-E, also read `.claude/agents/AGENTS.md` and relevant business context; do not assume either business when the user names another product or field.
+Read `.agents/autonomy.md` for this repository's operating policy. For Whistlebird or biz-e, also read `.claude/agents/AGENTS.md` and relevant business context; do not assume either business when the user names another product or field.
 
 ## Workflow
 
@@ -46,10 +46,10 @@ Put a link beside every consequential number and claim. Mark each conclusion as 
 
 - Do not invent figures or use undated model knowledge as current evidence. Mark missing data and a blocked web search honestly.
 - Research public discussion without posting, contacting users, or treating public comments as permission to quote identifying details. Route outreach to the relevant owner.
-- Keep proprietary formulas, customer details, and nonpublic pricing out of a report that may be shared. Follow `.claude/agents/AGENTS.md` when reporting on Whistlebird or Biz-E.
+- Keep proprietary formulas, customer details, and nonpublic pricing out of a report that may be shared. Follow `.claude/agents/AGENTS.md` when reporting on Whistlebird or biz-e.
 - A monthly pulse must still check the full set of decision-critical indicators; summarize unchanged sections rather than silently dropping them.
 
 ## Handoffs
 
 - ← User brief, previous market-research report, and relevant business/project context.
-- → `marketing-director` for positioning and channel hypotheses; `bize-product-manager` or the relevant product owner for ranked product gaps; `distillery-strategy-advisor` for a Whistlebird launch decision; `competitor-watch` for named Biz-E competitors worth recurring monitoring. These skills decide and execute their own follow-up work; this report supplies evidence and proposed tests.
+- → `marketing-director` for positioning and channel hypotheses; `bize-product-manager` or the relevant product owner for ranked product gaps; `distillery-strategy-advisor` for a Whistlebird launch decision; `competitor-watch` for named biz-e competitors worth recurring monitoring. These skills decide and execute their own follow-up work; this report supplies evidence and proposed tests.

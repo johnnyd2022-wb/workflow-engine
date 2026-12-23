@@ -265,7 +265,7 @@ def test_a_sale_with_a_return_is_not_held_by_a_later_date(db, shop, first, secon
     assert shop.client.put(DATE, json={"counts_from": sales_today().isoformat()}).status_code == 200
     db.refresh(invoice)
     assert invoice.overlap is None and _stock(db, shop) == stock
-    # Nor when it was suspected to be a Biz-E sale and that one is voided.
+    # Nor when it was suspected to be a biz-e sale and that one is voided.
     shop.client.put("/api/crm/invoice-destination", json={"issue_invoices_in": "bize"})
     draft = _draft(shop, [_line(shop, quantity="1")])
     invoice.reference = _approve(shop, draft["id"])["invoice_number"]
@@ -291,7 +291,7 @@ def test_credit_notes_follow_the_date_too(db, shop, first, second, monkeypatch):
 
 
 def test_a_biz_e_sale_copied_to_a_second_organisation_counts_once(db, shop, xero, imported, monkeypatch):
-    """Biz-E, then two Xero organisations, all with the same sale: decided for the first, held for the second."""
+    """biz-e, then two Xero organisations, all with the same sale: decided for the first, held for the second."""
     pair = _pairs(shop)["items"][0]["id"]
     assert overlaps._decide(shop, pair, True).status_code == 200
     second = ScriptedXero(name="Second Books")

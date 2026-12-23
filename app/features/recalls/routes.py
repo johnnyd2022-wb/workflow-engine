@@ -153,7 +153,7 @@ def get_recall_by_case(case_id):
 @requires_auth
 @requires_org_scope
 def draft_notice(recall_id, contact_id):
-    """The customer's notice, drafted for a person to send. Biz-E never sends it."""
+    """The customer's notice, drafted for a person to send. biz-e never sends it."""
     from app.features.recalls.models import RecallContact
 
     try:

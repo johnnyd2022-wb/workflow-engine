@@ -15,7 +15,7 @@ and *Current goals* sections whenever they change.
 ## Roles
 
 - **Founder/owner of Whistlebird** — NZ craft gin business. See `whistlebird.md`.
-- **Founder/builder of Biz-E** — SaaS workflow OS for manufacturers. See `bize.md`.
+- **Founder/builder of biz-e** — SaaS workflow OS for manufacturers. See `bize.md`.
 - Also holds a full-time day job (Mon–Fri) — **out of scope for this workspace**; it
   matters here only as a capacity constraint.
 
@@ -33,7 +33,7 @@ per hour* and *consistency of follow-through*, not for producing more work.
 - Distillery (Whistlebird) work: Tue/Thu nights.
 - Other evenings: **liquor-licence work** — off-licence application paperwork + duty
   manager's certificate prep (LCQ already held).
-- Biz-E: **on hold this quarter** — don't schedule Biz-E work unless asked.
+- biz-e: **on hold this quarter** — don't schedule biz-e work unless asked.
 - Evenings: constrained by family / toddler care. Assume short, interruptible blocks.
 
 ## Communication style
@@ -66,6 +66,6 @@ per hour* and *consistency of follow-through*, not for producing more work.
    range to follow.
 3. **Whistlebird — stockists: ~85 stores by end of Q3** (from ~70; ~1 new/week while the
    licence competes for evenings). Reorder discipline stays sacred.
-4. **Biz-E — paused this quarter.** When it resumes, the goal is 1–2 pilot customers.
+4. **biz-e — paused this quarter.** When it resumes, the goal is 1–2 pilot customers.
 
 See also: `operating-principles.md`, `whistlebird.md`, `bize.md`.

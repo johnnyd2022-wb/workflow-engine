@@ -285,7 +285,7 @@ operations:
     description: >-
       For one stocktake, per product since the previous completed stocktake: opening plus what came in, less
       removals and losses, equals what is expected; then what was counted, the variance, and how much of it is
-      already explained. Biz-E computes this, so quote its figures instead of redoing the sums. A count that is
+      already explained. biz-e computes this, so quote its figures instead of redoing the sums. A count that is
       not finished leaves `counted` and `variance` null for the product. Where a compliance module tracks
       regulated flows, only the controlled area is counted. With several sites each stocktake counts one site
       (`site`) and is reconciled on that site's stock alone; what it dispatched to other sites is
@@ -423,7 +423,7 @@ operations:
     summary: Expired raw materials and what was made with them
     description: >-
       Raw materials that are past their expiry date and still in stock, the finished and intermediate lots
-      made with them, and the connections between them. Biz-E walks the production graph to find impacted
+      made with them, and the connections between them. biz-e walks the production graph to find impacted
       lots, so use this instead of matching names yourself. The result is cached per organisation until
       midnight (New Zealand time) or the next change to stock, batches or workflows.
     response:
@@ -458,7 +458,7 @@ operations:
     summary: Outputs that are not yet usable
     description: >-
       Finished and intermediate lots whose ready date has not arrived (for example a spirit resting or a
-      ferment maturing). Such a lot is on hand but not available until its ready date. Biz-E computes the date
+      ferment maturing). Such a lot is on hand but not available until its ready date. biz-e computes the date
       from the step that produced it, so quote it rather than estimating.
     response:
       description: The lots still waiting for their ready date.

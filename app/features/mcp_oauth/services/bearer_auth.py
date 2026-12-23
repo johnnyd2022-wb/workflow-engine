@@ -10,7 +10,7 @@ order of the checks is the contract:
    sessions have not been ended since they approved (a password change, deactivation, a 2FA reset:
    ``session_stamp``, SESSION-END-ON-ACCOUNT-CHANGE)        -> else 401 ``invalid_token``
 4. the organisation has assistants on and the person's role is ticked -> else 403 ``mcp_not_allowed``
-5. the client is not switched off by Biz-E                  -> else 401 ``invalid_token``
+5. the client is not switched off by biz-e                  -> else 401 ``invalid_token``
 
 Checks 3 to 5 run on every request, so a switch flipped in Settings, a role changed, or a password
 reset takes effect on the next call. Nothing here logs the token.

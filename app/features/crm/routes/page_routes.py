@@ -38,7 +38,7 @@ def crm_index():
 @page_bp.route("/crm/invoices", methods=["GET"])
 @requires_auth
 def crm_invoices():
-    """Every sales invoice, from Biz-E and Xero, and where Biz-E invoices are made (SALES-NX-INVOICE-UI)."""
+    """Every sales invoice, from biz-e and Xero, and where biz-e invoices are made (SALES-NX-INVOICE-UI)."""
     from uuid import UUID
 
     from app.core.db import db_session
@@ -97,7 +97,7 @@ def crm_tasks():
 @page_bp.route("/crm/same-sales", methods=["GET"])
 @requires_auth
 def crm_same_sales():
-    """Sales that are in both Xero and Biz-E (SALES-NX-OVERLAP)."""
+    """Sales that are in both Xero and biz-e (SALES-NX-OVERLAP)."""
     return render_template("crm/same_sales.html", active_page="crm")
 
 
@@ -124,7 +124,7 @@ def crm_configuration():
         and has_permission(getattr(g, "current_user", None), "costs.view", "costs.manage")
         and org_has_feature(db_session, UUID(str(g.org_id)), "costing")
     )
-    # Invoice details (SALES-NX-PRINT): for an org that can issue invoices in Biz-E, or has set them up.
+    # Invoice details (SALES-NX-PRINT): for an org that can issue invoices in biz-e, or has set them up.
     show_invoice_details = show_ship_from = False
     if getattr(g, "org_id", None):
         from app.core.db.site_entitlement import sites_on
@@ -200,7 +200,7 @@ def _print_page(build, model, document_id: str, pdf_url: str):
 @page_bp.route("/crm/invoices/<invoice_id>/print", methods=["GET"])
 @requires_auth
 def print_invoice(invoice_id: str):
-    """A Biz-E invoice as a printable A4 page (SALES-NX-PRINT)."""
+    """A biz-e invoice as a printable A4 page (SALES-NX-PRINT)."""
     from app.features.crm.models.xero_invoice import XeroInvoice
     from app.features.crm.services.invoice_document import build_invoice_document
 
@@ -210,7 +210,7 @@ def print_invoice(invoice_id: str):
 @page_bp.route("/crm/credit-notes/<credit_note_id>/print", methods=["GET"])
 @requires_auth
 def print_credit_note(credit_note_id: str):
-    """A Biz-E credit note as a printable A4 page (SALES-NX-CREDIT-PRINT)."""
+    """A biz-e credit note as a printable A4 page (SALES-NX-CREDIT-PRINT)."""
     from app.features.crm.models.xero_credit_note import XeroCreditNote
     from app.features.crm.services.invoice_document import build_credit_note_document
 

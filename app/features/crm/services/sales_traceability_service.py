@@ -30,7 +30,7 @@ _SALE_STATUSES = {"AUTHORISED", "PAID"}
 
 
 class ReturnedSaleLineError(ValueError):
-    """A Biz-E sale line has a customer return recorded against its batches. The return put its
+    """A biz-e sale line has a customer return recorded against its batches. The return put its
     units back already: reversing the line's sale would put them back a second time."""
 
     def __init__(self):
@@ -99,9 +99,9 @@ class SalesTraceabilityService:
         special historical-import path.
 
         ``source`` limits it to one kind of invoice: the Xero sync passes ``"xero"`` so it never
-        touches a Biz-E invoice's stock (founder decision 1). A user's "re-run matching" passes None.
+        touches a biz-e invoice's stock (founder decision 1). A user's "re-run matching" passes None.
         """
-        # First: a sale Biz-E already has must not take stock, or count, a second time (SALES-NX-OVERLAP).
+        # First: a sale biz-e already has must not take stock, or count, a second time (SALES-NX-OVERLAP).
         from app.features.crm.services.sale_overlaps import SaleOverlapService
 
         overlaps = SaleOverlapService(self.db)
@@ -114,7 +114,7 @@ class SalesTraceabilityService:
         # (wb XERO-VOID-AFTER-RETURN): sale lines by id, then batches, the order every writer of
         # sale lines keeps (returns, batch reassignment, outing links). Unchanged invoices take no
         # lock, so an hourly sync over a long history doesn't hold up unrelated returns. Taken
-        # before any savepoint below, so a Biz-E invoice rolled back to its savepoint keeps them.
+        # before any savepoint below, so a biz-e invoice rolled back to its savepoint keeps them.
         self._held = self._lock_changing_sale_lines(org_id, invoices)
         overlaps.release_tied(org_id)
         self._ship_from = ShipFrom(self.db, org_id)
@@ -127,7 +127,7 @@ class SalesTraceabilityService:
                 if invoice.source != "bize":
                     result = self._reconcile_invoice(org_id, invoice, sync_job_id=sync_job_id)
                 else:
-                    # A Biz-E sale with a customer return can't be put back (ReturnedSaleLineError):
+                    # A biz-e sale with a customer return can't be put back (ReturnedSaleLineError):
                     # it keeps its batches, and the rest of the run goes on.
                     try:
                         with self.db.begin_nested():
@@ -289,7 +289,7 @@ class SalesTraceabilityService:
         only: frozenset[str] | None = None,
     ) -> dict[str, int]:
         """Match the invoice's lines to batches. With ``only``, just those lines are matched, reversed
-        or counted, and every other line's stock stays exactly as it is: a Biz-E edit passes the lines
+        or counted, and every other line's stock stays exactly as it is: a biz-e edit passes the lines
         whose product or quantity it changed, so an edit never moves another line's stock, whatever
         changed around the sale since (go-live, free stock, pack size) (!852 review)."""
         line_items = (
@@ -587,7 +587,7 @@ class SalesTraceabilityService:
         if invoice is None:
             raise ValueError("Invoice not found")
         if invoice.overlap is not None:
-            raise ValueError("Biz-E already has this sale, so this Xero invoice takes no stock")
+            raise ValueError("biz-e already has this sale, so this Xero invoice takes no stock")
         if not _is_active_sale(invoice):
             # A draft, void or deleted sale has no stock to take: a batch picked for it would stay
             # consumed when the draft is deleted (cross-review !845).
@@ -671,7 +671,7 @@ class SalesTraceabilityService:
         # second time when the sale is later voided.
         returned = self._returned_by_allocation(org_id, existing)
         if returned and invoice.source == "bize":
-            # A Biz-E sale line with a customer return keeps its batches whole (ReturnedSaleLineError),
+            # A biz-e sale line with a customer return keeps its batches whole (ReturnedSaleLineError),
             # stricter than a Xero line, whose rest can be re-picked below. Refused here, before the
             # count below would ask for picks that _reverse_allocations then refuses anyway.
             raise ReturnedSaleLineError()
@@ -1518,7 +1518,7 @@ class SalesTraceabilityService:
                 .first()
             )
         if allocations and invoice is not None and invoice.source == "bize":
-            # The boundary every Biz-E path reaches (batch reassignment, edit, void, re-matching):
+            # The boundary every biz-e path reaches (batch reassignment, edit, void, re-matching):
             # lock the rows first, so a return being recorded (record_return locks the same row)
             # either commits before this looks, or finds the allocation gone after.
             ids = sorted(a.id for a in allocations)
@@ -1587,9 +1587,9 @@ class SalesTraceabilityService:
         mappings: list[ProductMapping],
         strict: bool,
     ) -> ProductMapping | None:
-        # A Biz-E line names its product (spec sales_without_xero): that mapping, while it is
+        # A biz-e line names its product (spec sales_without_xero): that mapping, while it is
         # active, and never a text rule. A line whose product was turned off waits unmatched, and a
-        # free-text Biz-E line (no product) is revenue only: never matched by its words.
+        # free-text biz-e line (no product) is revenue only: never matched by its words.
         picked = getattr(line, "product_mapping_id", None)
         if picked is not None:
             return next((mapping for mapping in mappings if str(mapping.id) == str(picked)), None)
@@ -1599,8 +1599,8 @@ class SalesTraceabilityService:
 
 
 def _is_active_sale(invoice: XeroInvoice) -> bool:
-    """An approved or paid sale that takes stock. A Xero invoice held because Biz-E has the same sale
-    (sale_overlaps.py) isn't one: the Biz-E invoice took the stock."""
+    """An approved or paid sale that takes stock. A Xero invoice held because biz-e has the same sale
+    (sale_overlaps.py) isn't one: the biz-e invoice took the stock."""
     return (
         (invoice.invoice_type or "").upper() == _SALE_INVOICE_TYPE
         and (invoice.status or "").upper() in _SALE_STATUSES
@@ -1609,7 +1609,7 @@ def _is_active_sale(invoice: XeroInvoice) -> bool:
 
 
 def _is_bize_line(line) -> bool:
-    """A line of an invoice issued in Biz-E: its source says so (report rows carry it), or its
+    """A line of an invoice issued in biz-e: its source says so (report rows carry it), or its
     permanent key does ('bize:<line id>', set when the line is made and never changed)."""
     if getattr(line, "source", None) == "bize":
         return True
@@ -1690,7 +1690,7 @@ def _line_units(
 ) -> tuple[Decimal, int]:
     """Stock units ``line`` takes, and the pack size that makes them.
 
-    A Biz-E invoice line records its pack size when the invoice is approved (and again only when an
+    A biz-e invoice line records its pack size when the invoice is approved (and again only when an
     edit matches its sale afresh), so it is always matched at that size (!852 review), even where its
     quantity changed. Any other line follows its sale lines (``_sold_units``)."""
     if invoice.source == "bize" and line.units_per_line is not None:

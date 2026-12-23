@@ -27,7 +27,7 @@ ENDPOINT_COVERAGE = {
     ("account_closure.reopen", "POST"): "blocked",
     ("account_closure.static", "GET"): "blocked",
     ("auth.accept_invite", "POST"): "blocked",
-    # The business's Biz-E plan and invoices (BILLING-INVOICES): whole-organisation, administrators only.
+    # The business's biz-e plan and invoices (BILLING-INVOICES): whole-organisation, administrators only.
     ("billing.get_billing", "GET"): "blocked",
     ("billing.invoice_pdf", "GET"): "blocked",
     ("billing.set_contact", "PUT"): "blocked",

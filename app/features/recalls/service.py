@@ -6,7 +6,7 @@ what a recall needs on top (see ``models``). The case can't be resolved or verif
 recall is complete: every customer reached has acknowledged (or is recorded as unreachable, with
 why), and every unit supplied to them is accounted for as recovered or disposed of.
 
-Nothing is sent from here. Biz-E drafts each customer's notice; a person sends it and records
+Nothing is sent from here. biz-e drafts each customer's notice; a person sends it and records
 that they did. A drill works the same way but places no quality holds and is labelled a drill
 everywhere, so it can't be mistaken for, or disrupt, real operations.
 """

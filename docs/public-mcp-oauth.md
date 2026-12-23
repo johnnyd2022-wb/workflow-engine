@@ -27,7 +27,7 @@ curl -s -X POST "$ISSUER/oauth/register" -H 'Content-Type: application/json' \
 
 People in allowed roles can approve any registered client when their organisation has AI assistant
 access enabled. The consent page shows the callback host in ASCII and labels clients outside the reviewed
-list **Unverified app**. An HTTPS `client_id` identifies a client ID metadata document, which Biz-E
+list **Unverified app**. An HTTPS `client_id` identifies a client ID metadata document, which biz-e
 fetches and caches for 24 hours.
 
 ## 3. Sign in and approve

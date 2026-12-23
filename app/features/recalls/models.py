@@ -5,7 +5,7 @@ and the resolve/verify sign-off. These tables carry the recall itself:
 
 * ``recalls``          - the lot it started from, why, how serious, drill or real, what was held;
 * ``recall_contacts``  - each customer who received affected stock: how much, whether a notice
-  went out (Biz-E only drafts it, never sends), whether they acknowledged, and how much came
+  went out (biz-e only drafts it, never sends), whether they acknowledged, and how much came
   back or was disposed of by them.
 """
 

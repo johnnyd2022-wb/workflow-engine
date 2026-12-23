@@ -2,7 +2,7 @@
 topic: "inventory.ready_dates"
 title: "Ready dates"
 domain: "inventory"
-summary: "A made lot can be on hand but not usable until a ready date that Biz-E works out from the step that made it."
+summary: "A made lot can be on hand but not usable until a ready date that biz-e works out from the step that made it."
 related_topics:
   - inventory.availability
   - inventory.expiry
@@ -28,9 +28,9 @@ The boundary is inclusive: before the ready time the lot is **not ready**, and a
 
 ## How the records relate
 
-- A fixed-duration date is not stored on the lot. Biz-E works it out from the producing step's completion time and that step's output rule, matched by output name and unit. ASSUMPTION: the rule is read as it is now, so editing a workflow's rule later would move the dates of lots already made. This was read in code, not tested.
+- A fixed-duration date is not stored on the lot. biz-e works it out from the producing step's completion time and that step's output rule, matched by output name and unit. ASSUMPTION: the rule is read as it is now, so editing a workflow's rule later would move the dates of lots already made. This was read in code, not tested.
 - Stock that was bought or added by hand has no producing step and so no ready date. It counts as ready.
-- A step's expiry must be on or after its ready date. Biz-E refuses a rule or an entered date that breaks this.
+- A step's expiry must be on or after its ready date. biz-e refuses a rule or an entered date that breaks this.
 - A step will not use a lot before its ready date unless the person confirms.
 
 ## Authoritative operations

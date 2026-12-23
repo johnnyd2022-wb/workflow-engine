@@ -81,7 +81,7 @@ the litres split). Each line is rounded to 4 dp; the batch's overhead is the sum
 **Unknown litres are never $0.** If a per-litre rate applies but any of those outputs' litres
 can't be worked out (a bottle count with no pack size), **no** per-litre line is applied, the
 batch's status is `partial` (a floor), the warning is `overhead_litres_unknown`, and the card says
-what to fix ("Tell Biz-E the bottle size…"). Per-batch rates still apply. `unit_cost` is then
+what to fix ("Tell biz-e the bottle size…"). Per-batch rates still apply. `unit_cost` is then
 null and `known_unit_cost` carries the floor, exactly as for a missing material.
 
 **Carrying the split.** The engine carries the overhead part of every figure alongside it

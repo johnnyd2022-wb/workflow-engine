@@ -301,7 +301,7 @@ class XeroOAuthService:
     # ------------------------------------------------------------------
 
     def _refresh_tokens(self, org_id: UUID) -> list[str]:
-        """Every refresh token Biz-E holds for the org: the active connection's and, mid-way through a
+        """Every refresh token biz-e holds for the org: the active connection's and, mid-way through a
         first connection with several Xero organisations, the pending selection's. Distinct, in order."""
         tokens = []
         token_record = self.token_repo.get(org_id)

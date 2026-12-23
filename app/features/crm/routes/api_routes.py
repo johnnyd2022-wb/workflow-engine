@@ -173,7 +173,7 @@ def get_customer(contact_id: str):
 
 
 # What a call to Xero raises when Xero refuses it or cannot be reached (RuntimeError is
-# XeroAPIClient's own "no usable reply"). Anything else is a Biz-E bug and stays a 500.
+# XeroAPIClient's own "no usable reply"). Anything else is a biz-e bug and stays a 500.
 _XERO_CALL_ERRORS = (OpenApiException, requests.RequestException, Urllib3HTTPError, ConnectionError, RuntimeError)
 
 
@@ -265,7 +265,7 @@ def _contact_response(contact, xero_state: dict, status: int = 200, **extra):
 @api_bp.route("/api/crm/customers", methods=["POST"])
 @requires_auth
 def create_customer():
-    """Create a contact in Biz-E. It goes to Xero now if its sync (or the Sales default) is on."""
+    """Create a contact in biz-e. It goes to Xero now if its sync (or the Sales default) is on."""
     data = read_json(ServicePayload).model_dump()
     try:
         contact, state = _contact_sync().create_contact(UUID(g.org_id), data, actor_id=_actor())
@@ -296,7 +296,7 @@ def update_customer(contact_id: str):
 @api_bp.route("/api/crm/customers/<contact_id>/xero-sync", methods=["PUT"])
 @requires_auth
 def set_customer_xero_sync(contact_id: str):
-    """A Biz-E contact's own Xero sync: true, false, or null to follow the Sales default."""
+    """A biz-e contact's own Xero sync: true, false, or null to follow the Sales default."""
     from app.features.crm.services.contact_service import ContactNotFoundError
 
     contact_uuid = _uuid_or_none(contact_id)
@@ -340,7 +340,7 @@ def get_contact_sync_settings():
 @api_bp.route("/api/crm/contact-sync-settings", methods=["PUT"])
 @requires_auth
 def update_contact_sync_settings():
-    """The Sales default for contacts created in Biz-E. Turning it on sends those not yet in Xero."""
+    """The Sales default for contacts created in biz-e. Turning it on sends those not yet in Xero."""
     data = read_json(ContactSyncSettingsInput)
     result = _contact_sync().set_sync_default(UUID(g.org_id), data.sync_contacts_to_xero, actor_id=_actor())
     return jsonify(result), 200
@@ -456,7 +456,7 @@ def list_return_places():
 @api_bp.route("/api/crm/invoices/search", methods=["GET"])
 @requires_auth
 def search_invoices():
-    """Biz-E and Xero sales invoices together, newest first, without their lines (the Invoices page)."""
+    """biz-e and Xero sales invoices together, newest first, without their lines (the Invoices page)."""
     from app.features.crm.repositories.xero_invoice_repo import XeroInvoiceRepository
 
     status = (request.args.get("status") or "").strip().lower() or None
@@ -643,7 +643,7 @@ def get_org_line_item_descriptions():
 @requires_auth
 @idempotent_write("crm_invoice_create", required=True)
 def create_customer_invoice(contact_id: str):
-    """Create a draft invoice where the org issues invoices (founder decision 9): Biz-E or Xero.
+    """Create a draft invoice where the org issues invoices (founder decision 9): biz-e or Xero.
 
     Send ``destination`` (from ``GET /api/crm/invoice-destination``) so a change since the page opened
     is refused (409 ``invoice_destination_changed``), not issued somewhere unexpected. An org that chose
@@ -654,13 +654,13 @@ def create_customer_invoice(contact_id: str):
     whatever the destination is now, so Xero returns the draft it may already have made. It goes only to
     the Xero organisation it was first sent to: while another one is connected, or none is, the retry is
     409 ``xero_outcome_unknown`` and stays held. It is never
-    issued in Biz-E instead, and the key can't be reused for a different body. Only a definite refusal
+    issued in biz-e instead, and the key can't be reused for a different body. Only a definite refusal
     (our checks, or a Xero 4xx other than 408/409/425/429) releases the key; a Xero 5xx is a 502 to
     retry, never a 400 to correct. The invoice sheet sends one key per opened sheet.
 
     The ``Idempotency-Key`` header is required (400 ``idempotency_key_required`` without it, before any
     routing): a keyless retry after a lost Xero reply can't be recognised as a retry, so it could be
-    issued in Biz-E as a second invoice (!848 review, note 4504113618)."""
+    issued in biz-e as a second invoice (!848 review, note 4504113618)."""
     from app.core.backend.idempotency import held_context, hold_receipt, receipt_token, release_hold
     from app.features.crm.services import invoice_routing
 
@@ -687,7 +687,7 @@ def create_customer_invoice(contact_id: str):
             db_session().rollback()
             return jsonify(exc.body()), exc.status
     if destination == invoice_routing.BIZE:
-        # Issued in Biz-E: no Xero connection, or the org chose Biz-E (decision 9).
+        # Issued in biz-e: no Xero connection, or the org chose biz-e (decision 9).
         return _bize_invoice_call(
             lambda svc: _bize_invoice_body(svc.create_draft(org_id, contact_uuid, data, _actor())), 201
         )
@@ -713,7 +713,7 @@ def create_customer_invoice(contact_id: str):
     return jsonify({"invoice": invoice}), 201
 
 
-# --- invoices issued in Biz-E (spec .agents/specs/sales_without_xero.md) ------------------------
+# --- invoices issued in biz-e (spec .agents/specs/sales_without_xero.md) ------------------------
 
 
 def _bize_invoice_body(invoice) -> dict:
@@ -739,7 +739,7 @@ def _bize_invoice_body(invoice) -> dict:
 
 
 def _bize_invoice_call(action, status: int = 200):
-    """Run one Biz-E invoice action; its InvoiceError becomes the answer (404/409/400), rolled back."""
+    """Run one biz-e invoice action; its InvoiceError becomes the answer (404/409/400), rolled back."""
     from app.features.crm.services.bize_invoices import BizeInvoiceService, InvoiceError
 
     session = db_session()
@@ -882,7 +882,7 @@ def _can_manage_sales() -> bool:
 @api_bp.route("/api/crm/invoice-destination", methods=["GET"])
 @requires_auth
 def get_invoice_destination():
-    """Where new invoices are issued (Xero or Biz-E), why, and the choices. With ``customer_id``,
+    """Where new invoices are issued (Xero or biz-e), why, and the choices. With ``customer_id``,
     also whether that customer must be linked to a Xero contact first (founder decision 9)."""
     from app.features.crm.services import invoice_routing
 
@@ -919,7 +919,7 @@ def update_invoice_destination():
     return jsonify({"destination": invoice_routing.describe(session, org_id, can_manage=True)}), 200
 
 
-# --- credit notes issued in Biz-E (spec sales_without_xero, SALES-NX-CREDITS) -------------------
+# --- credit notes issued in biz-e (spec sales_without_xero, SALES-NX-CREDITS) -------------------
 
 
 def _credit_note_body(note) -> dict:
@@ -929,7 +929,7 @@ def _credit_note_body(note) -> dict:
 
 
 def _credit_note_call(action, status: int = 200):
-    """Run one Biz-E credit-note action; its InvoiceError becomes the answer (404/409/400), rolled back."""
+    """Run one biz-e credit-note action; its InvoiceError becomes the answer (404/409/400), rolled back."""
     from app.features.crm.services.bize_credit_notes import BizeCreditNoteService
     from app.features.crm.services.bize_invoices import InvoiceError
 
@@ -965,7 +965,7 @@ def list_invoice_credit_notes(invoice_id: str):
 @requires_auth
 @idempotent_write("crm_credit_note_create")
 def create_invoice_credit_note(invoice_id: str):
-    """Draft a credit note against a Biz-E invoice. It counts nowhere until approved."""
+    """Draft a credit note against a biz-e invoice. It counts nowhere until approved."""
     invoice_uuid = _invoice_uuid(invoice_id)
     if invoice_uuid is None:
         return jsonify({"error": "Invoice not found"}), 404
@@ -1171,7 +1171,7 @@ def _wants_inline() -> bool:
 @api_bp.route("/api/crm/credit-notes/<credit_note_id>/pdf", methods=["GET"])
 @requires_auth
 def get_credit_note_pdf(credit_note_id: str):
-    """A Biz-E credit note as a PDF. One synced from Xero is Xero's document: 404."""
+    """A biz-e credit note as a PDF. One synced from Xero is Xero's document: 404."""
     from app.features.crm.services.invoice_document import build_credit_note_document
 
     note_uuid = _uuid_or_none(credit_note_id)
@@ -1875,7 +1875,7 @@ def assign_matching_line():
     from app.features.xero_sync.services.org_lock import take_org_transaction_lock
 
     data = read_json(AssignMatchingLineInput).model_dump(mode="json", exclude_unset=True)
-    # Under the org's sync lock, as approving, editing and voiding a Biz-E invoice and a sync's own
+    # Under the org's sync lock, as approving, editing and voiding a biz-e invoice and a sync's own
     # matching are: the sale can't be voided, edited or re-matched while its batches are chosen.
     if not take_org_transaction_lock(db_session(), UUID(g.org_id), bize_invoices.SYNC_LOCK_WAIT_MS):
         db_session.rollback()
@@ -1889,7 +1889,7 @@ def assign_matching_line():
     except (
         ReturnedSaleLineError,
         SaleLinesChangedError,
-    ) as e:  # a returned Biz-E line, or a line another writer changed meanwhile (retryable)
+    ) as e:  # a returned biz-e line, or a line another writer changed meanwhile (retryable)
         db_session.rollback()
         return jsonify({"error": str(e)}), 409
     except ValueError as e:
@@ -1905,7 +1905,7 @@ def run_matching():
     """Re-run matching now (e.g. after changing the matching mode)."""
     from app.features.xero_sync.services.org_lock import take_org_transaction_lock
 
-    # Under the org's sync lock, as a sync's own reconcile and a Biz-E authorise are: two matching
+    # Under the org's sync lock, as a sync's own reconcile and a biz-e authorise are: two matching
     # runs must never both see a line as unmatched and take its stock twice.
     if not take_org_transaction_lock(db_session(), UUID(g.org_id), 5000):
         db_session.rollback()
@@ -2034,7 +2034,7 @@ def delete_mapping(mapping_id: str):
         db_session.rollback()
         return jsonify(
             {
-                "error": "This product is on Biz-E invoices or invoice items. Turn it off instead.",
+                "error": "This product is on biz-e invoices or invoice items. Turn it off instead.",
                 "code": "mapping_in_use",
             }
         ), 409

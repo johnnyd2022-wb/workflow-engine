@@ -1,7 +1,7 @@
 """The Xero bridge (live-cogs 8.1g; spec "8.1g build contract").
 
 Two halves. The tie-out compares Xero's stock accounts (its P&L, read live) with the purchase
-lines Biz-E synced, and lists what isn't recorded as stock. The roll-forward explains what left
+lines biz-e synced, and lists what isn't recorded as stock. The roll-forward explains what left
 stock between two snapshots from the movements stored with the later one, so a closed period
 doesn't move. The roll-forward works without Xero.
 """

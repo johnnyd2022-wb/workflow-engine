@@ -1,6 +1,6 @@
-# Biz-E — Brand Voice Guide
+# biz-e — Brand Voice Guide
 
-Working guide for all Biz-E copy (website, LinkedIn, sales, docs). Refine over time.
+Working guide for all biz-e copy (website, LinkedIn, sales, docs). Refine over time.
 
 ## Positioning & values
 
@@ -38,10 +38,10 @@ can't easily delegate because the process lives in their head.
 
 ## Founder-credibility angle (use, don't overuse)
 
-> Biz-E was built from the pain of actually running a regulated manufacturing business —
+> biz-e was built from the pain of actually running a regulated manufacturing business —
 > not from theory.
 
-Keep Whistlebird as *proof of credibility*, never let it blur into the Biz-E brand.
+Keep Whistlebird as *proof of credibility*, never let it blur into the biz-e brand.
 
 ## Objection-ready claims
 
@@ -60,12 +60,12 @@ transformation," and any claim of a feature that isn't shipped — say "in progr
 ## Example copy (starter)
 
 **Landing hero:**
-> Stop running your distillery on spreadsheets. Biz-E lets you build your real process —
+> Stop running your distillery on spreadsheets. biz-e lets you build your real process —
 > inputs, constraints, inventory by stage, and audit-ready traceability — without a
 > consultant or a rigid ERP.
 
 **LinkedIn (educational):**
 > Audit prep shouldn't take 20 hours. If every input is traced to every output as work
-> happens, the report is a click — not a weekend. That's the whole idea behind Biz-E.
+> happens, the report is a click — not a weekend. That's the whole idea behind biz-e.
 
 See also: `bize.md`, `audiences.md`, `offers-pricing.md`.

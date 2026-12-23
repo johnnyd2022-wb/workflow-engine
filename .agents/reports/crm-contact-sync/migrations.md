@@ -7,6 +7,6 @@
 
 Rehearsal: a Xero row survived up/down/up unchanged and read `source=xero` after upgrade; a
 `bize` row without a Xero id was accepted and a `xero` row without one was refused by the
-check. With a Biz-E-only row present, downgrade stopped with a message naming the count
+check. With a biz-e-only row present, downgrade stopped with a message naming the count
 instead of inventing ids or deleting rows; after removing it, downgrade restored NOT NULL and
 dropped the columns.

@@ -15,7 +15,7 @@ database credentials and no app secrets (its one secret is the shared rate-limit
 
 The model works as discover → docs → execute → explain. Operations come from the app's OpenAPI document
 (`GET /api/openapi.json?audience=mcp`, fetched with the caller's own token and cached 5 minutes per
-organisation and permission set). Operations marked `x-bize.kind: calculation` are Biz-E's own figures; the
+organisation and permission set). Operations marked `x-bize.kind: calculation` are biz-e's own figures; the
 tool descriptions tell the model to use them rather than do arithmetic.
 
 ## What `execute` enforces, outside the model
@@ -54,7 +54,7 @@ tool descriptions tell the model to use them rather than do arithmetic.
 * Trace, excise and stocktake reconciliation results are complete-or-fail. If a result exceeds the row
   or output limit (judged on the shape that would be returned, so a compact trace can fit where the full
   one would not), `execute` returns `incomplete`, collection counts where available, and a link to
-  the relevant Biz-E page.
+  the relevant biz-e page.
 * **Text from outside the organisation is marked, never rewritten** (design review S6). Customer and
   supplier names and invoice text come from Xero's contacts and bills, so anyone who can put text in Xero
   can put words in front of the assistant. Each operation lists such fields in `x-bize.outside_text`
@@ -80,7 +80,7 @@ tool descriptions tell the model to use them rather than do arithmetic.
   organisation on their next request. It adds email, phone and street address to sale nodes in the full
   trace and makes them available to `select`. Names and IDs remain available either way. The compact
   view and signed-in Sourcemap recall are unchanged. Turning sharing off cannot recall earlier answers.
-  Biz-E records the administrator, time and saved preference in the audit log.
+  biz-e records the administrator, time and saved preference in the audit log.
 * Each run writes one `mcp.execute` log event (user, org, client, grant, operation ids, statuses, duration,
   parameter *names* only).
 

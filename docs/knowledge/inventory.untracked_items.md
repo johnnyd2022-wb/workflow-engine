@@ -15,13 +15,13 @@ features: []
 
 ## What it means
 
-An **untracked item** is stock that is physically there but whose production history was never recorded in Biz-E, for example stock that predates the system. It is added as a normal lot with the untracked flag, and a note explaining it is required. Biz-E marks it with `extra_data.untracked` and sets `remaining_balance_to_reconcile` to the quantity added.
+An **untracked item** is stock that is physically there but whose production history was never recorded in biz-e, for example stock that predates the system. It is added as a normal lot with the untracked flag, and a note explaining it is required. biz-e marks it with `extra_data.untracked` and sets `remaining_balance_to_reconcile` to the quantity added.
 
 Untracked items are meant to be temporary. **Reconciling** one means matching it to a real recorded event, so the unexplained balance shrinks to nothing.
 
 ## How the records relate
 
-- Reconciling happens in three ways: while adding stock, by mapping the untracked item to a workflow step (Biz-E records a batch for it), or by tagging a step's output with the untracked item when the step is completed.
+- Reconciling happens in three ways: while adding stock, by mapping the untracked item to a workflow step (biz-e records a batch for it), or by tagging a step's output with the untracked item when the step is completed.
 - The completed-step path reduces the untracked lot by the smaller of the output quantity and its balance. Only any surplus becomes a new, fully sourced lot. The output name must match the untracked item's name, and the units must be compatible.
 - An untracked lot has no producing step, so a trace backward ends there. See traceability.back.
 - Untracked lots are listed by the untracked-items check when the quantity or the remaining balance is above zero. It surfaces as a `system_findings` entry on the lot.

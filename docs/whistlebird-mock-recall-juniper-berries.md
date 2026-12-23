@@ -5,12 +5,12 @@
 - **Business:** Whistlebird Ltd
 - **Policy followed:** [Whistlebird food and drink recall policy](whistlebird-recall-policy.md) (updated 30 September 2026)
 - **MPI guidance followed:** [Simulated Recall Guidance for Food Businesses](https://www.mpi.govt.nz/dmsdocument/50630-Simulated-Recall-Guidance-For-Food-Businesses) and MPI's simulated recall checklist
-- **System used to trace:** Biz-E (our own system): supplier lot to production to gin batches to Xero sales to customers
+- **System used to trace:** biz-e (our own system): supplier lot to production to gin batches to Xero sales to customers
 - **Pack prepared:** 30 September 2026
 - **Led by:** Johnny Dempsey. Johnny Dempsey and Nikolai Scott are both recall decision makers with equal authority.
 - **Status:** completed 30 September 2026 as a desk-based exercise led by Johnny Dempsey. All steps below were worked through in one session that day; individual step times were not recorded. The next exercise is due by 30 September 2027.
 
-All batch numbers, lot numbers, quantities, stores and lab figures below are invented for the exercise and use the prefix `SIM-`, so they cannot be confused with real batches. The store names are placeholders; real names and contacts are in Xero and Biz-E.
+All batch numbers, lot numbers, quantities, stores and lab figures below are invented for the exercise and use the prefix `SIM-`, so they cannot be confused with real batches. The store names are placeholders; real names and contacts are in Xero and biz-e.
 
 ## 1. The scenario
 
@@ -20,7 +20,7 @@ All batch numbers, lot numbers, quantities, stores and lab figures below are inv
 
 **Back-story.**
 
-- **Day −70:** 10 kg of dried juniper berries (supplier lot `SIM-JB-14`, two 5 kg bags) are received and booked into Biz-E.
+- **Day −70:** 10 kg of dried juniper berries (supplier lot `SIM-JB-14`, two 5 kg bags) are received and booked into biz-e.
 - **Day −56:** gin batch `SIM-G-201` is made (500 bottles of 700 mL) using 2.5 kg of the berries.
 - **Day −35:** gin batch `SIM-G-202` is made (500 bottles) using another 2.5 kg.
 - **Day −50 to Day −12:** the gin is invoiced in Xero and delivered to bottle stores.
@@ -44,9 +44,9 @@ Mould toxins and metals stay mostly in the still residue, while a volatile oil c
 
 **Simulated lab summary, Day 1, 14:00 (attached to the supplier's follow-up).** *SIMULATED RECALL.* Berries from both 5 kg bags of lot SIM-JB-14 examined under the microscope: savin juniper berries found in both, about 10% by weight in the worse bag. The supplier did not test finished gin. Whistlebird's retained sample of each gin batch goes to a lab for a volatile oil screen.
 
-## 3. Tracing it in Biz-E
+## 3. Tracing it in biz-e
 
-| Stage in Biz-E | What we looked at | Result |
+| Stage in biz-e | What we looked at | Result |
 |---|---|---|
 | Inventory | Juniper berries, supplier lot SIM-JB-14 | Received Day −70, 10 kg, two bags. 5 kg used, 5 kg left. |
 | Source map, then the lot | Trace forward from the supplier lot, steps listed in process order | Two production runs used it: SIM-G-201 and SIM-G-202. Nothing else. |
@@ -55,9 +55,9 @@ Mould toxins and metals stay mostly in the still residue, while a volatile oil c
 | **Export CSV** and **Print / Save PDF** | The recall record | The CSV is the contact list for section 7.3; the PDF goes in the evidence pack. |
 | Cross-check | Start from store 17's invoice and trace backward | Lands on both batches and on lot SIM-JB-14. |
 
-Stock on hand in Biz-E (120 bottles) is what goes on hold. Retained and QC samples, staff and marketing bottles and the tasting bottles are accounted for in section 8.
+Stock on hand in biz-e (120 bottles) is what goes on hold. Retained and QC samples, staff and marketing bottles and the tasting bottles are accounted for in section 8.
 
-### 3.1 Affected bottles by customer (from the Biz-E recall screen)
+### 3.1 Affected bottles by customer (from the biz-e recall screen)
 
 | # | Customer | SIM-G-201 | SIM-G-202 | Total | Invoices | Sale dates |
 |---|---|---|---|---|---|---|
@@ -105,9 +105,9 @@ Each step is linked to the section of the [recall policy](whistlebird-recall-pol
 |---|---|---|---|---|---|
 | | Record the report of the problem | Supplier email received, Day 0 08:40. Lot SIM-JB-14. Notified by the supplier. | §1 Investigate and contain | Johnny Dempsey | 30 Sep 2026 |
 | 1 Investigate | Tell production and sales and invite them to take part | Everyone who handles production, sales or communications told this is a simulated recall. | §1 Investigate and contain | Johnny Dempsey | 30 Sep 2026 |
-| | Decide what to investigate and in what order | Remaining 5 kg of berries put on hold. Lot traced in Biz-E. Supplier asked for their records and lab report. Retained gin samples sent to a lab. | §1 Investigate and contain | Johnny Dempsey | 30 Sep 2026 |
-| | Use records to find the affected products | Biz-E source map from lot SIM-JB-14: batches SIM-G-201 and SIM-G-202 (1,000 bottles). | §1 Investigate and contain | Johnny Dempsey | 30 Sep 2026 |
-| | Use records to find where all of it is | Biz-E Recall tab: 32 customers, 834 bottles, 120 on hand. CSV exported. The rest accounted for in section 8. | §1 Investigate and contain | Johnny Dempsey | 30 Sep 2026 |
+| | Decide what to investigate and in what order | Remaining 5 kg of berries put on hold. Lot traced in biz-e. Supplier asked for their records and lab report. Retained gin samples sent to a lab. | §1 Investigate and contain | Johnny Dempsey | 30 Sep 2026 |
+| | Use records to find the affected products | biz-e source map from lot SIM-JB-14: batches SIM-G-201 and SIM-G-202 (1,000 bottles). | §1 Investigate and contain | Johnny Dempsey | 30 Sep 2026 |
+| | Use records to find where all of it is | biz-e Recall tab: 32 customers, 834 bottles, 120 on hand. CSV exported. The rest accounted for in section 8. | §1 Investigate and contain | Johnny Dempsey | 30 Sep 2026 |
 | | Cross-check the trace | Traced backward from store 17's invoice to the same lot. | §1 Investigate and contain | Johnny Dempsey | 30 Sep 2026 |
 | | Test the on-hold process | Stock labelled **ON HOLD — DO NOT USE OR SELL**, moved to a locked or taped-off area, quantities recorded (120 bottles and 5 kg of berries). | §1 (hold and label stock) | Johnny Dempsey | 30 Sep 2026 |
 | 2 Inform | Draft the email to the NP3 verifier or NZFS | Section 7.1. Not sent. | §2 Inform and assess | Johnny Dempsey | 30 Sep 2026 |
@@ -118,7 +118,7 @@ Each step is linked to the section of the [recall policy](whistlebird-recall-pol
 | 4 Check | Draft the email checking the decision and disposal plan with NZFS, with the risk assessment attached | Section 7.2. Not sent. Real recall: within 24 hours of the decision. | §3 (NZFS within 24 hours) | Johnny Dempsey | 30 Sep 2026 |
 | 5 Communicate | Tell anyone who handles communications | Whoever looks after social media and the website told. | §3 Check the decision and communicate | Johnny Dempsey | 30 Sep 2026 |
 | | Draft a point-of-sale notice (consumer-level) | Section 7.4. Not sent. | §3 Check the decision and communicate | Johnny Dempsey | 30 Sep 2026 |
-| | Draft emails to the 32 impacted businesses | Section 7.3, made from the Biz-E CSV. Not sent. | §3 Check the decision and communicate | Johnny Dempsey | 30 Sep 2026 |
+| | Draft emails to the 32 impacted businesses | Section 7.3, made from the biz-e CSV. Not sent. | §3 Check the decision and communicate | Johnny Dempsey | 30 Sep 2026 |
 | | Draft consumer communications | Section 7.5 and 7.6. Not published. | §3 Check the decision and communicate | Johnny Dempsey | 30 Sep 2026 |
 | 6 Audit | Collect the reconciliation | Section 8. All 1,000 bottles accounted for, including the 6 from an unrecorded tasting. | §4 Reconcile, audit and close | Johnny Dempsey | 30 Sep 2026 |
 | | Optional: complete the recall audit form | Attached to this record. | §4 Reconcile, audit and close | Johnny Dempsey | 30 Sep 2026 |
@@ -157,7 +157,7 @@ Each step is linked to the section of the [recall policy](whistlebird-recall-pol
 >
 > We have decided on a consumer-level recall of Whistlebird gin batches SIM-G-201 and SIM-G-202 because of possible savin juniper in the juniper berries used. The risk assessment is attached. On hold: 120 bottles. With bottle stores: 834 bottles across 32 stores (list attached). We do not sell direct to the public for these batches, so we cannot contact consumers ourselves and propose a point-of-sale notice in every store plus our website and social media. We will keep returned stock segregated and hold it until you confirm whether it is to be destroyed or returned to the supplier. Please check the recall level, the notice and our plan, or tell us what to change.
 
-### 7.3 To each bottle store (one email per store, made from the Biz-E export)
+### 7.3 To each bottle store (one email per store, made from the biz-e export)
 
 > **SIMULATED RECALL — do not send**
 > Subject: Product recall — please stop selling Whistlebird gin SIM-G-201 and SIM-G-202
@@ -184,13 +184,13 @@ Each step is linked to the section of the [recall policy](whistlebird-recall-pol
 | | SIM-G-201 | SIM-G-202 | Total |
 |---|---|---|---|
 | **Produced** | 500 | 500 | **1,000** |
-| On hold at Whistlebird (Biz-E stock on hand) | 60 | 60 | 120 |
+| On hold at Whistlebird (biz-e stock on hand) | 60 | 60 | 120 |
 | Retained and QC samples | 6 | 6 | 12 |
 | Staff, marketing and tastings | 14 | 14 | 28 |
 | Sold to trade customers (32 stores) | 414 | 420 | 834 |
 | Trade tasting not recorded in inventory | 6 | 0 | 6 |
 
-120 + 12 + 28 + 834 + 6 = 1,000. The 6 bottles from SIM-G-201 did not show in Biz-E at first. They were traced to a trade tasting that had not been recorded in inventory, which is a finding in section 10.
+120 + 12 + 28 + 834 + 6 = 1,000. The 6 bottles from SIM-G-201 did not show in biz-e at first. They were traced to a trade tasting that had not been recorded in inventory, which is a finding in section 10.
 
 Berries: 10 kg received = 5 kg used in batches + 5 kg on hold.
 
@@ -200,7 +200,7 @@ MPI's reconciliation lines: amount produced 1,000; other (samples, staff, tastin
 
 Step times were not recorded in this exercise. Record them against these targets in the next one:
 
-- Lot traced to both batches and the full customer list exported from Biz-E within 1 hour of the report.
+- Lot traced to both batches and the full customer list exported from biz-e within 1 hour of the report.
 - All 32 stores contacted within 4 hours.
 - Drafts to the verifier or NZFS ready within 24 hours of the decision.
 - Reconciliation adds up to 100% of produced bottles, with nothing left unexplained.
@@ -212,7 +212,7 @@ Step times were not recorded in this exercise. Record them against these targets
 | **Date run and who took part** | 30 September 2026. Desk-based exercise led by Johnny Dempsey. |
 | **Decision reached** | Consumer-level recall of Whistlebird gin batches SIM-G-201 and SIM-G-202, and a hold on the rest of juniper lot SIM-JB-14. |
 | **Justification** | The hazard is a poison that cannot be ruled out of the gin without a lab result, and 834 bottles were already in 32 bottle stores where the public can buy them. |
-| **What went well** | Biz-E traced the juniper lot to both batches and listed every store, with quantities, invoices and contact details, from the Recall screen. The drafts to NZFS, the stores and the public were all prepared on the day. |
+| **What went well** | biz-e traced the juniper lot to both batches and listed every store, with quantities, invoices and contact details, from the Recall screen. The drafts to NZFS, the stores and the public were all prepared on the day. |
 | **What did not go so well** | Six bottles were missing from the inventory records because a trade tasting had not been recorded. Step times were not recorded. |
 
 **Corrective and preventive actions**
@@ -228,4 +228,4 @@ Step times were not recorded in this exercise. Record them against these targets
 
 ## Records to keep for the verifier
 
-This pack, the Biz-E recall CSV and PDF, the completed checklist, the risk assessment, the decision record, the draft emails and notices, the reconciliation, the review and the corrective actions. Keep them with the NP3 evidence, as the recall policy says. Record any training given as a result in the staff competency register.
+This pack, the biz-e recall CSV and PDF, the completed checklist, the risk assessment, the decision record, the draft emails and notices, the reconciliation, the review and the corrective actions. Keep them with the NP3 evidence, as the recall policy says. Record any training given as a result in the staff competency register.

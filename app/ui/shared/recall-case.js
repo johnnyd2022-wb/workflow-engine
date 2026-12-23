@@ -3,7 +3,7 @@
    window.BizeRecall.render(container, caseId, canWork)  the customer checklist on a recall case
    window.BizeRecall.start(line, opts)                    "Start a recall…" from a lot's panel
 
-   Biz-E never sends a recall notice: it drafts one per customer to copy, and a person records
+   biz-e never sends a recall notice: it drafts one per customer to copy, and a person records
    that it went out, who acknowledged it, and how much came back or was disposed of. The case can
    only be resolved once every customer is accounted for (the server enforces it; the blockers
    list here says what's left). Same dialog look as moving stock (move-stock.css). */
@@ -236,7 +236,7 @@
       close.addEventListener('click', function () { d.close(); });
       d.append(el('div', { className: 'mv-form' }, [
         el('h2', { id: 'rc-notice-title', text: 'Notice for ' + c.customer_name }),
-        el('p', { className: 'mv-hint', text: 'Biz-E doesn’t send this. Check it, send it yourself, then record that you did.' }),
+        el('p', { className: 'mv-hint', text: 'biz-e doesn’t send this. Check it, send it yourself, then record that you did.' }),
         el('label', { className: 'mv-field' }, [el('span', { className: 'mv-field__label', text: 'Subject' }), subject]),
         el('label', { className: 'mv-field' }, [el('span', { className: 'mv-field__label', text: 'Message' }), body]),
         done,
@@ -272,7 +272,7 @@
     drill.addEventListener('change', function () { submit.textContent = drill.checked ? 'Start drill' : 'Start recall'; });
     form.append(
       el('h2', { id: 'rc-start-title', text: 'Recall ' + line.name }),
-      el('p', { className: 'mv-hint', text: 'Biz-E finds every customer who got this lot or anything made from it, and holds what’s still in stock. It drafts each customer’s notice; it never sends anything.' }),
+      el('p', { className: 'mv-hint', text: 'biz-e finds every customer who got this lot or anything made from it, and holds what’s still in stock. It drafts each customer’s notice; it never sends anything.' }),
       el('label', { className: 'mv-field' }, [el('span', { className: 'mv-field__label', text: 'Why' }), reason]),
       el('label', { className: 'mv-field' }, [el('span', { className: 'mv-field__label', text: 'How serious' }), risk]),
       el('label', { className: 'mv-field' }, [el('span', { className: 'mv-field__label', text: 'Finish by' }), dueInput]),

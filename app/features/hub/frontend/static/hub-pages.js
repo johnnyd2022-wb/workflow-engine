@@ -850,7 +850,7 @@
           s.media.length ? h('p', { class: 'hub-cap', style: 'margin-top:10px' }, s.media.map(function (m) { return Hub.label(m.kind); }).join(' · ')) : null));
       });
       var buttons = data.is_admin ? [{ label: 'New story', icon: 'plus', primary: true, run: function () { storyForm(ctx, null, function (s) { location.href = '/hub/stories/' + s.id; }); } }] : [];
-      render(ctx, Hub.head(ctx.root, 'Producer stories', 'Interviews with the people behind the brands.', buttons), data.stories.length ? grid : Hub.empty('No stories yet', 'Biz-e interviews producers about their business, products and what they love. Stories appear here once the producer approves them.'));
+      render(ctx, Hub.head(ctx.root, 'Producer stories', 'Interviews with the people behind the brands.', buttons), data.stories.length ? grid : Hub.empty('No stories yet', 'biz-e interviews producers about their business, products and what they love. Stories appear here once the producer approves them.'));
     });
   };
 

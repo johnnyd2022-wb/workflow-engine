@@ -10,12 +10,12 @@ source: `.agents/plans/live-cogs-context-pack.md` (2026-11-10, `origin/main` @ `
 
 ## Description
 
-Give every lot, batch and bottle a real cost, live, with no mandatory setup. This is a Biz-E
+Give every lot, batch and bottle a real cost, live, with no mandatory setup. This is a biz-e
 product feature for any NZ alcohol producer, however they buy: card spend with no detail, bills
 with line items, bought-in finished goods, or receipts with no Xero record at all. Whistlebird
 is the first tenant and the worked example, not the design target.
 
-1. Biz-E pulls spending from Xero (card/bank "spend money" transactions and bills) and decides
+1. biz-e pulls spending from Xero (card/bank "spend money" transactions and bills) and decides
    from the Xero account each line is coded to whether it is a stock purchase.
 2. Each stock purchase appears as a card on the **Purchases** page. Recording it creates (or
    links) inventory lots with quantity, supplier batch number and expiry, and the purchase
@@ -25,7 +25,7 @@ is the first tenant and the worked example, not the design target.
    running and final when it's bottled.
 4. Sales already matched to batches (`crm_sales_fifo_allocations`) pick up that batch's cost, plus
    excise duty from the compliance module, giving margin per product over time.
-5. A bridge report explains the difference between Biz-E's cost of goods sold and Xero's
+5. A bridge report explains the difference between biz-e's cost of goods sold and Xero's
    cost-of-sales accounts, and gives the accountant a closing stock value.
 
 ## Why this wins
@@ -35,7 +35,7 @@ orders, goods receipts, standard costs. Small producers don't do that work, so t
 in a spreadsheet. (General market knowledge — run `competitor-watch` on Distillx5, CraftedERP
 and Orchestrated before using any comparison in marketing.) This design competes on five things:
 
-1. **Starts from the bank feed, not from data entry.** The purchase is already in Xero; Biz-E
+1. **Starts from the bank feed, not from data entry.** The purchase is already in Xero; biz-e
    brings it to the user as a card to confirm, the way Xero's own bank reconciliation does.
 2. **Receiving stock and costing it are one action.** Recording a purchase captures quantity,
    batch number and expiry — the traceability record — and the cost comes free.
@@ -76,7 +76,7 @@ See "Deciding what is a stock purchase" and "The Purchases page" below. In short
 account decides whether a purchase is stock; purchase rules pre-fill what it is (material,
 quantity, split); the user confirms on a card, which creates lots or links lots already entered
 by hand. One amount across several lots is split by amounts typed from the receipt, pre-filled
-where Biz-E knows the price, with any remainder explicitly marked "not stock".
+where biz-e knows the price, with any remainder explicitly marked "not stock".
 
 Recording with no user involvement is off by default: card transactions carry no quantity or
 item, so a silent match would be a guess presented as fact. A rule can opt in to auto-record
@@ -148,9 +148,9 @@ as a check line in the bridge. If the compliance module is off for an org, duty 
 tracked" rather than being guessed.
 
 ### Q7. Reconciliation to Xero — a bridge, not a match
-Xero expenses purchases when bought; Biz-E costs them when sold. The report shows the walk
-between the two for a period (see "Xero bridge"). Biz-E also produces a stock-on-hand value by
-category that the accountant can use as Closing Stock. Biz-E does **not** post journals to Xero
+Xero expenses purchases when bought; biz-e costs them when sold. The report shows the walk
+between the two for a period (see "Xero bridge"). biz-e also produces a stock-on-hand value by
+category that the accountant can use as Closing Stock. biz-e does **not** post journals to Xero
 (ASSUMPTION A5).
 
 ### Q8. Reports and where they live
@@ -533,7 +533,7 @@ is). AC33 (rebuild equals incremental) is retired with the caches.
 
 Two layers, so it works with nothing configured and bends to any org.
 
-**Layer 1 — account defaults.** On first sync Biz-E reads the chart of accounts:
+**Layer 1 — account defaults.** On first sync biz-e reads the chart of accounts:
 
 | Xero account | Default treatment |
 | --- | --- |
@@ -567,7 +567,7 @@ Rule changes re-classify only lines not yet recorded.
 ## The Purchases page
 
 A reconcile-style page: one card per purchase line. Left side is what Xero says (payee, date,
-amount, account, description). Right side is what Biz-E proposes to do with it.
+amount, account, description). Right side is what biz-e proposes to do with it.
 
 **Tabs:** To record (`open`, `partly_recorded`, or any `review_reason`) · Recorded · Skipped ·
 Not stock. A date filter applies to all tabs. Only `stock` lines appear in any tab.
@@ -707,7 +707,7 @@ For a period between two snapshots:
 
 ```
   Xero cost-of-sales, stock accounts (from Xero P&L)              A
-− purchases Biz-E has recorded into stock in the period           B
+− purchases biz-e has recorded into stock in the period           B
 = spending in stock accounts not recorded as stock                A − B   (listed line by line)
 
   Opening stock value                                             S0
@@ -719,9 +719,9 @@ For a period between two snapshots:
                                                                   ± estimate changes
 ```
 
-Shown beside it: Xero's Excise Duty account against Biz-E's computed duty for the period, and
+Shown beside it: Xero's Excise Duty account against biz-e's computed duty for the period, and
 Xero's overhead direct costs, untouched. Any gap between the Xero P&L account totals and the
-lines Biz-E synced is shown as "other entries in Xero (journals)".
+lines biz-e synced is shown as "other entries in Xero (journals)".
 
 Stock value = on-hand quantity × unit cost per lot, plus the unabsorbed pool of in-progress
 batches ("in production"), grouped raw / in production / work-in-progress / finished, with the
@@ -1705,7 +1705,7 @@ materials, each linking to its lot. Empty state for an org with no products. Whe
 uncosted materials and no Xero connected, the page says how to cost them (Add Inventory total
 paid, or the lot's cost panel) — never "connect Xero" as the only way.
 
-**Purchases page without Xero:** a designed empty state ("Biz-E can read purchases from Xero.
+**Purchases page without Xero:** a designed empty state ("biz-e can read purchases from Xero.
 Not using Xero? Enter what you paid when you add stock.") with a link to Add Inventory and, for
 admins, to the Xero connection. No error, no empty tabs.
 
@@ -1949,7 +1949,7 @@ rate limit); the roll-forward is still returned. A token's costing read never ta
   pools) + `added_other` (stock added at a typed or estimated cost, or bought in another period:
   `Σ inflow × closing cost − B`). The identity holds to the cent by construction (`rounding`
   closes it and is shown if it exceeds a cent).
-- Beside it: Xero's duty accounts against Biz-E's duty for the period (`null` when the compliance
+- Beside it: Xero's duty accounts against biz-e's duty for the period (`null` when the compliance
   module is off or the period isn't whole months), and Xero's overhead accounts, untouched.
 
 ### Acceptance criteria (extend AC49–AC51; tests in `tests/test_costing_stock_value.py` and `tests/test_costing_bridge.py`)

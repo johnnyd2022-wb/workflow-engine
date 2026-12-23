@@ -1,4 +1,4 @@
-"""The same sale in Xero and Biz-E (SALES-NX-OVERLAP): what is waiting, decide, undo, link by hand."""
+"""The same sale in Xero and biz-e (SALES-NX-OVERLAP): what is waiting, decide, undo, link by hand."""
 
 from uuid import UUID
 
@@ -38,7 +38,7 @@ def _answer(service: SaleOverlapService, pair):
 @overlaps_bp.route("/api/crm/sale-overlaps", methods=["GET"])
 @requires_auth
 def review_overlaps():
-    """Sales that may be in both Xero and Biz-E, and what is held meanwhile. ``?decided=true``: past decisions."""
+    """Sales that may be in both Xero and biz-e, and what is held meanwhile. ``?decided=true``: past decisions."""
     decided = request.args.get("decided") == "true"
     return jsonify(SaleOverlapService(db_session()).review(g.current_org_id, decided=decided)), 200
 
@@ -69,7 +69,7 @@ def find_invoices():
 @overlaps_bp.route("/api/crm/sale-overlaps", methods=["POST"])
 @requires_auth
 def link_sales():
-    """Say that a Xero invoice and a Biz-E invoice nothing suspected are the same sale."""
+    """Say that a Xero invoice and a biz-e invoice nothing suspected are the same sale."""
     data = read_json(LinkSalesInput)
     service = SaleOverlapService(db_session())
     pair = service.link(g.current_org_id, data.xero_invoice_id, data.bize_invoice_id, actor_id=_actor())

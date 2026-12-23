@@ -1,4 +1,4 @@
-"""XeroContact — a sales contact: synced in from Xero, or created in Biz-E and optionally sent to Xero."""
+"""XeroContact — a sales contact: synced in from Xero, or created in biz-e and optionally sent to Xero."""
 
 import uuid
 
@@ -16,23 +16,23 @@ class XeroContact(TenantScoped, Base):
         UniqueConstraint("org_id", "xero_contact_id", name="uq_xero_contacts_org_xero"),
         Index("ix_xero_contacts_org_name", "org_id", "name"),
         Index("ix_xero_contacts_org_email", "org_id", "email_address"),
-        # Only a contact created in Biz-E may be without a Xero id (until it is sent to Xero).
+        # Only a contact created in biz-e may be without a Xero id (until it is sent to Xero).
         CheckConstraint("source = 'bize' OR xero_contact_id IS NOT NULL", name="ck_xero_contacts_xero_id_unless_bize"),
     )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     xero_contact_id = Column(String(100), nullable=True)
     xero_tenant_id = Column(String(100), nullable=True)
-    # "xero": arrived from Xero. "bize": created in Biz-E; it reaches Xero only when its sync is on.
+    # "xero": arrived from Xero. "bize": created in biz-e; it reaches Xero only when its sync is on.
     source = Column(String(10), nullable=False, default="xero", server_default="xero")
-    # Per-contact choice for a Biz-E contact: None follows the Sales default
+    # Per-contact choice for a biz-e contact: None follows the Sales default
     # (SalesTraceabilityConfig.sync_contacts_to_xero).
     sync_to_xero = Column(Boolean, nullable=True)
     # Outcome of the last send to Xero: "synced", or "failed" with the reason. A failed send
     # leaves local changes Xero has not seen, so the Xero pull does not overwrite them.
     xero_push_status = Column(String(20), nullable=True)
     xero_push_error = Column(Text, nullable=True)
-    # Details edited here while this Biz-E customer isn't sent to Xero: the Xero pull leaves them alone
+    # Details edited here while this biz-e customer isn't sent to Xero: the Xero pull leaves them alone
     # until they are sent, or the customer is linked to another Xero contact.
     xero_kept_fields = Column(JSONB(none_as_null=True), nullable=True)
     xero_pushed_at = Column(TIMESTAMP(timezone=True), nullable=True)

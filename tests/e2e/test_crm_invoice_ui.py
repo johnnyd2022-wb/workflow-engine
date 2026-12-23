@@ -1,11 +1,11 @@
 """Raising an invoice from a customer's page, and acting on its row: in a browser.
 
 Closes the "Customer / invoice CRUD (e2e)" and "CRM invoice row actions (e2e)" deferrals in
-.agents/reports/e2e/coverage-index.md. Customers made in Biz-E are covered by
+.agents/reports/e2e/coverage-index.md. Customers made in biz-e are covered by
 test_crm_contact_sync_ui.py; this covers the other write path, the form that sends an invoice
 to Xero. tests/test_crm.py::TestCRMInvoiceCreation covers the service. What only a browser
 shows is the form itself: that what a person types is what reaches Xero, always as a draft
-(CRM-INVOICE-UX, founder 2026-12-08: Biz-E never creates or authorises an approved invoice), that
+(CRM-INVOICE-UX, founder 2026-12-08: biz-e never creates or authorises an approved invoice), that
 a refusal is read out rather than swallowed, and that a long invoice's lines, totals and Save
 draft can be scrolled to and read at phone and laptop widths. The same goes for the row's own
 buttons, View and Download.
@@ -78,7 +78,7 @@ class FakeXeroInvoices:
             fake.xero_ids.append(invoice.invoice_id)
             total = sum(line["quantity"] * line["unit_amount"] for line in sent["line_items"])
             invoice.contact = SimpleNamespace(contact_id=sent["contact_xero_id"])
-            # create_invoice takes no status: everything Biz-E sends Xero is a draft.
+            # create_invoice takes no status: everything biz-e sends Xero is a draft.
             assert "status" not in sent
             invoice.status = "DRAFT"
             invoice.date, invoice.due_date = sent["invoice_date"], sent["due_date"]
@@ -280,7 +280,7 @@ def test_a_draft_invoice_reaches_xero_as_typed_and_is_listed(xero_invoices, sale
 
 
 def test_the_form_offers_no_way_to_make_an_approved_invoice(xero_invoices, sales_page, db, org):
-    """Founder, 2026-12-08: invoices made in Biz-E are drafts, approved in Xero. Before, a
+    """Founder, 2026-12-08: invoices made in biz-e are drafts, approved in Xero. Before, a
     "Create Invoice As" select offered Authorised and the button became "Create & Authorise"."""
     page = sales_page
     _connect(db, org.id)
@@ -390,7 +390,7 @@ def _record_window_opens(page):
 
 
 def test_a_draft_row_offers_no_authorise_button(xero_invoices, sales_page, db, org):
-    """Founder, 2026-12-08: Biz-E never authorises invoices. The row's Authorise button and the
+    """Founder, 2026-12-08: biz-e never authorises invoices. The row's Authorise button and the
     route behind it were removed for now (review-later RL-INVOICE-AUTHORISE)."""
     row = _a_listed_invoice(sales_page, xero_invoices, db, org, "DRAFT")
     _open_the_row(row)

@@ -1,4 +1,4 @@
-# Biz-E — Business Facts
+# biz-e — Business Facts
 
 SaaS platform / operating system for manufacturers, especially **regulated** manufacturers.
 Built because no existing tool let users define custom business processes — with inputs,

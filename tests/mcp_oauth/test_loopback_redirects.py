@@ -2,7 +2,7 @@
 
 Claude Code publishes a client ID metadata document whose redirect URIs are
 ``http://localhost/callback`` and ``http://127.0.0.1/callback`` and then listens on whichever port
-is free. Biz-E used to refuse that document outright, so Claude Code could not connect at all.
+is free. biz-e used to refuse that document outright, so Claude Code could not connect at all.
 """
 
 from __future__ import annotations

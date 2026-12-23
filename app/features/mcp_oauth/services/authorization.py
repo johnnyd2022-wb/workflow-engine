@@ -37,7 +37,7 @@ MAX_STATE_LENGTH = 1024
 
 MESSAGE_ORG_OFF = "Your organisation hasn't turned on AI assistant access. An admin can turn it on in Settings."
 MESSAGE_ROLE = "Your role can't use AI assistant access. Ask an admin."
-MESSAGE_CLIENT_DISABLED = "This app has been switched off by Biz-E and can't connect."
+MESSAGE_CLIENT_DISABLED = "This app has been switched off by biz-e and can't connect."
 
 
 class PageError(Exception):

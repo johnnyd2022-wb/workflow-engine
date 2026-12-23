@@ -1,17 +1,17 @@
-# Biz-E — Objection Handling
+# biz-e — Objection Handling
 
 Responses stay honest and founder-credible (see `context/brand-bize.md`). Never claim an
 unshipped feature — say "in progress." Prices from `context/offers-pricing.md`.
 
 ## "We already use spreadsheets / they work fine."
-> Spreadsheets work right up until an audit or a staff change. Biz-E keeps the flexibility
+> Spreadsheets work right up until an audit or a staff change. biz-e keeps the flexibility
 > you like but adds inventory-by-stage and traceability, so audit prep becomes a click
 > instead of a 20-hour scramble. You can start with one process and keep your sheets for
 > the rest.
 
 ## "Isn't this just another rigid ERP?"
 > The opposite — that's exactly why it was built. ERPs make you bend your process to their
-> model, usually with consultants. Biz-E lets you configure *your* process — steps, inputs,
+> model, usually with consultants. biz-e lets you configure *your* process — steps, inputs,
 > constraints, inventory stages — yourself, through the UI. No implementation project.
 
 ## "It's too expensive." / "$150–200/month is a lot."
@@ -31,12 +31,12 @@ unshipped feature — say "in progress." Prices from `context/offers-pricing.md`
 
 ## "We're too small for this."
 > You're exactly who it's for. Big ERPs are overkill and overpriced for most distilleries
-> and breweries. Biz-E is built for regulated manufacturers who've outgrown spreadsheets
+> and breweries. biz-e is built for regulated manufacturers who've outgrown spreadsheets
 > but don't want enterprise bloat.
 
 ## "How do I know it actually works for a distillery?"
 > It's built by someone who runs one. Whistlebird is a real, award-winning NZ distillery —
-> Biz-E came out of that operational pain, not a whiteboard.
+> biz-e came out of that operational pain, not a whiteboard.
 
 ## "We'll think about it." (stall)
 > Fair — what would make this a clear yes or no for you? If it's seeing your own process

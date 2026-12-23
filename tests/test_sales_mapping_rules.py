@@ -1,7 +1,7 @@
 """Keeping invoice items and product links when Xero is added (SALES-NX-MAPPING; spec
 .agents/specs/sales-without-xero.md).
 
-An organisation has its items and products in Biz-E, sells, then gets Xero sales with codes and words
+An organisation has its items and products in biz-e, sells, then gets Xero sales with codes and words
 of their own. Both kinds of sale must take the right product's stock, a clash is said out loud and
 never guessed, and nothing done to the mappings changes a sale already made. No Xero client is built.
 """
@@ -402,7 +402,7 @@ def test_pointing_a_rule_at_another_product_still_re_matches_its_xero_sales(db, 
 
 @pytest.mark.parametrize("words", ["WG700", PRODUCT])
 def test_both_kinds_of_sale_take_the_same_products_oldest_batch(db, store, xero_calls, words):
-    """An item sold on a Biz-E invoice and the same product sold in Xero, and a Biz-E line of free
+    """An item sold on a biz-e invoice and the same product sold in Xero, and a biz-e line of free
     text that happens to say the rule's words, which takes nothing."""
     _map(store, words, store.mapping.biz_e_source_output_id)
     item = _item(store, product={"product_mapping_id": str(store.mapping.id)})

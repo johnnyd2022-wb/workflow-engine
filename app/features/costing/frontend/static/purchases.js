@@ -619,7 +619,7 @@
           await load();
         } catch (err) {
           hError.textContent = err.code === 'needs_reconnect'
-            ? 'Biz-E needs permission to read purchases. Reconnect Xero in Settings, then try again.'
+            ? 'biz-e needs permission to read purchases. Reconnect Xero in Settings, then try again.'
             : err.message;
           hError.hidden = false;
         } finally {

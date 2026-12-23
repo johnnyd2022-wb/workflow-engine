@@ -310,7 +310,7 @@ def _billed_invoices(db: Session, org_id, issuer) -> list:
 
 
 def billing_view(db: Session, org_id) -> dict:
-    """The organisation's plan and Biz-E's invoices to it, and whether invoices can be made at all."""
+    """The organisation's plan and biz-e's invoices to it, and whether invoices can be made at all."""
     from app.features.billing import service as billing
     from app.features.crm.models.sales_invoice import SalesInvoiceSettings
     from app.ui.legal import PLANS
@@ -361,7 +361,7 @@ def set_billing(db: Session, org_id, *, plan_name: str, price: str, period: str,
 
     org = get_organisation(db, org_id)
     if org.id == billing.issuer_org_id():
-        raise AdminOperationError("Biz-E's own organisation issues the invoices, so it isn't billed.")
+        raise AdminOperationError("biz-e's own organisation issues the invoices, so it isn't billed.")
     if len(plan_name) > 100:
         raise AdminOperationError("Enter a plan name of up to 100 characters.")
     try:

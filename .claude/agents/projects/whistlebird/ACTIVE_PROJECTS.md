@@ -1,7 +1,7 @@
 # Whistlebird — Active Projects
 
 Source of truth for Whistlebird *change* work (projects, launches). Repeatable production/
-inventory/compliance records live in **Biz-E**, not here. Maintained via the **Project
+inventory/compliance records live in **biz-e**, not here. Maintained via the **Project
 Manager** skill. Statuses seeded from the context pack — **confirm before relying on them.**
 
 | Project | Status | Owner | Target | Next milestone | Next action |

@@ -7,7 +7,7 @@
 ## Problem
 
 Creating a process graph from a blank page is powerful but asks a new operator to understand
-Biz-E's process, step, input, output, unit and traceability concepts before they receive value.
+biz-e's process, step, input, output, unit and traceability concepts before they receive value.
 The Whistlebird migration showed recurring operational shapes: receive materials, create an
 intermediate, transform or blend it, package it, sample it, and trace it to a finished batch.
 
@@ -18,7 +18,7 @@ not a generic blank canvas or a rigid mandated SOP.
 ## Goal
 
 Let an organisation choose **Start from scratch** or **Start from a template** when creating its
-first process. A selected template becomes a normal organisation-owned Biz-E process which the
+first process. A selected template becomes a normal organisation-owned biz-e process which the
 operator can edit before using it.
 
 Success means a new producer can create a first traceable production workflow without needing to
@@ -153,7 +153,7 @@ Templates only preconfigure a process; normal execution creates the real traceab
 
 1. Operator starts a batch from the copied process.
 2. Operator selects the actual input lots, records measured outputs and completes prompts.
-3. Biz-E creates WIP or final inventory with source execution/step/output references.
+3. biz-e creates WIP or final inventory with source execution/step/output references.
 4. A downstream template can select that output as an input, preserving the ordinary Core lineage.
 
 For R&D, use WIP/sample outputs by default. A trial becomes saleable only when an operator runs a

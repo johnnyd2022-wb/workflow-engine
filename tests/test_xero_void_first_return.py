@@ -5,7 +5,7 @@ Voiding a sale puts everything it took back into the batch (wb XERO-VOID-AFTER-R
 credit-note return for that invoice recorded afterwards finds no sale line any more; it used to
 fall through to "sale line not known" and create a lot of its own, so the same units were in
 stock twice. Voided-then-returned is refused instead, naming why. A voided invoice whose sale
-never took Biz-E stock (nothing was put back) still records the return as its own lot.
+never took biz-e stock (nothing was put back) still records the return as its own lot.
 """
 
 from datetime import date
@@ -143,7 +143,7 @@ def test_a_voided_sale_that_never_took_stock_still_records_its_return(db, org, m
 
 def test_a_fully_returned_sale_voided_later_refuses_another_return(db, org, monkeypatch):
     """Codex on !872: all 6 came back before the void, so the void put nothing back (no reversal).
-    The sale still took Biz-E stock, so a later credit-note return would add 2 that never left."""
+    The sale still took biz-e stock, so a later credit-note return would add 2 that never left."""
     _connect(db, org.id)
     (lot_id,) = void_after._batches(db, org.id, 10)
     void_after._sync(db, org.id, monkeypatch, void_after._xero_sale("AUTHORISED", 6))

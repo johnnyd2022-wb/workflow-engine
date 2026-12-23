@@ -22,6 +22,6 @@ say why. Recommendation is the highest weighted score **plus judgement**, not ju
 - [ ] Marketing angle → **Marketing Director**.
 - [ ] Sales/retail plan → **Sales Manager**.
 - [ ] Label/licence check → **Compliance Project Assistant**.
-- [ ] Note handoff to **Biz-E** once production is repeatable.
+- [ ] Note handoff to **biz-e** once production is repeatable.
 
 _Recipe boundary: record process structure and constraints only — never the botanical formula._

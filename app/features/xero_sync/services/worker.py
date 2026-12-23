@@ -320,7 +320,7 @@ class XeroSyncWorker:
 
     def issue_customer_invoices(self) -> None:
         """BILLING-INVOICES: this is the one process that is always running, so it also makes the invoices
-        Biz-E's customers are due. Its own switch ([billing] issuer_org_id), not the Xero sync's."""
+        biz-e's customers are due. Its own switch ([billing] issuer_org_id), not the Xero sync's."""
         if time.monotonic() - self._last_billing < BILLING_EVERY:
             return
         self._last_billing = time.monotonic()

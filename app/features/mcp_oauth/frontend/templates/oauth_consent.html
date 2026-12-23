@@ -1,5 +1,5 @@
 {% extends "oauth_base.html" %}
-{% block title %}Connect {{ req.client.client_name }} · Biz-E{% endblock %}
+{% block title %}Connect {{ req.client.client_name }} · biz-e{% endblock %}
 {% block body %}
   {% set person = ((user.first_name or '') ~ ' ' ~ (user.last_name or '')) | trim %}
   {% set app_name = req.client.client_name | truncate(60, True, '…') %}
@@ -14,13 +14,13 @@
     </div>
     <p class="fine">Nothing was shared. You can close this tab and go back to {{ app_name }}.</p>
   {% else %}
-    <h1>Connect {{ app_name }} to Biz-E</h1>
+    <h1>Connect {{ app_name }} to biz-e</h1>
     {% if req.client.verified %}
-    <p class="badges"><span class="badge is-verified" title="Biz-E recognizes the registered callback">&#10003; Verified</span></p>
+    <p class="badges"><span class="badge is-verified" title="biz-e recognizes the registered callback">&#10003; Verified</span></p>
     {% else %}
     <p class="badges"><span class="badge">Unverified app</span></p>
     {% endif %}
-    <p>After you choose, Biz-E will send you back to <strong dir="ltr">{{ host }}</strong>.</p>
+    <p>After you choose, biz-e will send you back to <strong dir="ltr">{{ host }}</strong>.</p>
     {% if not req.client.verified %}
     <p class="muted">Anyone can choose this app name. Check the address above and approve only if you recognise it.</p>
     {% endif %}
@@ -58,7 +58,7 @@
       {% else %}
       <p class="muted">Nothing: your role has no read access yet.</p>
       {% endif %}
-      <p class="fine">Only what your own role can see in Biz-E. People, settings and downloads are never included.</p>
+      <p class="fine">Only what your own role can see in biz-e. People, settings and downloads are never included.</p>
 
       <div class="actions">
         <button type="submit" name="decision" value="approve" class="primary">Allow read-only access</button>

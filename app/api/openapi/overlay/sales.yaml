@@ -23,7 +23,7 @@ schemas:
     required: [customer, xero_sync]
     properties:
       customer: {type: object, description: "The customer, as GET /api/crm/customers/{contact_id} returns it."}
-      xero_sync: {type: object, description: "Whether it is in Xero and Biz-E sends its changes there."}
+      xero_sync: {type: object, description: "Whether it is in Xero and biz-e sends its changes there."}
   MonthlySales:
     type: object
     additionalProperties: false
@@ -53,7 +53,7 @@ schemas:
         description: Invoices and credit notes with no sub-total or tax figure, left out of `total`.
   Invoice:
     type: object
-    description: A Xero invoice (or credit) synced into Biz-E, with its line items.
+    description: A Xero invoice (or credit) synced into biz-e, with its line items.
     additionalProperties: false
     required: [id, xero_invoice_id, status, invoice_type, total, line_items]
     properties:
@@ -94,13 +94,13 @@ schemas:
   BizeInvoice:
     type: object
     description: >-
-      One sales invoice with its line items. A Biz-E invoice (source bize) is issued here and never sent to
+      One sales invoice with its line items. A biz-e invoice (source bize) is issued here and never sent to
       Xero; its status is DRAFT, AUTHORISED (approved and numbered), PAID (marked by hand, then read-only) or
       VOIDED. Money is GST exclusive per line; totals are numbers in the invoice's currency.
     required: [id, status, source, line_items]
     properties:
       id: {type: string, format: uuid}
-      xero_invoice_id: {type: [string, "null"], description: "Null for a Biz-E invoice."}
+      xero_invoice_id: {type: [string, "null"], description: "Null for a biz-e invoice."}
       invoice_number: {type: [string, "null"], description: "Given at approval, such as BZ-0001; null on a draft."}
       reference: {type: [string, "null"]}
       status: {type: string, enum: [DRAFT, SUBMITTED, AUTHORISED, PAID, VOIDED, DELETED]}
@@ -142,9 +142,9 @@ schemas:
             unit_amount: {type: [number, "null"], description: "Ex GST."}
             line_amount: {type: [number, "null"], description: "Ex GST."}
             account_code: {type: [string, "null"]}
-            tax_type: {type: [string, "null"], description: "On a Biz-E line GST15 adds 15% GST and NONE adds none; a Xero line keeps Xero's tax type."}
+            tax_type: {type: [string, "null"], description: "On a biz-e line GST15 adds 15% GST and NONE adds none; a Xero line keeps Xero's tax type."}
             tax_amount: {type: [number, "null"]}
-            product_mapping_id: {type: [string, "null"], description: "The Biz-E product the line sells; null for free text."}
+            product_mapping_id: {type: [string, "null"], description: "The biz-e product the line sells; null for free text."}
             invoice_item_id: {type: [string, "null"], description: "The invoice item the line was picked from, if any."}
             discount_rate: {type: [number, "null"]}
             tracking: {type: [array, object, "null"]}
@@ -174,7 +174,7 @@ schemas:
     additionalProperties: {type: [integer, number, array, object]}
   InvoiceSettings:
     type: object
-    description: How this organisation's Biz-E invoices look and are numbered.
+    description: How this organisation's biz-e invoices look and are numbered.
     required: [configured, number_prefix, next_number, next_invoice_number, has_logo, ready_to_approve]
     properties:
       configured: {type: boolean}
@@ -195,24 +195,24 @@ schemas:
       ready_to_approve: {type: boolean, description: "A legal name and a GST answer (and number when registered) are set."}
       credit_note_prefix: {type: string}
       next_credit_note_number: {type: integer}
-      next_credit_note: {type: string, description: "The number the next approved Biz-E credit note gets, such as CN-0001."}
+      next_credit_note: {type: string, description: "The number the next approved biz-e credit note gets, such as CN-0001."}
   BizeCreditNote:
     type: object
     description: >-
-      A credit note issued in Biz-E against a Biz-E invoice (source bize), never sent to Xero. Its status is
+      A credit note issued in biz-e against a biz-e invoice (source bize), never sent to Xero. Its status is
       DRAFT, AUTHORISED (approved and numbered: its ex-GST amount comes off revenue and its product lines wait
       in pending returns) or VOIDED. Money is GST exclusive per line; totals are numbers in its currency.
     required: [id, status, source, line_items]
     properties:
       id: {type: string, format: uuid}
       source: {type: string, enum: [xero, bize]}
-      xero_credit_note_id: {type: string, description: "Its permanent key, bize:<id> for a Biz-E credit note."}
+      xero_credit_note_id: {type: string, description: "Its permanent key, bize:<id> for a biz-e credit note."}
       number: {type: [string, "null"], description: "Given at approval, such as CN-0001; null on a draft."}
       updated_at: {type: [string, "null"], description: "Changes whenever the credit note does."}
       status: {type: string, enum: [DRAFT, AUTHORISED, PAID, VOIDED, DELETED]}
       date: {type: [string, "null"]}
       reference: {type: [string, "null"]}
-      invoice_id: {type: [string, "null"], description: "The Biz-E invoice it credits."}
+      invoice_id: {type: [string, "null"], description: "The biz-e invoice it credits."}
       contact_id: {type: [string, "null"], description: "The invoice's customer."}
       contact: {type: [string, "null"], description: "The customer's name, for display."}
       currency: {type: string}
@@ -254,7 +254,7 @@ schemas:
             product_mapping_id: {type: [string, "null"], format: uuid, description: "A product on the invoice; omit for an amount-only adjustment."}
   InvoiceItem:
     type: object
-    description: A line a Biz-E invoice can pick (founder decision 5). Lines already on invoices keep what they were written with.
+    description: A line a biz-e invoice can pick (founder decision 5). Lines already on invoices keep what they were written with.
     required: [id, code, description, unit_price, gst, archived, invoice_count]
     properties:
       id: {type: string, format: uuid}
@@ -262,7 +262,7 @@ schemas:
       description: {type: string}
       unit_price: {type: string, description: "Ex GST, as a decimal string to the cent or more places."}
       gst: {type: boolean, description: "true adds 15% GST."}
-      product_mapping_id: {type: [string, "null"], description: "The Biz-E product whose stock a line takes; null for none."}
+      product_mapping_id: {type: [string, "null"], description: "The biz-e product whose stock a line takes; null for none."}
       product_name: {type: [string, "null"]}
       archived: {type: boolean, description: "An archived item stays on its lines but no new line can pick it."}
       archived_at: {type: [string, "null"]}
@@ -474,7 +474,7 @@ operations:
     summary: Undo a customer's Xero link
     description: >-
       Puts the Xero contact back as a customer of its own, with its Xero invoices, credits and returns. Invoices
-      made in Biz-E stay with this customer. Needs sales.manage.
+      made in biz-e stay with this customer. Needs sales.manage.
     errors: [404, 409]
     response:
       description: The customer without that Xero contact.
@@ -581,10 +581,10 @@ operations:
           filename: {type: string}
           csv: {type: string, description: "The whole file, starting with a byte order mark so Excel reads macrons."}
   crm_crm_overlaps_review_overlaps:
-    summary: List sales that may be in both Xero and Biz-E
+    summary: List sales that may be in both Xero and biz-e
     description: >-
-      Pairs of a Xero document and a Biz-E one that look like the same sale (or the same credit note), with the
-      reasons for and against. While a pair is pending only the Biz-E one counts in sales, balances and stock.
+      Pairs of a Xero document and a biz-e one that look like the same sale (or the same credit note), with the
+      reasons for and against. While a pair is pending only the biz-e one counts in sales, balances and stock.
     parameters:
       - name: decided
         in: query
@@ -614,7 +614,7 @@ operations:
                   description: Totals that changed after somebody said the two were one, so it needs deciding again.
                   items: {type: object, properties: {source: {type: string, enum: [xero, bize]}, before: {type: number}, after: {type: number}}}
                 xero: {type: object, description: "The Xero document: number, date, customer, total, amount due and lines."}
-                bize: {type: object, description: "The Biz-E document, same fields."}
+                bize: {type: object, description: "The biz-e document, same fields."}
                 paid_in_xero_only: {type: boolean}
                 decided_at: {type: [string, "null"], format: date-time}
           total: {type: integer}
@@ -643,7 +643,7 @@ operations:
                     total: {type: number}
   crm_crm_overlaps_held_sales:
     summary: See how many Xero sales the totals leave out
-    description: The Xero sales held because Biz-E may already have them, by count and amount.
+    description: The Xero sales held because biz-e may already have them, by count and amount.
     parameters:
       - name: contact_id
         in: query
@@ -686,9 +686,9 @@ operations:
                 currency: {type: string}
                 total: {type: number}
   crm_crm_overlaps_link_sales:
-    summary: Link a Xero invoice and a Biz-E invoice as one sale
+    summary: Link a Xero invoice and a biz-e invoice as one sale
     description: >-
-      For two invoices nothing suspected. Only the Biz-E one counts afterwards, and the Xero one's stock is put
+      For two invoices nothing suspected. Only the biz-e one counts afterwards, and the Xero one's stock is put
       back. Sending the same pair again changes nothing. 409 `not_a_sale`, `different_currency`, `already_linked`,
       `pending`, `stock_tied`, `sale_busy`, or `sync_running` while a Xero sync runs. Needs sales.invoice.approve.
     request_body:
@@ -711,7 +711,7 @@ operations:
   crm_crm_overlaps_decide_overlap:
     summary: Decide whether a pair is one sale or two
     description: >-
-      With `same_sale` true only the Biz-E document counts. With false both count and the Xero sale takes its stock;
+      With `same_sale` true only the biz-e document counts. With false both count and the Xero sale takes its stock;
       later syncs keep that. The other answer replaces an earlier one. 409 `closed`, `stock_tied`, `sale_busy`, or
       `sync_running` while a Xero sync runs. Needs sales.invoice.approve.
     request_body:
@@ -733,10 +733,10 @@ operations:
   crm_crm_api_get_invoice_destination:
     summary: See where new invoices are issued
     description: >-
-      Whether "New invoice" creates a Xero draft or a Biz-E invoice, and why (founder decision 9). The org's choice
-      applies; with none, Xero while Xero is connected and Biz-E otherwise. Expired Xero credentials keep Xero as
+      Whether "New invoice" creates a Xero draft or a biz-e invoice, and why (founder decision 9). The org's choice
+      applies; with none, Xero while Xero is connected and biz-e otherwise. Expired Xero credentials keep Xero as
       the destination and set xero_reconnect_required. With customer_id, also whether that customer exists only in
-      Biz-E and so must be linked to a Xero contact before a Xero invoice.
+      biz-e and so must be linked to a Xero contact before a Xero invoice.
     parameters:
       - name: customer_id
         in: query
@@ -762,7 +762,7 @@ operations:
               connect_prompt: {type: boolean, description: "Xero is connected and nobody has said whether it becomes the default. Saving a choice answers it."}
               can_change: {type: boolean, description: "The caller holds sales.manage."}
               xero_reconnect_required: {type: boolean}
-              open_bize_drafts: {type: integer, description: "Biz-E drafts already started; they stay in Biz-E."}
+              open_bize_drafts: {type: integer, description: "biz-e drafts already started; they stay in biz-e."}
               customer:
                 type: [object, "null"]
                 properties:
@@ -784,7 +784,7 @@ operations:
       schema: *invoice_destination
   crm_crm_api_get_invoice:
     summary: Get a sales invoice
-    description: One invoice in this organisation, Xero-synced or issued in Biz-E, with its line items.
+    description: One invoice in this organisation, Xero-synced or issued in biz-e, with its line items.
     errors: [404]
     response:
       description: The invoice.
@@ -798,7 +798,7 @@ operations:
   crm_crm_api_create_customer_invoice:
     summary: Create a draft invoice for a customer
     description: >-
-      Make a draft invoice where the organisation issues invoices: in Biz-E, or in Xero when Xero is connected
+      Make a draft invoice where the organisation issues invoices: in biz-e, or in Xero when Xero is connected
       and chosen (founder decision 9). Send `destination` from GET /api/crm/invoice-destination; if it changed
       since, the request is refused (409 `invoice_destination_changed`) rather than issued somewhere else. It is
       required when the organisation chose to be asked each time (400 `invoice_destination_required`).
@@ -806,7 +806,7 @@ operations:
       retry of it. Without one the request is refused (400 `idempotency_key_required`) before anything is
       routed or written. A create Xero may have made (a 5xx, a timeout, a lost reply; answered 502) keeps its
       key bound to Xero: the retry with the same key goes back to Xero with the same Xero idempotency key,
-      whatever the destination is now, and is never issued in Biz-E instead. It goes only to the Xero
+      whatever the destination is now, and is never issued in biz-e instead. It goes only to the Xero
       organisation it was first sent to: while that one isn't connected the retry is refused (409
       `xero_outcome_unknown`) and the key stays held. If the connected organisation changes during a first
       attempt, nothing is sent (409 `xero_connection_changed`). Reusing a key for a different
@@ -833,7 +833,7 @@ operations:
     errors: [400, 404, 409]
     response:
       status: 201
-      description: The draft invoice, in Biz-E or as Xero returned it.
+      description: The draft invoice, in biz-e or as Xero returned it.
       schema:
         type: object
         required: [invoice]
@@ -842,9 +842,9 @@ operations:
     x-bize:
       kind: record
   crm_crm_api_update_invoice:
-    summary: Edit a Biz-E invoice
+    summary: Edit a biz-e invoice
     description: >-
-      Change a Biz-E invoice until it is marked paid (founder decision 3). Editing an approved invoice re-runs
+      Change a biz-e invoice until it is marked paid (founder decision 3). Editing an approved invoice re-runs
       stock matching for the lines whose product, quantity or date changed. A line with a stock return can't
       be removed or re-matched (409). Editing an approved invoice needs the sales.invoice.approve permission
       (403). Send an Idempotency-Key header.
@@ -863,8 +863,8 @@ operations:
     x-bize:
       kind: record
   crm_crm_api_delete_invoice:
-    summary: Delete a Biz-E draft invoice
-    description: Delete a Biz-E invoice that is still a draft. An approved invoice is voided instead (409).
+    summary: Delete a biz-e draft invoice
+    description: Delete a biz-e invoice that is still a draft. An approved invoice is voided instead (409).
     errors: [404, 409]
     response:
       description: The draft is gone.
@@ -876,7 +876,7 @@ operations:
     x-bize:
       kind: record
   crm_crm_api_approve_invoice:
-    summary: Approve a Biz-E invoice
+    summary: Approve a biz-e invoice
     description: >-
       Give the draft the next gapless number and take its stock (FIFO matching), as approving does in Xero.
       Needs the sales.invoice.approve permission and invoice settings ready to approve (409 otherwise). Send
@@ -909,9 +909,9 @@ operations:
     x-bize:
       kind: record
   crm_crm_api_void_invoice:
-    summary: Void a Biz-E invoice
+    summary: Void a biz-e invoice
     description: >-
-      Void an approved, unpaid Biz-E invoice and put back the stock it took. Needs the sales.invoice.approve
+      Void an approved, unpaid biz-e invoice and put back the stock it took. Needs the sales.invoice.approve
       permission. An invoice with a stock return can't be voided (409). Send an Idempotency-Key header.
     errors: [404, 409]
     response:
@@ -924,9 +924,9 @@ operations:
     x-bize:
       kind: record
   crm_crm_api_mark_invoice_paid:
-    summary: Mark a Biz-E invoice paid
+    summary: Mark a biz-e invoice paid
     description: >-
-      Record that an approved Biz-E invoice was paid (founder decision 4: by hand, no bank feed). Needs
+      Record that an approved biz-e invoice was paid (founder decision 4: by hand, no bank feed). Needs
       confirm true; after this the invoice is read-only. Send an Idempotency-Key header.
     request_body:
       required: true
@@ -948,7 +948,7 @@ operations:
       kind: record
   crm_crm_api_get_invoice_settings:
     summary: Get invoice settings
-    description: The business details, GST registration and numbering printed on this organisation's Biz-E invoices.
+    description: The business details, GST registration and numbering printed on this organisation's biz-e invoices.
     response:
       description: The settings; configured is false until they are first saved.
       schema:
@@ -961,7 +961,7 @@ operations:
   crm_crm_api_update_invoice_settings:
     summary: Update invoice settings
     description: >-
-      Change the business details printed on Biz-E invoices. The number prefix and next number can't change
+      Change the business details printed on biz-e invoices. The number prefix and next number can't change
       once an invoice has been approved (409).
     request_body:
       required: true
@@ -993,8 +993,8 @@ operations:
     x-bize:
       kind: record
   crm_crm_api_list_invoice_credit_notes:
-    summary: List a Biz-E invoice's credit notes
-    description: Every credit note issued in Biz-E against this Biz-E invoice, drafts and voids included, oldest first.
+    summary: List a biz-e invoice's credit notes
+    description: Every credit note issued in biz-e against this biz-e invoice, drafts and voids included, oldest first.
     errors: [404, 409]
     response:
       description: The credit notes.
@@ -1008,9 +1008,9 @@ operations:
     x-bize:
       kind: record
   crm_crm_api_create_invoice_credit_note:
-    summary: Draft a credit note against a Biz-E invoice
+    summary: Draft a credit note against a biz-e invoice
     description: >-
-      Draft a credit note against an approved or paid Biz-E invoice (409 otherwise, and for a Xero invoice).
+      Draft a credit note against an approved or paid biz-e invoice (409 otherwise, and for a Xero invoice).
       Credit can't pass the invoice total less the credit notes already approved against it, and a product
       can't be credited for more units than the invoice sold (400). A draft counts nowhere. Send an
       Idempotency-Key header.
@@ -1028,8 +1028,8 @@ operations:
     x-bize:
       kind: record
   crm_crm_api_get_credit_note:
-    summary: Get a Biz-E credit note
-    description: One credit note issued in Biz-E, with its lines. A Xero credit note answers 409.
+    summary: Get a biz-e credit note
+    description: One credit note issued in biz-e, with its lines. A Xero credit note answers 409.
     errors: [404, 409]
     response:
       description: The credit note.
@@ -1041,7 +1041,7 @@ operations:
     x-bize:
       kind: record
   crm_crm_api_update_credit_note:
-    summary: Edit a Biz-E draft credit note
+    summary: Edit a biz-e draft credit note
     description: >-
       Change a draft credit note; sent lines replace its lines, within the same limits as drafting. An
       approved one is voided and issued again instead (409). Send an Idempotency-Key header.
@@ -1059,7 +1059,7 @@ operations:
     x-bize:
       kind: record
   crm_crm_api_delete_credit_note:
-    summary: Delete a Biz-E draft credit note
+    summary: Delete a biz-e draft credit note
     description: Delete a credit note that is still a draft. An approved one is voided instead (409).
     errors: [404, 409]
     response:
@@ -1072,7 +1072,7 @@ operations:
     x-bize:
       kind: record
   crm_crm_api_approve_credit_note:
-    summary: Approve a Biz-E credit note
+    summary: Approve a biz-e credit note
     description: >-
       Give the draft the next gapless credit-note number (CN-0001) and make it count: its ex-GST amount comes
       off revenue, it comes off the invoice's amount due, and its product lines wait in pending returns. It
@@ -1105,7 +1105,7 @@ operations:
     x-bize:
       kind: record
   crm_crm_api_void_credit_note:
-    summary: Void a Biz-E credit note
+    summary: Void a biz-e credit note
     description: >-
       Void an approved credit note: its credit stops counting and its lines leave pending returns. Refused
       (409) once a return is recorded against it, or while its invoice is marked paid. Needs
@@ -1122,7 +1122,7 @@ operations:
       kind: record
   crm_crm_api_list_invoice_items:
     summary: List invoice items
-    description: The items Biz-E invoice lines can pick from Sales settings, by code. Archived items only with include_archived.
+    description: The items biz-e invoice lines can pick from Sales settings, by code. Archived items only with include_archived.
     parameters:
       - name: include_archived
         in: query
@@ -1192,7 +1192,7 @@ operations:
       kind: record
   crm_crm_api_get_invoice_logo:
     summary: Get the invoice logo
-    description: The PNG or JPEG printed at the top of this organisation's Biz-E invoices, served as the type its bytes were checked as.
+    description: The PNG or JPEG printed at the top of this organisation's biz-e invoices, served as the type its bytes were checked as.
     errors: [404]
     response:
       media_type: image/*
@@ -1202,7 +1202,7 @@ operations:
       kind: record
   crm_crm_api_upload_invoice_logo:
     summary: Upload the invoice logo
-    description: Replace the logo on Biz-E invoices. PNG or JPEG, 512 KB at most, judged by its bytes, sent as the multipart field logo.
+    description: Replace the logo on biz-e invoices. PNG or JPEG, 512 KB at most, judged by its bytes, sent as the multipart field logo.
     request_body:
       required: true
       media_type: multipart/form-data
@@ -1223,7 +1223,7 @@ operations:
       kind: record
   crm_crm_api_delete_invoice_logo:
     summary: Remove the invoice logo
-    description: Biz-E invoices print without a logo from now on.
+    description: biz-e invoices print without a logo from now on.
     response:
       description: The settings with has_logo false.
       schema:
@@ -1295,7 +1295,7 @@ operations:
   crm_crm_api_get_customer_line_item_pricing:
     summary: Get customer line item pricing
   crm_crm_api_get_credit_note_pdf:
-    summary: Get a Biz-E credit note as a PDF
+    summary: Get a biz-e credit note as a PDF
     errors: [404]
     response:
       description: The credit note as an A4 PDF. A Xero credit note is not found here.

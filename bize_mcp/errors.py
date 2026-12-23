@@ -7,14 +7,14 @@
 
 from __future__ import annotations
 
-PROBLEM = "Biz-E had a problem. Try again shortly."
+PROBLEM = "biz-e had a problem. Try again shortly."
 NOT_AVAILABLE = "Not available for your organisation."
 NOT_ALLOWED = (
     "Your organisation hasn't turned on AI assistant access, or your role can't use it. "
     "An admin can change this in Settings."
 )
 READ_ONLY = "This connection is read only, so it can't do that."
-NO_PERMISSION = "You don't have permission to see that in Biz-E."
+NO_PERMISSION = "You don't have permission to see that in biz-e."
 
 
 class ToolFailureError(Exception):

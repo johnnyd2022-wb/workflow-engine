@@ -155,7 +155,7 @@ def _revoke_portal_access(db: Session, org_id, now) -> None:
 
 
 def _disconnect_xero(db: Session, org_id) -> bool:
-    """Revoke at Xero every refresh token Biz-E holds (the active connection's and any pending first-time
+    """Revoke at Xero every refresh token biz-e holds (the active connection's and any pending first-time
     selection's), then delete both locally. True when there was either."""
     try:
         from app.features.crm.models.xero_oauth_token import XeroOAuthToken

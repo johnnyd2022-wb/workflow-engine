@@ -1,4 +1,4 @@
-"""Adding a customer in Biz-E, editing one with the Xero warning, and the Sales-wide default.
+"""Adding a customer in biz-e, editing one with the Xero warning, and the Sales-wide default.
 
 The browser talks to an in-process app (Playwright routes every request into the Flask test
 client) so Xero can be faked at the XeroAPIClient boundary, the same FakeXero the unit tests
@@ -122,12 +122,12 @@ def test_add_a_customer_that_stays_in_bize(xero, sales_page, db, org):
     dialog.get_by_role("button", name="Save customer").click()
 
     page.locator("[data-xero-sync]").wait_for()
-    expect(page.locator("[data-xero-state]")).to_have_text("Only in Biz-E")
+    expect(page.locator("[data-xero-state]")).to_have_text("Only in biz-e")
     expect(page.locator("[data-xero-sync-choice]")).to_have_value("default")
     assert xero.created == []
     _shot(page, "bize-only-customer")
 
-    # Edits to a customer that stays in Biz-E save without a Xero warning.
+    # Edits to a customer that stays in biz-e save without a Xero warning.
     page.get_by_role("button", name="Edit details").click()
     page.get_by_label("Email").fill("hello@kereru.example")
     page.locator("[data-edit-form]").get_by_role("button", name="Save").click()
@@ -241,7 +241,7 @@ def test_the_sales_default_sends_waiting_customers(xero, sales_page, db, org):
     db.add(XeroContact(org_id=org.id, source="bize", name="Waiting Ltd", is_customer=True, is_supplier=False))
     db.commit()
     page.goto("https://crm.test/crm/customers")
-    expect(page.locator("tbody tr").filter(has_text="Waiting Ltd").get_by_text("Biz-E only")).to_be_visible()
+    expect(page.locator("tbody tr").filter(has_text="Waiting Ltd").get_by_text("biz-e only")).to_be_visible()
     _shot(page, "customers-list")
 
     page.goto("https://crm.test/crm/configuration")

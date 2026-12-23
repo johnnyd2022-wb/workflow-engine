@@ -1,4 +1,4 @@
-/* The credit note sheet (SALES-NX-CREDIT-UI): write, approve, void or delete a credit note against a Biz-E
+/* The credit note sheet (SALES-NX-CREDIT-UI): write, approve, void or delete a credit note against a biz-e
    invoice. It opens on top of the invoice sheet, whose helpers it uses (js/invoice-sheet.js), with
 
      crm-credit-open       detail {invoice, credits, settings, credit}: `credit` is null for a new one

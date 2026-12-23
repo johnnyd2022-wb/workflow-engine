@@ -1,4 +1,4 @@
-"""Making, approving and closing Biz-E invoices from the Invoices page, in a browser (SALES-NX-INVOICE-UI).
+"""Making, approving and closing biz-e invoices from the Invoices page, in a browser (SALES-NX-INVOICE-UI).
 
 Same harness as test_crm_contact_sync_ui.py: Playwright routes every request into the Flask test client,
 and ``shop`` fails any test in which a Xero API client is built.
@@ -143,7 +143,7 @@ def test_asked_each_time_nothing_is_saved_until_somebody_chooses(page, shop, db)
     assert db.query(XeroInvoice).filter(XeroInvoice.org_id == shop.org_id).count() == 0
     page.keyboard.press("Escape")
     expect(link).to_be_hidden()
-    page.get_by_role("radio", name=re.compile("^Biz-E")).check()
+    page.get_by_role("radio", name=re.compile("^biz-e")).check()
     _write(page, description="Tasting", quantity=1, price="20")
     page.locator("[data-invoice-save]").click()
     expect(page.locator("[data-invoice-notice]")).to_have_text("Draft saved.")
@@ -161,7 +161,7 @@ def test_a_customers_page_opens_the_same_sheet_for_them(page, shop):
 
 
 def _the_xero_form_has(page, *, description, quantity, price, gst):
-    form = page.locator(".cd-invoice-sheet")  # not the Biz-E sheet, which has the same title and is closing
+    form = page.locator(".cd-invoice-sheet")  # not the biz-e sheet, which has the same title and is closing
     expect(form).to_be_visible()
     expect(form.get_by_label("Quantity, line 1")).to_have_value(quantity)
     expect(form.get_by_label("Unit price, line 1")).to_have_value(price)
@@ -182,7 +182,7 @@ def test_lines_typed_for_biz_e_go_along_when_the_invoice_is_switched_to_xero(pag
     else:
         page.goto(f"https://crm.test/crm/customers/{known.id}")
         page.get_by_role("button", name="New invoice").first.click()
-    page.get_by_role("radio", name=re.compile("^Biz-E")).check()
+    page.get_by_role("radio", name=re.compile("^biz-e")).check()
     _write(page, description="Barrel share", quantity=3, price="42.5")
     page.get_by_role("radio", name=re.compile("^Xero")).check()
     page.get_by_role("dialog").get_by_role("button", name="Continue").click()

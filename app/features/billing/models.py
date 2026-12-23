@@ -1,4 +1,4 @@
-"""What a customer organisation pays Biz-E, and where its invoices are.
+"""What a customer organisation pays biz-e, and where its invoices are.
 
 Staff write everything but the billing contact, which the customer's administrators keep up to date.
 """
@@ -51,7 +51,7 @@ class OrgBilling(TenantScoped, Base):
     billing_day = Column(Integer, nullable=True)
     contact_name = Column(String(255), nullable=True)
     contact_email = Column(String(255), nullable=True)
-    # This customer as a contact in Biz-E's own organisation (config [billing] issuer_org_id), made with its first
+    # This customer as a contact in biz-e's own organisation (config [billing] issuer_org_id), made with its first
     # invoice. A deliberate reference to another organisation's row; service.py checks whose it is on every read.
     issuer_contact_id = Column(UUID(as_uuid=True), ForeignKey("xero_contacts.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utc_now)

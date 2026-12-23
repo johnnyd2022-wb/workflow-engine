@@ -6,7 +6,7 @@ description: "Top-level router across every registered skill in this repo — bo
 # Entrypoint
 
 One door in front of every registered skill in this repo — the engineering suite and the
-founder-ops pack (Whistlebird / Biz-E), symlinked together into `.claude/skills/`. Nobody
+founder-ops pack (Whistlebird / biz-e), symlinked together into `.claude/skills/`. Nobody
 should have to know the roster to get started. Your job is triage: sync the index, read
 the request (or interview for one), name the one skill (or short chain) that answers it,
 gather the context that skill will need, and invoke it — don't just print a menu and stop.
@@ -123,9 +123,9 @@ follow-up selection for build / review / fix / ship, since those front doors gen
 need that much to pick). Current categories:
 
 1. **Build/fix/ship code on this repo** — features, bugs, reviews, deploys, CI, security, dependencies
-2. **Run the businesses day-to-day (Whistlebird / Biz-E)** — priorities, sales, marketing, finance, planning → `business-operator`
+2. **Run the businesses day-to-day (Whistlebird / biz-e)** — priorities, sales, marketing, finance, planning → `business-operator`
 3. **Whistlebird-specific** — distillery strategy, compliance/licensing, duty manager study
-4. **Biz-E-specific** — product roadmap, architecture review, releases, customer onboarding
+4. **biz-e-specific** — product roadmap, architecture review, releases, customer onboarding
 5. **Claude Code / harness tools** — config, keybindings, code review, scheduling
 
 Map whatever comes back onto the index:
@@ -181,7 +181,7 @@ work. Since `AskUserQuestion` caps at 4 options, this is a paged pick, not a one
    reachable by paging, not just the first 4) — free-text "Other" remains available at
    every step for a slug named directly.
 
-For business skills the business (Whistlebird or Biz-E) and the concrete artifact wanted.
+For business skills the business (Whistlebird or biz-e) and the concrete artifact wanted.
 One round of questions, not an interrogation — the skill runs its own interview for the
 details it owns (e.g. spec-first).
 
