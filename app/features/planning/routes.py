@@ -30,9 +30,9 @@ def _org_id():
     return UUID(str(g.current_org_id))
 
 
-def _audit(action, row):
+def _audit(action, row, db=db_session):
     # Demand and actor evidence commit together.
-    db_session.add(
+    db.add(
         AuditLog(
             org_id=_org_id(),
             user_id=g.current_user.id,
@@ -96,12 +96,12 @@ def cancel_demand(demand_id):
     return jsonify(service.demand_dict(row))
 
 
-def _replan(trigger):
+def _replan(trigger, db=db_session):
     """Re-plan after a change, in the same transaction; audited per change it makes. Returns how many batches
-    it changed."""
+    it changed. ``db``: the request's session, or the one ``live`` re-plans in after it."""
     from app.features.planning.input_sync import replan_with_inputs
 
-    return _audit_sync(replan_with_inputs(db_session, _org_id(), today=date.today(), trigger=trigger), trigger)
+    return _audit_sync(replan_with_inputs(db, _org_id(), today=date.today(), trigger=trigger), trigger, db)
 
 
 def _sync_inputs(trigger):
@@ -111,11 +111,11 @@ def _sync_inputs(trigger):
     _audit_sync(sync_input_demand(db_session, _org_id(), trigger=trigger), trigger)
 
 
-def _audit_sync(result, trigger):
+def _audit_sync(result, trigger, db=db_session):
     for action, row in result["changes"]:
-        _audit(action, row)
+        _audit(action, row, db)
     for event in result["events"]:
-        db_session.add(
+        db.add(
             AuditLog(
                 org_id=_org_id(),
                 user_id=g.current_user.id,

@@ -3,9 +3,12 @@
 The planner already re-plans when it is changed itself and when the board or Planner loads. This adds the
 changes made elsewhere in the app: a batch step is finished, a batch ends, a lot's quality hold is placed or
 released, or a lot's Ready Date or expiry changes. Once that request has committed, the plan is brought up to
-date in a transaction of its own, by the same rules (``replan``), and an open board is told to refresh.
+date in a session of its own, by the same rules (``replan``), and an open board is told to refresh.
 
-- Only a business with batches still to start is re-planned; for any other this is one small query.
+- A request that changes none of these costs no query. One that does costs one small query, and only a business
+  with batches still to start is re-planned.
+- The request's own session is only read from, never committed or rolled back: the rest of the app still uses it
+  and what it loaded.
 - It never fails or undoes the work that set it off: any problem is logged, and the next page load catches up.
 - Only web requests do this. An import or a job leaves it to the next page load.
 """
@@ -14,7 +17,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from flask import g, has_request_context
+from flask import g, has_request_context, request
 from sqlalchemy import event, inspect, text
 from sqlalchemy.orm import Session
 
@@ -22,8 +25,8 @@ from app.observability import get_logger
 
 logger = get_logger(__name__)
 
-SEEN, COMMITTED = "planning_live_seen", "planning_live_committed"
 KIND = "planner.changed"
+MARKS = "bize.planning_live"  # on the request itself: ``g`` can outlive one
 
 
 def planner_topic(org_id: UUID | str) -> str:
@@ -75,23 +78,28 @@ def _why(session, obj) -> str | None:
     return None
 
 
+def _marks() -> dict:
+    """What this request has changed, by session: ``seen`` since its last commit, and what it ``committed``."""
+    return request.environ.setdefault(MARKS, {"seen": {}, "committed": {}})
+
+
 def _after_flush(session, _flush_context):
     if not has_request_context():
         return
     for obj in session.new | session.dirty:
         why = _why(session, obj)
         if why:
-            session.info.setdefault(SEEN, {}).setdefault(obj.org_id, why)
+            _marks()["seen"].setdefault(id(session), {}).setdefault(obj.org_id, why)
 
 
 def _after_commit(session):
-    seen = session.info.pop(SEEN, None)
-    if seen:
-        session.info.setdefault(COMMITTED, {}).update(seen)
+    if has_request_context() and MARKS in request.environ:
+        _marks()["committed"].update(_marks()["seen"].pop(id(session), {}))
 
 
 def _after_rollback(session):
-    session.info.pop(SEEN, None)
+    if has_request_context() and MARKS in request.environ:
+        _marks()["seen"].pop(id(session), None)
 
 
 def _has_plan(db, org_id: UUID) -> bool:
@@ -123,12 +131,13 @@ def _tell_open_boards(db, org_id: UUID) -> None:
 
 def after_request(response):
     """Runs once the request's own work has committed; see the module docstring."""
-    from app.core.db import db_session
+    from app.core.db import SessionLocal, db_session
     from app.features.planning.routes import _replan
 
-    if not db_session.registry.has():
-        return response  # this request never touched the database
-    committed = db_session().info.pop(COMMITTED, None)
+    marks = request.environ.pop(MARKS, None)
+    if marks is None:
+        return response
+    committed = marks["committed"]
     org_id = getattr(g, "current_org_id", None)
     user = getattr(g, "current_user", None)
     if not committed or org_id is None or user is None:
@@ -138,19 +147,15 @@ def after_request(response):
     if why is None:
         return response
     try:
-        if _has_plan(db_session, org_id):
+        if not _has_plan(db_session, org_id):
+            return response
+        with SessionLocal.begin() as db:  # commits at the end, or rolls back on an error
             # Someone else is planning right now: don't hold up this response, the next change or load will do it.
-            db_session.execute(text("SET LOCAL lock_timeout = '1s'"))
-            if _replan(why):
-                _tell_open_boards(db_session, org_id)
-            db_session.commit()
-        else:
-            db_session.rollback()  # end the read
+            db.execute(text("SET LOCAL lock_timeout = '1s'"))
+            if _replan(why, db):
+                _tell_open_boards(db, org_id)
     except Exception:
-        db_session.rollback()
         logger.exception("planning.live_replan_failed", org_id=str(org_id), trigger=why)
-    finally:
-        db_session().info.pop(COMMITTED, None)
     return response
 
 
