@@ -21,6 +21,7 @@ from app.core.services.stock_availability import pending_inputs
 from app.core.utils.time import utc_now
 from app.core.utils.unit_conversion import are_units_compatible, convert_quantity_decimal, normalize_unit
 from app.features.planning import batch_service as service
+from app.features.planning import intermediates
 from app.features.planning.batch_models import PlanningBatch
 from app.features.planning.engine import PlannedBatch, StockKey, Supply
 from app.features.planning.forecast_models import (
@@ -33,7 +34,6 @@ from app.features.planning.materials import (
     MaterialRequirement,
     MaterialSource,
     MaterialSupply,
-    assess_materials,
 )
 from app.features.planning.models import PlanningDemand
 
@@ -118,7 +118,7 @@ def parse_bindings(steps, data):
             raise ValueError("A material binding needs step, input and lot IDs")
         key = (str(service._id(entry["step_id"])), service._integer(entry["input_index"], maximum=499))
         if key in identities or key not in inputs or inputs[key][1]:
-            raise ValueError("Bind each raw workflow input once; intermediate inputs need their own adapter")
+            raise ValueError("Bind each raw workflow input once; an input another workflow makes finds its own stock")
         identities.add(key)
         item, _ = inputs[key]
         unit = item.get("unit")
@@ -406,28 +406,34 @@ def _recipe(db, org_id, batch, cache, versions):
         steps, [{key: entry[key] for key in ("step_id", "input_index", "inventory_item_id")} for entry in bindings]
     )
     by_input = {(entry["step_id"], entry["input_index"]): entry for entry in checked}
-    auto = []
+    auto, made = [], []
     for step, index, item, external in raw_inputs(steps):
-        if external:
-            raise ValueError("An input made by another workflow can't be planned yet: its supply is unresolved")
         if (str(step.id), index) in by_input:
             continue
         unit = item.get("unit")
         if not isinstance(unit, str) or not unit.strip() or len(unit) > 50 or not material_name(item.get("name")):
             raise ValueError("Material input needs a name and unit")
-        auto.append(
-            {
-                "step_id": str(step.id),
-                "input_index": index,
-                "material": material_name(item.get("name")),
-                "name": str(item.get("name")).strip(),
-                "unit": unit,
-                "quantity": str(service._quantity(item.get("quantity"), unit)),
-            }
-        )
+        entry = {
+            "step_id": str(step.id),
+            "input_index": index,
+            "material": material_name(item.get("name")),
+            "name": str(item.get("name")).strip(),
+            "unit": unit,
+            "quantity": str(service._quantity(item.get("quantity"), unit)),
+        }
+        if not external:
+            auto.append(entry)
+            continue
+        output_id = service._id(item.get("source_output_id"))
+        makers = cache[2].get(output_id, [])
+        if len(makers) != 1:
+            raise ValueError(
+                f"{entry['name']} is made by another workflow that can't be found now; review this workflow's inputs"
+            )
+        made.append({**entry, "output_id": str(output_id), "made_by": makers[0][0].process_id})
     if checked != bindings:
         raise ValueError("Frozen material binding changed; review and replan")
-    return checked, auto
+    return checked, auto, made
 
 
 def assess(db, org_id, data, *, today):
@@ -491,13 +497,13 @@ def assess(db, org_id, data, *, today):
             definitions[batch.id] = _recipe(db, org_id, batch, cache, versions)
         except ValueError as exc:
             errors[batch.id] = str(exc)
-    lot_ids = {service._id(entry["inventory_item_id"]) for bindings, _ in definitions.values() for entry in bindings}
+    lot_ids = {service._id(entry["inventory_item_id"]) for bindings, _, _ in definitions.values() for entry in bindings}
     if len(lot_ids) > 1000:
         raise service.PlanningConflictError("Review the material plan before assessing more than 1,000 lots")
-    materials = frozenset(entry["material"] for _, auto in definitions.values() for entry in auto)
+    materials = frozenset(entry["material"] for _, auto, _ in definitions.values() for entry in auto)
     observations, pool = _observe(db, org_id, lot_ids, today, materials)
     bound = {str(identity) for identity in lot_ids}
-    engine_batches, recipes = [], []
+    engine_batches, recipes, needs = [], [], {}
     for batch in batches:
         key = StockKey(str(batch.source_output_id), batch.unit, str(batch.site_id) if batch.site_id else None)
         # Engine recipe slot is this physical batch: different frozen generations
@@ -517,7 +523,7 @@ def assess(db, org_id, data, *, today):
         )
         if batch.id not in definitions:
             continue
-        bindings, auto = definitions[batch.id]
+        bindings, auto, made = definitions[batch.id]
         reasons = [
             reason
             for entry in bindings
@@ -547,10 +553,30 @@ def assess(db, org_id, data, *, today):
             requirements.append(
                 MaterialRequirement(StockKey("material:" + entry["material"], unit, key.site_id), quantity)
             )
+        wanted = {}
+        for entry in made:
+            unit = base_unit(entry["unit"])
+            key_made = intermediates.made_key(entry["output_id"], unit, key.site_id)
+            try:
+                quantity = convert_quantity_decimal(Decimal(entry["quantity"]), entry["unit"], unit)
+            except ValueError:
+                reasons.append(f"{entry['name']} is in a unit that can't be converted")
+                continue
+            wanted[key_made] = service._id(entry["output_id"])
+            requirements.append(MaterialRequirement(key_made, quantity))
         if reasons:
             errors[batch.id] = "; ".join(dict.fromkeys(reasons))
             continue
+        if wanted:
+            needs[str(batch.id)] = wanted
         recipes.append(MaterialRecipe(str(org_id), str(batch.id), key, tuple(requirements)))
+    uses, made_by = {}, {}
+    for batch in batches:
+        for entry in definitions.get(batch.id, ((), (), ()))[2]:
+            uses.setdefault(batch.process_id, set()).add(entry["made_by"])
+            made_by[service._id(entry["output_id"])] = entry["made_by"]
+    made_inputs = intermediates.gather(db, org_id, batches, needs, uses, made_by, today=today)
+    observations.update(made_inputs.facts)
     # A binding holds its lot only for a batch that can use it. Assess, drop the bindings of
     # batches that came out blocked, and assess again until that set stops changing, so a blocked
     # batch's share of a lot flows back to the shared pool (Breaker review of !611, round 2).
@@ -565,8 +591,8 @@ def assess(db, org_id, data, *, today):
                         (Decimal(entry["quantity"]), entry["unit"])
                     )
         supplies = _supplies(org_id, pool, bound, materials, observations, bound_demand)
-        result = assess_materials(
-            tuple(engine_batches), tuple(recipes), tuple(supplies.values()), org_id=str(org_id), today=today
+        result = intermediates.assess_in_order(
+            tuple(engine_batches), batches, tuple(recipes), supplies, made_inputs, org_id=str(org_id), today=today
         )
         blocked = {
             row.workflow_id
@@ -592,11 +618,12 @@ def assess(db, org_id, data, *, today):
         item.id: item
         for item in db.query(InventoryItem).filter(
             InventoryItem.org_id == org_id,
-            InventoryItem.id.in_({_lot_id(row.supply_id) for batch in result.batches for row in batch.allocations}),
+            InventoryItem.id.in_({_lot_id(row.supply_id) for batch in result.batches for row in _lots_of(batch)}),
         )
     }
     lot_units = {identity: item.unit for identity, item in allocated.items()}
-    names = {entry["material"]: entry["name"] for _, auto in definitions.values() for entry in auto}
+    names = {entry["material"]: entry["name"] for _, auto, _ in definitions.values() for entry in auto}
+    made_names = {entry["output_id"]: entry for _, _, made in definitions.values() for entry in made}
     sources = _material_suppliers(
         db,
         org_id,
@@ -633,7 +660,7 @@ def assess(db, org_id, data, *, today):
         if check.quantity is not None and check.quantity > 0:
             leftover[str(item.id)] = check.quantity
     for assessed in result.batches:
-        for row in assessed.allocations:
+        for row in _lots_of(assessed):
             lot_id = row.supply_id.removesuffix(FREE_SUFFIX)
             if lot_id not in leftover:
                 continue
@@ -643,7 +670,56 @@ def assess(db, org_id, data, *, today):
             except (TypeError, ValueError, InvalidOperation):
                 leftover[lot_id] = Decimal(0)
 
+    def named(row, batch):
+        """What is short, for a person: a material and who sells it, what another workflow makes, or a lot."""
+        kind, _, identity = row.key.product_id.partition(":")
+        if kind == "material":
+            return {"material": names.get(identity, identity), **order_by(batch, identity)}
+        if kind == "output":
+            entry = made_names[identity]
+            return {
+                "material": entry["name"],
+                "output_id": identity,
+                "made_by": cache[0][entry["made_by"]].name if entry["made_by"] in cache[0] else None,
+            }
+        return {"lot_id": identity}
+
+    def waiting_for(assessed):
+        """The batches whose output this one counts on."""
+        rows = [
+            {
+                "batch_id": row.supply_id.removeprefix(intermediates.BATCH),
+                "batch": batch_label(made_inputs.makers[row.supply_id]),
+                "material": made_names[row.key.product_id.removeprefix(intermediates.MADE)]["name"],
+                "quantity": readable(row.quantity, row.key.unit)[0],
+                "unit": readable(row.quantity, row.key.unit)[1],
+            }
+            for row in assessed.allocations
+            if intermediates.is_batch(row.supply_id)
+        ]
+        return sorted(rows, key=lambda row: (row["material"], row["batch"]))
+
+    def made_notes(assessed):
+        return [
+            note
+            for row in assessed.shortages_at_start
+            if assessed.earliest_start_date is None
+            for note in made_inputs.notes.get(row.key, ())
+        ]
+
+    def shortages_of(assessed):
+        """What more is needed. An input another workflow makes isn't short when a batch of it will cover it."""
+        rows = [
+            row
+            for row in assessed.shortages_at_start
+            if not row.key.product_id.startswith(intermediates.MADE)
+            or (assessed.earliest_start_date is None and short_by(assessed, row) > 0)
+        ]
+        return rows if rows or assessed.earliest_start_date else assessed.shortages_at_start
+
     def short_by(assessed, row):
+        if (assessed.demand_id, row.key) in made_inputs.lacking:
+            return made_inputs.lacking[(assessed.demand_id, row.key)]
         if assessed.earliest_start_date is not None or not row.key.product_id.startswith("lot:"):
             return row.quantity
         spare = max(leftover.get(row.key.product_id.removeprefix("lot:"), Decimal(0)), Decimal(0))
@@ -656,8 +732,9 @@ def assess(db, org_id, data, *, today):
             "batch_revision": batch.revision,
             "process_version_id": batch.snapshot.get("process_version_id"),
             "workflow_fingerprint": batch.snapshot["workflow_fingerprint"],
-            "bindings": definitions.get(batch.id, ([], []))[0],
-            "materials": definitions.get(batch.id, ([], []))[1],
+            "bindings": definitions.get(batch.id, ([], [], []))[0],
+            "materials": definitions.get(batch.id, ([], [], []))[1],
+            "waiting_for": waiting_for(assessed),
             "material_status": assessed.status.value,
             "material_start_date": assessed.earliest_start_date.isoformat() if assessed.earliest_start_date else None,
             "material_timing_estimate": assessed.forecast_ready_date.isoformat()
@@ -672,8 +749,10 @@ def assess(db, org_id, data, *, today):
                 if reason == "No common start date is covered by the explicit material supply"
                 else reason
                 for reason in assessed.reasons
-                if " is short by " not in reason
-            ],
+                # Each of these names its supply by id; the shortages and "waiting for" say it in words.
+                if " is short by " not in reason and " uses " not in reason
+            ]
+            + made_notes(assessed),
             "allocations": [
                 {
                     "lot_id": str(_lot_id(row.supply_id)),
@@ -682,25 +761,15 @@ def assess(db, org_id, data, *, today):
                     "lot_quantity": in_lot_unit(row)[0],
                     "lot_unit": in_lot_unit(row)[1],
                 }
-                for row in assessed.allocations
+                for row in _lots_of(assessed)
             ],
             "shortages": [
                 {
-                    **(
-                        {
-                            "material": names.get(
-                                row.key.product_id.removeprefix("material:"),
-                                row.key.product_id.removeprefix("material:"),
-                            ),
-                            **order_by(batch, row.key.product_id.removeprefix("material:")),
-                        }
-                        if row.key.product_id.startswith("material:")
-                        else {"lot_id": row.key.product_id.removeprefix("lot:")}
-                    ),
+                    **named(row, batch),
                     "quantity": readable(short_by(assessed, row), row.key.unit)[0],
                     "unit": readable(short_by(assessed, row), row.key.unit)[1],
                 }
-                for row in assessed.shortages_at_start
+                for row in shortages_of(assessed)
             ],
         }
         db.add(
@@ -712,6 +781,15 @@ def assess(db, org_id, data, *, today):
     _material_blockers(batches, result.batches, errors)
     db.flush()
     return run
+
+
+def _lots_of(assessed):
+    """The allocations that are real lots, not what a batch will make."""
+    return [row for row in assessed.allocations if not intermediates.is_batch(row.supply_id)]
+
+
+def batch_label(batch):
+    return batch.snapshot.get("demand_reference", "Planned batch") + f" · batch {batch.batch_number}"
 
 
 def _commit(db, org_id, run, batches, assessed, lots):
@@ -731,7 +809,7 @@ def _commit(db, org_id, run, batches, assessed, lots):
     for batch, result in zip(batches, assessed, strict=True):
         if result.earliest_start_date is None:
             continue
-        for row in result.allocations:
+        for row in _lots_of(result):
             lot = lots[_lot_id(row.supply_id)]
             # Held in the lot's own unit, which is how its stock is counted.
             quantity = convert_quantity_decimal(row.quantity, row.key.unit, lot.unit)
@@ -753,15 +831,17 @@ def _commit(db, org_id, run, batches, assessed, lots):
 
 UNCHECKED = "Materials have not been checked"
 SHORT = "Not enough materials to start"
+WAITING = "An input is still to be made by another batch"
 
 
 def _material_blockers(batches, assessed, errors):
     """A batch's checks list says what the latest check found: nothing for materials when they
-    are held for it, that they're short when they aren't. The start check stays closed (B4)."""
+    are held for it, that they're short when they aren't, that one is still to be made. The start check stays closed (B4)."""
     for batch, result in zip(batches, assessed, strict=True):
-        rest = [reason for reason in batch.blockers if reason not in (UNCHECKED, SHORT)]
+        rest = [reason for reason in batch.blockers if reason not in (UNCHECKED, SHORT, WAITING)]
         held = batch.id not in errors and result.earliest_start_date is not None
-        batch.blockers = rest if held else [SHORT, *rest]
+        to_make = held and len(_lots_of(result)) < len(result.allocations)
+        batch.blockers = [WAITING, *rest] if to_make else rest if held else [SHORT, *rest]
 
 
 def close_commitments(db, org_id, batch_id, status):
@@ -802,7 +882,7 @@ def commitments_for_items(db, org_id, item_ids):
         held.setdefault(str(commitment.inventory_item_id), []).append(
             {
                 "batch_id": str(batch.id),
-                "batch": batch.snapshot.get("demand_reference", "Planned batch") + f" · batch {batch.batch_number}",
+                "batch": batch_label(batch),
                 "starts": batch.proposed_start_date.isoformat(),
                 "quantity": format(commitment.quantity.normalize(), "f"),
                 "unit": commitment.unit,

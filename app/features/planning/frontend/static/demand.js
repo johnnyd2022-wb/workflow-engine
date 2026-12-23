@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var DAY = 86400000;
-  var SOURCES = { manual: 'Order', contract: 'Contract', forecast: 'Stock target' };
+  var SOURCES = { manual: 'Order', contract: 'Contract', forecast: 'Stock target', sale: 'Sold', input: 'Ingredient' };
 
   function init(root) {
     var canRecord = root.dataset.canRecord === 'true';
@@ -362,7 +362,7 @@
       root.querySelector('[data-planning-empty]').hidden = cache.demands.length > 0;
       var caption = root.querySelector('[data-demand-caption]');
       caption.hidden = !open.length;
-      caption.textContent = 'Orders and contract orders, soonest due first.';
+      caption.textContent = 'Orders, contract orders, sales waiting for stock and what planned batches need, soonest due first.';
       open.forEach(function (item) { list.appendChild(row(item, outputs)); });
       if (open.length === 0 && cache.demands.length > 0) list.appendChild(el('p', 'No open demand. Everything here has been met or cancelled.', 'workspace-empty'));
 

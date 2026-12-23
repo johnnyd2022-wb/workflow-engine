@@ -12,7 +12,7 @@ from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from app.core.db.models.inventory_item import InventoryItem
-from app.core.db.repositories.inventory_repo import InventoryRepository, producer_stock_predicate
+from app.core.db.repositories.inventory_repo import InventoryRepository, producer_goods_predicate
 from app.core.services.lot_holds import held_lot_ids_subquery
 from app.core.utils.inventory_quantity import parse_stored_quantity_to_decimal
 from app.core.utils.unit_conversion import is_count_unit
@@ -748,7 +748,7 @@ class SalesTraceabilityService:
             InventoryItem.org_id == org_id,
             InventoryItem.source_output_id == source_output_id,
             InventoryItem.inventory_type == "final_product",
-            producer_stock_predicate(),
+            producer_goods_predicate(),
             in_stock,
             InventoryItem.id.not_in(held_lot_ids_subquery(org_id)),
         )
@@ -902,7 +902,7 @@ class SalesTraceabilityService:
                     InventoryItem.source_output_id.in_(output_ids),
                     InventoryItem.inventory_type == "final_product",
                     InventoryItem.quantity > 0,
-                    producer_stock_predicate(),
+                    producer_goods_predicate(),
                     InventoryItem.id.not_in(held_lot_ids_subquery(org_id)),
                 )
                 .all()
@@ -1054,6 +1054,135 @@ class SalesTraceabilityService:
                 if len(rows) >= limit:
                     return rows
         return rows
+
+    def sales_without_stock(self, org_id: UUID, *, since: date) -> list[dict]:
+        """Lines of approved sales dated on or after ``since`` and the go-live date that sell a known product
+        and have taken no stock yet, whether or not there is any: what the planner still has to make sure
+        of. Units credited since are taken off (``_less_credited``). Nothing until a go-live date is set:
+        before that, old sales can't be told from new orders. One dict per line: ``line`` (its stable key),
+        ``invoice_id``, ``source_output_id``, ``units``, ``sold_on`` and the invoice's ``contact_id`` and
+        ``xero_contact_id``."""
+        go_live = self._go_live_date(org_id)
+        if go_live is None:
+            return []
+        config = self.config_repo.get_for_org(org_id)
+        strict = True if config is None else bool(config.strict_mapping)
+        mappings = (
+            self.db.query(ProductMapping)
+            .filter(ProductMapping.org_id == org_id, ProductMapping.is_active.is_(True))
+            .all()
+        )
+        if not mappings:
+            return []
+        rows = (
+            self.db.query(XeroInvoice)
+            .filter(
+                XeroInvoice.org_id == org_id,
+                XeroInvoice.invoice_type == _SALE_INVOICE_TYPE,
+                XeroInvoice.date >= max(since, go_live),
+            )
+            .all()
+        )
+        invoices = [invoice for invoice in rows if _is_active_sale(invoice)]
+        if not invoices:
+            return []
+        matched = {
+            (row.xero_invoice_id, row.xero_line_key)
+            for row in self.db.query(SalesFifoAllocation.xero_invoice_id, SalesFifoAllocation.xero_line_key)
+            .filter(
+                SalesFifoAllocation.org_id == org_id,
+                SalesFifoAllocation.xero_invoice_id.in_([invoice.xero_invoice_id for invoice in invoices]),
+            )
+            .all()
+        }
+        lines_by_invoice = self._invoice_lines_by_id(org_id, invoices)
+        out = []
+        for invoice in invoices:
+            for index, line in enumerate(lines_by_invoice[invoice.id]):
+                line_key = (line.xero_line_item_id or f"position:{index + 1}").strip()
+                quantity = _positive_quantity(line.quantity)
+                if (invoice.xero_invoice_id, line_key) in matched or quantity is None:
+                    continue
+                match = self._find_mapping(line, mappings, strict)
+                if match is None or match.biz_e_source_output_id is None:
+                    continue
+                units, _size = _line_units(invoice, line, quantity, match, [])
+                out.append(
+                    {
+                        "line": f"{invoice.id}:{line_key}",
+                        "invoice_id": invoice.id,
+                        "xero_invoice_id": invoice.xero_invoice_id,
+                        "contact_id": invoice.contact_id,
+                        "xero_contact_id": invoice.xero_contact_id,
+                        "source_output_id": match.biz_e_source_output_id,
+                        "units": units,
+                        "sold_on": invoice.date,
+                    }
+                )
+        return self._less_credited(org_id, out)
+
+    def _less_credited(self, org_id: UUID, waiting: list[dict]) -> list[dict]:
+        """``waiting`` sale lines less what credit notes have cancelled: a customer who was credited before the
+        goods were made isn't owed them. A credit counts against the invoices it is applied to, for the
+        workflow output its line is linked to, oldest invoice first and never below nothing. Units that
+        physically came back had been delivered, so they cancel no wait. A credit applied to no invoice, or
+        whose line has no product, can't be tied to a sale and changes nothing."""
+        from sqlalchemy import cast
+        from sqlalchemy.dialects.postgresql import ARRAY, TEXT
+
+        from app.features.crm.models.sales_return import SalesReturn
+        from app.features.crm.models.xero_credit_note import XeroCreditNote
+        from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
+        from app.features.crm.services.sales_returns import credited_units_per_line
+
+        invoice_ids = sorted({row["xero_invoice_id"] for row in waiting})
+        if not invoice_ids:
+            return []
+        credits = (
+            self.db.query(XeroCreditNoteLine, XeroCreditNote.allocated_invoice_ids, ProductMapping)
+            .join(
+                XeroCreditNote,
+                (XeroCreditNote.org_id == XeroCreditNoteLine.org_id)
+                & (XeroCreditNote.id == XeroCreditNoteLine.credit_note_id),
+            )
+            .join(
+                ProductMapping,
+                (ProductMapping.org_id == XeroCreditNoteLine.org_id)
+                & (ProductMapping.id == XeroCreditNoteLine.product_mapping_id),
+            )
+            .filter(
+                XeroCreditNoteLine.org_id == org_id,
+                XeroCreditNoteLine.is_current.is_(True),
+                XeroCreditNote.status.in_(_SALE_STATUSES),
+                XeroCreditNote.allocated_invoice_ids.has_any(cast(invoice_ids, ARRAY(TEXT))),
+            )
+            .order_by(XeroCreditNote.date, XeroCreditNoteLine.id)
+            .all()
+        )
+        if not credits:
+            return waiting
+        returned = {
+            row.credit_note_line_id: row.quantity
+            for row in self.db.query(SalesReturn.credit_note_line_id, func.sum(SalesReturn.quantity).label("quantity"))
+            .filter(
+                SalesReturn.org_id == org_id,
+                SalesReturn.credit_note_line_id.in_([line.id for line, _ids, _mapping in credits]),
+            )
+            .group_by(SalesReturn.credit_note_line_id)
+            .all()
+        }
+        oldest_first = sorted(waiting, key=lambda row: (row["sold_on"], row["line"]))
+        for line, applied_to, mapping in credits:
+            quantity = _positive_quantity(line.quantity)
+            if quantity is None:
+                continue
+            left = quantity * credited_units_per_line(line, mapping) - (returned.get(line.id) or 0)
+            for row in oldest_first:
+                if row["xero_invoice_id"] in applied_to and row["source_output_id"] == mapping.biz_e_source_output_id:
+                    taken = max(min(row["units"], left), Decimal(0))
+                    row["units"] -= taken
+                    left -= taken
+        return [row for row in waiting if row["units"] > 0]
 
     def _lines_with_returns(self, org_id: UUID):
         """Sale lines of every invoice line a customer has sent anything back on, by line, and what
