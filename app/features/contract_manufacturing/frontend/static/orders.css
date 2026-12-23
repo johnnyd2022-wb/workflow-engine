@@ -147,10 +147,10 @@ html[data-spa-theme="dark"] .contract-dispatch__chip--failed { background: rgba(
 #page-content .contract-progress .contract-table th[scope="row"] { font-weight: 600; }
 #page-content .contract-progress .contract-table th small { display: block; font-weight: 400; color: var(--ui-text-muted, var(--text-secondary)); }
 #page-content .contract-progress .contract-table td { white-space: nowrap; font-variant-numeric: tabular-nums; }
-#page-content [data-live-choices], #page-content [data-live-facts] { padding: 16px; border: 1px solid var(--ui-border, var(--border-default)); border-radius: 10px; }
+#page-content [data-live-choices], #page-content [data-live-facts], #page-content [data-share-documents] { padding: 16px; border: 1px solid var(--ui-border, var(--border-default)); border-radius: 10px; }
 #page-content .share-materials { display: flex; align-items: flex-start; gap: 8px; margin: 16px 0; }
 #page-content .share-materials input { flex: 0 0 auto; width: auto; margin-top: 4px; }
-#page-content .share-document { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 24px; }
+#page-content .share-document { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 24px; padding: 12px 0; border-bottom: 1px solid var(--ui-border, var(--border-default)); }
 #page-content .share-document .share-materials { min-width: 0; margin: 8px 0; overflow-wrap: anywhere; }
 /* On a phone each material is a card, so what is left is never off the side. */
 @media (max-width: 640px) {

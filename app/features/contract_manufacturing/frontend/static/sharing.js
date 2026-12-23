@@ -1,6 +1,6 @@
 (() => {
   'use strict';
-  const error = (message) => { const target = document.querySelector('.contract-error'); target.textContent = message; target.hidden = false; };
+  const error = (message) => { const target = document.querySelector('.contract-error'); target.textContent = message; target.hidden = false; target.scrollIntoView({block: 'center'}); };
   const send = async (path, method, body, upload = false) => {
     const headers = {'X-CSRFToken': document.querySelector('meta[name="csrf-token"]').content};
     if (!upload) headers['Content-Type'] = 'application/json';

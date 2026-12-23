@@ -199,6 +199,79 @@ def test_publish_invite_and_customer_readonly_portal_at_phone_width(browser, app
             context.close()
 
 
+def test_a_lab_result_is_published_only_with_its_batch_and_a_person_saying_it_passed(browser, app_url, fresh_user, db):
+    from uuid import UUID
+
+    from app.features.contract_manufacturing.models.orders import ContractOrderExecution
+    from tests.factories import ExecutionFactory, ProcessFactory
+
+    admin = fresh_user(UserRole.ADMIN)
+    context = browser.new_context(base_url=app_url, ignore_https_errors=True, viewport={"width": 390, "height": 844})
+    try:
+        page = context.new_page()
+        login_through_ui(page, admin["email"], admin["password"])
+
+        def post(path, **options):
+            response = page.request.post(path, headers=csrf_headers(page), **options)
+            assert response.status == 201, response.text()
+            return response.json()
+
+        customer = post("/api/core/contract-customers", data={"name": f"Brand {uuid4().hex[:8]}"})["customer"]
+        order = post(
+            "/api/core/contract-orders",
+            data={
+                "customer_id": customer["id"],
+                "reference": f"E2E-{uuid4().hex[:8]}",
+                "due_date": "2026-12-01",
+                "status": "confirmed",
+                "duty_responsibility": "producer_licensee",
+                "lines": [
+                    {"product_name": "Gin", "quantity": "600", "unit": "bottles", "materials_source": "producer"}
+                ],
+            },
+        )["order"]
+        org_id = admin["org_id"]
+        batch = ExecutionFactory(org_id=org_id, process_id=ProcessFactory(org_id=org_id).id)
+        db.add(
+            ContractOrderExecution(
+                org_id=org_id,
+                order_id=UUID(order["id"]),
+                line_id=UUID(order["lines"][0]["id"]),
+                execution_id=batch.id,
+            )
+        )
+        db.commit()
+        post(
+            f"/api/core/contract-orders/{order['id']}/portal-documents",
+            multipart={
+                "title": "Methanol test",
+                "document": {"name": "coa.pdf", "mimeType": "application/pdf", "buffer": b"%PDF-1.4\nresult"},
+            },
+        )
+        page.goto(f"/core/contracts/{order['id']}/portal-sharing")
+        publish = page.locator("form[data-publication]")
+        expect(publish.locator("[data-live-facts] input:checked")).to_have_count(0)
+        expect(publish.locator('[name="lab_results_final"]')).not_to_be_checked()
+        publish.get_by_label("Methanol test", exact=True).check()
+        publish.get_by_label("Methanol test is a lab result for").select_option(str(batch.id))
+        publish.locator('[name="share_quality"]').check()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+        publish.get_by_role("button", name="Publish update").click()
+        expect(page.locator(".contract-error")).to_have_text("Confirm that the lab results are final and passed")
+        expect(page.locator(".contract-error")).to_be_in_viewport()
+        publish.locator('[name="lab_results_final"]').check()
+        with page.expect_response("**/portal-publications") as published:
+            publish.get_by_role("button", name="Publish update").click()
+        assert published.value.status == 201
+        expect(page.get_by_text("Last revision: 1")).to_be_visible()
+        # Choices that keep themselves up to date stay on; a lab result is chosen afresh each time.
+        expect(page.locator('[name="share_quality"]')).to_be_checked()
+        expect(page.locator('[name="lab_batch"]')).to_have_value("")
+        expect(page.locator('[name="lab_results_final"]')).not_to_be_checked()
+    finally:
+        context.close()
+
+
 def test_portal_invite_checks_password_bytes_before_submit(browser, app_url):
     context = browser.new_context(base_url=app_url, ignore_https_errors=True)
     try:

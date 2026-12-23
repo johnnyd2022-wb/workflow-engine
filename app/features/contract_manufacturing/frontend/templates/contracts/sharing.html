@@ -50,7 +50,7 @@
 </label>
 <label>Specification ABV to share (%)<input name="spec_abv" type="number" min="0" max="100" step="0.0001">
 </label>
-<fieldset>
+<fieldset data-share-documents>
 <legend>Documents to share in this update</legend>{% for document in documents %}<div class="share-document">
 <label class="share-materials"><input type="checkbox" name="document_ids" value="{{ document.id }}"><span>{{ document.title }}</span></label>
 {% if lab_batches %}<label>Lab result for<select name="lab_batch" data-document="{{ document.id }}" aria-label="{{ document.title }} is a lab result for"><option value="">Not a lab result</option>{% for batch in lab_batches %}<option value="{{ batch.id }}">{{ batch.text }}</option>{% endfor %}</select></label>{% endif %}
