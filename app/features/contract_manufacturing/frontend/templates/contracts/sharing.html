@@ -12,7 +12,7 @@
 <label><input type="checkbox" name="share_ready_dates" value="1" checked> Share the ready date from the planner{% if order.forecast_ready_date %} (can be ready {{ order.forecast_ready_date }}){% elif order.planned_ready_date %} (planned for {{ order.planned_ready_date }}, not yet promised){% else %} (none yet){% endif %}. It's copied when you publish; publish again after the plan changes.</label>
 {% if live_milestones %}<fieldset data-live-choices>
 <legend>Milestones that update themselves</legend>
-<p>The customer sees each one you choose change as you record production, stock and dispatches, without you publishing again. Withdraw the order to stop.</p>
+<p>The customer sees each one you choose change as you record production, stock and dispatches, without you publishing again. The furthest one reached is their headline, in place of any stage, step or percentage you type below. Withdraw the order to stop.</p>
 {% for step in live_milestones %}<div data-shared-step data-live-milestone="{{ step.key }}">
 <label><input type="checkbox" name="live_key" value="{{ step.key }}" {% if step.checked %}checked{% endif %}>{{ step.meaning }} (now: {{ {'pending': 'not yet', 'in_progress': 'under way', 'completed': 'done'}[step.status] }})</label>
 <label>Customer label<input name="live_label" maxlength="100" value="{{ step.label }}"></label>

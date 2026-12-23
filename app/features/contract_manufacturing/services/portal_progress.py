@@ -6,6 +6,7 @@ from app.features.contract_manufacturing.services import order_facts
 from app.features.contract_manufacturing.services.orders import OrderError, batch_view, identifier, text_value
 
 MAX_SHARED_STEPS = 100
+NEEDS_ATTENTION = "Production needs attention"
 
 
 def step_candidates(db, org_id, order):
@@ -78,7 +79,7 @@ def derived_progress(db, org_id, order, shared_steps):
     completed = sum(row["status"] == ExecutionStepStatus.COMPLETED.value for row in milestones)
     statuses = {row["status"] for row in milestones}
     if ExecutionStepStatus.FAILED.value in statuses:
-        stage = "Production needs attention"
+        stage = NEEDS_ATTENTION
     elif completed == len(milestones):
         stage = "Shared milestones complete"
     elif statuses & {ExecutionStepStatus.IN_PROGRESS.value, ExecutionStepStatus.COMPLETED.value}:
@@ -116,8 +117,12 @@ def live_selection(order, chosen):
     return [{"key": key, "label": labels[key]} for key in order_facts.MILESTONES if key in labels]
 
 
-def with_live_milestones(progress, selection, facts):
-    """``progress`` as published, led by the chosen milestones as they stand now."""
+def with_live_milestones(progress, published, facts):
+    """``progress`` as published, led by the chosen milestones as they stand now.
+
+    ``published`` is the stored progress, with the producer's choices. The live headline replaces the
+    one frozen at publishing, and the frozen step and percent go with it: they would contradict it."""
+    selection = published.get("live_selection") or []
     statuses = facts.statuses
     live = [
         {"batch_id": None, "batch_name": None, "label": item["label"], "status": statuses[item["key"]]}
@@ -132,9 +137,16 @@ def with_live_milestones(progress, selection, facts):
         for row in live
         if row["status"] != order_facts.PENDING
     ]
+    headline = reached[-1] if reached else "Not started yet"
+    # A failed step the producer shared stays the headline only while that same step is still failed.
+    shared_steps = {item["execution_step_id"] for item in published.get("selection") or []}
+    if published.get("stage_label") == NEEDS_ATTENTION and shared_steps & facts.failed_steps:
+        headline = NEEDS_ATTENTION
     return {
         **progress,
         "available": True,
-        "stage_label": progress["stage_label"] or (reached[-1] if reached else "Not started yet"),
+        "stage_label": headline,
+        "step_label": None,
+        "percent": None,
         "live_milestones": live,
     }

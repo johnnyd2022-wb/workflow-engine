@@ -67,6 +67,7 @@ class OrderFacts:
     uses_customer_materials: bool
     materials_arrived: bool = False
     production_started: bool = False
+    failed_steps: set[str] = field(default_factory=set)
     held: bool = False
     resting: bool = False
     lots_left: bool = False
@@ -116,6 +117,12 @@ def facts_for(db, org_id: UUID, orders, *, now: datetime | None = None) -> dict[
             row.batches_finished = bool(runs) and all(run.status == ExecutionStatus.COMPLETED for run in runs)
             for link in line.batches:
                 line_of[link.execution_id] = (order, line)
+            facts[order.id].failed_steps.update(
+                str(step.id)
+                for run in runs
+                for step in run.execution_steps
+                if step.status == ExecutionStepStatus.FAILED
+            )
             if any(run.status != ExecutionStatus.PENDING for run in runs):
                 facts[order.id].production_started = True
     if not facts:

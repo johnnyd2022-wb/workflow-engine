@@ -6,8 +6,9 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import delete
 
-from app.core.db.models.execution_step import ExecutionStep
+from app.core.db.models.execution_step import ExecutionStep, ExecutionStepStatus
 from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.lot_hold import LotHold
 from app.features.contract_manufacturing.models import (
@@ -54,7 +55,7 @@ def contract(owned, db):  # noqa: F811
         PortalPrincipal,
         LotHold,
     ):
-        db.query(model).filter(model.org_id.in_(ids)).delete(synchronize_session=False)
+        db.execute(delete(model).where(model.org_id.in_(ids)))
     db.commit()
 
 
@@ -332,6 +333,54 @@ def test_part_way_is_never_called_done(contract, db):
     assert _publish(w, order_id, live_milestones=chosen).status_code == 201
     shared = _accept(w).get(f"/portal/api/orders/{order_id}").get_json()["order"]
     assert shared["progress"]["stage_label"] == "Sent to you (under way)"
+
+
+def _shared_steps(*steps):
+    return [{"execution_step_id": str(step.id), "label": "Make it"} for step in steps]
+
+
+def _seen(customer, order_id):
+    """The headline on the order, the one in the list, and what sits beside it."""
+    order = customer.get(f"/portal/api/orders/{order_id}").get_json()["order"]
+    (listed,) = customer.get("/portal/api/orders").get_json()["orders"]
+    assert order["progress"]["stage_label"] in customer.get(f"/portal/orders/{order_id}").get_data(as_text=True)
+    assert order["progress"]["stage_label"] in customer.get("/portal").get_data(as_text=True)
+    beside = (order["progress"]["step_label"], order["progress"]["percent"])
+    return order["progress"]["stage_label"], listed["progress"]["stage_label"], beside
+
+
+def test_the_live_headline_beats_the_one_frozen_at_publishing(contract, db):
+    w = contract
+    execution, step = batch(db, w)
+    order_id = _order_of(db, w, execution)
+    chosen = [{"key": "in_production", "label": "Making it"}, {"key": "dispatched", "label": "Sent"}]
+    published = _publish(w, order_id, shared_steps=_shared_steps(step), live_milestones=chosen)
+    assert published.status_code == 201, published.get_json()
+    customer = _accept(w)
+    assert _seen(customer, order_id) == ("Making it (under way)", "Making it (under way)", (None, None))
+
+    complete(w["clients"][0], execution, step, lot(db, w, receipt(w)))
+    assert _seen(customer, order_id) == ("Making it", "Making it", (None, None))
+    _dispatch(w, order_id, _made(db, w, execution), "2")
+    assert _seen(customer, order_id) == ("Sent", "Sent", (None, None))
+
+
+def test_needs_attention_stays_only_while_it_is_true(contract, db):
+    w = contract
+    execution, step = batch(db, w)
+    order_id = _order_of(db, w, execution)
+
+    def now(status):
+        db.query(ExecutionStep).filter_by(org_id=w["orgs"][0].id, id=step.id).update({"status": status})
+        db.commit()
+
+    now(ExecutionStepStatus.FAILED)
+    chosen = [{"key": "in_production", "label": "Making it"}]
+    assert _publish(w, order_id, shared_steps=_shared_steps(step), live_milestones=chosen).status_code == 201
+    customer = _accept(w)
+    assert _seen(customer, order_id)[:2] == ("Production needs attention", "Production needs attention")
+    now(ExecutionStepStatus.IN_PROGRESS)
+    assert _seen(customer, order_id)[:2] == ("Making it (under way)", "Making it (under way)")
 
 
 def test_another_customer_never_sees_these_materials(contract, db):

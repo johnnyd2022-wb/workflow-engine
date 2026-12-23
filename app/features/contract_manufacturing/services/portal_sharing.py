@@ -279,18 +279,18 @@ def _with_live_facts(db, org_id, payloads):
 
     shared = [publication_dto(payload) for payload in payloads]  # refuses a payload it doesn't recognise
     chosen = {
-        identifier(result["order_id"], "order_id"): (payload["progress"].get("live_selection") or [], result)
+        identifier(result["order_id"], "order_id"): (payload["progress"], result)
         for payload, result in zip(payloads, shared, strict=True)
         if payload["progress"].get("live_selection") or result["materials"]["available"]
     }
     if not chosen:
         return shared
     facts = order_facts.facts_for(db, org_id, ContractOrderService(db, org_id).orders_by_id(list(chosen)))
-    for order_id, (selection, result) in chosen.items():
+    for order_id, (published, result) in chosen.items():
         found = facts.get(order_id)
         if found is None:
             continue
-        result["progress"] = with_live_milestones(result["progress"], selection, found)
+        result["progress"] = with_live_milestones(result["progress"], published, found)
         if result["materials"]["available"]:
             items = order_facts.materials_dto(found)
             result["materials"].update(items=items, reason=None if items else "No materials received yet")
