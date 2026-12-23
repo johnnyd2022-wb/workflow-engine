@@ -294,3 +294,12 @@ window.CRMAPI = (function () {
     getInvoiceItems, createInvoiceItem, updateInvoiceItem, deleteInvoiceItem,
   };
 })();
+
+/* Why the totals leave a Xero sale out (its `overlap`). Empty when it counts. */
+function notCountedWords(sale) {
+  return {
+    pending: 'Not counted: may be in biz-e',
+    duplicate: 'Not counted: also in biz-e',
+    earlier: 'Not counted: before the start date',
+  }[sale?.overlap] || '';
+}

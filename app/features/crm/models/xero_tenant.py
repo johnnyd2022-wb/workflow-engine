@@ -26,6 +26,8 @@ class XeroTenant(TenantScoped, Base):
     # Sales in it dated earlier are held. Set only when the business moved here from another Xero
     # organisation (xero_switch.py); NULL counts them all.
     counts_from = Column(Date, nullable=True)
+    # When somebody finished the steps after connecting (xero_setup.py); NULL until then.
+    setup_finished_at = Column(TIMESTAMP(timezone=True), nullable=True)
     created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utc_now)
     updated_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)
 

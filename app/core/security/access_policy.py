@@ -467,6 +467,8 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("core.*", _READ, "production.view"),
     # --- sales
     ("crm.crm_oauth.xero_status", None, "sales.view"),
+    ("crm.crm_oauth.xero_setup_page", None, "sales.view"),
+    ("crm.crm_oauth.xero_setup_state", None, "sales.view"),
     ("crm.crm_oauth.*", None, "sales.manage"),
     ("crm.crm_pages.crm_configuration", None, "sales.manage"),
     ("core.integrations", None, "sales.manage"),

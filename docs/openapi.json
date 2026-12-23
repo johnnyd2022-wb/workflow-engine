@@ -27415,6 +27415,172 @@
         }
       }
     },
+    "/api/crm/xero/setup": {
+      "get": {
+        "description": "Only connected is sent when Xero isn't connected.",
+        "operationId": "crm_crm_oauth_xero_setup_state",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "can_finish": {
+                      "type": "boolean"
+                    },
+                    "connected": {
+                      "type": "boolean"
+                    },
+                    "destination": {
+                      "properties": {
+                        "answered": {
+                          "type": "boolean"
+                        },
+                        "issue_invoices_in": {
+                          "enum": [
+                            "xero",
+                            "bize",
+                            "ask"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "finished": {
+                      "type": "boolean"
+                    },
+                    "import": {
+                      "properties": {
+                        "customers": {
+                          "type": "integer"
+                        },
+                        "message": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "sales": {
+                          "type": "integer"
+                        },
+                        "state": {
+                          "enum": [
+                            "waiting",
+                            "running",
+                            "done",
+                            "failed",
+                            "off"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "organisation": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "reconnect_required": {
+                      "type": "boolean"
+                    },
+                    "review": {
+                      "description": "Null until the import is done. customers, sales and products, each with counts.",
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "connected"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The import, what needs a person, and where new invoices go."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Where setting up Xero has got to",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.view",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/crm/xero/setup/finish": {
+      "post": {
+        "description": "Needs the import to have worked once and somebody to have said where new invoices go. Undecided customers, sales and products stay as they are. Finishing again changes nothing.",
+        "operationId": "crm_crm_oauth_xero_setup_finish",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "finished": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "finished"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Setup is finished."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Finish setting up Xero",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.manage",
+          "schema_status": "documented"
+        }
+      }
+    },
     "/api/crm/xero/status": {
       "get": {
         "operationId": "crm_crm_oauth_xero_status",
