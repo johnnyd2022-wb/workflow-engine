@@ -11,11 +11,14 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
+import pytest
+
 from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.features.costing import stock_value
+from app.features.crm.services.sales_returns import record_return
 from tests.costing_helpers import new_org, price, purge, user_client
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- fixture re-export
-from tests.test_costing_margins import API, world  # noqa: F401 -- fixture re-export
+from tests.test_costing_margins import API, _credit, world  # noqa: F401 -- fixture re-export
 
 SEP, OCT, NOV = date(2026, 9, 30), date(2026, 10, 31), date(2026, 11, 30)
 LINE = "Wildflower Gin 700ml"
@@ -86,6 +89,42 @@ def test_a_cost_added_after_the_close_moves_only_the_margins(world, db):
     _month_end(db, org, OCT)
     price(db, org.id, gin.id, 1500, 100)  # the bill comes to $15 a bottle, not $10
     assert _closed(world)["2026-10"] == ("75.00", "50.00", "25.00")
+
+
+@pytest.mark.parametrize(
+    ("condition", "closed_cost", "difference"),
+    [("resaleable", "30.00", "0.00"), ("damaged", "50.00", "-20.00"), ("destroyed", "50.00", "-20.00")],
+)
+def test_only_a_return_into_its_own_batch_comes_off_the_closed_cost(world, db, condition, closed_cost, difference):
+    """Five sold at $10 and two come back. Margins take the two off whatever their condition. The close takes
+    them off the sales only when they rejoined their batch: damaged or destroyed goods are a lot of their own,
+    which it counts as stock added."""
+    from app.features.crm.models.xero_credit_note import XeroCreditNote
+
+    org = world["org"]
+    gin = world["lot"]("B1", unit_cost=10)
+    _month_end(db, org, SEP)
+    invoice = _sell(world, gin, 5, date(2026, 10, 7))
+    line = _credit(world, db)
+    db.get(XeroCreditNote, line.credit_note_id).allocated_invoice_ids = [invoice.xero_invoice_id]
+    returned = record_return(
+        db,
+        org.id,
+        None,
+        condition=condition,
+        quantity="2",
+        received_on=date(2026, 10, 20),
+        credit_note_line_id=line.id,
+    )
+    db.commit()
+    assert (returned.resulting_lot_id == gin.id) is (condition == "resaleable")
+    october = _month_end(db, org, OCT)
+    assert _closed(world)["2026-10"] == ("30.00", closed_cost, difference)
+    added = {
+        m.inventory_item_id
+        for m in db.query(stock_value.StockValueMovement).filter_by(snapshot_id=october.id, kind="added_other")
+    }
+    assert (returned.resulting_lot_id in added) is (condition != "resaleable")
 
 
 def test_only_a_month_closed_at_both_ends_is_compared(world, db):
