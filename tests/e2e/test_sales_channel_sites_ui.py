@@ -8,14 +8,17 @@ from uuid import uuid4
 import pytest
 from playwright.sync_api import expect
 
+from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.organisation import Organisation
 from app.core.db.models.site import Site
 from app.core.security.tenant_scope import unscoped
+from app.features.crm.models.product_mapping import ProductMapping
 from app.features.crm.models.sales_channel_site import SalesChannelSite
 from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from tests.e2e.test_crm_contact_sync_ui import client, sales_page, xero  # noqa: F401 -- fixture re-export
-from tests.factories import grant_multi_site
+from tests.factories import InventoryItemFactory, grant_multi_site
+from tests.product_outputs import link_product
 from tests.test_crm import db, org, user  # noqa: F401 -- fixture re-export
 
 # ruff: noqa: F811
@@ -41,7 +44,7 @@ def sites(db, org):
     yield rows
     db.rollback()
     with unscoped():
-        for model in (SalesChannelSite, XeroInvoiceLineItem, XeroInvoice, Site):
+        for model in (SalesChannelSite, XeroInvoiceLineItem, XeroInvoice, ProductMapping, InventoryItem, Site):
             db.query(model).filter(model.org_id == org.id).delete(synchronize_session=False)
         db.commit()
 
@@ -144,3 +147,52 @@ def test_with_one_site_the_section_is_not_there(xero, sales_page):
     sales_page.goto("https://crm.test/crm/configuration")
     sales_page.locator(".sales-settings[aria-busy='false']").wait_for()
     expect(sales_page.locator("#ship-from")).to_have_count(0)
+
+
+@pytest.mark.parametrize(("width", "height"), [(390, 844), (1440, 900)])
+def test_batch_matching_says_which_site_is_short_and_links_an_unclear_one(
+    xero, sales_page, db, org, sites, width, height
+):
+    with unscoped():
+        for site, held in ((sites["Cellar door"], "1"), (sites["Bond store"], "50")):
+            InventoryItemFactory(
+                org_id=org.id,
+                name="Gin",
+                quantity=held,
+                unit="bottles",
+                inventory_type="final_product",
+                site_id=site.id,
+            )
+        db.add_all(
+            [
+                ProductMapping(
+                    org_id=org.id,
+                    biz_e_product_name="Gin",
+                    biz_e_source_output_id=link_product(db, org.id, "Gin"),
+                    xero_description_pattern="Gin",
+                    match_type="exact",
+                ),
+                SalesChannelSite(
+                    org_id=org.id,
+                    tracking_option_id="o-door",
+                    category_name="Channel",
+                    option_name="Cellar door",
+                    site_id=sites["Cellar door"].id,
+                ),
+            ]
+        )
+        db.commit()
+    _sell(db, org, ("o-door", "Cellar door"))
+    _sell(db, org, (None, "Trade"))  # synced before the ids were kept
+    lines = db.query(XeroInvoiceLineItem).filter_by(org_id=org.id)
+    lines.update({"description": "Gin", "quantity": 4}, synchronize_session=False)
+    db.commit()
+    sales_page.set_viewport_size({"width": width, "height": height})
+    sales_page.goto("https://crm.test/crm/matching")
+    expect(sales_page.get_by_text("Only 1 available at Cellar door.")).to_be_visible()
+    expect(sales_page.get_by_text("Site needed", exact=True)).to_be_visible()
+    assert sales_page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    if SHOTS:
+        sales_page.screenshot(path=f"{SHOTS}/matching-{width}.png", full_page=True)
+    sales_page.get_by_role("link", name="Check sites").click()
+    expect(sales_page.locator("#ship-from")).to_be_in_viewport()
