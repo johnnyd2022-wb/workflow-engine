@@ -1002,8 +1002,10 @@ def approve_credit_note(credit_note_id: str):
     note_uuid = _uuid_or_none(credit_note_id)
     if note_uuid is None:
         return jsonify({"error": "Credit note not found"}), 404
+    # The body is optional: {"shown": {...}}, what the person agreed to (services/shown.py).
+    shown = read_json(ServicePayload).model_dump().get("shown") if request.get_data() else None
     org_id = UUID(g.org_id)
-    return _credit_note_call(lambda svc: _credit_note_body(svc.approve(org_id, note_uuid, _actor())))
+    return _credit_note_call(lambda svc: _credit_note_body(svc.approve(org_id, note_uuid, _actor(), shown=shown)))
 
 
 @api_bp.route("/api/crm/credit-notes/<credit_note_id>/void", methods=["POST"])

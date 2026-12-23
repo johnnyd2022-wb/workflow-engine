@@ -157,8 +157,9 @@ window.CRMAPI = (function () {
     return request(`/credit-notes/${noteId}`, { method: 'PATCH', body: data, headers: { 'Idempotency-Key': idempotencyKey } });
   }
   async function deleteCreditNote(noteId) { return request(`/credit-notes/${noteId}`, { method: 'DELETE' }); }
-  async function creditNoteAction(noteId, action, idempotencyKey) {
-    return request(`/credit-notes/${noteId}/${action}`, { method: 'POST', body: {}, headers: { 'Idempotency-Key': idempotencyKey } });
+  // `data` can carry {shown}: what the approve question was built from, refused (409) if it has changed.
+  async function creditNoteAction(noteId, action, idempotencyKey, data = {}) {
+    return request(`/credit-notes/${noteId}/${action}`, { method: 'POST', body: data, headers: { 'Idempotency-Key': idempotencyKey } });
   }
   async function getInvoiceDestination(customerId) {
     return request(`/invoice-destination${customerId ? '?customer_id=' + encodeURIComponent(customerId) : ''}`);

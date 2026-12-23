@@ -10,20 +10,42 @@
 
 const COUNTS_AS_CREDIT = ['AUTHORISED', 'PAID'];
 
-// What identifies an invoice line's product when counting how much of it is already credited.
-function creditKey(line) { return line.product_mapping_id || `words:${line.description || ''}`; }
+// Which invoice line a credited one came off: the closest match first. The server caps a product's units
+// across its lines, so what no line matches closely still uses up the rest of that product. A line with no
+// product is only ever matched by both its words and its price: an added "Freight" of $5 isn't the freight.
+const sameProduct = (a, b) => (a.product_mapping_id || null) === (b.product_mapping_id || null);
+const samePrice = (a, b) => Number(a.unit_amount) === Number(b.unit_amount);
+const CREDITED_FROM = [
+  (line, credited) => sameProduct(line, credited) && samePrice(line, credited) && (line.description || '') === (credited.description || ''),
+  (line, credited) => Boolean(line.product_mapping_id) && sameProduct(line, credited) && samePrice(line, credited),
+  (line, credited) => Boolean(line.product_mapping_id) && sameProduct(line, credited),
+];
+
+// How much of each invoice line approved credit notes have used up.
+function creditedByLine(lines, credits) {
+  const taken = lines.map(() => 0);
+  const credited = credits.filter((credit) => COUNTS_AS_CREDIT.includes(credit.status))
+    .flatMap((credit) => (credit.line_items || []).map((line) => ({ line, left: Number(line.quantity || 0) })));
+  for (const matches of CREDITED_FROM) {
+    for (const from of credited) {
+      lines.forEach((line, index) => {
+        if (from.left <= 0 || !matches(line, from.line)) return;
+        const take = Math.min(from.left, Number(line.quantity || 0) - taken[index]);
+        taken[index] = Number((taken[index] + take).toFixed(4));
+        from.left = Number((from.left - take).toFixed(4));
+      });
+    }
+  }
+  return taken;
+}
 
 // One row per invoice line, with how much of it is still there to credit.
 function creditRows(invoice, credits) {
-  const gone = {};
-  for (const credit of credits) {
-    if (!COUNTS_AS_CREDIT.includes(credit.status)) continue;
-    for (const line of credit.line_items || []) gone[creditKey(line)] = (gone[creditKey(line)] || 0) + Number(line.quantity || 0);
-  }
-  return (invoice.line_items || []).map((line) => {
+  const lines = invoice.line_items || [];
+  const used = creditedByLine(lines, credits);
+  return lines.map((line, index) => {
     const sold = Number(line.quantity || 0);
-    const taken = Math.min(sold, gone[creditKey(line)] || 0);
-    gone[creditKey(line)] = (gone[creditKey(line)] || 0) - taken;
+    const taken = used[index];
     return {
       key: crypto.randomUUID(), extra: false, product_mapping_id: line.product_mapping_id || null, description: line.description || '',
       sold, left: Number((sold - taken).toFixed(4)), quantity: '', unit_amount: String(line.unit_amount ?? 0), gst: line.tax_type !== 'NONE',
@@ -226,14 +248,53 @@ function crmCreditNoteSheet() {
     },
 
     // ── confirmations ────────────────────────────────────────────
+    // The credit note, its invoice and the settings as they are now, not as they were when this opened.
+    async reload() {
+      const id = this.credit.id;
+      const [invoice, notes, settings] = await Promise.all([
+        CRMAPI.getInvoice(this.invoice.id), CRMAPI.getInvoiceCreditNotes(this.invoice.id), CRMAPI.getInvoiceSettings(),
+      ]);
+      const credit = (notes.credit_notes || []).find((note) => note.id === id);
+      if (this.credit?.id !== id) return false;  // closed, or another one opened, meanwhile
+      Object.assign(this, { invoice: invoice.invoice, credits: notes.credit_notes || [], settings: settings.settings || {} });
+      if (!credit) throw new Error('Someone deleted this draft.');
+      this.credit = credit;
+      return true;
+    },
+
     async ask(action) {
+      if (this.saving) return;
       this.error = '';
       this.notice = '';
       requestKey = crypto.randomUUID();
-      if (action === 'approve') {
-        try { this.settings = (await CRMAPI.getInvoiceSettings()).settings || this.settings; } catch (_) { /* as opened */ }
+      if (action !== 'delete') {
+        const before = this.credit.updated_at;
+        this.saving = true;
+        try {
+          if (!(await this.reload())) return;
+        } catch (e) {
+          this.error = e.message || 'This credit note could not be checked. Try again.';
+          return;
+        } finally {
+          this.saving = false;
+        }
+        if (!this.isOpen) return;
+        // Changed by someone else since it was opened: show it as it is now before asking anything.
+        if (this.credit.updated_at !== before || !(action === 'approve' ? this.isDraft : this.canVoid)) {
+          this.error = 'This credit note or its invoice changed since you opened it. Check it, then try again.';
+          this.changed();
+          return;
+        }
       }
       this.confirming = action;
+    },
+
+    // What the approve question is built from. The server refuses if any of it has changed.
+    get shown() {
+      return {
+        updated_at: this.credit.updated_at, invoice_status: this.invoice.status,
+        amount_due: this.invoice.amount_due, gst_registered: this.gstRegistered,
+      };
     },
 
     // Approving works GST out again from what each line was set to and whether you are registered now.
@@ -276,13 +337,18 @@ function crmCreditNoteSheet() {
           await CRMAPI.deleteCreditNote(this.credit.id);
           this.mode = '';
         } else {
-          this.credit = (await CRMAPI.creditNoteAction(this.credit.id, action, requestKey)).credit_note;
+          this.credit = (await CRMAPI.creditNoteAction(this.credit.id, action, requestKey, action === 'approve' ? { shown: this.shown } : {})).credit_note;
           this.notice = action === 'void' ? 'This credit note is void.' : `Approved as ${this.credit.number}.`;
         }
         this.confirming = '';
         this.changed();
       } catch (e) {
         this.error = e.message || 'That did not work. Try again.';
+        if (e.status === 409) {
+          this.confirming = '';
+          try { await this.reload(); } catch (_) { /* the reason is already on screen */ }
+          this.changed();
+        }
       } finally {
         this.saving = false;
       }
