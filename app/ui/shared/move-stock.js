@@ -256,5 +256,5 @@
     }).catch(function () { return false; });
   }
 
-  window.BizeMove = { open: open, available: available };
+  window.BizeMove = { open: open, available: available, complianceFields: complianceFields };
 })();

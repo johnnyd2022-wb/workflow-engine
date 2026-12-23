@@ -7,6 +7,8 @@ module is installed here, so the movement policy allows everything and asks noth
 
 from __future__ import annotations
 
+import os
+
 import pytest
 from playwright.sync_api import expect
 
@@ -158,3 +160,56 @@ def test_stock_transfers_fits_and_receives(sales_page, client, width):  # noqa: 
     expect(receive).to_have_count(1)  # never offered on the sending side
     receive.click()
     expect(sales_page.locator("[data-transfers-done]")).to_contain_text("receipt recorded")
+
+
+@pytest.mark.parametrize("size", [(390, 844), (1280, 800), (1440, 900)], ids=["mobile", "laptop", "desktop"])
+def test_more_arriving_than_was_sent_is_taken_off_the_source(sales_page, client, size):  # noqa: F811
+    """The extra block appears only once the amount is over, and asks why. MOVE_SHOTS: a folder for screenshots."""
+    _, bond, _ = _setup(client)
+    juniper = client.get("/api/core/inventory").get_json()["inventory_items"][0]
+    made = client.post(
+        "/api/core/site-transfers",
+        json={
+            "source_item_id": juniper["id"],
+            "destination_site_id": bond["id"],
+            "quantity": "3",
+            "carrier": "Own van",
+            "consignment_reference": "MV-1",
+            "occurred_on": juniper["created_at"][:10],
+            "approval": {},
+        },
+        headers={"Idempotency-Key": f"extra-{size[0]}"},
+    )
+    assert made.status_code == 201, made.get_json()
+    page = sales_page
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    page.goto(f"{BASE}/core/site-transfers")
+    page.locator("[data-tr-different]").click()
+    _shot(page, f"before-{size[0]}")
+    extra = page.locator("[data-tr-extra]")
+    expect(extra).to_be_hidden()
+    page.get_by_label("Arrived in good order").fill("5")
+    expect(extra).to_contain_text("2 kg more than was sent")
+    expect(page.get_by_label("Damaged", exact=True)).to_be_hidden()
+    extra.get_by_label("Why more arrived").fill("Miscounted when loading")
+    extra.get_by_role("checkbox").check()
+    page.locator(".tr-receipt").scroll_into_view_if_needed()
+    _shot(page, f"after-{size[0]}")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    page.get_by_role("button", name="Record receipt").click()
+    expect(page.locator("[data-transfers-done]")).to_contain_text("receipt recorded")
+    expect(page.locator("[data-transfer-id]")).to_have_count(2)
+    expect(page.get_by_text("Extra found on arrival: Miscounted when loading")).to_be_visible()
+    _shot(page, f"done-{size[0]}")
+    lines = client.get("/api/core/inventory").get_json()["inventory_items"]
+    assert sorted((line["quantity"], line["site_id"] == bond["id"]) for line in lines) == [
+        ("2", True),
+        ("3", True),
+        ("5", False),
+    ]
+
+
+def _shot(page, name):
+    folder = os.environ.get("MOVE_SHOTS")
+    if folder:
+        page.screenshot(path=os.path.join(folder, name + ".png"))
