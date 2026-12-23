@@ -45,7 +45,9 @@ def sells(mapping) -> tuple:
 
 def agreed(matches: list):
     """The one rule these matches come to, or None when there are none or they clash."""
-    if not matches or len({sells(m) for m in matches}) > 1:
+    if len(matches) < 2:
+        return matches[0] if matches else None
+    if len({sells(m) for m in matches}) > 1:
         return None
     return min(matches, key=lambda m: (getattr(m, "created_at", None) or _LAST, str(m.id)))
 
