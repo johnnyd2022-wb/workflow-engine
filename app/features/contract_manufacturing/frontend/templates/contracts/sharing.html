@@ -25,6 +25,9 @@
   ('live_ready_dates', 'Keep the ready date up to date. If it moves, they see the new date and the one you shared. Needs the ready date shared above.'),
   ('share_quantities', 'How much is made, has left and is still to make, for each product.'),
   ('share_delivery', 'Each dispatch: the date, carrier, consignment note and what was on it.'),
+  ('share_quality', 'Whether each batch is cleared or on quality hold. They never see why it is held.'),
+  ('share_yield', 'For each finished batch: how much was planned, made and lost.'),
+  ('share_trace', 'A trace of each batch: when it was made, which of their own materials went in, and where it went. Your ingredients, suppliers and recipe amounts are never shown.'),
 ] %}<label class="share-materials"><input type="checkbox" name="{{ name }}" value="1" {% if live_facts[name] %}checked{% endif %}><span>{{ words }}</span></label>
 {% endfor %}</fieldset>
 {% if customer_supplies %}<label class="share-materials"><input type="checkbox" name="share_materials" value="1" {% if share_materials %}checked{% endif %}><span>Share their materials: what you received, used and have left. It keeps itself up to date.</span></label>{% endif %}
@@ -48,8 +51,11 @@
 <label>Specification ABV to share (%)<input name="spec_abv" type="number" min="0" max="100" step="0.0001">
 </label>
 <fieldset>
-<legend>Documents to share in this update</legend>{% for document in documents %}<label>
-<input type="checkbox" name="document_ids" value="{{ document.id }}">{{ document.title }}</label>{% else %}<p>Upload a document below first.</p>{% endfor %}</fieldset>
+<legend>Documents to share in this update</legend>{% for document in documents %}<div class="share-document">
+<label class="share-materials"><input type="checkbox" name="document_ids" value="{{ document.id }}"><span>{{ document.title }}</span></label>
+{% if lab_batches %}<label>Lab result for<select name="lab_batch" data-document="{{ document.id }}" aria-label="{{ document.title }} is a lab result for"><option value="">Not a lab result</option>{% for batch in lab_batches %}<option value="{{ batch.id }}">{{ batch.text }}</option>{% endfor %}</select></label>{% endif %}
+</div>{% else %}<p>Upload a document below first.</p>{% endfor %}
+{% if documents and lab_batches %}<label class="share-materials"><input type="checkbox" name="lab_results_final" value="1"><span>I've checked that each lab result chosen here is final and passed. biz-e can't read the file to check.</span></label>{% endif %}</fieldset>
 <button type="submit" class="btn btn-primary">Publish update</button>
 </form>{% if publication and not publication.revoked_at %}<button type="button" class="btn" data-sharing-delete="/api/core/contract-orders/{{ order.id }}/portal-publications">Withdraw order from portal</button>{% endif %}</section>
 <section class="contract-card">

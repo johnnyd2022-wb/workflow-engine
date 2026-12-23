@@ -1,0 +1,321 @@
+"""S2S 7.2e: quality, lab results, yield and the batch trace in the customer's portal. Each is off until the
+producer chooses it, and none of them says anything about anybody else."""
+
+import io
+import json
+from datetime import UTC, date, datetime
+from uuid import uuid4
+
+import pytest
+
+from app.core.db.models.execution import Execution, ExecutionStatus
+from app.core.db.models.execution_step import ExecutionStep, ExecutionStepStatus
+from app.core.db.models.lot_hold import LotHold
+from app.core.db.models.step import Step
+from app.core.db.repositories.inventory_repo import InventoryRepository
+from app.features.contract_manufacturing.models import PortalDocument, PortalPublication
+from app.features.contract_manufacturing.services import order_batches
+from app.features.contract_manufacturing.services.orders import ContractOrderService
+from app.features.planning.batch_models import PlanningBatch, PlanningWorkflowSetting
+from app.features.planning.models import PlanningDemand
+from tests.test_compliant_routes import flask_app  # noqa: F401
+from tests.test_contract_material_ownership import (  # noqa: F401
+    batch,
+    complete,
+    lot,
+    owned,
+    receipt,
+)
+from tests.test_contract_orders import world  # noqa: F401
+from tests.test_contract_portal import _accept
+from tests.test_contract_progress import _dispatch, _made, _order_of, _publish, contract  # noqa: F401
+
+ALL = {"share_quality": True, "share_yield": True, "share_trace": True}
+
+
+@pytest.fixture
+def made(contract, db):  # noqa: F811
+    """One finished batch of 2 kg, made from 2 kg of the customer's botanicals."""
+    org_id = contract["orgs"][0].id
+    execution, step = batch(db, contract)
+    output_id = str(uuid4())
+    db.query(Step).filter_by(org_id=org_id, id=step.step_id).update(
+        {"outputs": [{"id": output_id, "name": "Finished", "quantity": 2, "unit": "kg"}]}
+    )
+    db.commit()
+    item = lot(db, contract, receipt(contract, supplier="Secret Grower"))
+    outputs = [{"output_id": output_id, "name": "Finished", "quantity": 2, "unit": "kg"}]
+    response = complete(contract["clients"][0], execution, step, item, outputs)
+    assert response.status_code == 200, response.get_json()
+    yield execution, step, _order_of(db, contract, execution)
+    db.rollback()
+    for model in (PlanningBatch, PlanningDemand, PlanningWorkflowSetting, PortalPublication, PortalDocument):
+        db.query(model).filter_by(org_id=org_id).delete(synchronize_session=False)
+    db.commit()
+
+
+def _shared(client, order_id):
+    return client.get(f"/portal/api/orders/{order_id}").get_json()["order"]
+
+
+def _facts(db, w, order_id):
+    db.expire_all()
+    org_id = w["orgs"][0].id
+    (found,) = order_batches.batches_for(db, org_id, [ContractOrderService(db, org_id).order(order_id)]).values()
+    return found
+
+
+def _upload(w, order_id, title="Certificate"):
+    response = w["clients"][0].post(
+        f"/api/core/contract-orders/{order_id}/portal-documents",
+        data={"title": title, "document": (io.BytesIO(b"%PDF-1.4\nresult"), "result.pdf", "application/pdf")},
+    )
+    assert response.status_code == 201, response.get_json()
+    return response.get_json()["document"]["id"]
+
+
+def test_nothing_about_the_batches_is_shared_by_default(contract, db, made):  # noqa: F811
+    order_id = made[2]
+    document = _upload(contract, order_id)
+    assert _publish(contract, order_id, document_ids=[document]).status_code == 201
+    shared = _shared(_accept(contract), order_id)
+    assert shared["batches"]["trace"] == []
+    assert (shared["quality"]["items"], shared["quality"]["qc_passed"]) == ([], None)
+    assert shared["yield"] == {"available": False, "reason": "Not shared yet", "items": []}
+    assert shared["documents"]["items"][0]["lab_batch"] is None
+    page = contract["clients"][0].get(f"/core/contracts/{order_id}/portal-sharing").get_data(as_text=True)
+    for name in ALL:
+        assert f'name="{name}" value="1" >' in page
+
+
+def test_yield_trace_and_quality_follow_the_records(contract, db, made):  # noqa: F811
+    w, (execution, _step, order_id) = contract, made
+    assert _publish(w, order_id, **ALL).status_code == 201
+    customer = _accept(w)
+    first = _shared(customer, order_id)
+    (row,) = first["yield"]["items"]
+    name = row["batch_name"]
+    assert row == {
+        "batch_name": name,
+        "product_name": "Finished",
+        "unit": "kg",
+        "planned": None,
+        "made": "2",
+        "lost": "0",
+    }
+    assert first["quality"]["items"] == [{"batch_name": name, "product_name": "Finished", "status": "cleared"}]
+    assert first["quality"]["qc_passed"] is True
+
+    item = _made(db, w, execution)
+    _dispatch(w, order_id, item, "0.5")
+    wasted = w["clients"][0].post(
+        "/api/core/inventory/wastage",
+        json={"entries": [{"inventory_item_id": str(item.id), "quantity_wasted": "0.25", "reason": "Dropped"}]},
+    )
+    assert wasted.status_code in (200, 201), wasted.get_json()
+    now = _shared(customer, order_id)
+    assert now["revision"] == first["revision"]
+    (row,) = now["yield"]["items"]
+    assert (row["made"], row["lost"]) == ("2", "0.25")
+    (trace,) = now["batches"]["trace"]
+    assert set(trace) == {
+        "batch_name",
+        "product_name",
+        "unit",
+        "started_on",
+        "finished_on",
+        "made",
+        "use_by",
+        "your_materials",
+        "sent",
+        "here",
+    }
+    assert (trace["made"], trace["here"]) == ("2", "1.25")
+    assert trace["your_materials"] == [{"name": "Botanicals", "batch": "BATCH"}]
+    assert trace["sent"] == [{"left_on": "2026-10-12", "quantity": "0.5"}]
+    page = customer.get(f"/portal/orders/{order_id}").get_data(as_text=True)
+    assert "data-trace" in page and "data-yield" in page and "Cleared" in page
+
+
+def test_a_hold_shows_but_never_its_reason(contract, db, made):  # noqa: F811
+    w, (execution, _step, order_id) = contract, made
+    _publish(w, order_id, share_quality=True)
+    customer = _accept(w)
+    hold = w["clients"][0].post(
+        f"/api/core/inventory/{_made(db, w, execution).id}/holds", json={"reason": "Private lab worry"}
+    )
+    assert hold.status_code in (200, 201), hold.get_json()
+    shared = _shared(customer, order_id)
+    assert [item["status"] for item in shared["quality"]["items"]] == ["on_hold"]
+    assert shared["quality"]["qc_passed"] is False
+    assert "Private lab worry" not in json.dumps(shared)
+    db.query(LotHold).filter_by(org_id=w["orgs"][0].id).update(
+        {"released_at": datetime.now(UTC), "release_note": "Fine"}
+    )
+    db.commit()
+    assert _shared(customer, order_id)["quality"]["qc_passed"] is True
+
+
+def test_the_trace_never_names_a_supplier_another_customer_an_ingredient_or_an_amount_used(contract, db, made):  # noqa: F811
+    w, (execution, step, order_id) = contract, made
+    org_id = w["orgs"][0].id
+    theirs = lot(db, w, receipt(w, 1, name="Brand B juniper", supplier_batch_number="B-SECRET"))
+    own = InventoryRepository(db).create_inventory_item(
+        org_id, name="House coriander", quantity="1", unit="kg", inventory_type="raw_material"
+    )
+    row = db.query(ExecutionStep).filter_by(org_id=org_id, id=step.id).one()
+    row.actual_inputs = [
+        *row.actual_inputs,
+        {"inventory_item_id": str(theirs.id), "name": theirs.name, "quantity": 7.77, "unit": "kg"},
+        {"inventory_item_id": str(own.id), "name": own.name, "quantity": 8.88, "unit": "kg"},
+    ]
+    db.commit()
+    _publish(w, order_id, **ALL)
+    customer = _accept(w)
+    shared = _shared(customer, order_id)
+    (trace,) = shared["batches"]["trace"]
+    assert trace["your_materials"] == [{"name": "Botanicals", "batch": "BATCH"}]
+    facts = json.dumps([trace, shared["yield"], shared["quality"]])
+    page = customer.get(f"/portal/orders/{order_id}").get_data(as_text=True)
+    for private in ("Brand B", "B-SECRET", "Secret Grower", "House coriander", "7.77", "8.88"):
+        assert private not in facts
+        assert private not in page
+    for internal in (execution.id, step.id, _made(db, w, execution).id, theirs.id, own.id):
+        assert str(internal) not in facts
+
+
+def test_only_the_order_that_shares_is_shown_and_only_its_own_batches(contract, db, made):  # noqa: F811
+    w = contract
+    other, other_step = batch(db, w)
+    complete(w["clients"][0], other, other_step, lot(db, w, receipt(w)))
+    quiet = _order_of(db, w, other)
+    _publish(w, made[2], **ALL)
+    _publish(w, quiet)
+    customer = _accept(w)
+    assert len(_shared(customer, made[2])["batches"]["trace"]) == 1
+    assert _shared(customer, quiet)["batches"]["trace"] == []
+
+
+def test_an_unfinished_batch_has_no_yield_and_is_not_cleared(contract, db):  # noqa: F811
+    execution, _step = batch(db, contract)
+    order_id = _order_of(db, contract, execution)
+    (facts,) = _facts(db, contract, order_id)
+    assert facts.quality == "being_made"
+    assert order_batches.yield_dto([facts]) == []
+
+
+def test_a_failed_step_is_never_cleared_and_a_cancelled_batch_is_left_out(contract, db, made):  # noqa: F811
+    execution, step, order_id = made
+    org_id = contract["orgs"][0].id
+    db.query(ExecutionStep).filter_by(org_id=org_id, id=step.id).update({"status": ExecutionStepStatus.FAILED})
+    db.commit()
+    assert _facts(db, contract, order_id)[0].quality == "being_made"
+    db.query(Execution).filter_by(org_id=org_id, id=execution.id).update({"status": ExecutionStatus.CANCELLED})
+    db.commit()
+    assert _facts(db, contract, order_id) == []
+
+
+@pytest.mark.parametrize(("unit", "made_text"), [("g", "0.002"), ("bottles", None)])
+def test_an_amount_in_another_unit_is_converted_or_unknown_never_zero(contract, db, made, unit, made_text):  # noqa: F811
+    _execution, step, order_id = made
+    row = db.query(ExecutionStep).filter_by(org_id=contract["orgs"][0].id, id=step.id).one()
+    row.actual_outputs = [{**output, "unit": unit} for output in row.actual_outputs]
+    db.commit()
+    (item,) = order_batches.yield_dto(_facts(db, contract, order_id))
+    assert item["made"] == made_text
+
+
+# ── Lab results ────────────────────────────────────────────────────────────────
+
+
+def test_a_lab_result_names_its_batch_and_is_not_carried_over(contract, db, made):  # noqa: F811
+    w, (execution, _step, order_id) = contract, made
+    document = _upload(w, order_id, "Methanol test")
+    chosen = {
+        "document_ids": [document],
+        "lab_results": [{"document_id": document, "batch_id": str(execution.id)}],
+        "lab_results_final": True,
+    }
+    response = _publish(w, order_id, **chosen)
+    assert response.status_code == 201, response.get_json()
+    customer = _accept(w)
+    shared = _shared(customer, order_id)
+    assert shared["quality"]["available"] is True
+    (item,) = shared["documents"]["items"]
+    assert item["lab_batch"] == shared["batches"]["items"][0]["batch_name"]
+    assert "lab_batch_id" not in item
+    page = customer.get(f"/portal/orders/{order_id}").get_data(as_text=True)
+    assert f"Lab result for {item['lab_batch']}" in page
+    # The next update shows it only if it is chosen again.
+    _publish(w, order_id, document_ids=[document])
+    assert _shared(customer, order_id)["documents"]["items"][0]["lab_batch"] is None
+
+
+def test_a_lab_result_needs_a_shared_file_a_batch_and_a_person_saying_it_passed(contract, db, made):  # noqa: F811
+    w, (execution, _step, order_id) = contract, made
+    elsewhere, _ = batch(db, w)
+    document = _upload(w, order_id)
+    good = {"document_id": document, "batch_id": str(execution.id)}
+    for body, message in (
+        ({"document_ids": [document], "lab_results": [good]}, "final and passed"),
+        ({"document_ids": [document], "lab_results": [good], "lab_results_final": False}, "final and passed"),
+        ({"document_ids": [], "lab_results": [good], "lab_results_final": True}, "Share the document"),
+        (
+            {"document_ids": [document], "lab_results": [{"document_id": document}], "lab_results_final": True},
+            "which of this order's batches",
+        ),
+        (
+            {
+                "document_ids": [document],
+                "lab_results": [{**good, "batch_id": str(elsewhere.id)}],
+                "lab_results_final": True,
+            },
+            "which of this order's batches",
+        ),
+        ({"document_ids": [document], "lab_results": [good, good], "lab_results_final": True}, "one batch"),
+        (
+            {"document_ids": [document], "lab_results": [{**good, "document_id": str(uuid4())}]},
+            "Share the document",
+        ),
+    ):
+        response = _publish(w, order_id, **body)
+        assert response.status_code == 400, body
+        assert message in response.get_json()["error"]
+    assert db.query(PortalPublication).filter_by(org_id=w["orgs"][0].id).count() == 0
+
+
+def test_planned_comes_from_the_planner_batch_that_became_this_one(contract, db, made):  # noqa: F811
+    execution, _step, order_id = made
+    org_id = contract["orgs"][0].id
+    demand = PlanningDemand(
+        org_id=org_id, reference="Plan", source_output_id=uuid4(), quantity=5000, unit="g", due_date=date(2026, 12, 1)
+    )
+    setting = PlanningWorkflowSetting(
+        org_id=org_id,
+        process_id=execution.process_id,
+        source_output_id=demand.source_output_id,
+        batch_quantity=2500,
+        unit="g",
+        workflow_fingerprint="test",
+        snapshot={},
+    )
+    db.add_all([demand, setting])
+    db.flush()
+    values = {
+        "org_id": org_id,
+        "demand_id": demand.id,
+        "process_id": execution.process_id,
+        "setting_id": setting.id,
+        "source_output_id": demand.source_output_id,
+        "generation": 1,
+        "unit": "g",
+        "priority": 0,
+        "proposed_start_date": date(2026, 11, 1),
+        "snapshot": {},
+        "blockers": [],
+    }
+    db.add(PlanningBatch(**values, batch_number=1, quantity=2500, status="started", execution_id=execution.id))
+    db.add(PlanningBatch(**values, batch_number=2, quantity=2500, status="planned"))
+    db.commit()
+    (item,) = order_batches.yield_dto(_facts(db, contract, order_id))
+    assert (item["planned"], item["made"], item["unit"]) == ("2.5", "2", "kg")

@@ -18,6 +18,10 @@
         const body = form.hasAttribute('data-upload') ? data : Object.fromEntries(data);
         if (form.hasAttribute('data-publication')) {
           body.document_ids = data.getAll('document_ids');
+          body.lab_results = [...form.querySelectorAll('[name="lab_batch"]')].filter((select) => select.value)
+            .map((select) => ({document_id: select.dataset.document, batch_id: select.value}));
+          body.lab_results_final = data.has('lab_results_final');
+          delete body.lab_batch;
           body.share_ready_dates = data.has('share_ready_dates');
           body.shared_steps = [...form.querySelectorAll('[data-shared-step]:not([data-live-milestone])')].filter((row) => row.querySelector('[name="shared_step_id"]').checked).map((row) => ({
             execution_step_id: row.querySelector('[name="shared_step_id"]').value,
@@ -28,7 +32,7 @@
             label: row.querySelector('[name="live_label"]').value,
           }));
           body.share_materials = data.has('share_materials');
-          for (const name of ['live_ready_dates', 'share_quantities', 'share_delivery']) body[name] = data.has(name);
+          for (const name of ['live_ready_dates', 'share_quantities', 'share_delivery', 'share_quality', 'share_yield', 'share_trace']) body[name] = data.has(name);
           delete body.live_key;
           delete body.live_label;
           delete body.shared_step_id;

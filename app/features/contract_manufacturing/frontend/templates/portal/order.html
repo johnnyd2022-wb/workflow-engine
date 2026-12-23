@@ -20,9 +20,23 @@
 {% if order.quantities.reason %}<p>{{ order.quantities.reason }}</p>{% endif %}
 </section>
 <section>
-<h2>4. Your batches</h2>{% for batch in order.batches['items'] %}<p>{{ batch.batch_name or ('Batch ' ~ loop.index) }}{% if batch.bottling_date %} · Bottled {{ batch.bottling_date }}{% endif %}</p>{% else %}<p>Batches not shared yet.</p>{% endfor %}</section>
+<h2>4. Your batches</h2>{% for batch in order.batches['items'] %}<p>{{ batch.batch_name or ('Batch ' ~ loop.index) }}{% if batch.bottling_date %} · Bottled {{ batch.bottling_date }}{% endif %}</p>{% else %}<p>Batches not shared yet.</p>{% endfor %}
+{% if order.batches.trace %}<h3>Where each batch came from and went</h3>
+{% for batch in order.batches.trace %}<dl class="portal-material" data-trace>
+<dt>{{ batch.batch_name }} · {{ batch.product_name }}</dt>
+{% if batch.started_on %}<dd>Started <strong>{{ batch.started_on }}</strong></dd>{% endif %}
+{% if batch.finished_on %}<dd>Finished <strong>{{ batch.finished_on }}</strong></dd>{% endif %}
+{% for material in batch.your_materials %}<dd>Your material <strong>{{ material.name }}{% if material.batch %} · Batch {{ material.batch }}{% endif %}</strong></dd>{% endfor %}
+{% if batch.made is not none %}<dd>Made <strong>{{ batch.made }} {{ batch.unit }}</strong></dd>{% endif %}
+{% for day in batch.use_by %}<dd>Best before <strong>{{ day }}</strong></dd>{% endfor %}
+{% for trip in batch.sent %}<dd>Sent to you {{ trip.left_on }} <strong class="portal-amount">{% if trip.quantity is none %}Amount not known{% else %}{{ trip.quantity }} {{ batch.unit }}{% endif %}</strong></dd>{% endfor %}
+{% if batch.finished_on and batch.here is not none %}<dd>Still with the producer <strong>{{ batch.here }} {{ batch.unit }}</strong></dd>{% endif %}
+</dl>{% endfor %}
+<p>Your materials are named here. The producer's own ingredients aren't: ask them if you need the full trace, such as for a recall.</p>{% endif %}</section>
 <section>
-<h2>5. Quality</h2>{% if order.quality.actual_abv is not none %}<p>Shared actual ABV: {{ order.quality.actual_abv }}%</p>{% endif %}{% if order.quality.spec_abv is not none %}<p>Shared specification ABV: {{ order.quality.spec_abv }}%</p>{% endif %}<p>{{ order.quality.reason }}</p>
+<h2>5. Quality</h2>{% if order.quality.actual_abv is not none %}<p>Shared actual ABV: {{ order.quality.actual_abv }}%</p>{% endif %}{% if order.quality.spec_abv is not none %}<p>Shared specification ABV: {{ order.quality.spec_abv }}%</p>{% endif %}{% for document in order.documents['items'] if document.lab_batch %}<p data-lab-result>Lab result for {{ document.lab_batch }}: <a href="/portal/api/orders/{{ order.order_id }}/documents/{{ document.id }}">{{ document.title }}</a></p>
+{% endfor %}{% if order.quality['items'] %}<ul class="portal-milestones" data-quality>{% for batch in order.quality['items'] %}<li data-status="{{ 'completed' if batch.status == 'cleared' else 'pending' }}"><span>{{ batch.batch_name }} · {{ batch.product_name }}</span> <strong>{{ {'cleared': 'Cleared', 'on_hold': 'On quality hold', 'being_made': 'Being made'}[batch.status] }}</strong></li>{% endfor %}</ul>
+{% endif %}<p>{{ order.quality.reason }}</p>
 </section>
 <section>
 <h2>6. Your materials</h2>
@@ -39,7 +53,12 @@
 </section>
 <section>
 <h2>7. Yield</h2>
-<p>{{ order['yield'].reason }}</p>
+{% for batch in order['yield']['items'] %}<dl class="portal-material" data-yield>
+<dt>{{ batch.batch_name }} · {{ batch.product_name }}</dt>
+{% if batch.planned is not none %}<dd>Planned <strong>{{ batch.planned }} {{ batch.unit }}</strong></dd>{% endif %}
+<dd>Made <strong>{% if batch.made is none %}Not known{% else %}{{ batch.made }} {{ batch.unit }}{% endif %}</strong></dd>
+<dd>Lost after it was made <strong>{% if batch.lost is none %}Not known{% else %}{{ batch.lost }} {{ batch.unit }}{% endif %}</strong></dd>
+</dl>{% else %}<p>{{ order['yield'].reason }}</p>{% endfor %}
 </section>
 <section>
 <h2>8. Delivery</h2>
