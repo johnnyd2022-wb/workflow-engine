@@ -86,6 +86,7 @@ def cancel_demand(demand_id):
         if row is None:
             return jsonify({"error": "Demand not found"}), 404
         _audit("planning_demand_cancelled", row)
+        _sync_inputs("demand_cancelled")
         db_session.commit()
     except ValueError as exc:
         return _planning_error(exc)
@@ -93,10 +94,24 @@ def cancel_demand(demand_id):
 
 
 def _replan(trigger):
-    """Re-plan after a change, in the same transaction; audited per change it makes."""
-    from app.features.planning.replan import replan
+    """Re-plan after a change, in the same transaction; audited per change it makes. Returns how many batches
+    it changed."""
+    from app.features.planning.input_sync import replan_with_inputs
 
-    for event in replan(db_session, _org_id(), today=date.today(), trigger=trigger):
+    return _audit_sync(replan_with_inputs(db_session, _org_id(), today=date.today(), trigger=trigger), trigger)
+
+
+def _sync_inputs(trigger):
+    """What the plan now needs from other workflows, after batches were planned or cancelled."""
+    from app.features.planning.input_sync import sync_input_demand
+
+    _audit_sync(sync_input_demand(db_session, _org_id(), trigger=trigger), trigger)
+
+
+def _audit_sync(result, trigger):
+    for action, row in result["changes"]:
+        _audit(action, row)
+    for event in result["events"]:
         db_session.add(
             AuditLog(
                 org_id=_org_id(),
@@ -107,6 +122,7 @@ def _replan(trigger):
                 meta_data={"reason": event.reason, "trigger": trigger},
             )
         )
+    return len(result["events"])
 
 
 def _planning_error(exc):
@@ -196,6 +212,7 @@ def plan_production_demand(demand_id):
         if changed:
             for row in rows:
                 _batch_audit("planning_batch_created", row)
+            _sync_inputs("batches_planned")
         db_session.commit()
     except ValueError as exc:
         return _planning_error(exc)
@@ -362,6 +379,7 @@ def plan_stock_cover():
             _audit("planning_demand_created", demand)
             for row in rows:
                 _batch_audit("planning_batch_created", row)
+            _sync_inputs("batches_planned")
         db_session.commit()
     except ValueError as exc:
         return _planning_error(exc)
@@ -520,29 +538,15 @@ def save_capacity(site_id):
 @requires_org_scope
 def replan_now():
     """The board and Planner call this as they load: stock and sales change elsewhere."""
-    from app.features.planning.replan import replan
     from app.features.planning.sales_sync import sync_sales_demand
 
     try:
-        sales = sync_sales_demand(db_session, _org_id(), today=date.today())
-        for action, row in sales["changes"]:
-            _audit(action, row)
-        events = sales["events"] + replan(db_session, _org_id(), today=date.today(), trigger="page_load")
-        for event in events:
-            db_session.add(
-                AuditLog(
-                    org_id=_org_id(),
-                    user_id=g.current_user.id,
-                    action=f"planning_batch_auto_{event.kind}",
-                    entity="planning_batch",
-                    entity_id=event.batch_id,
-                    meta_data={"reason": event.reason, "trigger": "page_load"},
-                )
-            )
+        changed = _audit_sync(sync_sales_demand(db_session, _org_id(), today=date.today()), "page_load")
+        changed += _replan("page_load")
         db_session.commit()
     except ValueError as exc:
         return _planning_error(exc)
-    return jsonify({"changed": len(events)})
+    return jsonify({"changed": changed})
 
 
 @planning_bp.get("/api/core/planner/replan-events")

@@ -191,7 +191,7 @@
             let order = '';
             if (row.order_now) order = ' · order from ' + row.supplier + ' now';
             else if (row.order_by) order = ' · order from ' + row.supplier + ' by ' + new Date(row.order_by + 'T00:00:00').toLocaleDateString('en-NZ', {day: 'numeric', month: 'short'});
-            else if (row.made_by) order = ' · made by ' + row.made_by + ', add a batch of it';
+            else if (row.made_by) order = ' · made by ' + row.made_by + ', plan it on the Planner';
             else if (row.supplier) order = ' · usually from ' + row.supplier + ' (no lead time set)';
             body.append(node('p', 'Short of ' + (row.material || 'the chosen lot') + ': ' + amount(row.quantity) + ' ' + row.unit + order, row.order_now ? 'board-batch__order-now' : undefined));
           });

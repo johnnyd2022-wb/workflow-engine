@@ -50,10 +50,17 @@ def test_phone_shows_what_a_batch_waits_for_and_who_makes_what_is_short(db, boar
         waiting.locator(".board-batch__details > summary").click()
         expect(waiting.get_by_role("button", name="Start batch")).to_be_disabled()
         short = page.get_by_text(
-            "Short of Neutral spirit: 100 L · made by Distil spirit, add a batch of it", exact=True
+            "Short of Neutral spirit: 100 L · made by Distil spirit, plan it on the Planner", exact=True
         )
         expect(short).to_have_count(1)
         assert str(still.spirit) not in page.locator("[data-board-root]").inner_text()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+        page.goto("https://planner.test/core/planner")
+        need = page.locator(".planner-row", has_text="Needed by 2 planned batches")
+        expect(need).to_have_count(1)
+        expect(need.locator(".planner-source")).to_have_text("Ingredient")
+        expect(need).to_contain_text("planned as one need, not added together")
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     finally:
         page.close()

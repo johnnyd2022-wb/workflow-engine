@@ -59,6 +59,7 @@ an impossible deadline produces a late date and a reason.
    Contract order lines arrive through `contract_sync`, stock targets through
    `forecast_service.plan_forecast`, and approved sales whose stock hasn't been taken yet
    through `sales_sync` (one demand per product, refreshed with each replan request).
+   What planned batches need from another workflow arrives through `input_sync`.
 2. Apply material availability, expected receipts, expiry and dependent batches.
 3. Apply resource calendars, pinned dates and generic module constraints.
 4. Publish versioned forecast dates and reasons to orders and the portal. Starting

@@ -209,10 +209,17 @@ def cover_row(db, org_id, output, site, history: SalesHistory, *, today: date, w
             PlanningDemand.source_output_id == output_id,
             PlanningDemand.unit == unit,
             PlanningDemand.status == "open",
-            PlanningDemand.source.in_(("manual", "sale")),
+            PlanningDemand.source.in_(("manual", "sale", "input")),
         )
         .all()
     )
+    # Orders typed in and what planned batches need are the same need (batch_service.same_need): the larger counts.
+    asked = {
+        source: sum((row.quantity for row in open_demand if row.source == source), Decimal(0))
+        for source in ("manual", "input")
+    }
+    smaller = min(asked, key=lambda source: (asked[source], source == "manual"))
+    open_demand = [row for row in open_demand if row.source != smaller]
     ordered = sum((row.quantity for row in open_demand), Decimal(0))
     available = on_hand_qty + resting_qty + planned_qty - ordered
     # Each open order takes its quantity on its due date (today if overdue); sales draw daily.

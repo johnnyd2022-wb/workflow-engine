@@ -76,7 +76,7 @@ def _site(db, org_id, site_id):
 
 
 def _resize(db, org_id, demand, batches, *, today, trigger, events):
-    from app.features.planning.batch_service import _netting_inputs, new_batches
+    from app.features.planning.batch_service import _netting_inputs, new_batches, same_need_batches
     from app.features.planning.material_adapter import UNCHECKED, close_commitments
 
     setting = (
@@ -96,6 +96,8 @@ def _resize(db, org_id, demand, batches, *, today, trigger, events):
         # Stock on hand is shared out earliest-due first; each demand's own batches cover the
         # rest of it. Another demand's batches are that demand's, not spare supply.
         stock = [row for row in supplies if row.supply_id.startswith("lot:")]
+        if demand.source == "input":  # it gives way to an order for the same need, never both to each other
+            stock += same_need_batches(db, org_id, demand, unit, site, owner, today=today)
         plan = build_plan(
             tuple(Demand(str(row.id), key, row.quantity, row.due_date, row.priority) for row in demands),
             tuple(stock),

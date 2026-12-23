@@ -55,7 +55,7 @@ def made_key(output_id, unit, site_id) -> StockKey:
     return StockKey(f"{MADE}{output_id}", unit, str(site_id) if site_id else None)
 
 
-def _circular(uses: dict[UUID, set[UUID]], made_by: dict[UUID, UUID]) -> set[UUID]:
+def circular_outputs(uses: dict[UUID, set[UUID]], made_by: dict[UUID, UUID]) -> set[UUID]:
     """Outputs whose own workflow needs, directly or through others, something made from them."""
     looped = set()
     for output, process in made_by.items():
@@ -73,7 +73,7 @@ def _circular(uses: dict[UUID, set[UUID]], made_by: dict[UUID, UUID]) -> set[UUI
 def gather(db, org_id: UUID, batches, needs, uses, made_by, *, today: date) -> MadeInputs:
     """``needs``: batch id -> {key: output}. ``uses``: workflow -> the workflows that make its inputs.
     ``made_by``: output -> the workflow that makes it."""
-    found = MadeInputs(needs=needs, circular=_circular(uses, made_by))
+    found = MadeInputs(needs=needs, circular=circular_outputs(uses, made_by))
     keys = {key: output for wanted in needs.values() for key, output in wanted.items()}
     if not keys:
         return found

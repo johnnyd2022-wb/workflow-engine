@@ -116,7 +116,7 @@ Inputs per product: the sales lines from every connected sales source
 | `planned` | Σ quantity of live, **unblocked** batches of this output at this site, for the producer: status `planned`, or `started` with the execution still pending/in progress, whose demand is still open (a started batch for a sales demand counts even once its sales are filled). A batch whose use-by date is before its ready date isn't counted. Unlike a lot, a batch with no site counts only when no site is chosen: at the default site, only batches stored with that site's id count (`stock.planned_output`) |
 | `blocked` | Σ quantity of live batches with status `blocked`, by the same rules |
 | `blocked_note` | "<blocked> <unit> in blocked batches aren't counted until they can start", when `blocked` > 0 |
-| `ordered` | Σ open **manual and sales** demand for this output and unit, at **every** site: a demand carries no site, so a multi-site business sees each site's cover reduced by all its orders and waiting sales. Forecast demand is the plan itself, and contract demand is met from the customer's own stock, so neither is counted |
+| `ordered` | Σ open **manual, sales and input** demand for this output and unit, at **every** site: a demand carries no site, so a multi-site business sees each site's cover reduced by all its orders and waiting sales. Forecast demand is the plan itself, and contract demand is met from the customer's own stock, so neither is counted |
 | `available` | `on_hand + resting + planned − ordered` (a total with no timing: the run-out date handles timing) |
 | `runs_out_on` | See below |
 | `target_weeks` | The stock target's weeks of cover at this site (0 < w ≤ 104, 2 dp), or null |
@@ -206,6 +206,21 @@ dispatch. Its finished batches stop counting
 towards it (`current_batches`), since their output has already come off what is waiting. Batches are
 planned only when a person asks. Tests: `tests/features/planning/test_sales_demand.py`.
 
+### 4c. What planned batches need (`input_sync`)
+
+An input of a planned batch that names another workflow's output becomes demand for that output:
+`source='input'`, `source_ref='input:<output id>'`, one per output. Quantity = the recipe quantity of every
+batch that hasn't taken it (unstarted, or started with that step unfinished and nothing recorded), in the
+output's unit; due = the earliest start; priority = the highest. `sale_lines` holds the batch ids it counts
+and the ones a person dismissed by cancelling it. Outputs in a circle of workflows are left out. It is
+refreshed after every replan (`replan_with_inputs`, which repeats the two until neither changes) and after
+batches are planned or a demand is cancelled.
+
+An open manual demand for the same output is the same need (`batch_service.same_need`): neither competes with
+the other for stock, and each counts the other's batches whenever they are ready, so the larger of the two is
+made; `ordered` in stock cover counts the larger too. When re-sizing, only the input demand gives way. Like a sales demand, finished batches stop counting
+towards it. Tests: `tests/features/planning/test_input_demand.py`.
+
 ### 4a. Promise dates for a new order (`promise.promise`)
 
 `GET /api/core/planner/promise` answers "when could a new order for n be ready?" from the same
@@ -258,7 +273,7 @@ Tests are in `tests/features/planning/` unless stated. `ds` = `test_demand_sourc
 | AC-P4 | P2: run-out draws each supply from its ready date until its expiry, takes orders on their due dates, and stops at the first day nothing is left | `ds::test_days_until_out_draws_each_supply_from_its_ready_date_until_it_expires`, `ds::test_days_until_out_takes_each_order_on_its_due_date`, `ds::test_a_batch_ready_later_does_not_hide_a_stock_out_before_it_arrives`, `ds::test_an_order_due_after_a_batch_arrives_does_not_take_todays_stock` |
 | AC-P5 | Rate 0 gives no run-out date with stock and today without; past 5 years there is no date | `sc::test_ac_p5_no_sales_in_the_window_is_a_zero_rate_with_no_run_out_date`, `ds::test_stock_that_lasts_beyond_the_horizon_has_no_runs_out_date` |
 | AC-P6 | P2: blocked batches are reported in `blocked` + `blocked_note`, are not in `planned`/`available`/run-out, and do count against the suggestion | `ds::test_a_blocked_batch_is_reported_but_not_counted_as_stock` |
-| AC-P7 | `available = on_hand + planned − ordered`; `ordered` is open manual and sales demand only (not forecast, not contract), at every site | `ds::test_available_counts_planned_batches_and_takes_off_open_orders`, `sc::test_ac_p7_a_contract_order_is_not_in_the_producers_ordered`, `sc::test_ac_p7_a_manual_order_comes_off_every_sites_cover`, `ds::test_an_order_due_after_a_batch_arrives_does_not_take_todays_stock` (its forecast demand isn't in `ordered`) |
+| AC-P7 | `available = on_hand + planned − ordered`; `ordered` is open manual, sales and input demand only (not forecast, not contract), at every site | `ds::test_available_counts_planned_batches_and_takes_off_open_orders`, `sc::test_ac_p7_a_contract_order_is_not_in_the_producers_ordered`, `sc::test_ac_p7_a_manual_order_comes_off_every_sites_cover`, `ds::test_an_order_due_after_a_batch_arrives_does_not_take_todays_stock` (its forecast demand isn't in `ordered`) |
 | AC-P8 | Stock on hand follows section 1's rule: same recorded or explicitly linked output id, site, owner; not expired, quality-held or flagged (on hold, quarantined, in transit, non-dict JSON, contract marker); less inputs recorded on unfinished steps | `sc::test_ac_p8_on_hand_counts_only_usable_lots_made_as_that_output`, `test_lot_links.py::test_review_and_revoke_via_api`, `sc::test_ac_p8_hold_flags_in_a_lots_json_keep_it_out_of_stock`, `sc::test_ac_p8_an_input_recorded_on_an_unfinished_step_comes_off_on_hand`, `ds::test_held_expired_and_other_org_stock_is_never_counted`, `ds::test_a_lot_under_a_quality_hold_is_not_stock_until_released`, `ds::test_contract_demand_is_not_met_from_the_producers_own_stock`, `ds::test_stock_cover_targets_and_plan_it_follow_the_chosen_site` |
 | AC-P9 | The suggestion is whole batches covering target weeks + elapsed days, planned by run-out − elapsed days; nothing when covered | `ds::test_rate_runs_out_and_a_target_suggests_whole_batches_with_a_plan_by_date`, `ds::test_a_target_already_covered_suggests_nothing` |
 | AC-P10 | Unknown inputs stay unknown with a reason; unmapped products are listed | `ds::test_unknowns_stay_unknown_with_a_reason` |

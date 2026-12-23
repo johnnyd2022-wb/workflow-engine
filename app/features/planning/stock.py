@@ -41,6 +41,8 @@ AVAILABILITY_RULE = {
 # ``availability_rule`` is the older one.
 STILL_COUNTING = (stock_availability.WRITE_OFF_PLACES,)
 STOCK_RULE = stock_availability.describe(stock_availability.USABLE, still_counting=STILL_COUNTING)
+# Demand worked out from what is still waiting: finished batches have already come off it.
+FILLED_BY_STOCK = ("sale", "input")
 LIVE_EXECUTION = (ExecutionStatus.PENDING, ExecutionStatus.IN_PROGRESS)
 
 
@@ -129,7 +131,7 @@ def planned_output(
     *,
     today: date,
     exclude_demand_ids=(),
-    sources=("manual", "contract", "forecast", "sale"),
+    sources=("manual", "contract", "forecast", "sale", "input"),
     blocked: bool | None = None,
 ):
     """Live batches of this output at this site: not started yet, or started and still being
@@ -153,8 +155,8 @@ def planned_output(
             PlanningBatch.site_id.is_(None) if site is None else PlanningBatch.site_id == site.id,
             PlanningBatch.status.in_(waiting) if blocked else or_(PlanningBatch.status.in_(waiting), started),
             PlanningDemand.source.in_(sources),
-            # Sales can all be filled while a batch for them is still being made: it is still supply.
-            or_(PlanningDemand.status == "open", (PlanningDemand.source == "sale") & started),
+            # Sales and inputs can all be filled while a batch for them is still being made: it is still supply.
+            or_(PlanningDemand.status == "open", PlanningDemand.source.in_(FILLED_BY_STOCK) & started),
         )
         .order_by(PlanningBatch.proposed_start_date, PlanningBatch.id)
         .all()

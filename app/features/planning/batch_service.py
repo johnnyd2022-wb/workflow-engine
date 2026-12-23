@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from uuid import UUID
@@ -447,12 +448,29 @@ def _use_by_rule(snapshot):
     }
 
 
+def same_need(source):
+    """The other source this one is planned as one need with, not on top of: an order typed in for something
+    planned batches use is taken to be for them (``input_sync``)."""
+    return {"input": "manual", "manual": "input"}.get(source)
+
+
+def same_need_batches(db, org_id, demand, unit, site, owner, *, today):
+    """The other side of the same need (``same_need``): what it already plans is this demand's too. It counts
+    whenever it is ready: a second batch of it wouldn't be ready any sooner."""
+    other = same_need(demand.source)
+    if other is None:
+        return []
+    rows = planned_output(db, org_id, demand.source_output_id, unit, site, owner, today=today, sources=(other,))
+    return [replace(row, ready_date=today) for row in rows]
+
+
 def _netting_inputs(db, org_id, demand, unit, site, *, today):
     """Every open demand competing for the same stock, and the stock it competes for.
 
     Earlier-due demand takes stock first (the engine orders them). A forecast demand's quantity
     already counts stock on hand and planned batches, so it is planned on its own; other demand
-    neither competes with it nor counts its batches.
+    neither competes with it nor counts its batches. Demand that is the same need (``same_need``) doesn't
+    compete either, and its batches count.
     """
     if demand.source == "forecast":
         return [demand], [], None
@@ -464,7 +482,7 @@ def _netting_inputs(db, org_id, demand, unit, site, *, today):
             PlanningDemand.source_output_id == demand.source_output_id,
             PlanningDemand.unit == unit,
             PlanningDemand.status == "open",
-            PlanningDemand.source != "forecast",
+            PlanningDemand.source.notin_(["forecast", *filter(None, [same_need(demand.source)])]),
             PlanningDemand.id != demand.id,
         )
         .all()
@@ -481,10 +499,13 @@ def _netting_inputs(db, org_id, demand, unit, site, *, today):
         site,
         owner,
         today=today,
-        sources=("manual", "contract", "sale"),
+        sources=tuple(
+            source for source in ("manual", "contract", "sale", "input") if source != same_need(demand.source)
+        ),
         exclude_demand_ids=(demand.id,),
     )
-    return demands, [*stock, *planned], owner
+    shared = same_need_batches(db, org_id, demand, unit, site, owner, today=today)
+    return demands, [*stock, *planned, *shared], owner
 
 
 def plan_demand(db, org_id, demand_id, data, *, today):

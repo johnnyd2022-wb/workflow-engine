@@ -25,7 +25,7 @@ hand (`app/features/planning/intermediates.py`). Its supply is the producer-owne
 by the same rule as finished stock, then batches of it being made or planned, from the day this check says
 they can be ready. A batch is checked after the batches that feed it. Workflows that feed each other in a
 circle get only stock. Lots are held; what a batch will make can't be, so the start check refuses until it is
-in stock and materials are checked again.
+in stock and materials are checked again. What the plan needs of it becomes Planner demand (`input_sync.py`).
 
 Manual demand currently requires producer-owned inputs. Only the persisted
 `InventoryItem.contract_customer_id` column can establish ownership: null means

@@ -38,6 +38,15 @@ when none are left. Sales count from the go-live date, for up to 180 days. Draft
 and credited goods come off. Cancelling an entry dismisses those sales; only new ones bring it back. A
 product must be linked to its workflow output in Sales. Nothing is planned until you ask.
 
+## What planned batches need
+
+When a planned batch uses something another of your workflows makes, that shows in the Planner as
+**Ingredient**: one entry per product, with the total the planned batches still need and the day the first
+of them starts. It follows the plan: fewer batches, less needed. Stock on hand comes off when you plan it.
+If you've also typed an order for the same product, the two are planned as one need, the larger of them.
+Contract orders and sales are always on top. Two workflows that each need the other's product ask for
+nothing. Cancelling an entry dismisses it for those batches. Nothing is planned until you ask.
+
 ## Planning a demand
 
 Planning a demand nets it against stock on hand and batches already planned for other orders,
