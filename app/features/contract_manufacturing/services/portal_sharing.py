@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import func
 
+from app.core.db.models.execution import ExecutionStatus
 from app.core.db.models.organisation import Organisation
 from app.features.contract_manufacturing.models.portal import PortalDocument, PortalPublication
 from app.features.contract_manufacturing.services.orders import (
@@ -27,7 +28,16 @@ from app.features.contract_manufacturing.services.portal_progress import (
 
 UNAVAILABLE = {"available": False, "reason": "Not shared yet"}
 # Facts the producer can let the customer see change by themselves. Each is off unless chosen.
-LIVE_CHOICES = ("live_ready_dates", "share_quantities", "share_delivery")
+LIVE_CHOICES = (
+    "live_ready_dates",
+    "share_quantities",
+    "share_delivery",
+    "share_quality",
+    "share_yield",
+    "share_trace",
+)
+# Where a publication says that a fact about its batches is shared.
+_BATCH_SECTIONS = (("quality", "live"), ("yield", "available"), ("batches", "share_trace"))
 MAX_DOCUMENT_BYTES = 5 * 1024 * 1024
 
 
@@ -146,6 +156,59 @@ def _quantities_now(lines, stored, order, facts):
             line["still_to_come"] = number(max(Decimal(line["ordered"]) - found.finished, Decimal(0)))
 
 
+def _shares_batches(payload):
+    return any((payload.get(section) or {}).get(flag) for section, flag in _BATCH_SECTIONS)
+
+
+def _batches_now(result, payload, batches):
+    """Quality, yield and trace, each only when the producer chose it."""
+    from app.features.contract_manufacturing.services import order_batches
+
+    if payload["quality"].get("live"):
+        items = order_batches.quality_dto(batches)
+        result["quality"].update(
+            items=items,
+            qc_passed=all(item["status"] == order_batches.CLEARED for item in items) if items else None,
+            reason="Cleared means finished, not on quality hold, and still here or sent to you."
+            if items
+            else "No batches yet",
+        )
+    if result["yield"]["available"]:
+        items = order_batches.yield_dto(batches)
+        result["yield"].update(items=items, reason=None if items else "No finished batches yet")
+    if payload["batches"].get("share_trace"):
+        result["batches"]["trace"] = order_batches.trace_dto(batches)
+
+
+def _lab_results(data, shared, order):
+    """{document id: the batch it is a result for}. biz-e can't read a certificate, so a person has to say that
+    each one is final and passed, and which batch it is for. Nothing is carried over from the last update."""
+    rows = data.get("lab_results", [])
+    if not isinstance(rows, list) or len(rows) > 50:
+        raise OrderError("lab_results must be a list of up to 50 results")
+    batches = {
+        str(link.execution_id)
+        for line in order.lines
+        for link in line.batches
+        if link.execution.status != ExecutionStatus.CANCELLED
+    }
+    found = {}
+    for row in rows:
+        object_body(row, {"document_id", "batch_id"})
+        document_id = str(identifier(row.get("document_id"), "document_id"))
+        if document_id not in shared:
+            raise OrderError("Share the document before showing it as a lab result")
+        batch_id = str(identifier(row.get("batch_id"), "batch_id"))
+        if batch_id not in batches:
+            raise OrderError("Choose which of this order's batches the lab result is for")
+        if document_id in found:
+            raise OrderError("A lab result is for one batch")
+        found[document_id] = batch_id
+    if found and not _flag(data, "lab_results_final"):
+        raise OrderError("Confirm that the lab results are final and passed")
+    return found
+
+
 def publish_order(db, org_id, actor_id, order_id, data):
     object_body(
         data,
@@ -157,6 +220,8 @@ def publish_order(db, org_id, actor_id, order_id, data):
             "actual_abv",
             "spec_abv",
             "document_ids",
+            "lab_results",
+            "lab_results_final",
             "bottling_dates",
             "share_ready_dates",
             "live_milestones",
@@ -230,6 +295,10 @@ def publish_order(db, org_id, actor_id, order_id, data):
         for link in line.batches
     }
     batches = set(batch_names)
+    lab_results = _lab_results(data, {document["id"] for document in documents}, order)
+    for document in documents:
+        document["lab_batch_id"] = lab_results.get(document["id"])
+        document["lab_batch"] = batch_names.get(document["lab_batch_id"])
     bottling_dates = data.get("bottling_dates", {})
     if not isinstance(bottling_dates, dict) or set(bottling_dates) - batches:
         raise OrderError("Bottling dates must refer only to this order's linked batches")
@@ -277,20 +346,22 @@ def publish_order(db, org_id, actor_id, order_id, data):
         },
         "batches": {
             "available": bool(batches),
+            "share_trace": live["share_trace"],
             "items": [
                 {"batch_id": batch_id, "batch_name": batch_names[batch_id], "bottling_date": dates.get(batch_id)}
                 for batch_id in sorted(batches)
             ],
         },
         "quality": {
-            "available": actual_abv is not None or spec_abv is not None,
+            "available": actual_abv is not None or spec_abv is not None or live["share_quality"] or bool(lab_results),
             "actual_abv": actual_abv,
             "spec_abv": spec_abv,
             "qc_passed": None,
-            "reason": "QC status has not been shared",
+            "reason": None if live["share_quality"] else "QC status has not been shared",
+            "live": live["share_quality"],
         },
         "materials": {"available": True, "reason": None} if share_materials else copy.deepcopy(UNAVAILABLE),
-        "yield": copy.deepcopy(UNAVAILABLE),
+        "yield": {"available": True, "reason": None} if live["share_yield"] else copy.deepcopy(UNAVAILABLE),
         "delivery": {
             "available": live["share_delivery"],
             "declared_duty_responsibility": order.duty_responsibility,
@@ -326,7 +397,7 @@ def _with_live_facts(db, org_id, payloads):
     """Published orders as the customer sees them, with what the producer chose to keep up to date.
 
     Only what the publication names is worked out, and only labels, statuses, dates and amounts leave here."""
-    from app.features.contract_manufacturing.services import order_facts
+    from app.features.contract_manufacturing.services import order_batches, order_facts
     from app.features.planning.promise import dates_for_orders
 
     shared = [publication_dto(payload) for payload in payloads]  # refuses a payload it doesn't recognise
@@ -338,6 +409,7 @@ def _with_live_facts(db, org_id, payloads):
         or payload["quantities"].get("live")
         or result["materials"]["available"]
         or result["delivery"]["available"]
+        or _shares_batches(payload)
     }
     if not chosen:
         return shared
@@ -345,6 +417,8 @@ def _with_live_facts(db, org_id, payloads):
     facts = order_facts.facts_for(db, org_id, orders.values())
     dated = [orders[key] for key, (payload, _) in chosen.items() if key in orders and payload["timing"].get("live")]
     ready = dates_for_orders(db, org_id, dated) if dated else {}
+    batched = [orders[key] for key, (payload, _) in chosen.items() if key in orders and _shares_batches(payload)]
+    batches = order_batches.batches_for(db, org_id, batched) if batched else {}
     for order_id, (payload, result) in chosen.items():
         found = facts.get(order_id)
         if found is None:
@@ -365,6 +439,8 @@ def _with_live_facts(db, org_id, payloads):
                 if items
                 else "Nothing has left yet",
             )
+        if order_id in batches:
+            _batches_now(result, payload, batches[order_id])
     return shared
 
 
@@ -412,7 +488,7 @@ def publication_dto(payload):
             ("product_name", "ordered", "unit", "in_production", "finished", "dispatched", "still_to_come"),
         ),
         ("batches", "items", ("batch_id", "batch_name", "bottling_date")),
-        ("documents", "items", ("id", "title", "content_type", "sha256")),
+        ("documents", "items", ("id", "title", "content_type", "sha256", "lab_batch")),
     ):
         items = payload.get(section, {}).get(container, [])
         if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
@@ -420,7 +496,9 @@ def publication_dto(payload):
         result[section][container] = [{key: copy.deepcopy(item.get(key)) for key in keys} for item in items]
     result["progress"]["live_milestones"] = []  # filled in by _with_live_facts
     result["materials"]["items"] = []
-    result["delivery"]["items"] = []
+    for section in ("delivery", "quality", "yield"):
+        result[section]["items"] = []
+    result["batches"]["trace"] = []
     # Pending approval/message integrations cannot expose arbitrary internal threads.
     result["waiting_on_you"].update(approvals=[], messages=[])
     return result

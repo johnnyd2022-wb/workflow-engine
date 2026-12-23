@@ -8,12 +8,13 @@ from flask_limiter.util import get_remote_address
 
 from app.api.routes.auth_routes import limiter
 from app.core.db import db_session
+from app.core.db.models.execution import ExecutionStatus
 from app.core.security.permissions import requires_auth
 from app.features.contract_manufacturing.models.portal import PortalDocument, PortalInvite, PortalPublication
 from app.features.contract_manufacturing.routes.orders import bp, handled, service
 from app.features.contract_manufacturing.routes.request_payloads import PortalDocumentForm, read_contract_body
 from app.features.contract_manufacturing.services import order_facts
-from app.features.contract_manufacturing.services.orders import OrderError
+from app.features.contract_manufacturing.services.orders import OrderError, batch_view
 from app.features.contract_manufacturing.services.portal_approvals import (
     request_approval,
     staff_approvals,
@@ -68,6 +69,7 @@ def portal_sharing_page(order_id):
         live_milestones=_live_choices(order, publication) if _can_record() else [],
         share_materials=bool(publication and (publication.payload.get("materials") or {}).get("available")),
         live_facts=_live_facts(publication),
+        lab_batches=_lab_batches(order),
         customer_supplies=_customer_supplies(order),
         approval_requests=staff_approvals(db_session(), UUID(g.org_id), order.id) if _can_record() else [],
         messages=messages_for_order(db_session(), UUID(g.org_id), order.customer_id, order.id) if _can_record() else [],
@@ -87,7 +89,19 @@ def _live_facts(publication):
         "live_ready_dates": bool((payload.get("timing") or {}).get("live")),
         "share_quantities": bool((payload.get("quantities") or {}).get("live")),
         "share_delivery": bool((payload.get("delivery") or {}).get("available")),
+        "share_quality": bool((payload.get("quality") or {}).get("live")),
+        "share_yield": bool((payload.get("yield") or {}).get("available")),
+        "share_trace": bool((payload.get("batches") or {}).get("share_trace")),
     }
+
+
+def _lab_batches(order):
+    return [
+        {"id": str(link.execution_id), "text": batch_view(link.execution)["text"]}
+        for line in order.lines
+        for link in line.batches
+        if link.execution.status != ExecutionStatus.CANCELLED
+    ]
 
 
 def _customer_supplies(order):
