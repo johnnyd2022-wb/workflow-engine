@@ -369,6 +369,125 @@ def test_reconciliation_ties_opening_removals_and_losses_to_the_count(st):
     assert rec["since"] == (TODAY - timedelta(days=40)).isoformat()
 
 
+RECON = ("opening", "produced_and_in", "removed", "losses", "expected", "counted", "variance", "explained")
+
+
+def _recon(client, body):
+    (gin,) = client.get(f"/api/core/stocktakes/{body['id']}/reconciliation").get_json()["products"]
+    return tuple(gin[key] for key in RECON)
+
+
+def _explain(client, body, *reasons):
+    url = f"/api/core/stocktakes/{body['id']}/lines/{_line(body, 'VAT44')['id']}/resolve"
+    resp = client.post(url, json={"reasons": list(reasons)})
+    assert resp.status_code == 200, resp.get_json()
+
+
+def _counted_before(st, days):
+    """An opening count of 50, finished ``days`` ago."""
+    lot = st["lot"]("VAT44", 50)
+    first = _count(st["client"], _start(st["client"]), {(MAIN, "VAT44"): "50"})
+    assert st["client"].post(f"/api/core/stocktakes/{first['id']}/complete").status_code == 200
+    _backdate(st, first, days)
+    return lot
+
+
+def _backdate(st, body, days):
+    st["db"].query(Stocktake).filter(Stocktake.id == body["id"]).update({"counted_on": TODAY - timedelta(days=days)})
+    st["db"].commit()
+
+
+@pytest.mark.parametrize("resolved_days_later", [0, 5])
+def test_what_a_count_wrote_off_is_not_shown_again_as_removed_or_made(st, resolved_days_later):
+    """50 counted, 12 sold, then 6 short: 2 taken and not recorded, 1 lost, 1 broken, 2 in the car. All 6 are the
+    difference, whether they are explained on the count day or later, here and in the next count."""
+    db, client = st["db"], st["client"]
+    lot = _counted_before(st, 40)
+    st["sell"](lot, "12", TODAY - timedelta(days=20))
+    _set_qty(db, lot.id, "38")
+
+    second = _count(client, _start(client), {(MAIN, "VAT44"): "32"})
+    _backdate(st, second, resolved_days_later)
+    before = _recon(client, second)
+    assert before == ("50", "0", "12", "0", "38", "32", "-6", "0")
+    _explain(
+        client,
+        second,
+        {"reason": "removed_unrecorded", "quantity": "2"},
+        {"reason": "unexplained_loss", "quantity": "1"},
+        {"reason": "broken", "quantity": "1"},
+        {"reason": "found_elsewhere", "quantity": "2", "location_id": str(st["car"].id)},
+    )
+    assert _recon(client, second) == (*before[:-1], "-6")
+    assert client.post(f"/api/core/stocktakes/{second['id']}/complete").status_code == 200
+
+    if not resolved_days_later:
+        _backdate(st, second, 1)  # so the count below is the next one, with those records still outside it
+    third = _count(client, _start(client), {(MAIN, "VAT44"): "32"})
+    assert _recon(client, third) == ("32", "0", "0", "0", "32", "32", "0", "0")
+
+
+def test_stock_a_count_brought_back_is_not_also_shown_as_a_return(st):
+    client = st["client"]
+    lot = _counted_before(st, 40)
+    st["repo"].move_lot(st["org"].id, lot.id, "6", st["car"].id, TODAY - timedelta(days=20))
+    second = _count(client, _start(client), {(MAIN, "VAT44"): "48", ("Sam's car", "VAT44"): "6"})
+    _backdate(st, second, 5)
+    _explain(
+        client,
+        second,
+        {"reason": "returned", "quantity": "3", "location_id": str(st["car"].id)},
+        {"reason": "under_recorded", "quantity": "1"},
+    )
+    assert _recon(client, second) == ("50", "0", "6", "0", "44", "48", "4", "4")
+    assert client.post(f"/api/core/stocktakes/{second['id']}/complete").status_code == 200
+    third = _count(client, _start(client), {(MAIN, "VAT44"): "48"})
+    assert _recon(client, third) == ("48", "0", "0", "0", "48", "48", "0", "0")
+
+
+@pytest.mark.parametrize("reason", ["broken", "removed_unrecorded"])
+def test_a_recount_after_part_was_explained_still_shows_the_whole_difference(st, reason):
+    """The recount compares with stock as it stands after that part, so the part is put back."""
+    client = st["client"]
+    _counted_before(st, 40)
+    second = _count(client, _start(client), {(MAIN, "VAT44"): "45"})
+    _explain(client, second, {"reason": reason, "quantity": "3"}, {"reason": "investigating", "quantity": "2"})
+    assert _recon(client, second) == ("50", "0", "0", "0", "50", "45", "-5", "-3")
+    second = _count(client, second, {(MAIN, "VAT44"): "45"})
+    assert _line(second, "VAT44")["expected"] == "47"
+    assert _recon(client, second) == ("50", "0", "0", "0", "50", "45", "-5", "-3")
+
+
+def test_a_sale_that_matches_a_write_off_is_still_a_removal(st):
+    """Told apart by record: same lot, day and quantity as the write-off, but a real removal."""
+    db, client = st["db"], st["client"]
+    lot = _counted_before(st, 40)
+    st["sell"](lot, "2", TODAY)
+    _set_qty(db, lot.id, "48")
+    second = _count(client, _start(client), {(MAIN, "VAT44"): "46"})
+    _explain(client, second, {"reason": "removed_unrecorded", "quantity": "2"})
+    assert _recon(client, second) == ("50", "0", "2", "0", "48", "46", "-2", "-2")
+
+
+def test_another_open_counts_write_off_did_leave_and_older_reasons_stay_as_they_were(st):
+    """A visit count wrote off 2 before this one started, so this expected figure is lower by 2 and only
+    "removed" says why. A reason from before records were kept can't be told apart, so it still shows as removed."""
+    db, client = st["db"], st["client"]
+    _counted_before(st, 40)
+    visit = _count(client, _start(client, "customs_visit"), {(MAIN, "VAT44"): "48"})
+    _backdate(st, visit, 10)
+    _explain(client, visit, {"reason": "removed_unrecorded", "quantity": "2"})
+    second = _count(client, _start(client), {(MAIN, "VAT44"): "47"})
+    _explain(client, second, {"reason": "unexplained_loss", "quantity": "1"})
+    assert _recon(client, second) == ("50", "0", "2", "0", "48", "47", "-1", "-1")
+
+    db.query(StocktakeResolution).filter(StocktakeResolution.reason == "unexplained_loss").filter(
+        StocktakeResolution.org_id == st["org"].id
+    ).update({"stock_records": None})
+    db.commit()
+    assert _recon(client, second)[1:3] == ("1", "3")
+
+
 def test_other_tenants_cannot_see_or_touch_a_stocktake(st, db, flask_app):  # noqa: F811
     from tests.test_compliant_routes import _admin_client
 
@@ -464,11 +583,12 @@ def test_a_persons_place_with_the_system_name_never_receives_write_offs(st):
         lot = db.query(InventoryItem).filter(InventoryItem.location_id == place.id).one()
         assert lot.quantity == Decimal(qty)
 
-    # Both write-offs left the licensed area: dutiable removals on the entry and in the reconciliation.
+    # Both write-offs left the licensed area: dutiable removals on the entry. In the reconciliation they are the
+    # difference this count explained, not removals its expected figure already allowed for.
     d = excise.draft(db, org.id, TODAY.replace(day=1), "monthly", today=TODAY)
     assert d["lines"][0]["units"] == "5"
     (gin,) = client.get(f"/api/core/stocktakes/{body['id']}/reconciliation").get_json()["products"]
-    assert gin["removed"] == "5"
+    assert (gin["removed"], gin["variance"], gin["explained"]) == ("0", "-5", "-5")
 
     # Pickers tell the two "Unaccounted loss" places apart and offer the person's, never the system's.
     out = resp.get_json()

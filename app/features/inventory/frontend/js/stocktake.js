@@ -75,6 +75,9 @@
     var canManage = root.dataset.canManage === '1';
     var current = null;
     var counting = null;
+    var openCounts = [];
+    // Which site to count; no control, and no site sent, while multiple sites are off.
+    var sitePick = window.BizeSite.mount($('[data-st-site]'), { label: 'Count at', onChange: offerCount });
     var labels = {};
     var filter = 'all';
 
@@ -106,39 +109,69 @@
       $('[data-st-recon-view]').hidden = show;
     }
 
+    // " at Bond store", or nothing when there is only one place to be.
+    function atSite(name) { return name ? ' at ' + name : ''; }
+
     // --- home -----------------------------------------------------------------------------
+    // The open count at the chosen site is the thing to get back to. Another site's count doesn't
+    // stop this one: each site is counted on its own.
+    function offerCount() {
+      var site = sitePick.value();
+      counting = openCounts.find(function (st) { return !site || !st.site_id || st.site_id === site; }) || null;
+      $('[data-st-continue]').hidden = !counting;
+      // A second scheduled count while one is open would count the same stock twice; finish
+      // the open one first. An inspector's visit can still start its own count.
+      $('[data-st-start="scheduled"]').hidden = Boolean(counting);
+      $('[data-st-start="scheduled"]').classList.add('workspace-button--primary', 'st-primary');
+    }
+
+    function renderSchedule(s, every) {
+      var sites = s.sites || [];
+      var several = sites.length > 1;
+      var text = 'Count every ' + every + (several ? ' at each site.' : '. ');
+      if (!several) {
+        text += s.last_completed_on ? 'Last finished ' + fmtDate(s.last_completed_on) + '. ' : 'No stocktake finished yet. ';
+        if (s.next_due) text += (s.overdue ? 'Overdue since ' : 'Next due ') + fmtDate(s.next_due) + '.';
+      }
+      $('[data-st-schedule-text]').textContent = text;
+      var rows = $('[data-st-schedule-sites]');
+      rows.hidden = !several;
+      rows.replaceChildren();
+      if (!several) return;
+      sites.forEach(function (site) {
+        rows.append(el('li', { className: 'st-row-item' }, [
+          el('div', { className: 'st-row-item__main' }, [el('strong', { text: site.site }),
+            el('span', { className: 'st-row-item__meta', text: site.last_completed_on ? 'Last finished ' + fmtDate(site.last_completed_on) : 'Not counted yet' })]),
+          el('span', { className: 'st-chip' + (site.overdue ? ' st-chip--bad' : ''), text: site.next_due ? (site.overdue ? 'Overdue since ' : 'Due ') + fmtDate(site.next_due) : 'No date yet' })]));
+      });
+    }
+
     async function loadHome() {
       showHome(true);
-      var list = await api('GET', '/api/core/stocktakes');
+      var loaded = await Promise.all([api('GET', '/api/core/stocktakes'), sitePick.ready]);
+      var list = loaded[0];
       applyLabels(list.labels);
       var s = list.schedule;
       var every = { monthly: 'month', quarterly: 'quarter', six_monthly: 'six months', annual: 'year' }[s.frequency];
-      var text = 'Count every ' + every + '. ';
-      text += s.last_completed_on ? 'Last finished ' + fmtDate(s.last_completed_on) + '. ' : 'No stocktake finished yet. ';
-      if (s.next_due) text += (s.overdue ? 'Overdue since ' : 'Next due ') + fmtDate(s.next_due) + '.';
-      $('[data-st-schedule-text]').textContent = text;
+      renderSchedule(s, every);
       $('[data-st-frequency]').value = s.frequency;
       if (s.bulk_tolerance_percent !== undefined) $('[data-st-tolerance]').value = s.bulk_tolerance_percent;
       $('[data-st-schedule-form]').hidden = !canManage;
       $('[data-st-start-actions]').hidden = !canAdjust;
 
-      // The stocktake still being counted, if any, is the thing to get back to.
-      counting = list.stocktakes.find(function (st) { return st.status !== 'done'; }) || null;
-      var cont = $('[data-st-continue]');
-      cont.hidden = !counting;
-      // A second scheduled count while one is open would count the same stock twice; finish
-      // the open one first. An inspector's visit can still start its own count.
-      $('[data-st-start="scheduled"]').hidden = Boolean(counting);
-      $('[data-st-start="scheduled"]').classList.add('workspace-button--primary', 'st-primary');
+      openCounts = list.stocktakes.filter(function (st) { return st.status !== 'done'; });
+      offerCount();
 
       var due = s.next_due ? daysFrom(s.next_due) : null;
       var dueTile = $('[data-st-tile="due"]');
       setFigure('due', due === null ? 'Not set' : due < 0 ? plural(-due, 'day', 'days') + ' late' : due === 0 ? 'Today' : 'In ' + plural(due, 'day', 'days'),
-        s.next_due ? fmtDate(s.next_due) + ' · every ' + every : 'Finish a first stocktake to start the clock');
+        s.next_due ? fmtDate(s.next_due) + ((s.sites || []).length > 1 ? ' · ' + s.site : '') + ' · every ' + every : 'Finish a first stocktake to start the clock');
       dueTile.dataset.state = s.overdue ? 'bad' : due !== null && due <= 14 ? 'warn' : '';
-      setFigure('counting', counting ? fmtDate(counting.counted_on) : 'None',
-        counting ? (counting.kind === 'customs_visit' ? (labels.authority || 'Inspector') + ' visit' : 'Stocktake') + ' in progress' : 'No count open');
-      $('[data-st-tile="counting"]').dataset.state = counting ? 'warn' : '';
+      var open = openCounts[0];
+      setFigure('counting', !open ? 'None' : openCounts.length > 1 ? openCounts.length + ' counts' : fmtDate(open.counted_on),
+        !open ? 'No count open' : openCounts.length > 1 ? openCounts.map(function (st) { return st.site || fmtDate(st.counted_on); }).filter(function (name, i, all) { return all.indexOf(name) === i; }).join(', ')
+          : (open.kind === 'customs_visit' ? (labels.authority || 'Inspector') + ' visit' : 'Stocktake') + atSite(open.site) + ' in progress');
+      $('[data-st-tile="counting"]').dataset.state = open ? 'warn' : '';
       var overdueVariances = list.open_variances.filter(function (v) { return v.overdue; }).length;
       setFigure('differences', String(list.open_variances.length),
         list.open_variances.length ? (overdueVariances ? overdueVariances + ' overdue' : 'to resolve or investigate') : 'Every count explained');
@@ -154,7 +187,7 @@
           : v.status === 'investigating' ? el('span', { className: 'st-chip st-chip--warn', text: 'Investigating until ' + fmtDate(v.investigate_until) })
             : el('span', { className: 'st-chip st-chip--bad', text: 'Not resolved' });
         variances.append(el('li', { className: 'st-row-item' }, [
-          el('div', { className: 'st-row-item__main' }, [a, el('span', { className: 'st-row-item__meta', text: differenceWords(v.variance, v.unit) + (money ? ' · ' + money : '') })]),
+          el('div', { className: 'st-row-item__main' }, [a, el('span', { className: 'st-row-item__meta', text: (v.site ? v.site + ' · ' : '') + differenceWords(v.variance, v.unit) + (money ? ' · ' + money : '') })]),
           state]));
       });
       $('[data-st-variances-wrap]').hidden = !list.open_variances.length;
@@ -166,7 +199,7 @@
         var a = el('a', { href: '?id=' + st.id, text: fmtDate(st.counted_on) });
         a.addEventListener('click', function (e) { e.preventDefault(); openStocktake(st.id).catch(fail); });
         historyList.append(el('li', { className: 'st-row-item' }, [
-          el('div', { className: 'st-row-item__main' }, [a, el('span', { className: 'st-row-item__meta', text: st.kind === 'customs_visit' ? (labels.authority || 'Inspector') + ' visit' : 'Scheduled count' })]),
+          el('div', { className: 'st-row-item__main' }, [a, el('span', { className: 'st-row-item__meta', text: (st.kind === 'customs_visit' ? (labels.authority || 'Inspector') + ' visit' : 'Scheduled count') + (st.site ? ' · ' + st.site : '') })]),
           el('span', { className: 'st-chip' + (st.status === 'done' ? ' st-chip--ok' : ' st-chip--warn'), text: st.status === 'done' ? 'Finished' : 'In progress' })]));
       });
       $('[data-st-history-wrap]').hidden = !list.stocktakes.length;
@@ -230,7 +263,7 @@
 
     function renderCount() {
       var st = current;
-      $('[data-st-count-title]').textContent = (st.kind === 'customs_visit' ? (labels.authority || 'Inspector') + ' visit count, ' : 'Stocktake, ') + fmtDate(st.counted_on);
+      $('[data-st-count-title]').textContent = (st.kind === 'customs_visit' ? (labels.authority || 'Inspector') + ' visit count' : 'Stocktake') + atSite(st.site) + ', ' + fmtDate(st.counted_on);
       $('[data-st-count-summary]').textContent = lineSummary(st.summary) + (st.status === 'done' ? ' · Finished' : '');
       var wrap = $('[data-st-lines]');
       wrap.replaceChildren();
@@ -403,8 +436,10 @@
 
     async function loadRecon() {
       var rec = await api('GET', '/api/core/stocktakes/' + current.id + '/reconciliation');
+      var perSite = Boolean(rec.site_id);
+      $('[data-st-recon-sent]').hidden = !perSite;
       $('[data-st-recon-hint]').textContent = (rec.since ? 'Since the stocktake on ' + fmtDate(rec.since) : 'Since tracking began') +
-        '. Opening + produced and in − removed − losses = expected.' + (rec.labels.flows ? ' ' + rec.labels.flows + '.' : '');
+        '. Opening + produced and in − removed − ' + (perSite ? 'sent to other sites − ' : '') + 'losses = expected.' + (rec.labels.flows ? ' ' + rec.labels.flows + '.' : '');
       $('[data-st-recon-declared]').textContent = rec.labels.declared || '';
       $('[data-st-recon-declared]').hidden = !rec.labels.declared;
       var body = $('[data-st-recon-rows]');
@@ -413,7 +448,7 @@
         if (p.declared_only) {
           body.append(el('tr', {}, [
             el('td', { className: 'st-recon-product', text: p.product + (p.unmatched_output ? ' · output unknown' : '') }),
-            el('td', { className: 'st-recon-spacer', colspan: '8' }),
+            el('td', { className: 'st-recon-spacer', colspan: perSite ? '9' : '8' }),
             el('td', { className: 'st-num', 'data-label': rec.labels.declared, text: p.declared }),
           ]));
           return;
@@ -423,7 +458,7 @@
         body.append(el('tr', {}, [el('td', { className: 'st-recon-product', text: p.product }),
           el('td', { className: 'st-num', 'data-label': 'Opening', text: p.opening === null ? '—' : p.opening }),
           el('td', { className: 'st-num', 'data-label': 'Produced and in', text: p.produced_and_in === null ? '—' : p.produced_and_in }),
-          el('td', { className: 'st-num', 'data-label': 'Removed', text: p.removed }), el('td', { className: 'st-num', 'data-label': 'Losses', text: p.losses }),
+          el('td', { className: 'st-num', 'data-label': 'Removed', text: p.removed }), perSite ? el('td', { className: 'st-num', 'data-label': 'Sent to other sites', text: p.sent_to_sites }) : null, el('td', { className: 'st-num', 'data-label': 'Losses', text: p.losses }),
           el('td', { className: 'st-num', 'data-label': 'Expected', text: p.expected + ' ' + p.unit }),
           el('td', { className: 'st-num', 'data-label': 'Counted', text: p.counted === null ? '—' : p.counted }),
           el('td', { className: 'st-num', 'data-label': 'Difference', text: diff }),
@@ -437,7 +472,7 @@
       b.addEventListener('click', async function () {
         b.disabled = true;
         try {
-          var st = await api('POST', '/api/core/stocktakes', { kind: b.dataset.stStart });
+          var st = await api('POST', '/api/core/stocktakes', window.BizeSite.into({ kind: b.dataset.stStart }, sitePick));
           await openStocktake(st.id);
         } catch (err) { fail(err); } finally { b.disabled = false; }
       });

@@ -178,8 +178,9 @@
       var st = pos.stocktake || {};
       document.getElementById('customs-stocktake-frequency').value = st.frequency || 'annual';
       document.getElementById('customs-stocktake-tolerance').value = st.bulk_tolerance_percent || '0.5';
+      var at = (st.sites || []).length > 1 ? ' at ' + st.site : '';
       page.querySelector('[data-stocktake-next]').textContent = st.next_due
-        ? (st.overdue ? 'The stocktake was due ' + fmtDate(st.next_due) + '.' : 'Next stocktake due ' + fmtDate(st.next_due) + '.') + (st.last_completed_on ? ' Last counted ' + fmtDate(st.last_completed_on) + '.' : '')
+        ? (st.overdue ? 'The stocktake' + at + ' was due ' + fmtDate(st.next_due) + '.' : 'Next stocktake due ' + fmtDate(st.next_due) + at + '.') + (st.last_completed_on ? ' Last counted ' + fmtDate(st.last_completed_on) + '.' : '')
         : 'No stocktake yet: the first one sets the schedule.';
     }
 

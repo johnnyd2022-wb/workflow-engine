@@ -94,7 +94,8 @@ elif command == "docker":
             rc = int(scenario == ("mcp_health" if any("/healthz" in x for x in a) else "candidate_health"))
     elif op == "run":
         if "--rm" in a:
-            rc = int(scenario == "migration")
+            # role_apply / role_check: that step of the admin site's database login fails.
+            rc = int(scenario == "migration" or (scenario.startswith("role_") and a[-2:] == ["admin-db-role", scenario[5:]]))
         else:
             name = a[a.index("--name") + 1]
             if name in s["containers"]:
@@ -452,10 +453,11 @@ def admin(tmp_path):
         "DEPLOY_STATE": str(state),
         "DEPLOY_APP": "workflow-engine-admin-test",
         "POSTGRES_PASSWORD_TEST": "fixture-only",
+        "ADMIN_DB_PASSWORD_TEST": "own-login-secret",
     }
 
-    def run():
-        state.write_text(json.dumps({"calls": [], "containers": {}, "scenario": "ok"}))
+    def run(scenario="ok", containers=None):
+        state.write_text(json.dumps({"calls": [], "containers": containers or {}, "scenario": scenario}))
         result = subprocess.run(
             ["bash", str(repo / "scripts/run_admin.sh"), "test"], env=env, capture_output=True, text=True, timeout=30
         )
@@ -480,6 +482,44 @@ def test_admin_site_builds_from_the_commit_without_untracked_files(admin):
     assert state["build_snapshot_clean"]
     assert not Path(state["build_context"]).exists()
     assert (repo / "untracked").exists()
+
+
+def test_admin_site_sets_up_and_checks_its_database_login_before_it_is_replaced(admin):
+    _, run = admin
+    result, state = run()
+    assert result.returncode == 0, result.stderr
+    calls = [c for c in state["calls"] if c[0] == "docker"]
+    apply = next(i for i, c in enumerate(calls) if c[-2:] == ["admin-db-role", "apply"])
+    check = next(i for i, c in enumerate(calls) if c[-2:] == ["admin-db-role", "check"])
+    replacing = next(i for i, c in enumerate(calls) if c[1] == "ps")  # looking for the old site, to stop it
+    start = next(i for i, c in enumerate(calls) if c[1] == "run" and "--name" in c)
+    assert apply < check < replacing < start
+    # Only the set-up step holds both passwords; the check and the site sign in as the site's own role.
+    assert "ADMIN_DB_PASSWORD" in calls[apply] and "BIZE_DB_USER" not in calls[apply]
+    for call in (calls[check], calls[start]):
+        assert "BIZE_DB_USER" in call and "ADMIN_DB_PASSWORD" not in call
+    # By name, never by value: not in a command line, and not in what the deploy prints.
+    assert not any("PASSWORD=" in part or "own-login-secret" in part for call in state["calls"] for part in call)
+    assert "own-login-secret" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("step", ["role_apply", "role_check"])
+def test_a_failed_database_login_leaves_the_running_admin_site_alone(admin, step):
+    """A wrong or missing role must never lock staff out of the site that works."""
+    _, run = admin
+    result, state = run(step, {"workflow-engine-admin-test": {"running": True, "image": "old"}})
+    assert result.returncode != 0 and "was not replaced" in result.stderr
+    assert state["containers"] == {"workflow-engine-admin-test": {"running": True, "image": "old"}}
+    assert not any(c[:2] in (["docker", "stop"], ["docker", "rm"]) for c in state["calls"])
+    # Only the check runs after the password was changed, so only it has to say how to undo that.
+    assert ("Put the old password back in KeePassXC" in result.stderr) == (step == "role_check")
+
+
+def test_admin_site_without_its_database_password_stops_before_docker(admin):
+    _, run = admin
+    result, state = run("secrets")
+    assert result.returncode != 0
+    assert not any(c[0] == "docker" for c in state["calls"])
 
 
 def test_s4_valkey_is_up_before_the_app_and_the_app_gets_its_password_by_name(deploy):

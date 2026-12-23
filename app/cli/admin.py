@@ -8,6 +8,7 @@ from uuid import UUID
 
 import click
 
+from app.admin_site import access_log
 from app.admin_site import operations as ops
 from app.admin_site.identities import revoke_staff_access
 from app.core.db import db_session
@@ -553,6 +554,31 @@ def org_history(org_id, user_id, limit):
     except ops.AdminOperationError as e:
         click.echo(f"❌ {e}", err=True)
         raise SystemExit(1) from e
+    finally:
+        db.close()
+
+
+@click.command(name="admin-access-log")
+@click.option("--days", default=30, show_default=True, type=click.IntRange(1, 3650))
+@click.option("--email", default=None, help="Only this address")
+@click.option("--refused", is_flag=True, help="Only refused sign-ins")
+@click.option("--limit", default=200, show_default=True, type=click.IntRange(1, 5000))
+def admin_access_log(days, email, refused, limit):
+    """Who signed in to the staff admin site, who was refused and why, newest first."""
+    db = db_session()
+    try:
+        rows = access_log.recent(db, days=days, email=email, refused_only=refused, limit=limit)
+        click.echo(f"{len(rows)} entries in the last {days} days (local time)")
+        for row in rows:
+            what = row.event.replace("_", " ") + (f" with {row.method}" if row.method else "")
+            why = f": {access_log.REASONS.get(row.reason, row.reason)}" if row.reason else ""
+            times = f" ({row.attempts} times since {row.at.astimezone():%H:%M})" if row.attempts > 1 else ""
+            who = row.email or "someone not identified"
+            click.echo(
+                f"  {row.last_at.astimezone():%Y-%m-%d %H:%M}  {who}  {what}{why}{times}  {row.ip or ''}".rstrip()
+            )
+        if len(rows) == limit:
+            click.echo(f"Showing the newest {limit}; use --limit for more.")
     finally:
         db.close()
 

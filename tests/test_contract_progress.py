@@ -11,6 +11,7 @@ from sqlalchemy import delete
 from app.core.db.models.execution_step import ExecutionStep, ExecutionStepStatus
 from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.lot_hold import LotHold
+from app.core.db.models.site_transfer import SiteStockTransfer
 from app.features.contract_manufacturing.models import (
     ContractDispatch,
     ContractDispatchLine,
@@ -46,16 +47,13 @@ def contract(owned, db):  # noqa: F811
         limiter.enabled = was_enabled
     db.rollback()
     ids = [org.id for org in owned["orgs"]]
-    for model in (
-        ContractDispatchLine,
-        ContractDispatch,
-        PortalSession,
-        PortalInvite,
-        PortalPublication,
-        PortalPrincipal,
-        LotHold,
-    ):
-        db.execute(delete(model).where(model.org_id.in_(ids)))
+    db.execute(delete(ContractDispatchLine).where(ContractDispatchLine.org_id.in_(ids)))
+    db.execute(delete(ContractDispatch).where(ContractDispatch.org_id.in_(ids)))
+    db.execute(delete(PortalSession).where(PortalSession.org_id.in_(ids)))
+    db.execute(delete(PortalInvite).where(PortalInvite.org_id.in_(ids)))
+    db.execute(delete(PortalPublication).where(PortalPublication.org_id.in_(ids)))
+    db.execute(delete(PortalPrincipal).where(PortalPrincipal.org_id.in_(ids)))
+    db.execute(delete(LotHold).where(LotHold.org_id.in_(ids)))
     db.commit()
 
 
@@ -202,10 +200,8 @@ def test_materials_add_up_and_belong_to_one_customer(contract, db):
     }
 
 
-def test_materials_on_the_way_between_sites_are_still_theirs(contract, db, monkeypatch):
-    w = contract
-    execution, _ = batch(db, w)
-    item, client = lot(db, w, receipt(w)), w["clients"][0]
+def _send_to_another_site(db, w, monkeypatch, item, quantity):
+    client = w["clients"][0]
     grant_multi_site(db, item.org_id)
     assert client.put("/api/core/sites/settings", json={"enabled": True}).status_code == 200
     remote = client.post("/api/core/sites", json={"name": "Remote", "kind": "warehouse"}).get_json()
@@ -216,7 +212,7 @@ def test_materials_on_the_way_between_sites_are_still_theirs(contract, db, monke
         json={
             "source_item_id": str(item.id),
             "destination_site_id": remote["id"],
-            "quantity": "6",
+            "quantity": quantity,
             "carrier": "Van",
             "consignment_reference": "Docket",
             "occurred_on": str(date.today()),
@@ -224,18 +220,70 @@ def test_materials_on_the_way_between_sites_are_still_theirs(contract, db, monke
         headers={"Idempotency-Key": str(uuid4())},
     )
     assert sent.status_code == 201, sent.get_json()
+    return sent.get_json()["transfer"]["id"]
+
+
+def _arrive(w, transfer_id, quantity):
+    arrived = w["clients"][0].post(
+        f"/api/core/site-transfers/{transfer_id}/receipts",
+        json={"quantity": quantity},
+        headers={"Idempotency-Key": str(uuid4())},
+    )
+    assert arrived.status_code == 201, arrived.get_json()
+
+
+def test_finished_stock_on_the_way_between_sites_is_neither_lost_nor_dispatched(contract, db, monkeypatch):
+    w = contract
+    execution, step = batch(db, w)
+    complete(w["clients"][0], execution, step, lot(db, w, receipt(w)))
+    order_id, item = _order_of(db, w, execution), _made(db, w, execution)
+    org_id, lot_id = item.org_id, item.id
+    transfer = _send_to_another_site(db, w, monkeypatch, item, "1.5")
+    _dispatch(w, order_id, db.get(InventoryItem, lot_id), "0.5")
+
+    def now():
+        facts = _facts(db, w, order_id)
+        (line_id,) = facts.lines
+        return facts.statuses["dispatched"], order_facts.quantities_dto(facts, line_id)["finished"]
+
+    assert db.query(InventoryItem.quantity).filter_by(org_id=org_id, id=lot_id).scalar() == 0
+    assert now() == ("in_progress", "2")
+    _arrive(w, transfer, "0.5")  # counted once: some at the other site, the rest still on the way
+    assert now() == ("in_progress", "2")
+    db.query(SiteStockTransfer).filter_by(org_id=org_id).update({"loss_quantity": 1})
+    db.commit()
+    assert now() == ("in_progress", "1")
+    there = db.query(InventoryItem).filter_by(org_id=org_id, source_execution_id=execution.id)
+    _dispatch(w, order_id, there.filter(InventoryItem.quantity > 0).one(), "0.5")
+    assert now() == ("completed", "1")
+
+
+def test_a_lot_still_resting_on_the_way_between_sites_is_not_ready(contract, db, monkeypatch):
+    w = contract
+    execution, step = batch(db, w)
+    complete(w["clients"][0], execution, step, lot(db, w, receipt(w)))
+    _send_to_another_site(db, w, monkeypatch, _made(db, w, execution), "2")
+    order_id = _order_of(db, w, execution)
+    assert _facts(db, w, order_id).statuses["ready"] == "completed"
+    tomorrow = datetime.now(UTC) + timedelta(days=1)
+    monkeypatch.setattr(
+        order_facts.stock_availability, "ready_dates", lambda db, org, items: {i.id: (tomorrow, True) for i in items}
+    )
+    assert _facts(db, w, order_id).statuses["ready"] == "pending"
+
+
+def test_materials_on_the_way_between_sites_are_still_theirs(contract, db, monkeypatch):
+    w = contract
+    execution, _ = batch(db, w)
+    item = lot(db, w, receipt(w))
+    transfer = _send_to_another_site(db, w, monkeypatch, item, "6")
 
     def totals():
         (row,) = order_facts.materials_dto(_facts(db, w, _order_of(db, w, execution)))
         return row["left"], row["lost"], row["used_elsewhere"]
 
     assert totals() == ("10", "0", "0")
-    arrived = client.post(
-        f"/api/core/site-transfers/{sent.get_json()['transfer']['id']}/receipts",
-        json={"quantity": "2"},
-        headers={"Idempotency-Key": str(uuid4())},
-    )
-    assert arrived.status_code == 201, arrived.get_json()
+    _arrive(w, transfer, "2")
     assert totals() == ("10", "0", "0")
 
 

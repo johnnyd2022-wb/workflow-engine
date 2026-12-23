@@ -25,6 +25,7 @@ class StockFlow:
     item: Any
     quantity: Decimal
     direction: str
+    record: str | None = None  # the row it came from, "kind:id", so Core never counts it twice
 
 
 class StockMeasureProvider(Protocol):
@@ -34,9 +35,13 @@ class StockMeasureProvider(Protocol):
 
     def measure(self, session: Session, org_id: UUID, pairs: list, on: date) -> list[dict]: ...
 
-    def flows(self, session: Session, org_id: UUID, start: date, end: date) -> list[StockFlow]: ...
+    def flows(
+        self, session: Session, org_id: UUID, start: date, end: date, site_id: UUID | None = None
+    ) -> list[StockFlow]: ...
 
-    def declared(self, session: Session, org_id: UUID, start: date | None, end: date) -> list[dict]: ...
+    def declared(
+        self, session: Session, org_id: UUID, start: date | None, end: date, site_id: UUID | None = None
+    ) -> list[dict]: ...
 
     def declared_periods(self, session: Session, org_id: UUID, limit: int) -> list[dict]: ...
 
@@ -69,15 +74,18 @@ def measure(session: Session, org_id: UUID, pairs: list, on: date) -> list[dict]
     return provider.measure(session, org_id, pairs, on)
 
 
-def flows(session: Session, org_id: UUID, start: date, end: date) -> list[StockFlow] | None:
-    """Regulated movements in [start, end), or None when no module tracks them."""
+def flows(
+    session: Session, org_id: UUID, start: date, end: date, site_id: UUID | None = None
+) -> list[StockFlow] | None:
+    """Regulated movements in [start, end), or None when no module tracks them. With ``site_id``,
+    only those of stock at that site."""
     provider = provider_for(session, org_id)
-    return provider.flows(session, org_id, start, end) if provider else None
+    return provider.flows(session, org_id, start, end, site_id) if provider else None
 
 
-def declared(session: Session, org_id: UUID, start: date | None, end: date) -> list[dict]:
+def declared(session: Session, org_id: UUID, start: date | None, end: date, site_id: UUID | None = None) -> list[dict]:
     provider = provider_for(session, org_id)
-    return provider.declared(session, org_id, start, end) if provider else []
+    return provider.declared(session, org_id, start, end, site_id) if provider else []
 
 
 def declared_periods(session: Session, org_id: UUID, limit: int = 24) -> list[dict]:

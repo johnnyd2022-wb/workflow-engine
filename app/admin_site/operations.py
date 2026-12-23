@@ -282,10 +282,37 @@ def rename_organisation(db: Session, org_id, name: str, *, actor: str) -> Organi
     return org
 
 
+def _billed_invoices(db: Session, org_id, issuer) -> list:
+    """``billing.list_invoices``, read through the view: the site may not read ``xero_invoices`` (db_role.py)."""
+    from app.features.billing import service as billing
+
+    today = billing.nz_today()
+    rows = db.execute(
+        text("SELECT * FROM admin_billing_invoices WHERE billed_org_id = :org_id AND issuer_org_id = :issuer"),
+        {"org_id": org_id, "issuer": issuer},
+    ).all()
+    invoices = [
+        billing.Invoice(
+            id=row.id,
+            number=row.invoice_number or "Invoice",
+            issued_on=row.date,
+            due_on=row.due_date,
+            total=Decimal(row.total or 0),
+            amount_due=Decimal(row.amount_due or 0),
+            currency=(row.currency_code or "NZD").upper(),
+            status=billing._status(row, today),
+        )
+        for row in rows
+    ]
+    overdue = sorted((i for i in invoices if i.status == "overdue"), key=lambda i: (i.due_on, i.number))
+    rest = [i for i in invoices if i.status != "overdue"]
+    return overdue + sorted(rest, key=lambda i: (i.issued_on or date.min, i.number), reverse=True)
+
+
 def billing_view(db: Session, org_id) -> dict:
     """The organisation's plan and Biz-E's invoices to it, and whether invoices can be made at all."""
     from app.features.billing import service as billing
-    from app.features.crm.services.bize_invoices import BizeInvoiceService
+    from app.features.crm.models.sales_invoice import SalesInvoiceSettings
     from app.ui.legal import PLANS
 
     org = get_organisation(db, org_id)
@@ -293,7 +320,16 @@ def billing_view(db: Session, org_id) -> dict:
     ready = False
     if issuer is not None:
         with tenant_scope(issuer):
-            details = BizeInvoiceService(db).settings(issuer)
+            # These columns only: the site's database role may read no others (db_role.py).
+            details = (
+                db.query(
+                    SalesInvoiceSettings.legal_name,
+                    SalesInvoiceSettings.gst_registered,
+                    SalesInvoiceSettings.gst_number,
+                )
+                .filter(SalesInvoiceSettings.org_id == issuer)
+                .one_or_none()
+            )
         ready = bool(
             details
             and (details.legal_name or "").strip()
@@ -312,7 +348,7 @@ def billing_view(db: Session, org_id) -> dict:
             and row.next_invoice_on < billing.nz_today()
         ),
         "plans": PLANS,
-        "invoices": billing.list_invoices(db, org.id),
+        "invoices": _billed_invoices(db, org.id, issuer),
         "is_issuer": issuer == org.id,
         "configured": issuer is not None,
         "ready": ready,

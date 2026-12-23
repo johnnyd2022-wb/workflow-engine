@@ -39,14 +39,33 @@ class NZAlcoholStockMeasures:
             out.append({"measure": m["lal"], "cost": m["duty"], "detail": detail})
         return out
 
-    def flows(self, session: Session, org_id: UUID, start: date, end: date) -> list[StockFlow]:
+    def flows(
+        self, session: Session, org_id: UUID, start: date, end: date, site_id: UUID | None = None
+    ) -> list[StockFlow]:
+        if site_id is None:
+            removals = excise.removals_between(session, org_id, start, end)
+        else:
+            # Each removal is on one licence's entry, so going licence by licence lists it once.
+            removals = [
+                r
+                for licence in excise.cca_licences(session, org_id, start, end)
+                for r in excise.removals_between(session, org_id, start, end, licence.id)
+                if r.item.site_id == site_id
+            ]
         return [
-            StockFlow(item=r.item, quantity=Decimal(r.quantity), direction="in" if r.kind == "returned" else "out")
-            for r in excise.removals_between(session, org_id, start, end)
+            StockFlow(
+                item=r.item,
+                quantity=Decimal(r.quantity),
+                direction="in" if r.kind == "returned" else "out",
+                record=r.record,
+            )
+            for r in removals
         ]
 
-    def declared(self, session: Session, org_id: UUID, start: date | None, end: date) -> list[dict]:
-        return excise.lodged_between(session, org_id, start, end)
+    def declared(
+        self, session: Session, org_id: UUID, start: date | None, end: date, site_id: UUID | None = None
+    ) -> list[dict]:
+        return excise.lodged_between(session, org_id, start, end, site_id)
 
     def declared_periods(self, session: Session, org_id: UUID, limit: int) -> list[dict]:
         rows = (

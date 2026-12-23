@@ -55,6 +55,12 @@ due date along the workflow's step timings. A contract customer's order is met o
 customer's stock. Each batch keeps a snapshot of its quantity, timing and workflow version, so a
 later settings change doesn't alter it.
 
+With several sites, **Choose for me** plans it at the main site if that site can make it, else at the
+first site that can. For NZ alcohol that means a food registration covering manufacturing that day and,
+for a product with a Customs profile, a Customs manufacturing licence, once you've recorded one against a
+site. A site you pick yourself is refused only when it can't make the product and another site can. If no
+site can, it's planned anyway and the card says what's missing. Stock is still counted at one site at a time.
+
 The board shows batches by day, week or month. You can change priority, pin or move a date, or
 cancel a batch. Started batches can't be changed.
 

@@ -166,6 +166,7 @@
       body.append(node('p', batch.theoretical_ready_date ? 'Timing estimate ' + batch.theoretical_ready_date : 'Ready date unknown'));
       body.append(node('p', batch.forecast_ready_date ? 'Forecast ready ' + batch.forecast_ready_date : 'Delivery estimate pending checks'));
       if (checks(batch).length) { const list = node('ul', undefined, 'board-batch__blockers'); checks(batch).forEach(reason => list.append(node('li', reason))); body.append(list); }
+      if (batch.snapshot.site_reason) body.append(node('p', batch.snapshot.site_reason));
       if (batch.snapshot.timing_reason) body.append(node('p', batch.snapshot.timing_reason));
       const material = materialAssessment?.batches.find(row => row.batch_id === batch.id);
       if (material) {
@@ -453,10 +454,10 @@
         select.replaceChildren();
         demands.demands.filter(row => row.status === 'open').forEach(row => option(select, row.id, row.reference + ' · ' + amount(row.quantity) + ' ' + row.unit));
         if (demands.demands.some(row => row.id === selectedDemand && row.status === 'open')) select.value = selectedDemand;
-        planForm.elements.site.replaceChildren(); option(planForm.elements.site, '', 'Main site'); catalog.sites.forEach(site => option(planForm.elements.site, site.id, site.name));
+        planForm.elements.site.replaceChildren(); option(planForm.elements.site, '', 'Choose for me'); catalog.sites.forEach(site => option(planForm.elements.site, site.id, site.name));
         if (catalog.sites.some(site => site.id === selectedSite)) planForm.elements.site.value = selectedSite;
         // One site has nothing to choose between.
-        root.querySelector('[data-plan-site-field]').hidden = planForm.elements.site.options.length < 2;
+        root.querySelector('[data-plan-site-field]').hidden = catalog.sites.length < 2;
       }
     }
     function show() { error.hidden = true; loadBoard().catch(fail); }
@@ -508,8 +509,8 @@
     }
     if (planForm) planForm.addEventListener('submit', async function (event) {
       event.preventDefault(); const button = planForm.querySelector('button'); button.disabled = true; error.hidden = true;
-      const body = {}; if (planForm.elements.site.value) body.site_id = planForm.elements.site.value;
-      try { const result = await api('/api/core/planner/demands/' + planForm.elements.demand.value + '/plan', body); if (result.batches.length) rangeForm.elements.date.value = result.batches[0].proposed_start_date; await loadBoard(); notice.textContent = 'Batches planned; delivery estimate pending checks'; }
+      const body = {}; if (planForm.elements.site.value) body.site_id = planForm.elements.site.value; else if (!root.querySelector('[data-plan-site-field]').hidden) body.choose_site = true;
+      try { const result = await api('/api/core/planner/demands/' + planForm.elements.demand.value + '/plan', body); if (result.batches.length) rangeForm.elements.date.value = result.batches[0].proposed_start_date; await loadBoard(); notice.textContent = (body.choose_site && result.batches.length ? 'Batches planned at ' + result.batches[0].snapshot.site_name : 'Batches planned') + '; delivery estimate pending checks'; }
       catch (exc) { fail(exc); } finally { button.disabled = false; }
     });
     root.querySelector('[data-check-materials]')?.addEventListener('click', async function (event) {

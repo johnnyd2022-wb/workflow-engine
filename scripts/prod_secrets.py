@@ -77,6 +77,15 @@ SECRETS = (
         scopes=("app", "admin"),
     ),
     Secret(
+        f"{GROUP}/ADMIN_DB_PASSWORD_PROD",
+        "ADMIN_DB_PASSWORD",
+        _random_token,
+        "Password of workflow_admin, the admin site's own database login. scripts/run_admin.sh sets it in the "
+        'database on every deploy. Changing it: docs/production-deploy.md, "The admin site\'s database login".',
+        username="workflow_admin",
+        scopes=("admin",),
+    ),
+    Secret(
         f"{GROUP}/FLASK_SECRET_KEY_PROD",
         "FLASK_SECRET_KEY",
         _random_token,

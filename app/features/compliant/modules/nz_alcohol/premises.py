@@ -151,6 +151,26 @@ def licence_for_area(db, org_id, site_id, location_id, on):
     )
 
 
+def manufacturing_sites(db, org_id, on=None) -> set:
+    """Sites with any area under a manufacturing licence: on that day, or ever when ``on`` is None."""
+    query = (
+        db.query(CustomsCoverage.site_id)
+        .join(
+            CustomsLicence,
+            (CustomsLicence.id == CustomsCoverage.licence_id) & (CustomsLicence.org_id == CustomsCoverage.org_id),
+        )
+        .filter(CustomsCoverage.org_id == org_id, CustomsLicence.kind == "lma")
+    )
+    if on is not None:
+        query = query.filter(
+            CustomsCoverage.valid_from <= on,
+            or_(CustomsCoverage.valid_until.is_(None), CustomsCoverage.valid_until >= on),
+            CustomsLicence.valid_from <= on,
+            or_(CustomsLicence.valid_until.is_(None), CustomsLicence.valid_until >= on),
+        )
+    return {row.site_id for row in query.distinct()}
+
+
 def record_dict(row):
     fields = (
         ("number", "name", "kind", "legal_entity_reference")

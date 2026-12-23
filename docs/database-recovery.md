@@ -102,6 +102,24 @@ docker run --rm -i --network none -v restored-evidence:/restore --entrypoint tar
 Always use the archive from the same pair as the dump you restore. Putting files back into
 production's own volume is an operator's decision, like any production restore.
 
+## Restoring for real, onto a new server
+
+The staff admin site signs in as its own role, `workflow_admin` (`app/admin_site/db_role.py`). A role
+belongs to the Postgres server, not to the database, so a backup holds that role's permissions but not
+the role. On a new server, a restore that includes permissions stops with
+`role "workflow_admin" does not exist`. So:
+
+1. Restore **without permissions**, as the rehearsal and `scripts/prod_backup.sh` do:
+
+   ```bash
+   pg_restore --dbname DATABASE --no-owner --no-acl --exit-on-error ARCHIVE.dump
+   ```
+
+   The customer app works from here: it connects as the owner.
+2. Deploy the admin site with `scripts/run_admin.sh`. It creates the role, sets its password from
+   KeePassXC and grants its permissions again. Do this after **any** restore, on the old server too:
+   until then the admin site has no permissions on the restored tables.
+
 ## Current evidence and remaining go-live work
 
 A rehearsal of the disposable synthetic source-to-sale scenario database was performed
