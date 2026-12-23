@@ -145,3 +145,8 @@ stale_after_minutes = 180
 rp_id = biz-e.app
 rp_name = Biz-E
 origins = https://biz-e.app
+
+[security]
+; A web request that reads a customer table with no organisation set: raise refuses it, warn logs it.
+; Production follows once test has run without tenant_filter.refused in its logs (WB GOLIVE-HARDENING).
+tenant_filter_mode = warn
