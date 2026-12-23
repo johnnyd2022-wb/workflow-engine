@@ -47,5 +47,5 @@ def serve_manifest():
         ],
     )
     response.mimetype = "application/manifest+json"
-    response.headers["Cache-Control"] = "public, max-age=3600"
+    response.headers["Cache-Control"] = "private, max-age=3600"
     return response

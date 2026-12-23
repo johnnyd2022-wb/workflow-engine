@@ -4,6 +4,7 @@
 import struct
 
 import pytest
+from flask import render_template
 
 from app.features.phone_app import home_screen
 from tests.test_compliant_routes import _admin_client, flask_app  # noqa: F401
@@ -48,3 +49,22 @@ def test_the_guide_and_its_tags_are_on_the_settings_page(db, flask_app):
         assert page.count(tag) == 1, tag
     # The test site is behind Cloudflare's sign-in, and a manifest is fetched without cookies unless told.
     assert 'crossorigin="use-credentials"' in page.split('rel="manifest"')[1].split(">")[0]
+
+
+def test_the_landing_page_can_be_installed_but_stays_inside_the_notch(flask_app):
+    with flask_app.test_request_context("/"):  # app/app.py serves it, outside the factory
+        page = render_template("landing.html")
+    assert page.count('rel="manifest"') == 1 and page.count('name="viewport"') == 1
+    assert "viewport-fit" not in page
+
+
+def test_the_manifest_leaves_the_session_alone(db, flask_app):
+    """Fetched with cookies, so it must not be stored for others, count as activity or need a live session."""
+    org, client = _admin_client(db, flask_app)
+    with client.session_transaction() as session:
+        session["last_activity_at"] = before = "2020-01-01T00:00:00+00:00"
+    response = client.get("/manifest.webmanifest")
+    assert (response.status_code, response.mimetype) == (200, "application/manifest+json")
+    assert "public" not in response.headers["Cache-Control"]
+    with client.session_transaction() as session:
+        assert session["last_activity_at"] == before

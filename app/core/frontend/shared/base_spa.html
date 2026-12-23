@@ -9,7 +9,7 @@
     } catch (e) {}
   </script>
   <meta charset="UTF-8">
-  {% include "phone_app/home_screen.html" %}
+  {% with reaches_edges = true %}{% include "phone_app/home_screen.html" %}{% endwith %}
   <meta name="csrf-token" content="{{ csrf_token() }}">
   <meta name="operational-cases-enabled" content="{{ 'true' if operational_cases_available else 'false' }}">
   <meta name="current-org-id" content="{{ g.current_org_id or '' }}">
