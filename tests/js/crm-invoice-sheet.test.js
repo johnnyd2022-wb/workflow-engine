@@ -166,7 +166,7 @@ test('approving sends what it showed, a refusal reloads the sheet, and a failed 
   await s.ask('approve');
   now = { ...DRAFT, updated_at: 'later', total: 345 };
   await s.confirmAction();
-  assert.equal(JSON.stringify(sent), JSON.stringify([{ shown: { updated_at: 'then', gst_registered: true } }]));
+  assert.equal(JSON.stringify(sent), JSON.stringify([{ shown: { updated_at: 'then', gst_registered: true, products_off: [] } }]));
   assert.deepEqual([s.confirming, s.error, s.invoice.total, s.saving], ['', 'It changed.', 345, false]);
   api.getInvoice = async () => { throw new Error('No connection'); };
   await s.ask('approve');
@@ -183,4 +183,41 @@ test('a reference Xero can’t take is said before it is dropped', async () => {
   assert.match(asked, /PO 12/);
   assert.equal(s.mode, 'edit');
   assert.deepEqual(events, []);
+});
+
+const OFF = (name, lines = 1) => ({ product_mapping_id: `id-${name}-${lines}`, name, lines });
+
+test('the approve question names each product that is turned off, and sends what it named', async () => {
+  const sent = [];
+  const cases = [
+    [[], ''],
+    [[OFF('Gin')], 'Gin is turned off, so approving takes no stock for it. To take the stock, turn it on before you approve.'],
+    [[OFF('Gin'), OFF('Rum'), OFF('Vodka')], 'Gin, Rum and Vodka are turned off, so approving takes no stock for them. To take the stock, turn them on before you approve.'],
+    [[OFF('Gin', 1), OFF('Gin', 2)], 'Gin is turned off, so approving takes no stock for it. To take the stock, turn it on before you approve.'],
+  ];
+  for (const [products_off, words] of cases) {
+    const draft = { ...DRAFT, products_off };
+    const { s } = sheet({
+      getInvoice: async () => ({ invoice: draft }), getInvoiceSettings: settings({ gst_registered: true }),
+      invoiceAction: async (id, action, body) => { sent.push(body.shown.products_off); return { invoice: { ...draft, status: 'AUTHORISED' }, matching: {} }; },
+    });
+    s.mode = 'view';
+    s.invoice = DRAFT;
+    assert.equal(s.offWarning, '');
+    await s.ask('approve');
+    assert.equal(s.offWarning, words);
+    s.settings.ready_to_approve = true;
+    await s.confirmAction();
+  }
+  assert.equal(JSON.stringify(sent), JSON.stringify(cases.map(([products]) => products.map((p) => p.product_mapping_id))));
+});
+
+test('after approving, a product that is off is not called unmatched', () => {
+  const { context } = sandbox();
+  const note = (...args) => context.invoiceStockNote(...args);
+  assert.equal(note({ unmapped: 1 }, [OFF('Gin')]), '1 line took no stock, because Gin is turned off.');
+  assert.equal(note({ unmapped: 3 }, [OFF('Gin', 2)]),
+    "2 lines took no stock, because Gin is turned off; 1 line took no stock, because it isn't matched to a product.");
+  assert.equal(note({ unmapped: 2 }), "2 lines took no stock, because they aren't matched to a product.");
+  assert.equal(note({}, [OFF('Gin')]), '');
 });

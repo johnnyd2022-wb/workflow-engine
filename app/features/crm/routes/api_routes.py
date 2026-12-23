@@ -718,6 +718,7 @@ def create_customer_invoice(contact_id: str):
 def _bize_invoice_body(invoice) -> dict:
     from app.features.crm.models.xero_contact import XeroContact
     from app.features.crm.services.crm_service import _serialise_invoice
+    from app.features.crm.services.mapping_rules import products_off
 
     session = db_session()
     name = None
@@ -727,7 +728,13 @@ def _bize_invoice_body(invoice) -> dict:
             .filter(XeroContact.org_id == invoice.org_id, XeroContact.id == invoice.contact_id)
             .scalar()
         )
-    return {"invoice": {**_serialise_invoice(invoice, with_line_items=True, db=session), "contact_name": name}}
+    return {
+        "invoice": {
+            **_serialise_invoice(invoice, with_line_items=True, db=session),
+            "contact_name": name,
+            "products_off": products_off(session, invoice),
+        }
+    }
 
 
 def _bize_invoice_call(action, status: int = 200):

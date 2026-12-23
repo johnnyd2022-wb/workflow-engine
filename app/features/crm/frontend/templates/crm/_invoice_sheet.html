@@ -41,6 +41,16 @@
               </div>
             </template>
             <template x-if="confirming !== 'approve' || readyToApprove"><p x-text="confirmText"></p></template>
+            <template x-if="offWarning && readyToApprove">
+              <div class="iv-alert iv-alert--warn" role="status" data-invoice-off-warning>
+                <span x-text="offWarning"></span>
+                {% if can('sales.manage') %}
+                <a class="crm-btn crm-btn--secondary crm-btn--sm" href="/crm/configuration#mappings">Open product mappings</a>
+                {% else %}
+                <span>Someone who manages Sales settings can turn products on.</span>
+                {% endif %}
+              </div>
+            </template>
             <label class="iv-field iv-field--short" x-show="confirming === 'mark-paid'">
               <span>Paid on</span>
               <input class="crm-form-input" type="date" x-model="paidOn">

@@ -758,6 +758,7 @@ class BizeInvoiceService:
         """Number the draft, fix its totals and take its stock, in one transaction (stored as AUTHORISED,
         the status every Sales report counts). ``shown`` is what the person was looking at when they said
         yes (``shown.py``); if any of it has changed, nothing happens."""
+        from app.features.crm.services.mapping_rules import products_off
         from app.features.crm.services.sale_overlaps import SaleOverlapService
         from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
         from app.features.crm.services.shown import require_as_shown
@@ -780,7 +781,11 @@ class BizeInvoiceService:
                 raise InvoiceConflictError("Set up invoice details first")
             require_as_shown(
                 shown,
-                {"updated_at": invoice.updated_at, "gst_registered": bool(settings.gst_registered)},
+                {
+                    "updated_at": invoice.updated_at,
+                    "gst_registered": bool(settings.gst_registered),
+                    "products_off": [row["product_mapping_id"] for row in products_off(self.db, invoice)],
+                },
                 "This invoice changed while you were looking at it, so nothing was approved. Check it, "
                 "then approve again.",
             )
