@@ -14,8 +14,11 @@ import base64
 import os
 import secrets
 import socket
+import sys
+from datetime import UTC, datetime
 
 import pytest
+from sqlalchemy import text
 
 from app.core.db import db_session
 from app.core.db.models.organisation import Organisation
@@ -148,6 +151,30 @@ def _purge_orgs_created_by_this_run():
     session = db_session()
     try:
         purge_orgs(session, created_org_ids())
+    finally:
+        session.close()
+        db_session.remove()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _purge_admin_access_events_of_this_run():
+    """Leave no staff sign-in of a test in the shared test DB, where the real test admin site's log is.
+
+    Those rows belong to no organisation, so the purge above can't see them. Test clients and in-process
+    test servers come from 127.0.0.1; the deployed site sees the tunnel's address.
+    """
+    started = datetime.now(UTC)
+    yield
+    if "app.admin_site.access_log" not in sys.modules:
+        return
+    session = db_session()
+    try:
+        if session.execute(text("SELECT to_regclass('admin_access_events')")).scalar():
+            session.execute(
+                text("DELETE FROM admin_access_events WHERE at >= :started AND (ip = '127.0.0.1' OR ip IS NULL)"),
+                {"started": started},
+            )
+            session.commit()
     finally:
         session.close()
         db_session.remove()

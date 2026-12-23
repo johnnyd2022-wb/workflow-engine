@@ -20,6 +20,7 @@ from flask import Blueprint, current_app, g, redirect, render_template, request,
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 
+from app.admin_site import access_log
 from app.admin_site.identities import GENERATION_KEY, bind_google_identity, session_generation
 from app.admin_site.settings import IDLE_MINUTES, SESSION_HOURS, AdminSettings
 from app.core.db import db_session
@@ -71,6 +72,13 @@ def permitted_email(claims: dict, admin_settings: AdminSettings) -> str | None:
     if admin_settings.require_authoritative_email and not authoritative_email(claims):
         return None
     return email.strip().lower()
+
+
+def refusal_reason(claims: dict, admin_settings: AdminSettings) -> str:
+    """Why ``permitted_email`` said no, for the access log. It decides nothing."""
+    if claims.get("email_verified") is not True:
+        return "email_not_verified"
+    return "not_google_authority" if admin_settings.permits(claims.get("email")) else "not_on_list"
 
 
 def _revoke_session() -> None:
@@ -181,6 +189,12 @@ def callback():
             # A verified identity that is not on the list: worth seeing in the logs.
             logger.warning("admin_sign_in_refused", email=str(claims.get("email"))[:255], ip=get_remote_address())
             _end_session()
+            access_log.record(
+                access_log.REFUSED,
+                method=access_log.GOOGLE,
+                email=claims.get("email"),
+                reason=refusal_reason(claims, settings()),
+            )
             return render_template("admin/sign_in.html", error=REJECTED), 403
         db = db_session()
         generation = bind_google_identity(db, email, claims["sub"])
@@ -188,12 +202,14 @@ def callback():
         _start_session(email, claims["sub"], generation)
         session["admin_google_login"] = True
         logger.info("admin_signed_in", email=email, ip=get_remote_address())
+        access_log.record(access_log.SIGNED_IN, method=access_log.GOOGLE, email=email)
         return redirect(url_for("admin.organisations"))
     except Exception as exc:
         # Provider errors can contain token/code/credentials. Never log their text.
         db_session().rollback()
         logger.warning("admin_sign_in_failed", reason=type(exc).__name__)
         _end_session()
+        access_log.record(access_log.REFUSED, method=access_log.GOOGLE, reason="not_completed")
         return render_template("admin/sign_in.html", error="Sign-in was not completed. Try again."), 400
     finally:
         for key in list(session):
@@ -203,6 +219,8 @@ def callback():
 
 @admin_auth_bp.route("/sign-out", methods=["POST"])
 def sign_out():
-    logger.info("admin_signed_out", email=session.get("admin_email"))
+    email = session.get("admin_email")
+    logger.info("admin_signed_out", email=email)
     _end_session()
+    access_log.record(access_log.SIGNED_OUT, email=email)
     return redirect(url_for("admin_auth.sign_in"))
