@@ -16,6 +16,7 @@ import pytest
 from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.user import UserRole
 from app.core.db.repositories.inventory_repo import InventoryRepository
+from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
 from app.features.crm.models.product_mapping import ProductMapping
 from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
@@ -258,12 +259,12 @@ def test_adding_replacing_or_turning_off_rules_leaves_past_sales_on_their_batche
     _sync(db, store.org_id)
     sold, stock = _allocations(db, store.org_id), [D("0"), D("18")]
     assert len(sold) == 3 and _stock(db, store) == stock
-    db.get(InventoryItem, store.lots[0].id).extra_data = {"batch_number": 1, "note": "recounted"}
-    InventoryRepository(db).create_inventory_item(
-        store.org_id, name=PRODUCT, quantity="9", unit="units", inventory_type="final_product"
-    )
-    link_product(db, store.org_id, PRODUCT)
-    db.commit()
+    # A recount finds nine more in the oldest batch.
+    with allow_inventory_quantity_write(InventoryQuantityWriteReason.REPOSITORY_ADD_QUANTITY):
+        db.get(InventoryItem, store.lots[0].id).quantity = D("9")
+        db.commit()
+    stock = _stock(db, store)
+    assert stock == [D("9"), D("18")]
 
     def unchanged(step):
         SalesTraceabilityService(db).reconcile_org(store.org_id)
