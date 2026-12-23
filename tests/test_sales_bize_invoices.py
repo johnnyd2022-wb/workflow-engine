@@ -9,18 +9,19 @@ from __future__ import annotations
 
 import importlib
 import threading
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.exc import IntegrityError
 
-from app.core.db import db_session
+from app.core.db import db_session, engine
 from app.core.db.models.entity_event import EntityEvent
 from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.inventory_movement import InventoryMovement
@@ -202,6 +203,35 @@ def test_ac1_ac2_a_biz_e_invoice_is_drafted_edited_approved_and_takes_the_oldest
     }
     assert {"crm_invoice.created", "crm_invoice.updated", "crm_invoice.approved"} <= events
     assert xero_calls == []
+
+
+def test_a_save_and_a_read_give_the_same_moment_where_the_database_is_on_nz_time(db, shop):
+    """The page compares ``updated_at`` as text. Production's database runs in NZ time: a row just saved
+    held UTC and the same row read back held NZ time, so the first Approve after Save said it had changed."""
+
+    def nz_time(connection):
+        connection.exec_driver_sql("SET LOCAL TIME ZONE 'Pacific/Auckland'")
+
+    event.listen(engine, "begin", nz_time)
+    try:
+        draft = _draft(shop, lines=[_line(shop, quantity=1)])
+        url = f"/api/crm/invoices/{draft['id']}"
+        read = shop.client.get(url).get_json()["invoice"]["updated_at"]
+        assert draft["updated_at"] == read
+        saved = shop.client.patch(url, json={"line_items": [_line(shop, quantity=2)]}).get_json()["invoice"]
+        assert saved["updated_at"] == shop.client.get(url).get_json()["invoice"]["updated_at"] != read
+        moment = datetime.fromisoformat(saved["updated_at"])
+        assert moment.utcoffset() == timedelta(0)
+
+        def approve(at):
+            shown = {"updated_at": at.isoformat(), "gst_registered": True}
+            return shop.client.post(f"{url}/approve", json={"shown": shown}).status_code
+
+        nz = moment.astimezone(ZoneInfo("Pacific/Auckland"))
+        assert approve(nz + timedelta(microseconds=1)) == 409, "another moment, however close"
+        assert approve(nz) == 200, "a page opened before this sends NZ time"
+    finally:
+        event.remove(engine, "begin", nz_time)
 
 
 def test_approving_is_refused_when_what_was_shown_has_changed(db, shop):

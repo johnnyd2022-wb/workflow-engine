@@ -138,6 +138,21 @@ test('an invoice someone else edited is shown again before anything is asked', a
   assert.match(s.confirmText, /for \$345\.00/);
 });
 
+test('Edit does nothing while Approve is still checking the invoice', async () => {
+  let answer;
+  const { s } = sheet({
+    getInvoice: () => new Promise((done) => { answer = () => done({ invoice: DRAFT }); }), getInvoiceSettings: settings({ gst_registered: true }),
+    getInvoiceDestination: async () => ({}), getInvoiceItems: async () => ({}),
+  });
+  s.mode = 'view';
+  s.invoice = DRAFT;
+  const asking = s.ask('approve');
+  await s.startEdit();
+  answer();
+  await asking;
+  assert.deepEqual([s.mode, s.confirming], ['view', 'approve']);
+});
+
 test('approving sends what it showed, a refusal reloads the sheet, and a failed read asks nothing', async () => {
   const sent = [];
   let now = DRAFT;

@@ -428,6 +428,7 @@ function crmInvoiceSheet() {
 
     // ── the form ─────────────────────────────────────────────────
     async startEdit() {
+      if (this.saving) return; // the approve question is still being checked
       const inv = this.invoice;
       this.error = '';
       this.notice = '';
