@@ -166,24 +166,25 @@ def test_repeating_a_refusal_adds_to_a_count_not_to_the_table(client, db, monkey
 
 
 def test_different_refusals_stop_filling_the_table_but_are_still_counted(client, staff, db, monkeypatch, visitor):
+    strangers = [f"stranger-{uuid4()}@example.com" for _ in range(9)]
     monkeypatch.setattr(access_log, "DAILY_REFUSALS", access_log._recent_refusals(db, datetime.now(UTC)) + 3)
-    for n in range(8):
+    for stranger in strangers[:8]:
         auth.limiter.storage.reset()
-        _google_sign_in(client, _claims(f"stranger-{n}@example.com"), monkeypatch)
+        _google_sign_in(client, _claims(stranger), monkeypatch)
     found = rows(db, visitor).order_by(AdminAccessEvent.at).all()
-    assert [r.email for r in found] == [*(f"stranger-{n}@example.com" for n in range(3)), None]
+    assert [r.email for r in found] == [*strangers[:3], None]
     assert (found[-1].reason, found[-1].attempts) == (visitor[1], 5)
 
     # One already in the table keeps its own count, and staff are recorded as usual.
-    _google_sign_in(client, _claims("stranger-0@example.com"), monkeypatch)
+    _google_sign_in(client, _claims(strangers[0]), monkeypatch)
     _google_sign_in(client, _claims(staff), monkeypatch)
-    assert rows(db, visitor).filter_by(email="stranger-0@example.com").one().attempts == 2
+    assert rows(db, visitor).filter_by(email=strangers[0]).one().attempts == 2
     assert events(db, visitor)[-1] == ("signed_in", "google", None, staff)
 
     rows(db, visitor).update({"last_at": datetime.now(UTC) - timedelta(hours=25)}, synchronize_session=False)
     db.commit()
-    _google_sign_in(client, _claims("stranger-9@example.com"), monkeypatch)
-    assert events(db, visitor)[-1] == ("refused", "google", "not_on_list", "stranger-9@example.com")
+    _google_sign_in(client, _claims(strangers[8]), monkeypatch)
+    assert events(db, visitor)[-1] == ("refused", "google", "not_on_list", strangers[8])
 
 
 def test_text_from_outside_is_cut_and_cannot_control_a_terminal(db, visitor):
