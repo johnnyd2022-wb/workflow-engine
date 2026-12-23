@@ -1311,6 +1311,44 @@ operations:
           held: *sales_held
   crm_crm_oauth_xero_disconnect:
     summary: Xero disconnect
+  crm_crm_oauth_xero_setup_finish:
+    summary: Finish setting up Xero
+    description: >-
+      Needs the import to have worked once and somebody to have said where new invoices go. Undecided customers,
+      sales and products stay as they are. Finishing again changes nothing.
+    errors: [409]
+    response:
+      description: Setup is finished.
+      schema: {type: object, required: [finished], properties: {finished: {type: boolean}}}
+  crm_crm_oauth_xero_setup_state:
+    summary: Where setting up Xero has got to
+    description: Only connected is sent when Xero isn't connected.
+    response:
+      description: The import, what needs a person, and where new invoices go.
+      schema:
+        type: object
+        required: [connected]
+        properties:
+          connected: {type: boolean}
+          organisation: {type: [string, "null"]}
+          reconnect_required: {type: boolean}
+          finished: {type: boolean}
+          can_finish: {type: boolean}
+          import:
+            type: object
+            properties:
+              state: {type: string, enum: [waiting, running, done, failed, "off"]}
+              message: {type: [string, "null"]}
+              customers: {type: integer}
+              sales: {type: integer}
+          review:
+            type: [object, "null"]
+            description: Null until the import is done. customers, sales and products, each with counts.
+          destination:
+            type: object
+            properties:
+              answered: {type: boolean}
+              issue_invoices_in: {type: string, enum: [xero, bize, ask]}
   crm_crm_oauth_xero_status:
     summary: Get xero status
   tastings_cancel_tasting:

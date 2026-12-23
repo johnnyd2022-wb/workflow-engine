@@ -44,6 +44,7 @@
 #page-content .iv-item:focus-visible { outline-offset: -3px; }
 #page-content .iv-item > span { display: grid; gap: 4px; min-width: 0; }
 #page-content .iv-item__status { justify-items: start; }
+#page-content .iv-item .so-badge { margin-left: 0; border-radius: 10px; line-height: 1.4; }
 #page-content .iv-item strong { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
 #page-content .iv-item small { color: var(--ui-text-muted, #64748b); font-size: 13px; overflow-wrap: anywhere; }
 #page-content .iv-item__total { text-align: right; font-variant-numeric: tabular-nums; }

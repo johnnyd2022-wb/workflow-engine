@@ -21,6 +21,7 @@ function xeroIntegration() {
     invoices: 0,
     lastTenant: '',
     countsFrom: '',
+    setupFinished: true,
     newDate: '',
     savingDate: false,
     dateError: '',
@@ -45,6 +46,7 @@ function xeroIntegration() {
         this.tenantName = data.tenant_name || '';
         this.lastTenant = data.last_tenant_name || '';
         this.countsFrom = data.counts_from || '';
+        this.setupFinished = data.setup_finished !== false;
         this.contacts = Number(data.contacts_count || 0);
         this.invoices = Number(data.invoices_count || 0);
       } catch (e) {

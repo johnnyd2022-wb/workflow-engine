@@ -1054,6 +1054,7 @@ function crmOverview() {
       return dt.toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' });
     },
 
+    notCounted(inv) { return notCountedWords(inv); },
     invoiceBadgeClass(status) {
       const s = String(status || '').toLowerCase();
       return {

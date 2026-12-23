@@ -24,7 +24,15 @@ def _xero_connected() -> bool:
 @page_bp.route("/crm", methods=["GET"])
 @requires_auth
 def crm_index():
-    return render_template("crm/overview.html", active_page="crm", xero_connected=_xero_connected())
+    from app.core.db import db_session
+    from app.features.crm.services.xero_setup import setup_open
+
+    return render_template(
+        "crm/overview.html",
+        active_page="crm",
+        xero_connected=_xero_connected(),
+        xero_setup_open=setup_open(db_session(), g.current_org_id),
+    )
 
 
 @page_bp.route("/crm/invoices", methods=["GET"])

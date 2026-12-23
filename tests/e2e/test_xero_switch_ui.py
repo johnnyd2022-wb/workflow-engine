@@ -88,7 +88,7 @@ def test_moving_is_reviewed_and_the_date_can_be_changed(move, sales_page, db, mo
 
     page.goto(move.back)
     page.get_by_role("button", name="Move to this organisation").click()
-    page.wait_for_url("**/crm/customers?xero_connected=1")
+    page.wait_for_url("**/crm/xero/setup")
     move.second.install(monkeypatch)
     sync(db, move.org_id)
 

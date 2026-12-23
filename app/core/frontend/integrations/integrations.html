@@ -57,6 +57,7 @@
               <template x-if="!connected">
                 <a href="/crm/xero/auth" hx-boost="false" class="workspace-button workspace-button--primary" x-text="reconnect ? 'Connect again' : 'Connect Xero'">Connect Xero</a>
               </template>
+              <a href="/crm/xero/setup" class="workspace-button" x-show="connected && !setupFinished">Finish setting up</a>
               <a href="/crm/configuration" class="ig-link" x-show="connected">Sales settings</a>
               <span class="ig-spacer"></span>
               <button type="button" class="ig-link ig-link--danger" x-show="connected" @click="askDisconnect()">Disconnect</button>

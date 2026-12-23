@@ -19,6 +19,8 @@
   <div class="iv-sync">{% include "crm/_xero_sync.html" %}</div>
   {% endif %}
 
+  {% if has_xero_invoices %}{% include "crm/_held_sales.html" %}{% endif %}
+
   <section class="workspace-card iv-card" aria-label="Invoices">
     <div class="iv-toolbar">
       <label class="iv-search"><span class="iv-sr">Search invoices</span><input type="search" placeholder="Search number, customer or reference" autocomplete="off" x-model="search" @input="onSearch()"></label>
@@ -51,7 +53,7 @@
           <button type="button" class="iv-item" :aria-label="rowLabel(inv)" @click="open(inv.id)">
             <span class="iv-item__who"><strong x-text="inv.contact_name || 'No customer'"></strong><small><span x-text="number(inv)"></span>{% if has_xero_invoices %} · <span x-text="inv.source === 'bize' ? 'Biz-E' : 'Xero'"></span>{% endif %}<span x-show="inv.reference" x-text="' · ' + inv.reference"></span></small></span>
             <span class="iv-item__dates"><span x-text="date(inv.date)"></span><small x-show="inv.due_date" x-text="'Due ' + date(inv.due_date)"></small></span>
-            <span class="iv-item__status"><span class="crm-badge" :class="statusClass(inv)" x-text="statusWords(inv)"></span></span>
+            <span class="iv-item__status"><span class="crm-badge" :class="statusClass(inv)" x-text="statusWords(inv)"></span><span class="so-badge" x-show="inv.overlap" x-cloak x-text="notCounted(inv)"></span></span>
             <strong class="iv-item__total" x-text="money(inv.total, inv.currency_code)"></strong>
           </button>
         </li>

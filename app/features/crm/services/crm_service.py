@@ -141,6 +141,7 @@ class CRMService:
             "tenant_name": tenant.xero_tenant_name,
             "tenant_id": tenant.xero_tenant_id,
             "counts_from": tenant.counts_from.isoformat() if tenant.counts_from else None,
+            "setup_finished": tenant.setup_finished_at is not None,
             "last_successful_sync_at": tenant.last_successful_sync_at.isoformat()
             if tenant.last_successful_sync_at
             else None,

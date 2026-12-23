@@ -122,11 +122,11 @@ def _status(shop):
     return resp.get_json()
 
 
-def _move(shop, db, org, monkeypatch, **fields):
+def _move(shop, db, org, monkeypatch, back_to="/crm/xero/setup", **fields):
     """Sign in, review and confirm, then the first sync."""
     assert _sign_in(shop, org, monkeypatch).location == PICKER
     resp = shop.client.post(PICKER, data=_form(shop, db, org, **fields))
-    assert resp.location == "/crm/customers?xero_connected=1", resp.data
+    assert resp.location == back_to, resp.data
     org.install(monkeypatch)
     sync(db, shop.org_id)
 
@@ -149,7 +149,7 @@ def test_disconnecting_keeps_everything_and_the_same_organisation_carries_on(db,
 
     _sale(first, quantity=1, number="INV-2")  # sold while disconnected
     # No review: it is the same Xero organisation.
-    assert _sign_in(shop, first, monkeypatch).location == "/crm/customers?xero_connected=1"
+    assert _sign_in(shop, first, monkeypatch).location == "/crm/xero/setup"
     for _ in range(2):
         sync(db, shop.org_id)
         assert (_figures(db, shop.org_id)[0], _stock(db, shop)) == (SALE + 11.5, 21)
@@ -160,14 +160,14 @@ def test_an_expired_connection_comes_back_without_a_review(db, shop, first, monk
     XeroTokenRepository(db).invalidate(shop.org_id)
     db.commit()
     assert _status(shop)["reconnect_required"] is True
-    assert _sign_in(shop, first, monkeypatch).location == "/crm/customers?xero_connected=1"
+    assert _sign_in(shop, first, monkeypatch).location == "/crm/xero/setup"
     assert _status(shop)["connected"] is True
 
 
 def test_an_earlier_organisation_that_left_nothing_needs_no_review(db, shop, xero, monkeypatch):
     xero.connect(db, shop.org_id)
     other = ScriptedXero(name="Second Books")
-    assert _sign_in(shop, other, monkeypatch).location == "/crm/customers?xero_connected=1"
+    assert _sign_in(shop, other, monkeypatch).location == "/crm/xero/setup"
     assert _status(shop)["counts_from"] is None
 
 
