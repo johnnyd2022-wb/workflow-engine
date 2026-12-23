@@ -28,6 +28,12 @@ Counted more than expected:
 - under_recorded: added back (production was under-recorded).
 - unexplained_gain: added back and flagged for review.
 
+With several sites on, a write-off (removed_unrecorded, unexplained_loss) needs no dispatch and
+receipt, since nothing travels. It goes to the site's own system place, is dated the day of the
+count unless a date is given, and that date must fall under the licence the stock was counted
+under, so the loss is on that licence's entry. Stock found in an unlicensed area has really
+moved, so that still needs a recorded dispatch.
+
 Customs' published guidance doesn't cover surpluses; the plan records that their
 treatment should be confirmed with Customs. Bulk liquid can have a measurement tolerance
 (``stocktake_bulk_tolerance_percent``); counted goods never do.
@@ -71,6 +77,7 @@ from app.core.utils.inventory_quantity import coerce_stored_quantity
 from app.core.utils.log_action import log_action
 from app.core.utils.unit_conversion import is_count_unit, normalize_unit, whole_count_error
 from app.features.compliant.platform import stock_measures
+from app.features.compliant.platform.licensed_areas import register_decides, same_licence
 from app.features.inventory.inventory_payloads import OptionalId, PositiveQuantity, Quantity
 from app.features.inventory.stock_locations import MAIN_PLACE, place_labels
 from app.utils.request_validation import InvalidInputError, JsonInput, read_json
@@ -364,30 +371,41 @@ def record_count(session, line: StocktakeLine, counted, settings: dict | None = 
     session.flush()
 
 
-def _system_place(session, org_id: UUID, kind: str, label: str) -> StockLocation:
-    """The organisation's place of this system kind, made (outside the licensed area) if missing.
+def _system_place(session, org_id: UUID, site_id: UUID | None, kind: str, label: str) -> StockLocation:
+    """The site's place of this system kind (the organisation's, with no sites), made outside the
+    licensed area if missing.
 
     Found by kind, never by name: a person's place called the same is never used, and a renamed
-    system place is still the one. A new one takes a name no other place of the organisation has,
-    so it never collides with a person's place.
+    system place is still the one. A new one takes a name no person's place has, nor any place
+    at its site; the same kind at two sites is told apart by the site's name (``place_labels``).
     """
 
     def find():
         return (
             session.query(StockLocation)
-            .filter(StockLocation.org_id == org_id, StockLocation.system_kind == kind)
+            .filter(
+                StockLocation.org_id == org_id,
+                StockLocation.site_id.is_not_distinct_from(site_id),
+                StockLocation.system_kind == kind,
+            )
             .one_or_none()
         )
 
     loc = find()
     if loc is not None:
         return loc
-    taken = {n.strip().casefold() for (n,) in session.query(StockLocation.name).filter(StockLocation.org_id == org_id)}
+    taken = {
+        name.strip().casefold()
+        for name, place_site, system_kind in session.query(
+            StockLocation.name, StockLocation.site_id, StockLocation.system_kind
+        ).filter(StockLocation.org_id == org_id)
+        if system_kind is None or place_site == site_id
+    }
     name, n = label, 1
     while name.casefold() in taken:
         n += 1
         name = f"{label} (stocktake)" if n == 2 else f"{label} (stocktake {n - 1})"
-    loc = StockLocation(org_id=org_id, name=name, inside_licensed_area=False, system_kind=kind)
+    loc = StockLocation(org_id=org_id, site_id=site_id, name=name, inside_licensed_area=False, system_kind=kind)
     try:
         with session.begin_nested():
             session.add(loc)
@@ -467,13 +485,17 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
     # Acquire any new system places before stock locks and in the same order in every request.
     writeoff_reasons = {reason for reason, *_ in cleaned if reason in SYSTEM_PLACES}
     writeoff_places = {
-        reason: _system_place(session, org_id, *SYSTEM_PLACES[reason]) for reason in sorted(writeoff_reasons)
+        reason: _system_place(session, org_id, item.site_id, *SYSTEM_PLACES[reason])
+        for reason in sorted(writeoff_reasons)
     }
+    counted_on = session.get(Stocktake, line.stocktake_id).counted_on
+    by_register = bool(writeoff_reasons) and register_decides(session, org_id)
     repo = InventoryRepository(session)
     records = []
     investigating = False
     for reason, qty, occurred, loc_id, note in cleaned:
-        occurred = occurred or today
+        # Each licence has its own entry, so missing stock belongs to the one it was counted under.
+        occurred = occurred or (counted_on if by_register and reason in SYSTEM_PLACES else today)
         if occurred > today:
             raise ValueError("Dates can't be in the future")
         if loc_id is not None and (loc_id not in known or known[loc_id].system_kind):
@@ -498,6 +520,11 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
             res.location_id = loc_id
             res.dutiable = transfer.direction == "out"
         elif reason in ("removed_unrecorded", "unexplained_loss"):
+            if not same_licence(session, org_id, item.site_id, item.location_id, counted_on, occurred):
+                raise ValueError(
+                    "This place was under a different licence, or none, on that date. "
+                    f"Use a date under the licence it was counted under on {counted_on:%-d %b %Y}"
+                )
             place = writeoff_places[reason]
             _kind, label = SYSTEM_PLACES[reason]
             _new, transfer = repo.move_lot(

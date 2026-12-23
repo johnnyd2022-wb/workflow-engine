@@ -622,13 +622,13 @@ def test_first_writeoffs_in_opposite_orders_reuse_one_place_of_each_kind(st, mon
     first_kinds = {}
     system_place = stocktake._system_place
 
-    def track_first_place(session, org_id, kind, label):
+    def track_first_place(session, org_id, site_id, kind, label):
         thread = current_thread()
         if thread in first_kinds:
-            return system_place(session, org_id, kind, label)
+            return system_place(session, org_id, site_id, kind, label)
         first_kinds[thread] = kind
         before_first_insert.wait()
-        place = system_place(session, org_id, kind, label)
+        place = system_place(session, org_id, site_id, kind, label)
         # If the requests chose different first places, keep both first inserts uncommitted.
         if len(set(first_kinds.values())) == 2:
             after_first_insert.wait()
