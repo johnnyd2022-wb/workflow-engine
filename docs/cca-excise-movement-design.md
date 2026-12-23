@@ -40,7 +40,7 @@ sets out movement authorities and OSS prior-approval requirements.
 
 ## Implemented prerequisite interface
 
-`capture_spirits_removal_basis` returns a frozen `CapturedRemovalBasis(valid,
+`capture_removal_basis` returns a frozen `CapturedRemovalBasis(valid,
 reason,evidence)` with canonical JSON. Its validity is distinct from movement
 permission. It requires exact dated source CCA coverage, a matching active spirits
 classification, a trusted producer-owner snapshot, documentary volume/testing
