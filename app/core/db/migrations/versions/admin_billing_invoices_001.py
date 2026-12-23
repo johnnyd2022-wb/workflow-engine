@@ -3,6 +3,7 @@
 ``xero_invoices`` holds every organisation's own sales invoices as well as the ones biz-e sends. The admin site's
 database role may read this view and not that table, so it sees what biz-e billed and nothing a customer billed.
 It holds no data of its own; downgrade drops it.
+No column is called ``org_id``: the data export treats anything with one as a table to export.
 
 A later migration that changes the type of a column named here has to drop and recreate the view.
 
@@ -22,7 +23,7 @@ def upgrade() -> None:
     op.execute(
         """
         CREATE VIEW admin_billing_invoices AS
-        SELECT b.org_id, c.org_id AS issuer_org_id, i.id, i.invoice_number, i.date, i.due_date,
+        SELECT b.org_id AS billed_org_id, c.org_id AS issuer_org_id, i.id, i.invoice_number, i.date, i.due_date,
                i.total, i.amount_due, i.amount_paid, i.currency_code
         FROM org_billing b
         JOIN xero_contacts c ON c.id = b.issuer_contact_id

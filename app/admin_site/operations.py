@@ -288,7 +288,7 @@ def _billed_invoices(db: Session, org_id, issuer) -> list:
 
     today = billing.nz_today()
     rows = db.execute(
-        text("SELECT * FROM admin_billing_invoices WHERE org_id = :org_id AND issuer_org_id = :issuer"),
+        text("SELECT * FROM admin_billing_invoices WHERE billed_org_id = :org_id AND issuer_org_id = :issuer"),
         {"org_id": org_id, "issuer": issuer},
     ).all()
     invoices = [
