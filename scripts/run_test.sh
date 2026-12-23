@@ -58,6 +58,9 @@ if [ -z "$POSTHOG_PROJECT_API_KEY" ]; then
 fi
 export POSTHOG_PROJECT_API_KEY
 APP_ARGS=(--add-host host.docker.internal:host-gateway
+    # Files people upload. Without these they live in the container, and every deploy deletes them.
+    -v workflow-engine-test-evidence:/app/app/core/evidence_storage
+    -v workflow-engine-test-process-docs:/app/app/core/process_docs_storage
     -e ENVIRONMENT=test -e FLASK_SECRET_KEY -e GOOGLE_CLIENT_ID -e GOOGLE_CLIENT_SECRET
     -e POSTHOG_PROJECT_API_KEY -e POSTGRES_PASSWORD
     -e XERO_CLIENT_ID_TEST -e XERO_CLIENT_SECRET_TEST -e xero_client_id_test -e xero_client_secret_test)

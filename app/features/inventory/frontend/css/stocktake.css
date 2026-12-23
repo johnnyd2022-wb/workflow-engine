@@ -13,6 +13,18 @@ html[data-spa-theme="dark"] #page-content .st-shell .st-primary { background: va
 html[data-spa-theme="dark"] .st-message--error { color: #fca5a5; }
 
 #page-content .st-shell .st-hint { margin: 0; color: var(--ui-text-muted); font-size: 14px; line-height: 1.5; max-width: 72ch; }
+/* Which site to count: one line beside the buttons, above them on a phone. */
+#page-content .st-shell .st-site .site-pick { flex-direction: row; align-items: center; gap: 8px; white-space: nowrap; }
+#page-content .st-shell .st-site select { min-height: 40px; max-width: 220px; padding: 6px 10px; font-size: 14px; border-radius: 8px; box-sizing: border-box; }
+@container stocktake (min-width: 641px) and (max-width: 1080px) {
+  #page-content .st-shell .st-site { flex: 1 1 100%; }
+  #page-content .st-shell .st-site select { flex: 1; max-width: none; min-width: 0; }
+  #page-content .st-shell .st-site:not([hidden]) ~ .workspace-button { flex: 1; }
+}
+@container stocktake (max-width: 640px) {
+  #page-content .st-shell .st-site { flex: 1 1 100%; }
+  #page-content .st-shell .st-site select { flex: 1; max-width: none; min-width: 0; }
+}
 .st-count-note { font-size: 13px; color: var(--ui-text-muted); }
 .st-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
 .st-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 600; color: var(--ui-text); }

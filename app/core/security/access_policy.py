@@ -29,6 +29,7 @@ from fnmatch import fnmatchcase
 from flask import current_app, g, jsonify, redirect, request, session
 
 from app.core.db.models.user import UserRole
+from app.core.security.staff_site_scope import SELECTED_PERMISSIONS, selected_scope
 from app.observability import get_logger
 
 logger = get_logger(__name__)
@@ -163,6 +164,14 @@ def _custom_role(user):
 
 
 def permissions_for(user) -> frozenset[str]:
+    held = _role_permissions(user)
+    scope = selected_scope()
+    if scope is not None and scope.user_id == getattr(user, "id", None):
+        return held & SELECTED_PERMISSIONS
+    return held
+
+
+def _role_permissions(user) -> frozenset[str]:
     if user is None:
         return frozenset()
     custom = _custom_role(user)
@@ -281,6 +290,7 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("google_auth.challenge", frozenset({"GET"}), PUBLIC),
     ("google_auth.link", frozenset({"POST"}), SIGNED_IN),
     ("google_auth.unlink", frozenset({"POST"}), SIGNED_IN),
+    ("google_auth.second_factor", frozenset({"POST"}), "settings.manage"),
     ("google_auth.methods", frozenset({"GET"}), SIGNED_IN),
     ("google_auth.set_password", frozenset({"POST"}), SIGNED_IN),
     # Passkeys (wb AUTH-PASSKEYS). The sign-in second factor is reached before anyone is signed in; each route
@@ -314,6 +324,7 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("contracts.portal_revoke_person", None, "users.manage"),
     ("contracts.portal_publish_order", None, "production.record"),
     ("contracts.portal_request_approval", None, "production.record"),
+    ("contracts.portal_withdraw_approval", None, "production.record"),
     ("contracts.portal_send_message", None, "production.record"),
     ("contracts.portal_unpublish_order", None, "production.record"),
     ("contracts.portal_upload_document", None, "production.record"),
@@ -347,6 +358,7 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("account_closure.closed_page", _READ, SIGNED_IN),
     ("account_closure.closure_status", _READ, SIGNED_IN),
     ("account_closure.*", None, "settings.manage"),
+    ("billing.*", None, "settings.manage"),  # what the business pays Biz-E: admins only
     # Guarded by the route itself: demo org only, local/test environments only.
     ("core.reset_demo_db_route", None, SIGNED_IN),
     # --- go-live stocktake (plan 1.3)
@@ -466,6 +478,8 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("core.*", _READ, "production.view"),
     # --- sales
     ("crm.crm_oauth.xero_status", None, "sales.view"),
+    ("crm.crm_oauth.xero_setup_page", None, "sales.view"),
+    ("crm.crm_oauth.xero_setup_state", None, "sales.view"),
     ("crm.crm_oauth.*", None, "sales.manage"),
     ("crm.crm_pages.crm_configuration", None, "sales.manage"),
     ("core.integrations", None, "sales.manage"),
@@ -481,7 +495,10 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("crm.crm_api.record_customer_return", None, "sales.record"),  # GL-P01b: moves stock back
     # Invoices issued in Biz-E (spec sales_without_xero, founder decisions 2026-12-16). Listed one by
     # one, not left to crm.*: approving, editing an approved invoice and voiding move stock (GL-S01).
+    ("crm.crm_pages.crm_invoices", _READ, "sales.view"),
+    ("crm.crm_api.search_invoices", _READ, "sales.view"),
     ("crm.crm_api.get_invoice", _READ, "sales.view"),
+    ("crm.crm_export.*", _READ, "sales.view"),  # SALES-NX-EXPORT: a file of what that permission already shows
     ("crm.crm_api.create_customer_invoice", None, "sales.record"),
     ("crm.crm_api.update_invoice", None, "sales.record"),  # an approved one: approve, checked in the route
     ("crm.crm_api.delete_invoice", None, "sales.record"),
@@ -501,6 +518,14 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("crm.crm_api.void_credit_note", None, "sales.invoice.approve"),  # founder, 2026-12-22
     # Where new invoices are issued (founder decision 9, SALES-NX-ROUTING): changing it needs manage.
     ("crm.crm_api.get_invoice_destination", _READ, "sales.view"),
+    # One customer history across Biz-E and Xero (SALES-NX-IDENTITY). Joining two customers or creating
+    # one in Xero is recording work; undoing a join moves records apart again, so it is sales.manage.
+    # Holding or counting a sale moves stock and revenue, as approving an invoice does.
+    ("crm.crm_overlaps.*", _READ, "sales.view"),
+    ("crm.crm_overlaps.*", None, "sales.invoice.approve"),
+    ("crm.crm_identity.*", _READ, "sales.view"),
+    ("crm.crm_identity.unlink_customer", None, "sales.manage"),
+    ("crm.crm_identity.*", None, "sales.record"),
     ("crm.crm_api.update_invoice_destination", None, "sales.manage"),
     # Invoice items (decision 5): anyone who sees Sales can read them (the invoice form picks lines
     # from them); setting them up is sales.manage.
@@ -510,6 +535,8 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("crm.crm_api.delete_invoice_item", None, "sales.manage"),
     # Print and PDF (SALES-NX-PRINT): anyone who can see sales can print; the logo is a setting.
     ("crm.crm_pages.print_invoice", _READ, "sales.view"),
+    ("crm.crm_pages.print_credit_note", _READ, "sales.view"),
+    ("crm.crm_api.get_credit_note_pdf", _READ, "sales.view"),
     ("crm.crm_api.get_invoice_pdf", _READ, "sales.view"),
     ("crm.crm_api.get_invoice_view_url", _READ, "sales.view"),
     ("crm.crm_api.get_invoice_logo", _READ, "sales.view"),

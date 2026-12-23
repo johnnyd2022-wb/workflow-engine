@@ -155,9 +155,12 @@ def test_creating_an_order_from_the_form_opens_it(contracts_page):
     form.get_by_label("Unit").fill("bottles")
     form.locator('[name="line.materials_source"]').select_option("producer")
     form.locator('[name="duty_responsibility"]').select_option("producer_licensee")
+    expect(form.get_by_label("Finished goods belong to")).to_have_value("producer")  # unless they say otherwise
+    form.get_by_label("Finished goods belong to").select_option("customer")
     form.get_by_role("button", name="Create order", exact=True).click()
     page.wait_for_url("**/core/contracts/*")
     expect(page.locator("body")).to_contain_text("HS-9")
+    expect(page.locator('[data-goods-owner="customer"]')).to_be_visible()
 
 
 def test_customers_list_their_state_and_edit_behind_a_disclosure(contracts_page):

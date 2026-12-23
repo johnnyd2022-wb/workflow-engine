@@ -36,12 +36,11 @@ extra caution.
 
 from __future__ import annotations
 
-from sqlalchemy import event
+from sqlalchemy import event, inspect
 from sqlalchemy.orm import Session, with_loader_criteria
 from sqlalchemy.orm.session import ORMExecuteState
 from sqlalchemy.sql import visitors
 
-from app.core.db.models.models import Base
 from app.core.db.models.tenant_mixin import TenantScoped
 from app.core.security.tenant_scope import get_current_org_id, is_bypassed, is_required
 from app.observability import get_logger
@@ -56,7 +55,14 @@ class TenantContextMissingError(RuntimeError):
 
 def _tenant_tables(statement) -> list[str]:
     """The tenants' tables this statement touches, joined and in subqueries included."""
-    owned = {m.local_table.name for m in Base.registry.mappers if issubclass(m.class_, TenantScoped)}
+    # Not Base.registry.mappers: it raises while another request is importing a model for the first time (that
+    # class is registered before it is mapped), which failed whichever request ran just then with a 500.
+    owned, classes = set(), TenantScoped.__subclasses__()
+    while classes:
+        cls = classes.pop()
+        classes += cls.__subclasses__()
+        if (mapper := inspect(cls, raiseerr=False)) is not None:
+            owned.add(mapper.local_table.name)
     found = {element.name for element in visitors.iterate(statement) if element.__visit_name__ == "table"}
     return sorted(owned & found)
 

@@ -3,9 +3,11 @@
 - ``close_org``: an admin, with a fresh second factor and the organisation's name typed, puts the
   organisation into CLOSING. Everyone is signed out and every outside connection is cut at once.
 - ``reopen_org``: an admin who signed in during the grace period makes it ACTIVE again.
-- ``erase_org``: after the grace period (or early, by staff on written request) every row the
-  organisation owns is deleted in one transaction, and the closure record keeps only ids, times and
-  per-table row counts.
+- ``erase_org``: after the grace period every row the organisation owns is deleted in one transaction, and
+  the closure record keeps only ids, times and per-table row counts. Only the daily job calls it, and only
+  when ``[account_closure] erase_enabled`` is on.
+- ``mark_for_erasing``: staff, on written request, end the grace period early. The daily job does the rest,
+  so the staff site needs no right to delete a customer's records.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from app.core.utils.time import utc_now
 from app.features.account_closure.erase import delete_org
 from app.features.account_closure.models import OrgClosure
 from app.observability import get_logger
+from app.utils.config_loader import config
 
 logger = get_logger(__name__)
 
@@ -68,6 +71,11 @@ def can_close(user) -> bool:
 
 def grace_over(closure: OrgClosure | None, now: datetime | None = None) -> bool:
     return closure is None or (now or utc_now()) >= closure.grace_until
+
+
+def may_reopen(db: Session, user) -> bool:
+    """D2: an administrator still gets in during the grace period, to reopen it or download the records."""
+    return can_close(user) and not grace_over(open_closure(db, user.org_id))
 
 
 # --- close -----------------------------------------------------------------------------------------
@@ -242,8 +250,31 @@ def cancel_closure(db: Session, org_id, *, actor: str, closure_id) -> OrgClosure
             raise ClosureError(409, "stale_confirmation", STALE_MESSAGE)
         org.status = OrganisationStatus.ACTIVE
         closure.status, closure.cancelled_at, closure.cancelled_by = "cancelled", utc_now(), actor
+        closure.erased_by = None  # it may have been marked for erasing
         db.commit()
     logger.info("account_closure_cancelled", org_id=str(org_id), actor=actor)
+    return closure
+
+
+def mark_for_erasing(db: Session, org_id, *, actor: str, closure_id, confirm_name: str | None) -> OrgClosure:
+    """End the grace period now, on the customer's written request: the next daily run erases it.
+
+    Staff must name the closure they were shown and type the organisation's name. Both are checked against the
+    rows locked here, so a form for an earlier closure can never touch a later one."""
+    with unscoped():
+        org = (
+            db.query(Organisation).filter(Organisation.id == org_id).populate_existing().with_for_update().one_or_none()
+        )
+        closure = open_closure(db, org_id)
+        if org is None or org.status != OrganisationStatus.CLOSING or closure is None:
+            db.rollback()
+            raise ClosureError(409, "not_closing", "This organisation is not closing.")
+        if not _same_closure(closure, closure_id) or (confirm_name or "").strip() != org.name:
+            db.rollback()
+            raise ClosureError(409, "stale_confirmation", STALE_MESSAGE)
+        closure.grace_until, closure.erased_by = min(closure.grace_until, utc_now()), actor
+        db.commit()
+    logger.info("account_marked_for_erasing", org_id=str(org_id), actor=actor)
     return closure
 
 
@@ -260,25 +291,19 @@ def closing_orgs(db: Session) -> list[tuple[Organisation, OrgClosure]]:
 # --- erase ------------------------------------------------------------------------------------------
 
 
-def erase_org(
-    db: Session,
-    org_id,
-    *,
-    actor: str = "scheduled",
-    force: bool = False,
-    closure_id=None,
-    confirm_name: str | None = None,
-) -> dict[str, int]:
+def erase_enabled() -> bool:
+    """Whether closed accounts are ever erased. Off unless the environment's ini file says otherwise."""
+    return config.getboolean("account_closure", "erase_enabled", fallback=False)
+
+
+def erase_org(db: Session, org_id) -> dict[str, int]:
     """Delete every row ``org_id`` owns, then the organisation. All or nothing: any failure rolls back,
     leaves the closure open and raises, so the next run retries.
 
     The only code path that deletes protected records (customer stock evidence, quality holds): it sets
     ``app.migration_mode`` for this transaction alone, which the delete guards honour, and only for an
-    organisation that is CLOSING and past its grace period (or ``force``, staff on written request).
-
-    ``force`` must name the closure staff confirmed and the name they typed. Both are checked against
-    the rows locked here, so a confirmation for an earlier closure can never erase a later one. The locked
-    reads use ``populate_existing``: a lock alone leaves an object this session already loaded as it was.
+    organisation that is CLOSING and past its grace period. The locked reads use ``populate_existing``: a
+    lock alone leaves an object this session already loaded as it was.
     """
     org_id = UUID(str(org_id))
     with unscoped():
@@ -295,27 +320,28 @@ def erase_org(
         if closure is None or org is None or org.status != OrganisationStatus.CLOSING:
             db.rollback()
             raise ClosureError(409, "not_closing", "Only a closing organisation can be erased.")
-        if force and (not _same_closure(closure, closure_id) or (confirm_name or "").strip() != org.name):
-            db.rollback()
-            raise ClosureError(409, "stale_confirmation", STALE_MESSAGE)
-        if not force and not grace_over(closure):
+        if not grace_over(closure):
             db.rollback()
             raise ClosureError(409, "grace_not_over", "The grace period has not ended.")
         try:
             counts = delete_org(db, org_id)
-            closure.status, closure.erased_at, closure.erased_by = "erased", utc_now(), actor
+            closure.status, closure.erased_at = "erased", utc_now()
+            closure.erased_by = closure.erased_by or "scheduled"  # or the staff member who marked it
             closure.row_counts = counts
             db.commit()
         except Exception:
             db.rollback()
             logger.exception("account_erase_failed", org_id=str(org_id))
             raise
-    logger.info("account_erased", org_id=str(org_id), actor=actor, rows=sum(counts.values()))
+    logger.info("account_erased", org_id=str(org_id), rows=sum(counts.values()))
     return counts
 
 
 def erase_due(db: Session, now: datetime | None = None) -> tuple[int, int]:
-    """Erase every organisation whose grace period has ended. Returns (erased, failed)."""
+    """Erase every organisation whose grace period has ended. Returns (erased, failed). Does nothing while
+    ``erase_enabled`` is off."""
+    if not erase_enabled():
+        return 0, 0
     now = now or utc_now()
     with unscoped():
         due = [

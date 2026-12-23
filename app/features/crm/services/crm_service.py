@@ -1,12 +1,13 @@
 """CRMService — high-level CRM queries, notes, tasks, and product mapping."""
 
-from datetime import date, timedelta
+from datetime import UTC, date, timedelta
 from decimal import Decimal, InvalidOperation
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import or_
+import requests
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.core.backend.event_writer import EventWriter
@@ -14,6 +15,7 @@ from app.core.db.models.inventory_item import InventoryItem, InventoryType
 from app.core.db.models.step import Step
 from app.core.services.product_identity import label_outputs, mapped_products, mapping_products
 from app.features.crm.repositories.crm_task_repo import CRMNoteRepository, CRMTaskRepository
+from app.features.crm.repositories.customer_link_repo import xero_id_in
 from app.features.crm.repositories.product_mapping_repo import ProductMappingRepository
 from app.features.crm.repositories.sales_traceability_repo import SalesTraceabilityConfigRepository
 from app.features.crm.repositories.xero_contact_repo import XeroContactRepository
@@ -22,6 +24,8 @@ from app.features.crm.repositories.xero_sync_job_repo import XeroSyncJobReposito
 from app.features.crm.repositories.xero_tenant_repo import XeroTenantRepository
 from app.features.crm.repositories.xero_token_repo import XeroTokenRepository
 from app.features.crm.sales_calendar import SALES_TZ, sales_today
+from app.features.crm.services.mapping_rules import clashes_with, lock_mappings, refuse_clash, suggestions
+from app.features.crm.services.sales_sources import stock_units
 from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 from app.features.crm.services.xero_oauth_service import XeroOAuthService, XeroTokenExpiredError
 from app.observability import get_logger, start_span
@@ -105,7 +109,12 @@ class CRMService:
         from app.features.xero_sync.services.queue import sync_enabled, sync_status
 
         if not tenant:
-            return {"connected": False, "is_connected": False}
+            last = self.tenant_repo.latest(org_id)
+            return {
+                "connected": False,
+                "is_connected": False,
+                "last_tenant_name": last.xero_tenant_name if last else None,
+            }
 
         sync = sync_status(
             self.db, org_id, connected=True, tenant_id=tenant.xero_tenant_id, connected_at=tenant.connected_at
@@ -121,6 +130,8 @@ class CRMService:
                 XeroOAuthService(self.db).get_valid_token(org_id)
             except XeroTokenExpiredError:
                 return {"connected": False, "is_connected": False, "reconnect_required": True, "sync": sync}
+            except requests.RequestException as exc:  # Xero is down: still connected (spec R3)
+                logger.warning("crm_xero_status_refresh_failed", org_id=str(org_id), error_type=type(exc).__name__)
 
         if sync["error_code"] == "reconnect_required":
             return {"connected": False, "is_connected": False, "reconnect_required": True, "sync": sync}
@@ -130,6 +141,8 @@ class CRMService:
             "is_connected": True,
             "tenant_name": tenant.xero_tenant_name,
             "tenant_id": tenant.xero_tenant_id,
+            "counts_from": tenant.counts_from.isoformat() if tenant.counts_from else None,
+            "setup_finished": tenant.setup_finished_at is not None,
             "last_successful_sync_at": tenant.last_successful_sync_at.isoformat()
             if tenant.last_successful_sync_at
             else None,
@@ -191,7 +204,12 @@ class CRMService:
         sync = ContactSyncService(self.db)
         return {
             "customer": {**_serialise_contact(contact), **_serialise_last_contact(last_contact.get(contact.id))},
-            "xero_sync": {**sync.describe(contact), "default": sync.sync_default(org_id)},
+            "xero_sync": {
+                **sync.describe(contact),
+                "default": sync.sync_default(org_id),
+                # Xero is connected and doesn't have this customer: offer to link them (SALES-NX-IDENTITY).
+                "needs_link": sync.needs_link(contact),
+            },
             "xero_connection": sync.connection(org_id),
             "recent_invoices": [_serialise_invoice(i, with_line_items=True, db=self.db) for i in invoices],
             "notes": [_serialise_note(n) for n in notes],
@@ -210,6 +228,16 @@ class CRMService:
             "total": total,
             "page": page,
             "page_size": page_size,
+        }
+
+    def search_invoices(self, org_id: UUID, **filters) -> dict:
+        """The Invoices page: Biz-E and Xero invoices together, without their lines."""
+        rows, total = self.invoice_repo.search_for_org(org_id, today=sales_today(), **filters)
+        return {
+            "invoices": [{**_serialise_invoice(inv), "contact_name": name} for inv, name in rows],
+            "total": total,
+            "page": filters["page"],
+            "page_size": filters["page_size"],
         }
 
     def get_org_invoices(
@@ -342,7 +370,9 @@ class CRMService:
             try:
                 from app.features.crm.services.xero_api_client import XeroAPIClient
 
-                terms = XeroAPIClient(self.db, org_id).get_contact_payment_terms(contact.xero_contact_id)
+                terms = XeroAPIClient(
+                    self.db, org_id, expected_tenant_id=contact.xero_tenant_id
+                ).get_contact_payment_terms(contact.xero_contact_id)
                 if terms:
                     contact.payment_terms = terms
                     self.db.commit()
@@ -480,7 +510,8 @@ class CRMService:
             if not contact:
                 self._log_access_denied(org_id=org_id, ref_kind="contact_id", ref_id=contact_id)
                 raise ValueError("Customer not found")
-            if not contact.xero_contact_id:
+            contact_xero_id = xero_id_in(self.db, contact, expected_tenant_id)
+            if not contact_xero_id:
                 raise ValueError("Customer is missing Xero contact id")
 
             invoice_date_raw = data.get("invoice_date")
@@ -535,7 +566,7 @@ class CRMService:
             from app.features.xero_sync.services.queue import enqueue_sync_quietly
 
             created = XeroAPIClient(self.db, org_id, expected_tenant_id=expected_tenant_id).create_invoice(
-                contact_xero_id=contact.xero_contact_id,
+                contact_xero_id=contact_xero_id,
                 invoice_date=invoice_date,
                 due_date=due_date,
                 line_items=line_items,
@@ -599,7 +630,9 @@ class CRMService:
                 "Approve it in Xero or sync the latest status, then retry."
             )
 
-        pdf_bytes = XeroAPIClient(self.db, org_id).get_invoice_pdf(xero_invoice_id=inv.xero_invoice_id)
+        pdf_bytes = XeroAPIClient(self.db, org_id, expected_tenant_id=inv.xero_tenant_id).get_invoice_pdf(
+            xero_invoice_id=inv.xero_invoice_id
+        )
         filename_seed = (inv.invoice_number or str(inv.id)[:8] or "invoice").strip().replace("/", "-")
         return pdf_bytes, f"{filename_seed}.pdf"
 
@@ -620,7 +653,9 @@ class CRMService:
             return _xero_invoice_app_url(inv.xero_invoice_id, inv.invoice_type)
 
         try:
-            return XeroAPIClient(self.db, org_id).get_online_invoice_url(xero_invoice_id=inv.xero_invoice_id)
+            return XeroAPIClient(self.db, org_id, expected_tenant_id=inv.xero_tenant_id).get_online_invoice_url(
+                xero_invoice_id=inv.xero_invoice_id
+            )
         except ValueError:
             # Some statuses/tenants do not expose OnlineInvoiceUrl; fallback to Xero app view.
             return _xero_invoice_app_url(inv.xero_invoice_id, inv.invoice_type)
@@ -911,7 +946,7 @@ class CRMService:
                     }
                 )
                 continue
-            quantity = Decimal(str(row["total_qty"])) * int(mapping.units_per_line or 1)
+            quantity = stock_units(row, mapping)
             revenue = Decimal(str(row["total_revenue"]))
             customer_id = row["contact_id"]
             # By identity (wb NAMEID-MARGINS): the mapping's workflow output, never its name.
@@ -1153,8 +1188,7 @@ class CRMService:
             )
             # A Xero line can represent a case while the mapped product is counted
             # in bottles. Keep grouped quantities in the product's stock units.
-            units_per_line = int(getattr(match, "units_per_line", 1) or 1)
-            product["total_qty"] += Decimal(str(row["total_qty"])) * units_per_line
+            product["total_qty"] += stock_units(row, match)
             product["total_revenue"] += Decimal(str(row["total_revenue"]))
             product["invoiced_inc_gst"] += Decimal(str(row.get("invoiced_inc_gst") or 0))
             product["xero_items"].append(entry)
@@ -1306,10 +1340,41 @@ class CRMService:
         products = self.list_final_products(org_id)
         valid_source_output_ids = {row["source_output_id"] for row in products if row.get("source_output_id")}
         valid_names = {(row["name"] or "").strip().lower() for row in products if row.get("name")}
+        item_codes = self._item_codes_by_mapping(org_id)
         return [
-            _serialise_mapping(m, valid_source_output_ids=valid_source_output_ids, valid_product_names=valid_names)
+            {
+                **_serialise_mapping(
+                    m, valid_source_output_ids=valid_source_output_ids, valid_product_names=valid_names
+                ),
+                "invoice_item_codes": item_codes.get(m.id, []),
+            }
             for m in self.mapping_repo.list_for_org(org_id, active_only=False)
         ]
+
+    def _item_codes_by_mapping(self, org_id: UUID) -> dict[UUID, list[str]]:
+        """The current invoice items whose product each mapping is: turning one off stops them selling."""
+        from app.features.crm.models.sales_invoice_item import SalesInvoiceItem
+
+        rows = (
+            self.db.query(SalesInvoiceItem.product_mapping_id, SalesInvoiceItem.code)
+            .filter(
+                SalesInvoiceItem.org_id == org_id,
+                SalesInvoiceItem.product_mapping_id.isnot(None),
+                SalesInvoiceItem.archived_at.is_(None),
+            )
+            .order_by(func.lower(SalesInvoiceItem.code))
+            .all()
+        )
+        codes: dict[UUID, list[str]] = {}
+        for mapping_id, code in rows:
+            codes.setdefault(mapping_id, []).append(code)
+        return codes
+
+    def mapping_suggestions(self, org_id: UUID) -> list[dict]:
+        """Unmatched Xero codes that are also an invoice item's code, with the product that item is."""
+        strict, _mappings = self._mapping_rules(org_id)
+        go_live = SalesTraceabilityService(self.db)._go_live_date(org_id)
+        return suggestions(self.db, org_id, strict=strict, go_live=go_live)
 
     def list_final_products(self, org_id: UUID) -> list[dict]:
         from app.core.db.repositories.inventory_repo import producer_stock_predicate
@@ -1392,6 +1457,7 @@ class CRMService:
             raise ValueError("A maximum of 50 mappings may be saved at once")
 
         prepared = [_prepare_mapping_data(data) for data in mappings_data]
+        lock_mappings(self.db, org_id)
         self._require_known_source_outputs(
             org_id, {data["biz_e_source_output_id"] for data in prepared if data["biz_e_source_output_id"]}
         )
@@ -1401,9 +1467,9 @@ class CRMService:
         if len(keys) != len(prepared):
             raise ValueError("The review list contains duplicate mappings")
 
+        existing = self.db.query(ProductMapping).filter(ProductMapping.org_id == org_id).all()
         existing_keys = {
-            (mapping.biz_e_product_name.casefold(), mapping.xero_description_pattern.casefold())
-            for mapping in (self.db.query(ProductMapping).filter(ProductMapping.org_id == org_id).all())
+            (mapping.biz_e_product_name.casefold(), mapping.xero_description_pattern.casefold()) for mapping in existing
         }
         if keys & existing_keys:
             raise ValueError("This mapping already exists")
@@ -1423,6 +1489,8 @@ class CRMService:
         ]
         self.db.flush()
         for mapping in mappings:
+            refuse_clash(mapping, [*existing, *mappings])
+        for mapping in mappings:
             self._emit_event(
                 org_id=org_id,
                 event_type="crm_product_mapping.created",
@@ -1435,10 +1503,13 @@ class CRMService:
         return [_serialise_mapping(mapping) for mapping in mappings]
 
     def update_mapping(self, mapping_id: UUID, org_id: UUID, data: dict) -> dict | None:
+        lock_mappings(self.db, org_id)
         m = self.mapping_repo.get_by_id(mapping_id, org_id)
         if not m:
             self._log_access_denied(org_id=org_id, ref_kind="product_mapping_id", ref_id=mapping_id)
             return None
+        others = [o for o in self.mapping_repo.list_for_org(org_id) if o.id != m.id]
+        clashing_before = {o.id for o in clashes_with(m, others)}
         before = _mapping_event_snapshot(m)
         allowed = {
             "biz_e_source_output_id",
@@ -1459,6 +1530,8 @@ class CRMService:
             if updates["biz_e_source_output_id"] and updates["biz_e_source_output_id"] != m.biz_e_source_output_id:
                 self._require_known_source_outputs(org_id, {updates["biz_e_source_output_id"]})
         self.mapping_repo.update(m, **updates)
+        # A clash that was already there doesn't stop an edit; one this edit would make does.
+        refuse_clash(m, [o for o in others if o.id not in clashing_before])
         after = _mapping_event_snapshot(m)
         self._emit_event(
             org_id=org_id,
@@ -1668,9 +1741,15 @@ def _serialise_invoice(inv, with_line_items: bool = False, db=None) -> dict:
         "last_synced_at": inv.last_synced_at.isoformat() if inv.last_synced_at else None,
         # "xero" or "bize" (spec sales_without_xero): a Biz-E invoice is never in Xero.
         "source": getattr(inv, "source", None) or "xero",
+        # "pending" or "duplicate" while Biz-E has the same sale and this one counts for nothing.
+        "overlap": getattr(inv, "overlap", None),
         "authorised_at": inv.authorised_at.isoformat() if getattr(inv, "authorised_at", None) else None,
         "voided_at": inv.voided_at.isoformat() if getattr(inv, "voided_at", None) else None,
         "paid_marked_at": inv.paid_marked_at.isoformat() if getattr(inv, "paid_marked_at", None) else None,
+        # Always UTC: a page compares it as text, and a row just written and one read back can differ in zone.
+        "updated_at": inv.updated_at.astimezone(UTC).isoformat() if getattr(inv, "updated_at", None) else None,
+        # Kept when a Biz-E invoice is approved: an edit of it charges GST by this, not by today's setting.
+        "issuer_gst_registered": getattr(inv, "issuer_gst_registered", None),
     }
     if with_line_items and db:
         from app.features.crm.repositories.xero_invoice_repo import XeroInvoiceRepository

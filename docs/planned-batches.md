@@ -30,6 +30,23 @@ For each product (a workflow output) that sells, has a stock target, or has a pr
 
 Anything the planner can't work out stays blank and gives the reason. It never guesses.
 
+## Sales waiting for stock
+
+An approved sale whose stock hasn't been taken yet shows in the Planner as **Sold**: one entry per
+product, with the total still waiting. It goes down as finished batches fill the sales, and closes
+when none are left. Sales count from the go-live date, for up to 180 days. Drafts don't count,
+and credited goods come off. Cancelling an entry dismisses those sales; only new ones bring it back. A
+product must be linked to its workflow output in Sales. Nothing is planned until you ask.
+
+## What planned batches need
+
+When a planned batch uses something another of your workflows makes, that shows in the Planner as
+**Ingredient**: one entry per product, with the total the planned batches still need and the day the first
+of them starts. It follows the plan: fewer batches, less needed. Stock on hand comes off when you plan it.
+If you've also typed an order for the same product, the two are planned as one need, the larger of them.
+Contract orders and sales are always on top. Two workflows that each need the other's product ask for
+nothing. Cancelling an entry dismisses it for those batches. Nothing is planned until you ask.
+
 ## Planning a demand
 
 Planning a demand nets it against stock on hand and batches already planned for other orders,
@@ -45,6 +62,9 @@ cancel a batch. Started batches can't be changed.
 
 **Start** works only when every check passes at that moment:
 
+- **Inputs another workflow makes**: the material check looks for the other workflow's output in stock,
+  then for batches of it being made or planned, from the day they can be ready. A batch that counts on
+  one not made yet waits: it can't start until that stock exists and you check materials again.
 - **Materials**: the latest material check found enough, and the lots it holds are still there,
   not on hold, not expired and not taken by another batch.
 - **Capacity**: the site's resource groups aren't over capacity on any day the batch uses them.

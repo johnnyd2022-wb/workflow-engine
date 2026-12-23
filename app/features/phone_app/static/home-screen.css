@@ -1,0 +1,5 @@
+/* Settings > Profile: how to put biz-e on a phone's home screen. */
+#page-content .home-screen-guide__lead { margin: 0 0 12px; color: var(--ui-text-muted); font-size: 14px; line-height: 1.5; }
+#page-content .home-screen-guide__steps { display: grid; gap: 8px; margin: 0; padding-left: 20px; color: var(--ui-text); font-size: 14px; line-height: 1.5; }
+#page-content .home-screen-guide__phone { margin: 16px 0 8px; color: var(--ui-text); font-size: 14px; font-weight: 600; }
+@media (display-mode: standalone) { #page-content .home-screen-guide { display: none; } }

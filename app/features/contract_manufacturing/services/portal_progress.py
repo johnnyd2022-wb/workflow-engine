@@ -2,9 +2,11 @@
 
 from app.core.db.models.execution_step import ExecutionStep, ExecutionStepStatus
 from app.core.db.models.step import Step
+from app.features.contract_manufacturing.services import order_facts
 from app.features.contract_manufacturing.services.orders import OrderError, batch_view, identifier, text_value
 
 MAX_SHARED_STEPS = 100
+NEEDS_ATTENTION = "Production needs attention"
 
 
 def step_candidates(db, org_id, order):
@@ -77,7 +79,7 @@ def derived_progress(db, org_id, order, shared_steps):
     completed = sum(row["status"] == ExecutionStepStatus.COMPLETED.value for row in milestones)
     statuses = {row["status"] for row in milestones}
     if ExecutionStepStatus.FAILED.value in statuses:
-        stage = "Production needs attention"
+        stage = NEEDS_ATTENTION
     elif completed == len(milestones):
         stage = "Shared milestones complete"
     elif statuses & {ExecutionStepStatus.IN_PROGRESS.value, ExecutionStepStatus.COMPLETED.value}:
@@ -92,4 +94,59 @@ def derived_progress(db, org_id, order, shared_steps):
         "percent": format(completed * 100 / len(milestones), ".1f"),
         "milestones": milestones,
         "selection": selected,
+    }
+
+
+def live_selection(order, chosen):
+    """The milestones the producer lets this customer see change by themselves, in their words."""
+    if not isinstance(chosen, list) or len(chosen) > len(order_facts.MILESTONES):
+        raise OrderError("live_milestones must be a list of milestones")
+    offered = set(order_facts.MILESTONES)
+    if not any(line.materials_source in order_facts.SUPPLIED for line in order.lines):
+        offered.discard("materials_received")
+    labels = {}
+    for item in chosen:
+        if not isinstance(item, dict) or set(item) != {"key", "label"}:
+            raise OrderError("Each live milestone needs a key and label")
+        key = item["key"]
+        if not isinstance(key, str) or key not in offered:
+            raise OrderError("That milestone is not available for this order")
+        if key in labels:
+            raise OrderError("A live milestone can only be selected once")
+        labels[key] = text_value(item["label"], "milestone label", 100)
+    return [{"key": key, "label": labels[key]} for key in order_facts.MILESTONES if key in labels]
+
+
+def with_live_milestones(progress, published, facts):
+    """``progress`` as published, led by the chosen milestones as they stand now.
+
+    ``published`` is the stored progress, with the producer's choices. The live headline replaces the
+    one frozen at publishing, and the frozen step and percent go with it: they would contradict it."""
+    selection = published.get("live_selection") or []
+    statuses = facts.statuses
+    live = [
+        {"batch_id": None, "batch_name": None, "label": item["label"], "status": statuses[item["key"]]}
+        for item in selection
+        if item["key"] in statuses
+    ]
+    if not live:
+        return progress
+    # The furthest one reached; part-way through is said, so "Dispatched" never means "some of it".
+    reached = [
+        row["label"] if row["status"] == order_facts.COMPLETED else f"{row['label']} (under way)"
+        for row in live
+        if row["status"] != order_facts.PENDING
+    ]
+    headline = reached[-1] if reached else "Not started yet"
+    # A failed step the producer shared stays the headline only while that same step is still failed.
+    shared_steps = {item["execution_step_id"] for item in published.get("selection") or []}
+    if published.get("stage_label") == NEEDS_ATTENTION and shared_steps & facts.failed_steps:
+        headline = NEEDS_ATTENTION
+    return {
+        **progress,
+        "available": True,
+        "stage_label": headline,
+        "step_label": None,
+        "percent": None,
+        "live_milestones": live,
     }

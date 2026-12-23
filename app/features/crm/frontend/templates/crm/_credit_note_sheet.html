@@ -1,0 +1,117 @@
+{#- A credit note against a Biz-E invoice, a bottom sheet over the invoice sheet (SALES-NX-CREDIT-UI).
+    Component and window events: js/credit-note-sheet.js. Needs crm/_invoice_sheet.html on the page. -#}
+<div x-data="crmCreditNoteSheet()" data-credit-sheet
+     data-can-record="{{ 'true' if can('sales.record') else 'false' }}"
+     data-can-approve="{{ 'true' if can('sales.invoice.approve') else 'false' }}"
+     @crm-credit-open.window="open($event.detail)" @crm-invoice-reloaded.window="refresh($event.detail)" @keydown.escape.window="onEscape()">
+  <div class="crm-task-sheet-overlay" x-show="isOpen" x-cloak @click.self="close()">
+    <section class="crm-task-sheet iv-sheet" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="iv-credit-title">
+      <header class="crm-task-sheet__header">
+        <div class="iv-sheet__heading">
+          <h2 class="crm-task-sheet__title" id="iv-credit-title" x-text="title">Credit note</h2>
+          <span class="crm-badge" x-show="mode === 'view' && credit && !isDraft" :class="statusClass" x-text="statusWords" data-credit-status></span>
+        </div>
+        <button type="button" class="crm-btn crm-btn--ghost iv-sheet__close" aria-label="Close credit note" @click="close()">&times;</button>
+      </header>
+
+      <div class="crm-task-sheet__body iv-sheet__body">
+        <template x-if="confirming">
+          <div class="iv-confirm"><h3 x-text="confirmTitle"></h3><p x-text="confirmText" data-credit-confirm-text></p></div>
+        </template>
+
+        {# ── See a credit note ── #}
+        <template x-if="mode === 'view' && credit && !confirming">
+          <div class="iv-view">
+            <p class="iv-alert iv-alert--good" role="status" x-show="notice" x-text="notice" data-credit-notice></p>
+            <p class="iv-alert" x-show="waitingForApprover" x-cloak>Someone with permission to approve invoices needs to approve this before it counts.</p>
+            <p class="iv-alert iv-alert--warn" x-show="isApproved && hasProducts" x-cloak data-credit-stock><span>This changed what’s owed, not your stock. If goods came back, record them.</span> <a href="/crm#sales-returns-pending-title">Record what came back</a></p>
+            <div class="iv-who">
+              <strong x-text="credit.contact || invoice.contact_name || 'No customer'"></strong>
+              <span x-text="'For ' + invoiceNumber + (credit.reference ? ' · Reference ' + credit.reference : '')"></span>
+            </div>
+            <dl class="iv-facts"><div><dt>Credit note date</dt><dd x-text="date(credit.date)"></dd></div></dl>
+            <ul class="iv-lines" aria-label="Credited">
+              <template x-for="line in credit.line_items" :key="line.id">
+                <li><span class="iv-lines__what" x-text="line.description"></span><strong x-text="money(line.line_amount)"></strong><small x-text="lineSummary(line)"></small></li>
+              </template>
+            </ul>
+            <dl class="iv-totals" data-credit-totals>
+              <div><dt>Subtotal</dt><dd x-text="money(credit.sub_total)"></dd></div>
+              <div x-show="credit.total_tax > 0"><dt>GST</dt><dd x-text="money(credit.total_tax)"></dd></div>
+              <div class="iv-totals__grand"><dt>Credit</dt><dd x-text="money(credit.total)"></dd></div>
+            </dl>
+          </div>
+        </template>
+
+        {# ── Write a credit note ── #}
+        <template x-if="mode === 'edit' && !confirming">
+          <form class="iv-form" id="iv-credit-form" @submit.prevent="save()" hx-boost="false" novalidate>
+            <div class="iv-who"><strong x-text="invoice.contact_name || 'No customer'"></strong><span x-text="'For ' + invoiceNumber + ' · ' + money(leftToCredit) + ' can be credited'"></span></div>
+            <div class="iv-grid">
+              <label class="iv-field"><span>Credit note date</span><input class="crm-form-input" type="date" data-credit-date x-model="form.date"></label>
+              <label class="iv-field"><span>Reference (optional)</span><input class="crm-form-input" maxlength="255" x-model="form.reference"></label>
+            </div>
+            <div class="iv-credit-head">
+              <h3 class="iv-subtitle">How much of each?</h3>
+              <button type="button" class="iv-link" x-show="canCreditEverything" @click="creditEverything()">Credit everything</button>
+            </div>
+            <ul class="iv-credit-rows">
+              <template x-for="row in soldRows" :key="row.key">
+                <li :data-row="row.key">
+                  <span class="iv-credit-rows__what"><strong x-text="row.description"></strong><small x-text="soldWords(row)"></small></span>
+                  <input class="crm-form-input iv-number" type="number" inputmode="decimal" min="0" step="any" placeholder="0" data-field="quantity" :max="row.left" :disabled="row.left <= 0" :aria-label="'How many to credit: ' + row.description" x-model="row.quantity">
+                </li>
+              </template>
+            </ul>
+            <template x-for="(row, index) in extraRows" :key="row.key">
+              <div class="iv-edit-line" :data-row="row.key">
+                <label class="iv-field iv-edit-line__desc"><span>What it’s for</span><input class="crm-form-input" maxlength="4000" placeholder="Price adjustment" data-field="desc" :aria-label="'What amount ' + (index + 1) + ' is for'" x-model="row.description"></label>
+                <label class="iv-field" x-show="row.counted"><span>Quantity</span><input class="crm-form-input iv-number" type="number" inputmode="decimal" min="0" step="any" data-field="quantity" :aria-label="'Quantity, amount ' + (index + 1)" x-model="row.quantity"></label>
+                <label class="iv-field"><span x-text="(row.counted ? 'Unit price' : 'Amount') + (gstRegistered ? ', before GST' : '')">Amount</span><input class="crm-form-input iv-number" type="number" inputmode="decimal" min="0" step="any" data-field="price" :aria-label="'Amount ' + (index + 1)" x-model="row.unit_amount"></label>
+                <div class="iv-edit-line__foot">
+                  <label class="iv-check" x-show="gstRegistered"><input type="checkbox" :aria-label="'Add GST, amount ' + (index + 1)" x-model="row.gst"><span>Add GST</span></label>
+                  <button type="button" class="iv-link iv-link--danger" :aria-label="'Remove amount ' + (index + 1)" @click="removeAmount(row)">Remove</button>
+                </div>
+              </div>
+            </template>
+            <button type="button" class="crm-btn crm-btn--secondary iv-add" @click="addAmount()">+ Add another amount</button>
+            <p class="iv-hint">Use another amount for a discount or a wrong price. It never asks about stock.</p>
+            <dl class="iv-totals" data-credit-totals>
+              <div><dt>Subtotal</dt><dd x-text="money(subtotal)"></dd></div>
+              <div x-show="gstRegistered"><dt>GST</dt><dd x-text="money(gstTotal)"></dd></div>
+              <div class="iv-totals__grand"><dt>Credit</dt><dd x-text="money(total)"></dd></div>
+            </dl>
+          </form>
+        </template>
+      </div>
+
+      <footer class="crm-task-sheet__footer iv-sheet__footer">
+        <p class="iv-problem iv-sheet__error" role="alert" x-show="error" x-text="error" data-credit-error></p>
+        <template x-if="confirming">
+          <div class="iv-actions">
+            <button type="button" class="crm-btn crm-btn--secondary" :disabled="saving" @click="confirming = ''">Back</button>
+            <button type="button" class="crm-btn" :class="confirming === 'approve' ? 'crm-btn--primary' : 'crm-btn--danger'" :disabled="saving" @click="confirmAction()" x-text="confirmButton" data-credit-confirm-button></button>
+          </div>
+        </template>
+        <template x-if="mode === 'view' && credit && !confirming">
+          <div class="iv-actions">
+            <button type="button" class="iv-link iv-link--danger iv-actions__aside" x-show="isDraft && canRecord" @click="ask('delete')">Delete draft</button>
+            <button type="button" class="iv-link iv-link--danger iv-actions__aside" x-show="canVoid" @click="ask('void')">Void</button>
+            <a class="crm-btn crm-btn--secondary" :href="printUrl" target="_blank" rel="noopener" data-credit-print>Print</a>
+            <button type="button" class="crm-btn crm-btn--secondary" @click="download()" data-credit-download>Download PDF</button>
+            <button type="button" class="crm-btn crm-btn--secondary" x-show="isDraft && canRecord" @click="write()">Edit</button>
+            <button type="button" class="crm-btn crm-btn--primary" x-show="isDraft && canApprove" @click="ask('approve')">Approve</button>
+            <button type="button" class="crm-btn crm-btn--secondary" x-show="!isDraft" @click="close()">Done</button>
+          </div>
+        </template>
+        <template x-if="mode === 'edit' && !confirming">
+          <div class="iv-actions">
+            <span class="iv-actions__total">Credit <strong x-text="money(total)"></strong></span>
+            <button type="button" class="crm-btn crm-btn--secondary" :disabled="saving" @click="cancelEdit()">Cancel</button>
+            <button type="submit" form="iv-credit-form" class="crm-btn crm-btn--primary" :disabled="saving" x-text="saving ? 'Saving…' : (credit ? 'Save changes' : 'Save draft')" data-credit-save></button>
+          </div>
+        </template>
+      </footer>
+    </section>
+  </div>
+</div>

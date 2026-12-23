@@ -166,6 +166,7 @@ html[data-spa-theme="dark"] #page-content .customs-chip--failed { background: rg
 #page-content .customs-card__head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 20px; }
 #page-content .customs-card__head .workspace-caption { margin: 4px 0 0; max-width: 46rem; }
 #page-content .customs-card__actions { display: flex; flex-wrap: wrap; gap: 8px; }
+#page-content .customs-card__actions:has(> .customs-stock-site:not([hidden])) { align-items: flex-end; }
 #page-content .customs-sub { margin: 8px 0 0; font-size: 15px; }
 #page-content [data-stocktake-outcome] { display: flex; flex-direction: column; gap: 14px; }
 #page-content .customs-page .workspace-caption a { color: var(--ui-accent-strong, #0f766e); font-weight: 600; }

@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from app.core.db import db_session
 from app.core.security.permissions import has_permission, requires_auth
 from app.features.contract_manufacturing.routes.request_payloads import CustomerInput, read_contract_body
-from app.features.contract_manufacturing.services import dispatches
+from app.features.contract_manufacturing.services import dispatches, order_facts
 from app.features.contract_manufacturing.services.orders import (
     DUTY_RESPONSIBILITIES,
     MATERIALS_SOURCES,
@@ -47,6 +47,19 @@ def _orders_out(rows):
 
 def _order_out(row):
     return _orders_out([row])[0]
+
+
+def _progress(order):
+    """What the order page shows; None once an order is off or before it is confirmed."""
+    if order.status not in ("confirmed", "completed"):
+        return None
+    facts = order_facts.facts_for(db_session(), UUID(g.org_id), [order])[order.id]
+    return {
+        "milestones": order_facts.milestones_dto(facts),
+        "quantities": {str(line.id): order_facts.quantities_dto(facts, line.id) for line in order.lines},
+        "uses_customer_materials": facts.uses_customer_materials,
+        "materials": order_facts.materials_dto(facts),
+    }
 
 
 def sync_planner():
@@ -268,4 +281,5 @@ def home():
 @requires_auth
 @handled
 def order_page(order_id):
-    return render_template("contracts/order.html", order=_order_out(service().order(order_id)), **page_context())
+    order = service().order(order_id)
+    return render_template("contracts/order.html", order=_order_out(order), progress=_progress(order), **page_context())

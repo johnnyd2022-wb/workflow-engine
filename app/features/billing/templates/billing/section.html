@@ -1,0 +1,44 @@
+{# BILLING-INVOICES: administrators only (the API checks settings.manage again). billing.js fills it in. #}
+<section class="settings-group" id="settings-billing" data-settings-group="billing" data-billing>
+  <div class="settings-group-heading" role="heading" aria-level="2"><span>Billing</span><small>Your Biz-E plan and invoices</small></div>
+  <div class="settings-group-content bl-stack">
+    <p class="bl-status" role="status" data-bl-status>Loading billing…</p>
+    <button type="button" class="workspace-button" data-bl-retry hidden>Try again</button>
+    <div class="bl-notice" role="status" data-bl-overdue hidden></div>
+
+    <section class="workspace-card settings-card" aria-labelledby="billing-plan-title" data-bl-loaded hidden>
+      <div class="card-header"><h2 class="card-title" id="billing-plan-title">Your plan</h2></div>
+      <div class="card-content" data-bl-plan></div>
+    </section>
+
+    <section class="workspace-card settings-card" aria-labelledby="billing-invoices-title" data-bl-loaded hidden>
+      <div class="card-header"><h2 class="card-title" id="billing-invoices-title">Invoices</h2></div>
+      <div class="card-content">
+        <ul class="bl-invoices" data-bl-invoices></ul>
+        <p class="bl-muted" data-bl-none hidden>No invoices yet. Each one appears here as soon as it is issued.</p>
+        <div class="bl-pay" data-bl-pay hidden>
+          <h3>How to pay</h3>
+          <p data-bl-pay-text></p>
+          <p class="bl-muted">Use the invoice number as the payment reference.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="workspace-card settings-card" aria-labelledby="billing-contact-title" data-bl-loaded hidden>
+      <div class="card-header"><h2 class="card-title" id="billing-contact-title">Billing contact</h2></div>
+      <div class="card-content">
+        <form class="bl-form" data-bl-contact novalidate>
+          <p class="bl-muted">The email shown on your next invoice.</p>
+          <label class="bl-field">Contact name
+            <input type="text" class="form-input" name="name" maxlength="255" autocomplete="name">
+          </label>
+          <label class="bl-field">Contact email
+            <input type="email" class="form-input" name="email" maxlength="255" autocomplete="email">
+          </label>
+          <p class="bl-form-message" role="status" data-bl-contact-message></p>
+          <div><button type="submit" class="btn btn-primary">Save contact</button></div>
+        </form>
+      </div>
+    </section>
+  </div>
+</section>

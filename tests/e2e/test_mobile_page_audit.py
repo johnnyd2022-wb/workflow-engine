@@ -72,6 +72,7 @@ APP_PAGES = [
     "/core/contracts/materials",
     "/crm",
     "/crm/customers",
+    "/crm/invoices",
     "/crm/tasks",
     "/crm/analytics",
     "/crm/configuration",
@@ -393,8 +394,8 @@ def test_xero_tenant_picker_activates_the_explicit_choice(browser, app_url, fres
         with page.expect_response(lambda r: r.request.method == "POST" and urlparse(r.url).path == path) as submitted:
             page.get_by_role("button", name="Connect Selected Organisation").click()
         assert submitted.value.status == 302
-        assert submitted.value.headers["location"] == "/crm/customers?xero_connected=1"
-        expect(page).to_have_url(f"{app_url}/crm/customers?xero_connected=1")
+        assert submitted.value.headers["location"] == "/crm/xero/setup"
+        expect(page).to_have_url(f"{app_url}/crm/xero/setup")
         status = page.request.get("/api/crm/xero/status").json()
         assert status["connected"] is True
         assert status["tenant_id"] == "audit-second"

@@ -35,6 +35,7 @@ import inspect
 import json
 import os
 import re
+import secrets
 import socket
 import ssl
 import subprocess
@@ -79,6 +80,9 @@ SEED_KINDS = (
     "tasks",
     "customer",
     "invoices",
+    "bize_invoices",
+    "xero_connected",
+    "xero_codes",
     "people",
     "cases",
     "hub",
@@ -111,6 +115,16 @@ def _state() -> dict:
         say("nothing seeded; run `seed` first")
         raise SystemExit(2)
     return json.loads(STATE.read_text())
+
+
+def seed_user(db, org_id, email: str, role, **details):
+    """A person in a seeded org whose password nobody knows. The demo orgs also run on a deployed test
+    site (app/admin_site/demo.py), so no seeded person there may have the test factories' password."""
+    from app.core.db.repositories.user_repo import UserRepository
+    from app.core.security.auth_service import AuthService
+
+    password_hash = AuthService.hash_password(secrets.token_urlsafe(24))
+    return UserRepository(db).create_user(org_id=org_id, email=email, password_hash=password_hash, role=role, **details)
 
 
 # ── Helpers for scenario files ──────────────────────────────────────────────────────────
@@ -1727,12 +1741,13 @@ def _seed_contract_dispatch(db, org_id, inv) -> None:
     from datetime import time as clock
     from zoneinfo import ZoneInfo
 
+    from app.core.db.repositories.execution_repo import ExecutionRepository
+    from app.core.db.repositories.process_repo import ProcessRepository
     from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
     from app.features.contract_manufacturing.models.dispatch import ContractDispatch, ContractDispatchLine
     from app.features.contract_manufacturing.models.orders import ContractOrder, ContractOrderExecution
-    from tests.factories import ExecutionFactory, ProcessFactory
 
-    process = ProcessFactory(org_id=org_id, name="Contract bottling")
+    process = ProcessRepository(db).create_process(org_id=org_id, name="Contract bottling", description="")
     today = date.today()
     for reference, product, made, batch_code in (
         ("HS-1042", "Harbour Navy Gin 700 mL", 600, "HNG-0412"),
@@ -1740,7 +1755,7 @@ def _seed_contract_dispatch(db, org_id, inv) -> None:
     ):
         order = db.query(ContractOrder).filter_by(org_id=org_id, reference=reference).one()
         line = order.lines[0]
-        batch = ExecutionFactory(org_id=org_id, process_id=process.id)
+        batch = ExecutionRepository(db).create_execution(org_id=org_id, process_id=process.id)
         db.add(ContractOrderExecution(org_id=org_id, order_id=order.id, line_id=line.id, execution_id=batch.id))
         lot = inv.create_inventory_item(
             org_id=org_id,
@@ -2388,15 +2403,15 @@ def _seed_tasks(db, org_id, inv) -> None:
     from app.core.db.models.user import User, UserRole
     from app.features.crm.models.crm_task import CRMTask
     from app.features.crm.models.xero_contact import XeroContact
-    from tests.factories import UserFactory
 
     contacts = db.query(XeroContact).filter(XeroContact.org_id == org_id).order_by(XeroContact.name).all()
     if not contacts:
         raise ValueError("tasks requires the lineage seed for customer contacts")
     owner = db.query(User).filter(User.org_id == org_id).first()
     owner.first_name, owner.last_name = "Jordan", "Lee"
-    sam = UserFactory(
-        org_id=org_id,
+    sam = seed_user(
+        db,
+        org_id,
         email=owner.email.replace("@", "-sam@"),
         first_name="Sam",
         last_name="Ngata",
@@ -2606,6 +2621,190 @@ def _seed_customer_invoices(db, org_id, inv) -> None:
         invoice.total = invoice.sub_total + invoice.total_tax
         invoice.amount_due = invoice.total
         invoice.amount_paid = Decimal(0)
+    db.commit()
+
+
+def _seed_bize_invoices(db, org_id, inv) -> None:
+    """A business that invoices from Biz-E: its details, what it sells, an invoice in every state, and
+    credit notes (one approved, one draft) against the overdue one."""
+    from app.features.crm.models.product_mapping import ProductMapping
+    from app.features.crm.models.sales_invoice_item import SalesInvoiceItem
+    from app.features.crm.models.xero_contact import XeroContact
+    from app.features.crm.sales_calendar import sales_today
+    from app.features.crm.services.bize_credit_notes import BizeCreditNoteService
+    from app.features.crm.services.bize_invoices import BizeInvoiceService
+    from tests.product_outputs import output_for
+
+    service = BizeInvoiceService(db)
+    # One product with stock, so its sales take some and a credit of it asks what came back.
+    gin = "Pink gin 700ml"
+    gin_output = output_for(db, org_id, gin)
+    inv.create_inventory_item(
+        org_id, name=gin, quantity="200", unit="units", inventory_type="final_product", source_output_id=gin_output
+    )
+    mapping = ProductMapping(
+        org_id=org_id,
+        biz_e_product_name=gin,
+        biz_e_source_output_id=gin_output,
+        xero_description_pattern=gin,
+        match_type="exact",
+    )
+    db.add(mapping)
+    service.update_settings(
+        org_id,
+        {
+            "legal_name": "Harbour Street Distilling Limited",
+            "trading_name": "Harbour Street Distilling",
+            "gst_registered": True,
+            "gst_number": "123-456-789",
+            "address": "12 Harbour Street\nWellington 6011",
+            "email": "accounts@example.test",
+            "payment_instructions": "Bank transfer to 00-0000-0000000-00",
+            "default_due_days": 14,
+        },
+    )
+    names = (
+        "Corner Store",
+        "The Tasting Room",
+        "Northern Fine Wines and Spirits Merchants of Greater Wellington and the Kapiti Coast Limited",
+        "Aro Street Cellars",
+    )
+    contacts = [
+        XeroContact(org_id=org_id, source="bize", name=name, email_address=f"orders{n}@example.test", is_customer=True)
+        for n, name in enumerate(names)
+    ]
+    db.add_all(contacts)
+    for code, name, price in (
+        ("GIN-700", "Pink gin 700ml", 62),
+        ("GIN-200", "Pink gin 200ml", 24),
+        ("TOUR", "Distillery tour", 35),
+    ):
+        db.add(SalesInvoiceItem(org_id=org_id, code=code, description=name, unit_price=Decimal(price)))
+    db.commit()
+    today = sales_today()
+
+    def make(contact, days_ago, lines, reference=None):
+        raised = today - timedelta(days=days_ago)
+        rows = [
+            {
+                "description": d,
+                "quantity": q,
+                "unit_amount": u,
+                "gst": True,
+                "product_mapping_id": str(mapping.id) if d == gin else None,
+            }
+            for d, q, u in lines
+        ]
+        data = {"invoice_date": raised.isoformat(), "reference": reference, "line_items": rows}
+        return service.create_draft(org_id, contact.id, data, None).id
+
+    paid = make(contacts[0], 40, [("Pink gin 700ml", 12, 62), ("Freight", 1, 18.5)], "PO 1042")
+    service.approve(org_id, paid, None)
+    service.mark_paid(org_id, paid, {"confirm": True, "paid_on": (today - timedelta(days=20)).isoformat()}, None)
+    overdue = make(contacts[2], 30, [("Pink gin 700ml", 48, 58), ("Pink gin 200ml", 24, 21.75)], "NFW-2026-000318")
+    service.approve(org_id, overdue, None)
+    credits = BizeCreditNoteService(db)
+    broken = {"product_mapping_id": str(mapping.id), "quantity": 2, "unit_amount": 58}
+    note = credits.create_draft(org_id, overdue, {"reference": "Broken in transit", "line_items": [broken]}, None)
+    credits.approve(org_id, note.id, None)
+    discount = {"description": "Late delivery discount", "quantity": 1, "unit_amount": 40}
+    credits.create_draft(org_id, overdue, {"line_items": [discount]}, None)
+    waiting = make(contacts[1], 3, [("Distillery tour", 8, 35)])
+    service.approve(org_id, waiting, None)
+    void = make(contacts[3], 9, [("Pink gin 200ml", 6, 24)])
+    service.approve(org_id, void, None)
+    service.void(org_id, void, None)
+    make(contacts[1], 0, [("Pink gin 700ml", 6, 62), ("Tonic water, case of 24", 2, 38)], "Christmas order")
+
+
+def _seed_xero_connected(db, org_id, inv) -> None:
+    """The organisation looks connected to Xero. There is no token, so nothing can reach Xero."""
+    from app.features.crm.models.xero_tenant import XeroTenant
+
+    db.add(
+        XeroTenant(
+            org_id=org_id, xero_tenant_id=str(uuid.uuid4()), xero_tenant_name="Harbour Street", is_connected=True
+        )
+    )
+    db.commit()
+
+
+def _seed_xero_codes(db, org_id, inv) -> None:
+    """Products and invoice items set up in Biz-E, then sales from Xero that carry the items' codes:
+    one ready to link, one with no product, one whose product is off, and a clash. No sync runs."""
+    from app.features.crm.models.product_mapping import ProductMapping
+    from app.features.crm.models.sales_invoice_item import SalesInvoiceItem
+    from app.features.crm.models.xero_invoice import XeroInvoice
+    from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
+    from tests.product_outputs import link_product
+
+    def rule(name, pattern, units=1, on=True):
+        inv.create_inventory_item(org_id, name=name, quantity="120", unit="bottles", inventory_type="final_product")
+        mapping = ProductMapping(
+            org_id=org_id,
+            biz_e_product_name=name,
+            biz_e_source_output_id=link_product(db, org_id, name),
+            xero_description_pattern=pattern,
+            match_type="exact",
+            units_per_line=units,
+            is_active=on,
+        )
+        db.add(mapping)
+        db.flush()
+        return mapping
+
+    gin = rule("Harbour dry gin 700ml", "Harbour dry gin 700ml", units=6)
+    old = rule("Harbour navy strength 200ml", "Harbour navy strength 200ml", on=False)
+    long = "Winter citrus gin, limited release for the Wellington distillers' market 2026, 700ml"
+    rule(long, "WINTER-26")
+    rule("Harbour vodka 700ml", "WINTER-26")
+    for code, name, product in (
+        ("DRY-700", "Dry gin, case of 6", gin),
+        ("NAVY-200", "Navy gin", old),
+        ("BOX", "Gift box", None),
+    ):
+        db.add(
+            SalesInvoiceItem(
+                org_id=org_id,
+                code=code,
+                description=name,
+                unit_price=Decimal("48"),
+                product_mapping_id=product.id if product else None,
+            )
+        )
+    lines = (
+        ("DRY-700", "Gin case x6"),
+        ("DRY-700", "Gin case x6"),
+        ("NAVY-200", "Navy 200"),
+        ("BOX", "Gift box, two bottles"),
+        ("WINTER-26", "Winter gin"),
+    )
+    for n, (code, words) in enumerate(lines):
+        invoice = XeroInvoice(
+            org_id=org_id,
+            xero_invoice_id=str(uuid.uuid4()),
+            xero_tenant_id="ui-shots",
+            invoice_number=f"INV-{1040 + n}",
+            invoice_type="ACCREC",
+            status="AUTHORISED",
+            date=date.today() - timedelta(days=n),
+            sub_total=Decimal("96"),
+            total=Decimal("110.40"),
+        )
+        db.add(invoice)
+        db.flush()
+        db.add(
+            XeroInvoiceLineItem(
+                org_id=org_id,
+                invoice_id=invoice.id,
+                xero_line_item_id=str(uuid.uuid4()),
+                description=words,
+                item_code=code,
+                quantity=Decimal("2"),
+                unit_amount=Decimal("48"),
+                line_amount=Decimal("96"),
+            )
+        )
     db.commit()
 
 
@@ -3361,6 +3560,9 @@ def cmd_seed(args) -> int:
             "cases": _seed_cases,
             "customer": _seed_customer,
             "invoices": _seed_customer_invoices,
+            "bize_invoices": _seed_bize_invoices,
+            "xero_connected": _seed_xero_connected,
+            "xero_codes": _seed_xero_codes,
             "tasks": _seed_tasks,
             "premises": _seed_premises,
             "wine": _seed_wine,

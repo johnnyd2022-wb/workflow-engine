@@ -11,11 +11,11 @@
 {% endblock %}
 
 {% block content %}
-  <div class="max-content workspace-overview workspace-page inv-view-page" data-inventory-view data-can-adjust="{{ 'true' if can('inventory.adjust') else 'false' }}" data-can-release="{{ 'true' if can('compliance.manage') else 'false' }}">
+  <div class="max-content workspace-overview workspace-page inv-view-page" data-inventory-view data-can-adjust="{{ 'true' if can('inventory.adjust') else 'false' }}" data-limited="{{ 'true' if limited_to_sites else 'false' }}" data-can-release="{{ 'true' if can('compliance.manage') else 'false' }}">
     <header class="workspace-header">
-      <div><h1>Inventory</h1><p>Everything on hand, with where it came from and where it has been used.</p></div>
+      <div><h1>Inventory</h1><p>{% if limited_to_sites %}What is on hand at your sites.{% else %}Everything on hand, with where it came from and where it has been used.{% endif %}</p></div>
       <div class="workspace-header__actions">
-        <a class="workspace-button" href="/core/inventory/live">Live inventory</a>
+        {% if not limited_to_sites %}<a class="workspace-button" href="/core/inventory/live">Live inventory</a>{% endif %}
         {% if can('inventory.adjust') %}<a class="workspace-button workspace-button--primary" href="/core/inventory/add">Add to inventory</a>{% endif %}
       </div>
     </header>
@@ -45,7 +45,7 @@
           <div class="inv-segments" role="group" aria-label="Type" data-inv-segments></div>
           <div class="inv-controls__filters">
             <select id="inv-filter-supplier" class="inv-select" aria-label="Supplier"><option value="">Supplier</option></select>
-            <select id="inv-filter-process" class="inv-select" aria-label="Process"><option value="">Process</option></select>
+            <select id="inv-filter-process" class="inv-select" aria-label="Process"{% if limited_to_sites %} hidden{% endif %}><option value="">Process</option></select>
             <button type="button" class="inv-control" data-inv-more-toggle aria-expanded="false" aria-controls="inv-view-more">
               Dates and details<span class="inv-control__count" data-inv-more-count></span>
             </button>
@@ -88,6 +88,7 @@
         </div>
       </section>
 
+      {% if not limited_to_sites %}
       <section class="workspace-card" aria-labelledby="inv-view-tools-title">
         <h2 id="inv-view-tools-title">Inventory tools</h2>
         <div class="workspace-action-grid">
@@ -98,6 +99,7 @@
           {% for link in workspace_links %}<a class="workspace-button" href="{{ link.href }}" data-workspace-link="{{ link.key }}">{{ link.label }} <span aria-hidden="true">↗</span></a>{% endfor %}
         </div>
       </section>
+      {% endif %}
     </div>
 
     <div class="inv-backdrop" data-inv-backdrop hidden></div>

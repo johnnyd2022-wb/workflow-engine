@@ -1,0 +1,38 @@
+/* Setting up a new Xero connection (SALES-NX-ONBOARD), and the notice that leads back to it. */
+.xu-notice { display: flex; align-items: center; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; margin: 0 0 20px; padding: 14px 18px; border: 1px solid var(--ui-border, #e2e8f0); border-radius: 12px; background: var(--ui-surface, #fff); color: var(--ui-text, #172033); font-size: 14px; line-height: 1.5; }
+.xu-notice span { flex: 1 1 200px; min-width: 0; }
+
+.xu-page { max-width: 760px; }
+.xu-page * { box-sizing: border-box; }
+.xu-page [x-cloak] { display: none !important; }
+.xu-page h1, .xu-page h2, .xu-page p, .xu-page strong { overflow-wrap: anywhere; }
+.xu-muted { margin: 0; font-size: 14px; line-height: 1.5; color: var(--ui-text-muted, #64748b); }
+.xu-problem { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 0 0 16px; padding: 12px 16px; border: 1px solid #fecaca; border-radius: 12px; background: #fef2f2; color: #991b1b; font-size: 14px; }
+[data-spa-theme="dark"] .xu-problem { border-color: rgb(248 113 113 / 35%); background: rgb(248 113 113 / 14%); color: #fecaca; }
+.xu-steps { display: flex; flex-direction: column; gap: 14px; margin: 0; padding: 0; list-style: none; }
+#page-content .xu-card { display: flex; align-items: flex-start; gap: 16px; margin: 0; padding: 20px 22px; }
+#page-content section.xu-card { flex-direction: column; gap: 10px; }
+#page-content .xu-card--warn { border-color: #fde68a; }
+[data-spa-theme="dark"] #page-content .xu-card--warn { border-color: rgb(245 158 11 / 40%); }
+.xu-card h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.5; color: var(--ui-text, #172033); }
+.xu-card p { margin: 4px 0 0; font-size: 14px; line-height: 1.5; color: var(--ui-text-muted, #64748b); }
+.xu-step { flex: 1 1 0; min-width: 0; }
+.xu-card > .workspace-button { flex: 0 0 auto; align-self: center; }
+section.xu-card > .workspace-button { align-self: flex-start; }
+.xu-mark { flex: 0 0 24px; height: 24px; border: 2px solid var(--ui-border, #cbd5e1); border-radius: 50%; }
+.xu-mark--done { border-color: var(--ui-accent, #0f766e); background: var(--ui-accent, #0f766e) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='white' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 10.5l3.2 3.2L15 7'/%3E%3C/svg%3E") center / 18px no-repeat; }
+.xu-list { display: flex; flex-direction: column; margin: 12px 0 0; padding: 0; list-style: none; }
+.xu-list > li { padding: 12px 0; border-top: 1px solid var(--ui-border, #e2e8f0); }
+.xu-list strong { font-size: 14px; font-weight: 600; }
+.xu-choices { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+#page-content .xu-choices .workspace-button[aria-pressed="true"] { border-color: var(--ui-accent, #0f766e); box-shadow: inset 0 0 0 1px var(--ui-accent, #0f766e); color: var(--ui-accent, #0f766e); }
+.xu-foot { display: flex; align-items: center; justify-content: flex-end; gap: 12px; flex-wrap: wrap; margin-top: 20px; }
+.xu-foot p { flex: 1 1 240px; }
+@media (max-width: 640px) {
+  #page-content .xu-card { flex-wrap: wrap; padding: 18px; gap: 12px; }
+  .xu-step { flex-basis: calc(100% - 40px); }
+  .xu-card > .workspace-button { width: 100%; min-height: 44px; }
+  .xu-choices .workspace-button { flex: 1 1 auto; min-height: 44px; }
+  .xu-foot .workspace-button { flex: 1 1 140px; min-height: 44px; justify-content: center; text-align: center; }
+  .xu-foot p { flex-basis: 100%; }
+}

@@ -41,6 +41,8 @@ CUSTOM_PREFIX = "custom:"
 
 def role_options(custom_roles: list | None = None) -> list[dict]:
     """Built-in roles, then the organisation's custom roles (plan 0.4c)."""
+    from app.core.security.staff_site_roles import role_assignable  # it imports PeopleError from here
+
     options = [
         {
             "value": role.value,
@@ -60,7 +62,7 @@ def role_options(custom_roles: list | None = None) -> list[dict]:
                 "description": custom.description or f"Custom role based on {ROLE_LABELS[base]}.",
                 "needs_expiry": base == UserRole.AUDITOR,
                 "custom": True,
-                "assignable": getattr(custom, "site_access_mode", "all") == "all",
+                "assignable": role_assignable(custom),
             }
         )
     return options

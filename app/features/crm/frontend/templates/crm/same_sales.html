@@ -1,0 +1,28 @@
+{% extends "shared/base_spa.html" %}
+{% block title %}Sales in both Xero and Biz-E · Sales{% endblock %}
+{% block body_class %}crm-page{% endblock %}
+{% block content %}
+{% include "crm/_customer_link_sheet.html" %}
+<link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='sale-overlaps.css') }}">
+<div class="max-content crm-root workspace-overview so-page" data-same-sales data-can-decide="{{ 'true' if can('sales.invoice.approve') else 'false' }}">
+  <header class="workspace-header">
+    <div>
+      <h1>Sales in both Xero and Biz-E</h1>
+      <p>These look like one sale entered twice. Until someone decides, only the Biz-E invoice counts.</p>
+    </div>
+    {% if can('sales.invoice.approve') %}
+    <div class="workspace-header__actions"><button type="button" class="workspace-button" data-link-sales>Link two invoices</button></div>
+    {% endif %}
+  </header>
+  {% if not can('sales.invoice.approve') %}
+  <p class="so-note">Someone who can approve invoices needs to decide.</p>
+  {% endif %}
+  <div class="so-tabs" role="group" aria-label="Show">
+    <button type="button" class="so-tab" data-tab="pending" aria-pressed="true">To decide</button>
+    <button type="button" class="so-tab" data-tab="decided" aria-pressed="false">Decided</button>
+  </div>
+  <div role="status" data-status hidden></div>
+  <div class="so-list" data-pairs aria-live="polite"><p class="so-note">Loading…</p></div>
+  <script src="{{ url_for('crm.serve_crm_js', filename='sale-overlaps.js') }}" defer></script>
+</div>
+{% endblock %}

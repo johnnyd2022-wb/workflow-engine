@@ -48,6 +48,7 @@ function blankDrafts() {
     customers: { sync: false },
     revenue: { target: '', obfuscate: false },
     tasks: { archive_days: 7 },
+    routing: { choice: '' },
   };
 }
 
@@ -67,6 +68,11 @@ function crmConfiguration() {
     showDeleteMappingModal: false,
     mappingToDelete: null,
     deletingMapping: false,
+    deleteMappingError: null,
+    togglingId: null,
+    mappingNote: '',
+    suggestions: [],
+    acceptingCode: null,
     mappings: [],
     pendingMappings: [],
     finalProducts: [],
@@ -117,6 +123,8 @@ function crmConfiguration() {
     restoringId: null,
 
     // Invoice details (SALES-NX-PRINT): shown only for an org that issues invoices in Biz-E.
+    routing: {}, // where new invoices are issued (founder decision 9); asked only with Xero connected
+    routingEnabled: false,
     invoiceEnabled: false,
     invoiceLoaded: false,
     invoiceSettings: {},
@@ -132,8 +140,10 @@ function crmConfiguration() {
       ['matching', 'revenue', 'tasks'].forEach((name) => { loads[name] = settings; });
       loads.customers = settings.then(() => this.loadContactSync());
       if (this.invoiceEnabled) loads.invoice = settings.then(() => this.loadInvoiceSettings());
+      this.routingEnabled = this.$el.dataset.xeroConnected === 'true';
+      if (this.routingEnabled) loads.routing = settings.then(() => this.loadRouting());
       await settings;
-      await Promise.all([loads.customers, loads.invoice, this.loadItems()]);
+      await Promise.all([loads.customers, loads.invoice, loads.routing, this.loadItems()]);
     },
 
     async loadSettings() {
@@ -194,7 +204,39 @@ function crmConfiguration() {
       if (!loads[name] || (await loads[name])) return true;
       if (name === 'customers') loads.customers = this.loadContactSync();
       else if (name === 'invoice') loads.invoice = this.loadInvoiceSettings();
+      else if (name === 'routing') loads.routing = this.loadRouting();
       return loads[name];
+    },
+
+    // --- where new invoices are issued -------------------------------------------------------
+
+    async loadRouting() {
+      try {
+        this.routing = (await CRMAPI.getInvoiceDestination()).destination || {};
+        this.fillDraft('routing');
+        return true;
+      } catch (e) {
+        this.sectionError = { ...this.sectionError, routing: e.message || 'This setting could not load.' };
+        return false;
+      }
+    },
+
+    async saveRouting(choice) {
+      try {
+        this.routing = (await CRMAPI.setInvoiceDestination(choice)).destination || {};
+        // Invoice details are on the page only for an organisation that can issue in Biz-E: bring them in.
+        if (choice !== 'xero' && !this.invoiceEnabled) window.location.reload();
+        return true;
+      } catch (e) {
+        this.error = e.message || 'Could not save where invoices are issued.';
+        return false;
+      }
+    },
+
+    get openDraftWords() {
+      const n = Number(this.routing.open_bize_drafts || 0);
+      if (!n || this.draft.routing.choice !== 'xero') return '';
+      return `Your ${n === 1 ? 'draft' : `${n} drafts`} in Biz-E ${n === 1 ? 'stays' : 'stay'} in Biz-E. Finish ${n === 1 ? 'it' : 'them'} from Invoices.`;
     },
 
     // --- invoice details --------------------------------------------------------------------
@@ -315,6 +357,7 @@ function crmConfiguration() {
         customers: { sync: this.contactSync.sync_contacts_to_xero === true },
         revenue: { target: t.revenue_baseline_target_mtd, obfuscate: t.obfuscate_sales_figures === true },
         tasks: { archive_days: Number(t.task_done_archive_days) },
+        routing: { choice: this.routing.issue_invoices_in || '' },
       }[name];
     },
 
@@ -343,11 +386,12 @@ function crmConfiguration() {
 
     get dirtySections() {
       const names = this.invoiceLoaded ? ['invoice', 'matching', 'customers', 'revenue', 'tasks'] : ['matching', 'customers', 'revenue', 'tasks'];
+      if (this.routingEnabled) names.push('routing');
       return names.filter((name) => this.isDirty(name));
     },
 
     get dirtyWords() {
-      const names = { invoice: 'invoice details', matching: 'matching', customers: 'customers', revenue: 'revenue', tasks: 'tasks' };
+      const names = { routing: 'where invoices go', invoice: 'invoice details', matching: 'matching', customers: 'customers', revenue: 'revenue', tasks: 'tasks' };
       const list = this.dirtySections.map((name) => names[name]);
       if (list.length <= 1) return list.join('');
       return `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`;
@@ -370,6 +414,8 @@ function crmConfiguration() {
       let ok;
       if (name === 'invoice') {
         ok = await this.saveInvoiceSettings();
+      } else if (name === 'routing') {
+        ok = await this.saveRouting(draft.choice);
       } else if (name === 'customers') {
         ok = await this.saveContactSyncDefault(draft.sync === true);
       } else {
@@ -648,6 +694,7 @@ function crmConfiguration() {
         }
         const { product_mappings } = await CRMAPI.createProductMappings({ mappings: this.pendingMappings });
         this.mappings = [...(product_mappings || []), ...this.mappings];
+        this.loadSuggestions();
         this.pendingMappings = [];
         this.showMappingDialog = false;
       } catch (e) {
@@ -657,7 +704,116 @@ function crmConfiguration() {
       }
     },
 
+    // --- Xero codes that are also an invoice item's code (SALES-NX-MAPPING). Nothing is applied
+    // until someone accepts it, and only sales from Xero are looked at.
+
+    async loadSuggestions() {
+      try {
+        const data = await CRMAPI.getMappingSuggestions();
+        this.suggestions = (data.suggestions || []).map((s) => ({ ...s, units: s.units_per_line, error: '' }));
+      } catch (_) {
+        /* only a shortcut: the mappings themselves are on the page */
+      }
+    },
+
+    suggestionWords(suggestion) {
+      const count = suggestion.invoice_count;
+      const words = suggestion.xero_descriptions.length ? ` as “${suggestion.xero_descriptions[0]}”` : '';
+      return `On ${count} Xero invoice${count === 1 ? '' : 's'}${words}`;
+    },
+
+    suggestedProduct(suggestion) {
+      if (suggestion.status === 'no_product') return `Your item ${suggestion.item_code} isn't linked to a product yet.`;
+      if (suggestion.status === 'product_off') return `${suggestion.product_name} is turned off below. Turn it on first.`;
+      return suggestion.product_name;
+    },
+
+    unitsValid(suggestion) {
+      const units = Number(suggestion.units);
+      return Number.isInteger(units) && units >= 1 && units <= 1000;
+    },
+
+    linkItem(suggestion) {
+      const item = this.items.find((i) => i.code.toLowerCase() === suggestion.item_code.toLowerCase());
+      if (item) this.openItemDialog(item);
+    },
+
+    async acceptSuggestion(suggestion) {
+      if (this.acceptingCode || !this.unitsValid(suggestion)) return;
+      this.acceptingCode = suggestion.item_code;
+      suggestion.error = '';
+      this.mappingNote = '';
+      try {
+        const { product_mapping: mapping } = await CRMAPI.createProductMapping({
+          biz_e_product_name: suggestion.product_name,
+          biz_e_source_output_id: suggestion.source_output_id,
+          xero_description_pattern: suggestion.item_code,
+          match_type: 'exact',
+          units_per_line: Number(suggestion.units),
+          notes: 'From an invoice item',
+        });
+        this.mappings = [mapping, ...this.mappings];
+        this.suggestions = this.suggestions.filter((s) => s !== suggestion);
+        this.mappingNote = `Added ${suggestion.item_code}. Its Xero sales are matched on the next sync.`;
+      } catch (e) {
+        suggestion.error = e.message || 'Could not add the mapping.';
+      } finally {
+        this.acceptingCode = null;
+      }
+    },
+
+    mappingState(mapping) {
+      if (mapping.is_active === false) return 'Off';
+      return mapping.mapping_status === 'stale' ? 'Not seen lately' : 'In use';
+    },
+
+    itemsUsing(mapping) {
+      const codes = (mapping && mapping.invoice_item_codes) || [];
+      if (codes.length <= 3) return codes.join(', ');
+      return `${codes.slice(0, 3).join(', ')} and ${codes.length - 3} more`;
+    },
+
+    async setMappingActive(mapping, active) {
+      if (this.togglingId) return false;
+      this.togglingId = mapping.id;
+      this.mappingNote = '';
+      try {
+        await CRMAPI.updateProductMapping(mapping.id, { is_active: active });
+        this.mappings = this.mappings.map((m) => (m.id === mapping.id ? { ...m, is_active: active } : m));
+        this.mappingNote = `${mapping.biz_e_product_name} is ${active ? 'on' : 'off'}.`;
+        this.loadSuggestions();
+        return true;
+      } catch (e) {
+        if (this.showDeleteMappingModal) this.deleteMappingError = e.message;
+        else this.error = e.message || 'Could not change the mapping.';
+        return false;
+      } finally {
+        this.togglingId = null;
+      }
+    },
+
+    // A product on invoices or invoice items can't be deleted, only turned off.
+    get mustTurnOff() {
+      const mapping = this.mappingToDelete;
+      return Boolean(mapping && (mapping.in_use || (mapping.invoice_item_codes || []).length));
+    },
+
+    get alreadyOff() {
+      return Boolean(this.mappingToDelete && this.mappingToDelete.is_active === false);
+    },
+
+    get deleteMappingTitle() {
+      if (!this.mustTurnOff) return 'Delete this mapping?';
+      return this.alreadyOff ? "This mapping can't be deleted" : 'Turn this mapping off?';
+    },
+
+    async turnOffMapping() {
+      if (await this.setMappingActive(this.mappingToDelete, false)) this.closeDeleteMappingModal();
+    },
+
     openDeleteMappingModal(mapping) {
+      this.deleteMappingError = null;
+      this.mappingNote = '';
       this.mappingToDelete = mapping;
       this.showDeleteMappingModal = true;
     },
@@ -673,12 +829,15 @@ function crmConfiguration() {
       if (!mapping || this.deletingMapping) return;
       this.deletingMapping = true;
       try {
+        this.deleteMappingError = null;
         await CRMAPI.deleteProductMapping(mapping.id);
+        this.loadSuggestions();
         this.mappings = this.mappings.filter((m) => m.id !== mapping.id);
         this.showDeleteMappingModal = false;
         this.mappingToDelete = null;
       } catch (e) {
-        this.error = e.message || 'Failed to delete mapping.';
+        if (e.body?.code === 'mapping_in_use') this.mappingToDelete = { ...mapping, in_use: true };
+        else this.deleteMappingError = e.message || 'Failed to delete mapping.';
       } finally {
         this.deletingMapping = false;
       }
@@ -691,6 +850,7 @@ function crmConfiguration() {
       try {
         const data = await CRMAPI.getInvoiceItems(true);
         this.items = data?.items || [];
+        this.loadSuggestions();
       } catch (_) {
         this.itemsFailed = true;
       }
@@ -804,6 +964,7 @@ function crmConfiguration() {
           const mappings = await CRMAPI.getProductMappings().catch(() => null);
           if (mappings?.product_mappings) this.mappings = mappings.product_mappings;
         }
+        this.loadSuggestions();
         this.showItemDialog = false;
         this.itemNote = d.id ? `Saved ${item.code}.` : `Added ${item.code}.`;
       } catch (e) {

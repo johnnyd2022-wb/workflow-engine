@@ -43,7 +43,13 @@ For each transfer, `dispatched = received + confirmed loss + remaining transit`.
 Counters and append-only receipt records change atomically. Damaged and short quantities
 require explicit confirmation, actor permission, a reason and an allowed loss decision.
 They reduce transit once, without a second source debit or ordinary wastage write.
-Unconfirmed discrepancies remain transit. Overages cannot create stock implicitly.
+Unconfirmed discrepancies remain transit. Stock is never made from nothing: when more
+arrives than was sent, `receive_with_extra` receives what was in transit and records the
+extra as a second dispatch and receipt of the same lot, with the same date, carrier and
+docket reference. The module's policy decides it like any dispatch, so it needs the same
+permission and answers, and Customs figures count it. It is refused when the source lot
+no longer has that much on the books (count it first) or has since moved. The reason and
+the delivery it belongs to are in the new transfer's `source_snapshot.extra_on_arrival`.
 The current NZ provider denies confirmed loss until excise attribution is implemented.
 
 All mutations require an idempotency key. Per-organisation advisory locks serialise key
@@ -70,8 +76,7 @@ scope mid-transaction and permits tenant foreign-key `KEY SHARE` checks without 
 
 ## Scope still open
 
-This does not complete 7.1d/e/f: drag-and-drop or barcode picking, stocktake-style overage
-resolution, customer-owned transfers, food/liquor findings, excise-ledger removals/losses,
+This does not complete 7.1d/e/f: drag-and-drop or barcode picking, customer-owned transfers, food/liquor findings, excise-ledger removals/losses,
 per-site stocktakes, sales-channel mapping, all-screen totals and staff-by-site grants
 remain follow-ups. Transit and receipt accounting guards are application ORM guards;
 privileged database maintenance can bypass them and is outside public API mutation paths.

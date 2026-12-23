@@ -9,6 +9,7 @@ from app.core.db.models.organisation import Organisation, OrganisationStatus
 from app.core.db.models.user import User
 from app.core.db.models.user_identity import UserIdentity
 from app.core.security.access_policy import access_expired
+from app.core.security.org_access import may_sign_in
 from app.core.security.people import hash_invite_token
 from app.core.security.tenant_scope import unscoped
 
@@ -62,12 +63,36 @@ def authoritative_email(claims):
     return domain == "gmail.com" or (isinstance(hd, str) and hd.lower() == domain)
 
 
-def assert_account_available(db, user, *, invited=False):
+def workspace_domain(email):
+    """The domain an admin with this Google address may ask to trust; None for a personal Gmail address."""
+    domain = (email or "").lower().rpartition("@")[2]
+    return domain if domain and domain not in ("gmail.com", "googlemail.com") else None
+
+
+def trusted_second_factor(db, user, claims):
+    """Whether this sign-in needs no code: the organisation trusts Google for its domain, and the verified
+    token says the account belongs to that Workspace (``hd``), not merely that its address looks like it."""
+    trusted = db.query(Organisation.google_second_factor_domain).filter(Organisation.id == user.org_id).scalar()
+    return (
+        bool(trusted)
+        and claims.get("hd") is not None
+        and authoritative_email(claims)
+        and (workspace_domain(claims["email"]) == trusted)
+    )
+
+
+def assert_account_available(db, user, *, invited=False, signing_in=False):
+    """``signing_in``: an administrator of a closing organisation may still sign in to reopen it, as with a
+    password. Linking, unlinking and accepting an invitation need an organisation that is open."""
     if user is None or (not invited and not user.is_active) or access_expired(user):
         raise GoogleSignInError("Account unavailable")
     locked = user.account_locked_until
     if locked and locked > datetime.now(UTC):
         raise GoogleSignInError("Account unavailable")
+    if signing_in:
+        if not may_sign_in(db, user):
+            raise GoogleSignInError("Account unavailable")
+        return
     org = db.query(Organisation).filter(Organisation.id == user.org_id).one_or_none()
     if org is None or org.status != OrganisationStatus.ACTIVE:
         raise GoogleSignInError("Account unavailable")
@@ -133,9 +158,9 @@ def resolve_identity(db, claims, *, linking_user=None, invite_token=None, curren
             user = (
                 db.query(User).filter(func.lower(User.email) == claims["email"].lower()).with_for_update().one_or_none()
             )
-            assert_account_available(db, user)
+            assert_account_available(db, user, signing_in=True)
         else:
-            assert_account_available(db, user)
+            assert_account_available(db, user, signing_in=True)
         if current_user_id and str(user.id) != str(current_user_id):
             raise GoogleSignInError("Sign out before choosing another account")
         _bind(db, user, claims)

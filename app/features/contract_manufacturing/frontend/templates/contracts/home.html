@@ -40,6 +40,7 @@
       <fieldset><legend>Duty and status</legend>
         <label>Duty responsibility<select name="duty_responsibility" required><option value="">Choose responsibility</option><option value="producer_licensee">Producer as licensee</option><option value="customer_licensee">Customer as licensee</option><option value="customer_underbond">Underbond to customer's CCA</option></select></label>
         <label>Customer CCA reference<input name="customer_cca_reference" maxlength="255"></label>
+        <label>Finished goods belong to<select name="finished_goods_owner"><option value="producer">You, until dispatched</option><option value="customer">The customer</option></select></label>
         <label>Status<select name="status"><option value="draft">Draft</option><option value="confirmed">Confirmed</option></select></label>
       </fieldset>
       <div class="workspace-form__actions">

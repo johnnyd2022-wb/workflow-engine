@@ -52,6 +52,13 @@ class XeroTenantRepository:
 
         return tenant
 
+    def for_tenant(self, org_id: UUID, tenant_id: str) -> XeroTenant | None:
+        return (
+            self.db.query(XeroTenant)
+            .filter(XeroTenant.org_id == org_id, XeroTenant.xero_tenant_id == tenant_id)
+            .one_or_none()
+        )
+
     def get_connected(self, org_id: UUID) -> XeroTenant | None:
         return (
             self.db.query(XeroTenant)
@@ -59,6 +66,15 @@ class XeroTenantRepository:
                 XeroTenant.org_id == org_id,
                 XeroTenant.is_connected == True,  # noqa: E712
             )
+            .first()
+        )
+
+    def latest(self, org_id: UUID) -> XeroTenant | None:
+        """The connected Xero organisation, else the one disconnected last."""
+        return (
+            self.db.query(XeroTenant)
+            .filter(XeroTenant.org_id == org_id)
+            .order_by(XeroTenant.is_connected.desc(), XeroTenant.disconnected_at.desc().nulls_last(), XeroTenant.id)
             .first()
         )
 

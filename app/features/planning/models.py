@@ -15,7 +15,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from app.core.db.models.models import Base
 from app.core.db.models.tenant_mixin import TenantScoped
@@ -29,7 +29,9 @@ class PlanningDemand(TenantScoped, Base):
         CheckConstraint("quantity > 0 AND quantity <= 99999999999999.9999", name="ck_planning_demand_quantity"),
         CheckConstraint("priority >= 0 AND priority <= 100", name="ck_planning_demand_priority"),
         CheckConstraint("status IN ('open', 'cancelled', 'fulfilled')", name="ck_planning_demand_status"),
-        CheckConstraint("source IN ('manual', 'contract', 'forecast')", name="ck_planning_demand_source"),
+        CheckConstraint(
+            "source IN ('manual', 'contract', 'forecast', 'sale', 'input')", name="ck_planning_demand_source"
+        ),
         CheckConstraint(
             "(source = 'manual' AND source_ref IS NULL) OR (source <> 'manual' AND source_ref IS NOT NULL)",
             name="ck_planning_demand_source_ref",
@@ -54,8 +56,13 @@ class PlanningDemand(TenantScoped, Base):
     status = Column(String(20), nullable=False, default="open", server_default="open")
     # manual: typed in. contract: mirrors a confirmed contract order line (source_ref = line id).
     # forecast: a stock-target suggestion someone planned (source_ref = "forecast:<retry key>").
+    # sale: a product's approved sales still waiting for stock (source_ref = "sale:<output id>").
+    # input: what planned batches need of another workflow's output (source_ref = "input:<output id>").
     source = Column(String(20), nullable=False, default="manual", server_default="manual")
     source_ref = Column(String(160), nullable=True)
+    # What a sale (invoice lines) or input (batch ids) demand is made of: {"counted": [...], "dismissed": [...]}; dismissed ones were cancelled by a
+    # person and never ask for a batch again.
+    sale_lines = Column(JSONB, nullable=True)
     # Why a synced demand was left as it is, e.g. its order changed after a batch started.
     source_note = Column(String(300), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)

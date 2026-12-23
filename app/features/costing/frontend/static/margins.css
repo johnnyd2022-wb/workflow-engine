@@ -45,6 +45,10 @@ html[data-spa-theme="dark"] #page-content .mg-flag { background: rgb(231 176 74 
 #page-content .mg-sale__batches { margin: 2px 0 0; color: var(--ui-text-muted); font-size: 13px; }
 #page-content .mg-empty { padding: 24px; }
 #page-content .mg-empty h2 { margin: 0 0 6px; font-size: 17px; }
+#page-content .mg-closed { margin-top: 20px; padding: 18px; }
+#page-content .mg-closed[hidden] { display: none; }
+#page-content .mg-closed h2 { margin: 0 0 6px; font-size: 17px; }
+#page-content .mg-closed p { margin: 0 0 8px; max-width: 70ch; font-size: 14px; color: var(--ui-text-muted); }
 @media (max-width: 720px) {
   #page-content .mg-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #page-content .mg-figure__value { font-size: 18px; }
@@ -53,6 +57,13 @@ html[data-spa-theme="dark"] #page-content .mg-flag { background: rgb(231 176 74 
   #page-content .mg-range input { width: 100% !important; }
   #page-content .mg-months { font-size: 13px; min-width: 620px; } /* scrolls inside its wrap, never squeezes the month into 3 lines */
   #page-content .mg-months th, #page-content .mg-months td { white-space: nowrap; }
+  #page-content .mg-closed__table { min-width: 0; } /* stacks: a month's figures under its name */
+  #page-content .mg-closed__table thead { display: none; }
+  #page-content .mg-closed__table tr { display: block; padding: 10px 0; border-top: 1px solid var(--ui-border); }
+  #page-content .mg-closed__table td { display: flex; justify-content: space-between; gap: 16px; padding: 3px 0; border: 0; text-align: right; }
+  #page-content .mg-closed__table td::before { content: attr(data-label); color: var(--ui-text-muted); text-align: left; }
+  #page-content .mg-closed__table td:first-child { font-weight: 600; }
+  #page-content .mg-closed__table td:first-child::before { content: none; }
   #page-content .mg-months td .mg-cost-split { white-space: normal; min-width: 150px; }
 }
 

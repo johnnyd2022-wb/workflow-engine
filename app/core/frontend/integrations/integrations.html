@@ -47,6 +47,8 @@
                 <dd><span class="ig-state" :class="connected ? 'ig-state--good' : (reconnect ? 'ig-state--warn' : 'ig-state--off')" x-text="connected ? 'Connected' : (reconnect ? 'Needs reconnecting' : 'Not connected')"></span></dd>
               </div>
               <div class="ig-row" x-show="connected && tenantName"><dt>Organisation</dt><dd x-text="tenantName"></dd></div>
+              <div class="ig-row" x-show="!connected && !reconnect && lastTenant"><dt>Last connected</dt><dd x-text="lastTenant"></dd></div>
+              <div class="ig-row" x-show="connected && countsFrom"><dt>Sales count from</dt><dd><span x-text="dateWords(countsFrom)"></span> <button type="button" class="ig-link" @click="askDate()">Change</button></dd></div>
               <div class="ig-row" x-show="connected"><dt>In Biz-E</dt><dd x-text="countsWords"></dd></div>
               <div class="ig-row" x-show="connected"><dt>Sync</dt><dd><template x-if="connected">{% include "crm/_xero_sync.html" %}</template></dd></div>
             </dl>
@@ -55,6 +57,7 @@
               <template x-if="!connected">
                 <a href="/crm/xero/auth" hx-boost="false" class="workspace-button workspace-button--primary" x-text="reconnect ? 'Connect again' : 'Connect Xero'">Connect Xero</a>
               </template>
+              <a href="/crm/xero/setup" class="workspace-button" x-show="connected && !setupFinished">Finish setting up</a>
               <a href="/crm/configuration" class="ig-link" x-show="connected">Sales settings</a>
               <span class="ig-spacer"></span>
               <button type="button" class="ig-link ig-link--danger" x-show="connected" @click="askDisconnect()">Disconnect</button>
@@ -81,12 +84,25 @@
     <dialog class="ig-dialog" x-ref="disconnect" aria-labelledby="ig-disconnect-title">
       <div class="ig-dialog__body">
         <h2 id="ig-disconnect-title">Disconnect Xero?</h2>
-        <p>Sales stops receiving new invoices and contacts, and the synced contacts and invoices are removed from Sales. Batches and stock are not changed.</p>
+        <p>Sales stops receiving new invoices, payments and contacts. Everything already here stays: customers, sales, batches and stock. New invoices are issued in Biz-E until you connect again.</p>
         <div class="ig-dialog__actions">
           <button type="button" class="workspace-button" @click="$refs.disconnect.close()">Cancel</button>
           <button type="button" class="workspace-button ig-danger" @click="doDisconnect()" :disabled="disconnecting === true" x-text="disconnecting ? 'Disconnecting…' : 'Disconnect'"></button>
         </div>
       </div>
+    </dialog>
+
+    <dialog class="ig-dialog" x-ref="counts" aria-labelledby="ig-counts-title">
+      <form class="ig-dialog__body" @submit.prevent="saveDate()">
+        <h2 id="ig-counts-title">Count sales from which date?</h2>
+        <p>Sales in this Xero organisation dated earlier are kept, but left out of sales totals and stock. The organisation you used before covers them, so an earlier date can count some sales twice.</p>
+        <input type="date" class="ig-date" x-model="newDate" required aria-labelledby="ig-counts-title">
+        <p class="ig-date__error" role="alert" x-show="dateError" x-text="dateError"></p>
+        <div class="ig-dialog__actions">
+          <button type="button" class="workspace-button" @click="$refs.counts.close()">Cancel</button>
+          <button type="submit" class="workspace-button workspace-button--primary" :disabled="savingDate === true" x-text="savingDate ? 'Saving…' : 'Save'"></button>
+        </div>
+      </form>
     </dialog>
   </div>
 {% endblock %}

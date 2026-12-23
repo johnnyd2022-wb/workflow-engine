@@ -1,6 +1,6 @@
 /**
- * Add missing inventory, untracked output modal, and refreshExecutionModalInventory.
- * Call ExecutionModalSecondary.install({ config, CoreAPI }) from execution-modal.js.
+ * Add missing inventory, and refreshExecutionModalInventory.
+ * Call ExecutionModalSecondary.install({ CoreAPI }) from execution-modal.js.
  */
 (function (root) {
   'use strict';
@@ -8,7 +8,6 @@
   function install(ctx) {
     var refreshInventoryGeneration = 0;
     var refreshInventoryAbort = null;
-    var config = ctx.config || {};
     var CoreAPI = ctx.CoreAPI != null ? ctx.CoreAPI : root.CoreAPI;
     var escapeHtml =
       typeof root.escapeHtml === 'function'
@@ -16,7 +15,6 @@
         : function (x) {
             return String(x == null ? '' : x);
           };
-    var showNotification = root.showNotification;
     var IDisp = root.InventoryDisplay;
     if (!IDisp || typeof IDisp.formatTriggerLabel !== 'function') {
       throw new Error('inventory-display.js must load before execution-modal-secondary.js');
@@ -51,7 +49,7 @@
     prefill = prefill || {};
     var invType = String(prefill.inventory_type || 'raw_material').trim();
 
-    // Intermediate / final (same as legacy “Add untracked output” during execution — notes + type, not supplier-led raw form).
+    // Intermediate / final (notes + type, not supplier-led raw form).
     if (invType === 'work_in_progress' || invType === 'final_product') {
       // UX: always use the manual add page (no modal) so operators have a consistent "leave → add → return" flow.
       var execModal = document.getElementById('execute-step-modal');
@@ -100,117 +98,6 @@
     addModal.style.display = 'flex';
     document.body.style.overflow = 'hidden';
   };
-
-  // Open lightweight "Add untracked output" modal (missing output recorded during execution).
-  window.openAddUntrackedOutputModal = function(outputDef, executionId, executionStepId, options) {
-    var m = document.getElementById('add-untracked-output-modal');
-    if (!m) return;
-    outputDef = outputDef || {};
-    options = options || {};
-    var nameEl = document.getElementById('untracked-output-name');
-    var qtyEl = document.getElementById('untracked-output-quantity');
-    var unitEl = document.getElementById('untracked-output-unit');
-    var dateEl = document.getElementById('untracked-output-date');
-    if (nameEl) nameEl.value = outputDef.name || '';
-    if (qtyEl) qtyEl.value = outputDef.quantity != null && outputDef.quantity !== '' ? outputDef.quantity : '';
-    if (unitEl) {
-      var allowedUnits = ['kg', 'g', 'L', 'mL', 'pcs', 'units'];
-      var u = (outputDef.unit || 'kg').trim();
-      unitEl.value = allowedUnits.indexOf(u) !== -1 ? u : 'kg';
-    }
-    if (dateEl) {
-      var today = new Date();
-      dateEl.value = today.getFullYear() + '-' + String(today.getMonth() + 1).padStart(2, '0') + '-' + String(today.getDate()).padStart(2, '0');
-    }
-    var notesEl = document.getElementById('untracked-output-notes');
-    if (notesEl) notesEl.value = '';
-    var typeSel = document.getElementById('untracked-output-inventory-type');
-    if (typeSel) {
-      var pref = options.inventory_type || options.inventoryType;
-      if (pref === 'work_in_progress' || pref === 'final_product') {
-        typeSel.value = pref;
-      }
-    }
-    window.untrackedOutputContext = {
-      executionId: executionId,
-      executionStepId: executionStepId,
-      outputId: outputDef.id || null
-    };
-    m.style.display = 'flex';
-    document.body.style.overflow = 'hidden';
-  };
-
-  // Submit handler for add-untracked-output form (bound when DOM ready so form exists)
-  function bindUntrackedOutputForm() {
-    var form = document.getElementById('add-untracked-output-form');
-    if (!form) return;
-    if (form._executionUntrackedFormBound) {
-      return;
-    }
-    form._executionUntrackedFormBound = true;
-    form.addEventListener('submit', async function(e) {
-      e.preventDefault();
-      if (form._untrackedSubmitInFlight) {
-        return;
-      }
-      form._untrackedSubmitInFlight = true;
-      try {
-      var ctx = window.untrackedOutputContext;
-      if (!ctx) return;
-      var name = (form.querySelector('[name="name"]') || {}).value;
-      var quantity = parseFloat((form.querySelector('[name="quantity"]') || {}).value);
-      var unit = (form.querySelector('[name="unit"]') || {}).value;
-      var inventoryType = (form.querySelector('[name="inventory_type"]') || {}).value || 'work_in_progress';
-      var notesEl = form.querySelector('[name="notes"]');
-      var notes = notesEl ? String(notesEl.value || '').trim() : '';
-      var dateEl = document.getElementById('untracked-output-date');
-      var recordedDate = dateEl ? dateEl.value : null;
-      if (!name || !unit || isNaN(quantity) || quantity < 0) {
-        if (typeof showNotification === 'function') showNotification('error', 'Validation error', 'Please provide a valid name, unit, and non-negative quantity.');
-        return;
-      }
-      if (!notes) {
-        if (typeof showNotification === 'function') showNotification('error', 'Notes required', 'Please provide notes explaining why this item is being added as untracked.');
-        return;
-      }
-      var uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-      var metadata = recordedDate ? { recorded_date: recordedDate } : {};
-      metadata.notes = notes;
-      var payload = {
-        name: name,
-        quantity: quantity,
-        unit: unit,
-        inventory_type: inventoryType,
-        source_execution_id: ctx.executionId || undefined,
-        source_execution_step_id: ctx.executionStepId || undefined,
-        untracked: true,
-        metadata: metadata
-      };
-      if (ctx.outputId && uuidRe.test(String(ctx.outputId))) payload.source_output_id = ctx.outputId;
-      try {
-        var created = await CoreAPI.createInventoryItem(payload);
-        var m = document.getElementById('add-untracked-output-modal');
-        if (m) { m.style.display = 'none'; document.body.style.overflow = 'auto'; }
-        window.untrackedOutputContext = null;
-        if (typeof showNotification === 'function') showNotification('success', 'Untracked output added', 'Item has been added to inventory and flagged for reconciliation.');
-        if (window.addInventoryContext && window.addInventoryContext.fromExecutionModal && created) {
-          await window.refreshExecutionModalInventory(created);
-        }
-        if (config.onStepCompleted) await config.onStepCompleted();
-      } catch (err) {
-        console.error('Failed to add untracked output:', err);
-        if (typeof showNotification === 'function') showNotification('error', 'Failed to add', err.message || 'Could not add untracked output.');
-      }
-      } finally {
-        form._untrackedSubmitInFlight = false;
-      }
-    });
-  }
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', bindUntrackedOutputForm);
-  } else {
-    bindUntrackedOutputForm();
-  }
 
   // Called by core2/flows2 add-inventory success when item was added from execution modal.
   // Refetches inventory and updates execute-step-modal dropdowns; optionally selects the new item.

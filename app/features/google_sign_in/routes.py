@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import secrets
 import time
+from typing import Literal
 from uuid import UUID
 
 from flask import Blueprint, current_app, g, jsonify, redirect, render_template, request, session
@@ -12,6 +13,7 @@ from flask_limiter.util import get_remote_address
 from app.api.routes.auth_payloads import InviteToken, Password
 from app.api.routes.auth_routes import limiter, rotate_session
 from app.core.db import db_session
+from app.core.db.models.organisation import Organisation
 from app.core.db.models.user import User
 from app.core.db.models.user_identity import UserIdentity
 from app.core.security.auth_service import AuthService
@@ -21,8 +23,16 @@ from app.core.security.tenant_scope import unscoped
 from app.core.security.two_factor_policy import ENROLLMENT_PAGE, enrollment_required
 from app.core.utils.log_action import log_action
 from app.features.google_sign_in.oidc import callback_state, exchange_verified_identity, google_client
-from app.features.google_sign_in.service import PROVIDER, GoogleSignInError, assert_account_available, resolve_identity
+from app.features.google_sign_in.service import (
+    PROVIDER,
+    GoogleSignInError,
+    assert_account_available,
+    resolve_identity,
+    trusted_second_factor,
+    workspace_domain,
+)
 from app.features.mcp_oauth.services import pending_authorization
+from app.features.passkeys.routes import reauth
 from app.features.passkeys.routes.pending_login import revoke_pending_login, start_pending_login
 from app.features.phone_app.hand_back import mark_state
 from app.features.session_revocation.services.session_ids import cut_streams, end_user_sessions
@@ -40,6 +50,12 @@ class InviteInput(JsonInput):
 
 class ConfirmPasswordInput(JsonInput):
     password: Password
+
+
+class SecondFactorInput(JsonInput):
+    trust: Literal["yes", "no"]
+    enforced: Literal["yes"] | None = None
+    password: Password | None = None
 
 
 class NewPasswordInput(ConfirmPasswordInput):
@@ -187,14 +203,15 @@ def callback():
             log_action("accept_invite_google", "user", user.id, None, user.org_id, user.id)
         revoke_pending_login(db)
         rotate_session()
-        if user.two_factor_enabled:
+        trusted = user.two_factor_enabled and trusted_second_factor(db, user, claims)
+        if user.two_factor_enabled and not trusted:
             start_pending_login(db, user)
             session["pending_auth_method"] = "google"
             session["pending_google_sub"] = claims["sub"]
             return redirect("/auth/google/challenge")
         session.update(AuthService(db).generate_session(user))
         session["session_timeout_minutes"] = user.session_timeout_minutes
-        record_google_session(user, claims["sub"])
+        record_google_session(user, claims["sub"], second_factor="google_workspace" if trusted else None)
         if enrollment_required(user):
             return redirect(ENROLLMENT_PAGE)
         # Signed in for an AI assistant's connection request? Go back to its consent page.
@@ -211,7 +228,7 @@ def callback():
 
 
 def validate_pending_google(db, user, subject):
-    assert_account_available(db, user)
+    assert_account_available(db, user, signing_in=True)
     identity = (
         db.query(UserIdentity)
         .filter_by(org_id=user.org_id, user_id=user.id, provider=PROVIDER, subject=subject)
@@ -221,8 +238,9 @@ def validate_pending_google(db, user, subject):
         raise GoogleSignInError("Google identity was unlinked during sign-in")
 
 
-def record_google_session(user, subject):
-    """Called only after the local second-factor gate completes."""
+def record_google_session(user, subject, *, second_factor=None):
+    """Called only after the second-factor gate: a local factor, or ``second_factor`` naming what the
+    organisation trusts instead."""
     session["auth_method"] = "google"
     session["google_sub"] = subject
     session["google_authenticated_at"] = time.time()
@@ -232,6 +250,7 @@ def record_google_session(user, subject):
         user.id,
         {
             "authentication_method": "google",
+            **({"second_factor": second_factor} if second_factor else {}),
             "ip_address": get_remote_address(),
             "user_agent": request.headers.get("User-Agent", "")[:200],
         },
@@ -305,6 +324,47 @@ def unlink():
         return _error()
 
 
+@google_auth_bp.route("/second-factor", methods=["POST"])
+@requires_auth
+@limiter.shared_limit(reauth.REAUTH_RATE_LIMIT, scope=reauth.REAUTH_RATE_SCOPE, key_func=reauth.rate_key)
+def second_factor():
+    """An admin says whether Google is enough on its own for the organisation's Workspace domain.
+
+    Google never tells us whether 2-Step Verification was used, so this is the admin's word that their
+    Workspace enforces it. The domain is always the one of the admin's own linked Google account."""
+    try:
+        data = _read_payload(SecondFactorInput)
+    except InvalidInputError as exc:
+        return _field_error(exc)
+    user = g.current_user
+    db = db_session()
+    org = db.query(Organisation).filter(Organisation.id == user.org_id).with_for_update().one()
+    if data.trust == "yes":
+        identity = (
+            db.query(UserIdentity).filter_by(org_id=user.org_id, user_id=user.id, provider=PROVIDER).one_or_none()
+        )
+        domain = workspace_domain(identity.email_at_link) if identity else None
+        if not current_app.config.get("GOOGLE_SIGN_IN_ENABLED") or domain is None:
+            db.rollback()
+            return _error("Link your own Google Workspace account first. A personal Gmail account can't be used.")
+        if not user.two_factor_enabled:
+            db.rollback()
+            return _error("Turn on two-factor authentication for your own account first.", 403)
+        if data.enforced != "yes":
+            db.rollback()
+            return _error("Confirm that your Google Workspace enforces 2-Step Verification for everyone.")
+        if not (reauth.password_ok(user, data.password) if data.password else reauth.signed_in_recently()):
+            db.rollback()
+            return _error("Confirm your current password to change this.", 401)
+        org.google_second_factor_domain = domain
+    else:
+        domain, org.google_second_factor_domain = org.google_second_factor_domain, None
+    db.commit()
+    action = "google_second_factor_trusted" if data.trust == "yes" else "google_second_factor_untrusted"
+    log_action(action, "organisation", user.org_id, {"domain": domain}, user.org_id, user.id)
+    return redirect("/core/settings?google=second-factor")
+
+
 @google_auth_bp.route("/password", methods=["POST"])
 @requires_auth
 @limiter.limit("5 per minute")
@@ -353,7 +413,12 @@ def inject_google_account():
             .filter_by(org_id=user.org_id, user_id=user.id, provider=PROVIDER)
             .one_or_none()
         )
-        return {"linked": identity, "password_available": bool(user.password_hash)}
+        return {
+            "linked": identity,
+            "password_available": bool(user.password_hash),
+            "domain": workspace_domain(identity.email_at_link) if identity else None,
+            "trusted_domain": g.current_org.google_second_factor_domain if getattr(g, "current_org", None) else None,
+        }
 
     return {"google_account": google_account}
 

@@ -225,6 +225,35 @@ def _click_and_read_the_alert(page, button):
     return raised.value.message
 
 
+def test_the_xero_form_takes_typing_from_the_moment_it_opens(xero_invoices, sales_page, db, org):
+    """The shared invoice sheet opens first and hands over to the Xero form. While the sheet is open the
+    page behind it is inert, and a form shown before that is lifted drops what is typed into it."""
+    page = sales_page
+    _connect(db, org.id)
+    contact = _xero_contact(db, org.id, name="Harbour Spirits Co.")
+    page.goto(f"https://crm.test/crm/customers/{contact.id}")
+    page.get_by_role("tab", name=re.compile(r"^Invoices")).click()
+    # Products already loaded, as on a second opening: the form has nothing to wait for but the sheet.
+    page.evaluate(
+        """() => {
+            const customer = Alpine.$data(document.querySelector('.customer-page'));
+            customer.lineItemOptions = [{ description: 'Botanical gin', item_code: 'GIN' }];
+            const form = document.querySelector('.cd-invoice-sheet');
+            Alpine.effect(() => {
+                if (customer.showInvoiceModal) window.inertWhenShown = Boolean(form.closest('[inert]'));
+            });
+        }"""
+    )
+
+    page.get_by_role("button", name="New invoice").click()
+
+    page.wait_for_function("() => window.inertWhenShown !== undefined")
+    assert page.evaluate("() => window.inertWhenShown") is False
+    form = page.locator(".cd-invoice-sheet")
+    _fill_the_line(form, "Botanical gin, 700ml case", "2", "75")
+    expect(form.get_by_label("Description, line 1")).to_have_value("Botanical gin, 700ml case")
+
+
 def test_a_draft_invoice_reaches_xero_as_typed_and_is_listed(xero_invoices, sales_page, db, org):
     page = sales_page
     _connect(db, org.id)
@@ -507,6 +536,9 @@ def test_a_long_invoice_can_be_scrolled_to_every_value_its_totals_and_save(
     for n, (description, quantity, unit_price) in enumerate(LONG_INVOICE, start=1):
         if n > 1:
             form.get_by_role("button", name="+ Add a line").click()
+            # The page puts the cursor in the new line a tick after the click. Typing that starts sooner than any
+            # person could would land in the wrong field.
+            expect(form.get_by_label(f"Description, line {n}")).to_be_focused()
         line = f"line {n}"
         form.get_by_label(f"Description, {line}").fill(description)
         form.get_by_label(f"Quantity, {line}").fill(quantity)

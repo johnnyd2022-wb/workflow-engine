@@ -5,12 +5,13 @@ Selected-site assignment remains unavailable until the operation guards are inte
 New/unclassified endpoints are denied independently of the ordinary permission policy.
 """
 
-from flask import g, jsonify, request
+from flask import g, jsonify, redirect, request
 
 from app.core.db import db_session
+from app.core.security.access_policy import has_permission
 from app.core.security.staff_site_endpoint_registry import ENDPOINT_COVERAGE
 from app.core.security.staff_site_roles import SELECTED_SITE_ROLES_ACTIVE
-from app.core.security.staff_site_scope import load_staff_site_scope
+from app.core.security.staff_site_scope import STOCK_PAGE, load_staff_site_scope, selected_scope
 
 # Authentication and immutable assets only. The ordinary RBAC PUBLIC classification
 # includes /auth/me and broad serve_* handlers; it is not a site-data safety contract.
@@ -44,6 +45,10 @@ def coverage_for(endpoint, method):
 
 
 def setup_staff_site_policy(app):
+    @app.context_processor
+    def _inject_limited_to_sites():
+        return {"limited_to_sites": selected_scope() is not None}
+
     @app.before_request
     def enforce_staff_site_policy():
         g.staff_site_scope = None
@@ -57,13 +62,17 @@ def setup_staff_site_policy(app):
         g.staff_site_scope = scope
         if scope.mode == "all":
             return None
-        # No reviewed site-sensitive handler has been released yet. A code-gate flip
-        # alone cannot grant access: every registry entry is still blocked.
+        # Only handlers reviewed for this are "scoped"; a code-gate flip alone opens nothing else.
         classification = coverage_for(request.endpoint, request.method)
         code = "site_scope_invalid" if scope.mode == "deny" else "site_scope_not_available"
-        if scope.mode == "selected" and SELECTED_SITE_ROLES_ACTIVE and classification == "scoped":
-            # Future handlers require subject authorization; none are registered here.
-            return None
+        if scope.mode == "selected" and SELECTED_SITE_ROLES_ACTIVE:
+            if classification == "scoped":
+                return None
+            # A page the browser is opening names text/html; a script, picture or API call doesn't.
+            is_page = "text/html" in request.headers.get("Accept", "") and not request.path.startswith("/api/")
+            if method == "GET" and is_page and has_permission(user, "inventory.view"):
+                # Home and every other page: the one page this role has. Never a loop, as they may open it.
+                return redirect(STOCK_PAGE)
         return jsonify(
             {
                 "error": "Access with this site's role is not available. Ask an admin to use an all-sites role.",

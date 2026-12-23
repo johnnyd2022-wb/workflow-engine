@@ -2,7 +2,7 @@
 
 import uuid
 
-from sqlalchemy import TIMESTAMP, Boolean, Column, String, UniqueConstraint
+from sqlalchemy import TIMESTAMP, Boolean, Column, Date, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 
 from app.core.db.models.models import Base
@@ -23,6 +23,11 @@ class XeroTenant(TenantScoped, Base):
     connected_at = Column(TIMESTAMP(timezone=True), nullable=True)
     disconnected_at = Column(TIMESTAMP(timezone=True), nullable=True)
     last_successful_sync_at = Column(TIMESTAMP(timezone=True), nullable=True)
+    # Sales in it dated earlier are held. Set only when the business moved here from another Xero
+    # organisation (xero_switch.py); NULL counts them all.
+    counts_from = Column(Date, nullable=True)
+    # When somebody finished the steps after connecting (xero_setup.py); NULL until then.
+    setup_finished_at = Column(TIMESTAMP(timezone=True), nullable=True)
     created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utc_now)
     updated_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)
 

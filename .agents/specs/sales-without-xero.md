@@ -83,6 +83,10 @@ After approval, editing the invoice (which can re-match stock) and voiding it al
   separate from invoice numbers. Prefix and next number are editable only until the first credit note
   is approved.
 
+- **C7 GST** (SALES-NX-CREDIT-GST, awaiting Johnny's approval on its MR): a credit note follows the GST
+  registration its invoice was issued under, not the settings as they are now. Deregistering later still
+  gives back the GST that was charged; registering later adds none to a credit of an invoice that had none.
+
 **Invoice routing** (!848): details of decision 9.
 
 - **R1** An org with no Xero connection may choose Biz-E in advance, so connecting Xero later doesn't
@@ -98,6 +102,18 @@ After approval, editing the invoice (which can re-match stock) and voiding it al
   choice applies.
 - **R4** While invoices go to Xero, a customer that exists only in Biz-E can't be invoiced (409
   `customer_link_required`). There is no per-invoice override; the choice is org-wide.
+
+**Product mappings when Xero is added** (SALES-NX-MAPPING, `mapping_rules.py`):
+
+- **M1** Invoice items and their products stay as they are. A Xero code equal to an item's code is
+  suggested under Sales settings with the item's product and pack size. It applies only once accepted.
+- **M2** Two rules matching one Xero line for the same product and pack size agree (the older is used).
+  Rules for different products or pack sizes clash: the line waits and batch matching names them.
+  Saving a rule that would clash exactly with an active one is refused (409 `mapping_conflict`).
+- **M3** Adding, replacing or turning off a rule leaves a past sale as sold: its batches, and the pack
+  size it was sold at. Editing a rule's pack size, or replacing it with one at another size, only
+  changes sales not matched yet and lines whose quantity changes in Xero. Pointing a rule at another product still re-matches its Xero sales.
+- **M4** A mapping on a Biz-E invoice or invoice item can be turned off, not deleted.
 
 ## Sizing verdict (read this first)
 
@@ -312,6 +328,29 @@ unmapped in stock matching, manual assignment and every report, whatever its des
   change the date of an invoice with one. Other lines still edit and re-match.
 - **Credited invoices**: an approved credit note also limits edit and void (C3) and changes what
   mark-paid records (C4). Accepted 2026-12-22.
+- **R4a** Linking (`app/features/crm/services/customer_identity.py`). Someone confirms that a synced Xero
+  contact is a Biz-E customer; nothing is joined automatically, and a name alone is only a "possible" match.
+  The Biz-E customer keeps its id, and everything naming the synced copy moves to it (`REFERENCES` lists the
+  columns; a test fails when a new foreign key to `xero_contacts` is missing). Xero's details win, but a blank
+  in Xero never erases a Biz-E detail. One contact per Xero organisation per customer; a contact in an earlier
+  Xero organisation stays recorded in `crm_customer_links`. Linking needs `sales.record`, undoing
+  `sales.manage`. Both take the org's Xero sync lock, so they never run beside a sync (409 `sync_running`).
+  An edit to a linked customer that isn't sent to Xero is kept: the pull skips the details named in
+  `xero_contacts.xero_kept_fields` until they are sent. A contact billed for a Biz-E plan takes its billing
+  with it (`app/features/billing/contacts.py`); two billed contacts are never joined (409 `billing_conflict`).
+- **R4b** The same sale in Xero and Biz-E counts once (`app/features/crm/services/sale_overlaps.py`). The Biz-E
+  invoice counts; the Xero one is kept and *held* (`xero_invoices.overlap`): out of revenue, balances and stock.
+  - Suspected when Xero names the Biz-E invoice number and the customer or total matches (or, within 3 days, the quantities match and the totals are
+    at most 5 cents apart), or when customer, total and currency match within 3 days and
+    the date or the quantities match too, or with the same reference within 31 days. A name or an amount alone never is.
+  - A suspected sale is held until someone with `sales.invoice.approve` says one sale or two. Pages with a sales total
+    show the count and amount held, with a link to `/crm/same-sales`. Decisions survive syncs and can be undone.
+  - "One sale" holds for the totals it was said of. If either total changes, the pair goes back to being decided, and
+    the Biz-E invoice alone counts meanwhile. If the Xero invoice is voided, the pair closes, so a re-issued one is matched.
+  - "Two sales" makes their credits two as well, even if someone had said the credits were one.
+  - A Xero sale with a customer return, or sold at an outing, is suspected but not held, because its stock can't go
+    back whole. The notice says it may be counted twice.
+  - Every query that adds up sales must filter on `overlap IS NULL`.
 - **Retries**: the key is required on create (see "Invoice routing"). An `Idempotency-Key` replays only for the same route target (invoice or customer id)
   and body; the same key sent for another invoice is 409, never the first invoice's answer.
 - **Sizes**: a line over 10^12 (with GST) or an invoice over 10^13 is a 400 naming the line or the
@@ -329,6 +368,22 @@ unmapped in stock matching, manual assignment and every report, whatever its des
 - **Delete**: drafts only (no number was used).
 - Idempotency: create/edit/approve/void/mark-paid go through `idempotent_write` (`ApiIdempotencyKey`).
 - Every transition emits an `EntityEvent` (`crm_invoice.created|updated|approved|voided|marked_paid|deleted`).
+- **R7** Connecting (`app/features/crm/services/xero_switch.py`). The same Xero organisation again just carries
+  on, after a disconnect or an expiry. A different one, when an earlier one left records, waits for a review;
+  `XeroOAuthService.store_tokens` refuses it otherwise. The earlier organisation's records stay as they are and
+  still count, are never linked to the new one's, and are never looked up in it. The new one's sales count from
+  a date (`xero_tenants.counts_from`), by default the day after the earlier one's last sale. Sales and credit
+  notes dated before it are held (`overlap = 'earlier'`), and the pages with a total say so. Purchases for
+  costing start from the same date. Going back to an organisation keeps the date it had, or none. A first
+  connection never has a date, so every sale counts, as before. An outage isn't a disconnection (R3).
+- **R8** After connecting (`app/features/crm/services/xero_setup.py`, page `/crm/xero/setup`). A new Xero
+  organisation opens the setup page: how the import is going, which customers may be in both, how many sales are
+  held, which sales match no product, and where new invoices go. Every step is read from the records it is about,
+  so the page can be left and somebody else can carry on. Finishing needs the import to have worked once and the
+  destination to have been answered; nothing else. What is left stays held, so it can't count twice, and stays
+  under Sales. `xero_tenants.setup_finished_at` says it is done, per Xero organisation: reconnecting a finished
+  one goes straight back to Sales, moving to another opens setup again, and connections from before this count as
+  finished. Until then Sales and Integrations link back to it.
 
 ### Routes (all under the `crm` blueprint, `idempotent_write` on every POST/PATCH)
 | Route | Permission |

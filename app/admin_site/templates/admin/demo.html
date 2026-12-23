@@ -4,19 +4,49 @@
 {% block content %}
 <header class="workspace-header">
   <div>
-    <h1>Demo organisation</h1>
-    <p>A made-up business with a believable history, rebuilt before each customer demo.</p>
+    <h1>Demo businesses</h1>
+    <p>Made-up businesses to show customers. Reset one before each demo so it starts fresh.</p>
   </div>
 </header>
 <div class="workspace-stack">
-  <section class="workspace-card" aria-labelledby="reset-heading">
+  {% if not enabled %}
+  <p class="workspace-notice">Resetting demos is switched off here.</p>
+  {% endif %}
+  {% for demo in demos %}
+  {% set company = demo.company %}
+  <section class="workspace-card admin-demo" aria-labelledby="demo-{{ company.key }}">
     <div class="workspace-card__header">
-      <h2 id="reset-heading">Reset the demo</h2>
+      <h2 id="demo-{{ company.key }}">{{ company.title }}</h2>
+      {% if demo.org_id %}<a href="{{ url_for('admin.organisation', org_id=demo.org_id) }}">Open</a>{% endif %}
     </div>
-    <p class="workspace-caption">Not available yet. The demo organisation and its scenario are the next piece of work; when they exist, this button wipes the demo and rebuilds it from scratch.</p>
-    <div class="workspace-form__actions">
-      <button type="button" class="workspace-button workspace-button--primary" disabled>Reset demo</button>
-    </div>
+    <p class="workspace-caption">{{ company.about }}</p>
+    {% if demo.org_id %}
+    <dl class="workspace-facts">
+      <div><dt>Last built</dt><dd>{{ demo.built_at.strftime('%-d %b %Y, %H:%M UTC') }}</dd></div>
+      <div><dt>Built by</dt><dd>{{ demo.built_by }}</dd></div>
+      <div><dt>Sign in at</dt><dd><a href="{{ customer_app_url }}">{{ customer_app_url }}</a></dd></div>
+      <div><dt>Sign in as</dt><dd>{{ company.email }}</dd></div>
+    </dl>
+    {% endif %}
+    {% if enabled %}
+    <form class="workspace-form" method="post" action="{{ url_for('admin.reset_demo', company=company.key) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="replaces" value="{{ demo.org_id or '' }}">
+      {% if demo.org_id %}
+      <p class="workspace-caption">Everything added to this demo since it was built is deleted, and anyone signed in to it is signed out. No other organisation is touched.</p>
+      <label>Type {{ company.title }} to confirm
+        <input type="text" name="confirm_name" autocomplete="off" required>
+      </label>
+      {% endif %}
+      <p class="workspace-caption">Takes up to a minute. Keep this page open: the new password is shown once.</p>
+      <div class="workspace-form__actions">
+        <button type="submit" class="workspace-button workspace-button--primary">{{ 'Reset demo' if demo.org_id else 'Set up demo' }}</button>
+      </div>
+    </form>
+    {% elif not demo.org_id %}
+    <p class="workspace-caption">Not set up.</p>
+    {% endif %}
   </section>
+  {% endfor %}
 </div>
 {% endblock %}

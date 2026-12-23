@@ -148,9 +148,12 @@ if [ -z "$POSTHOG_PROJECT_API_KEY" ] && [ -z "$IMAGE_REF" ]; then
     POSTHOG_PROJECT_API_KEY="$(uv run python -c 'from app.utils.config_loader import config; print(config.rum_posthog_api_key)' 2>/dev/null || true)"
 fi
 
-# The app's environment, shared by the app container and the Xero sync worker below.
+# The app's environment and files, shared by the app container and the Xero sync worker below.
 APP_ARGS=(
     -e ENVIRONMENT=test
+    # Files people upload. Without these they live in the container, and every deploy deletes them.
+    -v workflow-engine-test-evidence:/app/app/core/evidence_storage
+    -v workflow-engine-test-process-docs:/app/app/core/process_docs_storage
     -e FLASK_SECRET_KEY
     "${ENCRYPTION_KEY_ARGS[@]}"
     -e GOOGLE_CLIENT_ID

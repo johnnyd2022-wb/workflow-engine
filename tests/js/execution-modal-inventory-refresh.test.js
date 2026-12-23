@@ -60,7 +60,6 @@ test('refreshExecutionModalInventory clears picker caches before querying .execu
       body: { classList: { contains: () => false } },
       getElementById(id) {
         if (id === 'execute-step-modal') return modal;
-        if (id === 'add-untracked-output-form') return null;
         return null;
       },
       addEventListener() {},

@@ -66,8 +66,18 @@ activation, organisation suspension and Auditor expiry are checked before sign-i
 and again after the pending Google/TOTP step. Audit actions include `login_google`,
 `google_identity_linked`, `google_identity_unlinked`, and `accept_invite_google`.
 
-The org-domain second-factor trust policy is a separate pending founder decision;
-this implementation does not bypass TOTP based on Google claims.
+## Google as the second step
+
+Google's ID token doesn't say whether 2-Step Verification was used, so by default an enrolled person still
+enters a code or passkey after Google. An admin (`settings.manage`) can change that for their organisation in
+Settings, Security and sign-in: `organisations.google_second_factor_domain` then holds the domain of the admin's own
+linked Google account, never one that was typed in. The admin must have two-factor authentication on, confirm
+that their Workspace enforces 2-Step Verification, and give their password (or have signed in within ten minutes).
+
+The code is skipped only when the verified token's `hd`, its email domain and the organisation's choice are all
+the same. A personal Google account, another domain or a password sign-in still needs the second factor, and an
+administrator who has never set one up still has to. Audit actions: `google_second_factor_trusted`,
+`google_second_factor_untrusted`, and `second_factor: google_workspace` on `login_google`.
 
 ## Verification and rollout
 

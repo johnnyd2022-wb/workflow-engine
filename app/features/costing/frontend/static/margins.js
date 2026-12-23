@@ -20,6 +20,12 @@
     var p = ym.split('-');
     return new Date(Number(p[0]), Number(p[1]) - 1, 1).toLocaleDateString('en-NZ', { month: 'short', year: 'numeric' });
   }
+  /* Credited units come off the units sold on this page and no other, so the figure says when some did. */
+  function afterCredits(rows) {
+    return rows.some(function (r) {
+      return (r.lines || []).some(function (l) { return l.credit_note && Number(l.units); });
+    }) ? ' after credits' : '';
+  }
   /* Range totals for one product (or all). A month with no figure is left out and counted, so the
      known months still add up and the page says how many are missing; nothing is shown as $0. */
   function total(rows) {
@@ -67,7 +73,7 @@
     var els = {
       form: q('[data-margins-range]'), from: q('#mg-from'), to: q('#mg-to'), error: q('[data-margins-error]'),
       loading: q('[data-margins-loading]'), summary: q('[data-margins-summary]'), note: q('[data-margins-note]'), list: q('[data-margins-list]'),
-      empty: q('[data-margins-empty]'),
+      empty: q('[data-margins-empty]'), closed: q('[data-margins-closed]'), closedList: q('[data-margins-closed-list]'),
     };
     var seq = 0;
     var params = new URLSearchParams(location.search);
@@ -94,6 +100,7 @@
       els.note.replaceChildren();
       els.list.replaceChildren();
       els.empty.hidden = true;
+      els.closed.hidden = true;
       var qs = [];
       if (els.from.value) qs.push('from=' + encodeURIComponent(els.from.value));
       if (els.to.value) qs.push('to=' + encodeURIComponent(els.to.value));
@@ -120,6 +127,7 @@
       var rows = body.rows || [];
       els.list.replaceChildren();
       els.empty.hidden = rows.length > 0;
+      closedMonths(body.closed_months || []);
       els.summary.hidden = rows.length === 0;
       els.note.hidden = true;
       if (!rows.length) return;
@@ -139,6 +147,37 @@
         })
         .sort(function (a, b) { return (b.t.revenue || 0) - (a.t.revenue || 0); })
         .forEach(function (p) { els.list.appendChild(product(p)); });
+    }
+
+    /* What each closed month says the stock sold cost, beside these margins (design review X2). */
+    function closedMonths(list) {
+      els.closed.hidden = !list.length;
+      els.closedList.replaceChildren();
+      if (!list.length) return;
+      var table = el('table', 'mg-months mg-closed__table');
+      var head = el('tr');
+      ['Month', 'Cost here', 'Cost when closed', 'Difference'].forEach(function (h) {
+        var th = el('th', null, h);
+        th.scope = 'col';
+        head.appendChild(th);
+      });
+      table.appendChild(el('thead')).appendChild(head);
+      var tbody = table.appendChild(el('tbody'));
+      list.forEach(function (m) {
+        var row = tbody.appendChild(el('tr'));
+        var cell = function (label, text) { // on a phone each row stacks, and its cells say what they are
+          var td = row.appendChild(el('td'));
+          td.setAttribute('data-label', label);
+          return td.appendChild(el('span', null, text));
+        };
+        cell('Month', monthLabel(m.month));
+        cell('Cost here', fmt(m.margins_cost));
+        var frozen = cell('Cost when closed', fmt(m.closed_cost));
+        if (m.missing_costs) frozen.appendChild(el('span', 'mg-cost-split', 'Some stock had no cost yet'));
+        var gap = num(m.difference);
+        cell('Difference', gap == null ? '—' : gap === 0 ? 'None' : fmt(Math.abs(gap)) + (gap > 0 ? ' more here' : ' less here'));
+      });
+      els.closedList.appendChild(table);
     }
 
     function figure(label, value, extra) {
@@ -204,7 +243,7 @@
       var name = el('span', 'mg-product__name', p.name);
       head.appendChild(name);
       var nums = el('span', 'mg-product__nums');
-      nums.appendChild(el('span', 'mg-num', units(p.t.units) + ' sold'));
+      nums.appendChild(el('span', 'mg-num', units(p.t.units) + ' sold' + afterCredits(p.rows)));
       nums.appendChild(el('span', 'mg-num', 'Revenue ' + fmt(p.t.revenue) + (p.t.missingRevenue
         ? ' · complete for ' + (p.t.months - p.t.missingRevenue) + ' of ' + p.t.months + ' months' : '')));
       nums.appendChild(el('span', 'mg-num mg-num--margin', 'Margin ' + fmt(p.t.margin) + (p.t.missingMargin
@@ -247,7 +286,7 @@
         toggle.setAttribute('aria-expanded', 'false');
         cell.appendChild(toggle);
         row.appendChild(cell);
-        row.appendChild(el('td', null, units(r.units)));
+        row.appendChild(el('td', null, units(r.units) + afterCredits([r])));
         row.appendChild(el('td', null, fmt(r.revenue)));
         var cost = el('td', null, fmt(r.cost));
         if (r.cost_status !== 'actual') cost.appendChild(el('span', 'mg-flag mg-flag--inline', r.cost_status));

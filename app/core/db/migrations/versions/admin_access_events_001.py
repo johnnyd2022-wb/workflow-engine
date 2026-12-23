@@ -7,7 +7,7 @@ table with no org.
 Additive and reversible: downgrade drops only the new table, and the records in it.
 
 Revision ID: admin_access_events_001
-Revises: sales_nx_credits_003
+Revises: stocktake_sites_001
 """
 
 import sqlalchemy as sa
@@ -15,7 +15,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import UUID
 
 revision = "admin_access_events_001"
-down_revision = "sales_nx_credits_003"
+down_revision = "stocktake_sites_001"
 branch_labels = None
 depends_on = None
 

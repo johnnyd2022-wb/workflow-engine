@@ -5,7 +5,7 @@
 * approving a draft checks it against the invoice as it is now, not as it was when drafted;
 * a multipack is credited by the case but comes back by the unit;
 * an explicit sale line must be the credited product;
-* a line's GST choice survives the org's GST setting changing while the note is a draft.
+* a credit follows the GST registration its invoice was issued under, whatever the settings say now.
 
 Two-connection tests hold one transaction open on a real PostgreSQL connection while another runs.
 """
@@ -795,15 +795,57 @@ def _set_gst(db, shop, registered: bool):  # noqa: F811
     db.commit()
 
 
-def test_a_gst_choice_made_while_unregistered_is_kept_when_approved_registered(db, shop):  # noqa: F811
+def _refund(gst=True):
+    return [{"description": "Refund", "quantity": 1, "unit_amount": "10", "gst": gst}]
+
+
+@pytest.mark.parametrize("drafted", ["before", "after"])
+def test_deregistering_still_gives_back_the_gst_the_invoice_charged(db, shop, drafted):  # noqa: F811
+    """wb SALES-NX-CREDIT-GST: a credit follows the registration its invoice was issued under."""
     invoice = _sold(shop, quantity=3)  # taxable: 34.50
+    line = _credit_line(shop, quantity=3)
+    if drafted == "before":
+        draft = _credit(shop, invoice, lines=[line])
     _set_gst(db, shop, False)
-    draft = _credit(shop, invoice, lines=[{"description": "Refund", "quantity": 1, "unit_amount": "10", "gst": True}])
-    assert (draft["total_tax"], draft["total"]) == (0.0, 10.0), "no GST while the org isn't registered"
-    _set_gst(db, shop, True)
+    if drafted == "after":
+        draft = _credit(shop, invoice, lines=[line])
+    assert (draft["total_tax"], draft["total"]) == (4.5, 34.5)
 
     note = _approve(shop, draft)
-    assert (note["total_tax"], note["total"], note["line_items"][0]["tax_type"]) == (1.5, 11.5, "GST15")
+    assert (note["total_tax"], note["total"], note["line_items"][0]["tax_type"]) == (4.5, 34.5, "GST15")
+    after = shop.client.get(f"/api/crm/invoices/{invoice['id']}").get_json()["invoice"]
+    assert after["amount_due"] == 0, "the whole invoice is credited, GST included"
+
+
+@pytest.mark.parametrize("drafted", ["before", "after"])
+def test_registering_later_adds_no_gst_to_a_credit_of_an_invoice_that_charged_none(db, shop, drafted):  # noqa: F811
+    _set_gst(db, shop, False)
+    invoice = _sold(shop, quantity=3)
+    assert (invoice["total_tax"], invoice["total"]) == (0.0, 30.0)
+    if drafted == "before":
+        draft = _credit(shop, invoice, lines=_refund())
+    _set_gst(db, shop, True)
+    if drafted == "after":
+        draft = _credit(shop, invoice, lines=_refund())
+    assert (draft["total_tax"], draft["total"]) == (0.0, 10.0)
+
+    note = _approve(shop, draft)
+    assert (note["total_tax"], note["total"], note["line_items"][0]["tax_type"]) == (0.0, 10.0, "NONE")
+
+
+@pytest.mark.parametrize(("issued", "now"), [(True, False), (False, True)])
+def test_approving_goes_by_the_registration_the_sheet_showed_for_that_invoice(db, shop, issued, now):  # noqa: F811
+    _set_gst(db, shop, issued)
+    invoice = _sold(shop, quantity=3)
+    draft = _credit(shop, invoice, lines=_refund())
+    _set_gst(db, shop, now)
+    seen = shop.client.get(f"/api/crm/invoices/{invoice['id']}").get_json()["invoice"]
+    assert seen["issuer_gst_registered"] is issued
+    url = f"/api/crm/credit-notes/{draft['id']}/approve"
+    assert shop.client.post(url, json={"shown": {"gst_registered": now}}).status_code == 409
+    resp = shop.client.post(url, json={"shown": {"gst_registered": issued}})
+    assert resp.status_code == 200, resp.get_json()
+    assert resp.get_json()["credit_note"]["total"] == (11.5 if issued else 10.0)
 
 
 def test_a_no_gst_choice_stays_without_gst(db, shop):  # noqa: F811

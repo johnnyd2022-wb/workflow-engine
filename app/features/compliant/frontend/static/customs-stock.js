@@ -39,10 +39,19 @@
       ['looking', 'Still being looked into', 'Held open for 14 days; anything not found by then is a loss.'],
     ];
 
+    // Which site's count to start and show; no control while multiple sites are off.
+    var sitePick = window.BizeSite.mount(page.querySelector('[data-stock-site]'), {
+      label: 'Site', onChange: function () { loadStocktake().catch(function (err) { fail(err.message); }); },
+    });
+
     async function loadStocktake() {
-      var list = await api('GET', '/api/core/stocktakes');
-      var sched = list.schedule || {};
-      var open = list.open_variances || [];
+      var loaded = await Promise.all([api('GET', '/api/core/stocktakes'), sitePick.ready]);
+      var list = loaded[0];
+      var siteId = sitePick.value();
+      var here = function (s) { return !siteId || !s.site_id || s.site_id === siteId; };
+      var sched = Object.assign({}, list.schedule || {});
+      if (siteId) Object.assign(sched, { last_completed_on: null, next_due: null, overdue: false }, (sched.sites || []).find(here));
+      var open = (list.open_variances || []).filter(function (v) { return !siteId || v.site_id === siteId; });
       var openDuty = open.reduce(function (n, v) { return n + Math.abs(Number(v.cost || 0)); }, 0);
       var facts = page.querySelector('[data-stocktake-facts]'); facts.replaceChildren();
       facts.append(
@@ -51,7 +60,7 @@
         U.fact('Differences open', String(open.length), open.length ? money(openDuty) + ' duty if they were removed' : 'Every difference has a reason', open.length ? 'warn' : 'good')
       );
       var out = page.querySelector('[data-stocktake-outcome]'); out.replaceChildren();
-      var stocktakes = list.stocktakes || [];
+      var stocktakes = (list.stocktakes || []).filter(here);
       var counting = stocktakes.find(function (s) { return s.status === 'counting'; });
       if (counting) {
         out.append(el('p', { className: 'customs-note' }, [document.createTextNode('A stocktake from ' + fmtDate(counting.counted_on) + ' is still being counted. '), el('a', { href: '/core/stocktake?id=' + encodeURIComponent(counting.id), text: 'Continue it' })]));
@@ -63,7 +72,7 @@
       }
       var detail = await api('GET', '/api/core/stocktakes/' + encodeURIComponent(done.id));
       var recon = await api('GET', '/api/core/stocktakes/' + encodeURIComponent(done.id) + '/reconciliation');
-      out.append(el('h3', { className: 'customs-sub', text: 'What the ' + fmtDate(done.counted_on) + ' count found' }));
+      out.append(el('h3', { className: 'customs-sub', text: 'What the ' + fmtDate(done.counted_on) + ' count' + (done.site ? ' at ' + done.site : '') + ' found' }));
 
       var groups = {};
       (detail.lines || []).forEach(function (line) {
@@ -97,13 +106,13 @@
         var det = el('details', { className: 'customs-breakdown customs-recon' });
         det.append(el('summary', { text: 'Book stock against the count, by product' + (recon.since ? ' since ' + fmtDate(recon.since) : '') }));
         var table = el('table', { className: 'customs-recon-table' });
-        var cols = [['Product', ''], ['Opening', 'num'], ['Made and in', 'num'], ['Removed', 'num'], ['Losses', 'num'], ['Expected', 'num'], ['Counted', 'num'], ['Difference', 'num'], ['Explained', 'num']];
+        var cols = [['Product', ''], ['Opening', 'num'], ['Made and in', 'num'], ['Removed', 'num']].concat(recon.site_id ? [['Sent to other sites', 'num']] : [], [['Losses', 'num'], ['Expected', 'num'], ['Counted', 'num'], ['Difference', 'num'], ['Explained', 'num']]);
         var hr = el('tr'); cols.forEach(function (c) { hr.append(el('th', { scope: 'col', className: c[1], text: c[0] })); });
         table.append(el('thead', {}, [hr]));
         var body = el('tbody');
         products.forEach(function (p) {
           var row = el('tr');
-          [p.product.replace(/ - final product$/i, ''), p.opening, p.produced_and_in, p.removed, p.losses, p.expected, p.counted, p.variance, p.explained].forEach(function (v, i) {
+          [p.product.replace(/ - final product$/i, ''), p.opening, p.produced_and_in, p.removed].concat(recon.site_id ? [p.sent_to_sites] : [], [p.losses, p.expected, p.counted, p.variance, p.explained]).forEach(function (v, i) {
             row.append(el('td', { className: cols[i][1], 'data-label': cols[i][0], text: i === 0 ? v : (v == null ? '—' : qty(v)) }));
           });
           body.append(row);
@@ -202,7 +211,7 @@
       b.addEventListener('click', async function () {
         fail(''); b.disabled = true;
         try {
-          var st = await api('POST', '/api/core/stocktakes', { kind: b.getAttribute('data-stock-start') });
+          var st = await api('POST', '/api/core/stocktakes', window.BizeSite.into({ kind: b.getAttribute('data-stock-start') }, sitePick));
           window.location.href = '/core/stocktake?id=' + encodeURIComponent(st.id);
         } catch (err) { fail(err.message); b.disabled = false; }
       });

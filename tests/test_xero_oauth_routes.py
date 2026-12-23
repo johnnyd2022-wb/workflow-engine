@@ -95,7 +95,7 @@ def test_multi_organisation_callback_activates_only_the_confirmed_selection(
 
     selection = {"tenant_id": "selected", "selection_id": selection_id}
     response = client.post(PICKER, data=selection)
-    assert response.location == "/crm/customers?xero_connected=1"
+    assert response.location == "/crm/xero/setup"
     assert client.get("/api/crm/xero/status").get_json()["tenant_id"] == "selected"
     assert XeroTokenRepository(db).get(org_id).xero_tenant_id == "selected"
     with client.session_transaction() as session:
@@ -111,7 +111,7 @@ def test_single_organisation_callback_connects_and_syncs_immediately(db, flask_a
 
     response = _callback(client)
 
-    assert response.location == "/crm/customers?xero_connected=1"
+    assert response.location == "/crm/xero/setup"
     assert client.get("/api/crm/xero/status").get_json()["tenant_id"] == "only"
     sync.assert_called_once_with(org.id, triggered_by="oauth_connect")
 

@@ -8,7 +8,10 @@ from flask import Blueprint, send_from_directory
 
 from app.core.security.permissions import requires_auth
 from app.features.crm.routes.api_routes import api_bp
+from app.features.crm.routes.export_routes import export_bp
+from app.features.crm.routes.identity_routes import identity_bp
 from app.features.crm.routes.oauth_routes import oauth_bp
+from app.features.crm.routes.overlap_routes import overlaps_bp
 from app.features.crm.routes.page_routes import page_bp
 
 
@@ -26,6 +29,9 @@ def create_crm_blueprint() -> Blueprint:
     crm_bp.register_blueprint(oauth_bp)
     crm_bp.register_blueprint(webhook_bp)
     crm_bp.register_blueprint(api_bp)
+    crm_bp.register_blueprint(identity_bp)
+    crm_bp.register_blueprint(overlaps_bp)
+    crm_bp.register_blueprint(export_bp)
     crm_bp.register_blueprint(page_bp)
 
     # Serve CRM static files (JS, CSS)

@@ -1,0 +1,18 @@
+/* Moving to a different Xero organisation (SALES-NX-CONNECT). */
+.xs-page { max-width: 640px; margin: 0 auto; padding: 24px 16px 40px; }
+.xs-page .crm-page-title, .xs-page .crm-page-subtitle { overflow-wrap: anywhere; }
+.xs-page .crm-page-title { white-space: normal; }
+.xs-page .crm-error-banner { margin-bottom: 16px; }
+.xs-card { padding: 20px 24px; margin-bottom: 16px; overflow-wrap: anywhere; }
+.xs-card h2 { margin: 0 0 8px; font-size: 1rem; font-weight: 600; color: var(--text-primary, #111827); }
+.xs-card p { margin: 0 0 8px; line-height: 1.55; color: var(--text-secondary, #4b5563); }
+.xs-card p:last-child { margin-bottom: 0; }
+.xs-date {
+  display: block; width: 100%; max-width: 240px; min-height: 44px; margin: 0 0 12px; padding: 8px 12px;
+  font: inherit; color: var(--text-primary, #111827); background: var(--bg-primary, #fff);
+  border: 1px solid var(--border-default, #d1d5db); border-radius: 10px;
+}
+html[data-spa-theme="dark"] .xs-date { color-scheme: dark; }
+.xs-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; margin-top: 20px; }
+.xs-actions .btn { min-height: 44px; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 480px) { .xs-actions .btn { flex: 1 1 100%; justify-content: center; text-align: center; } }

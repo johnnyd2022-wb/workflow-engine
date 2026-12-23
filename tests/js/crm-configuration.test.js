@@ -338,3 +338,68 @@ test('a section whose settings could not load is not saved over, and saves once 
   assert.equal(await page.saveSection('customers'), true);
   assert.deepEqual(sent.contactSync, [true], 'the untouched box takes the saved setting, never the default');
 });
+
+// --- Xero codes that are also an invoice item's code (SALES-NX-MAPPING) ---
+
+function suggestion(overrides = {}) {
+  return {
+    item_code: 'WG700', item_description: 'Gin', archived: false, xero_descriptions: ['Gin, case'], invoice_count: 2,
+    status: 'ready', product_mapping_id: 'm1', product_name: 'Wildflower', source_output_id: 'out-1', units_per_line: 6,
+    ...overrides,
+  };
+}
+
+function makeMappingPage(api = {}) {
+  const context = vm.createContext({
+    CRMAPI: { getMappingSuggestions: async () => ({ suggestions: [suggestion()] }), ...api }, window: {}, console,
+  });
+  vm.runInContext(SRC, context);
+  return context.crmConfiguration();
+}
+
+test('accepting a suggestion adds an exact mapping for the code at the bottles shown', async () => {
+  const sent = [];
+  const page = makeMappingPage({
+    createProductMapping: async (body) => { sent.push(body); return { product_mapping: { id: 'new', ...body } }; },
+  });
+  await page.loadSuggestions();
+  const [row] = page.suggestions;
+  row.units = '';
+  await page.acceptSuggestion(row);
+  assert.equal(sent.length, 0, 'no bottles, nothing sent');
+  row.units = '12';
+  await page.acceptSuggestion(row);
+  assert.equal(sent[0].xero_description_pattern, 'WG700');
+  assert.equal(sent[0].match_type, 'exact');
+  assert.equal(sent[0].biz_e_source_output_id, 'out-1');
+  assert.equal(sent[0].units_per_line, 12);
+  assert.equal(page.suggestions.length, 0);
+  assert.equal(page.mappings[0].id, 'new');
+});
+
+test('a refused suggestion stays with the reason beside it', async () => {
+  const page = makeMappingPage({ createProductMapping: async () => { throw new Error('Already matched to Vodka.'); } });
+  await page.loadSuggestions();
+  await page.acceptSuggestion(page.suggestions[0]);
+  assert.equal(page.suggestions[0].error, 'Already matched to Vodka.');
+  assert.equal(page.acceptingCode, null);
+});
+
+test('a mapping that is on invoices offers turning off instead of deleting', async () => {
+  const inUse = Object.assign(new Error('in use'), { body: { code: 'mapping_in_use' } });
+  const sent = [];
+  const page = makeMappingPage({
+    deleteProductMapping: async () => { throw inUse; },
+    updateProductMapping: async (id, body) => { sent.push([id, body.is_active]); return {}; },
+  });
+  page.mappings = [{ id: 'm1', biz_e_product_name: 'Wildflower', is_active: true, invoice_item_codes: [] }];
+  page.openDeleteMappingModal(page.mappings[0]);
+  assert.equal(page.mustTurnOff, false);
+  await page.confirmDeleteMapping();
+  assert.equal(page.showDeleteMappingModal, true);
+  assert.equal(page.mustTurnOff, true);
+  await page.turnOffMapping();
+  assert.deepEqual(sent, [['m1', false]]);
+  assert.equal(page.showDeleteMappingModal, false);
+  assert.equal(page.mappingState(page.mappings[0]), 'Off');
+});

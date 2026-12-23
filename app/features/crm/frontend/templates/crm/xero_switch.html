@@ -1,0 +1,64 @@
+{% extends "shared/base_spa.html" %}
+{% block title %}Move to another Xero organisation{% endblock %}
+
+{% block head_extras %}
+  <link rel="stylesheet" href="/crm/static/css/crm.css">
+  <link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='xero-switch.css') }}">
+{% endblock %}
+
+{% set to_name = connection.tenantName %}
+{% set from_name = review.from_names | join(' and ') %}
+{% macro count(n, one, many) %}{{ "{:,}".format(n) }} {{ one if n == 1 else many }}{% endmacro %}
+
+{% block content %}
+<div class="crm-root xs-page">
+  <header class="crm-page-header">
+    <div>
+      <h1 class="crm-page-title">Move to {{ 'this' if to_name in review.from_names else 'another' }} Xero organisation?</h1>
+      <p class="crm-page-subtitle"><span>Biz-E has been using <strong>{{ from_name }}</strong>. You're about to connect
+        <strong>{{ to_name }}</strong>{% if to_name in review.from_names %}, a different organisation with the same name{% endif %}.</span></p>
+    </div>
+  </header>
+
+  {% if error %}<div class="crm-error-banner" role="alert"><span>{{ error }}</span></div>{% endif %}
+
+  <form method="POST" action="/crm/xero/select-tenant" hx-boost="false">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="selection_id" value="{{ selection_id }}">
+    <input type="hidden" name="tenant_id" value="{{ connection.tenantId }}">
+    <input type="hidden" name="switch_from" value="{{ review.from_id }}">
+
+    <section class="crm-card xs-card">
+      <h2>What you have now stays</h2>
+      <p>{{ count(review.sales, 'sale', 'sales') }} and {{ count(review.customers, 'customer', 'customers') }} from {{ from_name }}
+        stay in Biz-E, and still count.</p>
+      {% if review.unpaid %}
+      <p>{{ count(review.unpaid, 'sale is', 'of those sales are') }} not fully paid. Biz-E won't hear about any payment
+        while {{ from_name }} isn't connected.</p>
+      {% endif %}
+      <p>Customers from {{ to_name }} come in as new ones. Nobody is joined up until you say so.</p>
+    </section>
+
+    <section class="crm-card xs-card">
+      {% if review.returning %}
+      <h2>You've used {{ to_name }} before</h2>
+      <p>It carries on where it stopped, and its sales count the way they did then. If a sale is in both Xero
+        organisations, both count.</p>
+      {% else %}
+      <h2><label for="xs-from">Count sales from {{ to_name }} dated from</label></h2>
+      <input id="xs-from" class="xs-date" type="date" name="counts_from" required aria-describedby="xs-help"
+             value="{{ review.counts_from.isoformat() }}" max="{{ review.latest_date.isoformat() }}">
+      <p id="xs-help">{% if review.last_sale %}The last sale from {{ from_name }} was on
+        {{ review.last_sale.day }} {{ review.last_sale.strftime('%B %Y') }}. {% endif %}Earlier sales in {{ to_name }} are kept, but
+        left out of sales totals and stock, so a sale in both isn't counted twice. An
+        earlier date can count some sales twice. You can change the date later in Integrations.</p>
+      {% endif %}
+    </section>
+
+    <div class="xs-actions">
+      <a href="/core/integrations" class="btn btn-secondary">Cancel</a>
+      <button type="submit" class="btn btn-primary">Move to this organisation</button>
+    </div>
+  </form>
+</div>
+{% endblock %}

@@ -75,6 +75,21 @@
 #page-content .ss-mapping__what strong { font-size: 15px; font-weight: 600; color: var(--ui-text, #172033); overflow-wrap: anywhere; }
 #page-content .ss-mapping__what .ss-muted { font-size: 13px; overflow-wrap: anywhere; }
 
+#page-content .ss-mapping__actions { display: flex; align-items: center; gap: 4px 16px; }
+#page-content .ss-state--off { color: var(--ui-text-muted, #64748b); }
+
+/* Xero codes that are also an invoice item's code, waiting for a yes. */
+#page-content .ss-suggest { margin-bottom: 24px; padding: 18px 20px; border-radius: 14px; background: var(--ui-surface-subtle, #f8fafc); }
+#page-content .ss-suggest h3 { margin: 0 0 4px; font-size: 15px; font-weight: 600; color: var(--ui-text, #172033); }
+#page-content .ss-suggest > p { margin: 0; font-size: 14px; color: var(--ui-text-muted, #64748b); }
+#page-content .ss-suggest ul { margin: 10px 0 0; padding: 0; list-style: none; }
+#page-content .ss-suggest__row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 10px 20px; padding: 14px 0; border-top: 1px solid var(--ui-border, #e2e8f0); }
+#page-content .ss-suggest__row:first-of-type { border-top: 0; }
+#page-content .ss-suggest__row:last-of-type { padding-bottom: 0; }
+#page-content .ss-suggest .ss-code { background: var(--ui-surface, #fff); }
+#page-content .ss-suggest__units { display: flex; align-items: center; gap: 10px; margin: 0; white-space: nowrap; font-size: 13px; color: var(--ui-text-muted, #64748b); }
+#page-content .ss-suggest .ss-suggest__units input { width: 5.5rem; min-width: 0; }
+
 /* Invoice items: code chip and description, product underneath, price on the right. */
 #page-content .ss-search { display: block; max-width: 24rem; margin-bottom: 14px; }
 #page-content .ss-search input { width: 100%; }
@@ -154,7 +169,12 @@ html[data-spa-theme="dark"] #page-content .ss-danger:hover { background: rgba(24
   #page-content .ss-row { grid-template-columns: minmax(0, 1fr); padding: 10px 0; }
   #page-content .ss-mapping { grid-template-columns: minmax(0, 1fr) auto; }
   #page-content .ss-mapping .ss-state { grid-column: 1; grid-row: 2; }
-  #page-content .ss-mapping .ss-link { grid-column: 2; grid-row: 1 / span 2; }
+  #page-content .ss-mapping__actions { grid-column: 2; grid-row: 1 / span 2; flex-direction: column; align-items: flex-end; }
+  #page-content .ss-mapping__actions .ss-link { min-height: 44px; }
+  #page-content .ss-suggest { padding: 16px; }
+  #page-content .ss-suggest__row { grid-template-columns: minmax(0, 1fr) auto; }
+  #page-content .ss-suggest__row .ss-mapping__what { grid-column: 1 / -1; }
+  #page-content .ss-suggest__row .ss-link { grid-column: 1 / -1; justify-self: start; min-height: 44px; }
   #page-content .ss-item { grid-template-columns: minmax(0, 1fr) auto; }
   #page-content .ss-item__price { grid-column: 1; grid-row: 2; flex-direction: row; align-items: baseline; gap: 6px; min-width: 0; }
   #page-content .ss-item > .ss-link { grid-column: 2; grid-row: 1 / span 2; min-height: 44px; }

@@ -1,6 +1,7 @@
 """Repository for XeroInvoice and XeroInvoiceLineItem records."""
 
 import uuid
+from collections import defaultdict
 from datetime import date
 from uuid import UUID
 
@@ -202,6 +203,59 @@ class XeroInvoiceRepository:
         )
         return rows, total
 
+    # The Invoices page's status choices, over Biz-E and Xero invoices alike.
+    LIST_STATUSES = {
+        "draft": ("DRAFT", "SUBMITTED"),
+        "awaiting": ("AUTHORISED",),
+        "overdue": ("AUTHORISED",),
+        "paid": ("PAID",),
+        "void": ("VOIDED", "DELETED"),
+    }
+
+    def search_for_org(
+        self,
+        org_id: UUID,
+        *,
+        status: str | None = None,
+        source: str | None = None,
+        search: str | None = None,
+        today: date | None = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> tuple[list[tuple[XeroInvoice, str | None]], int]:
+        """One page of the org's sales invoices with each customer's name, newest first."""
+        from app.features.crm.models.xero_contact import XeroContact
+
+        q = (
+            self.db.query(XeroInvoice, XeroContact.name)
+            .outerjoin(XeroContact, (XeroContact.id == XeroInvoice.contact_id) & (XeroContact.org_id == org_id))
+            .filter(XeroInvoice.org_id == org_id, XeroInvoice.invoice_type == "ACCREC")
+        )
+        if status:
+            q = q.filter(XeroInvoice.status.in_(self.LIST_STATUSES[status]))
+        if status == "overdue":
+            q = q.filter(XeroInvoice.due_date < today, XeroInvoice.amount_due > 0)
+        if source:
+            q = q.filter(XeroInvoice.source == source)
+        if search:
+            q = q.filter(
+                or_(
+                    XeroInvoice.invoice_number.icontains(search, autoescape=True),
+                    XeroInvoice.reference.icontains(search, autoescape=True),
+                    XeroContact.name.icontains(search, autoescape=True),
+                )
+            )
+        total = q.count()
+        rows = (
+            q.order_by(
+                XeroInvoice.date.desc().nulls_last(), XeroInvoice.created_at.desc().nulls_last(), XeroInvoice.id.desc()
+            )
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+            .all()
+        )
+        return [(row[0], row[1]) for row in rows], total
+
     def _org_invoice_query(self, org_id, start_date, end_date, outstanding_only):
         q = self.db.query(XeroInvoice).filter(
             XeroInvoice.org_id == org_id,
@@ -215,6 +269,7 @@ class XeroInvoiceRepository:
             q = q.filter(
                 XeroInvoice.status == "AUTHORISED",
                 XeroInvoice.amount_due > 0,
+                XeroInvoice.overlap.is_(None),
             )
         return q
 
@@ -224,7 +279,7 @@ class XeroInvoiceRepository:
         revenue = RevenueTotal(currency=self._base_currency(org_id))
         rows = (
             self._org_invoice_query(org_id, start_date, end_date, outstanding_only)
-            .filter(XeroInvoice.status.in_(["AUTHORISED", "PAID"]))
+            .filter(XeroInvoice.status.in_(["AUTHORISED", "PAID"]), XeroInvoice.overlap.is_(None))
             .with_entities(XeroInvoice.sub_total, XeroInvoice.total, XeroInvoice.total_tax, XeroInvoice.currency_code)
             .yield_per(1000)
         )
@@ -412,6 +467,7 @@ class XeroInvoiceRepository:
                 XeroInvoice.org_id == org_id,
                 XeroInvoice.invoice_type == "ACCREC",
                 XeroInvoice.status.in_(["AUTHORISED", "PAID"]),
+                XeroInvoice.overlap.is_(None),
                 XeroInvoice.date.isnot(None),
                 *filters,
             )
@@ -428,6 +484,7 @@ class XeroInvoiceRepository:
             .filter(
                 XeroCreditNote.org_id == org_id,
                 XeroCreditNote.status.in_(["AUTHORISED", "PAID"]),
+                XeroCreditNote.overlap.is_(None),
                 XeroCreditNote.date.isnot(None),
                 *credit_filters,
             )
@@ -510,6 +567,24 @@ class XeroInvoiceRepository:
         orphaned = buckets.pop("without_customer", None) or empty
         return buckets, {**window.as_json(), "without_customer": orphaned.as_json()}
 
+    def _matched_sizes(self, org_id: UUID) -> dict:
+        """The pack sizes each sale line was matched to batches at, by Xero invoice id and line key."""
+        from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
+
+        sizes = defaultdict(set)
+        for invoice_id, line_key, size in (
+            self.db.query(
+                SalesFifoAllocation.xero_invoice_id,
+                SalesFifoAllocation.xero_line_key,
+                SalesFifoAllocation.units_per_line,
+            )
+            .filter(SalesFifoAllocation.org_id == org_id, SalesFifoAllocation.units_per_line.isnot(None))
+            .distinct()
+            .all()
+        ):
+            sizes[invoice_id, line_key] |= {size}
+        return sizes
+
     def _line_revenue(
         self,
         org_id: UUID,
@@ -519,6 +594,7 @@ class XeroInvoiceRepository:
         end_date: date | None = None,
         contact_id: UUID | None = None,
         by_customer: bool = False,
+        sizes: bool = False,
     ) -> dict:
         """Invoice and credit-note lines grouped by ``key(line)`` into ``LineRevenue`` (the X1 rule).
 
@@ -528,7 +604,7 @@ class XeroInvoiceRepository:
         passed to ``key`` carries ``contact_id``, ``contact_name``, ``item_code``, ``description``,
         ``product_mapping_id`` (the product a Biz-E line names; None otherwise), ``source`` ('xero' or
         'bize': a Biz-E line with no product is revenue only, never matched by its words) and
-        ``document_id``."""
+        ``document_id``. ``sizes`` also splits the units by the pack size recorded with each sale."""
         from types import SimpleNamespace
 
         from app.features.crm.models.xero_contact import XeroContact
@@ -539,6 +615,7 @@ class XeroInvoiceRepository:
             credit_line_amounts,
             document_revenue,
             invoice_line_amounts,
+            sold_size,
         )
 
         currency = self._base_currency(org_id)
@@ -568,6 +645,9 @@ class XeroInvoiceRepository:
                 XeroInvoiceLineItem.quantity,
                 XeroInvoiceLineItem.line_amount,
                 XeroInvoiceLineItem.tax_amount,
+                XeroInvoiceLineItem.units_per_line,
+                XeroInvoiceLineItem.xero_line_item_id,
+                XeroInvoice.xero_invoice_id,
             )
             .join(
                 XeroInvoiceLineItem,
@@ -577,6 +657,7 @@ class XeroInvoiceRepository:
                 XeroInvoice.org_id == org_id,
                 XeroInvoice.invoice_type == "ACCREC",
                 XeroInvoice.status.in_(["AUTHORISED", "PAID"]),
+                XeroInvoice.overlap.is_(None),
                 XeroInvoice.date.isnot(None),  # as _revenue_by: an undated invoice is in no window
             )
         )
@@ -587,6 +668,9 @@ class XeroInvoiceRepository:
             q = q.filter(XeroInvoice.date >= start_date)
         if end_date:
             q = q.filter(XeroInvoice.date < end_date)
+        # The order matching numbers an invoice's lines in, for the ones Xero gave no id.
+        q = q.order_by(XeroInvoiceLineItem.created_at.asc(), XeroInvoiceLineItem.id.asc())
+        matched_at = self._matched_sizes(org_id) if sizes else defaultdict(set)
         by_invoice: dict = {}
         for row in q.all():
             by_invoice.setdefault(row.document_id, []).append(row)
@@ -594,14 +678,16 @@ class XeroInvoiceRepository:
             invoice = rows[0]
             known = document_revenue(invoice.sub_total, invoice.total, invoice.total_tax) is not None
             inclusive = _tax_inclusive(invoice, rows)  # the invoice's lines are all here: date is per invoice
-            for row in rows:
+            for index, row in enumerate(rows):
                 ex_gst, inc_gst = invoice_line_amounts(row, inclusive)
+                line_key = (row.xero_line_item_id or f"position:{index + 1}").strip()
                 add(
                     row,
                     ex_gst=ex_gst if known else None,
                     inc_gst=inc_gst,
                     currency=row.currency_code,
                     quantity=row.quantity,
+                    size=sold_size(row.units_per_line, matched_at[row.xero_invoice_id, line_key]),
                 )
 
         note_contact = (XeroContact.org_id == XeroCreditNote.org_id) & note_customer(XeroContact)
@@ -628,6 +714,7 @@ class XeroInvoiceRepository:
             .filter(
                 XeroCreditNote.org_id == org_id,
                 XeroCreditNote.status.in_(["AUTHORISED", "PAID"]),
+                XeroCreditNote.overlap.is_(None),
                 XeroCreditNote.date.isnot(None),
                 XeroCreditNoteLine.is_current.is_(True),
             )
@@ -704,6 +791,7 @@ class XeroInvoiceRepository:
                 XeroInvoice.org_id == org_id,
                 XeroInvoice.invoice_type == "ACCREC",
                 XeroInvoice.status.in_(["AUTHORISED", "PAID"]),
+                XeroInvoice.overlap.is_(None),
                 XeroInvoice.date.isnot(None),
                 XeroInvoice.date >= previous_start,
                 XeroInvoice.date < next_start,
@@ -715,6 +803,7 @@ class XeroInvoiceRepository:
             .filter(
                 XeroCreditNote.org_id == org_id,
                 XeroCreditNote.status.in_(["AUTHORISED", "PAID"]),
+                XeroCreditNote.overlap.is_(None),
                 XeroCreditNote.date.isnot(None),
                 XeroCreditNote.date >= previous_start,
                 XeroCreditNote.date < next_start,
@@ -777,6 +866,7 @@ class XeroInvoiceRepository:
                 XeroInvoice.invoice_type == "ACCREC",
                 XeroInvoice.status == "AUTHORISED",
                 XeroInvoice.amount_due > 0,
+                XeroInvoice.overlap.is_(None),
             )
             .one()
         )
@@ -800,6 +890,7 @@ class XeroInvoiceRepository:
             start_date=start_date,
             end_date=end_date,
             contact_id=contact_id,
+            sizes=True,
         )
         rows = _ranked(
             groups,
@@ -923,6 +1014,7 @@ class XeroInvoiceRepository:
                 XeroInvoice.org_id == org_id,
                 XeroInvoice.invoice_type == "ACCREC",
                 XeroInvoice.status.in_(["AUTHORISED", "PAID"]),
+                XeroInvoice.overlap.is_(None),
                 XeroInvoice.date.isnot(None),  # as _revenue_by: an undated invoice is in no window
             )
         )
@@ -938,6 +1030,7 @@ class XeroInvoiceRepository:
             .filter(
                 XeroCreditNote.org_id == org_id,
                 XeroCreditNote.status.in_(["AUTHORISED", "PAID"]),
+                XeroCreditNote.overlap.is_(None),
                 XeroCreditNote.date.isnot(None),
             )
         )
@@ -989,6 +1082,7 @@ class XeroInvoiceRepository:
                 XeroInvoice.org_id == org_id,
                 XeroInvoice.invoice_type == "ACCREC",
                 XeroInvoice.status.in_(["AUTHORISED", "PAID"]),
+                XeroInvoice.overlap.is_(None),
             )
             .scalar()
         )
@@ -1019,6 +1113,7 @@ class XeroInvoiceRepository:
             start_date=start_date,
             end_date=end_date,
             by_customer=True,
+            sizes=True,
         )
         rows = _ranked(
             groups,
@@ -1068,6 +1163,7 @@ class XeroInvoiceRepository:
                 XeroInvoice.org_id == org_id,
                 XeroInvoice.invoice_type == "ACCREC",
                 XeroInvoice.status.in_(["AUTHORISED", "PAID"]),
+                XeroInvoice.overlap.is_(None),
             )
             .group_by(XeroInvoice.contact_id, XeroContact.name)
             .having(func.count(XeroInvoice.id) >= 1)
@@ -1132,6 +1228,7 @@ def _ranked(groups: dict, descending: bool, tie_key) -> list:
 def _line_figures(line) -> dict:
     return {
         "total_qty": float(line.quantity),
+        "qty_by_size": dict(line.quantity_by_size),
         "total_revenue": _money_float(line.revenue),
         "invoiced_inc_gst": _money_float(line.invoiced_inc_gst),
     }
