@@ -1279,8 +1279,14 @@ cd_e2e:
       # database through Docker Desktop's host.docker.internal, as the app itself does.
       docker run --detach --name "$CD_E2E_CONTAINER" --network workflow-observability \
         python:3.14-bookworm sleep infinity
+      STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
       cleanup_cd_e2e() {
+        result=$?
         docker rm --force "$CD_E2E_CONTAINER" >/dev/null 2>&1 || true
+        # rollback_test_on_failure replaces this container next, and its log goes with it.
+        if [ "$result" -ne 0 ]; then
+          docker logs --since "$STARTED" workflow-engine-test >cd-e2e-app.log 2>&1 || true
+        fi
       }
       trap cleanup_cd_e2e EXIT
       docker exec "$CD_E2E_CONTAINER" mkdir -p /workspace
@@ -1305,6 +1311,11 @@ cd_e2e:
         '
       # Still the same ones: nothing was deployed or rolled back while the browser was looking.
       ci/assert_on_test.sh "$CI_REGISTRY_IMAGE" "$CI_COMMIT_SHORT_SHA"
+  artifacts:
+    when: on_failure
+    access: developer
+    expire_in: 1 week
+    paths: [cd-e2e-app.log]
   needs: ["deploy_test"]
   rules:
     - *nightly_never
