@@ -125,30 +125,31 @@ def apply_role(conn, password: str | None) -> None:
             "SELECT r.rolname FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid WHERE m.member = %s::regrole",
             (ROLE,),
         )
-        for (other,) in cur.fetchall():
-            cur.execute(sql.SQL("REVOKE {} FROM {}").format(sql.Identifier(other), role))
-        for objects in ("TABLES", "SEQUENCES", "FUNCTIONS"):
-            cur.execute(sql.SQL("REVOKE ALL ON ALL {} IN SCHEMA public FROM {}").format(sql.SQL(objects), role))
-        cur.execute(sql.SQL("REVOKE ALL ON SCHEMA public FROM {}").format(role))
-        cur.execute(sql.SQL("REVOKE ALL ON DATABASE {} FROM {}").format(sql.Identifier(database), role))
-        cur.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(sql.Identifier(database), role))
-        cur.execute(sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(role))
-        for table, privileges in TABLES.items():
-            cur.execute(
-                sql.SQL("GRANT {} ON public.{} TO {}").format(
-                    sql.SQL(", ").join(map(sql.SQL, privileges)), sql.Identifier(table), role
-                )
+        statements = [sql.SQL("REVOKE {} FROM {}").format(sql.Identifier(other), role) for (other,) in cur.fetchall()]
+        statements += [
+            sql.SQL("REVOKE ALL ON ALL {} IN SCHEMA public FROM {}").format(sql.SQL(objects), role)
+            for objects in ("TABLES", "SEQUENCES", "FUNCTIONS")
+        ]
+        statements += [
+            sql.SQL("REVOKE ALL ON SCHEMA public FROM {}").format(role),
+            sql.SQL("REVOKE ALL ON DATABASE {} FROM {}").format(sql.Identifier(database), role),
+            sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(sql.Identifier(database), role),
+            sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(role),
+        ]
+        statements += [
+            sql.SQL("GRANT {} ON public.{} TO {}").format(
+                sql.SQL(", ").join(map(sql.SQL, privileges)), sql.Identifier(table), role
             )
-        for table, grants in COLUMNS.items():
-            for privilege, columns in grants.items():
-                cur.execute(
-                    sql.SQL("GRANT {} ({}) ON public.{} TO {}").format(
-                        sql.SQL(privilege),
-                        sql.SQL(", ").join(map(sql.Identifier, columns)),
-                        sql.Identifier(table),
-                        role,
-                    )
-                )
+            for table, privileges in TABLES.items()
+        ]
+        statements += [
+            sql.SQL("GRANT {} ({}) ON public.{} TO {}").format(
+                sql.SQL(privilege), sql.SQL(", ").join(map(sql.Identifier, columns)), sql.Identifier(table), role
+            )
+            for table, grants in COLUMNS.items()
+            for privilege, columns in grants.items()
+        ]
+        cur.execute(sql.SQL("; ").join(statements))
 
 
 def require_restricted_role(conn) -> None:
@@ -170,17 +171,20 @@ def require_restricted_role(conn) -> None:
                 f"The admin site must sign in to the database as {ROLE}, with no wider rights; it is signed in as "
                 f"{user}. Deploy it with scripts/run_admin.sh, which creates the role."
             )
-        missing = []
-        for table, privileges in TABLES.items():
-            for privilege in privileges:
-                cur.execute("SELECT has_table_privilege(%s, %s)", (f"public.{table}", privilege))
-                if not cur.fetchone()[0]:
-                    missing.append(f"{privilege} on {table}")
-        for table, grants in COLUMNS.items():
-            for privilege, columns in grants.items():
-                for column in columns:
-                    cur.execute("SELECT has_column_privilege(%s, %s, %s)", (f"public.{table}", column, privilege))
-                    if not cur.fetchone()[0]:
-                        missing.append(f"{privilege} on {table}.{column}")
+        needed = [(table, None, privilege) for table, privileges in TABLES.items() for privilege in privileges]
+        needed += [
+            (table, column, privilege)
+            for table, grants in COLUMNS.items()
+            for privilege, columns in grants.items()
+            for column in columns
+        ]
+        cur.execute(
+            "SELECT privilege || ' on ' || tab || coalesce('.' || col, '') "
+            "FROM unnest(%s::text[], %s::text[], %s::text[]) WITH ORDINALITY AS needed(tab, col, privilege, n) "
+            "WHERE NOT CASE WHEN col IS NULL THEN has_table_privilege('public.' || tab, privilege) "
+            "ELSE has_column_privilege('public.' || tab, col, privilege) END ORDER BY n",
+            tuple(map(list, zip(*needed, strict=True))),
+        )
+        missing = [name for (name,) in cur.fetchall()]
         if missing:
             raise RoleError(f"{ROLE} is missing permissions: {', '.join(missing)}. Run scripts/run_admin.sh.")

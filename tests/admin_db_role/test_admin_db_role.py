@@ -1,5 +1,8 @@
 """The admin site's database role: a real sign-in as it, what works, and what Postgres refuses."""
 
+import base64
+import hashlib
+import hmac
 import runpy
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -240,17 +243,48 @@ def test_the_database_only_ever_sees_a_hash_of_the_password(owner, role_password
     assert not any(role_password in statement for statement in sent)
 
 
+def _password_works(owner, password):
+    """Whether the server's stored SCRAM key is this password's: the check it makes at sign-in (RFC 5802)."""
+    with owner.cursor() as cur:
+        cur.execute("SELECT rolpassword FROM pg_authid WHERE rolname = %s", (ROLE,))
+        ((stored,),) = cur.fetchall()
+    owner.rollback()
+    scheme, rounds_salt, keys = stored.split("$")
+    assert scheme == "SCRAM-SHA-256"
+    rounds, salt = rounds_salt.split(":")
+    salted = hashlib.pbkdf2_hmac("sha256", password.encode(), base64.b64decode(salt), int(rounds))
+    client_key = hmac.digest(salted, b"Client Key", "sha256")
+    return hashlib.sha256(client_key).digest() == base64.b64decode(keys.split(":")[0])
+
+
+def _server_asks_for_passwords():
+    """CI's Postgres trusts every connection (POSTGRES_HOST_AUTH_METHOD), so nobody is ever turned away there."""
+    wrong = create_engine(make_url(engine.url).set(username=ROLE, password="not-the-password"))
+    try:
+        wrong.connect().close()
+    except OperationalError:
+        return True
+    finally:
+        wrong.dispose()
+    return False
+
+
 def test_putting_the_old_password_back_lets_the_running_site_in_again(owner, login, role_password):
     """A changed password shuts the running site out at once; the runbook's way back is another ``apply``."""
+    new = "a-new-password-" + "x" * 32
+    assert _password_works(owner, role_password)
     with login.connect():
         pass
     login.dispose()
     try:
-        apply_role(owner, "a-new-password-" + "x" * 32)
-        with pytest.raises(OperationalError, match="password authentication failed"):
-            login.connect()
+        apply_role(owner, new)
+        assert _password_works(owner, new) and not _password_works(owner, role_password)
+        if _server_asks_for_passwords():
+            with pytest.raises(OperationalError, match="password authentication failed"):
+                login.connect()
     finally:
         apply_role(owner, role_password)
+    assert _password_works(owner, role_password) and not _password_works(owner, new)
     with login.connect():
         pass
 
