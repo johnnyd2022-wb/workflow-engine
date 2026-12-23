@@ -1111,6 +1111,18 @@ def _bize_invoice_pdf(invoice_uuid: UUID, org_id: UUID, inline: bool):
     return response
 
 
+def _invoice_exists(invoice_uuid: UUID, org_id: UUID) -> bool:
+    """AC9: an unknown invoice, or another org's, is not found, never "bad request"."""
+    from app.features.crm.models.xero_invoice import XeroInvoice
+
+    found = (
+        db_session().query(XeroInvoice.id).filter(XeroInvoice.org_id == org_id, XeroInvoice.id == invoice_uuid).first()
+    )
+    if found is None:
+        logger.warning("access_denied", org_id=str(org_id), ref_kind="invoice_id", ref_id=str(invoice_uuid))
+    return found is not None
+
+
 @api_bp.route("/api/crm/invoices/<invoice_id>/pdf", methods=["GET"])
 @requires_auth
 def get_invoice_pdf(invoice_id: str):
@@ -1122,12 +1134,7 @@ def get_invoice_pdf(invoice_id: str):
     local = _bize_invoice_pdf(invoice_uuid, org_id, inline)
     if local is not None:
         return local
-    from app.features.crm.models.xero_invoice import XeroInvoice
-
-    exists = (
-        db_session().query(XeroInvoice.id).filter(XeroInvoice.org_id == org_id, XeroInvoice.id == invoice_uuid).first()
-    )
-    if exists is None:  # AC9: another org's invoice is not found, never "bad request"
+    if not _invoice_exists(invoice_uuid, org_id):
         return jsonify({"error": "Invoice not found"}), 404
     try:
         pdf_bytes, filename = _crm_service().get_invoice_pdf(invoice_uuid, org_id)
@@ -1148,6 +1155,8 @@ def get_invoice_view_url(invoice_id: str):
     if invoice_uuid is None:
         return jsonify({"error": "Invoice not found"}), 404
     org_id = UUID(g.org_id)
+    if not _invoice_exists(invoice_uuid, org_id):
+        return jsonify({"error": "Invoice not found"}), 404
     try:
         view_url = _crm_service().get_invoice_view_url(invoice_uuid, org_id)
     except Exception as e:  # noqa: BLE001 - every Xero failure gets an answer the page can show
