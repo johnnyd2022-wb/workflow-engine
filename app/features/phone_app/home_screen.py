@@ -24,7 +24,8 @@ def _names():
     return {"home_screen_name": app_name, "in_phone_app": calling_app}
 
 
-@home_screen_bp.route("/manifest.webmanifest")
+# Public on purpose: a phone fetches it before anyone signs in, and it holds only the app's name and icons.
+@home_screen_bp.route("/manifest.webmanifest")  # nosemgrep: route-missing-requires-auth
 def serve_manifest():
     """The web app manifest: name, icons, and that it opens full screen."""
 

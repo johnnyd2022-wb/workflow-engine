@@ -170,7 +170,6 @@ def create_app():
 
     # Register multi-tenant blueprints
     from app.features.phone_app.hand_back import hand_back_bp
-
     from app.features.phone_app.home_screen import home_screen_bp
 
     app.register_blueprint(hand_back_bp)
