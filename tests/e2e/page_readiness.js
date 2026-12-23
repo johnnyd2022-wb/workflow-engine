@@ -78,6 +78,7 @@ globalThis.observeBizeReadiness = function (notify, timeout = 15000) {
     ["/crm/customers", [".customers-records tbody tr,.customers-empty"], ["/api/crm/customers"]],
     ["/crm/customers/<contact_id>", [".cd-header h1", ".cd-fact__value"], ["/api/crm/customers/*"]],
     ["/crm/excise", [".ex-empty,.ex-report:not(.ex-report--busy) .ex-figure__value"], ["/api/crm/excise/months"]],
+    ["/crm/invoices", ["[data-invoices-empty],[data-invoices-list] > li"], ["/api/crm/invoices/search"]],
     ["/crm/matching", [".mt-empty,.mt-feed"], ["/api/crm/matching"]],
     ["/crm/tasks", [".tasks-summary"], ["/api/crm/tasks/lanes", "/api/crm/tasks"]],
     ["/hub", ["[data-hub-feed] > *"], ["/api/hub/feed"]],

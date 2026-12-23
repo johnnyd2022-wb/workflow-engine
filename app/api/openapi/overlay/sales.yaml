@@ -802,7 +802,19 @@ operations:
     description: >-
       Give the draft the next gapless number and take its stock (FIFO matching), as approving does in Xero.
       Needs the sales.invoice.approve permission and invoice settings ready to approve (409 otherwise). Send
-      an Idempotency-Key header.
+      an Idempotency-Key header. Optionally send `shown`, what the person was looking at when they agreed; if
+      any value in it is no longer true, nothing is approved (409).
+    request_body:
+      required: false
+      schema:
+        type: object
+        properties:
+          shown:
+            type: object
+            additionalProperties: false
+            properties:
+              updated_at: {type: string, description: "The draft's `updated_at`."}
+              gst_registered: {type: boolean}
     errors: [400, 404, 409]
     response:
       description: The approved invoice, and what stock matching did.
@@ -1203,6 +1215,12 @@ operations:
     summary: List customers
   crm_crm_api_list_final_products:
     summary: List final products
+  crm_crm_api_list_mapping_suggestions:
+    summary: List mapping suggestions
+    description: >-
+      Xero item codes on sales that no product mapping matches yet and that equal the code of an
+      invoice item, with the product that item is and its units per line. Nothing is applied: accept
+      one by creating an exact mapping for the code. `status` is `ready`, `no_product` or `product_off`.
   crm_crm_api_list_mappings:
     summary: List mappings
   crm_crm_api_list_task_lanes:

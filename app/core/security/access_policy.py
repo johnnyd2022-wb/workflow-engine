@@ -482,6 +482,8 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("crm.crm_api.record_customer_return", None, "sales.record"),  # GL-P01b: moves stock back
     # Invoices issued in Biz-E (spec sales_without_xero, founder decisions 2026-12-16). Listed one by
     # one, not left to crm.*: approving, editing an approved invoice and voiding move stock (GL-S01).
+    ("crm.crm_pages.crm_invoices", _READ, "sales.view"),
+    ("crm.crm_api.search_invoices", _READ, "sales.view"),
     ("crm.crm_api.get_invoice", _READ, "sales.view"),
     ("crm.crm_api.create_customer_invoice", None, "sales.record"),
     ("crm.crm_api.update_invoice", None, "sales.record"),  # an approved one: approve, checked in the route

@@ -21,6 +21,7 @@ from app.features.compliant.models.compliance_profile import ComplianceProfile
 from app.features.compliant.modules.nz_alcohol import premises
 from app.features.compliant.platform.stock_movements import evaluate_stock_movement, movement_requirements
 from app.features.site_transfers import routes
+from tests.e2e.conftest import server_tls
 from tests.e2e.page_load_audit import audit_current_page
 from tests.factories import DEFAULT_TEST_PASSWORD
 from tests.product_outputs import link_product
@@ -49,7 +50,7 @@ def transfer_server(transfers, db, flask_app, monkeypatch):  # noqa: F811
             premises.add_coverage(db, org.id, coverage_data(licence, db.get(Site, UUID(site["id"]))))
         email = db.get(User, actor_id).email
         db.commit()
-    server = make_server("127.0.0.1", 0, flask_app, threaded=True, ssl_context="adhoc")
+    server = make_server("127.0.0.1", 0, flask_app, threaded=True, ssl_context=server_tls())
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:

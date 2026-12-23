@@ -134,6 +134,26 @@ window.CRMAPI = (function () {
       method: 'POST', body: data, headers: { 'Idempotency-Key': idempotencyKey },
     });
   }
+  // ── Biz-E invoices, and where new ones are issued ─────────────
+  async function searchInvoices(params = {}) {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/invoices/search${qs ? '?' + qs : ''}`);
+  }
+  async function getInvoice(invoiceId) { return request(`/invoices/${invoiceId}`); }
+  async function updateInvoice(invoiceId, data, idempotencyKey) {
+    return request(`/invoices/${invoiceId}`, { method: 'PATCH', body: data, headers: { 'Idempotency-Key': idempotencyKey } });
+  }
+  async function deleteInvoice(invoiceId) { return request(`/invoices/${invoiceId}`, { method: 'DELETE' }); }
+  // action: 'approve', 'void' or 'mark-paid'
+  async function invoiceAction(invoiceId, action, data, idempotencyKey) {
+    return request(`/invoices/${invoiceId}/${action}`, { method: 'POST', body: data || {}, headers: { 'Idempotency-Key': idempotencyKey } });
+  }
+  async function getInvoiceDestination(customerId) {
+    return request(`/invoice-destination${customerId ? '?customer_id=' + encodeURIComponent(customerId) : ''}`);
+  }
+  async function setInvoiceDestination(choice) {
+    return request('/invoice-destination', { method: 'PUT', body: { issue_invoices_in: choice } });
+  }
   async function getInvoiceViewUrl(invoiceId) {
     return request(`/invoices/${invoiceId}/view-url`);
   }
@@ -233,6 +253,7 @@ window.CRMAPI = (function () {
   // ── Product Mappings ──────────────────────────────────────────
   async function getProductMappings()         { return request('/product-mappings'); }
   async function getFinalProducts()           { return request('/final-products'); }
+  async function getMappingSuggestions()      { return request('/product-mappings/suggestions'); }
   async function createProductMapping(data)   { return request('/product-mappings', { method: 'POST', body: data }); }
   async function createProductMappings(data)  { return request('/product-mappings/bulk', { method: 'POST', body: data }); }
   async function updateProductMapping(id, data){ return request(`/product-mappings/${id}`, { method: 'PUT', body: data }); }
@@ -247,11 +268,12 @@ window.CRMAPI = (function () {
     request, csrfToken, navigate,
     getXeroStatus, getXeroAuthUrl, triggerSync, disconnectXero,
     getCustomers, getCustomer, createCustomer, importCustomers, updateCustomer, setCustomerXeroSync, retryCustomerXeroSync, getContactSyncSettings, updateContactSyncSettings, getCustomerInvoices, getOrgInvoices, getCustomerLineItemOptions, getOrgLineItemOptions, getCustomerLineItemPricing, getCustomerInvoiceDefaults, getCustomerAnalytics, createCustomerInvoice, getInvoiceViewUrl, invoicePdfUrl,
+    searchInvoices, getInvoice, updateInvoice, deleteInvoice, invoiceAction, getInvoiceDestination, setInvoiceDestination,
     getInvoiceSettings, updateInvoiceSettings, uploadInvoiceLogo, deleteInvoiceLogo,
     createNote, updateNote, deleteNote,
     getTasks, createTask, updateTask, deleteTask, getTaskLanes, createTaskLane, updateTaskLane, reorderTaskLanes, deleteTaskLane, assignTaskLane,
     customerRevenueNote, getMonthlySales, getCustomerBreakdown, getProductSalesByStore, getRankings, getChurnRisk, getCustomerContact, getOverview, getPendingReturns, recordCreditNoteLineNoReturn, recordCustomerReturn, getReturnPlaces, getCustomerReturns, getReturnableSaleLines, getTraceabilityConfig, updateTraceabilityConfig, getOrgUsers,
-    getProductMappings, getFinalProducts, createProductMapping, createProductMappings, updateProductMapping, deleteProductMapping,
+    getProductMappings, getMappingSuggestions, getFinalProducts, createProductMapping, createProductMappings, updateProductMapping, deleteProductMapping,
     getInvoiceItems, createInvoiceItem, updateInvoiceItem, deleteInvoiceItem,
   };
 })();

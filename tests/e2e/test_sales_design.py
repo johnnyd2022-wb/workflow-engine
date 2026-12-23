@@ -4,12 +4,14 @@ import json
 import re
 from datetime import date, timedelta
 from urllib.parse import parse_qs, urlsplit
+from uuid import UUID
 
 import pytest
 from playwright.sync_api import expect
 
 from tests.e2e.test_workspace_overviews import _capture, _page
 from tests.e2e.test_workspace_overviews import workspace_user as _workspace_user
+from tests.test_crm_contact_sync import _connect
 
 workspace_user = _workspace_user
 
@@ -45,8 +47,13 @@ def _ready(page):
     expect(page.get_by_role("heading", name="Sales Trend", exact=True)).to_be_visible()
 
 
+@pytest.mark.parametrize("xero_connected", [True, False], ids=["xero", "no-xero"])
 @pytest.mark.parametrize("width", [390, 1440])
-def test_analytics_product_card_uses_shared_sections_and_custom_top_filter(browser, app_url, workspace_user, width):
+def test_analytics_product_card_uses_shared_sections_and_custom_top_filter(
+    browser, app_url, workspace_user, db, width, xero_connected
+):
+    if xero_connected:
+        _connect(db, UUID(workspace_user["org_id"]))
     context, page = _page(browser, app_url, workspace_user, width)
     customers = [
         {
@@ -90,7 +97,9 @@ def test_analytics_product_card_uses_shared_sections_and_custom_top_filter(brows
         rows = card.get_by_role("region", name="Top customers by units")
         expect(card.locator(".sales-analytics__product-filters")).to_be_visible()
         expect(card.locator(".sales-analytics__product-section")).to_have_count(2)
-        expect(card.locator(".sales-analytics__mapping-notice")).to_contain_text("1 Xero item groups need mapping")
+        # Without Xero the page never names it (SALES-NX-INVOICE-UI, AC11).
+        groups = "1 Xero item groups need mapping" if xero_connected else "1 item groups need mapping"
+        expect(card.locator(".sales-analytics__mapping-notice")).to_contain_text(groups)
         expect(card.locator("#analytics-unmapped-sales")).to_be_hidden()
         card.get_by_role("button", name="View details").click()
         expect(card.locator("#analytics-unmapped-sales")).to_contain_text("Unknown item")

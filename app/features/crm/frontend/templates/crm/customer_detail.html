@@ -9,11 +9,13 @@
 
 
 {% block content %}
+<script src="{{ url_for('crm.serve_crm_js', filename='invoice-sheet.js') }}" defer data-alpine-component="crmInvoiceSheet"></script>
 <script src="{{ url_for('crm.serve_crm_js', filename='customer-detail.js') }}" defer data-alpine-component="crmCustomerDetail"></script>
+<link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='invoices.css') }}">
 <link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='customer-detail.css') }}">
 {% include "crm/_customer_link_sheet.html" %}
 {# Alpine calls init() itself; an x-init="init()" here loaded the customer twice. #}
-<div class="max-content crm-root workspace-overview customer-page" x-data="crmCustomerDetail('{{ contact_id }}')" @xero-synced.window="afterXeroSync()" @customer-linked="init()" data-can-record-returns="{{ 'true' if can('sales.record') else 'false' }}"
+<div class="max-content crm-root workspace-overview customer-page" x-data="crmCustomerDetail('{{ contact_id }}')" @xero-synced.window="afterXeroSync()" @customer-linked="init()" @crm-invoice-changed.window="afterInvoiceChange()" @crm-invoice-in-xero.window="openInvoiceModal($event.detail.typed)" data-can-record-returns="{{ 'true' if can('sales.record') else 'false' }}"
      :aria-busy="loading ? 'true' : 'false'" aria-busy="true">
 
   {# Loading #}
@@ -50,7 +52,7 @@
         {% if can('sales.record') %}
         <div class="workspace-header__actions cd-header-actions">
           <button type="button" class="workspace-button" data-cd-new-task @click="openCustomerTaskModal()">New task</button>
-          <button type="button" class="workspace-button workspace-button--primary" data-cd-new-invoice @click="openInvoiceModal()">New invoice</button>
+          <button type="button" class="workspace-button workspace-button--primary" data-cd-new-invoice @click="newInvoice()">New invoice</button>
         </div>
         {% endif %}
       </header>
@@ -165,12 +167,15 @@
               <label>Also a supplier</label>
               <span>Yes</span>
             </div>
+            {% if xero_connected %}
             <div class="crm-detail-field" x-show="customer.last_synced_at">
               <label>Updated from Xero</label>
               <span x-text="formatDate(customer.last_synced_at)">—</span>
             </div>
+            {% endif %}
           </div>
 
+          {% if xero_connected %}
           {# Where this customer lives and whether Biz-E keeps Xero in step. #}
           <div data-xero-sync style="margin-top:16px; padding-top:14px; border-top:1px solid var(--border-default,#e5e7eb); display:grid; gap:8px;">
             <div style="font-size:.86rem; font-weight:700;">Xero</div>
@@ -213,6 +218,9 @@
               <crm-customer-link data-xero-link :customer-id="customer.id" :customer-name="customer.name" can-link="{{ 'true' if can('sales.record') else 'false' }}" can-undo="{{ 'true' if can('sales.manage') else 'false' }}"></crm-customer-link>
             </template>
           </div>
+          {% else %}
+          <p style="margin:12px 0 0; font-size:.78rem; color:var(--text-secondary,#6b7280);" role="status" x-text="syncMessage"></p>
+          {% endif %}
         </div>
 
         <div class="crm-card" style="margin-top:16px; padding:16px;">
@@ -254,7 +262,7 @@
         </section>
         <div class="crm-card">
           {# A new invoice, or one approved in Xero, comes in with the next Xero sync; this line says when that was. #}
-          <div class="cd-xero-sync">{% include "crm/_xero_sync.html" %}</div>
+          {% if xero_connected %}<div class="cd-xero-sync">{% include "crm/_xero_sync.html" %}</div>{% endif %}
           <p class="crm-empty" role="status" x-show="invoicesLoading">Loading invoices…</p>
           <div class="crm-error-banner" role="alert" x-show="invoiceError" x-cloak><span x-text="invoiceError"></span> <button type="button" class="crm-btn crm-btn--secondary crm-btn--sm" @click="loadInvoices(invoicePage)">Retry</button></div>
           <template x-if="invoicesLoaded && !invoicesLoading && invoices.length === 0">
@@ -263,7 +271,7 @@
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
               </div>
               <h3>No invoices</h3>
-              <p>This customer has no invoices synced from Xero.</p>
+              <p>{% if xero_connected %}This customer has no invoices synced from Xero or made in Biz-E.{% else %}Invoices you make for this customer show here.{% endif %}</p>
             </div>
           </template>
 
@@ -271,8 +279,8 @@
             <div class="crm-invoice-row">
               <div class="crm-invoice-header" @click="toggleInvoice(inv.id)">
                 <div class="crm-invoice-meta">
-                  <span class="crm-invoice-number" x-text="inv.invoice_number || (inv.xero_invoice_id ? inv.xero_invoice_id.slice(0,8) : null)">—</span>
-                  <span class="crm-badge" :class="invoiceBadgeClass(inv.status)" x-text="inv.status">—</span>
+                  <span class="crm-invoice-number" x-text="invoiceNumber(inv)">—</span>
+                  <span class="crm-badge" :class="invoiceBadgeClass(inv.status)" x-text="inv.source === 'bize' ? invoiceStatus(inv) : inv.status">—</span>
                   <span class="so-badge" x-show="inv.overlap" x-cloak>Not counted: also in Biz-E</span>
                   <span class="crm-invoice-date" x-text="formatDate(inv.date)">—</span>
                   <template x-if="inv.due_date">
@@ -319,8 +327,11 @@
                 </template>
                 <div class="cd-invoice-detail__foot">
                   <div class="cd-invoice-detail__actions">
-                    <button type="button" class="crm-btn crm-btn--secondary crm-btn--sm" @click.stop="viewInvoice(inv)">View</button>
-                    <button type="button" class="crm-btn crm-btn--secondary crm-btn--sm" @click.stop="downloadInvoice(inv)">Download</button>
+                    <button type="button" class="crm-btn crm-btn--primary crm-btn--sm" x-show="inv.source === 'bize'" @click.stop="openBizeInvoice(inv)" data-open-bize-invoice>Open invoice</button>
+                    {% if xero_connected %}
+                    <button type="button" class="crm-btn crm-btn--secondary crm-btn--sm" x-show="inv.source !== 'bize'" @click.stop="viewInvoice(inv)">View</button>
+                    <button type="button" class="crm-btn crm-btn--secondary crm-btn--sm" x-show="inv.source !== 'bize'" @click.stop="downloadInvoice(inv)">Download</button>
+                    {% endif %}
                   </div>
                   <dl class="cd-invoice-totals cd-invoice-totals--compact" aria-label="Invoice totals">
                     <div><dt>Subtotal</dt><dd x-text="formatCurrency(inv.sub_total, inv.currency_code)"></dd></div>
@@ -550,8 +561,12 @@
     </div>
   </div>
 
-  {# New invoice: a bottom sheet. The body scrolls; the total and Save draft stay in the footer.
-     Biz-E only ever creates DRAFT invoices (founder, 2026-12-08), so there is no status to choose. #}
+  {# An invoice issued in Biz-E: written, approved and paid in the shared sheet. #}
+  {% with invoice_customer_id = contact_id %}{% include "crm/_invoice_sheet.html" %}{% endwith %}
+
+  {% if xero_connected %}
+  {# New invoice in Xero: a bottom sheet. The body scrolls; the total and Save draft stay in the footer.
+     Biz-E only ever creates DRAFT invoices in Xero (founder, 2026-12-08), so there is no status to choose. #}
   <div class="crm-task-sheet-overlay" x-show="showInvoiceModal" x-cloak @click.self="closeInvoiceModal()" style="display:flex;">
     <div class="crm-task-sheet cd-invoice-sheet" role="dialog" aria-modal="true" aria-labelledby="cd-invoice-sheet-title">
       <div class="crm-task-sheet__header">
@@ -655,6 +670,7 @@
       </div>
     </div>
   </div>
+  {% endif %}
 
   <div class="crm-task-sheet-overlay" x-show="showTaskEditModal" x-cloak @click.self="closeTaskEditModal()" style="display:flex;">
     <div class="crm-task-sheet">

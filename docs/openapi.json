@@ -23415,6 +23415,39 @@
         }
       }
     },
+    "/api/crm/invoices/search": {
+      "get": {
+        "operationId": "crm_crm_api_search_invoices",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request succeeded. The response body is not described yet."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Biz-E and Xero sales invoices together, newest first, without their lines (the Invoices page).",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.view",
+          "schema_status": "skeleton"
+        }
+      }
+    },
     "/api/crm/invoices/{invoice_id}": {
       "delete": {
         "description": "Delete a Biz-E invoice that is still a draft. An approved invoice is voided instead (409).",
@@ -23623,7 +23656,7 @@
     },
     "/api/crm/invoices/{invoice_id}/approve": {
       "post": {
-        "description": "Give the draft the next gapless number and take its stock (FIFO matching), as approving does in Xero. Needs the sales.invoice.approve permission and invoice settings ready to approve (409 otherwise). Send an Idempotency-Key header.",
+        "description": "Give the draft the next gapless number and take its stock (FIFO matching), as approving does in Xero. Needs the sales.invoice.approve permission and invoice settings ready to approve (409 otherwise). Send an Idempotency-Key header. Optionally send `shown`, what the person was looking at when they agreed; if any value in it is no longer true, nothing is approved (409).",
         "operationId": "crm_crm_api_approve_invoice",
         "parameters": [
           {
@@ -23635,6 +23668,31 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "shown": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "gst_registered": {
+                        "type": "boolean"
+                      },
+                      "updated_at": {
+                        "description": "The draft's `updated_at`.",
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
           "200": {
             "content": {
@@ -24568,6 +24626,40 @@
           "feature": "crm",
           "mcp": false,
           "permission": "sales.manage",
+          "schema_status": "skeleton"
+        }
+      }
+    },
+    "/api/crm/product-mappings/suggestions": {
+      "get": {
+        "description": "Xero item codes on sales that no product mapping matches yet and that equal the code of an invoice item, with the product that item is and its units per line. Nothing is applied: accept one by creating an exact mapping for the code. `status` is `ready`, `no_product` or `product_off`.",
+        "operationId": "crm_crm_api_list_mapping_suggestions",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request succeeded. The response body is not described yet."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List mapping suggestions",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.view",
           "schema_status": "skeleton"
         }
       }
