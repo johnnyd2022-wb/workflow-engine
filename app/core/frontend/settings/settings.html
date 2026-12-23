@@ -12,6 +12,7 @@
   <meta name="description" content="Configure your account and preferences">
   <link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='settings-design.css') }}">
   {% if passkeys_enabled %}<link rel="stylesheet" href="{{ url_for('passkey_login.static', filename='passkeys.css') }}">{% endif %}
+  <link rel="stylesheet" href="{{ url_for('home_screen.static', filename='home-screen.css') }}">
   {% if can('settings.manage') %}<link rel="stylesheet" href="{{ url_for('account_closure.static', filename='account-close.css') }}">{% endif %}
   {% if can('settings.manage') %}<link rel="stylesheet" href="{{ url_for('billing.static', filename='billing.css') }}">{% endif %}
 {% endblock %}
@@ -117,6 +118,7 @@
           <button id="settings-save-btn" class="workspace-button workspace-button--primary" data-action="saveSettings">Save changes</button>
             </div>
           </section>
+          {% include "phone_app/home_screen_guide.html" %}
           </div>
         </section>
 
