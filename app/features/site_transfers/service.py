@@ -575,6 +575,7 @@ def serialise_transfer(transfer):
         "source_site_name": (transfer.source_snapshot.get("source_site") or {}).get("name"),
         "destination_site_name": (transfer.source_snapshot.get("destination_site") or {}).get("name"),
         "batch": transfer.source_snapshot.get("supplier_batch_number"),
+        "barcode": transfer.source_snapshot.get("barcode"),
         "quantity": str(transfer.quantity),
         "received_quantity": str(transfer.received_quantity),
         "confirmed_loss_quantity": str(transfer.loss_quantity),

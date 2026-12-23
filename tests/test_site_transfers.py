@@ -532,3 +532,25 @@ def test_docket_names_the_stock_without_showing_ids(transfers, db):
     assert visible_uuids(html) == []
     assert "<dt>Batch / supplier lot</dt><dd>7</dd>" in html
     assert "House Gin" in html and "DOCKET-123" in html
+
+
+def test_a_delivery_carries_the_barcode_and_its_docket_the_code_that_opens_it(transfers, db, monkeypatch):
+    import qrcode
+
+    _, admin, _, neighbour, _, _, stock_id, _ = transfers
+    barcode = db.get(InventoryItem, stock_id).barcode
+    held = []
+    add_data = qrcode.QRCode.add_data
+    monkeypatch.setattr(qrcode.QRCode, "add_data", lambda self, text: (held.append(text), add_data(self, text))[1])
+    sent = admin.post(
+        "/api/core/site-transfers", headers={"Idempotency-Key": str(uuid4())}, json=payload(transfers)
+    ).get_json()["transfer"]
+    (listed,) = admin.get("/api/core/site-transfers").get_json()["transfers"]
+    assert sent["barcode"] == listed["barcode"] == barcode
+
+    docket = f"/core/site-transfers/{sent['id']}/docket"
+    assert "Scan to receive this delivery" in admin.get(docket).text
+    (address,) = held
+    assert address.startswith("http") and address.endswith(f"/core/site-transfers?transfer={sent['id']}")
+    assert neighbour.get(docket).status_code == 404
+    assert neighbour.get(f"/api/core/site-transfers/{sent['id']}").status_code == 404
