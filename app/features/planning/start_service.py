@@ -43,7 +43,8 @@ def _material_blockers(db, org_id, batch, today):
 
     from app.core.db.models.inventory_item import InventoryItem
     from app.core.services.lot_holds import open_holds
-    from app.core.services.stock_availability import pending_inputs
+    from app.core.services.stock_availability import pending_inputs, ready_dates
+    from app.core.utils.time import utc_now
     from app.core.utils.unit_conversion import convert_quantity_decimal
     from app.features.planning.forecast_models import (
         PlanningMaterialAssessment,
@@ -68,6 +69,13 @@ def _material_blockers(db, org_id, batch, today):
         return [UNCHECKED]
     if SHORT in (batch.blockers or []) or not (latest.result or {}).get("material_start_date"):
         return [SHORT]
+    waiting = (latest.result or {}).get("waiting_for") or []
+    if waiting:
+        # What another batch will make can't be held. Once it is in stock, a new check holds it.
+        return [
+            f"{row['material']} is still to be made by {row['batch']}; check materials again once it's in stock"
+            for row in waiting
+        ]
     held = (
         db.query(PlanningMaterialCommitment)
         .filter(
@@ -101,6 +109,7 @@ def _material_blockers(db, org_id, batch, today):
     holds = open_holds(db, org_id, lots.keys())
     pending = pending_inputs(db, org_id, list(lots))
     claimed = _claimed_elsewhere(db, org_id, batch, lots)
+    ready_at = ready_dates(db, org_id, lots.values())
     reasons = []
     needed = {}
     for row in held:
@@ -113,6 +122,10 @@ def _material_blockers(db, org_id, batch, today):
             continue
         if lot_id in holds:
             reasons.append(f"The {name} lot is on quality hold: {holds[lot_id].reason}")
+        ready = ready_at[lot_id][0]
+        if ready is not None and ready > utc_now():
+            when = ready.astimezone().date()
+            reasons.append(f"The {name} lot isn't ready until {when.day} {when:%b}")
         if lot.expiry_date is not None and lot.expiry_date < today:
             reasons.append(f"The {name} lot went out of date on {lot.expiry_date.day} {lot.expiry_date:%b}")
         try:
