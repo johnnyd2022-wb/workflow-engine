@@ -3,7 +3,7 @@ staff page and, only when the producer chooses it, live in the customer's portal
 
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import delete
@@ -412,3 +412,145 @@ def test_a_choice_that_makes_no_sense_is_refused(contract, chosen):
     order = _producer_supplies(contract)
     assert _publish(contract, order["id"], live_milestones=chosen).status_code == 400
     assert _publish(contract, order["id"], share_materials="yes").status_code == 400
+
+
+# ── Dates, quantities and deliveries that keep themselves up to date ───────────
+
+
+def _order_seen(customer, order_id):
+    return customer.get(f"/portal/api/orders/{order_id}").get_json()["order"]
+
+
+def _planner_says(monkeypatch, planned, forecast=None):
+    from app.features.planning import promise
+
+    monkeypatch.setattr(
+        promise,
+        "dates_for_orders",
+        lambda db, org_id, orders: {
+            str(order.id): {
+                "planned_ready_date": planned,
+                "forecast_ready_date": forecast,
+                "ready_reason": "Still 40 kg juniper short",
+            }
+            for order in orders
+        },
+    )
+
+
+def test_live_facts_are_off_unless_chosen(contract, db):
+    w = contract
+    execution, step = batch(db, w)
+    order_id = _order_of(db, w, execution)
+    complete(w["clients"][0], execution, step, lot(db, w, receipt(w)))
+    _dispatch(w, order_id, _made(db, w, execution), "0.5")
+    assert _publish(w, order_id).status_code == 201
+    customer = _accept(w)
+    order = _order_seen(customer, order_id)
+    (line,) = order["quantities"]["lines"]
+    assert (line["finished"], line["dispatched"], line["still_to_come"]) == (None, None, None)
+    assert order["quantities"]["reason"] == "Production and dispatch quantities have not been shared"
+    assert (order["delivery"]["available"], order["delivery"]["items"]) == (False, [])
+    assert "Mainfreight" not in customer.get(f"/portal/orders/{order_id}").get_data(as_text=True)
+    assert [event["kind"] for event in order["timeline"]["events"]] == ["shared_update"]
+
+
+def test_quantities_and_deliveries_follow_the_records(contract, db):
+    w = contract
+    execution, step = batch(db, w)
+    order_id = _order_of(db, w, execution)
+    assert _publish(w, order_id, share_quantities=True, share_delivery=True).status_code == 201
+    customer = _accept(w)
+    before = _order_seen(customer, order_id)
+    (line,) = before["quantities"]["lines"]
+    ordered = Decimal(line["ordered"])
+    assert (line["finished"], line["dispatched"], line["still_to_come"]) == ("0", "0", line["ordered"])
+    assert (before["delivery"]["items"], before["delivery"]["reason"]) == ([], "Nothing has left yet")
+
+    complete(w["clients"][0], execution, step, lot(db, w, receipt(w)))
+    _dispatch(w, order_id, _made(db, w, execution), "0.5")
+    after = _order_seen(customer, order_id)
+    assert after["revision"] == before["revision"]
+    (line,) = after["quantities"]["lines"]
+    assert (line["finished"], line["dispatched"]) == ("2", "0.5")
+    assert Decimal(line["still_to_come"]) == max(ordered - 2, 0)
+    (delivery,) = after["delivery"]["items"]
+    assert (delivery["left_on"], delivery["carrier"], delivery["treatment"]) == (
+        "2026-10-12",
+        "Mainfreight",
+        "removal",
+    )
+    assert delivery["lines"] == [{"product_name": line["product_name"], "quantity": "0.5", "unit": "kg"}]
+    assert after["delivery"]["reason"].endswith("Duty and payment aren't confirmed here.")
+    assert "dispatched" in [event["kind"] for event in after["timeline"]["events"]]
+    # Nothing internal: no line, lot or staff id, and no address.
+    assert "line_id" not in line and "live" not in after["quantities"]
+    assert not {"destination_name", "recorded_by_user_id", "order_id"} & set(delivery)
+    page = customer.get(f"/portal/orders/{order_id}").get_data(as_text=True)
+    assert "Left 2026-10-12 with Mainfreight" in page and "Still to make" in page
+
+    from app.features.contract_manufacturing.models import ContractOrder
+
+    db.query(ContractOrder).filter_by(org_id=w["orgs"][0].id, id=UUID(order_id)).update({"status": "completed"})
+    db.commit()
+    (line,) = _order_seen(customer, order_id)["quantities"]["lines"]
+    assert (line["finished"], line["still_to_come"]) == ("2", None)  # finished with: nothing more is coming
+
+
+def test_an_amount_that_cannot_be_worked_out_is_not_known(contract, db):
+    w = contract
+    execution, step = batch(db, w)
+    order_id = _order_of(db, w, execution)
+    complete(w["clients"][0], execution, step, lot(db, w, receipt(w)))
+    db.query(InventoryItem).filter_by(org_id=w["orgs"][0].id, source_execution_id=execution.id).update(
+        {"unit": "bottles"}
+    )
+    db.commit()
+    assert _publish(w, order_id, share_quantities=True).status_code == 201
+    customer = _accept(w)
+    (line,) = _order_seen(customer, order_id)["quantities"]["lines"]
+    assert (line["finished"], line["still_to_come"]) == (None, None)
+    assert "Made <strong>Not known" in customer.get(f"/portal/orders/{order_id}").get_data(as_text=True)
+
+
+def test_a_live_ready_date_moves_and_says_what_it_was(contract, db, monkeypatch):
+    w = contract
+    execution, step = batch(db, w)
+    order_id = _order_of(db, w, execution)
+    _planner_says(monkeypatch, "2027-02-01", "2027-02-01")
+    assert _publish(w, order_id, live_ready_dates=True).status_code == 201
+    customer = _accept(w)
+    said = lambda: _order_seen(customer, order_id)["timing"]["reason"]  # noqa: E731
+    assert said().startswith("Expected ready 2027-02-01") and "It was" not in said()
+    _planner_says(monkeypatch, "2027-02-08")
+    assert said().startswith("Planned for 2027-02-08, not yet confirmed")
+    assert said().endswith("It was 2027-02-01 when this update was shared")
+    assert "juniper" not in said()  # the planner's own reason stays inside
+    _planner_says(monkeypatch, None)
+    assert said() == "No ready date at the moment. It was 2027-02-01 when this update was shared"
+    complete(w["clients"][0], execution, step, lot(db, w, receipt(w)))
+    assert said() == "Everything is made"
+
+
+def test_a_copied_ready_date_stays_as_it_was_shared(contract, db, monkeypatch):
+    w = contract
+    execution, _ = batch(db, w)
+    order_id = _order_of(db, w, execution)
+    _planner_says(monkeypatch, "2027-02-01", "2027-02-01")
+    assert _publish(w, order_id).status_code == 201
+    _planner_says(monkeypatch, "2027-02-08")
+    assert _order_seen(_accept(w), order_id)["timing"]["forecast_ready_date"] == "2027-02-01"
+
+
+@pytest.mark.parametrize(
+    "chosen",
+    [
+        {"live_ready_dates": "yes"},
+        {"share_quantities": 1},
+        {"share_delivery": None},
+        {"live_ready_dates": True, "share_ready_dates": False},
+    ],
+)
+def test_a_live_fact_must_be_a_plain_yes_or_no(contract, chosen):
+    order = _producer_supplies(contract)
+    assert _publish(contract, order["id"], **chosen).status_code == 400

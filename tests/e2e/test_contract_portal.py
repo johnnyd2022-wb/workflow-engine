@@ -66,11 +66,16 @@ def test_publish_invite_and_customer_readonly_portal_at_phone_width(browser, app
         scheduled.locator('[name="live_key"]').check()
         scheduled.locator('[name="live_label"]').fill("In our <i>plan</i>")
         publish.locator('[name="share_materials"]').check()
+        expect(publish.locator("[data-live-facts] input:checked")).to_have_count(0)  # nothing on by default
+        publish.locator('[name="share_quantities"]').check()
+        publish.locator('[name="share_delivery"]').check()
         publish.get_by_role("button", name="Publish update").click()
         expect(page.get_by_text("Last revision: 1")).to_be_visible()
         # The next update starts from what is shared now.
         expect(page.locator('[data-live-milestone="scheduled"] [name="live_key"]')).to_be_checked()
         expect(page.locator('[data-live-milestone="packed"] [name="live_key"]')).not_to_be_checked()
+        expect(page.locator('[name="share_quantities"]')).to_be_checked()
+        expect(page.locator('[name="live_ready_dates"]')).not_to_be_checked()
         page.goto(f"/core/contracts/{order['id']}")
         expect(page.locator('[data-milestone="scheduled"]')).to_have_attribute("data-status", "pending")
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
@@ -123,9 +128,10 @@ def test_publish_invite_and_customer_readonly_portal_at_phone_width(browser, app
         expect(portal.locator("form[data-approval-api]")).to_have_count(0)
         assert "approved" in portal.get_by_role("heading", name="10. What's waiting on you").locator("..").inner_text()
         expect(portal.get_by_text("Order declaration: producer licensee responsible for excise.")).to_be_visible()
-        expect(
-            portal.get_by_text("Dispatch, Customs treatment and payment have not been verified or shared")
-        ).to_be_visible()
+        expect(portal.get_by_text("Nothing has left yet")).to_be_visible()
+        expect(portal.locator("[data-quantity] dd")).to_have_text(
+            ["Ordered 600 bottles", "Made 0 bottles", "Left for you 0 bottles", "Still to make 600 bottles"]
+        )
         portal.locator('textarea[name="body"]').fill("Can you confirm the bottling date? <b>Thanks</b>")
         portal.get_by_role("button", name="Send message").click()
         expect(portal.locator('[data-message="customer"]')).to_have_count(1)

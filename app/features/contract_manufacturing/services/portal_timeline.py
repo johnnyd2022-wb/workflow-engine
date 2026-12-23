@@ -54,6 +54,8 @@ def order_timeline(db, principal, order_id, visible):
     for message in visible["messages"]:
         sender = "Customer" if message["sender"] == "customer" else "Producer"
         event("message:" + message["id"], message["created_at"], "message", sender + " sent a message")
+    for delivery in visible["delivery"]["items"]:
+        event("dispatch:" + delivery["id"], delivery["left_at"], "dispatched", "Goods left with " + delivery["carrier"])
     reorder = visible.get("reorder_request")
     if reorder:
         event(

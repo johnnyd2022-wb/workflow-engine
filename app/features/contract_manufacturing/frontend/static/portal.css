@@ -27,3 +27,4 @@ footer, .shared-at, .access-key { font-size: .85rem; }
 .portal-material { display: grid; gap: 6px; margin: 0 0 16px; }
 .portal-material dt { font-weight: 650; overflow-wrap: anywhere; }
 .portal-material dd { display: flex; justify-content: space-between; gap: 12px; margin: 0; }
+.portal-material dd strong { min-width: 0; overflow-wrap: anywhere; text-align: right; }

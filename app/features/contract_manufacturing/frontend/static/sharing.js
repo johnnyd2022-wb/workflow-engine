@@ -28,6 +28,7 @@
             label: row.querySelector('[name="live_label"]').value,
           }));
           body.share_materials = data.has('share_materials');
+          for (const name of ['live_ready_dates', 'share_quantities', 'share_delivery']) body[name] = data.has(name);
           delete body.live_key;
           delete body.live_label;
           delete body.shared_step_id;

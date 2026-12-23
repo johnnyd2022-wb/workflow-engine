@@ -63,6 +63,7 @@ def portal_sharing_page(order_id):
         else {},
         live_milestones=_live_choices(order, publication) if _can_record() else [],
         share_materials=bool(publication and (publication.payload.get("materials") or {}).get("available")),
+        live_facts=_live_facts(publication),
         customer_supplies=_customer_supplies(order),
         approval_requests=staff_approvals(db_session(), UUID(g.org_id), order.id) if _can_record() else [],
         messages=messages_for_order(db_session(), UUID(g.org_id), order.customer_id, order.id) if _can_record() else [],
@@ -73,6 +74,16 @@ def portal_sharing_page(order_id):
         if g.current_user and _manage_people()
         else None,
     )
+
+
+def _live_facts(publication):
+    """What was chosen last time, so publishing again keeps it. All off for a first update."""
+    payload = publication.payload if publication else {}
+    return {
+        "live_ready_dates": bool((payload.get("timing") or {}).get("live")),
+        "share_quantities": bool((payload.get("quantities") or {}).get("live")),
+        "share_delivery": bool((payload.get("delivery") or {}).get("available")),
+    }
 
 
 def _customer_supplies(order):

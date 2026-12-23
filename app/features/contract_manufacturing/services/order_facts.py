@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func
 
@@ -42,6 +43,7 @@ MILESTONES = {
     "dispatched": ("Dispatched", "Starts with the first dispatch; done when none is left here."),
 }
 SUPPLIED = ("customer", "mixed")
+NZ = ZoneInfo("Pacific/Auckland")
 
 
 @dataclass
@@ -73,6 +75,7 @@ class OrderFacts:
     lots_left: bool = False
     dispatched_any: bool = False
     materials: list[dict] = field(default_factory=list)
+    dispatches: list[dict] = field(default_factory=list)
 
     @property
     def statuses(self) -> dict[str, str]:
@@ -185,17 +188,29 @@ def _add_finished_goods(db, org_id, facts, line_of, now) -> None:
         ready_at, _known = ready[key]
         order_facts.resting = order_facts.resting or (ready_at is not None and ready_at > now)
     left = (
-        db.query(ContractDispatchLine)
+        db.query(ContractDispatchLine, ContractDispatch)
         .join(ContractDispatch, ContractDispatch.id == ContractDispatchLine.dispatch_id)
         .filter(
             ContractDispatch.org_id == org_id,
             ContractDispatchLine.org_id == org_id,
             ContractDispatch.order_id.in_(facts),
         )
+        .order_by(ContractDispatch.moved_at, ContractDispatch.id, ContractDispatchLine.id)
         .all()
     )
-    for gone in left:
+    trips = {}
+    for gone, dispatch in left:
         item = lots.get(gone.inventory_item_id)
+        if dispatch.id not in trips:
+            trips[dispatch.id] = {"dispatch": dispatch, "lines": []}
+            facts[dispatch.order_id].dispatches.append(trips[dispatch.id])
+        trips[dispatch.id]["lines"].append(
+            {
+                "product_name": line_of[item.source_execution_id][1].product_name if item else gone.product_name,
+                "quantity": Decimal(gone.quantity),
+                "unit": gone.unit,
+            }
+        )
         if item is None:
             continue
         order, line = line_of[item.source_execution_id]
@@ -329,6 +344,24 @@ def materials_dto(facts: OrderFacts) -> list[dict]:
 def quantities_dto(facts: OrderFacts, line_id: UUID) -> dict:
     line = facts.lines[line_id]
     return {"finished": number(line.finished), "dispatched": number(line.dispatched), "unit": line.unit}
+
+
+def deliveries_dto(facts: OrderFacts) -> list[dict]:
+    """What has left for the customer. Says how it moved, never that duty was paid."""
+    return [
+        {
+            "id": str(trip["dispatch"].id),
+            "left_at": trip["dispatch"].moved_at.isoformat(),
+            "left_on": trip["dispatch"].moved_at.astimezone(NZ).date().isoformat(),
+            "carrier": trip["dispatch"].carrier,
+            "consignment_note": trip["dispatch"].consignment_note,
+            "treatment": trip["dispatch"].treatment,
+            "destination_cca": trip["dispatch"].destination_cca,
+            "received_on": trip["dispatch"].received_on.isoformat() if trip["dispatch"].received_on else None,
+            "lines": [{**line, "quantity": number(line["quantity"])} for line in trip["lines"]],
+        }
+        for trip in facts.dispatches
+    ]
 
 
 def milestones_dto(facts: OrderFacts) -> list[dict]:
