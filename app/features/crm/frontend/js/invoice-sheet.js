@@ -107,11 +107,25 @@ function blankInvoiceForm() {
   return { customer: null, invoice_date: invoiceToday(), due_date: '', reference: '', lines: [newInvoiceLine()] };
 }
 
+// "Gin is turned off", or "Gin, Rum and Vodka are turned off". Two products can share a name.
+function invoiceProductsOff(products) {
+  const names = [...new Set((products || []).map((p) => p.name))];
+  if (!names.length) return '';
+  const listed = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
+  return `${listed} ${names.length > 1 ? 'are' : 'is'} turned off`;
+}
+
 // What an approval or edit did with the stock, only where a person has something left to do.
-function invoiceStockNote(summary) {
-  const s = summary || {};
+// productsOff: the turned-off products among the lines it matched.
+function invoiceStockNote(summary, productsOff = []) {
+  const s = { ...summary };
   const lines = (n) => `${n} line${n === 1 ? '' : 's'}`;
   const parts = [];
+  const off = Math.min(s.unmapped || 0, productsOff.reduce((n, p) => n + p.lines, 0));
+  if (off) {
+    parts.push(`${lines(off)} took no stock, because ${invoiceProductsOff(productsOff)}`);
+    s.unmapped -= off;
+  }
   if (s.unmapped) parts.push(`${lines(s.unmapped)} took no stock, because ${s.unmapped === 1 ? "it isn't" : "they aren't"} matched to a product`);
   if (s.needs_product) parts.push(`${lines(s.needs_product)} need a product chosen`);
   if (s.insufficient_stock) parts.push(`${lines(s.insufficient_stock)} ${s.insufficient_stock === 1 ? 'is' : 'are'} waiting for stock`);
@@ -394,7 +408,21 @@ function crmInvoiceSheet() {
     },
 
     // What the approve question is built from. The server refuses if any of it has changed.
-    get shown() { return { updated_at: this.invoice.updated_at, gst_registered: this.settings.gst_registered === true }; },
+    get shown() {
+      return {
+        updated_at: this.invoice.updated_at,
+        gst_registered: this.settings.gst_registered === true,
+        products_off: (this.invoice.products_off || []).map((p) => p.product_mapping_id),
+      };
+    },
+
+    // Said before approving: these lines sell, but nothing comes off the shelf for them.
+    get offWarning() {
+      const products = this.invoice?.products_off || [];
+      if (this.confirming !== 'approve' || !products.length) return '';
+      const one = new Set(products.map((p) => p.name)).size === 1;
+      return `${invoiceProductsOff(products)}, so approving takes no stock for ${one ? 'it' : 'them'}. To take the stock, turn ${one ? 'it' : 'them'} on before you approve.`;
+    },
 
     // Approving takes GST off a draft written while the business was registered, if it no longer is.
     get losesGst() { return this.settings.gst_registered === false && Number(this.invoice?.total_tax) > 0; },
@@ -441,7 +469,7 @@ function crmInvoiceSheet() {
         const body = { approve: { shown: this.shown }, 'mark-paid': { confirm: true, paid_on: this.paidOn || null } }[action] || {};
         const data = await CRMAPI.invoiceAction(this.invoice.id, action, body, requestKey);
         this.invoice = data.invoice;
-        this.stockNote = invoiceStockNote(data.matching);
+        this.stockNote = invoiceStockNote(data.matching, action === 'approve' ? data.invoice.products_off : []);
         this.notice = {
           approve: `Approved as ${data.invoice.invoice_number}. Print or download it to send to your customer.`,
           'mark-paid': 'Marked as paid.', void: 'This invoice is void.',
