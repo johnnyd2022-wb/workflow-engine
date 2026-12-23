@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='settings-design.css') }}">
   {% if passkeys_enabled %}<link rel="stylesheet" href="{{ url_for('passkey_login.static', filename='passkeys.css') }}">{% endif %}
   {% if can('settings.manage') %}<link rel="stylesheet" href="{{ url_for('account_closure.static', filename='account-close.css') }}">{% endif %}
+  {% if can('settings.manage') %}<link rel="stylesheet" href="{{ url_for('billing.static', filename='billing.css') }}">{% endif %}
 {% endblock %}
 
 {% block content %}
@@ -34,6 +35,7 @@
         <a href="#settings-account" data-settings-link="account" aria-current="page">Profile</a>
         <a href="#settings-security" data-settings-link="security">Security and sign-in</a>
         <a href="#settings-preferences" data-settings-link="preferences">Preferences</a>
+        {% if can('settings.manage') %}<a href="#settings-billing" data-settings-link="billing">Billing</a>{% endif %}
         {% if can('settings.manage') %}<a href="#settings-records" data-settings-link="records">Your records</a>{% endif %}
         {% if can('settings.manage') %}<a href="#settings-close" data-settings-link="close">Close account</a>{% endif %}
       </nav>
@@ -248,6 +250,7 @@
           </div>
         </section>
 
+        {% if can('settings.manage') %}{% include "billing/section.html" %}{% endif %}
         {% if can('settings.manage') %}
         {# GL-P10: one download of everything the business holds, for admins only. #}
         <section class="settings-group" id="settings-records" data-settings-group="records">
@@ -292,6 +295,7 @@
     <p class="settings-legal-links" hx-boost="false"><a href="/pricing">Pricing</a><span aria-hidden="true">·</span><a href="/terms">Terms of service</a><span aria-hidden="true">·</span><a href="/privacy">Privacy policy</a></p>
   </div>
   <script src="{{ url_for('core.serve_core_js', filename='settings-design.js') }}" defer></script>
+  {% if can('settings.manage') %}<script src="{{ url_for('billing.static', filename='billing.js') }}" defer></script>{% endif %}
   
   <style>
     @keyframes modalFadeIn {

@@ -408,7 +408,7 @@ def test_settings_groups_account_security_and_organisation_in_cards(browser, app
         # One category at a time, under the Settings tab row.
         categories = page.get_by_role("navigation", name="Account sections", exact=True)
         expect(categories.get_by_role("link")).to_have_text(
-            ["Profile", "Security and sign-in", "Preferences", "Your records", "Close account"]
+            ["Profile", "Security and sign-in", "Preferences", "Billing", "Your records", "Close account"]
         )
         expect(page.locator("[data-settings-group]:visible")).to_have_count(1)
         account = page.locator('[data-settings-group="account"]').bounding_box()

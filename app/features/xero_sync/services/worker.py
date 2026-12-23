@@ -42,6 +42,7 @@ HEARTBEAT_EVERY = 30  # seconds
 DEAD_AFTER = timedelta(minutes=5)  # a worker whose heartbeat is older than this is gone
 PRUNE_HEARTBEATS_AFTER = timedelta(days=1)
 SCHEDULE_EVERY = 60  # seconds between scheduler passes
+BILLING_EVERY = 3600  # seconds between looks for customer invoices that are due
 POLL_EVERY = 2  # seconds between queue polls when idle
 
 
@@ -69,6 +70,7 @@ class XeroSyncWorker:
         self._stop = threading.Event()
         self._last_schedule = float("-inf")
         self._last_receipt_prune = float("-inf")
+        self._last_billing = float("-inf")
         self._abandoned: set[UUID] = set()
         self._stale_logged: dict[str, float] = {}
 
@@ -314,6 +316,22 @@ class XeroSyncWorker:
             self.schedule_due()
         return self.run_pending(limit=limit)
 
+    def issue_customer_invoices(self) -> None:
+        """BILLING-INVOICES: this is the one process that is always running, so it also makes the invoices
+        Biz-E's customers are due. Its own switch ([billing] issuer_org_id), not the Xero sync's."""
+        if time.monotonic() - self._last_billing < BILLING_EVERY:
+            return
+        self._last_billing = time.monotonic()
+        from app.features.billing.issue import issue_due
+
+        db = self.session_factory()
+        try:
+            issue_due(db)
+        except Exception:  # a billing fault never stops the sync; the next look retries
+            logger.exception("billing_run_failed")
+        finally:
+            db.close()
+
     # --- process --------------------------------------------------------------------------------
 
     def stop(self) -> None:
@@ -332,6 +350,7 @@ class XeroSyncWorker:
         beater.start()
         try:
             while not self._stop.is_set():
+                self.issue_customer_invoices()
                 try:
                     if self.tick(limit=1):
                         continue

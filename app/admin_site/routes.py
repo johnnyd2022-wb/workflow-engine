@@ -113,6 +113,7 @@ def _organisation_page(org_id, *, notice=None, error=None, secret=None, secret_l
             users=ops.list_users(db, org.id),
             overview=ops.organisation_overview(db, org.id),
             closure=ops.open_closure(db, org.id),
+            billing=ops.billing_view(db, org.id),
             notes=ops.list_notes(db, org.id),
             documents=ops.list_documents(db, org.id),
             is_locked=ops.is_locked,
@@ -174,8 +175,8 @@ def _act(org_id, action, user_id=None):
 
     def page(**outcome):
         if user_id is not None:
-            return _person_page(org.id, user_id, **outcome)
-        return _organisation_page(org.id, **outcome)
+            return _person_page(org_id, user_id, **outcome)
+        return _organisation_page(org_id, **outcome)  # not org.id: a refusal may mean it was just erased
 
     if user_id is not None:
         ops.get_user(db, org.id, user_id)  # not this organisation's person: 404 before anything runs
@@ -243,6 +244,25 @@ def set_status(org_id):
     return _act(org_id, action)
 
 
+@admin_bp.route("/organisations/<org_id>/billing", methods=["POST"])
+def set_billing(org_id):
+    def action(db, org):
+        row = ops.set_billing(
+            db,
+            org.id,
+            plan_name=_field("plan_name"),
+            price=_field("price"),
+            period=_field("period"),
+            next_invoice_on=_field("next_invoice_on"),
+            actor=g.admin_email,
+        )
+        if row.next_invoice_on is None:
+            return {"notice": f"Billing saved. {org.name} is not invoiced automatically."}
+        return {"notice": f"Billing saved. {org.name}'s next invoice is on {row.next_invoice_on:%-d %B %Y}."}
+
+    return _act(org_id, action)
+
+
 @admin_bp.route("/organisations/<org_id>/closure/cancel", methods=["POST"])
 def cancel_closure(org_id):
     def action(db, org):
@@ -262,7 +282,7 @@ def erase_organisation(org_id):
         )
     except ops.AdminOperationError as exc:
         db.rollback()
-        return _organisation_page(org.id, error=str(exc), status_code=400)
+        return _organisation_page(org_id, error=str(exc), status_code=400)
     return _organisations_page(notice=f"{name} is erased: {sum(counts.values())} records deleted.")
 
 

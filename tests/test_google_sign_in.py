@@ -15,11 +15,13 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.db.models.audit_log import AuditLog
 from app.core.db.models.entity_event import EntityEvent
+from app.core.db.models.org_role import OrgRole
 from app.core.db.models.organisation import Organisation, OrganisationStatus
 from app.core.db.models.user import User, UserRole
 from app.core.db.models.user_identity import UserIdentity
 from app.core.security.auth_service import AuthService, auth_stamp
 from app.core.security.people import issue_invite
+from app.features.account_closure.models import OrgClosure
 from app.features.google_sign_in import oidc, routes
 from app.features.google_sign_in.service import GoogleSignInError, authoritative_email, validate_verified_claims
 from tests.factories import DEFAULT_TEST_PASSWORD, OrganisationFactory, UserFactory
@@ -80,6 +82,7 @@ def world(db):
     yield app, browser, users, db
     db.rollback()
     ids = [o.id for o in orgs]
+    db.query(OrgClosure).filter(OrgClosure.org_id.in_(ids)).delete(synchronize_session=False)
     db.query(UserIdentity).filter(UserIdentity.org_id.in_(ids)).delete(synchronize_session=False)
     db.query(AuditLog).filter(AuditLog.org_id.in_(ids)).delete(synchronize_session=False)
     db.query(EntityEvent).filter(EntityEvent.org_id.in_(ids)).delete(synchronize_session=False)
@@ -264,6 +267,63 @@ def test_existing_account_rules_apply_to_google(world, monkeypatch, bad_state):
     db.commit()
     assert _sign_in(browser, _claims(user.email), monkeypatch).status_code == 400
     assert db.query(UserIdentity).filter_by(user_id=user.id).count() == 0
+
+
+def _close_org(db, user, *, days=30):
+    now = datetime.now(UTC)
+    db.query(Organisation).filter_by(id=user.org_id).one().status = OrganisationStatus.CLOSING
+    closure = OrgClosure(
+        org_id=user.org_id,
+        status="closing",
+        closed_by_user_id=user.id,
+        closed_at=now,
+        grace_until=now + timedelta(days=days),
+    )
+    db.add(closure)
+    db.commit()
+
+
+@pytest.mark.parametrize("two_factor", [True, False])
+def test_an_admin_with_only_google_can_get_back_in_to_reopen_a_closing_account(world, monkeypatch, two_factor):
+    """ACCOUNT-CLOSE-REOPEN-GAPS 2: they accepted their invitation with Google, so they have no password."""
+    app, browser, users, db = world
+    app.config["REQUIRE_ADMIN_2FA"] = True
+    user = users[0]
+    user.role, user.password_hash = UserRole.ADMIN, ""
+    if two_factor:
+        user.two_factor_enabled, user.totp_secret = True, pyotp.random_base32()
+    db.commit()
+    _close_org(db, user)
+
+    landed = _sign_in(browser, _claims(user.email), monkeypatch)
+    if two_factor:
+        assert landed.location == "/auth/google/challenge"
+        verified = browser.post("/auth/verify-2fa", json={"token": pyotp.TOTP(user.totp_secret).now()})
+        assert verified.status_code == 200, verified.data
+    assert browser.get("/core/settings").location.endswith("/account/closed")
+    assert browser.get("/account/closed").status_code == 200
+    assert browser.get("/api/core/processes").status_code == 403
+    assert browser.post("/api/core/account/reopen").status_code == 200
+    db.expire_all()
+    assert db.query(Organisation).filter_by(id=user.org_id).one().status == OrganisationStatus.ACTIVE
+
+
+@pytest.mark.parametrize("who", ["member", "custom_role_admin", "grace_over"])
+def test_google_lets_nobody_else_into_a_closing_account(world, monkeypatch, who):
+    _, browser, users, db = world
+    user = users[0]
+    user.role = UserRole.MEMBER if who == "member" else UserRole.ADMIN
+    if who == "custom_role_admin":
+        role = OrgRole(org_id=user.org_id, name="Limited", base_role="member", permissions=[])
+        db.add(role)
+        db.flush()
+        user.custom_role_id = role.id
+    db.commit()
+    _close_org(db, user, days=-1 if who == "grace_over" else 30)
+
+    assert _sign_in(browser, _claims(user.email), monkeypatch).status_code == 400
+    with browser.session_transaction() as s:
+        assert "user_id" not in s
 
 
 def test_signed_in_session_cannot_switch_to_neighbor_google_account(world, monkeypatch):

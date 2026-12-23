@@ -150,6 +150,71 @@
     </form>
   </section>
 
+  {% if not billing.is_issuer %}
+  {# BILLING-INVOICES: the plan their invoices are made from. #}
+  <section class="workspace-card" aria-labelledby="billing-heading">
+    <div class="workspace-card__header">
+      <h2 id="billing-heading">Billing</h2>
+    </div>
+    {% if not billing.configured %}
+    <p class="workspace-caption">Automatic invoices are switched off: Biz-E's own organisation is not set in the configuration.</p>
+    {% elif not billing.ready %}
+    <p class="workspace-caption">Invoices can't be made yet: fill in the invoice details in Biz-E's own organisation (Sales settings).</p>
+    {% elif billing.missed %}
+    <p class="workspace-caption" role="alert"><strong>No invoice was made on {{ billing.row.next_invoice_on.strftime('%-d %B %Y') }}.</strong> The hourly run retries by itself. If this stays, look for billing_invoice_failed in the worker's log, or choose a new date.</p>
+    {% else %}
+    <p class="workspace-caption">Each invoice is made automatically on the next invoice date, for the period ahead. Clear the date to stop.</p>
+    {% endif %}
+    {% set row = billing.row %}
+    <form class="workspace-form" method="post" action="{{ url_for('admin.set_billing', org_id=org.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>Plan
+        <select name="plan_name">
+          <option value="">No plan</option>
+          {% set names = billing.plans|map(attribute='name')|list %}
+          {% if row and row.plan_name and row.plan_name not in names %}<option selected>{{ row.plan_name }}</option>{% endif %}
+          {% for plan in billing.plans %}
+          <option{% if row and row.plan_name == plan.name %} selected{% endif %}>{{ plan.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Price before GST (NZD)
+        <input type="text" inputmode="decimal" name="price" maxlength="12" value="{{ row.price if row and row.price is not none else billing.plans[0].amount }}">
+      </label>
+      <label>Invoiced
+        <select name="period">
+          <option value="month">Monthly</option>
+          <option value="year"{% if row and row.period == 'year' %} selected{% endif %}>Yearly</option>
+        </select>
+      </label>
+      <label>Next invoice date
+        <input type="date" name="next_invoice_on" value="{{ row.next_invoice_on.isoformat() if row and row.next_invoice_on else '' }}">
+      </label>
+      <div class="workspace-form__actions">
+        <button type="submit" class="workspace-button workspace-button--primary">Save billing</button>
+      </div>
+    </form>
+    {% if billing.invoices %}
+    <div class="workspace-scroll">
+      <table class="workspace-table">
+        <thead><tr><th>Invoice</th><th>Issued</th><th>Due</th><th>Total</th><th>State</th></tr></thead>
+        <tbody>
+          {% for invoice in billing.invoices %}
+          <tr>
+            <td>{{ invoice.number }}</td>
+            <td>{{ invoice.issued_on.strftime('%-d %b %Y') }}</td>
+            <td>{{ invoice.due_on.strftime('%-d %b %Y') if invoice.due_on else '' }}</td>
+            <td>${{ '{:,.2f}'.format(invoice.total) }}</td>
+            <td><span class="admin-status{% if invoice.status == 'overdue' %} admin-status--off{% elif invoice.status != 'due' %} admin-status--muted{% endif %}">{{ invoice.status|capitalize }}</span></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </section>
+
+  {% endif %}
   <section class="workspace-card" aria-labelledby="features-heading">
     <div class="workspace-card__header">
       <h2 id="features-heading">Features</h2>

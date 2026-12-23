@@ -46,9 +46,9 @@ from webauthn.helpers.structs import (
     UserVerificationRequirement,
 )
 
-from app.core.db.models.organisation import Organisation, OrganisationStatus
 from app.core.db.models.user import User
 from app.core.security.access_policy import access_expired
+from app.core.security.org_access import may_sign_in
 from app.core.security.tenant_scope import unscoped
 from app.features.passkeys.config import RelyingParty
 from app.features.passkeys.models.user_passkey import NAME_MAX_LENGTH, UserPasskey
@@ -372,15 +372,14 @@ def passwordless_options(db: Session, rp: RelyingParty) -> Ceremony:
 
 def account_can_sign_in(db: Session, user: User) -> bool:
     """The account checks a passwordless sign-in shares with the password and Google ones (spec PL-ASSUMPTION 5):
-    active (a pending invite isn't), not locked, access not expired, organisation active, and 2FA on (a passkey
+    active (a pending invite isn't), not locked, access not expired, organisation open to them, and 2FA on (a passkey
     sets it; checked so a row that somehow disagrees never skips the second factor)."""
     if not user.is_active or access_expired(user) or not user.two_factor_enabled:
         return False
     locked = user.account_locked_until
     if locked and locked > _now():
         return False
-    org = db.query(Organisation).filter(Organisation.id == user.org_id).one_or_none()
-    return org is not None and org.status == OrganisationStatus.ACTIVE
+    return may_sign_in(db, user)
 
 
 def _answers_challenge(parsed, challenge: bytes) -> bool:

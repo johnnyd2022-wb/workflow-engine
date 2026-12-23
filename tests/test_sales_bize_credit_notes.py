@@ -493,11 +493,12 @@ def test_approving_waits_for_invoice_details(db, shop):
 
 
 def test_a_non_gst_org_credits_without_gst(db, shop):
-    invoice = _sold(shop, quantity=3)
-    draft = _credit(shop, invoice, lines=[_credit_line(shop, gst=True)])
     settings = db.query(SalesInvoiceSettings).filter(SalesInvoiceSettings.org_id == shop.org_id).one()
     settings.gst_registered, settings.gst_number = False, None
     db.commit()
+    invoice = _sold(shop, quantity=3)
+    assert (invoice["total_tax"], invoice["total"]) == (0.0, 30.0)
+    draft = _credit(shop, invoice, lines=[_credit_line(shop, gst=True)])
     note = _approve(shop, draft)
     assert (note["total_tax"], note["total"], note["line_items"][0]["tax_type"]) == (0.0, 10.0, "NONE")
 

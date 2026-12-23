@@ -7,8 +7,7 @@ things. Neither replaces the other.
 
 Checks the locked dependency tree (`uv.lock`) against the OSV vulnerability database for
 **already-published** CVEs and advisories. This is the same category of tool pip-audit
-was (uv_audit replaced it — see `.agents/plans/repo-modernisation-plan.md` §1): it can
-only flag a vulnerability once someone has found it, reported it, and it's been entered
+was (uv_audit replaced it): it can only flag a vulnerability once someone has found it, reported it, and it's been entered
 into a database. That lag between disclosure and database entry is typically days to
 weeks — during which a known-bad package looks completely clean to this scan.
 
