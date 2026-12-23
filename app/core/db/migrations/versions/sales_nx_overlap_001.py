@@ -26,15 +26,16 @@ PAIR = {
     "xero_credit_note_id": "xero_credit_notes.id",
     "bize_credit_note_id": "xero_credit_notes.id",
 }
-HELD = {
-    "xero_invoices": "SELECT count(*) FROM xero_invoices WHERE overlap IS NOT NULL",
-    "xero_credit_notes": "SELECT count(*) FROM xero_credit_notes WHERE overlap IS NOT NULL",
-}
+DOCUMENTS = ("xero_invoices", "xero_credit_notes")
+HELD = """
+    SELECT (SELECT count(*) FROM xero_invoices WHERE overlap IS NOT NULL)
+         + (SELECT count(*) FROM xero_credit_notes WHERE overlap IS NOT NULL)
+"""
 
 
 def upgrade():
     uuid = UUID(as_uuid=True)
-    for table in HELD:
+    for table in DOCUMENTS:
         op.add_column(table, sa.Column("overlap", sa.String(10), nullable=True))
         op.create_check_constraint(
             f"ck_{table}_overlap",
@@ -78,14 +79,13 @@ def upgrade():
 
 
 def downgrade():
-    for table, count in HELD.items():
-        held = op.get_bind().execute(sa.text(count)).scalar()
-        if held:
-            raise RuntimeError(
-                f"{held} document(s) in {table} are held because Biz-E has the same sale. Without this column they "
-                "would count twice. Settle them first."
-            )
+    held = op.get_bind().execute(sa.text(HELD)).scalar()
+    if held:
+        raise RuntimeError(
+            f"{held} Xero document(s) are held because Biz-E has the same sale. Without this column they would "
+            "count twice. Settle them first."
+        )
     op.drop_table("crm_sale_overlaps")
-    for table in HELD:
+    for table in DOCUMENTS:
         op.drop_constraint(f"ck_{table}_overlap", table)
         op.drop_column(table, "overlap")
