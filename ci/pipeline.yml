@@ -265,8 +265,8 @@ pulse_go:
     - if: $CI_COMMIT_REF_NAME == $CI_DEFAULT_BRANCH && $CI_MERGE_REQUEST_IID == null && ($BIZE_COMMIT_BEFORE_SHA !~ /^[0-9a-f]{40}$/ || $BIZE_COMMIT_BEFORE_SHA == "0000000000000000000000000000000000000000")
   allow_failure: false
 
-# Plan 0.3e: GitLab's "Pipelines must succeed" setting checks the MR pipeline, not
-# the latest main pipeline. Read its status with the job token and fail closed.
+# Asked a second time: the parent's main_green answers before the queue, and an MR can wait there for an
+# hour. GitLab's "Pipelines must succeed" checks the MR pipeline, not main's latest.
 main_green:
   stage: test
   image: python:3.14-bookworm
