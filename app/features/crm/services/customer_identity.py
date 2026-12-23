@@ -608,7 +608,7 @@ class CustomerIdentityService:
         from app.features.crm.models.xero_credit_note import XeroCreditNote
         from app.features.crm.models.xero_invoice import XeroInvoice
 
-        for model in (XeroInvoice, XeroCreditNote):
+        def give_back(model) -> None:
             self.db.execute(
                 sa.update(model)
                 .where(
@@ -621,6 +621,9 @@ class CustomerIdentityService:
                 .values(contact_id=folded_id)
                 .execution_options(synchronize_session=False)
             )
+
+        give_back(XeroInvoice)
+        give_back(XeroCreditNote)
         theirs = sa.select(XeroInvoice.xero_invoice_id).where(
             XeroInvoice.org_id == org_id, XeroInvoice.contact_id == folded_id
         )
