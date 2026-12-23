@@ -24,6 +24,8 @@ On a deployed test site, staff set up and reset the same two businesses from the
 page instead (`app/admin_site/demo.py`). It is off until `[admin_site] demo_reset = on` (or
 `ADMIN_DEMO_RESET=on`), and never available in production. A reset builds the replacement first, then
 deletes the old one, and only ever deletes an organisation recorded in `demo_organisations`.
+A reset also needs a database login that may delete and build organisations. A deployed admin site runs on its
+own restricted login (`app/admin_site/db_role.py`), so there the page lists the demos but refuses to reset them.
 
 The data is synthetic, built from the screenshot harness's seeds (`scripts/ui_shots.py`).
 Whistlebird's own replay (`scripts/replay_whistlebird.sh`) has real customers and suppliers, so

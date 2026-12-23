@@ -102,6 +102,31 @@ first/replacement deploys, interrupted/failed handover, and restoration of the o
 container. It uses no production secrets, Docker daemon, or database. This verifies
 orchestration; it is not a live production deployment or a real container rehearsal.
 
+## The admin site's database login
+
+The staff admin site doesn't share the customer app's database login. It signs in as `workflow_admin`,
+which may use only the tables listed in `app/admin_site/db_role.py`; Postgres refuses everything else.
+`scripts/run_admin.sh` does this before it touches the running site:
+
+1. reads the site's own password from KeePassXC (`ADMIN_DB_PASSWORD_TEST` or `ADMIN_DB_PASSWORD_PROD`),
+   and stops if there is none. Create it once with `python3 scripts/test_secrets.py init` or
+   `python3 scripts/prod_secrets.py init`;
+2. as the database owner, creates the role if it is missing and resets its password and permissions to
+   the list (`workflow admin-db-role apply`);
+3. signs in with the new image as the role and checks every permission (`workflow admin-db-role check`).
+
+If a step fails, the old site is not stopped or replaced. The site checks again as it starts, and in test and
+production it won't serve pages on any other login. An app deploy doesn't change the role, so when a
+migration recreates a table on the list, deploy the admin site afterwards. Passwords go to the
+containers by name, and Postgres is sent only a hash.
+
+To change the password, **rename** the KeePassXC entry (keep the old one), run `init` again and deploy the
+admin site. Step 2 changes the password in the database before step 3 checks it. If step 3 then fails, the
+old site is still running but can't open new database connections, so staff may be locked out of it. Fix
+what the message names and deploy again. If that takes time, rename the old entry back and run
+`scripts/run_admin.sh` again: step 2 puts the old password back and the running site recovers, even if
+step 3 still fails. Delete the old entry once the new site is up.
+
 ## Shared rate-limit store (Valkey)
 
 Every rate limit (sign-in, the contract portal, telemetry, the MCP bearer path, client

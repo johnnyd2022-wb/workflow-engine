@@ -297,3 +297,9 @@ def test_the_backup_knows_every_volume_production_writes_uploads_to():
     assert mounted == {EVIDENCE, PROCESS_DOCS} and admin[1] == ADMIN
     backed_up = set(re.findall(r"^\w+_VOLUME=(\S+)", SCRIPT.read_text(), re.M))
     assert backed_up == mounted | {admin[1]}
+
+
+def test_the_restore_leaves_permissions_out():
+    """The admin site's role isn't on a new server, so a restore that names it would stop (ADMIN-DB-ROLE)."""
+    restores = [line for line in (ROOT / "scripts/prod_backup.sh").read_text().splitlines() if "pg_restore -U" in line]
+    assert restores and all("--no-acl" in line for line in restores)

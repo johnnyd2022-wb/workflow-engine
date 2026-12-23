@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from flask import Blueprint, abort, current_app, g, jsonify, render_template, send_from_directory, session, url_for
 from flask_limiter.util import get_remote_address
 
+from app.admin_site import access_log
 from app.admin_site.auth import _start_session, current_admin, limiter, settings
 from app.admin_site.identities import GENERATION_KEY, lock_identities, revoke_other_sessions, session_generation
 from app.core.db import db_session
@@ -82,22 +83,33 @@ def login_options(db, rp):
 @limiter.limit("10 per minute; 50 per hour")
 @keys.ceremony
 def login(db, rp):
-    parsed, challenge = keys.assertion(db, REALM)
-    lock_identities(db)
-    key = db.query(AdminPasskey).filter(AdminPasskey.credential_id == parsed.raw_id).with_for_update().one_or_none()
-    if (
-        key is None
-        or not settings().permits(key.email)
-        or not keys.verified(rp, key, _handle(key.subject), parsed, challenge)
-    ):
-        raise keys.RejectedError
-    email, subject = key.email, key.subject
-    generation = session_generation(db, email, subject)
-    if generation is None:
-        raise keys.RejectedError
+    # What the access log says if the next check fails. It decides nothing.
+    reason, email = "not_completed", None
+    try:
+        parsed, challenge = keys.assertion(db, REALM)
+        lock_identities(db)
+        key = db.query(AdminPasskey).filter(AdminPasskey.credential_id == parsed.raw_id).with_for_update().one_or_none()
+        reason = "unknown_passkey"
+        if key is None:
+            raise keys.RejectedError
+        reason, email = "not_on_list", key.email
+        if not settings().permits(key.email):
+            raise keys.RejectedError
+        reason = "passkey_check_failed"
+        if not keys.verified(rp, key, _handle(key.subject), parsed, challenge):
+            raise keys.RejectedError
+        reason, subject = "passkey_ended", key.subject
+        generation = session_generation(db, email, subject)
+        if generation is None:
+            raise keys.RejectedError
+    except keys.RejectedError:
+        db.rollback()
+        access_log.record(access_log.REFUSED, method=access_log.PASSKEY, email=email, reason=reason)
+        raise
     db.commit()
     _start_session(email, subject, generation)
     logger.info("admin_signed_in", email=email, method="passkey", ip=get_remote_address())
+    access_log.record(access_log.SIGNED_IN, method=access_log.PASSKEY, email=email)
     return jsonify(redirect=url_for("admin.organisations"))
 
 

@@ -291,6 +291,10 @@ class Config:
 
     @property
     def db_user(self) -> str:
+        # A deployed process with a database login of its own: the staff admin site (scripts/run_admin.sh).
+        own_login = self._clean_config_secret(os.getenv("BIZE_DB_USER"))
+        if own_login and self.environment != "local":
+            return own_login
         # For test environment, check for environment variable first
         if self.environment == "test":
             use_env_var = self.getboolean("database", "use_env_var", False)
