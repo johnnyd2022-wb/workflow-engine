@@ -44,7 +44,7 @@ def test_the_test_site_says_so_under_its_icon(flask_app, monkeypatch, environmen
 def test_the_guide_and_its_tags_are_on_the_settings_page(db, flask_app):
     _, client = _admin_client(db, flask_app)
     page = client.get("/core/settings").get_data(as_text=True)
-    assert "Add to Home Screen" in page
+    assert "Add to Home Screen" in page and "Add to Home screen" in page  # Apple's words, then Chrome's
     for tag in ('rel="manifest"', 'rel="apple-touch-icon"', "viewport-fit=cover", "apple-mobile-web-app-capable"):
         assert page.count(tag) == 1, tag
     # The test site is behind Cloudflare's sign-in, and a manifest is fetched without cookies unless told.
