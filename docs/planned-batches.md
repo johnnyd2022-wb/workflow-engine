@@ -30,6 +30,13 @@ For each product (a workflow output) that sells, has a stock target, or has a pr
 
 Anything the planner can't work out stays blank and gives the reason. It never guesses.
 
+## Sales waiting for stock
+
+An approved sale whose stock hasn't been taken yet shows in the Planner as **Sold**: one entry per
+product, with the total still waiting. It goes down as finished batches fill the sales, and closes
+when none are left. Sales count from the go-live date, for up to 180 days. Drafts don't count. A
+product must be linked to its workflow output in Sales. Nothing is planned until you ask.
+
 ## Planning a demand
 
 Planning a demand nets it against stock on hand and batches already planned for other orders,
