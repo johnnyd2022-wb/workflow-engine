@@ -5,7 +5,7 @@
 {% endblock %}
 {% block content %}
 <link rel="stylesheet" href="{{ url_for('planning.static', filename='board.css') }}">
-<main class="production-board workspace-overview workspace-page" data-board-root data-can-record="{{ 'true' if can('production.record') else 'false' }}">
+<main class="production-board workspace-overview workspace-page" data-board-root data-org-id="{{ g.current_org_id }}" data-can-record="{{ 'true' if can('production.record') else 'false' }}">
   <header class="workspace-header">
     <div><h1>Production board</h1><p>When each planned batch is due to start.</p></div>
     <div class="workspace-header__actions">

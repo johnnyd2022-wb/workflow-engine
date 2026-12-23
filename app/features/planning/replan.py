@@ -2,7 +2,8 @@
 
 Run after a planner change (a batch moved, cancelled or re-prioritised, capacity saved, contract
 demand synced) and whenever the board or Planner loads, which is when changes made elsewhere
-(stock used or received, sales) are picked up. Idempotent: with nothing changed it changes
+(stock used or received, sales) are picked up. Finished steps and batches, quality holds and lot dates
+set it off at once (``live``). Idempotent: with nothing changed it changes
 nothing. Under the org planning lock.
 
 Only demand someone has already planned is re-planned, and only its unstarted batches:

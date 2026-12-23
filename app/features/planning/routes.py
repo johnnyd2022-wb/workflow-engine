@@ -11,6 +11,7 @@ from app.core.security.permissions import requires_auth, requires_org_scope
 from app.core.utils.unit_conversion import is_count_unit
 from app.features.planning import batch_service as batches
 from app.features.planning import demand_service as service
+from app.features.planning import live
 from app.features.planning.request_payloads import PlanningDemandInput, PlanningLotInput
 from app.utils.request_validation import InvalidInputError, query_text, read_json, read_service_json
 
@@ -21,6 +22,8 @@ planning_bp = Blueprint(
     static_folder="frontend/static",
     static_url_path="/planning/static",
 )
+planning_bp.record_once(live.register_live_replan)
+planning_bp.after_app_request(live.after_request)
 
 
 def _org_id():

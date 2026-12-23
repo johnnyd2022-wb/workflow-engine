@@ -58,6 +58,13 @@ later settings change doesn't alter it.
 The board shows batches by day, week or month. You can change priority, pin or move a date, or
 cancel a batch. Started batches can't be changed.
 
+## When the plan changes by itself
+
+The planner keeps unstarted, unpinned batches right as things change, and lists what it did under "What the
+planner changed". It does this when you change the plan, when you open the board or Planner, and as soon as
+a batch step is finished, a batch ends, a quality hold is placed or released, or a lot's Ready Date or
+expiry changes. An open board updates itself, unless you have a card open: then it tells you to reload.
+
 ## Starting a batch
 
 **Start** works only when every check passes at that moment:

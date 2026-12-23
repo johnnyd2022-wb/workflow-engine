@@ -519,7 +519,17 @@
     });
 
     Promise.all([loadInputs(), loadBoard()]).catch(fail);
-    return function () { alive = false; boardRequest += 1; };
+    // The plan changes when a batch step is finished elsewhere. Don't redraw under someone using a card.
+    let offPulse = null;
+    if (root.dataset.orgId && window.Pulse && typeof window.Pulse.on === 'function') {
+      offPulse = window.Pulse.on('org:' + root.dataset.orgId + ':planner', 'planner.changed', () => {
+        if (!alive) return;
+        const busy = root.querySelector('.board-batch__details[open]') || (root.contains(document.activeElement) && document.activeElement.matches('input, select, textarea'));
+        if (busy) notice.textContent = 'The plan has changed. Reload the page to see it.';
+        else loadBoard().catch(() => {});
+      });
+    }
+    return function () { alive = false; boardRequest += 1; if (offPulse) offPulse(); };
   }
 
   if (window.bize && window.bize.onPage) window.bize.onPage('[data-board-root]', init);
