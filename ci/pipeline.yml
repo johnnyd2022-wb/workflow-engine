@@ -1001,15 +1001,7 @@ socket_security:
   needs: []
   image: python:3.14-bookworm
   script:
-    - pip install socketsecurity
-    - mkdir -p .agents/reports/security
-    - >
-      socketcli
-      --integration gitlab
-      --repo "${CI_PROJECT_NAME}"
-      --branch "${CI_COMMIT_REF_NAME}"
-      --commit-sha "${CI_COMMIT_SHA}"
-      --enable-json --json-file .agents/reports/security/socket.json
+    - bash scripts/socket_gate.sh
   artifacts:
     paths:
       - .agents/reports/security/socket.json
@@ -1018,11 +1010,10 @@ socket_security:
   rules:
     - *nightly_advisory
     - *if_main
-  # Soak first: behavioural heuristics can flag a legitimate package (a false positive
-  # is a judgement call, not a wrong-vs-right CVE match), same reasoning pip_audit
-  # started with. Flip to allow_failure: false once a soak period shows the signal is
-  # clean, per .agents/plans/repo-modernisation-plan.md §2.
-  allow_failure: true
+  # Exit 1 (Socket blocks a package we lock) stops the deploy and turns main red. Exit 3 (Socket could
+  # not be reached, or its check on known malware failed) is a warning.
+  allow_failure:
+    exit_codes: [3]
 
 # Proves migrations are reversible, not just applicable — added by ci-gate.
 # ci/setup_database.sh already brings the schema to head; this then proves one step
@@ -1111,6 +1102,7 @@ docker_build_publish:
     - semgrep_learned_rules
     - gitleaks
     - uv_audit
+    - socket_security
     - migration_reversibility
     - job: pulse_go # only when services/pulse changed
       optional: true
