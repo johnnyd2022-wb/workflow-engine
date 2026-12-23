@@ -83,6 +83,10 @@ After approval, editing the invoice (which can re-match stock) and voiding it al
   separate from invoice numbers. Prefix and next number are editable only until the first credit note
   is approved.
 
+- **C7 GST** (SALES-NX-CREDIT-GST, awaiting Johnny's approval on its MR): a credit note follows the GST
+  registration its invoice was issued under, not the settings as they are now. Deregistering later still
+  gives back the GST that was charged; registering later adds none to a credit of an invoice that had none.
+
 **Invoice routing** (!848): details of decision 9.
 
 - **R1** An org with no Xero connection may choose Biz-E in advance, so connecting Xero later doesn't
