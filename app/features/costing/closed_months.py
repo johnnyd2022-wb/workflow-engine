@@ -44,11 +44,17 @@ def closed_months(db: Session, org_id: UUID, start: date, end: date) -> list[dic
     if not found:
         return []
     sold = defaultdict(list)
-    for movement in db.query(StockValueMovement).filter(
-        StockValueMovement.org_id == org_id,
-        StockValueMovement.kind == "sale",
-        StockValueMovement.snapshot_id.in_([snapshot_id for _m, _c, ids in found for snapshot_id in ids]),
-    ):
+    wanted = [snapshot_id for _month, _closing, ids in found for snapshot_id in ids]
+    movements = (
+        db.query(StockValueMovement)
+        .filter(
+            StockValueMovement.org_id == org_id,
+            StockValueMovement.kind == "sale",
+            StockValueMovement.snapshot_id.in_(wanted),
+        )
+        .all()
+    )
+    for movement in movements:
         sold[movement.snapshot_id].append(movement)
     out = []
     for month, closing, ids in sorted(found, key=lambda entry: entry[0], reverse=True):
