@@ -1,0 +1,75 @@
+{% extends "shared/base_spa.html" %}
+{% block title %}Invoices · Sales{% endblock %}
+{% block body_class %}crm-page{% endblock %}
+{% block content %}
+<script src="{{ url_for('crm.serve_crm_js', filename='invoice-sheet.js') }}" defer data-alpine-component="crmInvoiceSheet"></script>
+<script src="{{ url_for('crm.serve_crm_js', filename='credit-note-sheet.js') }}" defer data-alpine-component="crmCreditNoteSheet"></script>
+<script src="{{ url_for('crm.serve_crm_js', filename='invoices.js') }}" defer data-alpine-component="crmInvoices"></script>
+<link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='invoices.css') }}">
+<div class="max-content crm-root workspace-overview iv-page" x-data="crmInvoices()" @crm-invoice-changed.window="load()" @xero-synced.window="load()">
+  <header class="workspace-header">
+    <div><h1>Invoices</h1><p class="workspace-caption">What you’ve invoiced, what’s waiting to be paid, and what’s still a draft.</p></div>
+    <div class="workspace-header__actions">
+      <button type="button" class="workspace-button" data-export-invoices>Export</button>
+      {% if can('sales.record') %}<button type="button" class="workspace-button workspace-button--primary" data-new-invoice @click="newInvoice()">New invoice</button>{% endif %}
+    </div>
+  </header>
+
+  {% if xero_connected %}
+  {% if can('sales.manage') %}{% include "crm/_invoice_destination_prompt.html" %}{% endif %}
+  <div class="iv-sync">{% include "crm/_xero_sync.html" %}</div>
+  {% endif %}
+
+  {% if has_xero_invoices %}{% include "crm/_held_sales.html" %}{% endif %}
+
+  <section class="workspace-card iv-card" aria-label="Invoices">
+    <div class="iv-toolbar">
+      <label class="iv-search"><span class="iv-sr">Search invoices</span><input type="search" placeholder="Search number, customer or reference" autocomplete="off" x-model="search" @input="onSearch()"></label>
+      <label class="iv-select"><span class="iv-sr">Status</span>
+        <select x-model="status" @change="filter()">
+          <option value="">All statuses</option><option value="draft">Drafts</option><option value="awaiting">Awaiting payment</option><option value="overdue">Overdue</option><option value="paid">Paid</option><option value="void">Void</option>
+        </select>
+      </label>
+      {% if has_xero_invoices %}
+      <label class="iv-select"><span class="iv-sr">Issued in</span>
+        <select x-model="source" @change="filter()"><option value="">Biz-E and Xero</option><option value="bize">Biz-E only</option><option value="xero">Xero only</option></select>
+      </label>
+      {% endif %}
+      <p class="iv-count" role="status" x-text="loading ? 'Loading…' : countWords"></p>
+    </div>
+
+    <div class="iv-alert iv-alert--bad iv-card__alert" role="alert" x-show="error" x-cloak><span x-text="error"></span><button type="button" class="workspace-button" @click="load()">Try again</button></div>
+    <div class="iv-loading" x-show="firstLoad"><span class="crm-skeleton"></span><span class="crm-skeleton"></span><span class="crm-skeleton"></span></div>
+
+    <div class="iv-empty" x-show="isEmpty" x-cloak data-invoices-empty>
+      <h2 x-text="filtered ? 'No invoices match' : 'No invoices yet'"></h2>
+      <p x-text="filtered ? 'Try another search, or clear the filters.' : 'Your first one takes a minute: choose a customer and add what you sold.'"></p>
+      <button type="button" class="workspace-button" x-show="filtered" @click="clearFilters()">Clear filters</button>
+      {% if can('sales.record') %}<button type="button" class="workspace-button" x-show="!filtered" @click="newInvoice()">New invoice</button>{% endif %}
+    </div>
+
+    <ul class="iv-list" x-show="!error && invoices.length > 0" x-cloak :aria-busy="loading ? 'true' : 'false'" data-invoices-list>
+      <template x-for="inv in invoices" :key="inv.id">
+        <li>
+          <button type="button" class="iv-item" :aria-label="rowLabel(inv)" @click="open(inv.id)">
+            <span class="iv-item__who"><strong x-text="inv.contact_name || 'No customer'"></strong><small><span x-text="number(inv)"></span>{% if has_xero_invoices %} · <span x-text="inv.source === 'bize' ? 'Biz-E' : 'Xero'"></span>{% endif %}<span x-show="inv.reference" x-text="' · ' + inv.reference"></span></small></span>
+            <span class="iv-item__dates"><span x-text="date(inv.date)"></span><small x-show="inv.due_date" x-text="'Due ' + date(inv.due_date)"></small></span>
+            <span class="iv-item__status"><span class="crm-badge" :class="statusClass(inv)" x-text="statusWords(inv)"></span><span class="so-badge" x-show="inv.overlap" x-cloak x-text="notCounted(inv)"></span></span>
+            <strong class="iv-item__total" x-text="money(inv.total, inv.currency_code)"></strong>
+          </button>
+        </li>
+      </template>
+    </ul>
+    <footer class="iv-pages" x-show="pages > 1 && !error" x-cloak>
+      <span x-text="rangeWords"></span>
+      <div class="iv-row"><button type="button" class="workspace-button" :disabled="page <= 1 || loading" @click="turnPage(-1)">Previous</button><button type="button" class="workspace-button" :disabled="page >= pages || loading" @click="turnPage(1)">Next</button></div>
+    </footer>
+  </section>
+
+  {% include "crm/_invoice_sheet.html" %}
+  {% include "crm/_credit_note_sheet.html" %}
+</div>
+{# Links a biz-e customer to its Xero contact (SALES-NX-IDENTITY); its sheet is also the export's (SALES-NX-EXPORT). #}
+{% include "crm/_customer_link_sheet.html" %}
+<script src="{{ url_for('crm.serve_crm_js', filename='invoice-export.js') }}" defer></script>
+{% endblock %}

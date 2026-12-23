@@ -19,6 +19,12 @@ function xeroIntegration() {
     tenantName: '',
     contacts: 0,
     invoices: 0,
+    lastTenant: '',
+    countsFrom: '',
+    setupFinished: true,
+    newDate: '',
+    savingDate: false,
+    dateError: '',
     disconnecting: false,
     error: null,
     notice: '',
@@ -38,6 +44,9 @@ function xeroIntegration() {
         this.connected = data.connected || false;
         this.reconnect = !this.connected && data.reconnect_required === true;
         this.tenantName = data.tenant_name || '';
+        this.lastTenant = data.last_tenant_name || '';
+        this.countsFrom = data.counts_from || '';
+        this.setupFinished = data.setup_finished !== false;
         this.contacts = Number(data.contacts_count || 0);
         this.invoices = Number(data.invoices_count || 0);
       } catch (e) {
@@ -50,6 +59,31 @@ function xeroIntegration() {
     get countsWords() {
       const plural = (n, one, many) => `${n.toLocaleString('en-NZ')} ${n === 1 ? one : many}`;
       return `${plural(this.contacts, 'contact', 'contacts')} · ${plural(this.invoices, 'invoice', 'invoices')}`;
+    },
+
+    dateWords(day) {
+      return day ? new Date(`${day}T00:00:00`).toLocaleDateString('en-NZ', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+    },
+
+    askDate() {
+      this.newDate = this.countsFrom;
+      this.dateError = '';
+      this.$refs.counts.showModal();
+    },
+
+    async saveDate() {
+      this.savingDate = true;
+      this.dateError = '';
+      try {
+        const saved = await CRMAPI.request('/xero/counts-from', { method: 'PUT', body: { counts_from: this.newDate } });
+        this.countsFrom = saved.counts_from;
+        this.$refs.counts.close();
+        this.notice = `Sales now count from ${this.dateWords(this.countsFrom)}.`;
+      } catch (e) {
+        this.dateError = e.message || 'The date could not be saved.';
+      } finally {
+        this.savingDate = false;
+      }
     },
 
     // A confirm dialog in the page, rather than window.confirm.

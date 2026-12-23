@@ -27,6 +27,16 @@ from tests.test_excise import GIN, world  # noqa: F401 -- shared fixture
 
 AUG = date(2026, 8, 1)
 TODAY = date(2026, 9, 5)
+HOME_CONSUMPTION = {
+    "destination_activity": "selling",
+    "authority": "home_consumption",
+    "evidence_reference": "Excise removal review",
+    "measured_abv_percent": "44",
+    "measurement_method": "hydrometric",
+    "measured_on": "2026-08-20",
+    "measurement_reference": "Hydrometer certificate",
+    "volume_reference": "700 mL bottle record",
+}
 
 
 @pytest.fixture
@@ -77,7 +87,13 @@ def two_ccas(world):  # noqa: F811
     # Test-only evidence purge, as tests/test_site_transfers.py does: receipt proof is immutable.
     db.execute(text("SELECT set_config('app.migration_mode','1',true)"))
     db.query(InventoryMovement).filter(InventoryMovement.org_id == org.id).delete(synchronize_session=False)
-    db.execute(text("UPDATE inventory_items SET transfer_receipt_id = NULL WHERE org_id = :org"), {"org": org.id})
+    db.execute(
+        text(
+            "UPDATE inventory_items SET supplier_batch_number = CASE WHEN transfer_receipt_id IS NOT NULL THEN NULL "
+            "ELSE supplier_batch_number END, transfer_receipt_id = NULL WHERE org_id = :org"
+        ),
+        {"org": org.id},
+    )
     for model in (SiteStockReceipt, SiteStockTransfer):
         db.query(model).filter(model.org_id == org.id).delete(synchronize_session=False)
     db.query(ExciseLodgement).filter(ExciseLodgement.org_id == org.id).delete(synchronize_session=False)
@@ -220,16 +236,7 @@ def _dispatch_for_home_consumption(two_ccas):
             "carrier": "Own van",
             "consignment_reference": "MV-HOME",
             "occurred_on": "2026-08-20",
-            "approval": {
-                "destination_activity": "selling",
-                "authority": "home_consumption",
-                "evidence_reference": "Excise removal review",
-                "measured_abv_percent": "44",
-                "measurement_method": "hydrometric",
-                "measured_on": "2026-08-20",
-                "measurement_reference": "Hydrometer certificate",
-                "volume_reference": "700 mL bottle record",
-            },
+            "approval": HOME_CONSUMPTION,
         },
         evaluate_stock_movement,
         prepare_stock_movement,
@@ -250,6 +257,46 @@ def test_a_removal_for_home_consumption_between_sites_is_in_its_source_entry(two
     main = excise.draft(db, org.id, AUG, "monthly", today=TODAY, licence_id=two_ccas["lma"].id)
     assert _references(main) == ["INV-MAIN"]  # not the destination's removal
     assert transfer.decision_snapshot["tax_status"] == "home_consumption_excise_due"
+
+
+def test_an_extra_found_after_lodging_goes_on_the_next_entry_and_the_lodged_one_stays(two_ccas):
+    """S2S-SITES-MOVES. Two more bottles arrive than were dispatched in August, once August is lodged: the lodged
+    figures stay as filed, and September's draft names the two bottles, their date and the period they belong to."""
+    from app.features.compliant.platform.stock_movements import evaluate_stock_movement, prepare_stock_movement
+    from app.features.site_transfers import service
+
+    db, org, oss = two_ccas["db"], two_ccas["org"], two_ccas["oss"]
+    september = date(2026, 9, 1)
+
+    def draft(start):
+        return excise.draft(db, org.id, start, "monthly", today=date(2026, 10, 5), licence_id=oss.id)
+
+    transfer = _dispatch_for_home_consumption(two_ccas)
+    excise.lodge(db, org.id, AUG, "monthly", date(2026, 9, 5), "E-1", None, today=TODAY, licence_id=oss.id)
+    db.commit()
+    lodged = draft(AUG)
+    assert lodged["status"] == "lodged" and draft(september)["adjustments"] == []
+    service.receive_with_extra(
+        db,
+        org.id,
+        transfer.created_by_user_id,
+        transfer.id,
+        str(uuid4()),
+        {
+            "quantity": "8",
+            "occurred_on": "2026-08-21",
+            "confirm_extra": True,
+            "extra_reason": "Miscounted when loading",
+            "approval": HOME_CONSUMPTION,
+        },
+        evaluate_stock_movement,
+        prepare_stock_movement,
+    )
+    db.commit()
+    assert draft(AUG) == lodged
+    [late] = draft(september)["adjustments"]
+    assert (late["quantity"], late["date"], late["belongs_to"]) == ("2", "2026-08-20", "2026-08-01")
+    assert late["reference"] == "Dispatched to Main site (MV-HOME)" and late["lal"] == "0.616"  # 2 x 0.7 L x 44%
 
 
 def test_a_dispatched_lot_is_looked_up_inside_its_own_organisation(two_ccas):

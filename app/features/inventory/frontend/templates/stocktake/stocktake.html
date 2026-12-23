@@ -21,6 +21,7 @@
         <p>Where every product is right now, a count against it, and a reason for every difference.</p>
       </div>
       <div class="workspace-header__actions" data-st-home data-st-start-actions hidden>
+        <div class="st-site" data-site-pick data-st-site hidden></div>
         <button type="button" class="workspace-button" data-st-start="customs_visit">Inspector is here</button>
         <button type="button" class="workspace-button" data-st-start="scheduled">Start stocktake</button>
         <button type="button" class="workspace-button workspace-button--primary st-primary" data-st-continue hidden>Continue stocktake</button>
@@ -62,6 +63,7 @@
       <section class="workspace-card st-schedule" data-st-home aria-labelledby="st-schedule-title">
         <h2 id="st-schedule-title">Schedule</h2>
         <p class="st-hint" data-st-schedule-text>Loading…</p>
+        <ul class="st-rows" data-st-schedule-sites hidden></ul>
         <details class="workspace-disclosure st-schedule__more" data-st-schedule-form hidden>
           <summary class="workspace-disclosure__summary"><span class="workspace-disclosure__text"><span class="workspace-disclosure__title">Change how often to count</span></span></summary>
           <div class="workspace-disclosure__body">
@@ -114,7 +116,7 @@
         <p class="st-hint" data-st-recon-hint></p>
         <div class="st-table-wrap"><table class="st-table st-recon-table">
           <thead><tr><th scope="col">Product</th><th scope="col" class="st-num">Opening</th><th scope="col" class="st-num">Produced and in</th>
-            <th scope="col" class="st-num">Removed</th><th scope="col" class="st-num">Losses</th><th scope="col" class="st-num">Expected</th>
+            <th scope="col" class="st-num">Removed</th><th scope="col" class="st-num" data-st-recon-sent hidden>Sent to other sites</th><th scope="col" class="st-num">Losses</th><th scope="col" class="st-num">Expected</th>
             <th scope="col" class="st-num">Counted</th><th scope="col" class="st-num">Difference</th><th scope="col" class="st-num">Explained</th><th scope="col" class="st-num" data-st-recon-declared hidden></th></tr></thead>
           <tbody data-st-recon-rows></tbody>
         </table></div>

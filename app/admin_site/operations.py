@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import secrets
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
 from sqlalchemy import func, text
@@ -42,7 +43,7 @@ from app.core.security.people import (
     parse_access_expiry,
     validate_new_password,
 )
-from app.core.security.tenant_scope import unscoped
+from app.core.security.tenant_scope import tenant_scope, unscoped
 from app.features.passkeys.repositories.passkey_repo import PasskeyRepository
 from app.features.session_revocation.services.session_ids import cut_streams, end_user_sessions
 from app.observability import get_logger
@@ -239,26 +240,29 @@ def cancel_closure(db: Session, org_id, closure_id, *, actor: str) -> Organisati
     return org
 
 
-def erase_organisation(db: Session, org_id, closure_id, confirm_name: str, *, actor: str) -> tuple[str, dict]:
-    """Erase a closing organisation now, before its grace period ends (written request only).
+def mark_for_erasing(db: Session, org_id, closure_id, confirm_name: str, *, actor: str) -> Organisation:
+    """End a closing organisation's grace period now (written request only); the daily job then erases it.
 
-    Returns the name it had and the rows deleted per table. Its audit log goes with it; the closure
-    record keeps who erased it and when. ``closure_id`` is the closure the form was shown for: the
-    erase re-checks it, and the name, under lock, so an old form can't erase a later closure."""
+    ``closure_id`` is the closure the form was shown for: it is re-checked, and the name, under lock, so an
+    old form can't mark a later closure."""
     from app.features.account_closure import service as closure_service
 
     org = get_organisation(db, org_id)
-    name = org.name
-    if (confirm_name or "").strip() != name:
-        raise AdminOperationError("Type the organisation's name exactly to erase it.")
+    if (confirm_name or "").strip() != org.name:
+        raise AdminOperationError("Type the organisation's name exactly to mark it for erasing.")
     try:
-        counts = closure_service.erase_org(
-            db, org.id, actor=actor, force=True, closure_id=closure_id, confirm_name=confirm_name
-        )
+        closure_service.mark_for_erasing(db, org.id, actor=actor, closure_id=closure_id, confirm_name=confirm_name)
     except closure_service.ClosureError as exc:
         raise AdminOperationError(exc.message) from None
-    LOGGER.info("admin_operation", action="erase_organisation", org_id=str(org.id), actor=actor)
-    return name, counts
+    _audit(org.id, "mark_for_erasing", "organisation", org.id, actor)
+    return org
+
+
+def erase_enabled() -> bool:
+    """Whether the daily job erases closed organisations in this environment."""
+    from app.features.account_closure import service as closure_service
+
+    return closure_service.erase_enabled()
 
 
 def rename_organisation(db: Session, org_id, name: str, *, actor: str) -> Organisation:
@@ -276,6 +280,83 @@ def rename_organisation(db: Session, org_id, name: str, *, actor: str) -> Organi
         org = repo.update_org(org.id, name=name)
     _audit(org.id, "rename", "organisation", org.id, actor, before=before, after=name)
     return org
+
+
+def billing_view(db: Session, org_id) -> dict:
+    """The organisation's plan and Biz-E's invoices to it, and whether invoices can be made at all."""
+    from app.features.billing import service as billing
+    from app.features.crm.services.bize_invoices import BizeInvoiceService
+    from app.ui.legal import PLANS
+
+    org = get_organisation(db, org_id)
+    issuer = billing.issuer_org_id()
+    ready = False
+    if issuer is not None:
+        with tenant_scope(issuer):
+            details = BizeInvoiceService(db).settings(issuer)
+        ready = bool(
+            details
+            and (details.legal_name or "").strip()
+            and details.gst_registered is not None
+            and (not details.gst_registered or (details.gst_number or "").strip())
+        )
+    row = billing.get_billing(db, org.id)
+    return {
+        "row": row,
+        # The hourly run should have moved this date on: something stopped it, and only its log says what.
+        "missed": bool(
+            ready
+            and org.status == OrganisationStatus.ACTIVE
+            and row is not None
+            and row.next_invoice_on is not None
+            and row.next_invoice_on < billing.nz_today()
+        ),
+        "plans": PLANS,
+        "invoices": billing.list_invoices(db, org.id),
+        "is_issuer": issuer == org.id,
+        "configured": issuer is not None,
+        "ready": ready,
+    }
+
+
+def set_billing(db: Session, org_id, *, plan_name: str, price: str, period: str, next_invoice_on: str, actor: str):
+    """Put a customer on a plan, or change it. A next invoice date starts automatic invoices."""
+    from app.features.billing import service as billing
+
+    org = get_organisation(db, org_id)
+    if org.id == billing.issuer_org_id():
+        raise AdminOperationError("Biz-E's own organisation issues the invoices, so it isn't billed.")
+    if len(plan_name) > 100:
+        raise AdminOperationError("Enter a plan name of up to 100 characters.")
+    try:
+        amount = Decimal(price) if price else None
+        if amount is not None and not amount.is_finite():
+            raise InvalidOperation
+    except InvalidOperation:
+        raise AdminOperationError("Enter the price as a number, such as 250.00.") from None
+    try:
+        when = date.fromisoformat(next_invoice_on) if next_invoice_on else None
+    except ValueError:
+        raise AdminOperationError("Enter a valid date for the next invoice.") from None
+    try:
+        row = billing.set_plan(
+            db, org.id, plan_name=plan_name or None, price=amount, period=period, next_invoice_on=when
+        )
+    except billing.BillingError as exc:
+        db.rollback()
+        raise AdminOperationError(str(exc)) from None
+    _audit(
+        org.id,
+        "set_billing",
+        "organisation",
+        org.id,
+        actor,
+        plan=row.plan_name,
+        price=str(row.price) if row.price is not None else None,
+        period=row.period,
+        next_invoice_on=when.isoformat() if when else None,
+    )
+    return row
 
 
 def organisation_overview(db: Session, org_id) -> dict:

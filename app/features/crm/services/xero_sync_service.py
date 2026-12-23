@@ -9,12 +9,14 @@ from uuid import UUID, uuid4
 from sqlalchemy.orm import Session
 
 from app.core.backend.event_writer import EventWriter
+from app.features.crm.repositories.customer_link_repo import CustomerLinkRepository
 from app.features.crm.repositories.xero_contact_repo import XeroContactRepository
 from app.features.crm.repositories.xero_credit_note_repo import XeroCreditNoteRepository
 from app.features.crm.repositories.xero_invoice_repo import XeroInvoiceRepository
 from app.features.crm.repositories.xero_sync_job_repo import XeroSyncJobRepository
 from app.features.crm.repositories.xero_tenant_repo import XeroTenantRepository
 from app.features.crm.services.contact_service import SYNCED_FIELDS
+from app.features.crm.services.customer_identity import ADOPTED
 from app.features.crm.services.xero_api_client import XeroAPIClient, XeroRateLimitedError
 from app.features.crm.services.xero_oauth_service import XeroConnectionChangedError, XeroTokenExpiredError
 from app.observability import get_logger, start_span
@@ -398,6 +400,15 @@ class XeroSyncService:
                         for key in SYNCED_FIELDS:
                             fields.pop(key, None)
                         name = existing.name
+                    elif existing is not None and existing.xero_kept_fields:
+                        # Edited here while this customer isn't sent to Xero (contact_service).
+                        for key in existing.xero_kept_fields:
+                            fields.pop(key, None)
+                        if "name" in existing.xero_kept_fields:
+                            name = existing.name
+                    if existing is not None and existing.source == "bize" and self._is_linked(org_id, existing.id):
+                        # Linked by a person: a detail Xero leaves empty doesn't erase the one Biz-E holds.
+                        fields = {k: v for k, v in fields.items() if v is not None or k not in ADOPTED}
                     stored = self.contact_repo.upsert(
                         org_id=org_id,
                         xero_contact_id=xero_contact_id,
@@ -421,6 +432,9 @@ class XeroSyncService:
         # Flush after all contacts so FK lookups work for invoices
         self.db.flush()
         return result
+
+    def _is_linked(self, org_id: UUID, contact_id: UUID) -> bool:
+        return bool(CustomerLinkRepository(self.db).for_contact(org_id, contact_id))
 
     # ------------------------------------------------------------------
     # Internal: invoices
@@ -540,8 +554,10 @@ class XeroSyncService:
     ) -> SyncResult:
         from app.features.crm.models.product_mapping import ProductMapping
         from app.features.crm.repositories.sales_traceability_repo import SalesTraceabilityConfigRepository
+        from app.features.crm.services.sale_overlaps import SaleOverlapService
         from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 
+        overlaps = SaleOverlapService(self.db)
         result = SyncResult()
         credit_notes = api_client.fetch_all_credit_notes(modified_after=modified_after if incremental else None)
         logger.info("xero_credit_notes_sync_started", org_id=str(org_id), credit_notes_count=len(credit_notes))
@@ -617,6 +633,8 @@ class XeroSyncService:
                     self.db.flush()
                 result.credit_notes_synced += 1
                 result.records_changed += 1 if changed else 0
+                if result.credit_notes_synced % COMMIT_EVERY == 0:
+                    overlaps.stage_credits(org_id)  # never save a credit Biz-E already has as a second one
                 self._commit_every(result.credit_notes_synced)
             except Exception as e:
                 logger.warning("xero_credit_note_sync_record_failed", credit_note_id=xero_id, error=str(e))
@@ -627,6 +645,7 @@ class XeroSyncService:
             if deleted:
                 result.records_changed += deleted
                 logger.info("xero_sync_credit_notes_marked_deleted", org_id=str(org_id), deleted_count=deleted)
+        overlaps.stage_credits(org_id)
         self._backfill_credit_note_line_tax(api_client, org_id, tenant_id)
         self.db.flush()
         return result
@@ -710,11 +729,15 @@ class XeroSyncService:
                 with self.db.begin_nested():
                     settings = self._costing_settings_for_update(org_id, CostingSettings)
                     bootstrap = settings.purchases_cursor is None or settings.purchases_tenant_id != tenant_id
+                    # Books moved here from another Xero organisation: its purchases before the date its sales
+                    # count from came from the earlier one (xero_switch.py).
+                    counts_from = self.tenant_repo.for_tenant(org_id, tenant_id).counts_from
+                    start_date = max(filter(None, (settings.start_date, counts_from)), default=None)
                     base_currency = api_client.get_base_currency()
                     accounts = sync_accounts(self.db, org_id, api_client.get_accounts())
                     window = {
                         "modified_after": None if bootstrap else settings.purchases_cursor,
-                        "from_date": settings.start_date if bootstrap else None,
+                        "from_date": start_date if bootstrap else None,
                     }
                     transactions = api_client.get_bank_transactions(**window)
                     bills = api_client.get_bills(**window)  # 8.1f-1: same cursor rules
@@ -722,7 +745,7 @@ class XeroSyncService:
                     common = {
                         "accounts": accounts,
                         "base_currency": base_currency,
-                        "start_date": settings.start_date,
+                        "start_date": start_date,
                         "xero_tenant_id": tenant_id,
                     }
                     stats = _add_stats(

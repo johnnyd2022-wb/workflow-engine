@@ -111,6 +111,7 @@ def create_demand(db, org_id: UUID, data: dict) -> PlanningDemand:
 def cancel_demand(db, org_id: UUID, demand_id: UUID) -> PlanningDemand | None:
     from app.features.planning.batch_models import PlanningBatch
     from app.features.planning.batch_service import _lock_org
+    from app.features.planning.sales_sync import current_batches
 
     _lock_org(db, org_id)
     row = (
@@ -137,6 +138,7 @@ def cancel_demand(db, org_id: UUID, demand_id: UUID) -> PlanningDemand | None:
         .populate_existing()
         .all()
     )
+    batches = current_batches(db, org_id, row, batches)
     if any(batch.status == "started" for batch in batches):
         raise ValueError("Review started batches before cancelling this demand")
     from app.features.planning.material_adapter import close_commitments

@@ -262,6 +262,8 @@
     if (!e || !e.lines.length) {
       if (!d.entry) return null;
       if (d.open) return el('p', { className: 'customs-empty', text: 'Nothing has left the licensed area yet this period.' });
+      // Late removals are listed below, so this isn't a nil return.
+      if ((d.adjustments || []).length) return el('p', { className: 'customs-empty', text: 'Nothing was removed this period.' });
       return el('div', { className: 'customs-empty customs-empty--nil' }, [
         el('strong', { text: 'Nothing was removed this period.' }),
         el('span', { text: ' Customs still needs a nil return: lodge 0.000 against your usual excise item, then record it here.' }),
@@ -308,6 +310,29 @@
     return p;
   }
 
+  // Only a tasting removal carries the duty recorded when it left, so only those are added to the
+  // totals (add_frozen_adjustments). One that still needs setup is a problem above, not listed here.
+  function lateInTotal(a) { return Boolean(a.frozen_basis); }
+
+  function lateOutsideTotal(d) {
+    return (d.adjustments || []).filter(function (a) { return !a.unresolved && !lateInTotal(a); });
+  }
+
+  function latePiece(d) {
+    var late = lateOutsideTotal(d);
+    if (!late.length) return null;
+    var lal = late.reduce(function (n, a) { return n + Number(a.lal || 0); }, 0);
+    return el('p', { className: 'customs-note', 'data-excise-late': '', text: 'Not in these totals: ' + U.plural(late.length, 'removal') + ' (' + num(lal, 3) + ' LAL) from ' + (late.length === 1 ? 'a period' : 'periods') + ' already lodged. ' +
+      (late.length === 1 ? 'It is' : 'They are') + ' listed under “Carried in from lodged periods” below.' });
+  }
+
+  function lateText(a) {
+    var text = a.product + ': ' + a.quantity + ' on ' + fmtDate(a.date) + ' (' + U.displayReference(a.reference) + ')' + (a.lal != null ? ', ' + a.lal + ' LAL' : '') +
+      ', belongs to ' + a.belongs_to_label + ' but was recorded after it was lodged. ';
+    if (a.unresolved) return text + 'Not in the totals: ' + a.reason.charAt(0).toLowerCase() + a.reason.slice(1) + '.';
+    return text + (lateInTotal(a) ? 'Included in the totals.' : 'Not in the totals.');
+  }
+
   function creditPiece(d) {
     if (!(d.returns || []).length) return null;
     var list = el('ul', { className: 'customs-returns', 'data-excise-returns': '' });
@@ -350,7 +375,7 @@
     if ((d.adjustments || []).length) {
       det.append(el('h4', { text: 'Carried in from lodged periods' }));
       var adj = el('ul');
-      d.adjustments.forEach(function (a) { adj.append(el('li', { text: a.product + ': ' + a.quantity + ' on ' + fmtDate(a.date) + ' (' + U.displayReference(a.reference) + '), ' + a.lal + ' LAL, belongs to ' + a.belongs_to_label + ' but was recorded after it was lodged' })); });
+      d.adjustments.forEach(function (a) { adj.append(el('li', { text: lateText(a) })); });
       det.append(adj);
     }
     return det;
@@ -399,7 +424,7 @@
   function renderDraft(d) {
     draftEl.replaceChildren();
     // The entry sheet: the four figures to copy (tiles when wide, a list on a phone), the lines, then record it.
-    [headPiece(d), problemsPiece(d), tilesPiece(d), summaryListPiece(d), entryTablePiece(d), transfersPiece(d), creditPiece(d), lodgePiece(d), linksPiece(d), breakdownPiece(d)].forEach(function (p) { if (p) draftEl.append(p); });
+    [headPiece(d), problemsPiece(d), tilesPiece(d), summaryListPiece(d), entryTablePiece(d), latePiece(d), transfersPiece(d), creditPiece(d), lodgePiece(d), linksPiece(d), breakdownPiece(d)].forEach(function (p) { if (p) draftEl.append(p); });
   }
 
   // --- where things stand -----------------------------------------------------------------
@@ -416,7 +441,7 @@
     var periodFact = U.fact(thisPeriod.label ? thisPeriod.label + ' so far' + (thisPeriod.ccas > 1 ? ', ' + thisPeriod.ccas + ' CCAs' : '') : 'This period', thisPeriod.estimate != null ? money(thisPeriod.estimate) : num(thisPeriod.total_lal || 0, 3) + ' LAL', thisPeriod.estimate != null ? num(thisPeriod.total_lal || 0, 3) + ' LAL removed' : 'Estimate once every product is set up');
     var stockFact = st.open_differences
       ? U.fact('Stocktake', U.plural(st.open_differences, 'difference') + ' open', money(st.open_duty) + ' duty if removed', 'warn')
-      : U.fact('Stocktake', st.next_due ? (st.overdue ? 'Overdue' : 'Due ' + U.dayMonth(st.next_due)) : 'Not scheduled', st.last_completed_on ? 'Last counted ' + fmtDate(st.last_completed_on) : 'No stocktake yet', st.overdue ? 'bad' : '');
+      : U.fact('Stocktake', st.next_due ? (st.overdue ? 'Overdue' : 'Due ' + U.dayMonth(st.next_due)) : 'Not scheduled', (st.last_completed_on ? 'Last counted ' + fmtDate(st.last_completed_on) : 'No stocktake yet') + ((st.sites || []).length > 1 ? ' at ' + st.site : ''), st.overdue ? 'bad' : '');
     var yearFact = U.fact('Duty, last 12 months', U.wholeMoney(y.duty), y.estimated_duty && Number(y.estimated_duty) ? U.wholeMoney(y.lodged_duty) + ' lodged + ' + U.wholeMoney(y.estimated_duty) + ' to lodge' : U.plural(y.lodged_periods || 0, 'entry', 'entries') + ' lodged');
     var facts = el('div', { className: 'customs-position__facts' }, [lodgeFact, periodFact, yearFact, stockFact]);
     if ((setup.incomplete || []).length) facts.append(U.fact('Setup', U.plural(setup.incomplete.length, 'product') + ' to finish', setup.incomplete.slice(0, 2).join(', '), 'warn'));

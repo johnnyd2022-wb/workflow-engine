@@ -138,13 +138,27 @@ class XeroOAuthService:
     # ------------------------------------------------------------------
 
     def store_tokens(
-        self, org_id: UUID, token_data: dict, connection: dict, *, expires_at: datetime | None = None
+        self,
+        org_id: UUID,
+        token_data: dict,
+        connection: dict,
+        *,
+        expires_at: datetime | None = None,
+        switch: dict | None = None,
     ) -> None:
         """Persist encrypted tokens and the chosen Xero tenant.
 
         connection — one entry from GET /connections:
           {"id": str, "tenantId": str, "tenantName": str, "tenantType": str}
+        switch — ``{"from_id", "counts_from"}``: somebody reviewed the move from that Xero organisation. A move
+          nobody reviewed raises ``XeroSwitchNeedsReviewError`` and stores nothing (spec R7).
         """
+        from app.features.crm.services import xero_switch
+
+        review = xero_switch.review(self.db, org_id, connection["tenantId"], lock=True)
+        if review is not None and (switch or {}).get("from_id") != review["from_id"]:
+            self.db.rollback()
+            raise xero_switch.XeroSwitchNeedsReviewError
         if expires_at is None:
             expires_at = datetime.now(UTC) + timedelta(seconds=token_data.get("expires_in", 1800))
 
@@ -159,13 +173,15 @@ class XeroOAuthService:
         )
 
         self.tenant_repo.mark_disconnected(org_id, keep_tenant_id=connection["tenantId"])
-        self.tenant_repo.upsert(
+        tenant = self.tenant_repo.upsert(
             org_id=org_id,
             xero_tenant_id=connection["tenantId"],
             xero_tenant_name=connection.get("tenantName"),
             xero_tenant_type=connection.get("tenantType"),
             xero_connection_id=connection.get("id"),
         )
+        if review is not None and not review["returning"]:
+            tenant.counts_from = switch["counts_from"] or review["counts_from"]
 
         self.db.commit()
 
@@ -191,10 +207,12 @@ class XeroOAuthService:
         self.db.commit()
         return selection_id
 
-    def activate_selection(self, pending: XeroPendingConnection, connection: dict) -> None:
+    def activate_selection(
+        self, pending: XeroPendingConnection, connection: dict, *, switch: dict | None = None
+    ) -> None:
         """Use the locked selection and consume it in the same transaction as activation."""
         token_data = json.loads(self.decrypt(pending.credentials_encrypted))
-        self.store_tokens(pending.org_id, token_data, connection, expires_at=pending.token_expires_at)
+        self.store_tokens(pending.org_id, token_data, connection, expires_at=pending.token_expires_at, switch=switch)
 
     # ------------------------------------------------------------------
     # Get a valid (auto-refreshed) access token

@@ -39,6 +39,8 @@
     </div>
   </template>
 
+  {% if xero_setup_open %}{% include "crm/_xero_setup_notice.html" %}{% endif %}
+  {% include "crm/_held_sales.html" %}
   {# Sized by its own width, so the board pairs only when the content area has room for it. #}
   <div class="sales-board">
   <div class="workspace-stack sales-content" :class="showGridGuide ? 'sales-layout-guide' : ''" x-show="!loading && !loadError" x-cloak>
@@ -91,8 +93,8 @@
               <fieldset class="sales-returns-pending__came-back">
                 <legend>Goods came back</legend>
                 <p class="sales-returns-pending__hint" x-show="hasReturned(item)" x-text="returnedHint(item)"></p>
-                <p class="sales-returns-pending__hint" x-show="item.needs_customer" x-cloak>Xero didn't say which customer this credit is for. Choose them so the return lands in the right history and recall list.</p>
-                <p class="sales-returns-pending__hint" x-show="item.needs_customer && item.customer_choices.length === 0" x-cloak>There are no customers in Biz-E yet. Sync Xero or add the customer under Customers, then record this return.</p>
+                <p class="sales-returns-pending__hint" x-show="item.needs_customer" x-cloak>{% if xero_connected %}Xero didn't say which customer this credit is for.{% else %}This credit doesn't say which customer it is for.{% endif %} Choose them so the return lands in the right history and recall list.</p>
+                <p class="sales-returns-pending__hint" x-show="item.needs_customer && item.customer_choices.length === 0" x-cloak>There are no customers in Biz-E yet. {% if xero_connected %}Sync Xero or add{% else %}Add{% endif %} the customer under Customers, then record this return.</p>
                 <label class="sales-returns-pending__note-label" x-show="item.needs_customer" x-cloak><span>Customer</span>
                   <select :aria-label="'Customer who sent back ' + item.product_name" x-model="returnForms[item.line_id].contact_id" @change="clearNoReturnError(item.line_id)">
                     <option value="">Choose who sent it back</option>
@@ -184,7 +186,7 @@
                   </button>
                 </div>
                 <canvas role="img" aria-label="Invoice revenue ex GST by month for the selected date range" id="crmOverviewSalesChart" style="width:100%; height:220px; display:block;" x-show="chartData.length > 0"></canvas>
-                <div x-show="chartData.length === 0" style="font-size:.82rem; color:var(--text-secondary,#6b7280);" x-text="allMonthlySales.length ? 'No sales in this date range.' : 'No sales yet. Revenue appears here once invoices are authorised in Xero.'"></div>
+                <div x-show="chartData.length === 0" style="font-size:.82rem; color:var(--text-secondary,#6b7280);" x-text="allMonthlySales.length ? 'No sales in this date range.' : 'No sales yet. Revenue appears here once invoices are {% if xero_connected %}approved in Biz-E or authorised in Xero{% else %}approved{% endif %}.'"></div>
               </div>
             </template>
 
@@ -295,7 +297,7 @@
                   </tfoot>
                 </table>
                 <section x-show="overview.unmapped_products_count > 0" x-cloak style="margin-top:14px; padding-top:12px; border-top:1px solid var(--border-default,#e5e7eb);">
-                  <h3 style="font-size:.82rem; margin:0 0 4px;">Xero products needing a mapping (<span x-text="overview.unmapped_products_count"></span>)</h3>
+                  <h3 style="font-size:.82rem; margin:0 0 4px;">{% if xero_connected %}Xero products{% else %}Products{% endif %} needing a mapping (<span x-text="overview.unmapped_products_count"></span>)</h3>
                   <p style="font-size:.74rem; color:var(--text-secondary,#6b7280); margin:0 0 8px;">These items are excluded from product totals until mapped.</p>
                   <ul style="font-size:.76rem; margin:0 0 8px; padding-left:18px;">
                     <template x-for="(item, index) in overview.unmapped_products || []" :key="('' + (item.item_code || '') + '-' + (item.description || '') + '-' + (index))">
@@ -330,7 +332,7 @@
                   </tbody>
                   <tfoot>
                     <tr style="border-top:2px solid var(--border-default,#e5e7eb); background:var(--surface-subtle,rgba(0,0,0,.03));">
-                      <td style="font-size:.82rem; font-weight:800;">Customers with authorised Xero orders</td>
+                      <td style="font-size:.82rem; font-weight:800;">{% if xero_connected %}Customers with authorised Xero orders{% else %}Customers with approved invoices{% endif %}</td>
                       <td style="text-align:right; font-size:.82rem; font-weight:800;" x-text="formatNumber(overview.authorised_customer_count || 0)"></td>
                       <td style="text-align:right; font-size:.76rem; color:var(--text-secondary,#6b7280);">All customers</td>
                     </tr>
@@ -542,8 +544,9 @@
           <div class="crm-invoice-row">
             <div class="crm-invoice-header" @click="toggleModalInvoice(inv.id)">
               <div class="crm-invoice-meta">
-                <span class="crm-invoice-number" x-text="inv.invoice_number || (inv.xero_invoice_id ? inv.xero_invoice_id.slice(0,8) : null)"></span>
+                <span class="crm-invoice-number" x-text="inv.invoice_number || 'Draft'"></span>
                 <span class="crm-badge" :class="invoiceBadgeClass(inv.status)" x-text="inv.status"></span>
+                <span class="so-badge" x-show="inv.overlap" x-cloak x-text="notCounted(inv)"></span>
                 <template x-if="inv.contact_name"><span class="crm-invoice-date" x-text="inv.contact_name"></span></template>
                 <span class="crm-invoice-date" x-text="formatInvoiceDate(inv.date)"></span>
                 <template x-if="inv.due_date"><span class="crm-invoice-date" style="opacity:.7;">Due <span x-text="formatInvoiceDate(inv.due_date)"></span></span></template>

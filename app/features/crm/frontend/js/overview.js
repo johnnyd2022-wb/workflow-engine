@@ -170,6 +170,11 @@ function crmOverview() {
       } finally {
         this.pendingReturnsLoading = false;
       }
+      // Linked to from an approved credit note; the section is hidden until it has something to show.
+      const linked = '#sales-returns-pending-title';
+      if (reset && window.location.hash === linked && this.pendingReturns.length) {
+        this.$nextTick(() => document.querySelector(linked)?.scrollIntoView({ block: 'start' }));
+      }
     },
 
     // GL-P01b: what physically came back. Only this moves stock; the credit note never does.
@@ -544,7 +549,7 @@ function crmOverview() {
     widgetSubtitle(widget) {
       if (widget.type === 'sales_trend') return 'Invoice revenue by month, ex GST';
       if (widget.type === 'task_board') return '';
-      if (widget.type === 'top_products') return `Revenue ex GST by mapped product; expand to see Xero items${this.notConvertedNote()}`;
+      if (widget.type === 'top_products') return `Revenue ex GST by mapped product; expand to see the invoice items${this.notConvertedNote()}`;
       if (widget.type === 'top_customers') return `By invoice revenue, ex GST${this.notConvertedNote()}`;
       if (widget.kind === 'custom') return this.customWidgetSubtitle(widget);
       return '';
@@ -1049,6 +1054,7 @@ function crmOverview() {
       return dt.toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' });
     },
 
+    notCounted(inv) { return notCountedWords(inv); },
     invoiceBadgeClass(status) {
       const s = String(status || '').toLowerCase();
       return {

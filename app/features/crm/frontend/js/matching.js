@@ -130,14 +130,14 @@ function crmMatching() {
       if (line.conflict === 'pick_batches') return 'Edited after return';
       if (line.group === 'pick') return 'Ready to match';
       return {
-        no_stock: 'Short on stock', unmapped: 'Unmapped item', needs_product: 'Product needed',
+        no_stock: 'Short on stock', unmapped: 'Unmapped item', ambiguous: 'Two mappings match', mapping_off: 'Mapping turned off', needs_product: 'Product needed',
         returned_conflict: 'Check in Xero', invalid_quantity: 'Check quantity',
         awaiting_replay: 'Stock available', allocation_mismatch: 'Quantity changed',
       }[line.reason] || 'Needs attention';
     },
 
     hasFixLink(line) {
-      return ['unmapped', 'invalid_quantity', 'no_stock'].includes(line.reason);
+      return ['unmapped', 'ambiguous', 'mapping_off', 'invalid_quantity', 'no_stock'].includes(line.reason);
     },
 
     fmtDate(iso) {
@@ -156,12 +156,14 @@ function crmMatching() {
         const phrase = line.description || line.item_code || '';
         return `/crm/configuration?map=${encodeURIComponent(phrase)}`;
       }
+      if (line.reason === 'ambiguous' || line.reason === 'mapping_off') return '/crm/configuration#mappings';
       if (line.reason === 'invalid_quantity') return '/crm';
       return '/core/inventory/add';
     },
 
     fixLabel(line) {
       if (line.reason === 'unmapped') return 'Map product';
+      if (line.reason === 'ambiguous' || line.reason === 'mapping_off') return 'Check mappings';
       if (line.reason === 'invalid_quantity') return 'Review invoice';
       return 'Receive stock';
     },
@@ -170,6 +172,7 @@ function crmMatching() {
       if (line.conflict === 'pick_batches') return `${line.returned} returned · ${line.to_pick} left to match`;
       if (line.group === 'review') return '';
       if (line.reason === 'unmapped') return 'No product mapping';
+      if (line.reason === 'ambiguous' || line.reason === 'mapping_off') return line.message;
       if (line.reason === 'invalid_quantity') return 'Invoice line has no valid positive quantity';
       if (line.group === 'pick') return line.available != null ? line.available + ' available before this sale' : 'Choose one or more batches.';
       if (line.reason === 'needs_product') return line.message || 'Pick which product this mapping sells';

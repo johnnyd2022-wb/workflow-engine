@@ -1,4 +1,4 @@
-"""The PDF of a Biz-E invoice, drawn in Biz-E with reportlab (SALES-NX-PRINT).
+"""The PDF of a Biz-E invoice or credit note, drawn in Biz-E with reportlab (SALES-NX-PRINT).
 
 Laid out like a Xero invoice (founder decision 2): the title top left and the logo top right; the
 customer's billing details on the left and the business's name, address and GST number on the right;
@@ -114,7 +114,7 @@ def render_invoice_pdf(doc: InvoiceDocument, logo: bytes | None = None) -> bytes
     head.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("ALIGN", (1, 0), (1, 0), "RIGHT")]))
     story += [head, Spacer(1, 8 * mm)]
 
-    bill_to = [_p("Bill to", _BOLD), _block([doc.customer_name, *doc.customer_address])]
+    bill_to = [_p(doc.customer_heading, _BOLD), _block([doc.customer_name, *doc.customer_address])]
     contact = [line for line in (doc.customer_email, doc.customer_phone) if line]
     if contact:
         bill_to += [Spacer(1, 2 * mm), _block(contact)]
@@ -126,15 +126,7 @@ def render_invoice_pdf(doc: InvoiceDocument, logo: bytes | None = None) -> bytes
     parties.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (0, 0), 0)]))
     story += [parties, Spacer(1, 7 * mm)]
 
-    facts = [
-        ("Amount due", money_with_symbol(doc.amount_due, doc.currency)),
-        ("Issue date", doc.issue_date),
-        ("Due date", doc.due_date or "—"),
-        ("Invoice number", doc.number or "Draft"),
-    ]
-    if doc.reference:
-        facts.append(("Reference", doc.reference))
-    strip = Table([[[_p(label, _LABEL), _p(value, _FIGURE)] for label, value in facts]])
+    strip = Table([[[_p(label, _LABEL), _p(value, _FIGURE)] for label, value in doc.facts]])
     strip.setStyle(TableStyle([("LEFTPADDING", (0, 0), (0, 0), 0), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
     story += [strip, Spacer(1, 6 * mm)]
 
@@ -171,10 +163,11 @@ def render_invoice_pdf(doc: InvoiceDocument, logo: bytes | None = None) -> bytes
     if doc.show_gst:
         totals.append([_p("Total GST 15%"), _p(doc.gst_total, _RIGHT)])
     total_row = len(totals)
-    totals.append([_p("Total", _BOLD), _p(doc.total, ParagraphStyle("tr", parent=_RIGHT, fontName=_BOLD_FONT))])
+    if not doc.is_credit:
+        totals.append([_p("Total", _BOLD), _p(doc.total, ParagraphStyle("tr", parent=_RIGHT, fontName=_BOLD_FONT))])
     if doc.amount_paid:
         totals.append([_p("Less amount paid"), _p(doc.amount_paid, _RIGHT)])
-    totals.append([_p("Amount due"), _p(money_with_symbol(doc.amount_due, doc.currency), _DUE)])
+    totals.append([_p(doc.closing_label), _p(money_with_symbol(doc.amount_due, doc.currency), _DUE)])
     sums = Table(totals, colWidths=[width * 0.22, width * 0.18], hAlign="RIGHT")
     sums.setStyle(
         TableStyle(

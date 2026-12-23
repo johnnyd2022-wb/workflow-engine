@@ -45,13 +45,15 @@ class StockLocation(TenantScoped, Base):
         ForeignKeyConstraint(
             ["org_id", "site_id"], ["sites.org_id", "sites.id"], name="fk_stock_locations_org_site", ondelete="RESTRICT"
         ),
-        # One place of each system kind per organisation; a system place never counts as licensed.
+        # One place of each system kind per site; a system place never counts as licensed.
         Index(
-            "uq_stock_locations_org_system_kind",
+            "uq_stock_locations_site_system_kind",
             "org_id",
+            "site_id",
             "system_kind",
             unique=True,
             postgresql_where=text("system_kind IS NOT NULL"),
+            postgresql_nulls_not_distinct=True,
         ),
         CheckConstraint(
             "system_kind IS NULL OR (system_kind IN ('stocktake_removed', 'stocktake_loss') "

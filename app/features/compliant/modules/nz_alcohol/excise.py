@@ -28,7 +28,8 @@ for the product's tariff item, else the built-in Customs guide for its product t
 
 A lodged period is locked as a snapshot. A removal recorded after that (a late invoice,
 a correction) is carried into the next open period as an adjustment naming the period it
-belongs to, so a lodged entry is never silently rewritten.
+belongs to, so a lodged entry is never silently rewritten. Each is carried once, told apart by
+the id of its own record (``_still_owed``): two removals can share everything else.
 
 **Several sites (GL-P07 A5).** Once a business works at more than one site, each CCA licence
 lodges its own entry. A removal belongs to the licence that covered the stock's place on the
@@ -128,6 +129,7 @@ class Removal:
     transfer: dict | None = None  # for "cca_transfer": destination and register status
     frozen_basis: dict | None = None  # immutable tasting removal facts
     received_at: dict | None = None  # customer return: the site/location it was received into (GL-P01b)
+    record: str | None = None  # the row that made it, as "kind:id": what tells two alike removals apart
 
 
 def _licensed(item: InventoryItem, locations: dict) -> bool:
@@ -222,6 +224,7 @@ def _site_transfer_removals(session: Session, org_id: UUID, start: date, end: da
                 item=item,
                 quantity=Decimal(str(transfer.quantity)),
                 reference=f"Dispatched to {destination or 'another site'} ({transfer.consignment_reference})",
+                record=f"site_transfer:{transfer.id}",
             )
         )
     return out
@@ -381,6 +384,7 @@ def _removals(session: Session, org_id: UUID, start: date, end: date, licensed_o
                 reference=invoice.invoice_number or invoice.xero_invoice_id,
                 customer=contacts.get(invoice.contact_id),
                 transfer=transfer,
+                record=f"sale:{allocation.id}",
             )
         )
 
@@ -418,6 +422,7 @@ def _removals(session: Session, org_id: UUID, start: date, end: date, licensed_o
                 item=item,
                 quantity=Decimal(str(t.quantity)),
                 reference=f"Moved to {dest.name}" if dest else "Moved to the licensed area",
+                record=f"move:{t.id}",
             )
         )
     from app.features.tastings.services.excise_adapter import legacy_removals
@@ -546,6 +551,7 @@ def _contract_dispatches(
                     reference=f"{reference} dispatch",
                     customer=dispatch.destination_name,
                     transfer=transfer,
+                    record=f"contract_dispatch:{line.id}",
                 )
             )
     return out
@@ -650,6 +656,24 @@ def compute_lines(session: Session, org_id: UUID, removals: list[Removal], rate_
     return _period_lines(session, removals, rate_date, profiles, rates)
 
 
+def _setup_problem(item: InventoryItem, profiles: ProductProfiles, profile, litres, abv) -> dict | None:
+    """Why this stock's alcohol can't be worked out, or None when it can."""
+    if profile is not None and litres is not None and abv is not None:
+        return None
+    output_id = profiles.setup_output_id(item.source_output_id)
+    return {
+        "product": profiles.label(profile, item.source_output_id, _base_name(item.name)),
+        "reason": (
+            "Not set up as an excise product"
+            if profile is None
+            else ("Pack volume missing" if litres is None else "No ABV recorded for this batch or product")
+        ),
+        # Ids for the Settings link, never shown: which product row to open.
+        "profile_id": str(profile.id) if profile is not None else None,
+        "output_id": str(output_id) if output_id is not None else None,
+    }
+
+
 def _period_lines(
     session: Session, removals: list[Removal], rate_date: date, profiles: ProductProfiles, rates: list[ExciseRate]
 ) -> dict:
@@ -695,26 +719,10 @@ def _period_lines(
                 }
             )
             continue
-        if profile is None or litres is None or abv is None:
-            reason = (
-                "Not set up as an excise product"
-                if profile is None
-                else ("Pack volume missing" if litres is None else "No ABV recorded for this batch or product")
-            )
-            output_id = profiles.setup_output_id(r.item.source_output_id)
-            key = (profiles.key(profile, output_id, product), reason)
-            entry = problems.setdefault(
-                key,
-                {
-                    "product": product,
-                    "reason": reason,
-                    "removals": 0,
-                    # Ids for the Settings link, never shown: which product row to open.
-                    "profile_id": str(profile.id) if profile is not None else None,
-                    "output_id": str(output_id) if output_id is not None else None,
-                },
-            )
-            entry["removals"] += 1
+        problem = _setup_problem(r.item, profiles, profile, litres, abv)
+        if problem is not None:
+            key = (profiles.key(profile, as_uuid(problem["output_id"]), product), problem["reason"])
+            problems.setdefault(key, {**problem, "removals": 0})["removals"] += 1
             continue
         lal = litres * abv / 100
         tariff = tariff_item_for(profile, abv) or "—"
@@ -747,6 +755,7 @@ def _period_lines(
         line["removals"].append(
             {
                 "kind": r.kind,
+                "record": r.record,
                 "item_id": str(r.item.id),
                 "date": r.occurred_on.isoformat(),
                 "reference": r.reference,
@@ -965,8 +974,32 @@ def measure_many(
     return result
 
 
-def lodged_between(session: Session, org_id: UUID, start: date | None, end: date) -> list[dict]:
-    """LAL by output in lodged entries starting in [start, end), including carried adjustments."""
+def _facts_at_site(session: Session, org_id: UUID, facts: list[tuple], site_id: UUID) -> list[tuple]:
+    """The part of each lodged fact that left this site, by the lots it names. One that names no lot
+    was lodged before entries kept them, so its site isn't known and it is left out."""
+    named = {item_id for _, _, ids in facts for item_id in ids if item_id}
+    here = {
+        item_id
+        for (item_id,) in session.query(InventoryItem.id).filter(
+            InventoryItem.org_id == org_id, InventoryItem.id.in_(named), InventoryItem.site_id == site_id
+        )
+    }
+    out = []
+    for fact, output_id, ids in facts:
+        if ids and ids <= here:
+            out.append((fact, output_id, ids))
+        elif ids & here:
+            rows = [r for r in fact["removals"] if as_uuid(r.get("item_id")) in here]
+            lal = sum((Decimal(str(r["lal"])) for r in rows), Decimal("0"))
+            out.append(({**fact, "lal": _s(lal)}, output_id, ids & here))
+    return out
+
+
+def lodged_between(
+    session: Session, org_id: UUID, start: date | None, end: date, site_id: UUID | None = None
+) -> list[dict]:
+    """LAL by output in lodged entries starting in [start, end), including carried adjustments.
+    With ``site_id``, only what left that site: one licence's entry can cover several."""
     query = session.query(ExciseLodgement).filter(ExciseLodgement.org_id == org_id, ExciseLodgement.period_start < end)
     if start is not None:
         query = query.filter(ExciseLodgement.period_start >= start)
@@ -978,6 +1011,9 @@ def lodged_between(session: Session, org_id: UUID, start: date | None, end: date
                 continue
             item_ids = {as_uuid(removal.get("item_id")) for removal in fact.get("removals", [fact])}
             facts.append((fact, as_uuid(fact.get("output_id")), item_ids))
+
+    if site_id is not None and facts:
+        facts = _facts_at_site(session, org_id, facts, site_id)
 
     # A pre-identity snapshot can be tied back through its recorded lots when they all agree.
     old_item_ids = {item_id for _, output_id, ids in facts if output_id is None for item_id in ids if item_id}
@@ -1113,9 +1149,7 @@ def draft(
     add_frozen_adjustments(current, adjustments)
     for adjustment in adjustments:
         if adjustment.get("unresolved"):
-            current["problems"].append(
-                {"product": adjustment["product"], "reason": adjustment["reason"], "removals": 1}
-            )
+            _add_late_problem(current["problems"], adjustment)
             current["entry"]["complete"] = False
     if licence_id is not None:
         unassigned = unassigned_tastings(session, org_id, start, end)
@@ -1124,6 +1158,58 @@ def draft(
             if current.get("entry"):
                 current["entry"]["complete"] = False
     return {**base, **current, "status": "draft", "adjustments": adjustments}
+
+
+def _add_late_problem(problems: list[dict], adjustment: dict) -> None:
+    """A late removal that can't be worked out stops the entry, on one line with others needing the same setup."""
+    if "profile_id" not in adjustment:  # a tasting: its own recorded reason
+        problems.append({"product": adjustment["product"], "reason": adjustment["reason"], "removals": 1})
+        return
+    problem = {k: adjustment[k] for k in ("product", "reason", "profile_id", "output_id")}
+    same = next((p for p in problems if all(p.get(k) == v for k, v in problem.items())), None)
+    if same is None:
+        problems.append({**problem, "removals": 1})
+    else:
+        same["removals"] += 1
+
+
+def _alike(adjustment: dict) -> tuple:
+    """What two different removals can share: a product or lot line on the same invoice or docket, day and amount."""
+    return adjustment["belongs_to"], adjustment["reference"], adjustment["date"], adjustment["quantity"]
+
+
+def _still_owed(late: list[dict], carried: list[dict]) -> list[dict]:
+    """The late removals no lodged entry has carried yet. Each carried one accounts for one removal, never more.
+
+    It is matched by its record's id. Two kinds of carried removal can't be: one from an entry lodged before entries
+    kept that id, and one whose record has since been replaced (editing an invoice puts the line's stock back and
+    takes it again, in new records). Those account for one removal alike in period, reference, day and amount: of the
+    same lot if there is one, else the same product. Only an entry too old to name either may account for any.
+    """
+    owed = list(late)
+    present = {a["record"] for a in late if a["record"]}
+    unmatched = []
+    for c in carried:
+        same = next(
+            (a for a in owed if c.get("record") and a["record"] == c["record"] and _alike(a) == _alike(c)), None
+        )
+        if same is not None:
+            owed.remove(same)
+        elif c.get("record") not in present:
+            unmatched.append(c)
+    # Every same-lot match first, so a looser one can't take the removal another carried one names exactly.
+    for same in (
+        lambda c, a: c.get("item_id") and c["item_id"] == a.get("item_id"),
+        lambda c, a: c.get("output_id") and c["output_id"] == a.get("output_id"),
+        lambda c, a: not (c.get("item_id") or c.get("output_id")) and c.get("product") == a["product"],
+        lambda c, a: not (c.get("item_id") or c.get("output_id")),
+    ):
+        for c in list(unmatched):
+            found = next((a for a in owed if _alike(a) == _alike(c) and same(c, a)), None)
+            if found is not None:
+                owed.remove(found)
+                unmatched.remove(c)
+    return owed
 
 
 def _late_adjustments(session: Session, org_id: UUID, before: date, licence_id: UUID | None = None) -> list[dict]:
@@ -1135,11 +1221,13 @@ def _late_adjustments(session: Session, org_id: UUID, before: date, licence_id: 
         .filter(ExciseLodgement.org_id == org_id, ExciseLodgement.period_start < before, same_licence)
         .all()
     )
-    carried = set()
-    for later in session.query(ExciseLodgement).filter(ExciseLodgement.org_id == org_id, same_licence).all():
-        for adj in (later.snapshot or {}).get("adjustments", []):
-            carried.add((adj["belongs_to"], adj["reference"], adj["date"], adj["quantity"]))
+    carried = [
+        adj
+        for later in session.query(ExciseLodgement).filter(ExciseLodgement.org_id == org_id, same_licence).all()
+        for adj in (later.snapshot or {}).get("adjustments", [])
+    ]
     out = []
+    profiles = ProductProfiles(session, org_id) if lodgements else None
     for lodgement in lodgements:
         cutoff = lodgement.created_at
         removals = [
@@ -1158,35 +1246,51 @@ def _late_adjustments(session: Session, org_id: UUID, before: date, licence_id: 
         frozen_by_reference = {r.reference: r.frozen_basis for r in removals if r.frozen_basis}
         for removal in removals:
             if removal.frozen_basis and removal.frozen_basis.get("problems"):
-                key = (
-                    lodgement.period_start.isoformat(),
-                    removal.reference,
-                    removal.occurred_on.isoformat(),
-                    _s(removal.quantity),
+                out.append(
+                    {
+                        "belongs_to": lodgement.period_start.isoformat(),
+                        "belongs_to_label": period_label(
+                            lodgement.period_start, lodgement.period_end + timedelta(days=1)
+                        ),
+                        "product": removal.frozen_basis["product"],
+                        "record": removal.record,
+                        "tariff_item": removal.frozen_basis.get("tariff_item"),
+                        "reference": removal.reference,
+                        "date": removal.occurred_on.isoformat(),
+                        "quantity": _s(removal.quantity),
+                        "lal": None,
+                        "kind": "tasting",
+                        "unresolved": True,
+                        "reason": "; ".join(removal.frozen_basis["problems"]),
+                    }
                 )
-                if key not in carried:
+            elif removal.frozen_basis is None:
+                profile = profiles.for_item(removal.item)
+                litres = _litres(removal.quantity, removal.item.unit, profile)
+                problem = _setup_problem(
+                    removal.item, profiles, profile, litres, _lot_abv(session, removal.item, profile)
+                )
+                if problem is not None:
                     out.append(
                         {
-                            "belongs_to": key[0],
+                            "belongs_to": lodgement.period_start.isoformat(),
                             "belongs_to_label": period_label(
                                 lodgement.period_start, lodgement.period_end + timedelta(days=1)
                             ),
-                            "product": removal.frozen_basis["product"],
-                            "tariff_item": removal.frozen_basis.get("tariff_item"),
-                            "reference": key[1],
-                            "date": key[2],
-                            "quantity": key[3],
+                            **problem,
+                            "item_id": str(removal.item.id),
+                            "record": removal.record,
+                            "tariff_item": None,
+                            "reference": removal.reference,
+                            "date": removal.occurred_on.isoformat(),
+                            "quantity": _s(removal.quantity),
                             "lal": None,
-                            "kind": "tasting",
+                            "kind": removal.kind,
                             "unresolved": True,
-                            "reason": "; ".join(removal.frozen_basis["problems"]),
                         }
                     )
         for line in computed["lines"]:
             for removal in line["removals"]:
-                key = (lodgement.period_start.isoformat(), removal["reference"], removal["date"], removal["quantity"])
-                if key in carried:
-                    continue
                 out.append(
                     {
                         "belongs_to": lodgement.period_start.isoformat(),
@@ -1196,6 +1300,7 @@ def _late_adjustments(session: Session, org_id: UUID, before: date, licence_id: 
                         "product": line["product"],
                         "output_id": line.get("output_id"),
                         "item_id": removal.get("item_id"),
+                        "record": removal["record"],
                         "tariff_item": line["tariff_item"],
                         **{k: removal[k] for k in ("reference", "date", "quantity", "lal", "kind")},
                         **(
@@ -1209,7 +1314,18 @@ def _late_adjustments(session: Session, org_id: UUID, before: date, licence_id: 
                         ),
                     }
                 )
-    return out
+    # An entry can name a carried removal's lot but not its product: the lot's own product, by id, then.
+    lots = {as_uuid(c.get("item_id")) for c in carried if c.get("item_id") and not c.get("output_id")} if out else set()
+    if lots:
+        products = {
+            str(lot): str(output)
+            for lot, source in session.query(InventoryItem.id, InventoryItem.source_output_id).filter(
+                InventoryItem.org_id == org_id, InventoryItem.id.in_(lots)
+            )
+            if (output := profiles.setup_output_id(source))
+        }
+        carried = [c if c.get("output_id") else {**c, "output_id": products.get(c.get("item_id"))} for c in carried]
+    return _still_owed(out, carried)
 
 
 def lodge(
@@ -1329,7 +1445,7 @@ def _finished_estimates(
     counted: set[tuple] = set()
 
     def first_time(adjustment: dict, licence: str | None) -> bool:
-        key = (licence, adjustment["belongs_to"], adjustment["reference"], adjustment["date"], adjustment["quantity"])
+        key = (licence, adjustment["belongs_to"], adjustment["record"])
         if key in counted:
             return False
         counted.add(key)

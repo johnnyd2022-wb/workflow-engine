@@ -16,7 +16,12 @@ class ReturnDecisionConflictError(ValueError):
 
 
 def pending(session: Session, org_id: UUID, *, page: int = 1, page_size: int = 25) -> dict:
-    rows, total = XeroCreditNoteRepository(session).pending_returns(org_id, page=page, page_size=page_size)
+    from app.features.crm.services.sales_returns import returned_on_copies
+
+    on_copies = returned_on_copies(session, org_id)
+    rows, total = XeroCreditNoteRepository(session).pending_returns(
+        org_id, page=page, page_size=page_size, on_copies=on_copies
+    )
     # GL-P01b: how much of each line has already come back (one query for the page).
     from sqlalchemy import func
 
@@ -68,7 +73,7 @@ def pending(session: Session, org_id: UUID, *, page: int = 1, page_size: int = 2
                 "units": format(units.normalize(), "f"),
                 "line_amount": str(line.line_amount) if line.line_amount is not None else None,
                 "product_name": mapping.biz_e_product_name,
-                "returned": str(returned.get(line.id) or 0),
+                "returned": str((returned.get(line.id) or 0) + on_copies.get(line.id, 0)),
                 "needs_customer": choices_for[note.id] is not None,
                 "customer_choices": choices_for[note.id] or [],
             }

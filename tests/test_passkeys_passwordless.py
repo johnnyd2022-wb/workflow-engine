@@ -22,6 +22,7 @@ from flask import Response
 from app.core.db.models.organisation import Organisation, OrganisationStatus
 from app.core.db.models.user import User
 from app.core.security.tenant_scope import unscoped
+from app.features.account_closure.models import OrgClosure
 from app.features.passkeys.models.login_challenge import WebAuthnLoginChallenge
 from tests.passkey_authenticator import SoftAuthenticator, b64url, unb64url
 from tests.test_passkeys import (
@@ -439,6 +440,40 @@ def test_pl7_an_account_that_cannot_sign_in_is_refused(world, db, state):
     # Refusing an account that can't sign in isn't a failed attempt on it (PL7).
     assert user_row(db, world, "alice").failed_login_attempts == 0
     assert audit(db, world, "alice", "login_failure") == []
+
+
+@pytest.mark.parametrize(("who", "days", "allowed"), [("admin", 30, True), ("admin", -1, False), ("alice", 30, False)])
+def test_a_passkey_lets_only_an_admin_into_a_closing_account(world, db, who, days, allowed):
+    """ACCOUNT-CLOSE-REOPEN-GAPS: the same rule as the password and Google, until the grace period ends."""
+    auth = with_discoverable_passkey(world, who)
+    now = datetime.now(UTC)
+    org_id = world["orgs"]["a"]
+    with unscoped():
+        db.query(Organisation).filter(Organisation.id == org_id).update({"status": OrganisationStatus.CLOSING})
+        closure = OrgClosure(
+            org_id=org_id,
+            status="closing",
+            closed_by_user_id=world["users"]["admin"]["id"],
+            closed_at=now,
+            grace_until=now + timedelta(days=days),
+        )
+        db.add(closure)
+        db.commit()
+    try:
+        c = world["client"]()
+        resp = verify(c, auth.get(options(c)))
+        if allowed:
+            assert resp.status_code == 200, resp.get_json()
+            assert c.get("/account/closed").status_code == 200
+            assert c.get("/api/core/processes").status_code == 403
+        else:
+            assert_rejected(resp, c)
+            assert resp.get_json()["error"] == GENERIC
+    finally:
+        db.rollback()
+        with unscoped():
+            db.query(OrgClosure).filter(OrgClosure.org_id == org_id).delete(synchronize_session=False)
+            db.commit()
 
 
 # --- PL8 lockout -------------------------------------------------------------------------------------------

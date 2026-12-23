@@ -39,6 +39,7 @@ CORE_PAGES = [
 CRM_PAGES = [
     "/crm",
     "/crm/customers",
+    "/crm/invoices",
     "/crm/tasks",
     "/crm/analytics",
     "/crm/configuration",

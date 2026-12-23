@@ -56,7 +56,16 @@ def test_scope_is_immutable_and_transfer_requires_both_ends():
 def test_endpoint_registry_covers_live_methods_and_new_routes_deny(flask_app):
     live = {(r.endpoint, m) for r in flask_app.url_map.iter_rules() for m in r.methods - {"HEAD", "OPTIONS"}}
     assert not live - set(ENDPOINT_COVERAGE)
-    assert set(ENDPOINT_COVERAGE.values()) == {"blocked"}
+    # Every endpoint open to someone limited to some sites, by name: opening another is a reviewed change here,
+    # with its own test in test_staff_site_stock.py that it answers for the person's own sites alone.
+    assert set(ENDPOINT_COVERAGE.values()) == {"blocked", "scoped"}
+    assert {key for key, value in ENDPOINT_COVERAGE.items() if value == "scoped"} == {
+        ("auth.get_current_user", "GET"),
+        ("core.inventory_view", "GET"),
+        ("core.list_inventory", "GET"),
+        ("serve_ui_shared", "GET"),  # the app's own scripts and styles, no organisation's data
+        ("sites.site_choices", "GET"),
+    }
     assert coverage_for("core.new_export", "GET") == "unclassified"
     assert coverage_for("core.get_inventory", "HEAD") == coverage_for("core.get_inventory", "GET")
     assert coverage_for("compliant.compliant_cca_movements.get_period_review", "GET") == "blocked"

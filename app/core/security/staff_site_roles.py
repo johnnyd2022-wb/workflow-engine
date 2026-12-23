@@ -14,6 +14,11 @@ from app.core.security.people import PeopleError
 SELECTED_SITE_ROLES_ACTIVE = False
 
 
+def role_assignable(role) -> bool:
+    """Whether an admin can give this custom role to someone: a selected-sites role waits for the gate."""
+    return getattr(role, "site_access_mode", "all") == "all" or SELECTED_SITE_ROLES_ACTIVE
+
+
 def lock_role_administration(db, org_id):
     """Serialize role/grant/assignment changes in the organisation.
 

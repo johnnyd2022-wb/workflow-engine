@@ -20,6 +20,11 @@ three with the same `UI_SHOTS_HOME`.
 | Demo · Kōwhai Distillery (new) | An admin, the Compliance (NZ Alcohol) plan, nothing else | "How fast do I get value?" |
 | Demo · Harbour Spirits (established) | Months of history: stock with suppliers and expiries, gin and limoncello batches traced to Xero sales, excise periods (two lodged, a backlog), a sale to a duty free shop, NP3 evidence, licences, contract orders, tasks | Specific questions |
 
+On a deployed test site, staff set up and reset the same two businesses from the admin site's **Demo**
+page instead (`app/admin_site/demo.py`). It is off until `[admin_site] demo_reset = on` (or
+`ADMIN_DEMO_RESET=on`), and never available in production. A reset builds the replacement first, then
+deletes the old one, and only ever deletes an organisation recorded in `demo_organisations`.
+
 The data is synthetic, built from the screenshot harness's seeds (`scripts/ui_shots.py`).
 Whistlebird's own replay (`scripts/replay_whistlebird.sh`) has real customers and suppliers, so
 it is not used in front of prospects.

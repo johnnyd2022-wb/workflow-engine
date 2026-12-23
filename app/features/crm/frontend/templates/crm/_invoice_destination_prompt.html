@@ -1,0 +1,14 @@
+{#- Xero was just connected: where do new invoices go now? (founder decision, 2026-12-22.) Shown until it is
+    answered, to people who manage Sales. Include it where xero_connected; needs js/invoice-sheet.js. -#}
+<section class="iv-prompt" x-data="crmInvoiceDestinationPrompt()" x-show="show" x-cloak aria-labelledby="iv-prompt-title" data-invoice-destination-prompt>
+  <div>
+    <h2 id="iv-prompt-title">Xero is connected. Where should new invoices go?</h2>
+    <p>Invoices you’ve already made stay where they are. You can change this in Sales settings.</p>
+    <p class="iv-problem" role="alert" x-show="error" x-text="error"></p>
+  </div>
+  <div class="iv-row">
+    <button type="button" class="workspace-button workspace-button--primary" :disabled="saving" @click="choose('xero')">Xero</button>
+    <button type="button" class="workspace-button" :disabled="saving" @click="choose('bize')">Biz-E</button>
+    <button type="button" class="workspace-button" :disabled="saving" @click="choose('ask')">Ask each time</button>
+  </div>
+</section>

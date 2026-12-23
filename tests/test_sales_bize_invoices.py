@@ -9,18 +9,19 @@ from __future__ import annotations
 
 import importlib
 import threading
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.exc import IntegrityError
 
-from app.core.db import db_session
+from app.core.db import db_session, engine
 from app.core.db.models.entity_event import EntityEvent
 from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.inventory_movement import InventoryMovement
@@ -202,6 +203,55 @@ def test_ac1_ac2_a_biz_e_invoice_is_drafted_edited_approved_and_takes_the_oldest
     }
     assert {"crm_invoice.created", "crm_invoice.updated", "crm_invoice.approved"} <= events
     assert xero_calls == []
+
+
+def test_a_save_and_a_read_give_the_same_moment_where_the_database_is_on_nz_time(db, shop):
+    """The page compares ``updated_at`` as text. Production's database runs in NZ time: a row just saved
+    held UTC and the same row read back held NZ time, so the first Approve after Save said it had changed."""
+
+    def nz_time(connection):
+        connection.exec_driver_sql("SET LOCAL TIME ZONE 'Pacific/Auckland'")
+
+    event.listen(engine, "begin", nz_time)
+    try:
+        draft = _draft(shop, lines=[_line(shop, quantity=1)])
+        url = f"/api/crm/invoices/{draft['id']}"
+        read = shop.client.get(url).get_json()["invoice"]["updated_at"]
+        assert draft["updated_at"] == read
+        saved = shop.client.patch(url, json={"line_items": [_line(shop, quantity=2)]}).get_json()["invoice"]
+        assert saved["updated_at"] == shop.client.get(url).get_json()["invoice"]["updated_at"] != read
+        moment = datetime.fromisoformat(saved["updated_at"])
+        assert moment.utcoffset() == timedelta(0)
+
+        def approve(at):
+            shown = {"updated_at": at.isoformat(), "gst_registered": True}
+            return shop.client.post(f"{url}/approve", json={"shown": shown}).status_code
+
+        nz = moment.astimezone(ZoneInfo("Pacific/Auckland"))
+        assert approve(nz + timedelta(microseconds=1)) == 409, "another moment, however close"
+        assert approve(nz) == 200, "a page opened before this sends NZ time"
+    finally:
+        event.remove(engine, "begin", nz_time)
+
+
+def test_approving_is_refused_when_what_was_shown_has_changed(db, shop):
+    """The question was built from the draft as it was; under the lock it must still be that draft."""
+    draft = _draft(shop, lines=[_line(shop, quantity=1)])
+    url = f"/api/crm/invoices/{draft['id']}"
+    now = shop.client.get(url).get_json()["invoice"]
+    seen = {"updated_at": now["updated_at"], "gst_registered": True}
+    assert shop.client.patch(url, json={"line_items": [_line(shop, quantity=3)]}).status_code == 200
+    refused = shop.client.post(f"{url}/approve", json={"shown": seen})
+    assert refused.status_code == 409 and "changed while you were looking" in refused.get_json()["error"]
+
+    current = {**seen, "updated_at": shop.client.get(url).get_json()["invoice"]["updated_at"]}
+    assert shop.client.post(f"{url}/approve", json={"shown": {**current, "gst_registered": False}}).status_code == 409
+    assert shop.client.post(f"{url}/approve", json={"shown": {"total": 1}}).status_code == 400
+    assert _stock(db, shop) == [D("5"), D("20")], "nothing was approved"
+    approved = shop.client.post(f"{url}/approve", json={"shown": current})
+    assert approved.status_code == 200, approved.get_json()
+    assert approved.get_json()["invoice"]["invoice_number"] == "BZ-0001"
+    assert _stock(db, shop) == [D("2"), D("20")]
 
 
 def test_ac7_gst_is_per_line_exclusive_and_none_when_not_registered(db, shop):

@@ -60,6 +60,10 @@ html[data-spa-theme="dark"] .planner-due[data-state="overdue"] { color: #fca5a5;
 #page-content .planner-source { display: inline-block; margin-right: 8px; padding: 0 7px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 18px; vertical-align: 1px; background: var(--ui-surface-subtle); color: var(--ui-text-muted); border: 1px solid var(--ui-border); }
 #page-content .planner-source[data-source="contract"] { background: #eef4ff; border-color: #c7d7fe; color: #3538cd; }
 #page-content .planner-source[data-source="forecast"] { background: #ecfdf3; border-color: #abefc6; color: #067647; }
+#page-content .planner-source[data-source="sale"] { background: #fff7e6; border-color: #f0d9a8; color: #8a5a00; }
+#page-content .planner-source[data-source="input"] { background: #f4f3ff; border-color: #d9d6fe; color: #5925dc; }
+html[data-spa-theme="dark"] #page-content .planner-source[data-source="input"] { background: #2a2350; border-color: #4a3f86; color: #d9d6fe; }
+html[data-spa-theme="dark"] #page-content .planner-source[data-source="sale"] { background: #33280f; border-color: #6b5320; color: #f4c97a; }
 html[data-spa-theme="dark"] #page-content .planner-source[data-source="contract"] { background: #1e2a4a; border-color: #34437a; color: #c7d7fe; }
 html[data-spa-theme="dark"] #page-content .planner-source[data-source="forecast"] { background: #0f2e22; border-color: #1f5c43; color: #abefc6; }
 #page-content .planner-row__note { margin: 4px 0 0; font-size: 13px; color: #b54708; overflow-wrap: anywhere; }

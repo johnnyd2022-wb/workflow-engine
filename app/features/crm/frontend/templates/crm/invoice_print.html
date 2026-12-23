@@ -10,10 +10,10 @@
 </head>
 <body class="ip-body">
   {# Not printed: how to get back, print, or download the same document as a PDF. #}
-  <nav class="ip-toolbar" aria-label="Invoice actions">
+  <nav class="ip-toolbar" aria-label="{{ doc.title }} actions">
     <a class="ip-button ip-button--quiet" href="{{ back_url }}">Back to customer</a>
     <span class="ip-toolbar__spacer"></span>
-    <a class="ip-button" href="/api/crm/invoices/{{ invoice_id }}/pdf" data-download-pdf>Download PDF</a>
+    <a class="ip-button" href="{{ pdf_url }}" data-download-pdf>Download PDF</a>
     <button type="button" class="ip-button ip-button--primary" data-print-invoice>Print</button>
   </nav>
 
@@ -30,7 +30,7 @@
 
     <section class="ip-parties">
       <div class="ip-bill-to" data-bill-to>
-        <h2>Bill to</h2>
+        <h2>{{ doc.customer_heading }}</h2>
         <p>{{ doc.customer_name }}{% for line in doc.customer_address %}<br>{{ line }}{% endfor %}</p>
         {% if doc.customer_email or doc.customer_phone %}
         <p>{% if doc.customer_email %}{{ doc.customer_email }}{% endif %}{% if doc.customer_email and doc.customer_phone %}<br>{% endif %}{% if doc.customer_phone %}{{ doc.customer_phone }}{% endif %}</p>
@@ -49,11 +49,8 @@
     </section>
 
     <dl class="ip-facts">
-      <div><dt>Amount due</dt><dd>{{ money(doc.amount_due, doc.currency) }}</dd></div>
-      <div><dt>Issue date</dt><dd>{{ doc.issue_date }}</dd></div>
-      <div><dt>Due date</dt><dd>{{ doc.due_date or "—" }}</dd></div>
-      <div><dt>Invoice number</dt><dd data-invoice-number>{{ doc.number or "Draft" }}</dd></div>
-      {% if doc.reference %}<div><dt>Reference</dt><dd>{{ doc.reference }}</dd></div>{% endif %}
+      {% for label, value in doc.facts %}<div><dt>{{ label }}</dt><dd{% if label == doc.number_label %} data-invoice-number{% endif %}>{{ value }}</dd></div>
+      {% endfor %}
     </dl>
 
     <table class="ip-lines">
@@ -89,9 +86,9 @@
       <table class="ip-totals" data-totals>
         <tr><th scope="row">Subtotal</th><td>{{ doc.subtotal }}</td></tr>
         {% if doc.show_gst %}<tr><th scope="row">Total GST 15%</th><td>{{ doc.gst_total }}</td></tr>{% endif %}
-        <tr class="ip-totals__total"><th scope="row">Total</th><td>{{ doc.total }}</td></tr>
+        {% if not doc.is_credit %}<tr class="ip-totals__total"><th scope="row">Total</th><td>{{ doc.total }}</td></tr>{% endif %}
         {% if doc.amount_paid %}<tr><th scope="row">Less amount paid</th><td>{{ doc.amount_paid }}</td></tr>{% endif %}
-        <tr class="ip-totals__due"><th scope="row">Amount due</th><td>{{ money(doc.amount_due, doc.currency) }}</td></tr>
+        <tr class="ip-totals__due"><th scope="row">{{ doc.closing_label }}</th><td>{{ money(doc.amount_due, doc.currency) }}</td></tr>
       </table>
     </div>
 

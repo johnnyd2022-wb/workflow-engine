@@ -28,6 +28,15 @@ Counted more than expected:
 - under_recorded: added back (production was under-recorded).
 - unexplained_gain: added back and flagged for review.
 
+With several sites on, a write-off (removed_unrecorded, unexplained_loss) needs no dispatch and
+receipt, since nothing travels. It goes to the site's own system place, is dated the day of the
+count unless a date is given, and that date must fall under the licence the stock was counted
+under, so the loss is on that licence's entry. Stock found in an unlicensed area has really
+moved, so that still needs a recorded dispatch.
+
+With several sites on, each stocktake counts one site: it only expects, resolves and finishes that
+site's stock, so two sites can count at once, and each has its own due date and reconciliation.
+
 Customs' published guidance doesn't cover surpluses; the plan records that their
 treatment should be confirmed with Customs. Bulk liquid can have a measurement tolerance
 (``stocktake_bulk_tolerance_percent``); counted goods never do.
@@ -49,7 +58,7 @@ from uuid import UUID
 
 from flask import Blueprint, Response, g, jsonify, render_template, request
 from pydantic import Field, StringConstraints
-from sqlalchemy import and_, func
+from sqlalchemy import and_, exists, func, or_
 from sqlalchemy.exc import IntegrityError
 
 from app.core.db import db_session
@@ -60,10 +69,13 @@ from app.core.db.models.inventory_movement import InventoryMovement, InventoryMo
 from app.core.db.models.inventory_wastage import InventoryWastage
 from app.core.db.models.organisation import Organisation
 from app.core.db.models.process import Process
+from app.core.db.models.site import Site
+from app.core.db.models.site_transfer import SiteStockTransfer
 from app.core.db.models.stock_location import STOCKTAKE_LOSS, STOCKTAKE_REMOVED, StockLocation
 from app.core.db.models.stocktake import Stocktake, StocktakeLine, StocktakeResolution
 from app.core.db.repositories.inventory_repo import InventoryRepository, linked_stock_lots, physical_stock_predicate
 from app.core.db.repositories.wastage_repo import WastageRepository
+from app.core.db.site_operations import resolve_site
 from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
 from app.core.security.permissions import requires_auth
 from app.core.services.product_identity import output_labels
@@ -71,6 +83,7 @@ from app.core.utils.inventory_quantity import coerce_stored_quantity
 from app.core.utils.log_action import log_action
 from app.core.utils.unit_conversion import is_count_unit, normalize_unit, whole_count_error
 from app.features.compliant.platform import stock_measures
+from app.features.compliant.platform.licensed_areas import licensed_map, register_decides, same_licence
 from app.features.inventory.inventory_payloads import OptionalId, PositiveQuantity, Quantity
 from app.features.inventory.stock_locations import MAIN_PLACE, place_labels
 from app.utils.request_validation import InvalidInputError, JsonInput, read_json
@@ -91,12 +104,14 @@ DEFAULT_BULK_TOLERANCE_PERCENT = Decimal("0.5")
 FREQUENCY_MONTHS = {"monthly": 1, "quarterly": 3, "six_monthly": 6, "annual": 12}
 _COUNTED_TYPES = (InventoryType.FINAL_PRODUCT.value, InventoryType.WORK_IN_PROGRESS.value)
 _MAIN = MAIN_PLACE
+MAIN_AREA = "Main area"  # stock at a site that isn't in a named area
 
 
 class StartStocktakeInput(JsonInput):
     counted_on: date | Literal[""] | None = None
     kind: Literal["scheduled", "customs_visit", ""] = "scheduled"
     location_id: OptionalId = None
+    site_id: OptionalId = None
 
 
 class CountStockInput(JsonInput):
@@ -141,11 +156,44 @@ def _locations(session, org_id: UUID) -> dict:
     return {loc.id: loc for loc in session.query(StockLocation).filter(StockLocation.org_id == org_id)}
 
 
-def _place(item: InventoryItem, locations: dict, labels: dict | None = None) -> tuple[str, bool]:
-    loc = locations.get(item.location_id)
-    if loc is None:
-        return _MAIN, True
-    return (labels or {}).get(loc.id, loc.name), bool(loc.inside_licensed_area)
+def _site_list(session, org_id: UUID) -> list[Site]:
+    """The organisation's sites, default first; empty while multiple sites are off."""
+    if not session.query(Organisation.multiple_sites_enabled).filter(Organisation.id == org_id).scalar():
+        return []
+    return session.query(Site).filter(Site.org_id == org_id).order_by(Site.is_default.desc(), Site.name).all()
+
+
+class _Places:
+    """What to call the place a lot is in, and whether it is inside the controlled area.
+
+    With sites on, a lot in no named area is in its site's main area, and the compliance module's
+    register (when it has one) decides what is inside on ``on``, not each area's own flag.
+    ``name_site`` puts the site first, for a list that mixes sites.
+    """
+
+    def __init__(self, session, org_id: UUID, sites: list[Site], on: date, *, name_site: bool = True):
+        self.locations = _locations(session, org_id)
+        self.labels = place_labels(session, org_id, self.locations)
+        self.sites = {site.id: site for site in sites}
+        self.name_site = name_site
+        areas = list(self.locations.values())
+        self.register = licensed_map(session, org_id, sites, areas, on) if sites else None
+
+    def inside(self, site_id, location_id) -> bool:
+        loc = self.locations.get(location_id)
+        if loc is not None and loc.system_kind:
+            return False
+        if self.register:
+            known = self.register["areas"] if loc else self.register["sites"]
+            return bool(known.get(str(loc.id if loc else site_id)))
+        return True if loc is None else bool(loc.inside_licensed_area)
+
+    def name(self, site_id, location_id) -> str:
+        loc, site = self.locations.get(location_id), self.sites.get(site_id)
+        if site is None:
+            return self.labels[loc.id] if loc else _MAIN
+        area = loc.name.strip() if loc else MAIN_AREA
+        return f"{site.name} · {area}" if self.name_site else area
 
 
 # --- stock position ------------------------------------------------------------------------
@@ -153,8 +201,8 @@ def _place(item: InventoryItem, locations: dict, labels: dict | None = None) -> 
 
 def stock_position(session, org_id: UUID, today: date) -> dict:
     """Finished goods and work in progress by place and batch, e.g. for a regulator's visit."""
-    locations = _locations(session, org_id)
-    labels = place_labels(session, org_id, locations)
+    sites = _site_list(session, org_id)
+    where = _Places(session, org_id, sites, today)
     items = (
         session.query(InventoryItem)
         .filter(
@@ -190,14 +238,15 @@ def stock_position(session, org_id: UUID, today: date) -> dict:
     measures = _measure(session, org_id, [(i, i.quantity) for i in items], today)
     places: dict = {}
     for item, m in zip(items, measures, strict=True):
-        name, inside = _place(item, locations, labels)
-        loc = locations.get(item.location_id)
+        loc = where.locations.get(item.location_id)
+        site = where.sites.get(item.site_id)
         place = places.setdefault(
-            str(item.location_id) if item.location_id else "main",
+            (site.id if site else None, item.location_id),
             {
                 "location_id": str(item.location_id) if item.location_id else None,
-                "name": name,
-                "inside_licensed_area": inside,
+                "site_id": str(site.id) if site else None,
+                "name": where.name(item.site_id, item.location_id),
+                "inside_licensed_area": where.inside(item.site_id, item.location_id),
                 # Stock that has gone (the stocktake's write-off places): not somewhere stock sits.
                 "system_place": bool(loc is not None and loc.system_kind),
                 "lots": [],
@@ -224,9 +273,15 @@ def stock_position(session, org_id: UUID, today: date) -> dict:
         )
         if m["measure"] is not None:
             place["total_measure"] += _d(m["measure"])
+    site_order = {str(site.id): n for n, site in enumerate(sites)}
     ordered = sorted(
         places.values(),
-        key=lambda p: (p["location_id"] is not None, not p["inside_licensed_area"], p["name"].lower()),
+        key=lambda p: (
+            site_order.get(p["site_id"], -1),
+            p["location_id"] is not None,
+            not p["inside_licensed_area"],
+            p["name"].lower(),
+        ),
     )
     for place in ordered:
         place["total_measure"] = _s(place["total_measure"])
@@ -290,21 +345,28 @@ def position_csv(position: dict) -> str:
 # --- counting and resolving ----------------------------------------------------------------
 
 
-def start_stocktake(session, org_id: UUID, counted_on: date, kind: str, location_id, user_id) -> Stocktake:
+def start_stocktake(
+    session, org_id: UUID, counted_on: date, kind: str, location_id, user_id, site_id=None
+) -> Stocktake:
+    """Start a count of everything on hand. With several sites on it counts one site, the default
+    one unless another is given, so each site is counted, resolved and finished on its own."""
     if kind not in ("scheduled", "customs_visit"):
         raise ValueError("kind must be scheduled or customs_visit")
+    site_id = resolve_site(session, org_id, site_id)
     query = session.query(InventoryItem).filter(
         InventoryItem.org_id == org_id,
         InventoryItem.inventory_type.in_(_COUNTED_TYPES),
         InventoryItem.quantity > 0,
         physical_stock_predicate(),
     )
+    if site_id is not None:
+        query = query.filter(InventoryItem.site_id == site_id)
     if location_id is not None:
         query = query.filter(InventoryItem.location_id == location_id)
     items = query.all()
     if not items:
         raise ValueError("There's no finished or in-progress stock to count here")
-    stocktake = Stocktake(org_id=org_id, counted_on=counted_on, kind=kind, created_by_user_id=user_id)
+    stocktake = Stocktake(org_id=org_id, site_id=site_id, counted_on=counted_on, kind=kind, created_by_user_id=user_id)
     session.add(stocktake)
     session.flush()
     session.add_all(
@@ -355,6 +417,9 @@ def record_count(session, line: StocktakeLine, counted, settings: dict | None = 
             StocktakeResolution.line_id == line.id, StocktakeResolution.reason == "investigating"
         ).delete(synchronize_session=False)
         line.investigate_until = None
+    session.query(StocktakeResolution).filter(
+        StocktakeResolution.org_id == line.org_id, StocktakeResolution.line_id == line.id
+    ).update({"before_recount": True}, synchronize_session=False)
     item = session.get(InventoryItem, line.inventory_item_id)
     line.expected_quantity = item.quantity
     line.counted_quantity = value
@@ -364,30 +429,41 @@ def record_count(session, line: StocktakeLine, counted, settings: dict | None = 
     session.flush()
 
 
-def _system_place(session, org_id: UUID, kind: str, label: str) -> StockLocation:
-    """The organisation's place of this system kind, made (outside the licensed area) if missing.
+def _system_place(session, org_id: UUID, site_id: UUID | None, kind: str, label: str) -> StockLocation:
+    """The site's place of this system kind (the organisation's, with no sites), made outside the
+    licensed area if missing.
 
     Found by kind, never by name: a person's place called the same is never used, and a renamed
-    system place is still the one. A new one takes a name no other place of the organisation has,
-    so it never collides with a person's place.
+    system place is still the one. A new one takes a name no person's place has, nor any place
+    at its site; the same kind at two sites is told apart by the site's name (``place_labels``).
     """
 
     def find():
         return (
             session.query(StockLocation)
-            .filter(StockLocation.org_id == org_id, StockLocation.system_kind == kind)
+            .filter(
+                StockLocation.org_id == org_id,
+                StockLocation.site_id.is_not_distinct_from(site_id),
+                StockLocation.system_kind == kind,
+            )
             .one_or_none()
         )
 
     loc = find()
     if loc is not None:
         return loc
-    taken = {n.strip().casefold() for (n,) in session.query(StockLocation.name).filter(StockLocation.org_id == org_id)}
+    taken = {
+        name.strip().casefold()
+        for name, place_site, system_kind in session.query(
+            StockLocation.name, StockLocation.site_id, StockLocation.system_kind
+        ).filter(StockLocation.org_id == org_id)
+        if system_kind is None or place_site == site_id
+    }
     name, n = label, 1
     while name.casefold() in taken:
         n += 1
         name = f"{label} (stocktake)" if n == 2 else f"{label} (stocktake {n - 1})"
-    loc = StockLocation(org_id=org_id, name=name, inside_licensed_area=False, system_kind=kind)
+    loc = StockLocation(org_id=org_id, site_id=site_id, name=name, inside_licensed_area=False, system_kind=kind)
     try:
         with session.begin_nested():
             session.add(loc)
@@ -467,17 +543,23 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
     # Acquire any new system places before stock locks and in the same order in every request.
     writeoff_reasons = {reason for reason, *_ in cleaned if reason in SYSTEM_PLACES}
     writeoff_places = {
-        reason: _system_place(session, org_id, *SYSTEM_PLACES[reason]) for reason in sorted(writeoff_reasons)
+        reason: _system_place(session, org_id, item.site_id, *SYSTEM_PLACES[reason])
+        for reason in sorted(writeoff_reasons)
     }
+    counted_on = session.get(Stocktake, line.stocktake_id).counted_on
+    by_register = bool(writeoff_reasons) and register_decides(session, org_id)
     repo = InventoryRepository(session)
     records = []
     investigating = False
     for reason, qty, occurred, loc_id, note in cleaned:
-        occurred = occurred or today
+        # Each licence has its own entry, so missing stock belongs to the one it was counted under.
+        occurred = occurred or (counted_on if by_register and reason in SYSTEM_PLACES else today)
         if occurred > today:
             raise ValueError("Dates can't be in the future")
         if loc_id is not None and (loc_id not in known or known[loc_id].system_kind):
             raise ValueError("Unknown place")
+        if loc_id is not None and item.site_id and known[loc_id].site_id not in (None, item.site_id):
+            raise ValueError("That place is at another site: moving stock between sites needs a dispatch and receipt")
         res = StocktakeResolution(
             org_id=org_id,
             line_id=line.id,
@@ -486,6 +568,7 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
             occurred_on=occurred,
             note=note,
             created_by_user_id=user_id,
+            stock_records=[],
         )
         if reason == "found_elsewhere":
             if loc_id is None:
@@ -495,9 +578,15 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
             _new, transfer = repo.move_lot(
                 org_id, item.id, qty, loc_id, occurred, note or "Found at stocktake", user_id, commit=False
             )
+            res.stock_records = [f"move:{transfer.id}"]
             res.location_id = loc_id
             res.dutiable = transfer.direction == "out"
         elif reason in ("removed_unrecorded", "unexplained_loss"):
+            if not same_licence(session, org_id, item.site_id, item.location_id, counted_on, occurred):
+                raise ValueError(
+                    "This place was under a different licence, or none, on that date. "
+                    f"Use a date under the licence it was counted under on {counted_on:%-d %b %Y}"
+                )
             place = writeoff_places[reason]
             _kind, label = SYSTEM_PLACES[reason]
             _new, transfer = repo.move_lot(
@@ -511,6 +600,7 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
                 commit=False,
                 stocktake_writeoff=True,
             )
+            res.stock_records = [f"move:{transfer.id}"]
             res.location_id = place.id
             res.dutiable = transfer.direction == "out"
             res.raise_with_customs = reason == "unexplained_loss"
@@ -539,6 +629,7 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
                     movement_metadata={"wastage_record_id": str(wastage.id), "stocktake_line_id": str(line.id)},
                 )
             )
+            res.stock_records = [f"wastage:{wastage.id}"]
             res.raise_with_customs = True  # claim remission
         elif reason == "investigating":
             investigating = True
@@ -550,11 +641,12 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
             if sum(_d(lot.quantity) for lot in sources) < qty:
                 raise ValueError("That place doesn't hold enough of this batch to have returned it")
             remaining = qty
+            moves = []
             for source in sources:
                 amount = min(remaining, _d(source.quantity))
                 if amount <= 0:
                     continue
-                repo.move_lot(
+                _new, transfer = repo.move_lot(
                     org_id,
                     source.id,
                     amount,
@@ -565,9 +657,11 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
                     commit=False,
                     stocktake_return=True,
                 )
+                moves.append(f"move:{transfer.id}")
                 remaining -= amount
                 if not remaining:
                     break
+            res.stock_records = moves
             res.location_id = loc_id
             res.raise_with_customs = True  # possible credit if duty was paid when it left
         else:  # removal_not_happened | under_recorded | unexplained_gain
@@ -592,9 +686,15 @@ def serialise(session, stocktake: Stocktake) -> dict:
         .order_by(InventoryItem.name.asc(), InventoryItem.supplier_batch_number.asc())
         .all()
     )
-    locations = _locations(session, stocktake.org_id)
-    labels = place_labels(session, stocktake.org_id, locations)
-    pickable = {loc_id: loc for loc_id, loc in locations.items() if not loc.system_kind}
+    sites = _site_list(session, stocktake.org_id)
+    where = _Places(session, stocktake.org_id, sites, stocktake.counted_on, name_site=stocktake.site_id is None)
+    locations, labels = where.locations, where.labels
+    # A count of one site only offers that site's places.
+    pickable = {
+        loc_id: loc
+        for loc_id, loc in locations.items()
+        if not loc.system_kind and stocktake.site_id in (None, loc.site_id)
+    }
     picker_labels = place_labels(session, stocktake.org_id, pickable, outside_suffix=" (outside)")
     resolutions: dict = {}
     line_ids = [ln.id for ln, _ in rows]
@@ -630,7 +730,6 @@ def serialise(session, stocktake: Stocktake) -> dict:
     )
     out_lines = []
     for (line, item), variance, m in zip(rows, variances, measures, strict=True):
-        place, inside = _place(item, locations, labels)
         counted = line.counted_quantity is not None
         out_lines.append(
             {
@@ -638,9 +737,9 @@ def serialise(session, stocktake: Stocktake) -> dict:
                 "item_id": str(item.id),
                 "name": item.name,
                 "batch": _batch(item),
-                "place": place,
+                "place": where.name(item.site_id, item.location_id),
                 "place_id": str(item.location_id) if item.location_id else None,
-                "inside_licensed_area": inside,
+                "inside_licensed_area": where.inside(item.site_id, item.location_id),
                 "unit": line.unit,
                 "whole_units": is_count_unit(line.unit),
                 "bulk": normalize_unit(line.unit) in ("l", "ml"),
@@ -661,6 +760,7 @@ def serialise(session, stocktake: Stocktake) -> dict:
         "id": str(stocktake.id),
         "counted_on": stocktake.counted_on.isoformat(),
         "kind": stocktake.kind,
+        **_site_of(stocktake, sites),
         "status": stocktake.status,
         "completed_at": stocktake.completed_at.isoformat() if stocktake.completed_at else None,
         "labels": stock_measures.labels(session, stocktake.org_id),
@@ -684,8 +784,24 @@ def serialise(session, stocktake: Stocktake) -> dict:
     }
 
 
-def last_completed(session, org_id: UUID, before: date | None = None) -> Stocktake | None:
+def _site_of(stocktake: Stocktake, sites: list[Site]) -> dict:
+    """The site a stocktake counted, by id and by name; both null for the whole business."""
+    name = next((site.name for site in sites if site.id == stocktake.site_id), None)
+    return {"site_id": str(stocktake.site_id) if stocktake.site_id else None, "site": name}
+
+
+def last_completed(session, org_id: UUID, before: date | None = None, site_id: UUID | None = None) -> Stocktake | None:
+    """The latest finished count. With ``site_id``, the latest that covered that site: its own, or
+    one of the whole business (from before sites were on) that counted stock there."""
     query = session.query(Stocktake).filter(Stocktake.org_id == org_id, Stocktake.status == "done")
+    if site_id is not None:
+        counted_there = exists().where(
+            StocktakeLine.stocktake_id == Stocktake.id,
+            InventoryItem.id == StocktakeLine.inventory_item_id,
+            InventoryItem.org_id == org_id,
+            InventoryItem.site_id == site_id,
+        )
+        query = query.filter(or_(Stocktake.site_id == site_id, and_(Stocktake.site_id.is_(None), counted_there)))
     if before is not None:
         query = query.filter(Stocktake.counted_on < before)
     return query.order_by(Stocktake.counted_on.desc(), Stocktake.completed_at.desc()).first()
@@ -701,10 +817,18 @@ def reconcile(session, org_id: UUID, stocktake: Stocktake) -> dict:
 
     When a module tracks regulated flows, the equation covers the controlled area only:
     stock at an outside place has already left (it was a removal when it moved there).
-    "Explained" is the part of the difference already resolved with a reason.
+    "Explained" is the part of the difference already resolved with a reason. What those reasons
+    wrote (a write-off, a wastage) is left out of removed and losses: this count's expected figure is
+    the one before them, and the previous count's opening figure already reflects its own.
+
+    A count of one site is reconciled on that site's stock alone. What it dispatched to other
+    sites has left it ("sent to sites"); what arrived is part of "produced and other in". A
+    dispatch the module already counts as a removal is only listed as that.
     """
-    previous = last_completed(session, org_id, before=stocktake.counted_on)
-    locations = _locations(session, org_id)
+    site_id = stocktake.site_id
+    previous = last_completed(session, org_id, before=stocktake.counted_on, site_id=site_id)
+    sites = _site_list(session, org_id)
+    where = _Places(session, org_id, sites, stocktake.counted_on)
     start = previous.counted_on + timedelta(days=1) if previous else None
     end = stocktake.counted_on + timedelta(days=1)
     table: dict = {}
@@ -719,6 +843,7 @@ def reconcile(session, org_id: UUID, stocktake: Stocktake) -> dict:
                 "opening": None,
                 "removed": Decimal("0"),
                 "returned": Decimal("0"),
+                "sent": Decimal("0"),
                 "losses": Decimal("0"),
                 "expected": Decimal("0"),
                 "counted": Decimal("0"),
@@ -727,10 +852,12 @@ def reconcile(session, org_id: UUID, stocktake: Stocktake) -> dict:
             },
         )
 
-    flows = stock_measures.flows(session, org_id, start or date.min, end)
+    flows = stock_measures.flows(session, org_id, start or date.min, end, site_id)
 
     def counts(item: InventoryItem) -> bool:
-        return flows is None or _place(item, locations)[1]
+        if site_id is not None and item.site_id != site_id:
+            return False
+        return flows is None or where.inside(item.site_id, item.location_id)
 
     if previous is not None:
         prior = (
@@ -745,9 +872,18 @@ def reconcile(session, org_id: UUID, stocktake: Stocktake) -> dict:
             r = row(item, line.unit)
             r["opening"] = (r["opening"] or Decimal("0")) + _d(line.counted_quantity or 0)
 
+    corrections = _count_corrections(session, org_id, stocktake, previous)
     for flow in flows or []:
+        if flow.record in corrections:
+            continue
         r = row(flow.item, flow.item.unit)
         r["returned" if flow.direction == "in" else "removed"] += flow.quantity
+
+    if site_id is not None:
+        removals = {flow.record for flow in flows or []}
+        for transfer, item in _sent_to_sites(session, org_id, site_id, start, end):
+            if counts(item) and f"site_transfer:{transfer.id}" not in removals:
+                row(item, item.unit)["sent"] += _d(transfer.quantity)
 
     wastage = (
         session.query(InventoryWastage, InventoryItem)
@@ -761,7 +897,7 @@ def reconcile(session, org_id: UUID, stocktake: Stocktake) -> dict:
     if start is not None:
         wastage = wastage.filter(func.date(InventoryWastage.recorded_at) >= start)
     for waste, item in wastage.all():
-        if not counts(item):
+        if not counts(item) or f"wastage:{waste.id}" in corrections:
             continue
         try:
             row(item, item.unit)["losses"] += _d(waste.quantity_wasted)
@@ -775,6 +911,7 @@ def reconcile(session, org_id: UUID, stocktake: Stocktake) -> dict:
         .order_by(StocktakeLine.id)
     )
     resolved: dict = {}
+    corrected: dict = {}
     done = (
         session.query(StocktakeResolution)
         .join(StocktakeLine, StocktakeLine.id == StocktakeResolution.line_id)
@@ -785,24 +922,27 @@ def reconcile(session, org_id: UUID, stocktake: Stocktake) -> dict:
     for res in done:
         signed = _d(res.quantity) * (-1 if res.reason in SHORTFALL_REASONS else 1)
         resolved[res.line_id] = resolved.get(res.line_id, Decimal("0")) + signed
+        if res.before_recount and res.stock_records is not None:
+            # The recount took its expected figure after this correction: go back to the one before it.
+            corrected[res.line_id] = corrected.get(res.line_id, Decimal("0")) + signed
     for line, item in current:
         if not counts(item):
             continue
         r = row(item, line.unit)
         r["explained"] += resolved.get(line.id, Decimal("0"))
-        r["expected"] += _d(line.expected_quantity)
+        r["expected"] += _d(line.expected_quantity) - corrected.get(line.id, Decimal("0"))
         if line.counted_quantity is None:
             r["uncounted"] += 1
         else:
             r["counted"] += _d(line.counted_quantity)
 
-    declared_rows = stock_measures.declared(session, org_id, start, end)
+    declared_rows = stock_measures.declared(session, org_id, start, end, site_id)
     declared = {row["output_id"]: row["measure"] for row in declared_rows if row["output_id"] is not None}
     out = []
     for (output_id, _), r in table.items():
         produced = None
         if r["opening"] is not None and flows is not None:
-            produced = r["expected"] - r["opening"] + r["removed"] - r["returned"] + r["losses"]
+            produced = r["expected"] - r["opening"] + r["removed"] - r["returned"] + r["sent"] + r["losses"]
         out.append(
             {
                 "product": r["product"],
@@ -810,6 +950,7 @@ def reconcile(session, org_id: UUID, stocktake: Stocktake) -> dict:
                 "opening": _s(r["opening"]) if r["opening"] is not None else None,
                 "produced_and_in": _s(produced) if produced is not None else None,
                 "removed": _s(r["removed"] - r["returned"]),
+                "sent_to_sites": _s(r["sent"]) if site_id is not None else None,
                 "losses": _s(r["losses"]),
                 "expected": _s(r["expected"]),
                 "counted": _s(r["counted"]) if not r["uncounted"] else None,
@@ -829,12 +970,52 @@ def reconcile(session, org_id: UUID, stocktake: Stocktake) -> dict:
         if (row["output_id"], None) not in table
     )
     return {
+        **_site_of(stocktake, sites),
         "since": previous.counted_on.isoformat() if previous else None,
         "to": stocktake.counted_on.isoformat(),
         "tracks_flows": flows is not None,
         "labels": stock_measures.labels(session, org_id),
         "products": sorted(out, key=lambda row: row["product"].casefold()),
     }
+
+
+def _count_corrections(session, org_id: UUID, stocktake: Stocktake, previous: Stocktake | None) -> set[str]:
+    """The stock records written by resolving this count, or the previous one or any before it.
+
+    A count still open between the two isn't here: what it corrected did change this count's expected
+    figure, and nothing else shows it.
+    """
+    of = Stocktake.id == stocktake.id
+    if previous is not None:
+        of = or_(of, Stocktake.id == previous.id, Stocktake.counted_on < previous.counted_on)
+    rows = (
+        session.query(StocktakeResolution.stock_records)
+        .join(StocktakeLine, StocktakeLine.id == StocktakeResolution.line_id)
+        .join(Stocktake, Stocktake.id == StocktakeLine.stocktake_id)
+        .filter(StocktakeResolution.org_id == org_id, StocktakeResolution.stock_records.isnot(None), of)
+    )
+    return {record for (records,) in rows for record in records}
+
+
+def _sent_to_sites(session, org_id: UUID, site_id: UUID, start: date | None, end: date) -> list:
+    """Dispatches from this site to another in [start, end), whether or not they have arrived."""
+    query = (
+        session.query(SiteStockTransfer, InventoryItem)
+        .join(
+            InventoryItem,
+            (InventoryItem.org_id == SiteStockTransfer.org_id) & (InventoryItem.id == SiteStockTransfer.source_item_id),
+        )
+        .filter(
+            SiteStockTransfer.org_id == org_id,
+            SiteStockTransfer.source_site_id == site_id,
+            SiteStockTransfer.destination_site_id != site_id,
+            SiteStockTransfer.occurred_on < end,
+            InventoryItem.inventory_type.in_(_COUNTED_TYPES),
+        )
+    )
+    if start is not None:
+        query = query.filter(SiteStockTransfer.occurred_on >= start)
+    return query.order_by(SiteStockTransfer.occurred_on, SiteStockTransfer.id).all()
 
 
 # --- schedule and alerts ---------------------------------------------------------------------
@@ -850,23 +1031,57 @@ def _add_months(day: date, months: int) -> date:
 
 
 def schedule(session, org_id: UUID, settings: dict | None, today: date) -> dict:
-    """When the next stocktake is due. Customs' minimum is once a year."""
+    """When the next stocktake is due. Customs' minimum is once a year.
+
+    With several sites on, each active site has its own clock (``sites``), and the top-level
+    dates are those of the site due first, so one overdue site is never hidden by another's count.
+    """
     frequency = (settings or {}).get("stocktake_frequency")
     frequency = frequency if frequency in FREQUENCY_MONTHS else "annual"
-    last = last_completed(session, org_id)
-    anchor = last.counted_on if last else None
-    if anchor is None:
-        org = session.get(Organisation, org_id)
-        anchor = org.go_live_date if org is not None else None  # the go-live count (plan 1.3)
-    due = _add_months(anchor, FREQUENCY_MONTHS[frequency]) if anchor else None
+    org = session.get(Organisation, org_id)
+    go_live = org.go_live_date if org is not None else None  # the go-live count (plan 1.3)
+
+    def clock(site: Site | None) -> dict:
+        last = last_completed(session, org_id, site_id=site.id if site else None)
+        anchor = last.counted_on if last else go_live
+        if last is None and go_live and site is not None and not site.is_default:
+            anchor = max(go_live, site.created_at.date())  # a site opened since then starts its own clock
+        due = _add_months(anchor, FREQUENCY_MONTHS[frequency]) if anchor else None
+        return {
+            "site_id": str(site.id) if site else None,
+            "site": site.name if site else None,
+            "last_completed_on": last.counted_on.isoformat() if last else None,
+            "next_due": due.isoformat() if due else None,
+            "overdue": bool(due and today > due),
+        }
+
+    sites = [site for site in _site_list(session, org_id) if site.is_active]
+    if sites:
+        holding = _sites_holding_stock(session, org_id)
+        sites = [site for site in sites if site.is_default or site.id in holding]
+    clocks = [clock(site) for site in sites]
+    first = min(clocks, key=lambda c: c["next_due"] or "9999") if clocks else clock(None)
     return {
         "frequency": frequency,
-        "last_completed_on": last.counted_on.isoformat() if last else None,
-        "next_due": due.isoformat() if due else None,
-        "overdue": bool(due and today > due),
+        **first,
+        "sites": clocks,
         # The settings form shows it and sends it back, so saving a new frequency keeps it.
         "bulk_tolerance_percent": _s(_tolerance("L", settings)),
     }
+
+
+def _sites_holding_stock(session, org_id: UUID) -> set:
+    rows = (
+        session.query(InventoryItem.site_id)
+        .filter(
+            InventoryItem.org_id == org_id,
+            InventoryItem.inventory_type.in_(_COUNTED_TYPES),
+            InventoryItem.quantity > 0,
+            physical_stock_predicate(),
+        )
+        .distinct()
+    )
+    return {site_id for (site_id,) in rows}
 
 
 def open_variances(session, org_id: UUID, today: date) -> list[dict]:
@@ -885,6 +1100,7 @@ def open_variances(session, org_id: UUID, today: date) -> list[dict]:
     )
     pairs = [(item, _d(line.counted_quantity) - _d(line.expected_quantity)) for line, _st, item in rows]
     measures = _measure(session, org_id, pairs, today)
+    site_names = {site.id: site.name for site in _site_list(session, org_id)}
     out = []
     for (line, st, item), (_i, variance), m in zip(rows, pairs, measures, strict=True):
         if variance == 0:
@@ -896,6 +1112,8 @@ def open_variances(session, org_id: UUID, today: date) -> list[dict]:
                 "counted_on": st.counted_on.isoformat(),
                 "product": item.name,
                 "batch": _batch(item),
+                "site_id": str(item.site_id) if item.site_id in site_names else None,
+                "site": site_names.get(item.site_id),
                 "variance": _s(variance),
                 "unit": line.unit,
                 "measure": m["measure"],
@@ -967,6 +1185,7 @@ def get_stock_position():
 @requires_auth
 def list_stocktakes():
     today = date.today()
+    sites = _site_list(db_session, _org())
     rows = (
         db_session.query(Stocktake)
         .filter(Stocktake.org_id == _org())
@@ -977,7 +1196,13 @@ def list_stocktakes():
     return jsonify(
         {
             "stocktakes": [
-                {"id": str(s.id), "counted_on": s.counted_on.isoformat(), "kind": s.kind, "status": s.status}
+                {
+                    "id": str(s.id),
+                    "counted_on": s.counted_on.isoformat(),
+                    "kind": s.kind,
+                    "status": s.status,
+                    **_site_of(s, sites),
+                }
                 for s in rows
             ],
             "labels": stock_measures.labels(db_session, _org()),
@@ -999,13 +1224,28 @@ def create_stocktake():
         return InvalidInputError({"counted_on": "A stocktake can't be dated in the future"}).response()
     try:
         st = start_stocktake(
-            db_session, _org(), counted_on, data.kind or "scheduled", data.location_id or None, g.current_user.id
+            db_session,
+            _org(),
+            counted_on,
+            data.kind or "scheduled",
+            data.location_id or None,
+            g.current_user.id,
+            data.site_id or None,
         )
         db_session.commit()
     except ValueError as e:
         db_session.rollback()
         return jsonify({"error": str(e)}), 400
-    log_action("start_stocktake", "stocktake", st.id, {"kind": st.kind, "counted_on": st.counted_on.isoformat()})
+    log_action(
+        "start_stocktake",
+        "stocktake",
+        st.id,
+        {
+            "kind": st.kind,
+            "counted_on": st.counted_on.isoformat(),
+            "site_id": str(st.site_id) if st.site_id else None,
+        },
+    )
     return jsonify(serialise(db_session, st)), 201
 
 

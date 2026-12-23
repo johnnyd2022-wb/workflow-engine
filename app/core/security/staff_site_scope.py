@@ -7,11 +7,17 @@ uses a client site list or turns organisation opt-out into an authorization bypa
 from dataclasses import dataclass
 from uuid import UUID
 
+from flask import g, has_request_context
 from sqlalchemy import and_, select
 
 from app.core.db.models.org_role import OrgRole
 from app.core.db.models.org_role_site import OrgRoleSite
 from app.core.db.models.user import User, UserRole
+
+# What a role limited to some sites can do so far, whatever else the role grants. Each permission joins this set
+# only with the routes that use it, once they answer for the person's own sites alone.
+SELECTED_PERMISSIONS = frozenset({"inventory.view"})
+STOCK_PAGE = "/core/inventory/view"  # where every other page sends them
 
 
 @dataclass(frozen=True)
@@ -29,6 +35,12 @@ class StaffSiteScope:
 
     def permits_transfer(self, source_site_id, destination_site_id):
         return self.permits(source_site_id) and self.permits(destination_site_id)
+
+
+def selected_scope():
+    """This request's scope when the signed-in person is limited to some sites, else None."""
+    scope = getattr(g, "staff_site_scope", None) if has_request_context() else None
+    return scope if scope is not None and scope.mode == "selected" else None
 
 
 def load_staff_site_scope(db, org_id, user_id):

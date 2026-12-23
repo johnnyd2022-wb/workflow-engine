@@ -16,3 +16,16 @@ footer, .shared-at, .access-key { font-size: .85rem; }
 [data-error] { color: #a32121; }
 
 .portal-ready { margin: 0 0 6px; font-size: 16px; }
+.portal-milestones { display: grid; gap: 8px; margin: 12px 0; padding: 0; list-style: none; }
+.portal-milestones li { display: flex; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid #dbe4e0; border-radius: 8px; }
+.portal-milestones span { min-width: 0; overflow-wrap: anywhere; }
+.portal-milestones strong { flex: 0 0 auto; font-weight: 500; color: #56676a; }
+.portal-milestones [data-status="completed"] { background: #e8f3ef; border-color: #205c4b; }
+.portal-milestones [data-status="completed"] strong { color: #205c4b; font-weight: 650; }
+.portal-milestones [data-status="in_progress"] { border-color: #205c4b; }
+.portal-milestones [data-status="in_progress"] strong { color: #202f31; font-weight: 650; }
+.portal-material { display: grid; gap: 6px; margin: 0 0 16px; }
+.portal-material dt { font-weight: 650; overflow-wrap: anywhere; }
+.portal-material dd { display: flex; justify-content: space-between; gap: 12px; margin: 0; }
+.portal-material dd strong { min-width: 0; overflow-wrap: anywhere; text-align: right; }
+.portal-material dd .portal-amount { flex: 0 0 auto; }

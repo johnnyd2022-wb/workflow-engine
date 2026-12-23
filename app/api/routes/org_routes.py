@@ -38,6 +38,7 @@ from app.core.security.permissions import requires_auth, requires_org_scope, req
 from app.core.security.staff_site_roles import (
     lock_role_administration,
     replace_site_config,
+    role_assignable,
     role_site_ids,
     validate_site_config,
 )
@@ -425,7 +426,7 @@ def _serialize_role(role: OrgRole, holders: int, site_ids=()) -> dict:
         "holders": holders,
         "site_access_mode": role.site_access_mode,
         "site_ids": [str(site_id) for site_id in site_ids],
-        "assignable": role.site_access_mode == "all",
+        "assignable": role_assignable(role),
     }
 
 

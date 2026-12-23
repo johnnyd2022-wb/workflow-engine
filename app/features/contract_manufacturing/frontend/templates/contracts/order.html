@@ -13,6 +13,7 @@
   <section class="contract-card">
     <h2>Order details</h2>
     <p>Duty responsibility: {{ {'producer_licensee':'Producer as licensee', 'customer_licensee':'Customer as licensee', 'customer_underbond':"Underbond to customer's CCA"}[order.duty_responsibility] }}</p>
+    <p data-goods-owner="{{ order.finished_goods_owner }}">Finished goods: {% if order.finished_goods_owner == 'customer' %}the customer's. They are never matched to your own sales or planned as your stock.{% else %}yours until dispatched{% endif %}</p>
     {% if order.customer_cca_reference %}<p>Customer CCA: {{ order.customer_cca_reference }}</p>{% endif %}
     {% if can('sales.record') and order.status not in ['completed','cancelled'] %}
     {% set state = namespace(linked=false) %}{% for line in order.lines %}{% if line.batches %}{% set state.linked = true %}{% endif %}{% endfor %}
@@ -23,11 +24,31 @@
       {% if not state.linked %}
       <label>Duty responsibility<select name="duty_responsibility">{% for duty in duty_choices %}<option value="{{ duty }}" {% if duty == order.duty_responsibility %}selected{% endif %}>{{ {'producer_licensee':'Producer as licensee','customer_licensee':'Customer as licensee','customer_underbond':"Underbond to customer's CCA"}[duty] }}</option>{% endfor %}</select></label>
       <label>Customer CCA reference<input name="customer_cca_reference" maxlength="255" value="{{ order.customer_cca_reference or '' }}"></label>
+      <label>Finished goods belong to<select name="finished_goods_owner"><option value="producer">You, until dispatched</option><option value="customer" {% if order.finished_goods_owner == 'customer' %}selected{% endif %}>The customer</option></select></label>
       {% endif %}
       <button class="btn" type="submit">Save order</button>
     </form>
     {% endif %}
   </section>
+  {% if progress %}
+  {# S2S 7.2d: worked out from batches, stock and dispatches (services/order_facts.py); nobody types it. #}
+  <section class="contract-card contract-progress" data-order-progress aria-labelledby="progress-title">
+    <h2 id="progress-title">Progress</h2>
+    <p class="contract-dispatch__hint">Updates by itself as you record production, stock and dispatches.</p>
+    <ol class="contract-milestones">{% for step in progress.milestones %}<li data-milestone="{{ step.key }}" data-status="{{ step.status }}"><strong>{{ step.label }}</strong><span class="contract-milestones__state">{{ {'pending': 'Not yet', 'in_progress': 'Under way', 'completed': 'Done'}[step.status] }}</span><small>{{ step.meaning }}</small></li>{% endfor %}</ol>
+    <h3>How much</h3>
+    <ul class="contract-made">{% for line in order.lines %}{% set made = progress.quantities[line.id] %}<li data-made="{{ line.id }}"><strong>{{ line.product_name }}</strong> <span>{% if made.finished is none %}Finished stock is in another unit, so it can't be added up{% else %}{{ made.finished }} of {{ line.quantity_text }} {{ line.unit }} finished · {{ made.dispatched }} dispatched{% endif %}</span></li>{% endfor %}</ul>
+    {% if progress.uses_customer_materials and can('inventory.view') %}
+    <h3>Materials from {{ order.customer_name }}</h3>
+    {% if progress.materials %}
+    <div class="contract-table" tabindex="0" role="region" aria-label="Customer materials"><table class="contract-materials-table">
+      <thead><tr><th scope="col">Material</th><th scope="col">Received</th><th scope="col">Used here</th><th scope="col">Used on other orders</th><th scope="col">Lost</th><th scope="col">Left</th></tr></thead>
+      <tbody>{% for item in progress.materials %}<tr data-material><th scope="row">{{ item.name }}{% if item.batch %}<small>Batch {{ item.batch }}</small>{% endif %}</th><td data-label="Received">{{ item.received }} {{ item.unit }}</td><td data-label="Used here">{{ (item.used ~ ' ' ~ item.unit) if item.used is not none else 'Not known' }}</td><td data-label="Used on other orders">{{ (item.used_elsewhere ~ ' ' ~ item.unit) if item.used_elsewhere is not none else 'Not known' }}</td><td data-label="Lost">{{ item.lost }} {{ item.unit }}</td><td data-label="Left">{{ item.left }} {{ item.unit }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+    {% else %}<p>None received yet. <a href="{{ url_for('contracts.materials_page') }}">Customer materials</a></p>{% endif %}
+    {% endif %}
+  </section>
+  {% endif %}
   {% for line in order.lines %}
   <section class="contract-card">
     <h2>{{ line.product_name }}</h2><p>{{ line.quantity_text }} {{ line.unit }} · Materials: {{ line.materials_source }}</p>

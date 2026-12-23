@@ -18,6 +18,7 @@ PLANS = [
     {
         "name": "Compliance (NZ Alcohol)",
         "price": "NZD 250",
+        "amount": "250.00",  # what the staff site fills in when it puts a customer on this plan
         "per": "a month + GST",
         "for": "Licensed New Zealand producers of beer, wine, spirits and RTDs.",
         "includes": [

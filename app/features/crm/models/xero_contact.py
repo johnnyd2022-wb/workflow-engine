@@ -32,6 +32,9 @@ class XeroContact(TenantScoped, Base):
     # leaves local changes Xero has not seen, so the Xero pull does not overwrite them.
     xero_push_status = Column(String(20), nullable=True)
     xero_push_error = Column(Text, nullable=True)
+    # Details edited here while this Biz-E customer isn't sent to Xero: the Xero pull leaves them alone
+    # until they are sent, or the customer is linked to another Xero contact.
+    xero_kept_fields = Column(JSONB(none_as_null=True), nullable=True)
     xero_pushed_at = Column(TIMESTAMP(timezone=True), nullable=True)
     name = Column(String(500), nullable=False)
     first_name = Column(String(255), nullable=True)

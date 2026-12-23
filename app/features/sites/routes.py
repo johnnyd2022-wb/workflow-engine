@@ -11,6 +11,7 @@ from app.core.db import db_session
 from app.core.db.site_entitlement import sites_on
 from app.core.db.site_guard import SiteScopeError
 from app.core.security.permissions import requires_auth
+from app.core.security.staff_site_scope import selected_scope
 from app.core.utils.log_action import log_action
 from app.features.sites import service
 from app.utils.request_validation import CleanName, InvalidInputError, JsonInput, read_json
@@ -82,7 +83,13 @@ def list_sites():
 @requires_auth
 def site_choices():
     """For site pickers and the site lens: any member who records or reads stock or batches."""
-    return jsonify(service.choices(db_session, _org()))
+    data = service.choices(db_session, _org())
+    scope = selected_scope()
+    if scope is not None:
+        data["sites"] = [site for site in data["sites"] if scope.permits(UUID(site["id"]))]
+        if data["default_id"] and not scope.permits(UUID(data["default_id"])):
+            data["default_id"] = None
+    return jsonify(data)
 
 
 @sites_bp.route("/api/core/sites/<site_id>/position", methods=["GET"])

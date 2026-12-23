@@ -41,6 +41,7 @@ from app.features.crm.models.sales_return import CONDITIONS, SalesReturn
 from app.features.crm.models.xero_credit_note import XeroCreditNote
 from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
 from app.features.crm.models.xero_invoice import XeroInvoice
+from app.features.crm.services.sale_overlaps import credit_copies, sale_keys
 from app.features.crm.services.sales_traceability_service import (
     _SALE_STATUSES,
     SaleLinesChangedError,
@@ -95,6 +96,57 @@ def _returned_on_line(session: Session, org_id: UUID, line_id: UUID) -> Decimal:
     return _stored(total)
 
 
+def returned_on_copies(session: Session, org_id: UUID) -> dict[UUID, Decimal]:
+    """Goods already back against the other copy of a credit both systems have, per credit line.
+
+    While the two count as one credit, one bottle back is one bottle: recording it against either copy
+    covers both. Matched by product, never more than the line has left. Saying they are two credits ends it."""
+    copies = credit_copies(session, org_id)
+    if not copies:
+        return {}
+    lines = (
+        session.query(XeroCreditNoteLine, ProductMapping)
+        .join(
+            ProductMapping,
+            (ProductMapping.org_id == XeroCreditNoteLine.org_id)
+            & (ProductMapping.id == XeroCreditNoteLine.product_mapping_id),
+        )
+        .filter(
+            XeroCreditNoteLine.org_id == org_id,
+            XeroCreditNoteLine.credit_note_id.in_(list(copies)),
+            XeroCreditNoteLine.is_current.is_(True),
+        )
+        .order_by(XeroCreditNoteLine.id)
+        .all()
+    )
+    own = {
+        line_id: _stored(total)
+        for line_id, total in session.query(SalesReturn.credit_note_line_id, func.sum(SalesReturn.quantity))
+        .filter(SalesReturn.org_id == org_id, SalesReturn.credit_note_line_id.in_([line.id for line, _m in lines]))
+        .group_by(SalesReturn.credit_note_line_id)
+    }
+    if not own:
+        return {}
+
+    def product(mapping):
+        return mapping.biz_e_source_output_id or mapping.id
+
+    back: dict[tuple, Decimal] = {}
+    for line, mapping in lines:
+        key = (copies[line.credit_note_id], product(mapping))
+        back[key] = back.get(key, Decimal(0)) + own.get(line.id, Decimal(0))
+    covered = {}
+    for line, mapping in lines:
+        key = (line.credit_note_id, product(mapping))
+        credited = abs(_stored(line.quantity if line.quantity is not None else 1))
+        room = credited * credited_units_per_line(line, mapping) - own.get(line.id, Decimal(0))
+        take = max(min(room, back.get(key, Decimal(0))), Decimal(0))
+        if take:
+            covered[line.id] = take
+            back[key] -= take
+    return covered
+
+
 def _returned_on_allocation(session: Session, org_id: UUID, allocation_id: UUID) -> Decimal:
     total = (
         session.query(func.coalesce(func.sum(SalesReturn.quantity), 0))
@@ -139,7 +191,7 @@ def _sale_line_for(session: Session, org_id: UUID, note: XeroCreditNote, mapping
     Newest first (a credit usually follows the latest delivery), skipping tasting sales (they
     never moved warehouse stock) and lines already fully returned.
     """
-    invoice_ids = [str(i) for i in (note.allocated_invoice_ids or [])]
+    invoice_ids = sale_keys(session, org_id, note.allocated_invoice_ids)
     if not invoice_ids:
         return None
     same_product = _same_product(session, org_id, mapping)
@@ -281,17 +333,34 @@ def _customer_identity(
     session: Session, org_id: UUID, invoice_id: str | None, note: XeroCreditNote | None
 ) -> tuple[UUID | None, str | None]:
     """Resolve agreeing customer references from the credit and its original sale."""
+    from app.features.crm.models.customer_link import LINKED, CustomerLink
     from app.features.crm.models.xero_contact import XeroContact
     from app.features.crm.models.xero_invoice import XeroInvoice
+    from app.features.crm.repositories.customer_link_repo import CustomerLinkRepository
 
     invoice_ids = {str(value) for value in (note.allocated_invoice_ids or [])} if note else set()
+    if invoice_id and invoice_id not in invoice_ids and invoice_id in sale_keys(session, org_id, invoice_ids):
+        # Xero credited its copy of a Biz-E sale (SALES-NX-OVERLAP): the sale that counts says whose it is.
+        note, invoice_ids = None, set()
     if invoice_id:
         invoice_ids.add(invoice_id)
     query = (
         session.query(
-            XeroInvoice.xero_contact_id, XeroContact.id, XeroContact.xero_contact_id, XeroInvoice.xero_tenant_id
+            XeroInvoice.xero_contact_id,
+            XeroContact.id,
+            # A linked customer may be a different contact now, in another Xero organisation: the one
+            # that counts is its contact in the sale's organisation (SALES-NX-IDENTITY).
+            func.coalesce(CustomerLink.xero_contact_id, XeroContact.xero_contact_id),
+            XeroInvoice.xero_tenant_id,
         )
         .select_from(XeroInvoice)
+        .outerjoin(
+            CustomerLink,
+            (CustomerLink.org_id == org_id)
+            & (CustomerLink.contact_id == XeroInvoice.contact_id)
+            & (CustomerLink.xero_tenant_id == XeroInvoice.xero_tenant_id)
+            & (CustomerLink.status == LINKED),
+        )
         .outerjoin(
             XeroContact,
             (XeroContact.id == XeroInvoice.contact_id)
@@ -301,6 +370,7 @@ def _customer_identity(
                 (XeroContact.xero_tenant_id == XeroInvoice.xero_tenant_id)
                 | XeroContact.xero_tenant_id.is_(None)
                 | XeroInvoice.xero_tenant_id.is_(None)
+                | CustomerLink.id.isnot(None)
             ),
         )
         .filter(XeroInvoice.org_id == org_id, XeroInvoice.xero_invoice_id.in_(invoice_ids))
@@ -325,6 +395,9 @@ def _customer_identity(
             )
             .scalar()
         )
+        if found is None:
+            linked = CustomerLinkRepository(session).customer_by_xero_id(org_id, remote_id)
+            found = linked.id if linked is not None else None
         if found is not None:
             local_ids.add(found)
     if len(remote_ids) > 1 or len(local_ids) > 1:
@@ -528,8 +601,18 @@ def record_return(
     # commits, so the read of the credit's status below, a statement after this lock, sees a void
     # that this return waited for.
     if credit_note_line_id is not None:
-        session.query(XeroCreditNoteLine.id).filter(
-            XeroCreditNoteLine.org_id == org_id, XeroCreditNoteLine.id == credit_note_line_id
+        # With it, the lines of the credit's copy in the other system: goods back on either count for both.
+        note_id = (
+            session.query(XeroCreditNoteLine.credit_note_id)
+            .filter(XeroCreditNoteLine.org_id == org_id, XeroCreditNoteLine.id == credit_note_line_id)
+            .scalar()
+        )
+        copy_id = credit_copies(session, org_id).get(note_id)
+        wanted = XeroCreditNoteLine.id == credit_note_line_id
+        if copy_id is not None:
+            wanted = XeroCreditNoteLine.credit_note_id.in_([note_id, copy_id])
+        session.query(XeroCreditNoteLine.id).filter(XeroCreditNoteLine.org_id == org_id, wanted).order_by(
+            XeroCreditNoteLine.id
         ).with_for_update().all()
     if allocation_id is not None:
         allocation = (
@@ -579,7 +662,9 @@ def record_return(
             raise LookupError("Credit note line not found")
         line, note_row, mapping = found
         credit_note = note_row
-        if allocation is not None and allocation.xero_invoice_id not in (credit_note.allocated_invoice_ids or []):
+        if allocation is not None and allocation.xero_invoice_id not in sale_keys(
+            session, org_id, credit_note.allocated_invoice_ids
+        ):
             raise ReturnError("This credit note is not allocated to that invoice")
         if (
             allocation is not None
@@ -596,8 +681,18 @@ def record_return(
         credited = (
             abs(_stored(line.quantity)) * credited_units_per_line(line, mapping) if line.quantity is not None else None
         )
-        already = _returned_on_line(session, org_id, line.id)
+        on_copy = returned_on_copies(session, org_id).get(line.id, Decimal(0))
+        already = _returned_on_line(session, org_id, line.id) + on_copy
         if credited is not None and already + qty > credited:
+            if on_copy:
+                other = "Biz-E" if credit_note.source == "xero" else "Xero"
+                left = credited - already
+                more = f"only {left.normalize():f} more" if left > 0 else "no more"
+                raise ReturnError(
+                    f"{on_copy.normalize():f} already came back on the matching {other} credit, so {more} can be "
+                    "returned here. If they are two separate "
+                    "credits, say so in Sales in both Xero and Biz-E, then record this return."
+                )
             raise ReturnError(f"Only {(credited - already).normalize():f} more can be returned against this credit")
         if allocation is None:
             product_name = mapping.biz_e_product_name

@@ -25,6 +25,7 @@ from app.core.domain.inventory_quantity_guard import (
     allow_inventory_quantity_write,
 )
 from app.core.security.permissions import requires_auth
+from app.core.security.staff_site_scope import selected_scope
 from app.core.utils.internal_counters import inc_counter
 from app.core.utils.inventory_quantity import (
     coerce_stored_quantity,
@@ -40,6 +41,7 @@ from app.features.inventory.inventory_payloads import (
     CreateInventoryInput,
     UpdateInventoryInput,
 )
+from app.features.inventory.site_stock import site_stock
 from app.features.reconciliation.service import find_producing_step
 from app.observability import get_logger
 from app.utils.request_validation import InvalidInputError, read_json
@@ -160,6 +162,21 @@ def register_routes(bp):
                 site_id = UUID(request.args["site_id"])
             except ValueError:
                 return jsonify({"error": "Invalid site_id parameter"}), 400
+
+        scope = selected_scope()
+        if scope is not None:
+            if process_id is not None:
+                return jsonify({"error": "This role can't filter by workflow."}), 400
+            return jsonify(
+                site_stock(
+                    db_session,
+                    scope,
+                    inventory_type=inventory_type,
+                    site_id=site_id,
+                    limit=page_limit,
+                    cursor=cursor,
+                )
+            )
 
         compact = request.args.get("view") == "compact"
         repo = InventoryRepository(db_session)

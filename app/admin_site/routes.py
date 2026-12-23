@@ -6,6 +6,7 @@ import os
 
 from flask import Blueprint, abort, g, redirect, render_template, request, send_file, url_for
 
+from app.admin_site import demo as demos
 from app.admin_site import operations as ops
 from app.admin_site.auth import settings
 from app.admin_site.settings import IDLE_MINUTES, SESSION_HOURS
@@ -113,6 +114,8 @@ def _organisation_page(org_id, *, notice=None, error=None, secret=None, secret_l
             users=ops.list_users(db, org.id),
             overview=ops.organisation_overview(db, org.id),
             closure=ops.open_closure(db, org.id),
+            erase_enabled=ops.erase_enabled(),
+            billing=ops.billing_view(db, org.id),
             notes=ops.list_notes(db, org.id),
             documents=ops.list_documents(db, org.id),
             is_locked=ops.is_locked,
@@ -174,8 +177,8 @@ def _act(org_id, action, user_id=None):
 
     def page(**outcome):
         if user_id is not None:
-            return _person_page(org.id, user_id, **outcome)
-        return _organisation_page(org.id, **outcome)
+            return _person_page(org_id, user_id, **outcome)
+        return _organisation_page(org_id, **outcome)  # not org.id: a refusal may mean it was just erased
 
     if user_id is not None:
         ops.get_user(db, org.id, user_id)  # not this organisation's person: 404 before anything runs
@@ -243,6 +246,25 @@ def set_status(org_id):
     return _act(org_id, action)
 
 
+@admin_bp.route("/organisations/<org_id>/billing", methods=["POST"])
+def set_billing(org_id):
+    def action(db, org):
+        row = ops.set_billing(
+            db,
+            org.id,
+            plan_name=_field("plan_name"),
+            price=_field("price"),
+            period=_field("period"),
+            next_invoice_on=_field("next_invoice_on"),
+            actor=g.admin_email,
+        )
+        if row.next_invoice_on is None:
+            return {"notice": f"Billing saved. {org.name} is not invoiced automatically."}
+        return {"notice": f"Billing saved. {org.name}'s next invoice is on {row.next_invoice_on:%-d %B %Y}."}
+
+    return _act(org_id, action)
+
+
 @admin_bp.route("/organisations/<org_id>/closure/cancel", methods=["POST"])
 def cancel_closure(org_id):
     def action(db, org):
@@ -253,17 +275,12 @@ def cancel_closure(org_id):
 
 
 @admin_bp.route("/organisations/<org_id>/closure/erase", methods=["POST"])
-def erase_organisation(org_id):
-    db = db_session()
-    org = ops.get_organisation(db, org_id)
-    try:
-        name, counts = ops.erase_organisation(
-            db, org.id, _field("closure_id"), _field("confirm_name"), actor=g.admin_email
-        )
-    except ops.AdminOperationError as exc:
-        db.rollback()
-        return _organisation_page(org.id, error=str(exc), status_code=400)
-    return _organisations_page(notice=f"{name} is erased: {sum(counts.values())} records deleted.")
+def mark_for_erasing(org_id):
+    def action(db, org):
+        ops.mark_for_erasing(db, org.id, _field("closure_id"), _field("confirm_name"), actor=g.admin_email)
+        return {"notice": f"{org.name} is marked for erasing. You can still cancel the closure until it's gone."}
+
+    return _act(org_id, action)
 
 
 @admin_bp.route("/organisations/<org_id>/features", methods=["POST"])
@@ -474,9 +491,44 @@ def people():
 # ── Demo and system ────────────────────────────────────────────────────────────
 
 
+def _demo_page(*, error=None, notice=None, secret=None, secret_label=None, status_code=200):
+    return (
+        render_template(
+            "admin/demo.html",
+            demos=demos.list_demos(db_session()),
+            enabled=settings().demo_reset,
+            customer_app_url=settings().customer_app_url,
+            error=error,
+            notice=notice,
+            secret=secret,
+            secret_label=secret_label,
+        ),
+        status_code,
+    )
+
+
 @admin_bp.route("/demo")
 def demo():
-    return render_template("admin/demo.html")
+    return _demo_page()
+
+
+@admin_bp.route("/demo/<company>/reset", methods=["POST"])
+def reset_demo(company):
+    if not settings().demo_reset:
+        abort(404)
+    db = db_session()
+    try:
+        built, password = demos.reset_demo(
+            db, company, replaces=_field("replaces"), confirm_name=_field("confirm_name"), actor=g.admin_email
+        )
+    except ops.AdminOperationError as exc:
+        db.rollback()
+        return _demo_page(error=str(exc), status_code=400)
+    return _demo_page(
+        notice=f"{built.title} is ready. Sign in as {built.email}.",
+        secret=password,
+        secret_label="Its password, shown once. A reset makes a new one.",
+    )
 
 
 @admin_bp.route("/system")

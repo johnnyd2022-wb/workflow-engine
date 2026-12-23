@@ -5,16 +5,20 @@ Spec: ``wb doc ACCOUNT-CLOSE spec``. Each test names the acceptance criterion it
 
 from __future__ import annotations
 
+import configparser
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from uuid import uuid4
 
 import pyotp
 import pytest
 import requests
+from click.testing import CliRunner
 from sqlalchemy import select
 
 from app.admin_site import operations as ops
+from app.core.db import SessionLocal
 from app.core.db.models.organisation import Organisation, OrganisationStatus
 from app.core.db.models.trusted_device import TrustedDevice
 from app.core.db.models.user import User, UserRole
@@ -22,6 +26,8 @@ from app.core.db.repositories.trusted_device_repo import TrustedDeviceRepository
 from app.core.security.tenant_scope import tenant_scope, unscoped
 from app.features.account_closure import erase, service
 from app.features.account_closure.models import OrgClosure
+from app.features.xero_sync.services.settings import XeroSyncSettings
+from app.features.xero_sync.services.worker import XeroSyncWorker
 from tests.factories import DEFAULT_TEST_PASSWORD, InventoryItemFactory, OrganisationFactory, UserFactory
 from tests.org_purge import purge_orgs
 
@@ -374,8 +380,6 @@ def test_ac7_a_closing_admin_can_only_reopen_read_status_or_export(world, db):
 
 
 def test_suspending_as_the_account_closes_leaves_the_closure_alone(world, db):
-    from app.core.db import SessionLocal
-
     with unscoped():
         stale = db.get(Organisation, world.org_id)
     assert stale.status == OrganisationStatus.ACTIVE  # what staff read just before the customer closed it
@@ -440,6 +444,71 @@ def test_ac8_reopen_restores_sign_in_and_deletes_nothing(world, db):
     assert {t: n for t, n in after.items() if t not in LOG_TABLES} == {
         t: n for t, n in before.items() if t not in LOG_TABLES
     }
+
+
+def _second_admin_without_2fa(db, w):
+    second = UserFactory(org_id=w.org_id, email=f"close-second-{uuid4().hex[:8]}@example.test", role=UserRole.ADMIN)
+    db.commit()
+    return second
+
+
+def test_an_admin_without_two_factor_can_reopen_where_two_factor_is_required(world, db):
+    """ACCOUNT-CLOSE-REOPEN-GAPS 1: enrolment lives in Settings, which is shut while the account is closing."""
+    world.app.config["REQUIRE_ADMIN_2FA"] = True
+    second = _second_admin_without_2fa(db, world)
+    _close(_sign_in(world, world.admin), world)
+
+    client = _sign_in(world, second)
+    page = client.get("/account/closed")
+    assert page.status_code == 200 and b"data-reopen>" in page.data
+    # The records still wait for 2FA, so the page doesn't offer a button that would be refused.
+    assert b"records.zip" not in page.data and b"set up two-factor authentication" in page.data
+    refused = client.get("/api/core/export/records.zip")
+    assert refused.status_code == 403 and refused.get_json()["code"] == "two_factor_enrollment_required"
+    assert client.get("/api/core/account/closure").get_json()["status"] == "closing"
+
+    assert client.post("/api/core/account/reopen").status_code == 200
+    assert _status(db, world.org_id) == OrganisationStatus.ACTIVE
+    # Open again, the policy applies in full: nothing but enrolment until 2FA is on.
+    assert client.get("/account/closed", headers={"Accept": "text/html"}).location.endswith("enroll2fa=1")
+    blocked = client.get("/api/core/processes")
+    assert blocked.status_code == 403 and blocked.get_json()["code"] == "two_factor_enrollment_required"
+
+
+def test_an_admin_with_two_factor_is_still_offered_the_records(world, db):
+    world.app.config["REQUIRE_ADMIN_2FA"] = True
+    _close(_sign_in(world, world.admin), world)
+    page = _sign_in(world, world.admin).get("/account/closed")
+    assert b"records.zip" in page.data and b"set up two-factor authentication" not in page.data
+
+
+@pytest.mark.parametrize("action", ["cancel", "erase", "status"])
+def test_staff_get_a_page_not_an_error_when_the_organisation_was_just_erased(world, db, monkeypatch, action):
+    """ACCOUNT-CLOSE-REOPEN-GAPS 3: another member of staff erases it while this form is being handled."""
+    from tests.test_admin_site import _app, _browser, _signed_in
+
+    _close(_sign_in(world, world.admin), world)
+    closure_id = _open_closure_id(db, world.org_id)
+    _end_grace(db, world.org_id)
+    name = {"cancel": "cancel_closure", "erase": "mark_for_erasing", "status": "set_organisation_status"}[action]
+    real = getattr(ops, name)
+
+    def erased_first(*args, **kwargs):
+        with SessionLocal() as other:
+            service.erase_org(other, world.org_id)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ops, name, erased_first)
+    app = _app()
+    app.config["PROPAGATE_EXCEPTIONS"] = False
+    browser = _browser(app)
+    _signed_in(browser)
+    path = "status" if action == "status" else f"closure/{action}"
+    response = browser.post(
+        f"/organisations/{world.org_id}/{path}",
+        data={"closure_id": str(closure_id), "confirm_name": world.org_name, "status": "active"},
+    )
+    assert response.status_code == 404 and b"Organisation not found" in response.data
 
 
 def _end_grace(db, org_id):
@@ -515,7 +584,61 @@ def _seed(db, w):
         db.commit()
 
 
-def test_ac10_ac12_the_erase_removes_everything_and_keeps_only_a_bare_record(world, db):
+@pytest.fixture
+def erasing_on(monkeypatch):
+    monkeypatch.setattr(service, "erase_enabled", lambda: True)
+
+
+@pytest.mark.parametrize("env", ["local", "test", "prod"])
+def test_erasing_is_off_in_every_environment(env):
+    """Permanent deletion: Johnny decides when it is turned on. Change this test with that decision."""
+    ini = configparser.ConfigParser(interpolation=None)
+    ini.read(Path(service.__file__).parents[2] / "config" / f"{env}.ini")
+    assert ini.getboolean("account_closure", "erase_enabled") is False
+
+
+def test_nothing_is_erased_while_it_is_off(world, db, monkeypatch):
+    from app.cli.maintenance import erase_closed_accounts
+
+    _close(_sign_in(world, world.admin), world)
+    _end_grace(db, world.org_id)
+    before = _counts(db, world.org_id)
+    assert service.erase_due(db) == (0, 0)
+    XeroSyncWorker(settings=XeroSyncSettings(enabled=True)).erase_closed_accounts()
+    monkeypatch.setattr("app.cli.maintenance.db_session", SessionLocal)
+    by_hand = CliRunner().invoke(erase_closed_accounts)
+    assert by_hand.exit_code == 1 and "switched off" in by_hand.output
+    assert _counts(db, world.org_id) == before
+    assert service.open_closure(db, world.org_id) is not None
+
+
+def test_the_worker_erases_what_is_due_once_a_day(world, db, erasing_on, monkeypatch):
+    runs = []
+    real = service.erase_due
+    monkeypatch.setattr(service, "erase_due", lambda session: runs.append(1) or real(session))
+    _close(_sign_in(world, world.admin), world)
+    _end_grace(db, world.org_id)
+    worker = XeroSyncWorker(settings=XeroSyncSettings(enabled=False))
+    looks = []
+    monkeypatch.setattr(worker, "tick", lambda **kw: (looks.append(1), worker.stop() if len(looks) == 2 else None)[1])
+    monkeypatch.setattr("app.features.xero_sync.services.worker.POLL_EVERY", 0)
+    worker.serve_forever()
+    assert len(looks) == 2 and runs == [1]
+    assert _counts(db, world.org_id) == {}
+    worker._last_erase -= 86400
+    worker.erase_closed_accounts()
+    assert len(runs) == 2
+
+
+def test_an_erase_fault_never_stops_the_worker(erasing_on, monkeypatch):
+    def broken(_db):
+        raise RuntimeError("database away")
+
+    monkeypatch.setattr(service, "erase_due", broken)
+    XeroSyncWorker(settings=XeroSyncSettings(enabled=False)).erase_closed_accounts()
+
+
+def test_ac10_ac12_the_erase_removes_everything_and_keeps_only_a_bare_record(world, db, erasing_on):
     _seed(db, world)
     assert _counts(db, world.org_id).get("contract_material_receipts") == 1  # guarded evidence is there
     other_before = _counts(db, world.other_id)
@@ -537,7 +660,7 @@ def test_ac10_ac12_the_erase_removes_everything_and_keeps_only_a_bare_record(wor
         assert secret.lower() not in record
 
 
-def test_ac11_the_erase_waits_for_the_grace_period_and_needs_a_closing_org(world, db):
+def test_ac11_the_erase_waits_for_the_grace_period_and_needs_a_closing_org(world, db, erasing_on):
     with pytest.raises(service.ClosureError):
         service.erase_org(db, world.org_id)  # active
     _close(_sign_in(world, world.admin), world)
@@ -548,7 +671,7 @@ def test_ac11_the_erase_waits_for_the_grace_period_and_needs_a_closing_org(world
     assert _status(db, world.org_id) == OrganisationStatus.CLOSING
 
 
-def test_ac11_a_failed_erase_changes_nothing_and_is_retried(world, db, monkeypatch):
+def test_ac11_a_failed_erase_changes_nothing_and_is_retried(world, db, monkeypatch, erasing_on):
     _seed(db, world)
     _close(_sign_in(world, world.admin), world)
     _end_grace(db, world.org_id)
@@ -571,7 +694,7 @@ def test_ac11_a_failed_erase_changes_nothing_and_is_retried(world, db, monkeypat
 # --- AC13: staff admin site ------------------------------------------------------------------------------
 
 
-def test_ac13_staff_see_cancel_and_erase_closures(world, db):
+def test_ac13_staff_cancel_a_closure_or_mark_it_for_the_daily_erase(world, db, erasing_on):
     _close(_sign_in(world, world.admin), world)
 
     listed, _total = ops.list_organisations(db, status=OrganisationStatus.CLOSING, search=world.org_name)
@@ -589,12 +712,54 @@ def test_ac13_staff_see_cancel_and_erase_closures(world, db):
     _close(_sign_in(world, world.admin), world)
     closure_id = _open_closure_id(db, world.org_id)
     with pytest.raises(ops.AdminOperationError):
-        ops.erase_organisation(db, world.org_id, closure_id, "not the name", actor="staff@example.test")
+        ops.mark_for_erasing(db, world.org_id, closure_id, "not the name", actor="staff@example.test")
     db.rollback()
-    name, counts = ops.erase_organisation(db, world.org_id, closure_id, world.org_name, actor="staff@example.test")
-    assert name == world.org_name and counts["organisations"] == 1
+    before = _counts(db, world.org_id)
+    ops.mark_for_erasing(db, world.org_id, closure_id, world.org_name, actor="staff@example.test")
+    after = _counts(db, world.org_id)
+    assert after.pop("audit_logs") == before.pop("audit_logs") + 1  # the action itself is recorded
+    assert after == before  # the staff site deletes nothing
+    assert service.erase_due(db) == (1, 0)
     with unscoped():
         assert db.execute(select(Organisation.id).where(Organisation.id == world.org_id)).first() is None
+        erased = db.query(OrgClosure).filter(OrgClosure.id == closure_id).one()
+    assert erased.status == "erased" and erased.erased_by == "staff@example.test"
+
+
+def test_a_closure_marked_for_erasing_can_still_be_cancelled_by_staff(world, db, erasing_on):
+    """Marking ends the customer's own way back, but until the daily run staff can undo it."""
+    _close(_sign_in(world, world.admin), world)
+    closure_id = _open_closure_id(db, world.org_id)
+    ops.mark_for_erasing(db, world.org_id, closure_id, world.org_name, actor="staff@example.test")
+    ops.cancel_closure(db, world.org_id, closure_id, actor="other@example.test")
+    assert service.erase_due(db) == (0, 0)
+    assert _status(db, world.org_id) == OrganisationStatus.ACTIVE
+    with unscoped():
+        assert db.query(OrgClosure).filter(OrgClosure.id == closure_id).one().erased_by is None
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_the_staff_page_says_who_marked_it_and_whether_anything_will_happen(world, db, monkeypatch, on):
+    from tests.test_admin_site import _app, _browser, _signed_in
+
+    monkeypatch.setattr(service, "erase_enabled", lambda: on)
+    _close(_sign_in(world, world.admin), world)
+    closure_id = _open_closure_id(db, world.org_id)
+    browser = _browser(_app())
+    _signed_in(browser)
+    url = f"/organisations/{world.org_id}"
+    page = browser.get(url).get_data(as_text=True)
+    assert ("Erasing is switched off" in page) is not on
+    assert "Marked by" not in page
+
+    form = {"closure_id": str(closure_id), "confirm_name": world.org_name}
+    marked = browser.post(f"{url}/closure/erase", data=form)
+    page = marked.get_data(as_text=True)
+    assert marked.status_code == 200 and "is marked for erasing" in page and "Marked by" in page
+    assert ("Next daily run" if on else "Once erasing is turned on") in page
+    assert "Cancel closure" in page and "confirm_name" not in page
+    with unscoped():
+        assert db.query(OrgClosure).filter(OrgClosure.id == closure_id).one().erased_at is None
 
 
 def _open_closure_id(db, org_id):
@@ -604,7 +769,7 @@ def _open_closure_id(db, org_id):
 
 
 def test_ac13_a_staff_form_for_an_earlier_closure_cannot_erase_or_cancel_a_later_one(world, db):
-    """Review !878: staff open Erase now for closure A; the business reopens and closes again (B) under
+    """Review !878: staff open the erase form for closure A; the business reopens and closes again (B) under
     the same name; the old form is submitted. Nothing of B may go."""
     InventoryItemFactory(org_id=world.org_id)
     db.commit()
@@ -618,7 +783,7 @@ def test_ac13_a_staff_form_for_an_earlier_closure_cannot_erase_or_cancel_a_later
 
     for stale in (first, "", "not-a-uuid"):
         with pytest.raises(ops.AdminOperationError, match="changed since the page was opened"):
-            ops.erase_organisation(db, world.org_id, stale, world.org_name, actor="staff@example.test")
+            ops.mark_for_erasing(db, world.org_id, stale, world.org_name, actor="staff@example.test")
         db.rollback()
         with pytest.raises(ops.AdminOperationError, match="changed since the page was opened"):
             ops.cancel_closure(db, world.org_id, stale, actor="staff@example.test")
@@ -630,27 +795,24 @@ def test_ac13_a_staff_form_for_an_earlier_closure_cannot_erase_or_cancel_a_later
 
 
 def test_ac13_erase_checks_the_name_under_lock_not_only_on_the_form(world, db):
-    """The service is the last line: a forced erase with the right closure but a wrong name is refused."""
+    """The service is the last line: the right closure with a wrong name, or no confirmation, is refused."""
     _close(_sign_in(world, world.admin), world)
     closure_id = _open_closure_id(db, world.org_id)
     with pytest.raises(service.ClosureError) as refused:
-        service.erase_org(db, world.org_id, actor="staff", force=True, closure_id=closure_id, confirm_name="Other")
+        service.mark_for_erasing(db, world.org_id, actor="staff", closure_id=closure_id, confirm_name="Other")
     assert refused.value.code == "stale_confirmation"
     with pytest.raises(service.ClosureError):
-        service.erase_org(db, world.org_id, actor="staff", force=True)  # no confirmation at all
-    assert _status(db, world.org_id) == OrganisationStatus.CLOSING
+        service.mark_for_erasing(db, world.org_id, actor="staff", closure_id=None, confirm_name=None)
+    assert service.open_closure(db, world.org_id).erased_by is None
 
 
 def test_ac13_erase_reads_the_name_fresh_under_the_lock(world, db, monkeypatch):
     """Review !878: the staff session had already loaded the organisation when it was renamed elsewhere.
     Locking the row does not refresh a loaded object, so the old name still matched."""
-    from app.core.db import SessionLocal
 
     _close(_sign_in(world, world.admin), world)
     closure_id = _open_closure_id(db, world.org_id)
     real = ops.get_organisation
-    deleted = []
-    monkeypatch.setattr(service, "delete_org", lambda *args: deleted.append(args) or {})
 
     def loaded_then_renamed(session, org_id):
         org = real(session, org_id)
@@ -662,7 +824,6 @@ def test_ac13_erase_reads_the_name_fresh_under_the_lock(world, db, monkeypatch):
 
     monkeypatch.setattr(ops, "get_organisation", loaded_then_renamed)
     with pytest.raises(ops.AdminOperationError, match="changed since the page was opened"):
-        ops.erase_organisation(db, world.org_id, closure_id, world.org_name, actor="staff@example.test")
+        ops.mark_for_erasing(db, world.org_id, closure_id, world.org_name, actor="staff@example.test")
     db.rollback()
-    assert deleted == []
-    assert _status(db, world.org_id) == OrganisationStatus.CLOSING
+    assert service.open_closure(db, world.org_id).erased_by is None

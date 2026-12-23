@@ -108,3 +108,25 @@ class ReorderLanesInput(JsonInput):
 
 class AssignLaneInput(JsonInput):
     lane_id: OptionalId
+
+
+class CustomerLinkInput(JsonInput):
+    xero_customer_id: UUID
+    confirm_differences: bool = False
+
+
+class CustomerSeparateInput(JsonInput):
+    xero_customer_id: UUID
+
+
+class CreateInXeroInput(JsonInput):
+    confirm_new: bool = False
+
+
+class OverlapDecisionInput(JsonInput):
+    same_sale: bool
+
+
+class LinkSalesInput(JsonInput):
+    xero_invoice_id: UUID
+    bize_invoice_id: UUID

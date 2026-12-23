@@ -62,14 +62,40 @@ def test_publish_invite_and_customer_readonly_portal_at_phone_width(browser, app
         publish.locator('[name="actual_abv"]').fill("40.2")
         publish.locator('[name="spec_abv"]').fill("40")
         publish.locator('[name="document_ids"]').check()
+        scheduled = publish.locator('[data-live-milestone="scheduled"]')
+        scheduled.locator('[name="live_key"]').check()
+        scheduled.locator('[name="live_label"]').fill("In our <i>plan</i>")
+        publish.locator('[name="share_materials"]').check()
+        expect(publish.locator("[data-live-facts] input:checked")).to_have_count(0)  # nothing on by default
+        publish.locator('[name="share_quantities"]').check()
+        publish.locator('[name="share_delivery"]').check()
         publish.get_by_role("button", name="Publish update").click()
         expect(page.get_by_text("Last revision: 1")).to_be_visible()
+        # The next update starts from what is shared now.
+        expect(page.locator('[data-live-milestone="scheduled"] [name="live_key"]')).to_be_checked()
+        expect(page.locator('[data-live-milestone="packed"] [name="live_key"]')).not_to_be_checked()
+        expect(page.locator('[name="share_quantities"]')).to_be_checked()
+        expect(page.locator('[name="live_ready_dates"]')).not_to_be_checked()
+        page.goto(f"/core/contracts/{order['id']}")
+        expect(page.locator('[data-milestone="scheduled"]')).to_have_attribute("data-status", "pending")
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+        page.goto(f"/core/contracts/{order['id']}/portal-sharing")
         approval = page.request.post(
             f"/api/core/contract-orders/{order['id']}/portal-approvals",
             headers=csrf_headers(page),
             data={"document_id": document_id, "prompt": "Approve the shared label proof"},
         )
         assert approval.status == 201, approval.text()
+        page.reload()
+        for subject in ("Smaple 2", "Sample 2"):
+            page.locator('form[data-ask-subject] [name="subject"]').fill(subject)
+            # The page reloads itself after each one. Wait for that, or the next click lands before its script is ready.
+            with page.expect_event("load"):
+                page.get_by_role("button", name="Ask for approval").click()
+            expect(page.locator("[data-approval]", has_text=subject)).to_be_visible()
+        with page.expect_event("load"):
+            page.locator("[data-approval]", has_text="Smaple 2").get_by_role("button", name="Withdraw request").click()
+        expect(page.locator("[data-approval]", has_text="Smaple 2")).to_have_count(0)
         email = f"portal-e2e-{uuid4().hex[:8]}@brand.test"
         invite = page.locator("form[data-invite]")
         invite.locator('[name="email"]').fill(email)
@@ -105,20 +131,26 @@ def test_publish_invite_and_customer_readonly_portal_at_phone_width(browser, app
         if directory := os.environ.get("MOBILE_AUDIT_SCREENSHOTS"):
             portal.screenshot(path=str(Path(directory) / f"portal__orders__seeded-{width}.png"), full_page=True)
         expect(portal.get_by_text("Shared actual ABV: 40.2%")).to_be_visible()
+        expect(portal.locator("[data-live-milestones] li")).to_have_text(["In our <i>plan</i> Not yet"])
+        expect(portal.get_by_text("No materials received yet")).to_be_visible()
         expect(portal.get_by_text("Approve the shared label proof")).to_be_visible()
         portal.get_by_role("button", name="Approve proof").click()
+        expect(portal.locator("form[data-approval-api]")).to_have_count(1)
+        expect(portal.get_by_text("Smaple 2")).to_have_count(0)
+        portal.get_by_role("button", name="Approve", exact=True).click()
         expect(portal.locator("form[data-approval-api]")).to_have_count(0)
         assert "approved" in portal.get_by_role("heading", name="10. What's waiting on you").locator("..").inner_text()
         expect(portal.get_by_text("Order declaration: producer licensee responsible for excise.")).to_be_visible()
-        expect(
-            portal.get_by_text("Dispatch, Customs treatment and payment have not been verified or shared")
-        ).to_be_visible()
+        expect(portal.get_by_text("Nothing has left yet")).to_be_visible()
+        expect(portal.locator("[data-quantity] dd")).to_have_text(
+            ["Ordered 600 bottles", "Made 0 bottles", "Sent to you 0 bottles", "Still to make 600 bottles"]
+        )
         portal.locator('textarea[name="body"]').fill("Can you confirm the bottling date? <b>Thanks</b>")
         portal.get_by_role("button", name="Send message").click()
         expect(portal.locator('[data-message="customer"]')).to_have_count(1)
         assert "<b>Thanks</b>" in portal.locator('[data-message="customer"]').inner_text()
         expect(portal.get_by_role("heading", name="Order timeline", exact=True)).to_be_visible()
-        expect(portal.locator('[data-timeline-kind="proof_response"]')).to_have_count(1)
+        expect(portal.locator('[data-timeline-kind="proof_response"]')).to_have_count(2)
         expect(portal.locator('[data-timeline-kind="message"]')).to_have_count(1)
         assert portal.locator("h2").count() == 10
         assert portal.locator("main script").count() == 0
@@ -148,7 +180,9 @@ def test_publish_invite_and_customer_readonly_portal_at_phone_width(browser, app
         expect(portal.get_by_text("Reorder requested", exact=False)).to_be_visible()
         expect(portal.get_by_role("button", name="Request reorder", exact=True)).to_have_count(0)
         expect(portal.locator('[data-timeline-kind="reorder_requested"]')).to_have_count(1)
-        expect(portal.locator('[data-timeline-kind="proof_response"]')).to_have_count(0)
+        # The label proof is no longer shared, so its answer is gone; the sample was never a document.
+        expect(portal.locator('[data-timeline-kind="proof_response"]')).to_have_count(1)
+        expect(portal.locator('[data-timeline-kind="proof_response"]')).to_contain_text("Customer approved: Sample 2")
         assert portal.locator("main b").count() == 0
         assert portal.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
         page.reload()

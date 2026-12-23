@@ -73,6 +73,7 @@ def _demands_with_sources():
         source="contract",
         source_note="The order now asks for 200 L by 2026-12-01, but a batch has started; review the plan",
     )
+    payload["demands"][2].update(source="sale", reference="Sold, waiting for stock (3 invoices)")
     payload["demands"][3].update(source="forecast", reference="Stock target: Pink Gin")
     return payload
 
@@ -132,7 +133,8 @@ def test_phone_shows_sources_stock_cover_and_plans_a_suggestion(browser, app_url
         expect(demand.nth(0).locator(".planner-source")).to_have_text("Contract")
         expect(demand.nth(1)).to_contain_text("a batch has started; review the plan")
         expect(demand.nth(3).locator(".planner-source")).to_have_text("Stock target")
-        expect(demand.nth(2).locator(".planner-source")).to_have_text("Order")
+        expect(demand.nth(2).locator(".planner-source")).to_have_text("Sold")
+        expect(demand.nth(2)).to_contain_text("waiting for stock (3 invoices)")
         expect(page.locator("[data-contract-unmapped]")).to_contain_text("KB-0217 · Kawakawa Bitters")
         expect(page.locator("[data-sales-unmapped]")).to_contain_text("Gift voucher")
 

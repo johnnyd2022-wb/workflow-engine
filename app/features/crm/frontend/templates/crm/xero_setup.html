@@ -1,0 +1,108 @@
+{% extends "shared/base_spa.html" %}
+{% block title %}Set up Xero · Sales{% endblock %}
+{% block body_class %}crm-page{% endblock %}
+{% block content %}
+{% include "crm/_customer_link_sheet.html" %}
+<script src="{{ url_for('crm.serve_crm_js', filename='xero-setup.js') }}" defer data-alpine-component="crmXeroSetup"></script>
+<link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='xero-setup.css') }}">
+{% set manage = can('sales.manage') %}
+<div class="max-content crm-root workspace-overview xu-page" x-data="crmXeroSetup()" @customer-linked="load()" :aria-busy="loading ? 'true' : 'false'">
+  <header class="workspace-header">
+    <div>
+      <h1 x-text="heading">Set up Xero</h1>
+      <p x-show="ready" x-cloak x-text="intro"></p>
+    </div>
+  </header>
+
+  <p class="xu-muted" x-show="firstLoad" role="status">Loading…</p>
+  <div class="xu-problem" role="alert" x-show="error" x-cloak><span x-text="error"></span><button type="button" class="workspace-button" x-show="!ready" @click="load()">Try again</button></div>
+
+  <section class="workspace-card xu-card" x-show="disconnected" x-cloak>
+    <h2>Xero isn’t connected</h2>
+    <p>Everything already in biz-e is still here.</p>
+    {% if manage %}<a class="workspace-button workspace-button--primary" href="/crm/xero/auth" hx-boost="false">Connect Xero</a>{% endif %}
+  </section>
+
+  <section class="workspace-card xu-card xu-card--warn" x-show="needsReconnect" x-cloak data-xu-reconnect>
+    <h2>Xero’s permission has run out</h2>
+    <p>Connect again to carry on. Nothing already brought in is lost.</p>
+    {% if manage %}<a class="workspace-button workspace-button--primary" href="/crm/xero/auth" hx-boost="false">Connect again</a>{% endif %}
+  </section>
+
+  <ol class="xu-steps" x-show="ready" x-cloak>
+    <li class="workspace-card xu-card" data-xu-import>
+      <span class="xu-mark" :class="imported ? 'xu-mark--done' : ''" aria-hidden="true"></span>
+      <div class="xu-step">
+        <h2>Customers and sales from Xero</h2>
+        <p role="status" x-text="importWords"></p>
+      </div>
+      {% if manage %}<button type="button" class="workspace-button" x-show="canStart" :disabled="saving" @click="startImport()" x-text="startWords"></button>{% endif %}
+    </li>
+
+    <template x-if="customerCount > 0">
+      <li class="workspace-card xu-card" data-xu-customers>
+        <span class="xu-mark" aria-hidden="true"></span>
+        <div class="xu-step">
+          <h2>Customers in both</h2>
+          <p x-text="customerWords"></p>
+          <ul class="xu-list">
+            <template x-for="c in customers" :key="c.id">
+              <li>
+                <strong x-text="c.name"></strong>
+                <crm-customer-link :customer-id="c.id" :customer-name="c.name" can-link="{{ 'true' if can('sales.record') else 'false' }}"></crm-customer-link>
+              </li>
+            </template>
+          </ul>
+          <p class="xu-muted" x-show="customersHidden > 0" x-text="moreCustomers"></p>
+        </div>
+      </li>
+    </template>
+
+    <template x-if="hasSales">
+      <li class="workspace-card xu-card" data-xu-sales>
+        <span class="xu-mark" aria-hidden="true"></span>
+        <div class="xu-step"><h2>Sales in both</h2><p x-text="saleWords"></p></div>
+        <a class="workspace-button" href="/crm/same-sales">Review</a>
+      </li>
+    </template>
+
+    <template x-if="hasProducts">
+      <li class="workspace-card xu-card" data-xu-products>
+        <span class="xu-mark" aria-hidden="true"></span>
+        <div class="xu-step"><h2>Products</h2><p x-text="productWords"></p></div>
+        {% if manage %}<a class="workspace-button" href="/crm/configuration#mappings">Match products</a>{% endif %}
+      </li>
+    </template>
+
+    <template x-if="nothingToReview">
+      <li class="workspace-card xu-card" data-xu-clear>
+        <span class="xu-mark xu-mark--done" aria-hidden="true"></span>
+        <div class="xu-step"><h2>Nothing to sort out</h2><p>No customer, sale or product needs your help.</p></div>
+      </li>
+    </template>
+
+    <li class="workspace-card xu-card" data-xu-destination>
+      <span class="xu-mark" :class="answered ? 'xu-mark--done' : ''" aria-hidden="true"></span>
+      <div class="xu-step">
+        <h2>Where should new invoices go?</h2>
+        <p x-text="destinationWords"></p>
+        {% if manage %}
+        <div class="xu-choices" role="group" aria-label="Where new invoices go">
+          <button type="button" class="workspace-button" :disabled="saving" :aria-pressed="chosen('xero')" @click="choose('xero')">Xero</button>
+          <button type="button" class="workspace-button" :disabled="saving" :aria-pressed="chosen('bize')" @click="choose('bize')">biz-e</button>
+          <button type="button" class="workspace-button" :disabled="saving" :aria-pressed="chosen('ask')" @click="choose('ask')">Ask each time</button>
+        </div>
+        {% endif %}
+      </div>
+    </li>
+  </ol>
+
+  <footer class="xu-foot" x-show="ready" x-cloak>
+    <p class="xu-muted" x-text="footWords"></p>
+    <a class="workspace-button" href="/crm" x-show="!finished">Finish later</a>
+    <a class="workspace-button workspace-button--primary" href="/crm" x-show="finished">Go to Sales</a>
+    {% if manage %}<button type="button" class="workspace-button workspace-button--primary" x-show="!finished" :disabled="cannotFinish" @click="finish()">Finish</button>{% endif %}
+  </footer>
+  {% if not manage %}<p class="xu-muted">Someone who manages Sales needs to finish this.</p>{% endif %}
+</div>
+{% endblock %}

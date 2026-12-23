@@ -91,8 +91,8 @@ semgrep-sast:
 
 # Guards that uv.lock still matches pyproject.toml -- catches an edited pyproject that
 # never got re-locked. This is a consistency check, not an upgrade check: it does NOT
-# look for newer versions (that's Renovate's job, see .agents/plans/repo-modernisation-plan.md
-# §3) and Renovate does not replace it -- Renovate's own MRs still need to pass this.
+# look for newer versions (that's Renovate's job, below) and Renovate does not replace it --
+# Renovate's own MRs still need to pass this.
 lockfile_consistency:
   image: $CI_REGISTRY_IMAGE/ci:$CI_IMAGE_TAG
   script:
@@ -106,12 +106,13 @@ lockfile_consistency:
   allow_failure: true
 
 # Renovate: proposes dependency/Docker-base-image/pre-commit-hook version bumps as MRs
-# on a schedule (config: renovate.json). Distinct from check_dependency_updates above,
+# on a schedule (config: renovate.json). Distinct from lockfile_consistency above,
 # which only checks uv.lock is in sync -- this looks for newer versions to upgrade to.
 # Needs a GitLab pipeline schedule (Settings > CI/CD > Schedules) targeting this job's
 # ref, and a RENOVATE_TOKEN CI/CD variable (masked, protected) holding a project or
 # group access token with `api` scope + Developer/Maintainer role, so Renovate can open
-# MRs. Neither is set up by this file -- both are account-level actions for a human.
+# MRs. Neither is set up by this file -- both are account-level actions for a human, and
+# neither exists yet, so this job has never run (WB task CI-RENOVATE-ON).
 renovate:
   stage: test
   image: renovate/renovate:latest
@@ -936,9 +937,8 @@ gitleaks:
 # scanner (replaces pip-audit — same OSV data source, ~4-10x faster, no extra install).
 # Distinct from lockfile_consistency above, which only checks the lockfile is in sync.
 # Blocking: `uv audit` is preview-stage in the pinned uv version (UV_VERSION above) —
-# the protection against that instability is the version pin, not allow_failure, per
-# the explicit decision in .agents/plans/repo-modernisation-plan.md §1. A finding here
-# routes to the dependency-update skill, same as the old pip_audit job did.
+# the protection against that instability is the version pin, not allow_failure (Johnny,
+# 2026-07-19). A finding here routes to the dependency-update skill.
 uv_audit:
   stage: security
   needs: []
@@ -992,10 +992,8 @@ uv_audit:
 # all; it wasn't previously (see .agents/ci-gate-setup.md's "Flagged to Johnny" section,
 # item 3 -- this closes that out).
 #
-# NEEDS HUMAN SETUP before this job can run (not done by this commit):
-#   1. Create a socket.dev account/org (Free tier covers full behavioural scanning --
-#      see docs/supply-chain-security.md for the tier breakdown and upgrade triggers).
-#   2. Add SOCKET_SECURITY_API_TOKEN as a masked, protected GitLab CI/CD variable.
+# It uses the biz-e org on socket.dev (Free tier; docs/supply-chain-security.md has the tiers
+# and when to upgrade).
 socket_security:
   stage: security
   needs: []
@@ -1020,8 +1018,7 @@ socket_security:
     - *if_main
   # Soak first: behavioural heuristics can flag a legitimate package (a false positive
   # is a judgement call, not a wrong-vs-right CVE match), same reasoning pip_audit
-  # started with. Flip to allow_failure: false once a soak period shows the signal is
-  # clean, per .agents/plans/repo-modernisation-plan.md §2.
+  # started with. Whether it should block is WB task CI-SOCKET-GATE.
   allow_failure: true
 
 # Proves migrations are reversible, not just applicable — added by ci-gate.
@@ -1282,8 +1279,14 @@ cd_e2e:
       # database through Docker Desktop's host.docker.internal, as the app itself does.
       docker run --detach --name "$CD_E2E_CONTAINER" --network workflow-observability \
         python:3.14-bookworm sleep infinity
+      STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
       cleanup_cd_e2e() {
+        result=$?
         docker rm --force "$CD_E2E_CONTAINER" >/dev/null 2>&1 || true
+        # rollback_test_on_failure replaces this container next, and its log goes with it.
+        if [ "$result" -ne 0 ]; then
+          docker logs --since "$STARTED" workflow-engine-test >cd-e2e-app.log 2>&1 || true
+        fi
       }
       trap cleanup_cd_e2e EXIT
       docker exec "$CD_E2E_CONTAINER" mkdir -p /workspace
@@ -1308,6 +1311,11 @@ cd_e2e:
         '
       # Still the same ones: nothing was deployed or rolled back while the browser was looking.
       ci/assert_on_test.sh "$CI_REGISTRY_IMAGE" "$CI_COMMIT_SHORT_SHA"
+  artifacts:
+    when: on_failure
+    access: developer
+    expire_in: 1 week
+    paths: [cd-e2e-app.log]
   needs: ["deploy_test"]
   rules:
     - *nightly_never

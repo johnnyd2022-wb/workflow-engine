@@ -212,15 +212,13 @@ def detail(transfer_id):
 def receive(transfer_id):
     if service.get_transfer(db_session, _org(), transfer_id) is None:
         return jsonify({"error": "Transfer not found"}), 404
-    receipt, replay = service.receive(
-        db_session,
-        _org(),
-        g.current_user.id,
-        transfer_id,
-        request.headers.get("Idempotency-Key"),
-        read_service_json(),
-        _policy,
-    )
+    data = read_service_json()
+    facts = (db_session, _org(), g.current_user.id, transfer_id, request.headers.get("Idempotency-Key"), data, _policy)
+    if isinstance(data, dict) and "confirm_extra" in data:
+        _authority()  # the extra is dispatched as well as received
+        receipt, replay = service.receive_with_extra(*facts, _prepare)
+    else:
+        receipt, replay = service.receive(*facts)
     db_session.commit()
     return jsonify({"receipt_id": str(receipt.id), "idempotent_replay": replay}), 200 if replay else 201
 

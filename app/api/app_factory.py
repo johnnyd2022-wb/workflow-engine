@@ -170,8 +170,10 @@ def create_app():
 
     # Register multi-tenant blueprints
     from app.features.phone_app.hand_back import hand_back_bp
+    from app.features.phone_app.home_screen import home_screen_bp
 
     app.register_blueprint(hand_back_bp)
+    app.register_blueprint(home_screen_bp)
     app.register_blueprint(auth_bp)
     app.register_blueprint(invite_bp)
     from app.features.google_sign_in.oidc import setup_google_oidc
@@ -229,6 +231,9 @@ def create_app():
     from app.features.account_closure.routes import bp as account_closure_bp
 
     app.register_blueprint(account_closure_bp)  # ACCOUNT-CLOSE
+    from app.features.billing.routes import bp as billing_bp
+
+    app.register_blueprint(billing_bp)  # BILLING-INVOICES
     # GL-P03: product recall cases (on operational cases).
     from app.features.recalls.routes import bp as recalls_bp
 

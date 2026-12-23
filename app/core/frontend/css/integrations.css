@@ -33,7 +33,7 @@
 #page-content .ig-message--error { border: 1px solid #fecdca; background: #fef3f2; color: #b42318; }
 #page-content .ig-close { margin-left: auto; border: 0; background: none; box-shadow: none; color: inherit; font-size: 20px; cursor: pointer; }
 #page-content .ig-group { display: none; margin: 8px 0 -8px; font-size: 13px; font-weight: 700; color: var(--ui-text-muted, #64748b); }
-#page-content .ig-dialog { width: min(30rem, 94vw); margin: auto; padding: 0; border: 0; border-radius: 14px; background: var(--ui-surface, #fff); color: var(--ui-text, #172033); box-shadow: 0 24px 60px rgb(15 23 42 / 25%); }
+#page-content .ig-dialog { width: min(30rem, 100vw); max-width: 100vw; margin: auto auto 0; padding: 0; border: 0; border-radius: 14px 14px 0 0; background: var(--ui-surface, #fff); color: var(--ui-text, #172033); box-shadow: 0 24px 60px rgb(15 23 42 / 25%); }
 #page-content .ig-dialog::backdrop { background: rgb(15 23 42 / 45%); }
 #page-content .ig-dialog__body { display: flex; flex-direction: column; gap: 14px; padding: 24px; }
 #page-content .ig-dialog h2 { margin: 0; font-size: 18px; font-weight: 600; }
@@ -54,3 +54,9 @@ html[data-spa-theme="dark"] #page-content .ig-message--error { border-color: rgb
   #page-content .ig-row { grid-template-columns: minmax(0, 1fr); padding: 10px 0; }
   #page-content .ig-actions .ig-spacer { display: none; }
 }
+
+/* Which date a Xero organisation's sales count from (SALES-NX-CONNECT). */
+#page-content .ig-date { width: 100%; max-width: 240px; min-height: 44px; padding: 8px 12px; font: inherit; color: inherit; color-scheme: light; background: transparent; border: 1px solid var(--ui-border, #d1d5db); border-radius: 10px; }
+#page-content .ig-dialog .ig-date__error { color: #b42318; }
+html[data-spa-theme="dark"] #page-content .ig-date { color-scheme: dark; }
+html[data-spa-theme="dark"] #page-content .ig-dialog .ig-date__error { color: #f97066; }

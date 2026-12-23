@@ -168,6 +168,14 @@ function crmCustomerDetail(contactId) {
         await this.$nextTick();
         this.drawCustomerAnalyticsCharts();
       }
+      // Sent here by the invoice sheet to carry on with this customer's invoice, and what was typed so far.
+      const wanted = new URLSearchParams(window.location.search).get('new_invoice');
+      if (!this.error && this.canRecordReturns && (wanted === 'xero' || wanted === '1')) {
+        window.history.replaceState(window.history.state, '', window.location.pathname);
+        const typed = takeInvoiceForCustomerPage(this.contactId);
+        if (wanted === 'xero') await this.openInvoiceModal(typed);
+        else this.newInvoice(typed || {});
+      }
     },
 
     // ── What the header and facts say ───────────────────────────
@@ -636,9 +644,48 @@ function crmCustomerDetail(contactId) {
       this.applyInvoiceDueDateDefault(false);
     },
 
-    async openInvoiceModal() {
+    // The shared sheet asks where this invoice is issued (Biz-E or Xero) and shows the Biz-E form itself.
+    // For Xero it answers with crm-invoice-in-xero, which opens the form below.
+    newInvoice(typed = {}) {
+      window.dispatchEvent(new CustomEvent('crm-invoice-new', {
+        detail: { ...typed, customer: { id: this.contactId, name: this.customer?.name || '' } },
+      }));
+    },
+
+    openBizeInvoice(inv) {
+      window.dispatchEvent(new CustomEvent('crm-invoice-open', { detail: { id: inv.id } }));
+    },
+
+    invoiceNumber(inv) { return inv.invoice_number || 'Draft'; },
+    invoiceStatus(inv) { return invoiceStatusWords(inv, invoiceToday()); },
+    notCounted(inv) { return notCountedWords(inv); },
+
+    // A Biz-E invoice was saved, approved, paid, voided or deleted: the list and the figures above follow.
+    async afterInvoiceChange() {
+      await Promise.all([this.loadInvoices(this.invoicePage || 1), this.loadAllTimeSales(), this.refreshRecentInvoices()]);
+    },
+
+    async refreshRecentInvoices() {
+      try {
+        this.recentInvoices = (await CRMAPI.getCustomer(this.contactId)).recent_invoices || [];
+      } catch (_) { /* the figures catch up on the next visit */ }
+    },
+
+    async openInvoiceModal(typed = null) {
       this.resetInvoiceForm();
+      if (typed?.invoice_date) this.invoiceForm.invoice_date = typed.invoice_date;
+      if (typed?.due_date) this.invoiceForm.due_date = typed.due_date;
+      if (typed?.lines?.length) {
+        this.invoiceForm.line_items = typed.lines.map((line) => ({
+          ...blankInvoiceLine(), description: line.description, quantity: line.quantity === '' ? null : Number(line.quantity),
+          unit_amount: line.unit_amount === '' ? null : Number(line.unit_amount), tax_type: line.gst ? 'OUTPUT2' : 'NONE',
+        }));
+      }
       if (!this.lineItemOptions.length) await this.loadLineItemOptions();
+      // The invoice sheet hands over to this form as it closes. While that sheet was open this form took no typing
+      // (inert); ui/shared/dialog-focus.js lifts that a moment after, so show the form once it can be typed in.
+      const form = this.$root.querySelector('.cd-invoice-sheet');
+      for (let frame = 0; frame < 30 && form?.closest('[inert]'); frame += 1) await new Promise(requestAnimationFrame);
       this.showInvoiceModal = true;
     },
 
@@ -880,13 +927,32 @@ function crmCustomerDetail(contactId) {
           invoice_date: this.invoiceForm.invoice_date,
           due_date: this.invoiceForm.due_date || null,
           line_items,
+          destination: 'xero',
         }, this.invoiceKey);
         await this.loadInvoices(1);
         this.closeInvoiceModal();
         // Xero has it; the Xero sync worker brings it into this list (js/xero-sync-status.js follows it).
         window.dispatchEvent(new CustomEvent('xero-sync-queued'));
       } catch (e) {
+        if (e.body?.code === 'customer_link_required' && window.crmCustomerLink?.open) {
+          // Customer identity (SALES-NX-IDENTITY): link them, then send the same invoice under the same key.
+          window.crmCustomerLink.open({
+            customerId: this.contactId, customerName: this.customer?.name || '', onDone: () => this.submitInvoice(),
+          });
+          return;
+        }
         alert(e.message || 'Failed to create invoice.');
+        if (e.body?.code === 'invoice_destination_changed') {
+          // Issued in Biz-E now: carry what was typed over to that form.
+          this.closeInvoiceModal();
+          this.newInvoice({
+            invoice_date: this.invoiceForm.invoice_date, due_date: this.invoiceForm.due_date,
+            lines: line_items.map((row) => ({
+              description: row.description, quantity: String(row.quantity), unit_amount: String(row.unit_amount),
+              gst: invoiceLineTaxable(row.tax_type) !== false,
+            })),
+          });
+        }
       } finally {
         this.creatingInvoice = false;
       }
