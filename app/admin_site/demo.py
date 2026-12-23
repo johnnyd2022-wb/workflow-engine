@@ -24,6 +24,7 @@ from app.admin_site.operations import AdminOperationError, _audit
 from app.core.db import SessionLocal
 from app.core.db.models.organisation import Organisation
 from app.core.db.models.user import User
+from app.core.db.repositories.organisation_repo import OrganisationRepository
 from app.core.db.repositories.user_repo import UserRepository
 from app.core.security.tenant_scope import unscoped
 from app.features.account_closure.erase import delete_org
@@ -107,9 +108,9 @@ def reset_demo(db: Session, key: str, *, replaces: str, confirm_name: str, actor
 
 def _refuse_if_taken(db: Session, company: DemoCompany, old_id) -> None:
     """Before the slow part: the name or sign-in belongs to an organisation this module did not build."""
-    named = db.query(Organisation.id).filter(Organisation.name == company.name).scalar()
+    named = OrganisationRepository(db).get_org_by_name(company.name)
     user = UserRepository(db).get_user_by_email(company.email)
-    if any(owner not in (None, old_id) for owner in (named, user.org_id if user else None)):
+    if any(owner not in (None, old_id) for owner in (named.id if named else None, user.org_id if user else None)):
         raise AdminOperationError(
             f"Another organisation already uses {company.title}'s name or sign-in, and it was not built here, "
             "so it was left alone. Rename or remove it first."
@@ -118,7 +119,10 @@ def _refuse_if_taken(db: Session, company: DemoCompany, old_id) -> None:
 
 def _clear_unfinished(db: Session) -> None:
     """Delete what a build that failed, or a server that stopped half way, left behind."""
-    unfinished = [org_id for (org_id,) in db.query(DemoOrganisation.org_id).filter_by(state="building")]
+    # Every organisation's on purpose: these rows are the list of demos.
+    unfinished = [
+        org_id for (org_id,) in db.query(DemoOrganisation.org_id).filter(DemoOrganisation.state == "building")
+    ]
     for org_id in unfinished:
         delete_org(db, org_id)
     db.commit()

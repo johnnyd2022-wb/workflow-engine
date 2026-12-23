@@ -14,7 +14,7 @@
   {% endif %}
   {% for demo in demos %}
   {% set company = demo.company %}
-  <section class="workspace-card" aria-labelledby="demo-{{ company.key }}">
+  <section class="workspace-card admin-demo" aria-labelledby="demo-{{ company.key }}">
     <div class="workspace-card__header">
       <h2 id="demo-{{ company.key }}">{{ company.title }}</h2>
       {% if demo.org_id %}<a href="{{ url_for('admin.organisation', org_id=demo.org_id) }}">Open</a>{% endif %}

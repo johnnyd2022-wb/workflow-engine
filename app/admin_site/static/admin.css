@@ -53,3 +53,8 @@ body { margin: 0; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-seri
 #page-content .admin-codes li { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--ui-border, #dce4e9); border-radius: 8px; background: var(--ui-surface-subtle, #f8fafc); }
 #page-content .admin-codes code { font-size: 16px; letter-spacing: .06em; user-select: all; }
 #page-content .admin-codes__used code { text-decoration: line-through; color: var(--ui-text-muted, #5d6778); }
+
+/* Demo page: the facts follow a sentence, and each form is one short column. */
+#page-content .admin-demo .workspace-facts { margin-top: 16px; }
+#page-content .admin-demo .workspace-form { grid-template-columns: minmax(0, 1fr); margin-top: 16px; }
+#page-content .admin-demo .workspace-form label { max-width: 360px; }
