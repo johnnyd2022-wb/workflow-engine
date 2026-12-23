@@ -35,8 +35,8 @@ and resolution places by matching those two names, hiding a person's same-named 
 ## Change
 
 - `StockLocation.system_kind` (`stocktake_removed` | `stocktake_loss`), partial unique index
-  `uq_stock_locations_org_system_kind`, check `ck_stock_locations_system_kind`.
-- `_system_place(session, org_id, kind, label)` finds by kind; creates outside the licensed area with a
+  `uq_stock_locations_site_system_kind` (one per site since `stocktake_site_places_001`), check `ck_stock_locations_system_kind`.
+- `_system_place(session, org_id, site_id, kind, label)` finds by kind at the site; creates outside the licensed area with a
   free name; a concurrent create is caught on the unique index and re-read.
 - `_linked_lots` walks `stock_transfers` from the counted lot; "returned" picks, at the named place, the
   first linked lot holding enough.

@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 from uuid import UUID, uuid4
 
-from sqlalchemy import Integer, and_, exists, func, or_, text
+from sqlalchemy import Integer, and_, exists, func, or_, text, true
 from sqlalchemy.orm import Session
 
 from app.core.backend.event_writer import EventWriter
@@ -729,6 +729,8 @@ class InventoryRepository:
         The moved quantity becomes a new lot with the same name, batch and lineage at the
         destination; the source lot keeps the rest. Crossing out of the licensed area is
         recorded as direction "out" (an excise removal), crossing back in as "in".
+        ``stocktake_writeoff`` is a stocktake's own record of stock that is gone, into its
+        write-off place: nothing travels, so the dispatch and receipt rules don't apply to it.
         Returns ``(new_item, transfer)``.
         """
         from app.core.db.models.organisation import Organisation
@@ -746,7 +748,7 @@ class InventoryRepository:
         item = self.get_inventory_item_by_id_for_update(item_id, org_id)
         if item is None:
             raise ValueError("Stock not found")
-        if item.transfer_receipt_id:
+        if item.transfer_receipt_id and not stocktake_writeoff:
             raise ValueError("Received fragments require a recorded dispatch and receipt to move")
         if getattr(item, "contract_customer_id", None) is not None or (item.extra_data or {}).get(
             "contract_customer_id"
@@ -760,6 +762,8 @@ class InventoryRepository:
             raise ValueError("The stock is already there")
 
         def licensed(location_id, *, destination=False) -> bool:
+            if destination and stocktake_writeoff and location_id is None:
+                raise ValueError("A write-off goes to the stocktake's own place")
             if location_id is not None:
                 loc = (
                     self.db.query(StockLocation)
@@ -774,6 +778,8 @@ class InventoryRepository:
                     if destination and stocktake_writeoff:
                         return False
                     raise ValueError("Choose a physical stock location")
+                if destination and stocktake_writeoff:
+                    raise ValueError("A write-off goes to the stocktake's own place")
             # The compliance module's register decides when it has one (GL-P07 A5); otherwise
             # unplaced stock is inside the licensed area and an area says so with its flag.
             from app.features.compliant.platform.licensed_areas import licensed_place
@@ -788,15 +794,20 @@ class InventoryRepository:
         # Moving between places at one site is a single step. With sites on, crossing the
         # licensed-area boundary is a movement the compliance module rules on: it goes through
         # a recorded dispatch and receipt instead.
-        if multi_site and direction != "internal":
+        if multi_site and direction != "internal" and not stocktake_writeoff:
             raise ValueError("Moving into or out of the licensed area requires a recorded dispatch and receipt")
 
         quantity_before = str(current)
         # Same batch already at the destination (e.g. moving stock back): add to it.
         existing = None
+        # One batch can be short in two places, or in two deliveries. What is gone from each is held
+        # together: it isn't stock, so only its product, batch and production run have to match, and
+        # each move record names the lot it was missing from.
         if item.supplier_batch_number:
             linked_destination = (
-                InventoryItem.id.in_(linked_stock_lots(self.db, org_id, item.id))
+                true()
+                if stocktake_writeoff
+                else InventoryItem.id.in_(linked_stock_lots(self.db, org_id, item.id))
                 if stocktake_return
                 else self.db.query(StockTransfer.id)
                 .filter(
@@ -819,8 +830,8 @@ class InventoryRepository:
                     InventoryItem.unit == item.unit,
                     InventoryItem.inventory_type == item.inventory_type,
                     InventoryItem.supplier == item.supplier,
-                    InventoryItem.purchase_date == item.purchase_date,
-                    InventoryItem.expiry_date == item.expiry_date,
+                    or_(stocktake_writeoff, InventoryItem.purchase_date == item.purchase_date),
+                    or_(stocktake_writeoff, InventoryItem.expiry_date == item.expiry_date),
                     InventoryItem.source_execution_id == item.source_execution_id,
                     InventoryItem.source_execution_step_id == item.source_execution_step_id,
                     InventoryItem.source_output_id == item.source_output_id,
@@ -846,9 +857,9 @@ class InventoryRepository:
                     if key not in {"moved_from_item_id", "original_barcode"}
                 }
 
-            if getattr(existing, "contract_customer_id", None) is not None or identity_extra(
-                existing
-            ) != identity_extra(item):
+            if getattr(existing, "contract_customer_id", None) is not None or (
+                not stocktake_writeoff and identity_extra(existing) != identity_extra(item)
+            ):
                 existing = None
         if existing is None and item.supplier_batch_number:
             occupied = (
