@@ -1681,6 +1681,7 @@ def _serialise_invoice(inv, with_line_items: bool = False, db=None) -> dict:
         "authorised_at": inv.authorised_at.isoformat() if getattr(inv, "authorised_at", None) else None,
         "voided_at": inv.voided_at.isoformat() if getattr(inv, "voided_at", None) else None,
         "paid_marked_at": inv.paid_marked_at.isoformat() if getattr(inv, "paid_marked_at", None) else None,
+        "updated_at": inv.updated_at.isoformat() if getattr(inv, "updated_at", None) else None,
         # Kept when a Biz-E invoice is approved: an edit of it charges GST by this, not by today's setting.
         "issuer_gst_registered": getattr(inv, "issuer_gst_registered", None),
     }

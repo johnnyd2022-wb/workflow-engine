@@ -218,3 +218,29 @@ def test_the_keyboard_goes_into_the_sheet_and_escape_closes_it(page, shop):
     page.keyboard.press("Escape")
     expect(page.get_by_role("dialog")).to_be_hidden()
     expect(page.locator("[data-new-invoice]")).to_be_focused()
+
+
+def test_an_edit_made_elsewhere_is_shown_before_the_invoice_is_approved(page, shop):
+    """Two people: the draft is open on one screen while it changes on another, before and after the question."""
+    draft = invoices._draft(shop, lines=[invoices._line(shop, quantity=1)])
+    url = f"/api/crm/invoices/{draft['id']}"
+    page.goto(PAGE)
+    _row(page, "Corner Store").click()
+    sheet = page.locator("[data-invoice-sheet]")
+    approve = sheet.get_by_role("button", name="Approve", exact=True)
+    expect(page.locator("[data-invoice-totals]")).to_contain_text("$11.50")
+
+    assert shop.client.patch(url, json={"line_items": [invoices._line(shop, quantity=3)]}).status_code == 200
+    approve.click()
+    expect(sheet).to_contain_text("This invoice changed since you opened it")
+    expect(page.locator("[data-invoice-totals]")).to_contain_text("$34.50")
+
+    approve.click()
+    expect(sheet).to_contain_text("It becomes BZ-0001 for $34.50")
+    assert shop.client.patch(url, json={"line_items": [invoices._line(shop, quantity=2)]}).status_code == 200
+    page.locator("[data-invoice-confirm-button]").click()
+    expect(sheet).to_contain_text("changed while you were looking at it")
+    approve.click()
+    expect(sheet).to_contain_text("It becomes BZ-0001 for $23.00")
+    page.locator("[data-invoice-confirm-button]").click()
+    expect(page.locator("#iv-sheet-title")).to_have_text("Invoice BZ-0001")

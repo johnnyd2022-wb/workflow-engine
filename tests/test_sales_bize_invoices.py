@@ -204,6 +204,26 @@ def test_ac1_ac2_a_biz_e_invoice_is_drafted_edited_approved_and_takes_the_oldest
     assert xero_calls == []
 
 
+def test_approving_is_refused_when_what_was_shown_has_changed(db, shop):
+    """The question was built from the draft as it was; under the lock it must still be that draft."""
+    draft = _draft(shop, lines=[_line(shop, quantity=1)])
+    url = f"/api/crm/invoices/{draft['id']}"
+    now = shop.client.get(url).get_json()["invoice"]
+    seen = {"updated_at": now["updated_at"], "gst_registered": True}
+    assert shop.client.patch(url, json={"line_items": [_line(shop, quantity=3)]}).status_code == 200
+    refused = shop.client.post(f"{url}/approve", json={"shown": seen})
+    assert refused.status_code == 409 and "changed while you were looking" in refused.get_json()["error"]
+
+    current = {**seen, "updated_at": shop.client.get(url).get_json()["invoice"]["updated_at"]}
+    assert shop.client.post(f"{url}/approve", json={"shown": {**current, "gst_registered": False}}).status_code == 409
+    assert shop.client.post(f"{url}/approve", json={"shown": {"total": 1}}).status_code == 400
+    assert _stock(db, shop) == [D("5"), D("20")], "nothing was approved"
+    approved = shop.client.post(f"{url}/approve", json={"shown": current})
+    assert approved.status_code == 200, approved.get_json()
+    assert approved.get_json()["invoice"]["invoice_number"] == "BZ-0001"
+    assert _stock(db, shop) == [D("2"), D("20")]
+
+
 def test_ac7_gst_is_per_line_exclusive_and_none_when_not_registered(db, shop):
     invoice = _draft(shop, lines=[_line(shop, quantity=3, unit_amount="10.00")])
     line = invoice["line_items"][0]

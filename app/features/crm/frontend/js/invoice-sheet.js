@@ -288,23 +288,45 @@ function crmInvoiceSheet() {
 
     // ── confirmations ────────────────────────────────────────────
     async ask(action) {
+      if (this.saving) return;
       this.error = '';
       this.notice = '';
       this.stockNote = '';
       requestKey = crypto.randomUUID();
       this.paidOn = invoiceToday();
-      if (action === 'approve') await this.refreshSettings();
+      if (action !== 'delete') {
+        const before = this.invoice;
+        this.saving = true;
+        try {
+          if (!(await this.reload())) return;
+        } catch (e) {
+          this.error = e.message || 'This invoice could not be checked. Try again.';
+          return;
+        } finally {
+          this.saving = false;
+        }
+        // Changed by someone else since it was opened: show it as it is now before asking anything.
+        if (this.invoice.updated_at !== before.updated_at || this.invoice.status !== before.status) {
+          this.error = 'This invoice changed since you opened it. Check it, then try again.';
+          this.changed();
+          return;
+        }
+      }
       this.confirming = action;
     },
 
-    // Approving uses the invoice details as they are now, which may have changed since this was opened.
-    async refreshSettings() {
+    // The invoice and settings as they are now. False when the sheet moved on to something else meanwhile.
+    async reload() {
       const turn = openTurn;
-      try {
-        const fresh = (await CRMAPI.getInvoiceSettings()).settings;
-        if (turn === openTurn && fresh) this.settings = fresh;
-      } catch (_) { /* what was loaded with the invoice still stands */ }
+      const [data, settings] = await Promise.all([CRMAPI.getInvoice(this.invoice.id), CRMAPI.getInvoiceSettings()]);
+      if (turn !== openTurn) return false;
+      this.invoice = data.invoice;
+      this.settings = settings.settings || {};
+      return true;
     },
+
+    // What the approve question is built from. The server refuses if any of it has changed.
+    get shown() { return { updated_at: this.invoice.updated_at, gst_registered: this.settings.gst_registered === true }; },
 
     // Approving takes GST off a draft written while the business was registered, if it no longer is.
     get losesGst() { return this.settings.gst_registered === false && Number(this.invoice?.total_tax) > 0; },
@@ -348,7 +370,7 @@ function crmInvoiceSheet() {
           this.mode = '';
           return;
         }
-        const body = action === 'mark-paid' ? { confirm: true, paid_on: this.paidOn || null } : {};
+        const body = { approve: { shown: this.shown }, 'mark-paid': { confirm: true, paid_on: this.paidOn || null } }[action] || {};
         const data = await CRMAPI.invoiceAction(this.invoice.id, action, body, requestKey);
         this.invoice = data.invoice;
         this.stockNote = invoiceStockNote(data.matching);
@@ -360,6 +382,11 @@ function crmInvoiceSheet() {
         this.changed();
       } catch (e) {
         this.error = e.message || 'That did not work. Try again.';
+        if (e.status === 409) {
+          this.confirming = '';
+          try { await this.reload(); } catch (_) { /* the reason is already on screen */ }
+          this.changed();
+        }
       } finally {
         this.saving = false;
       }

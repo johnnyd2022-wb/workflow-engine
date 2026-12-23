@@ -22829,7 +22829,7 @@
     },
     "/api/crm/invoices/{invoice_id}/approve": {
       "post": {
-        "description": "Give the draft the next gapless number and take its stock (FIFO matching), as approving does in Xero. Needs the sales.invoice.approve permission and invoice settings ready to approve (409 otherwise). Send an Idempotency-Key header.",
+        "description": "Give the draft the next gapless number and take its stock (FIFO matching), as approving does in Xero. Needs the sales.invoice.approve permission and invoice settings ready to approve (409 otherwise). Send an Idempotency-Key header. Optionally send `shown`, what the person was looking at when they agreed; if any value in it is no longer true, nothing is approved (409).",
         "operationId": "crm_crm_api_approve_invoice",
         "parameters": [
           {
@@ -22841,6 +22841,31 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "shown": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "gst_registered": {
+                        "type": "boolean"
+                      },
+                      "updated_at": {
+                        "description": "The draft's `updated_at`.",
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
           "200": {
             "content": {
