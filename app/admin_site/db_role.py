@@ -1,0 +1,206 @@
+"""The staff admin site's own database role, and exactly what it may do (WB ADMIN-DB-ROLE).
+
+The customer app owns the database (``workflow_rw``). The admin site signs in as ``workflow_admin``
+instead, which may use only the tables listed here. Everything else (stock, batches, customers,
+invoices, Xero tokens, creating or altering tables) Postgres refuses, whatever the site's code asks for.
+
+``scripts/run_admin.sh`` applies this list on every deploy, before it replaces the running site.
+**When the admin site starts using another table, add it here.** Until then the page fails with
+"permission denied", and ``tests/test_admin_db_role.py`` fails first.
+
+**What this does not stop.** Helping people sign in is the site's job, so it can add a person to an
+organisation, change anyone's password, email, role and invite, and clear their 2FA. Someone who took over
+the site could use that to sign in to the customer app as an organisation's admin and see and change what
+that admin can, and could put the old password back afterwards. The role closes the direct route: reading
+or changing customers' records from the admin site itself. It can also mark an organisation that is already
+closing to be erased now; the erasing is done by the customer app's daily job, where that is switched on.
+
+A role belongs to the whole Postgres server and needs a password, so this is not a migration.
+"""
+
+from __future__ import annotations
+
+from psycopg2 import sql
+from psycopg2.extensions import encrypt_password
+
+ROLE = "workflow_admin"
+MIN_PASSWORD_LENGTH = 32
+
+# Table -> what the site may do with every column.
+TABLES: dict[str, tuple[str, ...]] = {
+    # The site's own: staff sign-in, and notes and documents about customers
+    "admin_identities": ("SELECT", "INSERT", "UPDATE"),
+    "admin_passkeys": ("SELECT", "INSERT", "UPDATE", "DELETE"),
+    "revoked_admin_sessions": ("SELECT", "INSERT", "DELETE"),
+    "admin_access_events": ("SELECT", "INSERT"),  # and counting a repeated refusal, below
+    "admin_org_notes": ("SELECT", "INSERT", "DELETE"),
+    "admin_org_documents": ("SELECT", "INSERT", "DELETE"),
+    "webauthn_login_challenges": ("SELECT", "INSERT", "UPDATE", "DELETE"),
+    # Organisations and people
+    "organisations": ("SELECT", "INSERT"),  # and the changes below
+    "org_closures": ("SELECT",),
+    # The Demo page lists the demos. Resetting one deletes and builds an organisation, which needs the customer
+    # app's login, so demo.py refuses it on this role.
+    "demo_organisations": ("SELECT",),
+    "sites": ("SELECT", "INSERT"),
+    "users": ("SELECT", "INSERT"),  # and the changes below
+    "feature_subscriptions": ("SELECT", "INSERT", "UPDATE"),
+    # No UPDATE or DELETE: the site can't rewrite what it or anyone else did.
+    "audit_logs": ("SELECT", "INSERT"),
+    # What a person signs in with. Staff remove these; only the customer app creates them.
+    "two_factor_backup_codes": ("SELECT", "DELETE"),
+    "trusted_devices": ("SELECT", "DELETE"),
+    "user_passkeys": ("SELECT", "DELETE"),
+    "user_identities": ("SELECT", "DELETE"),
+    # Disconnecting Xero
+    "xero_tenants": ("SELECT", "UPDATE"),
+    # What a customer pays biz-e, and only the invoices biz-e sent them (a view: admin_billing_invoices_001).
+    # Never ``xero_invoices`` itself, which also holds every customer's own sales.
+    "org_billing": ("SELECT",),  # and setting the plan, below
+    "org_billing_invoices": ("SELECT",),
+    "admin_billing_invoices": ("SELECT",),
+    # The Overview page shows the schema version
+    "alembic_version": ("SELECT",),
+}
+
+# Table -> privilege -> columns, where the whole table would be more than the site needs.
+COLUMNS: dict[str, dict[str, tuple[str, ...]]] = {
+    # One row counts the same refusal repeated that day. Who, when and why can't be changed.
+    "admin_access_events": {"UPDATE": ("attempts", "last_at")},
+    # Renaming, suspending, cancelling a closure, and marking one to be erased at the next daily run.
+    "organisations": {"UPDATE": ("name", "status", "updated_at")},
+    "org_closures": {"UPDATE": ("status", "cancelled_at", "cancelled_by", "grace_until", "erased_by")},
+    "users": {
+        "UPDATE": (
+            # These can let someone in: see "What this does not stop" above.
+            "password_hash",  # reset password
+            "totp_secret",  # reset 2FA (cleared, but Postgres can't tell clearing from setting)
+            "two_factor_enabled",
+            "email",
+            "role",
+            "invite_token_hash",
+            "invite_expires_at",
+            "is_active",
+            "access_expires_at",
+            # Unlocking an account, and ending someone's sessions.
+            "failed_login_attempts",
+            "account_locked_until",
+            "session_generation",
+        )
+    },
+    # Setting the plan. The site can't choose whose invoices a customer sees (issuer_contact_id).
+    "org_billing": {
+        "INSERT": ("org_id", "period", "created_at", "updated_at"),
+        "UPDATE": ("plan_name", "price", "period", "next_invoice_on", "billing_day", "updated_at"),
+    },
+    # Whether biz-e's own invoice details are filled in. Never anyone's bank details.
+    "sales_invoice_settings": {"SELECT": ("org_id", "legal_name", "gst_registered", "gst_number")},
+    # Marking a connection invalid. The sealed tokens themselves stay unreadable.
+    "xero_oauth_tokens": {"SELECT": ("org_id", "is_valid"), "UPDATE": ("is_valid", "updated_at")},
+    # Ending access when an organisation is suspended or a person is deactivated.
+    "hub_members": {
+        "SELECT": ("id", "user_id", "org_id", "is_active"),
+        "UPDATE": ("is_active", "updated_at"),
+    },
+    "contract_portal_sessions": {"SELECT": ("org_id", "revoked_at"), "UPDATE": ("revoked_at",)},
+}
+
+
+class RoleError(RuntimeError):
+    """The role can't be created, or the site isn't signed in as it. Safe to print."""
+
+
+def apply_role(conn, password: str | None) -> None:
+    """Create the role if it is missing and make its password and permissions exactly these.
+
+    ``conn`` is a psycopg2 connection to the application database as its owner. One transaction: a
+    failure leaves the role as it was, so a site already using it keeps working. Safe to run again.
+    ``password`` None leaves the password alone (tests).
+    """
+    if password is not None and len(password) < MIN_PASSWORD_LENGTH:
+        raise RoleError(f"The admin site's database password must be at least {MIN_PASSWORD_LENGTH} characters.")
+    role = sql.Identifier(ROLE)
+    with conn, conn.cursor() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(hashtextextended('admin-site-db-role', 0))")
+        cur.execute("SELECT current_user, current_database()")
+        owner, database = cur.fetchone()
+        if owner == ROLE:
+            raise RoleError(f"Run this as the database owner, not as {ROLE}.")
+        cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (ROLE,))
+        if cur.fetchone() is None:
+            cur.execute(sql.SQL("CREATE ROLE {}").format(role))
+        cur.execute(
+            sql.SQL("ALTER ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS").format(role)
+        )
+        if password is not None:
+            # Hashed here, so the password itself never reaches the server or its statement log.
+            hashed = encrypt_password(password, ROLE, scope=conn, algorithm="scram-sha-256")
+            cur.execute(sql.SQL("ALTER ROLE {} PASSWORD {}").format(role, sql.Literal(hashed)))
+        # Start from nothing: a permission taken off the list above goes away on the next deploy.
+        cur.execute(
+            "SELECT r.rolname FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid WHERE m.member = %s::regrole",
+            (ROLE,),
+        )
+        statements = [sql.SQL("REVOKE {} FROM {}").format(sql.Identifier(other), role) for (other,) in cur.fetchall()]
+        statements += [
+            sql.SQL("REVOKE ALL ON ALL {} IN SCHEMA public FROM {}").format(sql.SQL(objects), role)
+            for objects in ("TABLES", "SEQUENCES", "FUNCTIONS")
+        ]
+        statements += [
+            sql.SQL("REVOKE ALL ON SCHEMA public FROM {}").format(role),
+            sql.SQL("REVOKE ALL ON DATABASE {} FROM {}").format(sql.Identifier(database), role),
+            sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(sql.Identifier(database), role),
+            sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(role),
+        ]
+        statements += [
+            sql.SQL("GRANT {} ON public.{} TO {}").format(
+                sql.SQL(", ").join(map(sql.SQL, privileges)), sql.Identifier(table), role
+            )
+            for table, privileges in TABLES.items()
+        ]
+        statements += [
+            sql.SQL("GRANT {} ({}) ON public.{} TO {}").format(
+                sql.SQL(privilege), sql.SQL(", ").join(map(sql.Identifier, columns)), sql.Identifier(table), role
+            )
+            for table, grants in COLUMNS.items()
+            for privilege, columns in grants.items()
+        ]
+        cur.execute(sql.SQL("; ").join(statements))
+
+
+def require_restricted_role(conn) -> None:
+    """Raise unless this connection is signed in as the admin site's own, limited role with all it needs.
+
+    ``scripts/run_admin.sh`` runs this from the new image before it stops the running site, and the site
+    runs it again as it starts, so a wrong setting can't quietly run it with the customer app's access.
+    ``conn`` is a psycopg2 connection.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT current_user, r.rolsuper OR r.rolcreaterole OR r.rolbypassrls, "
+            "EXISTS (SELECT 1 FROM pg_class c WHERE c.relowner = r.oid) "
+            "FROM pg_roles r WHERE r.rolname = current_user"
+        )
+        user, powerful, owns = cur.fetchone()
+        if user != ROLE or powerful or owns:
+            raise RoleError(
+                f"The admin site must sign in to the database as {ROLE}, with no wider rights; it is signed in as "
+                f"{user}. Deploy it with scripts/run_admin.sh, which creates the role."
+            )
+        needed = [(table, None, privilege) for table, privileges in TABLES.items() for privilege in privileges]
+        needed += [
+            (table, column, privilege)
+            for table, grants in COLUMNS.items()
+            for privilege, columns in grants.items()
+            for column in columns
+        ]
+        cur.execute(
+            "SELECT privilege || ' on ' || tab || coalesce('.' || col, '') "
+            "FROM unnest(%s::text[], %s::text[], %s::text[]) WITH ORDINALITY AS needed(tab, col, privilege, n) "
+            "WHERE NOT CASE WHEN col IS NULL THEN has_table_privilege('public.' || tab, privilege) "
+            "ELSE has_column_privilege('public.' || tab, col, privilege) END ORDER BY n",
+            tuple(map(list, zip(*needed, strict=True))),
+        )
+        missing = [name for (name,) in cur.fetchall()]
+        if missing:
+            raise RoleError(f"{ROLE} is missing permissions: {', '.join(missing)}. Run scripts/run_admin.sh.")

@@ -30,14 +30,19 @@ obfuscated code, or telemetry that wasn't there before? That's the zero-day-rele
 signal: a compromised or malicious package is dangerous from the moment it's published,
 not from the moment someone notices and files a CVE.
 
-Diff-based: only alerts on issues newly introduced by the current commit/MR against the
-repo's existing head scan, so it doesn't re-litigate the entire pre-existing dependency
-tree on every merge request.
+Runs on `main` only, after a merge, because its token is a protected variable that merge-request
+pipelines can't read. It judges everything `uv.lock` pins on every run, not only what the merge added:
+otherwise the next merge would deploy the package this one was stopped for. `scripts/socket_gate.sh`:
 
-Soaking (`allow_failure: true` initially, same reasoning `pip_audit` started with):
-behavioural heuristics can flag a legitimate package doing something unusual for
-legitimate reasons — that's a judgement call, not a deterministic CVE match, so this
-job needs a soak period before it blocks anything. Ending it is WB task `CI-SOCKET-GATE`.
+- **Blocks** (exit 1) when Socket's policy blocks a package. In Socket's default policy that is confirmed
+  malware only; suspicious behaviour is shown in the log and on the dashboard and doesn't block. `main`
+  goes red and nothing is deployed until the package is removed (`docs/main-repair.md`).
+- **Warns** (exit 3) when the scan couldn't run. Socket being down doesn't stop a deploy.
+- **Checks itself:** each run also scans a made-up project that pins two releases Socket classed as malware.
+  Only their names are sent; they are never installed. If Socket doesn't block them, the job warns.
+
+It blocks the deploy, not the merge, and the merge-request jobs have already installed the package by then.
+If it ever fires, treat what those jobs could reach as exposed.
 
 ## Why both, not one
 

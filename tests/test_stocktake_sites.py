@@ -5,7 +5,7 @@ from the licence covering the place it was counted at, once, and ordinary moves 
 
 # ruff: noqa: F811 -- re-exported pytest fixtures
 from datetime import date
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import text
@@ -51,9 +51,9 @@ def sites(two_ccas):
 
 
 def _count(sites, lot, short, counted_on=COUNTED):
-    """Count everything, find ``short`` missing from one lot, and return that line's address."""
+    """Count the lot's site, find ``short`` missing from it, and return that line's address."""
     client = sites["client"]
-    body = client.post("/api/core/stocktakes", json={"counted_on": counted_on}).get_json()
+    body = client.post("/api/core/stocktakes", json={"counted_on": counted_on, "site_id": str(lot.site_id)}).get_json()
     line = next(x for x in body["lines"] if x["item_id"] == str(lot.id))
     url = f"/api/core/stocktakes/{body['id']}/lines/{line['id']}"
     counted = client.put(url, json={"counted": str(int(line["expected"]) - short)})
@@ -258,3 +258,170 @@ def _on_hand(sites, batch):
     return (
         db.query(InventoryItem).filter_by(org_id=sites["org"].id, supplier_batch_number=batch, location_id=None).one()
     )
+
+
+# --- a count per site (S2S-SITES-PER-SITE) ---------------------------------------------------
+
+
+def _start(sites, site=None, counted_on=COUNTED):
+    body = {"counted_on": counted_on, **({"site_id": str(site.id)} if site else {})}
+    response = sites["client"].post("/api/core/stocktakes", json=body)
+    assert response.status_code == 201, response.get_json()
+    return response.get_json()
+
+
+def _finish(sites, body, **short):
+    """Count every line (``short`` names batches that are short by so many), explain, and finish."""
+    client = sites["client"]
+    for line in body["lines"]:
+        url = f"/api/core/stocktakes/{body['id']}/lines/{line['id']}"
+        missing = short.get(line["batch"], 0)
+        assert client.put(url, json={"counted": str(int(line["expected"]) - missing)}).status_code == 200
+        if missing:
+            loss = {"reason": "unexplained_loss", "quantity": str(missing)}
+            assert _resolve(sites, url, loss).status_code == 200
+    done = client.post(f"/api/core/stocktakes/{body['id']}/complete")
+    assert done.status_code == 200, done.get_json()
+    return done.get_json()
+
+
+def _batches(body):
+    return sorted(line["batch"] for line in body["lines"])
+
+
+def test_two_sites_count_at_once_and_neither_touches_the_other(sites):
+    client, db = sites["client"], sites["db"]
+    main, bond = _start(sites), _start(sites, sites["bond"])
+    assert (main["site"], _batches(main)) == ("Main site", ["MAIN", "SHOP"])  # no site given: the default one
+    assert (bond["site"], _batches(bond)) == ("Bond store", ["BOND"])
+    assert [p["name"] for p in main["places"]] == ["Cellar door shop"] and bond["places"] == []
+
+    # The bond store finishes while the main site is still being counted.
+    assert _finish(sites, bond, BOND=2)["status"] == "done"
+    assert client.get(f"/api/core/stocktakes/{main['id']}").get_json()["status"] == "counting"
+    db.expire_all()
+    assert (_lot(sites, "MAIN").quantity, _on_hand(sites, "BOND").quantity) == (100, 48)
+    assert client.post(f"/api/core/stocktakes/{main['id']}/complete").status_code == 409  # not counted yet
+    assert _finish(sites, main)["status"] == "done"
+
+    # A line can't be reached through the other site's count.
+    url = f"/api/core/stocktakes/{main['id']}/lines/{bond['lines'][0]['id']}"
+    assert client.put(url, json={"counted": "1"}).status_code == 404
+    listed = client.get("/api/core/stocktakes").get_json()["stocktakes"]
+    assert {(s["site"], s["status"]) for s in listed} == {("Main site", "done"), ("Bond store", "done")}
+
+
+def test_a_count_never_moves_stock_to_or_from_another_site(sites):
+    shop = sites["db"].query(StockLocation).filter_by(org_id=sites["org"].id, name="Cellar door shop").one()
+    client = sites["client"]
+    body = _start(sites, sites["bond"])
+    url = f"/api/core/stocktakes/{body['id']}/lines/{body['lines'][0]['id']}"
+    for counted, reason in (("48", "found_elsewhere"), ("52", "returned")):
+        assert client.put(url, json={"counted": counted}).status_code == 200
+        refused = _resolve(sites, url, {"reason": reason, "quantity": "2", "location_id": str(shop.id)})
+        assert refused.status_code == 400 and "at another site" in refused.get_json()["error"]
+
+
+def test_a_site_must_be_one_of_ours_and_active(sites):
+    client, db = sites["client"], sites["db"]
+    for site_id in (str(uuid4()), "nope"):
+        refused = client.post("/api/core/stocktakes", json={"site_id": site_id})
+        assert refused.status_code == 400, refused.get_json()
+    sites["bond"].is_active = False
+    db.commit()
+    assert client.post("/api/core/stocktakes", json={"site_id": str(sites["bond"].id)}).status_code == 400
+
+
+def _reconciled(sites, body):
+    out = sites["client"].get(f"/api/core/stocktakes/{body['id']}/reconciliation").get_json()
+    keys = ("opening", "produced_and_in", "removed", "sent_to_sites", "losses", "expected", "counted", "explained")
+    return out["since"], {p["product"]: tuple(p[k] for k in keys) for p in out["products"] if "unit" in p}
+
+
+def test_each_site_reconciles_on_its_own_stock(sites):
+    """Bond store: 50 counted, 12 arrive from the main site, 1 sold and 1 missing. The 12 have left the main site
+    without being a removal, and nothing one site did shows at the other."""
+    first = {site: _finish(sites, _start(sites, site, "2026-08-15")) for site in (sites["main"], sites["bond"])}
+    assert len(first) == 2
+    main_lot, bond_lot = _lot(sites, "MAIN"), _lot(sites, "BOND")
+    _made_and_sent(sites, "12", "MV-1", main_lot)
+    from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
+
+    with allow_inventory_quantity_write(InventoryQuantityWriteReason.MANUAL_API_UPDATE):
+        bond_lot.quantity = 49  # the sale below, taken from stock
+        sites["db"].commit()
+    sites["sell"](bond_lot, "1", date(2026, 8, 22), "INV-LATER")
+
+    main, bond = _start(sites), _start(sites, sites["bond"])
+    _finish(sites, bond, BOND=1)
+    since, products = _reconciled(sites, bond)
+    assert since == "2026-08-15"
+    #                      opening  in   removed  sent losses expected counted explained
+    assert products == {GIN_LABEL: ("50", "12", "1", "0", "0", "61", "60", "-1")}
+    since, products = _reconciled(sites, main)
+    assert since == "2026-08-15"
+    assert products == {GIN_LABEL: ("100", "0", "0", "12", "0", "88", None, "0")}
+
+
+GIN_LABEL = GIN
+
+
+def test_a_dispatch_that_is_already_a_removal_is_not_also_sent(sites):
+    """Sent to the duty-paid shop for home consumption: a removal on the bond's entry, listed once."""
+    from tests.test_excise_per_cca import _dispatch_for_home_consumption
+
+    _dispatch_for_home_consumption(sites)
+    _, products = _reconciled(sites, _start(sites, sites["bond"]))
+    assert products[GIN_LABEL][2:4] == ("11", "0")  # the August sale of 5, and the 6 dispatched
+
+
+def test_each_site_has_its_own_due_date_and_alert(sites):
+    from app.features.compliant.modules.nz_alcohol.module import stocktake_alerts
+    from app.features.inventory import stocktake
+
+    db, org = sites["db"], sites["org"]
+    _finish(sites, _start(sites, sites["main"], "2026-08-20"))
+    _finish(sites, _start(sites, sites["bond"], "2026-07-01"))
+    today = date(2026, 8, 25)
+    plan = stocktake.schedule(db, org.id, {"stocktake_frequency": "monthly"}, today)
+    assert [(s["site"], s["next_due"], s["overdue"]) for s in plan["sites"]] == [
+        ("Main site", "2026-09-20", False),
+        ("Bond store", "2026-08-01", True),
+    ]
+    # The newer count at the main site doesn't hide the overdue one.
+    assert (plan["site"], plan["next_due"], plan["overdue"]) == ("Bond store", "2026-08-01", True)
+    alerts = stocktake_alerts(db, org.id, {"stocktake_frequency": "monthly"}, today)
+    assert [a["title"] for a in alerts] == ["Stocktake at Bond store due 1 Aug 2026"]
+
+
+def test_a_count_from_before_sites_were_on_still_covers_the_site_its_stock_is_at(sites):
+    from app.features.inventory import stocktake
+
+    db, org = sites["db"], sites["org"]
+    whole = _finish(sites, _start(sites, sites["main"], "2026-08-10"))
+    db.get(Stocktake, UUID(whole["id"])).site_id = None
+    db.commit()
+    assert str(stocktake.last_completed(db, org.id, site_id=sites["main"].id).id) == whole["id"]
+    assert stocktake.last_completed(db, org.id, site_id=sites["bond"].id) is None
+
+
+def test_the_position_names_each_sites_places_and_reads_the_register(sites):
+    places = sites["client"].get("/api/core/stock-position").get_json()["places"]
+    assert [(p["name"], p["inside_licensed_area"]) for p in places] == [
+        ("Main site · Main area", True),
+        ("Main site · Cellar door shop", False),
+        ("Bond store · Main area", True),
+    ]
+
+
+def test_lodged_lal_is_split_by_the_site_it_left(sites):
+    db, org = sites["db"], sites["org"]
+    for licence in (sites["lma"], sites["oss"]):
+        excise.lodge(db, org.id, AUG, "monthly", SEP, None, None, today=date(2026, 12, 20), licence_id=licence.id)
+    db.commit()
+    lal = {
+        name: [row["measure"] for row in excise.lodged_between(db, org.id, None, SEP, sites[name].id)]
+        for name in ("main", "bond")
+    }
+    assert lal == {"main": ["3.08"], "bond": ["1.54"]}  # 10 and 5 bottles of 700 mL at 44%
+    assert [row["measure"] for row in excise.lodged_between(db, org.id, None, SEP)] == ["4.62"]

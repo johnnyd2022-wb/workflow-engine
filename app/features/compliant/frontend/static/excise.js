@@ -441,7 +441,7 @@
     var periodFact = U.fact(thisPeriod.label ? thisPeriod.label + ' so far' + (thisPeriod.ccas > 1 ? ', ' + thisPeriod.ccas + ' CCAs' : '') : 'This period', thisPeriod.estimate != null ? money(thisPeriod.estimate) : num(thisPeriod.total_lal || 0, 3) + ' LAL', thisPeriod.estimate != null ? num(thisPeriod.total_lal || 0, 3) + ' LAL removed' : 'Estimate once every product is set up');
     var stockFact = st.open_differences
       ? U.fact('Stocktake', U.plural(st.open_differences, 'difference') + ' open', money(st.open_duty) + ' duty if removed', 'warn')
-      : U.fact('Stocktake', st.next_due ? (st.overdue ? 'Overdue' : 'Due ' + U.dayMonth(st.next_due)) : 'Not scheduled', st.last_completed_on ? 'Last counted ' + fmtDate(st.last_completed_on) : 'No stocktake yet', st.overdue ? 'bad' : '');
+      : U.fact('Stocktake', st.next_due ? (st.overdue ? 'Overdue' : 'Due ' + U.dayMonth(st.next_due)) : 'Not scheduled', (st.last_completed_on ? 'Last counted ' + fmtDate(st.last_completed_on) : 'No stocktake yet') + ((st.sites || []).length > 1 ? ' at ' + st.site : ''), st.overdue ? 'bad' : '');
     var yearFact = U.fact('Duty, last 12 months', U.wholeMoney(y.duty), y.estimated_duty && Number(y.estimated_duty) ? U.wholeMoney(y.lodged_duty) + ' lodged + ' + U.wholeMoney(y.estimated_duty) + ' to lodge' : U.plural(y.lodged_periods || 0, 'entry', 'entries') + ' lodged');
     var facts = el('div', { className: 'customs-position__facts' }, [lodgeFact, periodFact, yearFact, stockFact]);
     if ((setup.incomplete || []).length) facts.append(U.fact('Setup', U.plural(setup.incomplete.length, 'product') + ' to finish', setup.incomplete.slice(0, 2).join(', '), 'warn'));

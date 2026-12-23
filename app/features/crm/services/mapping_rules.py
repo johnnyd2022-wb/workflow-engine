@@ -15,7 +15,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import func, text
+from sqlalchemy import and_, func, text
 from sqlalchemy.orm import Session
 
 from app.features.crm.models.product_mapping import ProductMapping
@@ -79,6 +79,39 @@ def text_matches(line, mappings, strict: bool) -> list:
 def _named(mapping) -> str:
     units = int(mapping.units_per_line or 1)
     return f"{mapping.biz_e_product_name} ({units} per line)" if units > 1 else mapping.biz_e_product_name
+
+
+def products_off(db: Session, invoice: XeroInvoice) -> list[dict]:
+    """The products on a biz-e invoice that are turned off, with how many of its lines sell each. Approving
+    takes no stock for those lines. Empty for a sale dated before go-live: it takes no stock either way."""
+    from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
+
+    if invoice.source != "bize":
+        return []
+    rows = (
+        db.query(ProductMapping.id, ProductMapping.biz_e_product_name, func.count(XeroInvoiceLineItem.id))
+        .join(
+            XeroInvoiceLineItem,
+            and_(
+                XeroInvoiceLineItem.product_mapping_id == ProductMapping.id,
+                XeroInvoiceLineItem.org_id == ProductMapping.org_id,
+            ),
+        )
+        .filter(
+            ProductMapping.org_id == invoice.org_id,
+            ProductMapping.is_active.is_(False),
+            XeroInvoiceLineItem.invoice_id == invoice.id,
+        )
+        .group_by(ProductMapping.id, ProductMapping.biz_e_product_name)
+        .order_by(func.lower(ProductMapping.biz_e_product_name), ProductMapping.id)
+        .all()
+    )
+    if not rows:
+        return []
+    go_live = SalesTraceabilityService(db)._go_live_date(invoice.org_id)
+    if go_live is not None and invoice.date is not None and invoice.date < go_live:
+        return []
+    return [{"product_mapping_id": str(row_id), "name": name, "lines": lines} for row_id, name, lines in rows]
 
 
 def why_unmatched(line, *, is_bize: bool, active: list, off: list, strict: bool) -> dict:

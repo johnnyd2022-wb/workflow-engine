@@ -38,7 +38,10 @@ MILESTONES = {
     "scheduled": ("Scheduled", "Every product is planned or has a batch."),
     "in_production": ("In production", "Starts with the first batch; done when every batch is finished."),
     "packed": ("Packed", "Starts with the first finished stock; done when every batch is finished."),
-    "quality_cleared": ("Quality cleared", "Everything is packed and none of it is on quality hold."),
+    "quality_cleared": (
+        "Quality cleared",
+        "Everything is packed, none of it is on quality hold, and it isn't all written off.",
+    ),
     "ready": ("Ready", "Cleared, and past any resting time."),
     "dispatched": ("Dispatched", "Starts with the first dispatch; done when none is left here."),
 }
@@ -54,7 +57,8 @@ class LineFacts:
     batches_finished: bool = False
     planned: bool = False
     has_lots: bool = False
-    on_hand: Decimal | None = Decimal(0)
+    any_good: bool = False  # some of it is still here or went to the customer
+    on_hand: Decimal | None = Decimal(0)  # in stock or on its way between sites
     dispatched: Decimal | None = Decimal(0)
 
     @property
@@ -85,7 +89,8 @@ class OrderFacts:
         made_all = every(lambda line: line.batches_finished)
         packed = made_all and every(lambda line: line.has_lots)
         started = any(line.has_lots for line in lines)
-        cleared = packed and not self.held
+        # Stock that was all written off was never cleared, whatever became of its hold.
+        cleared = packed and not self.held and every(lambda line: line.any_good)
 
         def state(done, begun):
             return COMPLETED if done else IN_PROGRESS if begun else PENDING
@@ -94,7 +99,7 @@ class OrderFacts:
             "scheduled": state(bool(lines) and all(scheduled), any(scheduled)),
             "in_production": state(made_all, self.production_started),
             "packed": state(packed, started),
-            "quality_cleared": state(cleared, started),
+            "quality_cleared": state(cleared, any(line.any_good for line in lines)),
             "ready": state(cleared and not self.resting, False),
             "dispatched": state(packed and self.dispatched_any and not self.lots_left, self.dispatched_any),
         }
@@ -157,6 +162,17 @@ def _plus(total, amount):
     return None if total is None or amount is None else total + amount
 
 
+def on_the_way(db, org_id, lot_ids) -> dict[UUID, Decimal]:
+    """{lot id: how much of it is between sites}. It has left the lot's quantity but isn't lost."""
+    waiting = SiteStockTransfer.quantity - SiteStockTransfer.received_quantity - SiteStockTransfer.loss_quantity
+    return dict(
+        db.query(SiteStockTransfer.source_item_id, func.sum(waiting))
+        .filter(SiteStockTransfer.org_id == org_id, SiteStockTransfer.source_item_id.in_(lot_ids), waiting > 0)
+        .group_by(SiteStockTransfer.source_item_id)
+        .all()
+    )
+
+
 def _add_finished_goods(db, org_id, facts, line_of, now) -> None:
     if not line_of:
         return
@@ -172,17 +188,17 @@ def _add_finished_goods(db, org_id, facts, line_of, now) -> None:
         and line_of[item.source_execution_id][1].source_output_id in (None, item.source_output_id)
     }
     held = lot_holds.open_holds(db, org_id, lots)
-    here = {key: item for key, item in lots.items() if parse_stored_quantity_to_decimal(item.quantity) > 0}
-    ready = stock_availability.ready_dates(db, org_id, list(here.values()))
+    moving = on_the_way(db, org_id, lots)
+    remaining = {key: parse_stored_quantity_to_decimal(lots[key].quantity) + moving.get(key, 0) for key in lots}
+    ready = stock_availability.ready_dates(db, org_id, [lots[key] for key in lots if remaining[key] > 0])
     for key, item in lots.items():
         order, line = line_of[item.source_execution_id]
         order_facts, row = facts[order.id], facts[order.id].lines[line.id]
         row.has_lots = True
-        if key not in here:
+        if remaining[key] <= 0:  # a hold on stock that's been written off has nothing left to stop
             continue
-        row.on_hand = _plus(
-            row.on_hand, _converted(parse_stored_quantity_to_decimal(item.quantity), item.unit, row.unit)
-        )
+        row.any_good = True
+        row.on_hand = _plus(row.on_hand, _converted(remaining[key], item.unit, row.unit))
         order_facts.lots_left = True
         order_facts.held = order_facts.held or key in held or stock_availability.flagged(item)
         ready_at, _known = ready[key]
@@ -217,6 +233,7 @@ def _add_finished_goods(db, org_id, facts, line_of, now) -> None:
         row = facts[order.id].lines[line.id]
         row.dispatched = _plus(row.dispatched, _converted(gone.quantity, gone.unit, row.unit))
         facts[order.id].dispatched_any = True
+        row.any_good = row.any_good or dispatch.order_id == order.id
 
 
 # ── The customer's own materials ───────────────────────────────────────────────

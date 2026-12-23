@@ -4,6 +4,7 @@ import click
 
 from . import (
     admin,
+    admin_db_role,
     api,
     costing,
     encryption,
@@ -34,6 +35,7 @@ cli.add_command(migrations.migrate)
 cli.add_command(migrations.init_db)
 cli.add_command(migrations.upgrade_db)
 cli.add_command(admin.create_org)
+cli.add_command(admin_db_role.admin_db_role)
 cli.add_command(admin.create_user)
 cli.add_command(admin.reset_password)
 cli.add_command(admin.list_orgs)
@@ -56,6 +58,7 @@ cli.add_command(admin.rename_org)
 cli.add_command(admin.suspend_org)
 cli.add_command(admin.reactivate_org)
 cli.add_command(admin.org_history)
+cli.add_command(admin.admin_access_log)
 cli.add_command(admin.set_access_expiry)
 cli.add_command(admin.unlink_google)
 cli.add_command(admin.forget_devices)

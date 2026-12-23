@@ -92,7 +92,8 @@ schemas:
     required: [location_id, name, inside_licensed_area, system_place, lots, total_measure]
     properties:
       location_id: {type: [string, "null"]}
-      name: {type: string, description: "The place's name, told apart from any other place called the same."}
+      site_id: {type: [string, "null"], format: uuid, description: "The site it is at, or null while multiple sites are off."}
+      name: {type: string, description: "The place's name, told apart from any other place called the same. With several sites it starts with the site's name."}
       inside_licensed_area: {type: boolean}
       system_place: {type: boolean, description: "A place the stocktake keeps for written-off stock: stock that has gone, not somewhere it sits."}
       total_measure: {type: string}
@@ -108,9 +109,10 @@ schemas:
       unit: {type: string}
       opening: {type: [string, "null"], description: "What the previous stocktake counted, or null when there is none."}
       produced_and_in: {type: [string, "null"], description: "The balancing figure, when there is an opening count."}
-      removed: {type: string, description: "Removals less returns since the last stocktake."}
-      losses: {type: string, description: "Recorded wastage since the last stocktake."}
-      expected: {type: string, description: "What the books say should be on hand."}
+      removed: {type: string, description: "Removals less returns since the last stocktake. What resolving this count or the previous one wrote off or brought back isn't included: it is the difference, in `explained`."}
+      sent_to_sites: {type: [string, "null"], description: "Dispatched to other sites since the last stocktake, except a dispatch already in `removed`. Null when the count wasn't of one site."}
+      losses: {type: string, description: "Recorded wastage since the last stocktake, except breakage recorded by resolving this count or the previous one."}
+      expected: {type: string, description: "What the books said should be on hand, before any of this count's differences were resolved."}
       counted: {type: [string, "null"], description: "What was counted, or null while any line is uncounted."}
       variance: {type: [string, "null"], description: "Counted minus expected, or null while any line is uncounted."}
       explained: {type: string, description: "The part of the variance already resolved with a reason."}
@@ -285,7 +287,9 @@ operations:
       removals and losses, equals what is expected; then what was counted, the variance, and how much of it is
       already explained. Biz-E computes this, so quote its figures instead of redoing the sums. A count that is
       not finished leaves `counted` and `variance` null for the product. Where a compliance module tracks
-      regulated flows, only the controlled area is counted. Lodged declarations without a matching stock
+      regulated flows, only the controlled area is counted. With several sites each stocktake counts one site
+      (`site`) and is reconciled on that site's stock alone; what it dispatched to other sites is
+      `sent_to_sites`, which is taken off like a removal. Lodged declarations without a matching stock
       row appear with `declared_only` set, without stock quantities.
     parameters:
       - name: stocktake_id
@@ -300,6 +304,8 @@ operations:
         additionalProperties: false
         required: [since, to, tracks_flows, labels, products]
         properties:
+          site_id: {type: [string, "null"], format: uuid, description: "The site counted, or null for the whole business."}
+          site: {type: [string, "null"], description: "That site's name."}
           since: {type: [string, "null"], description: "The date of the previous completed stocktake, or null for the first."}
           to: {type: string, description: "The date of this stocktake."}
           tracks_flows: {type: boolean, description: "True when removals come from a compliance module's recorded flows."}
@@ -477,7 +483,8 @@ operations:
     description: >-
       The 20 most recent stocktakes, newest count date first, each with the id that
       `stocktake_get_stocktake_reconciliation` needs. `status` is counting while a count is under way and done once
-      it is completed. `schedule` says how often the organisation counts and when the next one is due.
+      it is completed. `schedule` says how often the organisation counts and when the next one is due. With several
+      sites each stocktake counts one site, two sites can be counting at once, and `schedule.sites` has each site's dates.
       `open_variances` lists every line, from any stocktake, still open or under investigation, with its whole
       counted-minus-expected difference. An open line's listed difference has not been applied to stock. Part of
       an investigating line may already be explained and applied to stock (breakage, a removal and so on), so
@@ -504,6 +511,8 @@ operations:
                 counted_on: {type: string, description: "The date (YYYY-MM-DD) of the count."}
                 kind: {type: string, enum: [scheduled, customs_visit]}
                 status: {type: string, enum: [counting, done]}
+                site_id: {type: [string, "null"], format: uuid, description: "The site it counted, or null for the whole business."}
+                site: {type: [string, "null"], description: "That site's name."}
           labels:
             type: object
             description: Names for the regulated measure, or an empty object when the organisation tracks none.
@@ -517,6 +526,21 @@ operations:
               last_completed_on: {type: [string, "null"]}
               next_due: {type: [string, "null"], description: "Null until there is a completed count or a go-live date."}
               overdue: {type: boolean}
+              site_id: {type: [string, "null"], format: uuid}
+              site: {type: [string, "null"], description: "With several sites, the site due first: the dates here are that site's."}
+              sites:
+                type: array
+                description: Each site's own dates, or empty while multiple sites are off.
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [site_id, site, last_completed_on, next_due, overdue]
+                  properties:
+                    site_id: {type: string, format: uuid}
+                    site: {type: string}
+                    last_completed_on: {type: [string, "null"]}
+                    next_due: {type: [string, "null"]}
+                    overdue: {type: boolean}
               bulk_tolerance_percent: {type: string, description: "The difference allowed on measured bulk stock."}
           open_variances:
             type: array
@@ -530,6 +554,8 @@ operations:
                 counted_on: {type: string}
                 product: {type: string}
                 batch: {type: [string, "null"]}
+                site_id: {type: [string, "null"], format: uuid}
+                site: {type: [string, "null"], description: "The site the stock is at, or null while multiple sites are off."}
                 variance: {type: string, description: "Counted minus expected, in `unit`."}
                 unit: {type: string}
                 measure: {type: [string, "null"]}

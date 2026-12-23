@@ -120,6 +120,16 @@ schemas:
       authorised_at: {type: [string, "null"]}
       voided_at: {type: [string, "null"]}
       paid_marked_at: {type: [string, "null"]}
+      products_off:
+        type: array
+        description: "Products on this biz-e invoice that are turned off now: approving takes no stock for their lines. Left out of invoice lists."
+        items:
+          type: object
+          required: [product_mapping_id, name, lines]
+          properties:
+            product_mapping_id: {type: string, format: uuid}
+            name: {type: string}
+            lines: {type: integer, description: "How many of the invoice's lines sell it."}
       line_items:
         type: array
         items:
@@ -883,6 +893,10 @@ operations:
             properties:
               updated_at: {type: string, description: "The draft's `updated_at`."}
               gst_registered: {type: boolean}
+              products_off:
+                type: array
+                description: "The `product_mapping_id` of each entry in the draft's `products_off`, in that order."
+                items: {type: string, format: uuid}
     errors: [400, 404, 409]
     response:
       description: The approved invoice, and what stock matching did.

@@ -53,6 +53,17 @@ SECRETS = (
         "Seals 2FA backup codes on test and local. Change it only through `workflow rotate-encryption-keys`.",
     ),
 )
+# Used only by a deploy from this host (scripts/run_admin.sh), so `push-ci` leaves it out.
+HOST_SECRETS = (
+    prod_secrets.Secret(
+        f"{GROUP}/ADMIN_DB_PASSWORD_TEST",
+        "ADMIN_DB_PASSWORD",
+        prod_secrets._random_token,
+        "Password of workflow_admin, the test admin site's own database login. scripts/run_admin.sh sets it "
+        "in the database on every deploy.",
+        username="workflow_admin",
+    ),
+)
 # The last revision with the development keys committed, and where each lived.
 RETIRED_FROM = "59fd1fa1"
 RETIRED_SOURCES = {
@@ -146,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     database_password = prod_secrets._database_password()
     os.environ["KEEPASS_PASSWORD"] = database_password
     failures = 0
-    for secret in SECRETS:
+    for secret in SECRETS if args.command == "push-ci" else SECRETS + HOST_SECRETS:
         present = prod_secrets.exists(secret.entry, database_password)
         if args.command == "push-ci":
             value = local_secrets.get_keepass_entry(entry_name=secret.entry).get("Password", "").strip()

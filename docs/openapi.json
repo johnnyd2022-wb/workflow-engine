@@ -452,6 +452,31 @@
               "null"
             ]
           },
+          "products_off": {
+            "description": "Products on this biz-e invoice that are turned off now: approving takes no stock for their lines. Left out of invoice lists.",
+            "items": {
+              "properties": {
+                "lines": {
+                  "description": "How many of the invoice's lines sell it.",
+                  "type": "integer"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "product_mapping_id": {
+                  "format": "uuid",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "product_mapping_id",
+                "name",
+                "lines"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "reference": {
             "type": [
               "string",
@@ -2925,8 +2950,16 @@
             "type": "array"
           },
           "name": {
-            "description": "The place's name, told apart from any other place called the same.",
+            "description": "The place's name, told apart from any other place called the same. With several sites it starts with the site's name.",
             "type": "string"
+          },
+          "site_id": {
+            "description": "The site it is at, or null while multiple sites are off.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "system_place": {
             "description": "A place the stocktake keeps for written-off stock: stock that has gone, not somewhere it sits.",
@@ -2993,7 +3026,7 @@
             ]
           },
           "expected": {
-            "description": "What the books say should be on hand.",
+            "description": "What the books said should be on hand, before any of this count's differences were resolved.",
             "type": "string"
           },
           "explained": {
@@ -3001,7 +3034,7 @@
             "type": "string"
           },
           "losses": {
-            "description": "Recorded wastage since the last stocktake.",
+            "description": "Recorded wastage since the last stocktake, except breakage recorded by resolving this count or the previous one.",
             "type": "string"
           },
           "opening": {
@@ -3022,8 +3055,15 @@
             "type": "string"
           },
           "removed": {
-            "description": "Removals less returns since the last stocktake.",
+            "description": "Removals less returns since the last stocktake. What resolving this count or the previous one wrote off or brought back isn't included: it is the difference, in `explained`.",
             "type": "string"
+          },
+          "sent_to_sites": {
+            "description": "Dispatched to other sites since the last stocktake, except a dispatch already in `removed`. Null when the count wasn't of one site.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "unit": {
             "type": "string"
@@ -19113,7 +19153,7 @@
     },
     "/api/core/stocktakes": {
       "get": {
-        "description": "The 20 most recent stocktakes, newest count date first, each with the id that `stocktake_get_stocktake_reconciliation` needs. `status` is counting while a count is under way and done once it is completed. `schedule` says how often the organisation counts and when the next one is due. `open_variances` lists every line, from any stocktake, still open or under investigation, with its whole counted-minus-expected difference. An open line's listed difference has not been applied to stock. Part of an investigating line may already be explained and applied to stock (breakage, a removal and so on), so don't report its whole difference as missing. The reconciliation's `explained` is a per-product total of resolved parts, not a split of the listed figures: it includes parts resolved before a recount, and where a compliance module tracks stock movements it leaves out places outside the controlled area. Where a compliance module measures this stock, `measure` and `cost` are its figures for the difference and `labels` names them (for alcohol, litres of alcohol and excise duty). Without one, `labels` is empty and both are null.",
+        "description": "The 20 most recent stocktakes, newest count date first, each with the id that `stocktake_get_stocktake_reconciliation` needs. `status` is counting while a count is under way and done once it is completed. `schedule` says how often the organisation counts and when the next one is due. With several sites each stocktake counts one site, two sites can be counting at once, and `schedule.sites` has each site's dates. `open_variances` lists every line, from any stocktake, still open or under investigation, with its whole counted-minus-expected difference. An open line's listed difference has not been applied to stock. Part of an investigating line may already be explained and applied to stock (breakage, a removal and so on), so don't report its whole difference as missing. The reconciliation's `explained` is a per-product total of resolved parts, not a split of the listed figures: it includes parts resolved before a recount, and where a compliance module tracks stock movements it leaves out places outside the controlled area. Where a compliance module measures this stock, `measure` and `cost` are its figures for the difference and `labels` names them (for alcohol, litres of alcohol and excise duty). Without one, `labels` is empty and both are null.",
         "operationId": "stocktake_list_stocktakes",
         "parameters": [],
         "responses": {
@@ -19204,6 +19244,20 @@
                           "product": {
                             "type": "string"
                           },
+                          "site": {
+                            "description": "The site the stock is at, or null while multiple sites are off.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "site_id": {
+                            "format": "uuid",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
                           "status": {
                             "enum": [
                               "open",
@@ -19272,6 +19326,59 @@
                         },
                         "overdue": {
                           "type": "boolean"
+                        },
+                        "site": {
+                          "description": "With several sites, the site due first: the dates here are that site's.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "site_id": {
+                          "format": "uuid",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "sites": {
+                          "description": "Each site's own dates, or empty while multiple sites are off.",
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "last_completed_on": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "next_due": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "overdue": {
+                                "type": "boolean"
+                              },
+                              "site": {
+                                "type": "string"
+                              },
+                              "site_id": {
+                                "format": "uuid",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "site_id",
+                              "site",
+                              "last_completed_on",
+                              "next_due",
+                              "overdue"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
                         }
                       },
                       "required": [
@@ -19302,6 +19409,21 @@
                               "customs_visit"
                             ],
                             "type": "string"
+                          },
+                          "site": {
+                            "description": "That site's name.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "site_id": {
+                            "description": "The site it counted, or null for the whole business.",
+                            "format": "uuid",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           },
                           "status": {
                             "enum": [
@@ -19582,7 +19704,7 @@
     },
     "/api/core/stocktakes/{stocktake_id}/reconciliation": {
       "get": {
-        "description": "For one stocktake, per product since the previous completed stocktake: opening plus what came in, less removals and losses, equals what is expected; then what was counted, the variance, and how much of it is already explained. Biz-E computes this, so quote its figures instead of redoing the sums. A count that is not finished leaves `counted` and `variance` null for the product. Where a compliance module tracks regulated flows, only the controlled area is counted. Lodged declarations without a matching stock row appear with `declared_only` set, without stock quantities.",
+        "description": "For one stocktake, per product since the previous completed stocktake: opening plus what came in, less removals and losses, equals what is expected; then what was counted, the variance, and how much of it is already explained. Biz-E computes this, so quote its figures instead of redoing the sums. A count that is not finished leaves `counted` and `variance` null for the product. Where a compliance module tracks regulated flows, only the controlled area is counted. With several sites each stocktake counts one site (`site`) and is reconciled on that site's stock alone; what it dispatched to other sites is `sent_to_sites`, which is taken off like a removal. Lodged declarations without a matching stock row appear with `declared_only` set, without stock quantities.",
         "operationId": "stocktake_get_stocktake_reconciliation",
         "parameters": [
           {
@@ -19643,6 +19765,21 @@
                     },
                     "since": {
                       "description": "The date of the previous completed stocktake, or null for the first.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "site": {
+                      "description": "That site's name.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "site_id": {
+                      "description": "The site counted, or null for the whole business.",
+                      "format": "uuid",
                       "type": [
                         "string",
                         "null"
@@ -24120,6 +24257,14 @@
                     "properties": {
                       "gst_registered": {
                         "type": "boolean"
+                      },
+                      "products_off": {
+                        "description": "The `product_mapping_id` of each entry in the draft's `products_off`, in that order.",
+                        "items": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "type": "array"
                       },
                       "updated_at": {
                         "description": "The draft's `updated_at`.",
