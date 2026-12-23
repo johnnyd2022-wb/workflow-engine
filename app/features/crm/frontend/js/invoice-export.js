@@ -7,7 +7,10 @@
   const { el, button, makeSheet } = window.crmCustomerLink.parts;
 
   const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
-  const named = (numbers) => (numbers.length > 5 ? `${numbers.slice(0, 5).join(', ')} and ${numbers.length - 5} more` : numbers.join(', '));
+  function named(numbers) {
+    const shown = numbers.slice(0, 5).join(', ').replaceAll('-', '\u2011'); // a number never breaks over two lines
+    return numbers.length > 5 ? `${shown} and ${numbers.length - 5} more` : shown;
+  }
 
   function lastMonth() {
     const [year, month] = invoiceToday().split('-').map(Number);
