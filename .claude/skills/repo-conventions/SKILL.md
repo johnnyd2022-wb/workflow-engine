@@ -42,6 +42,10 @@ Append **one lesson**, not a rewrite. A lesson is something the next builder wou
 otherwise get wrong: a pattern this feature had to introduce, a trap it hit, a
 convention it confirmed. Cite the new `file:line`. Don't restate existing rules.
 
+## Where a skill's report goes
+
+[reports.md](reports.md): on the WB board, with the few kinds that stay files and why.
+
 ## What this skill does NOT own
 
 - Architecture decisions and their rationale (why Postgres over X, why this data model)

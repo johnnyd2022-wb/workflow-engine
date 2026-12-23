@@ -21,12 +21,12 @@ don't open an MR to buy time.
 
 ## 1. Fill the default MR template from the evidence
 
-Source material, all of it already on disk:
+Source material, on disk and on the WB board:
 - `.agents/specs/<slug>.md` — description, ACs, out-of-scope (for `fix-bug`, there is no
-  spec; use its `.agents/reports/fix-bug/<date>-<slug>.md` instead)
+  spec; use its report instead: `wb doc <task> report-fix-bug-<slug>`)
 - `.agents/reports/<slug>/*.md` — one line per stage: verdict, findings count, what was
   patched
-- `.agents/reports/<slug>/rounds.md` if a patch loop ran — worth a line if anything
+- the rounds logged on the task (`wb show <task>`) if a patch loop ran — worth a line if anything
   survived more than one round
 
 Start from `.gitlab/merge_request_templates/Default.md` every time, including CLI

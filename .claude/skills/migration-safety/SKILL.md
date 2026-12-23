@@ -38,7 +38,7 @@ if os.environ.get("ALLOW_DESTRUCTIVE") != "<revision_id>":
     )
 ```
 
-2. Write the permit file `.agents/reports/migrations/<revision_id>.md`: what is destroyed, why, what backs it up, and the restore path.
+2. Write the permit file `.agents/reports/migrations/<revision_id>.md`: what is destroyed, why, what backs it up, and the restore path. It stays a file, not a board entry: the guard's error names it.
 3. Get explicit user approval in conversation before merging. The env-var guard means even a merged destructive migration cannot fire by accident in a deploy script.
 
 ## 3. Verify (the gate)
@@ -55,7 +55,7 @@ Up, down, up proves reversibility instead of asserting it. Then for tables with 
 
 ## 4. Report
 
-Append to `.agents/reports/<slug>/migrations.md`: revision id, tables touched, destructive yes/no (with permit link), up/down/up result, backfill verification. new-feature and review-feature read this to decide whether the data layer is green.
+Append to `.agents/reports/<slug>/migrations.md` (a chain stage report, so it stays a file): revision id, tables touched, destructive yes/no (with permit link), up/down/up result, backfill verification. new-feature and review-feature read this to decide whether the data layer is green.
 
 ## Rules
 

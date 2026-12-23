@@ -349,7 +349,8 @@ what `stalled` should record too: an unresolved run, not a clean or patched one.
 
 ## Step 6: Report
 
-`.agents/reports/mr-conflict-resolver/<date>-mr<iid>.md`:
+Save the report on the WB board, on the MR's task, or `SKILL-REPORTS` if it has none, with the key
+`report-mr-conflict-resolver-<iid>-<date>` (how: `.claude/skills/repo-conventions/reports.md`):
 
 ```markdown
 # MR CONFLICT RESOLVER — MR !<iid>
