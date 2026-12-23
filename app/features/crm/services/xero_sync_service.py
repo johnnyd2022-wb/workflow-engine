@@ -731,7 +731,7 @@ class XeroSyncService:
                     bootstrap = settings.purchases_cursor is None or settings.purchases_tenant_id != tenant_id
                     # Books moved here from another Xero organisation: its purchases before the date its sales
                     # count from came from the earlier one (xero_switch.py).
-                    counts_from = self.tenant_repo.get(org_id, tenant_id).counts_from
+                    counts_from = self.tenant_repo.for_tenant(org_id, tenant_id).counts_from
                     start_date = max(filter(None, (settings.start_date, counts_from)), default=None)
                     base_currency = api_client.get_base_currency()
                     accounts = sync_accounts(self.db, org_id, api_client.get_accounts())

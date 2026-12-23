@@ -135,10 +135,14 @@ def test_asked_each_time_nothing_is_saved_until_somebody_chooses(page, shop, db)
     page.locator("[data-invoice-customer-search]").fill("Corner")
     page.locator(".iv-results button").first.click()
     expect(page.locator("[data-invoice-save]")).to_be_disabled()
-    # Xero doesn't know this customer: said here, before anything is typed.
+    # Xero doesn't know this customer: they are asked about here, before anything is typed.
     page.get_by_role("radio", name=re.compile("^Xero")).check()
     page.get_by_role("dialog").get_by_role("button", name="Continue").click()
-    expect(page.get_by_role("dialog")).to_contain_text("only in Biz-E")
+    link = page.get_by_role("dialog", name="Find Corner Store in Xero")
+    expect(link).to_be_visible()
+    assert db.query(XeroInvoice).filter(XeroInvoice.org_id == shop.org_id).count() == 0
+    page.keyboard.press("Escape")
+    expect(link).to_be_hidden()
     page.get_by_role("radio", name=re.compile("^Biz-E")).check()
     _write(page, description="Tasting", quantity=1, price="20")
     page.locator("[data-invoice-save]").click()

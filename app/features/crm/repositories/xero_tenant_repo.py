@@ -52,7 +52,7 @@ class XeroTenantRepository:
 
         return tenant
 
-    def get(self, org_id: UUID, tenant_id: str) -> XeroTenant | None:
+    def for_tenant(self, org_id: UUID, tenant_id: str) -> XeroTenant | None:
         return (
             self.db.query(XeroTenant)
             .filter(XeroTenant.org_id == org_id, XeroTenant.xero_tenant_id == tenant_id)
