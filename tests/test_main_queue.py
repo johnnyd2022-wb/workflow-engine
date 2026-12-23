@@ -23,7 +23,47 @@ class GitLab:
         self.job_status = "created"
         self.starts = None  # starts just after the list was read
 
+        self.commits = [("success", "Merge")]  # main's, newest first: (pipeline status, message)
+        self.requests, self.failed, self.children, self.rerun = [], {}, {}, []
+
+    def merge_requests(self, path):
+        """The part rerun_stopped reads. None when the path belongs to the queue."""
+        if path.startswith("repository/commits/"):
+            ref = path.rsplit("/", 1)[1]
+            i = 0 if ref == "main" else int(ref.removeprefix("main~"))
+            status, message = self.commits[i]
+            last = {"id": 900 + i, "sha": f"main~{i}", "ref": "main", "status": status} if status else None
+            return {
+                "id": f"main~{i}",
+                "message": message,
+                "last_pipeline": last,
+                "parent_ids": [f"main~{i + 1}"],
+                "committed_date": "2026-12-23T13:00:00+13:00",
+            }
+        if path.startswith("merge_requests?"):
+            assert "state=opened" in path and "wip=no" in path
+            return [{"iid": iid, "sha": f"mr{iid}"} for iid in self.requests]
+        if path.startswith("merge_requests/"):
+            iid = int(path.split("/")[1])
+            return {"head_pipeline": {"id": iid, "sha": f"mr{iid}", "status": "failed"}}
+        if (found := re.match(r"pipelines/(\d+)", path)) and int(found[1]) >= 100:
+            number = int(found[1])
+            if path.endswith("/retry"):
+                return self.rerun.append(number)
+            if path.endswith("/bridges"):
+                child = self.children.get(number)
+                return [{"downstream_pipeline": {"id": child} if child else None}]
+            if "/jobs" in path:
+                return [
+                    {"name": n, "allow_failure": f, "finished_at": t, "pipeline": {"id": number}}
+                    for n, f, t in self.failed.get(number, [])
+                ]
+            return {"finished_at": "2026-12-23T00:00:00.000Z"}  # main's green pipeline
+        return None
+
     def __call__(self, path, method="GET"):
+        if (answer := self.merge_requests(path)) is not None or path.endswith("/retry"):
+            return answer
         if path.startswith("pipelines?"):
             assert "ref=main" in path and "source=push" in path
             listed = [dict(run) for run in reversed(self.runs)]
@@ -174,6 +214,48 @@ def test_dry_run_only_says_what_it_would_do(gitlab, capsys):
     queue.main(["--dry-run"])
     assert fake.cancelled == []
     assert "would cancel 2" in capsys.readouterr().out
+
+
+BEFORE, AFTER = "2026-12-22T23:30:00.000Z", "2026-12-23T00:30:00.000Z"
+STOPPED = [("main_green", False, BEFORE)]
+REPAIR = "Update pypdf\n\nRepairs-Main: !914"
+
+
+def test_a_merge_request_only_a_red_main_stopped_is_rerun(gitlab, capsys):
+    fake = gitlab("success")
+    fake.requests = [201, 202, 203, 204, 205]
+    fake.failed = {
+        201: STOPPED,
+        202: [*STOPPED, ("ruff", False, BEFORE)],  # a fault of its own
+        203: [*STOPPED, ("ci_image_current", True, BEFORE)],  # that job only warns
+        204: [("main_green", False, AFTER)],  # asked after the repair, and still refused
+        305: STOPPED,
+    }
+    fake.children = {205: 305}  # from before the gate moved into the parent
+    queue.main(["--dry-run"])
+    assert fake.rerun == [] and "would rerun !201" in capsys.readouterr().out
+    queue.main([])
+    assert fake.rerun == [201, 203, 305]
+
+
+@pytest.mark.parametrize(
+    ("commits", "rerun"),
+    [
+        ([("failed", "Merge")], False),
+        ([("running", "Merge"), ("failed", "Merge")], False),
+        ([("running", REPAIR), ("failed", "Merge")], True),
+        ([(None, "Merge"), ("running", REPAIR), ("failed", "Merge")], True),
+        ([("running", "Merge"), ("canceled", REPAIR), ("failed", "Merge")], True),
+        ([("failed", REPAIR), ("success", "Merge")], False),
+        ([("canceled", REPAIR), ("success", "Merge")], False),
+        ([("running", "Merge"), ("success", "Merge")], True),
+    ],
+)
+def test_reruns_start_when_the_repair_is_merged_and_not_before(gitlab, commits, rerun):
+    fake = gitlab("success")
+    fake.commits, fake.requests, fake.failed = commits, [201], {201: STOPPED}
+    queue.main([])
+    assert fake.rerun == ([201] if rerun else [])
 
 
 def test_glab_sends_the_method(monkeypatch):

@@ -14,16 +14,22 @@ A cancelled pipeline is passed over the same way, but only behind a newer one th
 finish: scripts/main_queue.py cancels queued pipelines the newest one covers. With nothing newer
 to decide, a cancelled pipeline still blocks. Cancelling a failing main pipeline by hand while a
 newer one is queued therefore hides that failure until the newer one finishes.
+
+Once a repair is merged the others carry on at once (Johnny, 2026-12-23): its own merge request passed CI, so
+nobody waits for main's full suite. The merge commit says so with a ``Repairs-Main: !<mr>`` line. If main's
+pipeline for it then fails, main is red again. See docs/main-repair.md.
 """
 
 import json
 import os
+import re
 import ssl
 import sys
 from http.client import HTTPSConnection
 from urllib.parse import quote, urlsplit
 
 FIX_LABEL = "fixes-main"
+REPAIR = re.compile(r"^Repairs-Main: !\d+\s*$", re.MULTILINE)
 # Statuses that mean "not decided yet". Anything else is a finished verdict.
 IN_PROGRESS = {"created", "waiting_for_resource", "preparing", "pending", "running", "scheduled"}
 # How many first-parent commits to walk back past in-progress or pipeline-less commits, and past those
@@ -62,7 +68,8 @@ def _blocked(target: str) -> int:
         return 0
     print(
         f"Merge blocked until the latest {target} pipeline succeeds. "
-        f"Label the merge request that repairs {target} {FIX_LABEL!r}.",
+        f"If you are repairing it, label your merge request {FIX_LABEL!r}. If not, do nothing: this pipeline is "
+        f"rerun once {target} is repaired. See docs/main-repair.md.",
         file=sys.stderr,
     )
     return 1
@@ -109,6 +116,9 @@ def main() -> int:
             newer_to_come = True
         elif status is not None and not (status == "canceled" and newer_to_come):
             return _blocked(target)
+        if REPAIR.search(commit.get("message") or ""):
+            print(f"This merge repairs {target}, so other merge requests carry on while its pipeline runs.")
+            return 0
         if status != "canceled":
             undecided += 1
             if undecided > MAX_WALK:

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Cancel main's queued pipelines that a newer queued one already covers.
+"""Cancel main's queued pipelines that a newer queued one already covers, and rerun the merge requests a red
+main stopped once it is repaired (docs/main-repair.md).
 
 Run every two minutes by main-queue.timer (docs/ci-one-pipeline.md). main runs one pipeline at a time, about
 35 minutes each, so when several MRs merge together the queue grows to hours. The newest queued pipeline holds
@@ -17,6 +18,12 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from check_main_pipeline import IN_PROGRESS, MAX_COMMITS, REPAIR  # noqa: E402
 
 PROJECT = "projects/whistlebird%2Fworkflow-engine"
 QUEUED = "waiting_for_resource"
@@ -96,6 +103,53 @@ def thin_out(waiting: list[dict], still_waiting, why_keep, dry: bool) -> None:
         print(f"{verb} {run['id']} ({run['sha'][:8]}): {newest['id']} ({newest['sha'][:8]}) covers it")
 
 
+def repaired_at() -> str | None:
+    """Since when merge requests may merge, or None while main is red: the same answer as main_green's."""
+    newer_to_come = False
+    ref = "main"
+    for _ in range(MAX_COMMITS):
+        commit = glab(f"repository/commits/{ref}")
+        last = commit.get("last_pipeline") or {}
+        status = last.get("status") if last.get("ref") == "main" and last.get("sha") == commit["id"] else None
+        if status == "success":
+            return glab(f"pipelines/{last['id']}")["finished_at"]
+        newer_to_come = newer_to_come or status in IN_PROGRESS
+        if status is not None and status not in IN_PROGRESS and not (status == "canceled" and newer_to_come):
+            return None
+        if REPAIR.search(commit["message"]):
+            return commit["committed_date"]
+        ref = commit["parent_ids"][0]
+    return None
+
+
+def stopped_by_main(pipeline: int) -> dict | None:
+    """The main_green job that is the only thing wrong with this pipeline, or None."""
+    failed = glab(f"pipelines/{pipeline}/jobs?per_page=100&scope[]=failed")
+    for bridge in glab(f"pipelines/{pipeline}/bridges"):
+        if child := bridge["downstream_pipeline"]:
+            failed += glab(f"pipelines/{child['id']}/jobs?per_page=100&scope[]=failed")
+    blocking = [job for job in failed if not job["allow_failure"]]
+    return blocking[0] if [job["name"] for job in blocking] == ["main_green"] else None
+
+
+def rerun_stopped(dry: bool) -> None:
+    """Rerun each merge request whose newest pipeline failed only because main was red when it started."""
+    since = repaired_at()
+    if since is None:
+        return
+    for request in glab("merge_requests?state=opened&wip=no&per_page=100"):
+        run = glab(f"merge_requests/{request['iid']}").get("head_pipeline") or {}
+        if run.get("status") != "failed" or run["sha"] != request["sha"]:
+            continue
+        gate = stopped_by_main(run["id"])
+        # Only a verdict from before the repair, so a gate that still says no is not rerun every two minutes.
+        if gate is None or datetime.fromisoformat(gate["finished_at"]) >= datetime.fromisoformat(since):
+            continue
+        if not dry:
+            glab(f"pipelines/{gate['pipeline']['id']}/retry", method="POST")
+        print(f"{'would rerun' if dry else 'rerun'} !{request['iid']} ({request['sha'][:8]}): main is repaired")
+
+
 def main(argv: list[str]) -> int:
     dry = argv == ["--dry-run"]
     if argv and not dry:
@@ -107,6 +161,7 @@ def main(argv: list[str]) -> int:
     # One queue to deploy, one for the full suite. A pipeline is in at most one of them.
     thin_out([run for run in queued if untouched(run)], untouched, why_keep, dry)
     thin_out([run for run in queued if only_full_suite_left(run)], only_full_suite_left, lambda _run: None, dry)
+    rerun_stopped(dry)
     return 0
 
 
