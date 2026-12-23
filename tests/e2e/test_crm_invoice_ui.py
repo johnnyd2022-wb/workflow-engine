@@ -507,6 +507,9 @@ def test_a_long_invoice_can_be_scrolled_to_every_value_its_totals_and_save(
     for n, (description, quantity, unit_price) in enumerate(LONG_INVOICE, start=1):
         if n > 1:
             form.get_by_role("button", name="+ Add a line").click()
+            # The page puts the cursor in the new line a tick after the click. Typing that starts sooner than any
+            # person could would land in the wrong field.
+            expect(form.get_by_label(f"Description, line {n}")).to_be_focused()
         line = f"line {n}"
         form.get_by_label(f"Description, {line}").fill(description)
         form.get_by_label(f"Quantity, {line}").fill(quantity)
