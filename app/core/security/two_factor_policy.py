@@ -13,6 +13,7 @@ have no authenticator to hand.
 
 from flask import current_app, g, jsonify, make_response, redirect, request
 
+from app.core.db.models.organisation import OrganisationStatus
 from app.core.db.models.user import UserRole
 from app.observability import get_logger
 
@@ -43,6 +44,12 @@ _ALLOWED_ENDPOINTS = frozenset(
         "auth.change_password",
         "core.settings",
     }
+)
+
+# In a closing organisation an admin without 2FA can also see that it is closed and reopen it: Settings,
+# where they would enrol, is shut until then. Not the records download, which waits for 2FA.
+_ALLOWED_WHILE_CLOSING = frozenset(
+    {"account_closure.closed_page", "account_closure.closure_status", "account_closure.reopen"}
 )
 
 
@@ -85,6 +92,8 @@ def setup_two_factor_policy(app) -> None:
         if user is None or not endpoint or not enrollment_required(user):
             return None
         if endpoint in _ALLOWED_ENDPOINTS or _is_static(endpoint):
+            return None
+        if endpoint in _ALLOWED_WHILE_CLOSING and g.current_org.status == OrganisationStatus.CLOSING:
             return None
 
         logger.info("admin_2fa_enrollment_required", endpoint=endpoint, user_id=str(user.id))
