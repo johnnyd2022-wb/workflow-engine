@@ -145,7 +145,7 @@ What happens without it, or when it fails:
 **First run on production (founder):** `python3 scripts/prod_secrets.py init` (creates
 `VALKEY_PASSWORD_PROD`, never overwrites), then `scripts/run_prod.sh` as usual. For test, add
 `workflow-engine/VALKEY_PASSWORD_TEST` to KeePassXC and the same value as the protected, masked
-CI/CD variable `VALKEY_PASSWORD_TEST`. Tracked as GL-002 in the [go-live checklist](go-live-checklist.md).
+CI/CD variable `VALKEY_PASSWORD_TEST`. Tracked on the board: `wb doc GL-002 steps`.
 
 **Rotating the Valkey password.** The running container keeps the password it was created with, and
 `run_valkey.sh` refuses (exit 1, nothing touched) when the new one does not match. Rate-limit counts
