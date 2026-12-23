@@ -9,14 +9,17 @@ from datetime import date
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import event
 
+from app.core.db import engine
 from app.core.db.models.site import Site
 from app.core.db.models.stock_location import StockLocation
 from app.features.compliant.models.customs_premises import CustomsCoverage, CustomsLicence
 from app.features.compliant.models.excise import ExciseLodgement
 from app.features.compliant.modules.nz_alcohol import excise, premises
 from app.features.compliant.service import ComplianceService
-from tests.factories import grant_multi_site
+from tests.factories import OrganisationFactory, grant_multi_site
+from tests.org_purge import purge_orgs
 from tests.product_outputs import output_for
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- shared fixture
 from tests.test_customs_premises import coverage_data, licence_data
@@ -192,14 +195,13 @@ def test_a_single_site_business_is_unchanged(world):  # noqa: F811
     assert record.licence_id is None
 
 
-def test_a_removal_for_home_consumption_between_sites_is_in_its_source_entry(two_ccas):
-    """Dispatched from the bond store to the duty-paid cellar door shop for home consumption:
-    a removal from the bond's licence on the dispatch date, through the real NZ policy."""
+def _dispatch_for_home_consumption(two_ccas):
+    """Six bottles from the bond store to the duty-paid cellar door shop, through the real NZ policy."""
     from app.core.db.models.user import User
     from app.features.compliant.platform.stock_movements import evaluate_stock_movement, prepare_stock_movement
     from app.features.site_transfers import service
 
-    db, org, oss = two_ccas["db"], two_ccas["org"], two_ccas["oss"]
+    db, org = two_ccas["db"], two_ccas["org"]
     shop = (
         db.query(StockLocation).filter(StockLocation.org_id == org.id, StockLocation.name == "Cellar door shop").one()
     )
@@ -233,6 +235,14 @@ def test_a_removal_for_home_consumption_between_sites_is_in_its_source_entry(two
         prepare_stock_movement,
     )
     db.commit()
+    return transfer
+
+
+def test_a_removal_for_home_consumption_between_sites_is_in_its_source_entry(two_ccas):
+    """Dispatched from the bond store to the duty-paid cellar door shop for home consumption:
+    a removal from the bond's licence on the dispatch date."""
+    db, org, oss = two_ccas["db"], two_ccas["org"], two_ccas["oss"]
+    transfer = _dispatch_for_home_consumption(two_ccas)
     bond = excise.draft(db, org.id, AUG, "monthly", today=TODAY, licence_id=oss.id)
     assert _references(bond) == ["Dispatched to Main site (MV-HOME)", "INV-BOND"]
     moved = next(r for line in bond["lines"] for r in line["removals"] if r["reference"].startswith("Dispatched"))
@@ -240,6 +250,33 @@ def test_a_removal_for_home_consumption_between_sites_is_in_its_source_entry(two
     main = excise.draft(db, org.id, AUG, "monthly", today=TODAY, licence_id=two_ccas["lma"].id)
     assert _references(main) == ["INV-MAIN"]  # not the destination's removal
     assert transfer.decision_snapshot["tax_status"] == "home_consumption_excise_due"
+
+
+def test_a_dispatched_lot_is_looked_up_inside_its_own_organisation(two_ccas):
+    """EXCISE-SITE-READ-SCOPE. The lookup names the organisation itself, so it holds in the paths the automatic
+    tenant filter doesn't cover (workers, the CLI), and another business gets nothing."""
+    db, org, oss = two_ccas["db"], two_ccas["org"], two_ccas["oss"]
+    _dispatch_for_home_consumption(two_ccas)
+    db.expire_all()
+    other = OrganisationFactory()
+    db.commit()
+    reads = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        if "FROM inventory_items" in statement:
+            reads.append((statement.split("WHERE", 1)[-1], parameters))
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        mine = excise._site_transfer_removals(db, org.id, AUG, date(2026, 9, 1), oss.id)
+        theirs = excise._site_transfer_removals(db, other.id, AUG, date(2026, 9, 1), oss.id)
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+        purge_orgs(db, [other.id])
+    assert [(r.reference, r.item.org_id) for r in mine] == [("Dispatched to Main site (MV-HOME)", org.id)]
+    assert theirs == []
+    assert reads and all("inventory_items.org_id = " in where for where, _ in reads), reads
+    assert all(org.id in values.values() for _, values in reads), reads
 
 
 def test_licensed_status_comes_from_the_register_not_the_area_flag(two_ccas):
