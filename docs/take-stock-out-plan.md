@@ -69,8 +69,8 @@ Take 12, sell 7, bring 5 back:
 - **Editing or voiding a linked invoice after close** doesn't change the event's sold count.
   The event's record is what the rep counted on the day; the invoice change shows in Xero.
 - **The return credit** is listed, not claimed. Whether Customs grants a refund or drawback for
-  duty-paid stock coming back into a CCA is a question for Customs (see `source-to-sale-plan`
-  2.6e, the variance table's "Came back from a rep or event").
+  duty-paid stock coming back into a CCA is a question for Customs (see plan item
+  2.6e in `wb doc S2S-PLAN phase2`, the variance table's "Came back from a rep or event").
 - **Library stock** stays outside this flow, as before.
 
 ## Checks
