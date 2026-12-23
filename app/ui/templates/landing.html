@@ -944,6 +944,17 @@
       }
     }
     
+    // The password was right and the server is waiting for the second step. Leaving the form ends that
+    // sign-in, so nobody can finish it later at this browser with the code alone.
+    let waitingForSecondStep = false;
+    let cancelling = null;
+
+    function cancelSecondStep() {
+      if (!waitingForSecondStep) return;
+      waitingForSecondStep = false;
+      cancelling = fetch('/auth/2fa/cancel', { method: 'POST', credentials: 'include', keepalive: true }).catch(() => {});
+    }
+
     async function handleLogin(event) {
       event.preventDefault();
       event.stopPropagation();
@@ -1033,6 +1044,7 @@
           
           if (response.ok) {
             // Success - close modal and redirect
+            waitingForSecondStep = false;
             closeModal('loginModal');
             showSuccessMessage('Signed in successfully!');
             setTimeout(() => {
@@ -1061,6 +1073,7 @@
           // Collect device fingerprint for "Remember this device" feature
           const deviceFingerprint = collectDeviceFingerprint();
           
+          await cancelling; // its answer clears the session cookie, so it must land before a new sign-in's
           const response = await fetch('/auth/login', {
             method: 'POST',
             credentials: 'include',
@@ -1086,6 +1099,7 @@
           const data = await response.json();
           
           if (response.ok) {
+            waitingForSecondStep = false; // whatever was waiting, this sign-in replaced it
             // Check if 2FA is required
             if (data.requires_2fa) {
               // Verify we're NOT already in 2FA mode before switching
@@ -1094,6 +1108,7 @@
               if (!current2FAMode) {
                 // We're in the correct state (email/password mode) - show 2FA
                 show2FAUI();
+                waitingForSecondStep = true;
                 submitButton.textContent = 'Verify Code';
                 submitButton.disabled = false;
                 if (Array.isArray(data.methods) && data.methods[0] === 'passkey' && passkeySignInAvailable()) {
@@ -1180,6 +1195,7 @@
           rememberDevice: remember ? remember.checked : false,
           deviceFingerprint: collectDeviceFingerprint()
         });
+        waitingForSecondStep = false;
         closeModal('loginModal');
         showSuccessMessage('Signed in successfully!');
         setTimeout(() => { window.location.href = postLoginUrl(data); }, 500);
@@ -1226,6 +1242,7 @@
     }
 
     function finishPasswordless(data) {
+      waitingForSecondStep = false;
       closeModal('loginModal');
       showSuccessMessage('Signed in successfully!');
       setTimeout(() => { window.location.href = postLoginUrl(data); }, 500);
@@ -1627,6 +1644,7 @@
         document.body.style.overflow = '';
 
         if (modalId === 'loginModal') {
+          cancelSecondStep();
           abortConditionalPasskey();
           resetLoginModalUI();
         } else if (modalId === 'signupModal') {
