@@ -203,6 +203,14 @@ class ContractOrderService:
             .all()
         )
 
+    def orders_by_id(self, order_ids):
+        return (
+            self.db.query(ContractOrder)
+            .filter(ContractOrder.org_id == self.org_id, ContractOrder.id.in_(order_ids))
+            .options(*_BATCH_LOADING)
+            .all()
+        )
+
     def order(self, order_id, lock=False, with_batches=False):
         """``lock`` takes the order row FOR UPDATE. A locked load brings no relationships unless the
         caller walks them (``with_batches``): ``add_line`` returns a line it never appends to

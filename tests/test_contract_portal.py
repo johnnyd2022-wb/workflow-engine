@@ -233,6 +233,7 @@ def test_immutable_projection_and_explicit_unavailable_fields(portal_world, db):
         "declared_duty_responsibility": "producer_licensee",
         "customer_cca_reference": None,
         "reason": "Dispatch, Customs treatment and payment have not been verified or shared",
+        "items": [],
     }
     assert all(
         key not in response.get_data(as_text=True)

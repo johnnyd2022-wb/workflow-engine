@@ -133,3 +133,29 @@ html[data-spa-theme="dark"] .contract-dispatch__chip--failed { background: rgba(
 .contracts-col-ready { white-space: nowrap; }
 .contracts-ready-note { font-size: 12px; color: var(--ui-text-muted, #64748b); }
 @media (max-width: 640px) { .contracts-col-ready { display: none; } }
+
+/* ── An order's progress, worked out from records (services/order_facts.py). ─────────────── */
+#page-content .contract-milestones { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 10px; margin: 16px 0 20px; padding: 0; list-style: none; }
+#page-content .contract-milestones li { display: grid; gap: 4px; align-content: start; padding: 12px 14px; border: 1px solid var(--ui-border, var(--border-default)); border-radius: 10px; }
+#page-content .contract-milestones__state { font-size: 13px; color: var(--ui-text-muted, var(--text-secondary)); }
+#page-content .contract-milestones small { font-size: 12px; line-height: 1.4; color: var(--ui-text-muted, var(--text-secondary)); }
+#page-content .contract-milestones [data-status="completed"] { border-color: var(--ui-accent); background: var(--ui-accent-soft); }
+#page-content .contract-milestones [data-status="completed"] .contract-milestones__state { color: var(--ui-accent-strong); font-weight: 600; }
+#page-content .contract-milestones [data-status="in_progress"] { border-color: var(--ui-accent); }
+#page-content .contract-milestones [data-status="in_progress"] .contract-milestones__state { color: var(--ui-text, var(--text-primary)); font-weight: 600; }
+#page-content .contract-made { display: grid; gap: 6px; margin: 8px 0 20px; padding: 0; list-style: none; }
+#page-content .contract-progress .contract-table th[scope="row"] { font-weight: 600; }
+#page-content .contract-progress .contract-table th small { display: block; font-weight: 400; color: var(--ui-text-muted, var(--text-secondary)); }
+#page-content .contract-progress .contract-table td { white-space: nowrap; font-variant-numeric: tabular-nums; }
+#page-content [data-live-choices], #page-content [data-live-facts] { padding: 16px; border: 1px solid var(--ui-border, var(--border-default)); border-radius: 10px; }
+#page-content .share-materials { display: flex; align-items: flex-start; gap: 8px; margin: 16px 0; }
+#page-content .share-materials input { flex: 0 0 auto; width: auto; margin-top: 4px; }
+/* On a phone each material is a card, so what is left is never off the side. */
+@media (max-width: 640px) {
+  #page-content .contract-materials-table, #page-content .contract-materials-table :is(tbody, tr, th, td) { display: block; }
+  #page-content .contract-materials-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #page-content .contract-materials-table tr { padding: 12px 0; border-bottom: 1px solid var(--ui-border, var(--border-default)); }
+  #page-content .contract-materials-table th[scope="row"] { padding: 0 0 6px; text-align: left; }
+  #page-content .contract-materials-table td { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; }
+  #page-content .contract-materials-table td::before { content: attr(data-label); color: var(--ui-text-muted, var(--text-secondary)); }
+}

@@ -19,9 +19,15 @@ from app.features.contract_manufacturing.services.orders import (
     text_value,
 )
 from app.features.contract_manufacturing.services.portal_auth import audit
-from app.features.contract_manufacturing.services.portal_progress import derived_progress
+from app.features.contract_manufacturing.services.portal_progress import (
+    derived_progress,
+    live_selection,
+    with_live_milestones,
+)
 
 UNAVAILABLE = {"available": False, "reason": "Not shared yet"}
+# Facts the producer can let the customer see change by themselves. Each is off unless chosen.
+LIVE_CHOICES = ("live_ready_dates", "share_quantities", "share_delivery")
 MAX_DOCUMENT_BYTES = 5 * 1024 * 1024
 
 
@@ -81,6 +87,65 @@ def document_dto(row):
     return {"id": str(row.id), "title": row.title, "content_type": row.content_type, "sha256": row.sha256}
 
 
+def _flag(data, name):
+    value = data.get(name, False)
+    if not isinstance(value, bool):
+        raise OrderError(f"{name} must be true or false")
+    return value
+
+
+def _timing(ready):
+    """The planner's date, with what was checked, or None without one (GL-P07 B5).
+
+    A forecast only when no batch is blocked, so the customer sees a date the producer expects to
+    keep. The customer gets plain words, not the planner's internal reasons, and a date that says
+    when it was true (!681 review)."""
+    if not ready["planned_ready_date"]:
+        return None
+    as_of = datetime.now(ZoneInfo("Pacific/Auckland")).date().isoformat()  # the producer's day, not UTC's
+    return {
+        "available": True,
+        "planned_ready_date": ready["planned_ready_date"],
+        "forecast_ready_date": ready["forecast_ready_date"],
+        "reason": (
+            f"Expected ready {ready['forecast_ready_date']}, as of {as_of}"
+            if ready["forecast_ready_date"]
+            else f"Planned for {ready['planned_ready_date']}, not yet confirmed (as of {as_of})"
+        ),
+    }
+
+
+def _timing_now(published, ready, facts):
+    """The shared date as it stands now. A date that moved says what it was, so nobody is surprised."""
+    from app.features.contract_manufacturing.services import order_facts
+
+    nothing = {"available": True, "planned_ready_date": None, "forecast_ready_date": None}
+    if facts.statuses["packed"] == order_facts.COMPLETED:
+        return {**nothing, "reason": "Everything is made"}
+    before = published["forecast_ready_date"] or published["planned_ready_date"]
+    was = f". It was {before} when this update was shared" if before else ""
+    now = _timing(ready)
+    if now is None:
+        return {**nothing, "reason": f"No ready date at the moment{was}"}
+    if (now["forecast_ready_date"] or now["planned_ready_date"]) != before:
+        now["reason"] += was
+    return now
+
+
+def _quantities_now(lines, stored, order, facts):
+    """Fill in each published line from its own order line, by id. An amount that can't be worked
+    out stays unknown (None), never zero."""
+    from app.features.contract_manufacturing.services.order_facts import number
+
+    for line, source in zip(lines, stored, strict=True):
+        found = next((row for key, row in facts.lines.items() if str(key) == source.get("line_id")), None)
+        if found is None or found.unit != line["unit"]:
+            continue
+        line.update(finished=number(found.finished), dispatched=number(found.dispatched))
+        if order.status != "completed" and found.finished is not None:
+            line["still_to_come"] = number(max(Decimal(line["ordered"]) - found.finished, Decimal(0)))
+
+
 def publish_order(db, org_id, actor_id, order_id, data):
     object_body(
         data,
@@ -94,12 +159,19 @@ def publish_order(db, org_id, actor_id, order_id, data):
             "document_ids",
             "bottling_dates",
             "share_ready_dates",
+            "live_milestones",
+            "share_materials",
+            *LIVE_CHOICES,
         },
     )
     order = ContractOrderService(db, org_id).order(order_id, lock=True, with_batches=True)
     share_ready = data.get("share_ready_dates", True)
     if not isinstance(share_ready, bool):
         raise OrderError("share_ready_dates must be true or false")
+    share_materials = _flag(data, "share_materials")
+    live = {name: _flag(data, name) for name in LIVE_CHOICES}
+    if live["live_ready_dates"] and not share_ready:
+        raise OrderError("Share the ready date before keeping it up to date")
     timing = {
         "available": False,
         "planned_ready_date": None,
@@ -109,23 +181,8 @@ def publish_order(db, org_id, actor_id, order_id, data):
     if share_ready:
         from app.features.planning.promise import dates_for_orders
 
-        ready = dates_for_orders(db, org_id, [order])[str(order.id)]
-        if ready["planned_ready_date"]:
-            # GL-P07 B5: the planner's date, with what was checked. A forecast only when no
-            # batch is blocked, so the customer sees a date the producer expects to keep.
-            # The customer gets plain words, not the planner's internal reasons, and a date
-            # that says when it was true: it's a copy taken at publish (!681 review).
-            as_of = datetime.now(ZoneInfo("Pacific/Auckland")).date().isoformat()  # the producer's day, not UTC's
-            timing = {
-                "available": True,
-                "planned_ready_date": ready["planned_ready_date"],
-                "forecast_ready_date": ready["forecast_ready_date"],
-                "reason": (
-                    f"Expected ready {ready['forecast_ready_date']}, as of {as_of}"
-                    if ready["forecast_ready_date"]
-                    else f"Planned for {ready['planned_ready_date']}, not yet confirmed (as of {as_of})"
-                ),
-            }
+        timing = _timing(dates_for_orders(db, org_id, [order])[str(order.id)]) or timing
+    timing["live"] = live["live_ready_dates"]
     stage = text_value(data.get("stage_label"), "stage_label", 100, False)
     step = text_value(data.get("step_label"), "step_label", 100, False)
     progress = measurement(data.get("progress_percent"), "progress_percent")
@@ -146,6 +203,8 @@ def publish_order(db, org_id, actor_id, order_id, data):
             "selection": [],
         }
     )
+    # Only what to show is stored: the customer's page reads where each one stands (shared_order).
+    progress_snapshot["live_selection"] = live_selection(order, data.get("live_milestones") or [])
     actual_abv = measurement(data.get("actual_abv"), "actual_abv")
     spec_abv = measurement(data.get("spec_abv"), "spec_abv")
     document_ids = data.get("document_ids", [])
@@ -202,6 +261,7 @@ def publish_order(db, org_id, actor_id, order_id, data):
             "available": True,
             "lines": [
                 {
+                    "line_id": str(line.id),  # to read its quantities later; never sent to the customer
                     "product_name": line.product_name,
                     "ordered": format(line.quantity.normalize(), "f"),  # 600, not 600.0000
                     "unit": line.unit,
@@ -212,7 +272,8 @@ def publish_order(db, org_id, actor_id, order_id, data):
                 }
                 for line in order.lines
             ],
-            "reason": "Production and dispatch quantities have not been shared",
+            "reason": None if live["share_quantities"] else "Production and dispatch quantities have not been shared",
+            "live": live["share_quantities"],
         },
         "batches": {
             "available": bool(batches),
@@ -228,13 +289,15 @@ def publish_order(db, org_id, actor_id, order_id, data):
             "qc_passed": None,
             "reason": "QC status has not been shared",
         },
-        "materials": copy.deepcopy(UNAVAILABLE),
+        "materials": {"available": True, "reason": None} if share_materials else copy.deepcopy(UNAVAILABLE),
         "yield": copy.deepcopy(UNAVAILABLE),
         "delivery": {
-            "available": False,
+            "available": live["share_delivery"],
             "declared_duty_responsibility": order.duty_responsibility,
             "customer_cca_reference": order.customer_cca_reference,
-            "reason": "Dispatch, Customs treatment and payment have not been verified or shared",
+            "reason": None
+            if live["share_delivery"]
+            else "Dispatch, Customs treatment and payment have not been verified or shared",
         },
         "documents": {"available": bool(documents), "items": documents},
         "waiting_on_you": {
@@ -257,6 +320,52 @@ def publish_order(db, org_id, actor_id, order_id, data):
     db.flush()
     audit(db, org_id, "order_published", row)
     return row
+
+
+def _with_live_facts(db, org_id, payloads):
+    """Published orders as the customer sees them, with what the producer chose to keep up to date.
+
+    Only what the publication names is worked out, and only labels, statuses, dates and amounts leave here."""
+    from app.features.contract_manufacturing.services import order_facts
+    from app.features.planning.promise import dates_for_orders
+
+    shared = [publication_dto(payload) for payload in payloads]  # refuses a payload it doesn't recognise
+    chosen = {
+        identifier(result["order_id"], "order_id"): (payload, result)
+        for payload, result in zip(payloads, shared, strict=True)
+        if payload["progress"].get("live_selection")
+        or payload["timing"].get("live")
+        or payload["quantities"].get("live")
+        or result["materials"]["available"]
+        or result["delivery"]["available"]
+    }
+    if not chosen:
+        return shared
+    orders = {order.id: order for order in ContractOrderService(db, org_id).orders_by_id(list(chosen))}
+    facts = order_facts.facts_for(db, org_id, orders.values())
+    dated = [orders[key] for key, (payload, _) in chosen.items() if key in orders and payload["timing"].get("live")]
+    ready = dates_for_orders(db, org_id, dated) if dated else {}
+    for order_id, (payload, result) in chosen.items():
+        found = facts.get(order_id)
+        if found is None:
+            continue
+        result["progress"] = with_live_milestones(result["progress"], payload["progress"], found)
+        if payload["timing"].get("live"):
+            result["timing"] = _timing_now(result["timing"], ready[str(order_id)], found)
+        if payload["quantities"].get("live"):
+            _quantities_now(result["quantities"]["lines"], payload["quantities"]["lines"], orders[order_id], found)
+        if result["materials"]["available"]:
+            items = order_facts.materials_dto(found)
+            result["materials"].update(items=items, reason=None if items else "No materials received yet")
+        if result["delivery"]["available"]:
+            items = order_facts.deliveries_dto(found)
+            result["delivery"].update(
+                items=items,
+                reason="From the producer's dispatch records. Duty and payment aren't confirmed here."
+                if items
+                else "Nothing has left yet",
+            )
+    return shared
 
 
 def publication_dto(payload):
@@ -309,6 +418,9 @@ def publication_dto(payload):
         if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
             raise OrderError("Published order is unavailable", 404)
         result[section][container] = [{key: copy.deepcopy(item.get(key)) for key in keys} for item in items]
+    result["progress"]["live_milestones"] = []  # filled in by _with_live_facts
+    result["materials"]["items"] = []
+    result["delivery"]["items"] = []
     # Pending approval/message integrations cannot expose arbitrary internal threads.
     result["waiting_on_you"].update(approvals=[], messages=[])
     return result
@@ -325,7 +437,7 @@ def shared_orders(db, principal):
     latest = {}
     for row in rows:
         latest.setdefault(row.order_id, row)
-    return [publication_dto(row.payload) for row in latest.values() if row.revoked_at is None]
+    return _with_live_facts(db, principal.org_id, [row.payload for row in latest.values() if row.revoked_at is None])
 
 
 def shared_order(db, principal, order_id):
@@ -343,7 +455,7 @@ def shared_order(db, principal, order_id):
         raise OrderError("Order not found", 404)
     from app.features.contract_manufacturing.services.portal_messages import messages_for_order
 
-    result = publication_dto(row.payload)
+    (result,) = _with_live_facts(db, principal.org_id, [row.payload])
     from app.features.contract_manufacturing.services.portal_reorders import reorder_for_order
 
     result["reorder_request"] = reorder_for_order(db, principal.org_id, principal.customer_id, row.order_id)
