@@ -39,21 +39,22 @@ def order_timeline(db, principal, order_id, visible):
             "proof-request:" + approval["id"],
             approval["requested_at"],
             "proof_requested",
-            "Producer requested approval: " + approval["document_title"],
+            "Producer requested approval: " + approval["title"],
         )
         if approval["responded_at"]:
-            label = (
-                "Customer approved proof: " if approval["decision"] == "approved" else "Customer requested changes: "
-            )
+            what = "Customer approved proof: " if approval["document_id"] else "Customer approved: "
+            label = what if approval["decision"] == "approved" else "Customer requested changes: "
             event(
                 "proof-response:" + approval["id"],
                 approval["responded_at"],
                 "proof_response",
-                label + approval["document_title"],
+                label + approval["title"],
             )
     for message in visible["messages"]:
         sender = "Customer" if message["sender"] == "customer" else "Producer"
         event("message:" + message["id"], message["created_at"], "message", sender + " sent a message")
+    for delivery in visible["delivery"]["items"]:
+        event("dispatch:" + delivery["id"], delivery["left_at"], "dispatched", "Goods left with " + delivery["carrier"])
     reorder = visible.get("reorder_request")
     if reorder:
         event(

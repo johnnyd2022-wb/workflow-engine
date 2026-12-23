@@ -52,6 +52,7 @@ EXCLUDED_TABLES: dict[str, str] = {
     "cache_generations": "be-cache invalidation counters, rebuilt from writes to the other records",
     "admin_org_notes": "Biz-E staff's internal account notes",
     "admin_org_documents": "Biz-E staff's internal account documents",
+    "demo_organisations": "which organisations are demos biz-e staff built",
     "oauth_tokens": "AI assistant access and refresh token hashes (secrets)",
     "oauth_authorization_codes": "AI assistant sign-in code hashes (secrets)",
 }

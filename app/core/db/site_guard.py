@@ -125,7 +125,14 @@ def _before_flush(session, _flush_context, _instances):
                 raise SiteScopeError("Stock and its location must belong to the same site")
         if isinstance(obj, InventoryItem) and obj.source_execution_id is not None:
             execution = executions.get((org_id, obj.source_execution_id))
-            if execution is not None and execution.site_id != obj.site_id and not obj.transfer_receipt_id:
+            # Stock written off at a stocktake is a record of what is gone, at the site it was missing from.
+            written_off = obj.location_id is not None and locations[(org_id, obj.location_id)].system_kind
+            if (
+                execution is not None
+                and execution.site_id != obj.site_id
+                and not obj.transfer_receipt_id
+                and not written_off
+            ):
                 raise SiteScopeError("Produced stock must belong to its execution's site")
         if isinstance(obj, InventoryItem) and obj.transfer_receipt_id:
             validate_receipt_fragment(session, obj, proofs.get((org_id, obj.transfer_receipt_id)))

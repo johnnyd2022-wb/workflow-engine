@@ -63,6 +63,24 @@ def authoritative_email(claims):
     return domain == "gmail.com" or (isinstance(hd, str) and hd.lower() == domain)
 
 
+def workspace_domain(email):
+    """The domain an admin with this Google address may ask to trust; None for a personal Gmail address."""
+    domain = (email or "").lower().rpartition("@")[2]
+    return domain if domain and domain not in ("gmail.com", "googlemail.com") else None
+
+
+def trusted_second_factor(db, user, claims):
+    """Whether this sign-in needs no code: the organisation trusts Google for its domain, and the verified
+    token says the account belongs to that Workspace (``hd``), not merely that its address looks like it."""
+    trusted = db.query(Organisation.google_second_factor_domain).filter(Organisation.id == user.org_id).scalar()
+    return (
+        bool(trusted)
+        and claims.get("hd") is not None
+        and authoritative_email(claims)
+        and (workspace_domain(claims["email"]) == trusted)
+    )
+
+
 def assert_account_available(db, user, *, invited=False, signing_in=False):
     """``signing_in``: an administrator of a closing organisation may still sign in to reopen it, as with a
     password. Linking, unlinking and accepting an invitation need an organisation that is open."""

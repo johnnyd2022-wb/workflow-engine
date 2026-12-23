@@ -8,7 +8,16 @@
 <p{% if order.timing.available %} class="portal-ready"{% endif %}>{{ order.timing.reason }}</p>
 </section>
 <section>
-<h2>3. How much</h2>{% for line in order.quantities.lines %}<p>{{ line.product_name }} · Ordered {{ line.ordered }} {{ line.unit }}</p>{% endfor %}<p>{{ order.quantities.reason }}</p>
+<h2>3. How much</h2>
+{% for line in order.quantities.lines %}{% if order.quantities.reason %}<p>{{ line.product_name }} · Ordered {{ line.ordered }} {{ line.unit }}</p>
+{% else %}<dl class="portal-material" data-quantity>
+<dt>{{ line.product_name }}</dt>
+<dd>Ordered <strong>{{ line.ordered }} {{ line.unit }}</strong></dd>
+<dd>Made <strong>{% if line.finished is none %}Not known{% else %}{{ line.finished }} {{ line.unit }}{% endif %}</strong></dd>
+<dd>Sent to you <strong>{% if line.dispatched is none %}Not known{% else %}{{ line.dispatched }} {{ line.unit }}{% endif %}</strong></dd>
+{% if line.still_to_come is not none %}<dd>Still to make <strong>{{ line.still_to_come }} {{ line.unit }}</strong></dd>{% endif %}
+</dl>{% endif %}{% endfor %}
+{% if order.quantities.reason %}<p>{{ order.quantities.reason }}</p>{% endif %}
 </section>
 <section>
 <h2>4. Your batches</h2>{% for batch in order.batches['items'] %}<p>{{ batch.batch_name or ('Batch ' ~ loop.index) }}{% if batch.bottling_date %} · Bottled {{ batch.bottling_date }}{% endif %}</p>{% else %}<p>Batches not shared yet.</p>{% endfor %}</section>
@@ -40,6 +49,15 @@
   {% if order.delivery.declared_duty_responsibility == 'producer_licensee' %}producer licensee responsible for excise{% elif order.delivery.declared_duty_responsibility == 'customer_licensee' %}customer licensee responsible for excise{% elif order.delivery.declared_duty_responsibility == 'customer_underbond' %}customer CCA underbond arrangement declared{% else %}duty responsibility unresolved{% endif %}{% if order.delivery.customer_cca_reference %} · Customer CCA reference {{ order.delivery.customer_cca_reference }}{% endif %}.
 </p>
 {% endif %}
+{% for delivery in order.delivery['items'] %}
+<dl class="portal-material" data-delivery>
+<dt>Left {{ delivery.left_on }} with {{ delivery.carrier }}</dt>
+{% for line in delivery.lines %}<dd>{{ line.product_name }} <strong class="portal-amount">{{ line.quantity }} {{ line.unit }}</strong></dd>{% endfor %}
+{% if delivery.consignment_note %}<dd>Consignment note <strong>{{ delivery.consignment_note }}</strong></dd>{% endif %}
+{% if delivery.treatment == 'cca_transfer' %}<dd>Moved under bond to <strong>{{ delivery.destination_cca }}</strong></dd>{% endif %}
+{% if delivery.received_on %}<dd>Received <strong>{{ delivery.received_on }}</strong></dd>{% endif %}
+</dl>
+{% endfor %}
 <p>{{ order.delivery.reason }}</p>
 </section>
 <section>
@@ -49,15 +67,15 @@
 <section>
 <h2>10. What's waiting on you</h2>
 {% for approval in order.waiting_on_you.approvals %}
-<p>{{ approval.document_title }} · {{ approval.prompt }}{% if approval.decision %} · {{ approval.decision|replace('_', ' ') }}{% if approval.response_note %}: {{ approval.response_note }}{% endif %}{% endif %}</p>
+<p>{{ approval.title }} · {{ approval.prompt }}{% if approval.decision %} · {{ approval.decision|replace('_', ' ') }}{% if approval.response_note %}: {{ approval.response_note }}{% endif %}{% endif %}</p>
 {% if not approval.decision %}<form data-approval-api="/portal/api/orders/{{ order.order_id }}/approvals/{{ approval.id }}">
 <label>Response note (required when requesting changes)<textarea name="response_note" maxlength="1000"></textarea></label>
-<button type="submit" name="decision" value="approved">Approve proof</button>
+<button type="submit" name="decision" value="approved">{{ 'Approve proof' if approval.document_id else 'Approve' }}</button>
 <button type="submit" name="decision" value="changes_requested">Request changes</button>
 </form>{% endif %}
 {% else %}<p>{{ order.waiting_on_you.reason }}</p>{% endfor %}
 <h3>Order timeline</h3>
-<p>Shared order updates, proof decisions, messages and reorder requests.</p>
+<p>Shared order updates, dispatches, proof decisions, messages and reorder requests.</p>
 {% if order.timeline.truncated %}<p>Showing the most recent shared events.</p>{% endif %}
 <ol data-order-timeline>
 {% for event in order.timeline.events %}<li data-timeline-kind="{{ event.kind }}"><time datetime="{{ event.occurred_at }}">{{ event.occurred_at[:16]|replace('T',' ') }} UTC</time> · {{ event.label }}{% if event.kind == 'message' %} · <a href="#order-messages">Read conversation</a>{% endif %}</li>{% endfor %}

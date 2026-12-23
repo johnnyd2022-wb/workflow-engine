@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.inventory_movement import InventoryMovement
 from app.core.db.models.inventory_wastage import InventoryWastage
-from app.core.db.models.stock_location import StockLocation
+from app.core.db.models.stock_location import StockLocation, StockTransfer
 from app.core.db.models.stocktake import Stocktake, StocktakeLine, StocktakeResolution
 from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
 from app.core.security.tenant_scope import unscoped
@@ -612,6 +612,55 @@ def test_written_off_stock_stays_out_of_the_next_count_and_position_csv(st):
         assert "physical stock location" in response.get_json()["error"]
 
 
+@pytest.mark.parametrize("first", ["main", "car"])
+@pytest.mark.parametrize("reason", ["unexplained_loss", "removed_unrecorded"])
+def test_one_batch_short_in_two_places_is_written_off_from_both(st, first, reason):
+    """The write-off place holds a batch once; what is missing from each place joins it (STOCKTAKE-SAME-BATCH-WRITEOFF)."""
+    db, org, client = st["db"], st["org"], st["client"]
+    main = st["lot"]("VAT44", 50)
+    in_car, _ = st["repo"].move_lot(org.id, main.id, "10", st["car"].id, TODAY - timedelta(days=3))
+    in_car.expiry_date = TODAY + timedelta(days=400)  # details edited on one of them since
+    in_car.extra_data = {**in_car.extra_data, "abv_percent": "43.8"}
+    db.commit()
+    body = _start(client)
+    lots = [main, in_car] if first == "main" else [in_car, main]
+    for lot in lots:
+        line = next(x for x in body["lines"] if x["item_id"] == str(lot.id))
+        url = f"/api/core/stocktakes/{body['id']}/lines/{line['id']}"
+        assert client.put(url, json={"counted": str(int(line["expected"]) - 2)}).status_code == 200
+        done = client.post(f"{url}/resolve", json={"reasons": [{"reason": reason, "quantity": "2"}]})
+        assert done.status_code == 200, done.get_json()
+    finished = client.post(f"/api/core/stocktakes/{body['id']}/complete")
+    assert finished.status_code == 200, finished.get_json()
+
+    db.expire_all()
+    assert (main.quantity, in_car.quantity) == (38, 8)
+    kind = "stocktake_loss" if reason == "unexplained_loss" else "stocktake_removed"
+    (place,) = _system(db, org, kind)
+    assert db.query(InventoryItem).filter(InventoryItem.location_id == place.id).one().quantity == 4
+    # Only what was missing from the licensed area is a removal: the car's stock left it days ago.
+    moves = db.query(StockTransfer).filter_by(org_id=org.id, to_location_id=place.id).all()
+    assert {(m.from_item_id, m.direction, int(m.quantity)) for m in moves} == {
+        (main.id, "out", 2),
+        (in_car.id, "internal", 2),
+    }
+
+
+def test_batches_from_different_production_runs_are_never_written_off_together(st):
+    """Two runs that share a batch number stay apart: the second is refused rather than mixed."""
+    db, org = st["db"], st["org"]
+    main = st["lot"]("VAT44", 50)
+    place = stocktake._system_place(db, org.id, None, "stocktake_loss", stocktake.LOSS_PLACE)
+    db.commit()
+    in_car, _ = st["repo"].move_lot(org.id, main.id, "10", st["car"].id, TODAY)
+    in_car.source_step_name = "Another run"
+    db.commit()
+    st["repo"].move_lot(org.id, main.id, "2", place.id, TODAY, stocktake_writeoff=True)
+    with pytest.raises(ValueError, match="different lot identity"):
+        st["repo"].move_lot(org.id, in_car.id, "2", place.id, TODAY, stocktake_writeoff=True)
+    db.rollback()
+
+
 def test_first_writeoffs_in_opposite_orders_reuse_one_place_of_each_kind(st, monkeypatch):
     db, org, client = (st[key] for key in ("db", "org", "client"))
     st["lot"]("VAT44", 50)
@@ -622,13 +671,13 @@ def test_first_writeoffs_in_opposite_orders_reuse_one_place_of_each_kind(st, mon
     first_kinds = {}
     system_place = stocktake._system_place
 
-    def track_first_place(session, org_id, kind, label):
+    def track_first_place(session, org_id, site_id, kind, label):
         thread = current_thread()
         if thread in first_kinds:
-            return system_place(session, org_id, kind, label)
+            return system_place(session, org_id, site_id, kind, label)
         first_kinds[thread] = kind
         before_first_insert.wait()
-        place = system_place(session, org_id, kind, label)
+        place = system_place(session, org_id, site_id, kind, label)
         # If the requests chose different first places, keep both first inserts uncommitted.
         if len(set(first_kinds.values())) == 2:
             after_first_insert.wait()

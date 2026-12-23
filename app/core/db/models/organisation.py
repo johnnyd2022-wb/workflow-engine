@@ -35,6 +35,8 @@ class Organisation(Base):
     go_live_date = Column(Date, nullable=True)
     multiple_sites_enabled = Column(Boolean, nullable=False, default=False, server_default="false")
     contract_materials_enabled = Column(Boolean, nullable=False, default=False, server_default="false")
+    # An admin's choice: a Google Workspace sign-in on this domain needs no code of ours. Empty: it does.
+    google_second_factor_domain = Column(String(253), nullable=True)
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
 

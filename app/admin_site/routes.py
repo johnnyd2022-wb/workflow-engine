@@ -6,6 +6,7 @@ import os
 
 from flask import Blueprint, abort, g, redirect, render_template, request, send_file, url_for
 
+from app.admin_site import demo as demos
 from app.admin_site import operations as ops
 from app.admin_site.auth import settings
 from app.admin_site.settings import IDLE_MINUTES, SESSION_HOURS
@@ -490,9 +491,44 @@ def people():
 # ── Demo and system ────────────────────────────────────────────────────────────
 
 
+def _demo_page(*, error=None, notice=None, secret=None, secret_label=None, status_code=200):
+    return (
+        render_template(
+            "admin/demo.html",
+            demos=demos.list_demos(db_session()),
+            enabled=settings().demo_reset,
+            customer_app_url=settings().customer_app_url,
+            error=error,
+            notice=notice,
+            secret=secret,
+            secret_label=secret_label,
+        ),
+        status_code,
+    )
+
+
 @admin_bp.route("/demo")
 def demo():
-    return render_template("admin/demo.html")
+    return _demo_page()
+
+
+@admin_bp.route("/demo/<company>/reset", methods=["POST"])
+def reset_demo(company):
+    if not settings().demo_reset:
+        abort(404)
+    db = db_session()
+    try:
+        built, password = demos.reset_demo(
+            db, company, replaces=_field("replaces"), confirm_name=_field("confirm_name"), actor=g.admin_email
+        )
+    except ops.AdminOperationError as exc:
+        db.rollback()
+        return _demo_page(error=str(exc), status_code=400)
+    return _demo_page(
+        notice=f"{built.title} is ready. Sign in as {built.email}.",
+        secret=password,
+        secret_label="Its password, shown once. A reset makes a new one.",
+    )
 
 
 @admin_bp.route("/system")

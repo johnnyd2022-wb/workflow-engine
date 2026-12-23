@@ -24,6 +24,7 @@ from app.core.utils.time import utc_now
 
 ORDER_STATUSES = ("draft", "confirmed", "completed", "cancelled")
 MATERIALS_SOURCES = ("producer", "customer", "mixed")
+FINISHED_GOODS_OWNERS = ("producer", "customer")
 DUTY_RESPONSIBILITIES = ("producer_licensee", "customer_licensee", "customer_underbond")
 
 
@@ -61,6 +62,7 @@ class ContractOrder(TenantScoped, Base):
             "(customer_cca_reference IS NOT NULL AND length(trim(customer_cca_reference)) > 0)",
             name="ck_contract_order_customer_cca",
         ),
+        CheckConstraint("finished_goods_owner IN ('producer','customer')", name="ck_contract_order_goods_owner"),
     )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -70,6 +72,9 @@ class ContractOrder(TenantScoped, Base):
     status = Column(String(20), nullable=False, default="draft", server_default="draft")
     duty_responsibility = Column(String(30), nullable=False)
     customer_cca_reference = Column(String(255), nullable=True)
+    # Who owns what the linked batches make. A customer's goods are never sold or planned as the
+    # producer's own (inventory_repo.producer_goods_predicate).
+    finished_goods_owner = Column(String(20), nullable=False, default="producer", server_default="producer")
     created_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)
     customer = relationship("ContractCustomer")

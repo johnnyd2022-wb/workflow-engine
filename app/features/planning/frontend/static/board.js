@@ -183,11 +183,15 @@
             });
             body.append(held);
           }
+          (material.waiting_for || []).forEach(row => {
+            body.append(node('p', 'Waiting for ' + amount(row.quantity) + ' ' + row.unit + ' of ' + row.material + ' from ' + row.batch));
+          });
           (material.shortages || []).forEach(row => {
             // GL-P07 B2b: who to order from, and by when, from the supplier's lead time.
             let order = '';
             if (row.order_now) order = ' · order from ' + row.supplier + ' now';
             else if (row.order_by) order = ' · order from ' + row.supplier + ' by ' + new Date(row.order_by + 'T00:00:00').toLocaleDateString('en-NZ', {day: 'numeric', month: 'short'});
+            else if (row.made_by) order = ' · made by ' + row.made_by + ', plan it on the Planner';
             else if (row.supplier) order = ' · usually from ' + row.supplier + ' (no lead time set)';
             body.append(node('p', 'Short of ' + (row.material || 'the chosen lot') + ': ' + amount(row.quantity) + ' ' + row.unit + order, row.order_now ? 'board-batch__order-now' : undefined));
           });

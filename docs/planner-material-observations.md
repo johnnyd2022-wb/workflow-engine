@@ -17,8 +17,15 @@ The server resolves every selected lot inside the authenticated organisation and
 requires raw material and the exact input unit. Names, barcodes, labels and
 supplier batch numbers never become product identities or replacement rules.
 Another lot with the same name cannot satisfy an exact binding. Internal workflow
-links are handled by the same physical batch's recipe; external intermediate
-inputs, incoming deliveries and dependent production remain unresolved.
+links are handled by the same physical batch's recipe. Incoming deliveries remain
+unresolved.
+
+An input made by another workflow names that workflow's output by ID, and is never bound to a lot by
+hand (`app/features/planning/intermediates.py`). Its supply is the producer-owned stock of that output,
+by the same rule as finished stock, then batches of it being made or planned, from the day this check says
+they can be ready. A batch is checked after the batches that feed it. Workflows that feed each other in a
+circle get only stock. Lots are held; what a batch will make can't be, so the start check refuses until it is
+in stock and materials are checked again. What the plan needs of it becomes Planner demand (`input_sync.py`).
 
 Manual demand currently requires producer-owned inputs. Only the persisted
 `InventoryItem.contract_customer_id` column can establish ownership: null means
@@ -89,5 +96,5 @@ train must restack !440's old site/demand ancestor to respect that history befor
 upgrading this child. Do not silently move an already-applied demand ancestor.
 
 Full 7.3d stays open: authoritative commitments/holds/readiness, raw product
-identities beyond exact lots, intermediate supply and recipes, expected supplier
+identities beyond exact lots, expected supplier
 delivery records, capacity/compliance, reservations and published forecasts remain.

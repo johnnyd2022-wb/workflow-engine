@@ -781,3 +781,162 @@ def test_provider_must_return_a_verified_id_token(world, monkeypatch):
     monkeypatch.setattr(client, "authorize_access_token", lambda **kwargs: {"access_token": "irrelevant"})
     with app.test_request_context(), pytest.raises(GoogleSignInError):
         oidc.exchange_verified_identity("nonce")
+
+
+# --- Google as the second step, per organisation (S2S-GOOGLE-2FA) -----------------------------------------
+
+
+def _workspace_admin(world, monkeypatch, *, domain="maker.test"):
+    """An admin with 2FA on and their Workspace account linked, signed in past the code."""
+    app, browser, users, db = world
+    user = users[0]
+    user.email = f"{uuid4().hex}@{domain}"
+    user.role = UserRole.ADMIN
+    user.two_factor_enabled, user.totp_secret = True, pyotp.random_base32()
+    db.commit()
+    claims = _claims(user.email, hd=domain)
+    assert _sign_in(browser, claims, monkeypatch).location == "/auth/google/challenge"
+    done = browser.post("/auth/verify-2fa", json={"token": pyotp.TOTP(user.totp_secret).now()})
+    assert done.status_code == 200
+    return user, claims
+
+
+def _trust(browser, **changes):
+    form = {"trust": "yes", "enforced": "yes", "password": DEFAULT_TEST_PASSWORD, **changes}
+    return browser.post("/auth/google/second-factor", data={k: v for k, v in form.items() if v is not None})
+
+
+def _trusted_domain(db, user):
+    db.rollback()
+    return db.query(Organisation.google_second_factor_domain).filter_by(id=user.org_id).scalar()
+
+
+def test_an_admin_can_let_google_stand_in_for_the_code_and_take_it_back(world, monkeypatch):
+    app, browser, _users, db = world
+    user, claims = _workspace_admin(world, monkeypatch)
+    assert _trusted_domain(db, user) is None  # off until someone chooses it
+    assert _trust(browser).location == "/core/settings?google=second-factor"
+    assert _trusted_domain(db, user) == "maker.test"
+
+    other = app.test_client()
+    other.environ_base.update(browser.environ_base)
+    assert _sign_in(other, claims, monkeypatch).location == "/dashboard"
+    with other.session_transaction() as s:
+        assert s["user_id"] == str(user.id) and "pending_2fa_user_id" not in s
+    logins = db.query(AuditLog).filter_by(org_id=user.org_id, action="login_google").order_by(AuditLog.timestamp).all()
+    assert [(log.meta_data or {}).get("second_factor") for log in logins] == [None, "google_workspace"]
+
+    assert _trust(browser, trust="no", enforced=None, password=None).status_code == 302
+    assert _trusted_domain(db, user) is None
+    third = app.test_client()
+    third.environ_base.update(browser.environ_base)
+    assert _sign_in(third, claims, monkeypatch).location == "/auth/google/challenge"
+    actions = {a for (a,) in db.query(AuditLog.action).filter_by(org_id=user.org_id)}
+    assert {"google_second_factor_trusted", "google_second_factor_untrusted"} <= actions
+
+
+@pytest.mark.parametrize(
+    "domain,hd,expected",
+    [
+        ("maker.test", "maker.test", True),
+        ("maker.test", None, False),  # a personal Google account that merely uses the address
+        ("maker.test", "other.test", False),
+        ("other.test", "other.test", False),  # another Workspace
+        ("sub.maker.test", "sub.maker.test", False),
+        ("gmail.com", None, False),
+    ],
+)
+def test_only_the_trusted_workspace_skips_the_code(world, monkeypatch, domain, hd, expected):
+    app, browser, users, db = world
+    user, claims = _workspace_admin(world, monkeypatch)
+    _trust(browser)
+    other = app.test_client()
+    other.environ_base.update(browser.environ_base)
+    # The link is by subject, so the same person's Google address and Workspace can change afterwards.
+    response = _sign_in(other, {**claims, "email": f"someone@{domain}", "hd": hd}, monkeypatch)
+    assert response.location == ("/dashboard" if expected else "/auth/google/challenge")
+
+
+def test_trust_in_one_organisation_says_nothing_about_another(world, monkeypatch):
+    app, browser, users, db = world
+    _workspace_admin(world, monkeypatch)
+    _trust(browser)
+    neighbour = db.query(User).filter_by(id=users[1].id).one()
+    neighbour.email = f"{uuid4().hex}@maker.test"
+    neighbour.two_factor_enabled, neighbour.totp_secret = True, pyotp.random_base32()
+    db.commit()
+    other = app.test_client()
+    other.environ_base.update(browser.environ_base)
+    assert _sign_in(other, _claims(neighbour.email, hd="maker.test"), monkeypatch).location == "/auth/google/challenge"
+
+
+def test_a_password_sign_in_still_needs_the_code_and_an_admin_without_2fa_still_sets_it_up(world, monkeypatch):
+    app, browser, _users, db = world
+    user, claims = _workspace_admin(world, monkeypatch)
+    _trust(browser)
+    other = app.test_client()
+    other.environ_base.update(browser.environ_base)
+    signed_in = other.post("/auth/login", json={"email": user.email, "password": DEFAULT_TEST_PASSWORD})
+    assert signed_in.get_json()["requires_2fa"] is True
+
+    app.config["REQUIRE_ADMIN_2FA"] = True
+    user = db.query(User).filter_by(id=user.id).one()
+    user.two_factor_enabled, user.totp_secret = False, None
+    db.commit()
+    assert _sign_in(other, claims, monkeypatch).location == "/core/settings?enroll2fa=1"
+
+
+@pytest.mark.parametrize(
+    "refuse,status",
+    [
+        ("wrong password", 401),
+        ("no password", 401),
+        ("not confirmed", 400),
+        ("no 2fa", 403),
+        ("gmail", 400),
+        ("not linked", 400),
+        ("google off", 400),
+        ("member", 403),
+    ],
+)
+def test_trusting_google_is_refused(world, monkeypatch, refuse, status):
+    app, browser, _users, db = world
+    user, _ = _workspace_admin(world, monkeypatch)
+    user = db.query(User).filter_by(id=user.id).one()
+    identity = db.query(UserIdentity).filter_by(user_id=user.id).one()
+    changes = {}
+    if refuse == "wrong password":
+        changes["password"] = "not-the-password"
+    if refuse == "no password":  # and the sign-in is no longer recent
+        changes["password"] = None
+        with browser.session_transaction() as s:
+            s["google_authenticated_at"] -= 3600
+            s["created_at"] = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    if refuse == "not confirmed":
+        changes["enforced"] = None
+    if refuse == "no 2fa":
+        user.two_factor_enabled = False
+    if refuse == "gmail":
+        identity.email_at_link = "maker@gmail.com"
+    if refuse == "not linked":
+        db.delete(identity)
+    if refuse == "google off":
+        app.config["GOOGLE_SIGN_IN_ENABLED"] = False
+    if refuse == "member":
+        user.role = UserRole.MEMBER
+    db.commit()
+    assert _trust(browser, **changes).status_code == status
+    assert _trusted_domain(db, user) is None
+
+
+def test_the_settings_card_is_for_admins_with_a_workspace_account(world, monkeypatch):
+    _app, browser, _users, db = world
+    user, _ = _workspace_admin(world, monkeypatch)
+    page = browser.get("/core/settings").get_data(as_text=True)
+    assert "Google as the second step" in page and "Trust Google for @maker.test" in page
+    _trust(browser)
+    page = browser.get("/core/settings").get_data(as_text=True)
+    assert "On for @maker.test." in page and "Ask for a code again" in page
+    db.query(User).filter_by(id=user.id).one().role = UserRole.MEMBER
+    db.commit()
+    assert "Google as the second step" not in browser.get("/core/settings").get_data(as_text=True)

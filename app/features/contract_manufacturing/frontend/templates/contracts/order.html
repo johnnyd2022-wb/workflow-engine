@@ -13,6 +13,7 @@
   <section class="contract-card">
     <h2>Order details</h2>
     <p>Duty responsibility: {{ {'producer_licensee':'Producer as licensee', 'customer_licensee':'Customer as licensee', 'customer_underbond':"Underbond to customer's CCA"}[order.duty_responsibility] }}</p>
+    <p data-goods-owner="{{ order.finished_goods_owner }}">Finished goods: {% if order.finished_goods_owner == 'customer' %}the customer's. They are never matched to your own sales or planned as your stock.{% else %}yours until dispatched{% endif %}</p>
     {% if order.customer_cca_reference %}<p>Customer CCA: {{ order.customer_cca_reference }}</p>{% endif %}
     {% if can('sales.record') and order.status not in ['completed','cancelled'] %}
     {% set state = namespace(linked=false) %}{% for line in order.lines %}{% if line.batches %}{% set state.linked = true %}{% endif %}{% endfor %}
@@ -23,6 +24,7 @@
       {% if not state.linked %}
       <label>Duty responsibility<select name="duty_responsibility">{% for duty in duty_choices %}<option value="{{ duty }}" {% if duty == order.duty_responsibility %}selected{% endif %}>{{ {'producer_licensee':'Producer as licensee','customer_licensee':'Customer as licensee','customer_underbond':"Underbond to customer's CCA"}[duty] }}</option>{% endfor %}</select></label>
       <label>Customer CCA reference<input name="customer_cca_reference" maxlength="255" value="{{ order.customer_cca_reference or '' }}"></label>
+      <label>Finished goods belong to<select name="finished_goods_owner"><option value="producer">You, until dispatched</option><option value="customer" {% if order.finished_goods_owner == 'customer' %}selected{% endif %}>The customer</option></select></label>
       {% endif %}
       <button class="btn" type="submit">Save order</button>
     </form>

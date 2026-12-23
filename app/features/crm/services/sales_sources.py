@@ -9,6 +9,7 @@ already mapped to Biz-E products in stock units, then add it to ``SALES_SOURCES`
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -72,6 +73,25 @@ def _decimal(value) -> Decimal | None:
     except (InvalidOperation, TypeError, ValueError):
         return None
     return d if d.is_finite() else None
+
+
+def sold_size(on_line, on_sale_lines) -> int | None:
+    """Stock units in one unit of a past sale's line (a case of 6 is 6), as recorded when it was sold.
+
+    A biz-e line keeps its own (``on_line``); any line matched to batches keeps the size it was matched at
+    (``on_sale_lines``). None when neither says, or its sale lines disagree: only then does the mapping's size
+    now decide, so editing a pack size never changes what a past sale is reported as."""
+    if on_line is not None:
+        return int(on_line)
+    sizes = {size for size in on_sale_lines if size is not None}
+    return int(next(iter(sizes))) if len(sizes) == 1 else None
+
+
+def stock_units(row: dict, mapping) -> Decimal:
+    """Stock units in a row of grouped sales (``top_products``, ``customer_product_breakdown``)."""
+    size_now = int(getattr(mapping, "units_per_line", None) or 1)
+    by_size = row["qty_by_size"] if "qty_by_size" in row else {None: row["total_qty"]}
+    return sum((Decimal(str(quantity)) * (size or size_now) for size, quantity in by_size.items()), Decimal("0"))
 
 
 class XeroSalesSource:
@@ -197,11 +217,11 @@ class XeroSalesSource:
                     continue
                 # Same key reconcile uses, so batches line up with the line they came from.
                 line_key = (line.xero_line_item_id or f"position:{index + 1}").strip()
+                sold = allocations.get((invoice.xero_invoice_id, line_key), [])
                 batches = [
-                    (items[a.inventory_item_id], Decimal(str(a.quantity)))
-                    for a in allocations.get((invoice.xero_invoice_id, line_key), [])
-                    if a.inventory_item_id in items
+                    (items[a.inventory_item_id], Decimal(str(a.quantity))) for a in sold if a.inventory_item_id in items
                 ]
+                size = sold_size(line.units_per_line, {a.units_per_line for a in sold})
                 out.append(
                     SaleLine(
                         source=self.name,
@@ -210,7 +230,7 @@ class XeroSalesSource:
                         product_name=match.biz_e_product_name,
                         source_output_id=match.biz_e_source_output_id,
                         product_mapping_id=match.id,
-                        units=quantity * int(match.units_per_line or 1),
+                        units=quantity * (size or int(match.units_per_line or 1)),
                         batches=batches,
                         revenue=_ex_gst(line, inclusive),
                         currency=invoice.currency_code,
@@ -398,15 +418,19 @@ class LineRevenue:
     revenue: Decimal = Decimal("0")
     invoiced_inc_gst: Decimal = Decimal("0")
     quantity: Decimal = Decimal("0")
+    # The same units by the pack size recorded with the sale (``sold_size``); None where there is none.
+    quantity_by_size: dict = field(default_factory=lambda: defaultdict(Decimal))
     invoice_ids: set = field(default_factory=set)
     foreign_documents: set = field(default_factory=set)
     unknown_documents: set = field(default_factory=set)
 
-    def add(self, *, document_id, ex_gst, inc_gst, currency, quantity=None, credit: bool = False) -> None:
+    def add(self, *, document_id, ex_gst, inc_gst, currency, quantity=None, size=None, credit: bool = False) -> None:
         sign = -1 if credit else 1
         if not credit:
             self.invoice_ids |= {document_id}  # set unions, not .add: nothing here reads data
-            self.quantity += _decimal(quantity) or Decimal("0")
+            units = _decimal(quantity) or Decimal("0")
+            self.quantity += units
+            self.quantity_by_size[size] += units
         if inc_gst is not None:
             self.invoiced_inc_gst += sign * inc_gst
         if currency and currency.upper() != self.currency:

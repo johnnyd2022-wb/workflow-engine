@@ -8378,6 +8378,63 @@
         }
       }
     },
+    "/api/core/contract-orders/{order_id}/portal-approvals/{approval_id}": {
+      "delete": {
+        "operationId": "contracts_portal_withdraw_approval",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "order_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "approval_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The customer can no longer see or answer the request."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Withdraw an unanswered approval request that isn't about a document",
+        "tags": [
+          "contracts"
+        ],
+        "x-bize": {
+          "domain": "contracts",
+          "mcp": false,
+          "permission": "production.record",
+          "schema_status": "documented"
+        }
+      }
+    },
     "/api/core/contract-orders/{order_id}/portal-documents": {
       "post": {
         "operationId": "contracts_portal_upload_document",
