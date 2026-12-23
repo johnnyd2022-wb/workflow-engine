@@ -23,13 +23,17 @@ Johnny decided this on 2026-12-23, after a two-line fix waited behind CI runs th
 From that merge on, `main_green` lets the other MRs through. They don't wait for main's own pipeline.
 Without the line, everyone waits until main's full suite has passed.
 
-Use the label and the line only for a change that repairs main. Neither skips a check on the MR itself.
+An MR uses the CI files on its own branch. One that branched before 2026-12-23 doesn't know the line and still
+waits for main to go green, unless `origin/main` is merged into it.
+
+Nothing checks that the line names the right MR, so write it only when you merge the repair. Use the label and
+the line only for a change that repairs main. Neither skips a check on the MR itself.
 
 ## Your MR was stopped by a red main
 
-`main_green` fails within seconds and your MR takes no place in the queue. You don't need to do anything:
-`scripts/main_queue.py` runs every two minutes and reruns each MR that failed only on `main_green`, once
-main is repaired. Don't label your MR `fixes-main` to get past it.
+`main_green` fails before your MR joins the queue. It is asked again after the queue, in case main went red
+while your MR waited. You don't need to do anything: `scripts/main_queue.py` runs every two minutes and reruns
+each MR that failed only on `main_green`, once main is repaired. Drafts are not rerun. Don't label your MR `fixes-main` to get past it.
 
 If a test that the repair fixed also fails on your branch, merge `origin/main` into it and push.
 
@@ -44,7 +48,7 @@ Production still needs the full suite: `scripts/run_prod.sh` refuses a commit th
 
 | Part | File |
 |---|---|
-| The gate and both queues | `.gitlab-ci.yml` (`main_green`, `ci_mr`, `ci_mr_repair`) |
+| The gate and both queues | `.gitlab-ci.yml` (`main_green`, `ci_mr`, `ci_mr_repair`); `ci/pipeline.yml` asks `main_green` again |
 | Who may pass | `scripts/check_main_pipeline.py` |
 | The automatic reruns | `scripts/main_queue.py` |
 

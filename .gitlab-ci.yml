@@ -99,6 +99,7 @@ include:
     BIZE_COMMIT_BEFORE_SHA: $CI_COMMIT_BEFORE_SHA
 
 # Before the queue, so a merge request that can't merge anyway doesn't hold up the one that repairs main.
+# ci/pipeline.yml asks again after the queue, because main can go red while a merge request waits.
 # scripts/main_queue.py reruns the ones stopped here once main is repaired (docs/main-repair.md).
 main_green:
   stage: test

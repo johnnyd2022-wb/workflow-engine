@@ -132,22 +132,29 @@ def stopped_by_main(pipeline: int) -> dict | None:
     return blocking[0] if [job["name"] for job in blocking] == ["main_green"] else None
 
 
+def rerun_if_stopped(request: dict, since: str, dry: bool) -> None:
+    run = glab(f"merge_requests/{request['iid']}").get("head_pipeline") or {}
+    if run.get("status") != "failed" or run["sha"] != request["sha"]:
+        return
+    gate = stopped_by_main(run["id"])
+    # Only a verdict from before the repair, so a gate that still says no is not rerun every two minutes.
+    if gate is None or datetime.fromisoformat(gate["finished_at"]) >= datetime.fromisoformat(since):
+        return
+    if not dry:
+        glab(f"pipelines/{gate['pipeline']['id']}/retry", method="POST")
+    print(f"{'would rerun' if dry else 'rerun'} !{request['iid']} ({request['sha'][:8]}): main is repaired")
+
+
 def rerun_stopped(dry: bool) -> None:
     """Rerun each merge request whose newest pipeline failed only because main was red when it started."""
     since = repaired_at()
     if since is None:
         return
     for request in glab("merge_requests?state=opened&wip=no&per_page=100"):
-        run = glab(f"merge_requests/{request['iid']}").get("head_pipeline") or {}
-        if run.get("status") != "failed" or run["sha"] != request["sha"]:
-            continue
-        gate = stopped_by_main(run["id"])
-        # Only a verdict from before the repair, so a gate that still says no is not rerun every two minutes.
-        if gate is None or datetime.fromisoformat(gate["finished_at"]) >= datetime.fromisoformat(since):
-            continue
-        if not dry:
-            glab(f"pipelines/{gate['pipeline']['id']}/retry", method="POST")
-        print(f"{'would rerun' if dry else 'rerun'} !{request['iid']} ({request['sha'][:8]}): main is repaired")
+        try:
+            rerun_if_stopped(request, since, dry)
+        except subprocess.SubprocessError as error:  # GitLab refused or is slow: the others still get their turn
+            print(f"could not rerun !{request['iid']}: {type(error).__name__}")
 
 
 def main(argv: list[str]) -> int:

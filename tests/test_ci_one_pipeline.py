@@ -99,7 +99,9 @@ def test_a_red_main_stops_a_merge_request_before_it_takes_the_queue():
     # Optional, because a branch with no merge request has no gate.
     assert parent["ci_mr"]["needs"] == [{"job": "main_green", "optional": True}]
     assert parent["ci_mr_repair"]["needs"] == ["main_green"]
-    assert "main_green" not in _load("ci/pipeline.yml")
+    # Asked again after the queue: main can go red during the wait, and this answer would be an hour old.
+    again = _load("ci/pipeline.yml")["main_green"]
+    assert again["script"] == gate["script"] and again["allow_failure"] is False and "needs" not in again
 
 
 def test_child_jobs_never_read_the_pipeline_source_a_child_cannot_see():

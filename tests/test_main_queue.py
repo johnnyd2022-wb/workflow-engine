@@ -1,6 +1,7 @@
 """main_queue cancels only queued main pipelines that a newer queued one covers completely."""
 
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -24,7 +25,7 @@ class GitLab:
         self.starts = None  # starts just after the list was read
 
         self.commits = [("success", "Merge")]  # main's, newest first: (pipeline status, message)
-        self.requests, self.failed, self.children, self.rerun = [], {}, {}, []
+        self.requests, self.failed, self.children, self.rerun, self.refused = [], {}, {}, [], set()
 
     def merge_requests(self, path):
         """The part rerun_stopped reads. None when the path belongs to the queue."""
@@ -49,6 +50,8 @@ class GitLab:
         if (found := re.match(r"pipelines/(\d+)", path)) and int(found[1]) >= 100:
             number = int(found[1])
             if path.endswith("/retry"):
+                if number in self.refused:
+                    raise subprocess.CalledProcessError(1, "glab")
                 return self.rerun.append(number)
             if path.endswith("/bridges"):
                 child = self.children.get(number)
@@ -256,6 +259,13 @@ def test_reruns_start_when_the_repair_is_merged_and_not_before(gitlab, commits, 
     fake.commits, fake.requests, fake.failed = commits, [201], {201: STOPPED}
     queue.main([])
     assert fake.rerun == ([201] if rerun else [])
+
+
+def test_one_refused_rerun_does_not_stop_the_others(gitlab, capsys):
+    fake = gitlab("success")
+    fake.requests, fake.failed, fake.refused = [201, 202, 203], dict.fromkeys([201, 202, 203], STOPPED), {201}
+    assert queue.main([]) == 0
+    assert fake.rerun == [202, 203] and "could not rerun !201" in capsys.readouterr().out
 
 
 def test_glab_sends_the_method(monkeypatch):
