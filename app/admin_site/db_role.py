@@ -12,7 +12,8 @@ invoices, Xero tokens, creating or altering tables) Postgres refuses, whatever t
 organisation, change anyone's password, email, role and invite, and clear their 2FA. Someone who took over
 the site could use that to sign in to the customer app as an organisation's admin and see and change what
 that admin can, and could put the old password back afterwards. The role closes the direct route: reading
-or changing customers' records from the admin site itself.
+or changing customers' records from the admin site itself. It can also mark an organisation that is already
+closing to be erased now; the erasing is done by the customer app's daily job, where that is switched on.
 
 A role belongs to the whole Postgres server and needs a password, so this is not a migration.
 """
@@ -38,6 +39,9 @@ TABLES: dict[str, tuple[str, ...]] = {
     # Organisations and people
     "organisations": ("SELECT", "INSERT"),  # and the changes below
     "org_closures": ("SELECT",),
+    # The Demo page lists the demos. Resetting one deletes and builds an organisation, which needs the customer
+    # app's login, so demo.py refuses it on this role.
+    "demo_organisations": ("SELECT",),
     "sites": ("SELECT", "INSERT"),
     "users": ("SELECT", "INSERT"),  # and the changes below
     "feature_subscriptions": ("SELECT", "INSERT", "UPDATE"),
@@ -50,6 +54,11 @@ TABLES: dict[str, tuple[str, ...]] = {
     "user_identities": ("SELECT", "DELETE"),
     # Disconnecting Xero
     "xero_tenants": ("SELECT", "UPDATE"),
+    # What a customer pays biz-e, and only the invoices biz-e sent them (a view: admin_billing_invoices_001).
+    # Never ``xero_invoices`` itself, which also holds every customer's own sales.
+    "org_billing": ("SELECT",),  # and setting the plan, below
+    "org_billing_invoices": ("SELECT",),
+    "admin_billing_invoices": ("SELECT",),
     # The Overview page shows the schema version
     "alembic_version": ("SELECT",),
 }
@@ -58,9 +67,9 @@ TABLES: dict[str, tuple[str, ...]] = {
 COLUMNS: dict[str, dict[str, tuple[str, ...]]] = {
     # One row counts the same refusal repeated that day. Who, when and why can't be changed.
     "admin_access_events": {"UPDATE": ("attempts", "last_at")},
-    # Renaming, suspending, and cancelling a closure.
+    # Renaming, suspending, cancelling a closure, and marking one to be erased at the next daily run.
     "organisations": {"UPDATE": ("name", "status", "updated_at")},
-    "org_closures": {"UPDATE": ("status", "cancelled_at", "cancelled_by")},
+    "org_closures": {"UPDATE": ("status", "cancelled_at", "cancelled_by", "grace_until", "erased_by")},
     "users": {
         "UPDATE": (
             # These can let someone in: see "What this does not stop" above.
@@ -79,6 +88,13 @@ COLUMNS: dict[str, dict[str, tuple[str, ...]]] = {
             "session_generation",
         )
     },
+    # Setting the plan. The site can't choose whose invoices a customer sees (issuer_contact_id).
+    "org_billing": {
+        "INSERT": ("org_id", "period", "created_at", "updated_at"),
+        "UPDATE": ("plan_name", "price", "period", "next_invoice_on", "billing_day", "updated_at"),
+    },
+    # Whether biz-e's own invoice details are filled in. Never anyone's bank details.
+    "sales_invoice_settings": {"SELECT": ("org_id", "legal_name", "gst_registered", "gst_number")},
     # Marking a connection invalid. The sealed tokens themselves stay unreadable.
     "xero_oauth_tokens": {"SELECT": ("org_id", "is_valid"), "UPDATE": ("is_valid", "updated_at")},
     # Ending access when an organisation is suspended or a person is deactivated.

@@ -496,7 +496,7 @@ def _demo_page(*, error=None, notice=None, secret=None, secret_label=None, statu
         render_template(
             "admin/demo.html",
             demos=demos.list_demos(db_session()),
-            enabled=settings().demo_reset,
+            enabled=settings().demo_reset and demos.can_reset(db_session()),
             customer_app_url=settings().customer_app_url,
             error=error,
             notice=notice,

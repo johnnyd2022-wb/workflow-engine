@@ -68,8 +68,8 @@ def signed_in(login):
         conn.close()
 
 
-def _closure(org_id):
-    grace_until = datetime.now(UTC) + timedelta(days=30)
+def _closure(org_id, days=30):
+    grace_until = datetime.now(UTC) + timedelta(days=days)
     return OrgClosure(id=uuid4(), org_id=org_id, closed_by_user_id=uuid4(), status="closing", grace_until=grace_until)
 
 
@@ -114,6 +114,44 @@ def test_cancelling_a_closure_works_from_the_site(site, org, db, admin_requests_
         finally:
             db.query(OrgClosure).filter_by(id=closure.id).delete()
             db.commit()
+
+
+def test_marking_a_closing_organisation_to_be_erased_works_from_the_site(site, org, db, admin_requests_use_the_role):  # noqa: F811
+    _, browser = site
+    closure = _closure(org.id)
+    with unscoped():
+        db.query(Organisation).filter_by(id=org.id).update({"status": OrganisationStatus.CLOSING})
+        db.add(closure)
+        db.commit()
+        _signed_in(browser)
+        try:
+            response = browser.post(
+                f"/organisations/{org.id}/closure/erase",
+                data={"closure_id": str(closure.id), "confirm_name": db.get(Organisation, org.id).name},
+            )
+            assert response.status_code in (200, 302, 303), response.text
+            db.expire_all()
+            marked = db.get(OrgClosure, closure.id)
+            assert marked.erased_by and marked.grace_until <= datetime.now(UTC)
+            assert db.get(Organisation, org.id) is not None  # marked, not erased
+        finally:
+            db.query(OrgClosure).filter_by(id=closure.id).delete()
+            db.commit()
+
+
+def test_the_demo_page_lists_the_demos_and_says_it_cannot_reset_them(db, admin_requests_use_the_role):
+    from tests.test_admin_demo_reset import NEW, _app, _browser, _reset
+
+    browser = _browser(_app(demo_reset=True))
+    _signed_in(browser)
+    page = browser.get("/demo")
+    assert page.status_code == 200
+    assert NEW.title in page.text and "/reset" not in page.text
+    organisations = db.query(Organisation).count()
+    refused = _reset(browser, NEW)
+    assert refused.status_code == 400 and "database login" in refused.text
+    db.expire_all()
+    assert db.query(Organisation).count() == organisations
 
 
 # ── What is refused ────────────────────────────────────────────────────────────
@@ -162,13 +200,20 @@ def test_the_listed_tables_give_exactly_what_is_listed(owner, role_password):
         "DELETE FROM audit_logs",
         "DELETE FROM admin_access_events",
         "UPDATE admin_access_events SET email = 'x'",
+        "SELECT total FROM xero_invoices",
+        "SELECT payment_instructions FROM sales_invoice_settings",
+        "UPDATE org_billing SET issuer_contact_id = gen_random_uuid()",
         "UPDATE inventory_items SET quantity = 0",
         "UPDATE organisations SET go_live_date = NULL",
         "UPDATE organisations SET multiple_sites_enabled = true",
         "UPDATE users SET org_id = gen_random_uuid()",
         "UPDATE users SET custom_role_id = NULL",
         "UPDATE users SET session_timeout_minutes = 1000000",
-        "UPDATE org_closures SET grace_until = now()",
+        "UPDATE org_closures SET org_id = gen_random_uuid()",
+        "DELETE FROM org_closures",
+        "INSERT INTO org_closures (id) VALUES (gen_random_uuid())",
+        "UPDATE demo_organisations SET state = 'ready'",
+        "DELETE FROM demo_organisations",
         "DELETE FROM organisations",
         "DELETE FROM users",
         "CREATE TABLE public.not_allowed (id int)",
@@ -184,16 +229,16 @@ def test_what_a_hole_in_the_site_would_reach_for_is_refused(signed_in, statement
 
 
 def test_erasing_an_organisation_is_refused(login, db):
-    """Why "Erase now" can't stay as it is once the site uses this role (WB ADMIN-DB-ROLE)."""
+    """The site can only mark one to be erased; the customer app's daily job does the erasing."""
     organisation = OrganisationFactory()
     organisation.status = OrganisationStatus.CLOSING
-    closure = _closure(organisation.id)
+    closure = _closure(organisation.id, days=-1)  # due, so only the role stands in the way
     db.add(closure)
     db.commit()
-    org_id, closure_id, name = organisation.id, closure.id, organisation.name
+    org_id, closure_id = organisation.id, closure.id
     try:
         with Session(login) as as_role, pytest.raises(Exception) as refusal:
-            erase_org(as_role, org_id, actor="test", force=True, closure_id=closure_id, confirm_name=name)
+            erase_org(as_role, org_id)
         assert isinstance(refusal.value.orig, psycopg2.errors.InsufficientPrivilege)
         db.expire_all()
         assert db.get(Organisation, org_id) is not None
@@ -279,14 +324,22 @@ def test_putting_the_old_password_back_lets_the_running_site_in_again(owner, log
     try:
         apply_role(owner, new)
         assert _password_works(owner, new) and not _password_works(owner, role_password)
-        if _server_asks_for_passwords():
-            with pytest.raises(OperationalError, match="password authentication failed"):
-                login.connect()
     finally:
         apply_role(owner, role_password)
     assert _password_works(owner, role_password) and not _password_works(owner, new)
     with login.connect():
         pass
+
+
+def test_a_changed_password_turns_the_running_site_away(owner, login, role_password):
+    if not _server_asks_for_passwords():
+        pytest.skip("this Postgres trusts every login; the test above checks the stored password instead")
+    try:
+        apply_role(owner, "a-new-password-" + "x" * 32)
+        with pytest.raises(OperationalError, match="password authentication failed"):
+            login.connect()
+    finally:
+        apply_role(owner, role_password)
 
 
 def test_a_short_password_is_refused_before_anything_changes(owner):

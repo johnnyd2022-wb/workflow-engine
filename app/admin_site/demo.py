@@ -18,6 +18,7 @@ from datetime import datetime
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.admin_site.db_role import ROLE
 from app.admin_site.demo_companies import COMPANIES, DemoCompany
 from app.admin_site.models import DemoOrganisation
 from app.admin_site.operations import AdminOperationError, _audit
@@ -34,6 +35,10 @@ from app.observability import get_logger
 LOGGER = get_logger(__name__)
 
 _LOCK = text("SELECT pg_try_advisory_xact_lock(hashtext('bize:demo-reset'))")
+NO_ACCESS = (
+    "Demos can't be reset from this site: its database login isn't allowed to delete or build organisations. "
+    "Nothing was changed."
+)
 STALE = "This demo has already been reset since you opened the page. Check it below before resetting again."
 
 
@@ -52,6 +57,11 @@ def _ready(db: Session, key: str) -> DemoOrganisation | None:
         .populate_existing()
         .one_or_none()
     )
+
+
+def can_reset(db: Session) -> bool:
+    """Not on the site's restricted database login (db_role.py), which can't touch customers' records."""
+    return db.scalar(text("SELECT current_user")) != ROLE
 
 
 def list_demos(db: Session) -> list[DemoStatus]:
@@ -77,6 +87,8 @@ def reset_demo(db: Session, key: str, *, replaces: str, confirm_name: str, actor
     company = COMPANIES.get(key)
     if company is None:
         raise AdminOperationError("Choose one of the demo businesses.")
+    if not can_reset(db):
+        raise AdminOperationError(NO_ACCESS)
     # Held on a connection of its own: building commits as it goes, which would release it on ours.
     with SessionLocal() as lock:
         if not lock.execute(_LOCK).scalar():
