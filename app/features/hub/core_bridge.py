@@ -2,20 +2,17 @@
 
 from collections import defaultdict
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from app.core.db.models.inventory_item import InventoryItem, InventoryType
+from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.repositories.product_image_repo import ProductImageRepository
 from app.core.security.tenant_scope import tenant_scope
-from app.core.services.lot_holds import held_lot_ids_subquery
+from app.core.services import stock_availability
 from app.core.services.product_identity import _ordered_steps
 from app.core.utils.time import utc_now
-from app.core.utils.unit_conversion import convert_quantity_decimal
 from app.features.hub.services.common import InvalidError
-from app.features.planning.material_adapter import _pending_inputs
-from app.features.planning.stock import _held, _ready_dates
 
 
 @dataclass(frozen=True)
@@ -65,43 +62,27 @@ def validate(db, org_id, output_id):
         raise InvalidError("Choose a current product from your own workflows.")
 
 
+# Planning's holds and write-off places stay in this figure until the founder decides (D1, D8).
+STILL_COUNTING = (stock_availability.WRITE_OFF_PLACES, stock_availability.PLANNED_BATCHES)
+STOCK_RULE = stock_availability.describe(stock_availability.SELLABLE, still_counting=STILL_COUNTING)
+
+
 def _available(db, org_id, products):
+    """What can be sold now, at every site: the offer is the business's, not one site's."""
     now = utc_now()
-    today = now.astimezone(ZoneInfo("Pacific/Auckland")).date()
-    rows = (
-        db.query(InventoryItem)
-        .filter(
-            InventoryItem.org_id == org_id,
-            InventoryItem.source_output_id.in_(products.keys()),
-            InventoryItem.inventory_type == InventoryType.FINAL_PRODUCT.value,
-            InventoryItem.contract_customer_id.is_(None),
-            InventoryItem.quantity > 0,
-            InventoryItem.id.notin_(held_lot_ids_subquery(org_id)),
-        )
-        .all()
+    lots, _ = stock_availability.lots(
+        db,
+        org_id,
+        stock_availability.SELLABLE,
+        InventoryItem.source_output_id.in_(products.keys()),
+        unit=lambda item: products[item.source_output_id].unit,
+        as_of=now.astimezone(ZoneInfo("Pacific/Auckland")).date(),
+        ready_by=now,
+        still_counting=STILL_COUNTING,
     )
-    lots = [
-        r
-        for r in rows
-        if not _held(r)
-        and (r.expiry_date is None or r.expiry_date >= today)
-        and not (r.extra_data or {}).get("library_stock")
-    ]
-    pending = _pending_inputs(db, org_id, [r.id for r in lots])
-    dates = _ready_dates(db, org_id, lots)
     totals = defaultdict(Decimal)
     for lot in lots:
-        ready, _ = dates[lot.id]
-        if ready is not None and ready > now:
-            continue
-        unit = products[lot.source_output_id].unit
-        try:
-            amount = convert_quantity_decimal(Decimal(lot.quantity), lot.unit, unit)
-            for used, used_unit in pending.get(str(lot.id), ()):
-                amount -= convert_quantity_decimal(Decimal(str(used)), used_unit, unit)
-        except (InvalidOperation, ValueError, TypeError):
-            continue
-        totals[lot.source_output_id] += max(Decimal(0), amount)
+        totals[lot.item.source_output_id] += lot.quantity
     return totals
 
 

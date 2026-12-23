@@ -39,6 +39,7 @@ operations:
           sales_connected: {type: boolean, description: "False means there is no sales source, so rates are unknown."}
           seasonal: {type: boolean, description: "True when a full year of sales history exists."}
           site_id: {type: [string, "null"]}
+          stock_rule: {type: object, additionalProperties: false, required: [id, description], properties: {id: {type: string, enum: [recorded, on_hand, usable, sellable]}, description: {type: string}}, description: "Which stock rule the figure was counted by, and what it counts."}
           availability_rule:
             type: object
             description: The stock rule the planner counted by (planning.usable), with what it counts.
