@@ -95,7 +95,7 @@ On failure, read the trace/screenshot under `test-results/` before touching code
 
 ## 3. Report
 
-Write `.agents/reports/<slug>/e2e.md`: table of AC to test to pass/fail, flake check result (3/3), and any ACs with no E2E coverage plus why (e.g. AC is API-only, covered by integration tests). Then hand the suite to ci-gate so it becomes a required check; an E2E suite that only runs when someone remembers is decoration.
+Write `.agents/reports/<slug>/e2e.md` (a chain stage report, so it stays a file): table of AC to test to pass/fail, flake check result (3/3), and any ACs with no E2E coverage plus why (e.g. AC is API-only, covered by integration tests). Then hand the suite to ci-gate so it becomes a required check; an E2E suite that only runs when someone remembers is decoration.
 
 ## Rules
 

@@ -72,7 +72,7 @@ writes `sweep-pages` / `sweep-api` / `dag_scale` runs to `bize_dev` and the cove
 still gates. Add `--pgss` to run it on a throwaway `postgres:16` with `pg_stat_statements` (needs docker; the
 shared `:8401` is never restarted).
 
-The sweep ends with the **detection report**, `.agents/reports/perf/sql-detect-<date>.md`
+Scripts write both reports, so they stay files. The sweep ends with the **detection report**, `.agents/reports/perf/sql-detect-<date>.md`
 (`uv run python scripts/perf_triage.py --sql --write-report`; spec `.agents/specs/sql-detect.md`). It covers
 the top scopes by SQL time × frequency, the top fingerprints, N+1 candidates grouped as *k statements per
 item × n items*, scaling between dataset tiers and DAG sizes, slow statements, SQL share of wall time, baseline

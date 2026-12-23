@@ -115,7 +115,8 @@ Audit checklist per skill:
   on graph-orphan grounds *and* be a heavy scorecard performer — reconcile the two signals
   before proposing removal.
 
-Findings go to `.agents/reports/skill-smith/<date>.md`:
+Save the report on the WB board, on the run's board task, or `SKILL-REPORTS` if it has none, with the key
+`report-skill-smith-<date>` (how: `.claude/skills/repo-conventions/reports.md`):
 
 ```markdown
 # SKILL AUDIT — <date>

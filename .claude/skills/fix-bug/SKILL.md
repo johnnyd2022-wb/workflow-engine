@@ -182,7 +182,8 @@ yourself once `merge-request` exists — this is the one-line wiring point.
 
 ## Report
 
-Write `.agents/reports/fix-bug/<date>-<slug>.md`:
+Save the report on the WB board, on the bug's task, or `SKILL-REPORTS` if it has none, with the key
+`report-fix-bug-<slug>` (how: `.claude/skills/repo-conventions/reports.md`):
 
 ```markdown
 # FIX: <one-line bug summary>
@@ -206,7 +207,7 @@ than closing the loop with an unverified guess.
   (e.g. a timing race only seen under load), say so explicitly and propose what evidence
   would be needed instead of writing an untested patch.
 - Never touch the report or the escalation history when it disagrees with you — if a
-  prior fix attempt is in `.agents/reports/`, read it before re-diagnosing from scratch.
+  prior fix attempt is on the bug's task (`wb show`, `wb doc`) or in the older `.agents/reports/`, read it before re-diagnosing from scratch.
 - Same circuit breaker as `new-feature`: if the same finding from the chain
   survives 2 rounds, stop and escalate rather than grinding a third.
 

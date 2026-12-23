@@ -37,11 +37,11 @@ When called with a symptom ("500s on /orders since noon"):
 1. Get the request_id: from the user's error envelope, Sentry event, or the canonical log line matching the path/status/time window.
 2. Pull the thread: filter logs by that request_id to reconstruct the request end to end.
 3. Localize from the traceback in the error handler line; correlate with the last deploy (`git log --since`) and any recent migration (`alembic history`).
-4. Write findings to `.agents/reports/triage/<date>-<slug>.md` with the evidence chain: symptom, request_ids examined, root cause, fix. Hand the fix to the normal build/review flow; triage diagnoses, it does not hotfix around the gates.
+4. Write the findings with the evidence chain: symptom, request_ids examined, root cause, fix. Save them on the WB board, on the bug's task or `SKILL-REPORTS`, with the key `report-triage-<date>-<slug>` (how: `.claude/skills/repo-conventions/reports.md`). Hand the fix to the normal build/review flow; triage diagnoses, it does not hotfix around the gates.
 
 ## 3. Report
 
-Instrument mode writes `.agents/reports/<slug>/observability.md`: what was instrumented, event names added, gaps (no Sentry DSN, no log aggregation, etc). Gaps stated honestly are how the user knows what to buy or set up next.
+Instrument mode writes `.agents/reports/<slug>/observability.md` (a chain stage report, so it stays a file): what was instrumented, event names added, gaps (no Sentry DSN, no log aggregation, etc). Gaps stated honestly are how the user knows what to buy or set up next.
 
 ## Rules
 

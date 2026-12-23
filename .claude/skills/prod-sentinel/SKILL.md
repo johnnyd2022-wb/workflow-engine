@@ -93,13 +93,15 @@ guess with a stack trace stapled to it.
 
 ## Step 4: Hand to fix-bug
 
-Invoke **fix-bug** with the triage output as its symptom input:
+Save the evidence on the WB board first, on `SKILL-REPORTS` with the key in the block below (how:
+`.claude/skills/repo-conventions/reports.md`). Then invoke **fix-bug** with the triage output as its
+symptom input:
 
 ```
 symptom: <signature key>, <count> occurrences since <window>, <n> orgs affected
 request_ids: <samples>
 root_cause_hypothesis: <file:line + why, from triage>
-evidence: .agents/reports/prod-sentinel/<date>-<fingerprint>.md
+evidence: wb doc SKILL-REPORTS report-prod-sentinel-<date>-<fingerprint>
 ```
 
 `fix-bug` owns everything after this: red repro test first, minimal fix, chain subset,
@@ -122,10 +124,10 @@ the ones you did not action, or the next run will re-triage them from scratch:
 ```
 
 `error_scan.py --known` parses the backticked fingerprint out of this table, so the
-format matters. Statuses: `fix in flight` (MR open), `fixed` (merged), `accepted` (known
+format matters, and the registry stays a file. Statuses: `fix in flight` (MR open), `fixed` (merged), `accepted` (known
 and tolerated, with a reason), `deferred` (logged, not actioned this run).
 
-Run report → `.agents/reports/prod-sentinel/<date>.md`:
+Save the run report on the board the same way, with the key `report-prod-sentinel-<date>`:
 
 ```markdown
 # PROD SENTINEL — <date>

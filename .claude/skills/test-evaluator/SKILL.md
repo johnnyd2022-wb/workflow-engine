@@ -86,7 +86,9 @@ clean-relative to where you started before you finish — a stray inverted condi
 
 ## Step 4: Verdict and report
 
-`.agents/reports/test-evaluator/<date>.md`:
+Called by another skill, you are read-only: return the report in your final message and the caller
+saves it. Run on your own, save it on the WB board, on the batch's task or `SKILL-REPORTS`, with the
+key `report-test-evaluator-<date>-<batch>` (how: `.claude/skills/repo-conventions/reports.md`):
 
 ```markdown
 # TEST EVALUATION — <date>
