@@ -1503,11 +1503,11 @@ def _kept(existing, returned: dict) -> Decimal:
 def _sold_units(quantity: Decimal, match: ProductMapping, existing, same: bool) -> tuple[Decimal, int]:
     """Stock units a line of ``quantity`` takes, and the pack size that makes them.
 
-    A line already matched under this mapping, or one it replaced (``same``: ``_same_sale``), keeps the size its sale lines recorded while Xero's
-    quantity for it is unchanged (their units are still quantity x that size): a re-sync after the
-    mapping's pack size is edited leaves a past sale on the batches it took (wb
-    XERO-PACK-SIZE-RESYNC). Any other line, including one whose quantity changed in Xero, is
-    matched afresh at the mapping's size now. ``existing`` rows need ``quantity`` and
+    A line already matched under this mapping, or under one it replaced (``same``: ``_same_sale``),
+    keeps the size its sale lines recorded while Xero's quantity for it is unchanged (their units are
+    still quantity x that size): a re-sync after the pack size changes leaves a past sale on the
+    batches it took (wb XERO-PACK-SIZE-RESYNC). Any other line, including one whose quantity changed
+    in Xero, is matched afresh at the mapping's size now. ``existing`` rows need ``quantity`` and
     ``units_per_line``.
     """
     size = int(getattr(match, "units_per_line", None) or 1)
