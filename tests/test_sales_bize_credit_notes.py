@@ -216,6 +216,57 @@ def test_credit_is_capped_at_the_invoice_total_less_earlier_credits(db, shop):
     _credit(shop, invoice, lines=[{"description": "x", "quantity": 1, "unit_amount": "20"}])
 
 
+@pytest.mark.parametrize("price", ["34.78", "10.10", "26.05", "39.10", "0.10"])
+def test_crediting_one_unit_at_a_time_adds_up_to_the_invoice(db, shop, price):
+    """3 at 34.78 is 119.99 with GST but one is 40.00, so the third credit used to be refused by a cent."""
+    invoice = _sold(shop, quantity=3, unit_amount=price)
+    notes = [_approve(shop, _credit(shop, invoice, [_credit_line(shop, unit_amount=price)])) for _ in range(3)]
+    assert sum(D(str(n["total"])) for n in notes) == D(str(invoice["total"]))
+    for part in ("line_amount", "tax_amount"):
+        credited = sum(D(str(n["line_items"][0][part])) for n in notes)
+        assert credited == D(str(invoice["line_items"][0][part])), part
+    assert _invoice(shop, invoice)["amount_due"] == 0
+
+    # Voiding one in the middle and crediting that unit again still adds up.
+    resp = shop.client.post(f"/api/crm/credit-notes/{notes[1]['id']}/void")
+    assert resp.status_code == 200, resp.get_json()
+    _approve(shop, _credit(shop, invoice, [_credit_line(shop, unit_amount=price)]))
+    assert _invoice(shop, invoice)["amount_due"] == 0
+
+
+def test_prices_under_a_cent_credit_a_unit_at_a_time_without_running_out(db, shop):
+    """Each unit rounds up from 0.055 to 0.06: the fourth would take the total past the invoice's."""
+    invoice = _sold(shop, quantity=5, unit_amount="0.055")
+    notes = [_approve(shop, _credit(shop, invoice, [_credit_line(shop, unit_amount="0.055")])) for _ in range(5)]
+    assert sum(D(str(n["total"])) for n in notes) == D(str(invoice["total"]))
+
+
+def test_a_line_with_no_product_and_lines_on_one_note_add_up_too(db, shop):
+    freight = {"description": "Freight", "quantity": 3, "unit_amount": "34.78"}
+    draft = _draft(shop, lines=[freight])
+    invoice = shop.client.post(f"/api/crm/invoices/{draft['id']}/approve").get_json()["invoice"]
+    one = {**freight, "quantity": 1}
+    _approve(shop, _credit(shop, invoice, [one]))
+    last = _approve(shop, _credit(shop, invoice, [one, one]))
+    assert D(str(last["total"])) == D(str(invoice["total"])) - D("40.00")
+    assert _invoice(shop, invoice)["amount_due"] == 0
+
+
+def test_a_draft_is_worked_out_again_as_it_is_approved_and_the_amount_must_be_the_one_shown(db, shop):
+    """Two drafts of 40.00 on a paid invoice: approving one leaves the other a cent less than it said."""
+    invoice = _sold(shop, quantity=3, unit_amount="34.78")
+    paid = shop.client.post(f"/api/crm/invoices/{invoice['id']}/mark-paid", json={"confirm": True})
+    assert paid.status_code == 200
+    first, second = (_credit(shop, invoice, [_credit_line(shop, unit_amount="34.78")]) for _ in range(2))
+    assert [first["total"], second["total"]] == [40, 40]
+    _approve(shop, first)
+    url = f"/api/crm/credit-notes/{second['id']}/approve"
+    assert shop.client.post(url, json={"shown": {"amount": 40}}).status_code == 409
+    approved = shop.client.post(url, json={"shown": {"amount": 39.99}})
+    assert approved.status_code == 200, approved.get_json()
+    assert approved.get_json()["credit_note"]["total"] == 39.99
+
+
 def test_two_drafts_that_each_fit_cannot_both_be_approved(db, shop):
     invoice = _sold(shop, quantity=3)  # 34.50
     one = _credit(shop, invoice, lines=[{"description": "a", "quantity": 1, "unit_amount": "20"}])
