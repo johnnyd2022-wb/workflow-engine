@@ -113,6 +113,7 @@ function makeInvoicePage({ fail = [], alert = null } = {}) {
   vm.runInContext(SRC, context);
   const page = context.crmCustomerDetail('contact-1');
   page.$nextTick = (fn) => fn && fn();
+  page.$root = { querySelector: () => null }; // the sheet's own elements: none in these tests
   page.applyInvoiceDueDateDefault = async () => {};
   page.loadInvoices = async () => {};
   return { page, sent };

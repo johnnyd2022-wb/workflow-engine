@@ -105,18 +105,72 @@ test('the list ignores an answer that a newer search has overtaken', async () =>
 const settings = (over) => async () => ({ settings: { ready_to_approve: true, next_invoice_number: 'BZ-0007', ...over } });
 
 test('approving after leaving GST says the amount it will become, from the settings as they are now', async () => {
-  const { s } = sheet({ getInvoiceSettings: settings({ gst_registered: false }) });
+  let invoice;
+  const getInvoice = async () => ({ invoice: { ...invoice } });
+  const { s } = sheet({ getInvoice, getInvoiceSettings: settings({ gst_registered: false }) });
   s.mode = 'view';
   s.settings = { ready_to_approve: true, gst_registered: true };
-  s.invoice = { id: 'i', source: 'bize', status: 'DRAFT', sub_total: 100, total_tax: 15, total: 115, currency_code: 'NZD' };
+  invoice = { id: 'i', source: 'bize', status: 'DRAFT', sub_total: 100, total_tax: 15, total: 115, currency_code: 'NZD' };
+  s.invoice = invoice;
   await s.ask('approve');
   assert.match(s.confirmText, /for \$100\.00\. The \$15\.00 GST comes off/);
   assert.doesNotMatch(s.confirmText, /115/);
 
-  const still = sheet({ getInvoiceSettings: settings({ gst_registered: true }) }).s;
+  const still = sheet({ getInvoice, getInvoiceSettings: settings({ gst_registered: true }) }).s;
   still.invoice = s.invoice;
   await still.ask('approve');
   assert.match(still.confirmText, /for \$115\.00\. Stock/);
+});
+
+const DRAFT = { id: 'i', source: 'bize', status: 'DRAFT', updated_at: 'then', sub_total: 100, total_tax: 15, total: 115, currency_code: 'NZD' };
+
+test('an invoice someone else edited is shown again before anything is asked', async () => {
+  const { s } = sheet({
+    getInvoice: async () => ({ invoice: { ...DRAFT, updated_at: 'later', total: 345 } }), getInvoiceSettings: settings({ gst_registered: true }),
+  });
+  s.mode = 'view';
+  s.invoice = DRAFT;
+  await s.ask('approve');
+  assert.equal(s.confirming, '');
+  assert.match(s.error, /changed since you opened it/);
+  assert.equal(s.invoice.total, 345);
+  await s.ask('approve');
+  assert.match(s.confirmText, /for \$345\.00/);
+});
+
+test('Edit does nothing while Approve is still checking the invoice', async () => {
+  let answer;
+  const { s } = sheet({
+    getInvoice: () => new Promise((done) => { answer = () => done({ invoice: DRAFT }); }), getInvoiceSettings: settings({ gst_registered: true }),
+    getInvoiceDestination: async () => ({}), getInvoiceItems: async () => ({}),
+  });
+  s.mode = 'view';
+  s.invoice = DRAFT;
+  const asking = s.ask('approve');
+  await s.startEdit();
+  answer();
+  await asking;
+  assert.deepEqual([s.mode, s.confirming], ['view', 'approve']);
+});
+
+test('approving sends what it showed, a refusal reloads the sheet, and a failed read asks nothing', async () => {
+  const sent = [];
+  let now = DRAFT;
+  const api = {
+    getInvoice: async () => ({ invoice: now }), getInvoiceSettings: settings({ gst_registered: true }),
+    invoiceAction: async (id, action, body) => { sent.push(body); throw Object.assign(new Error('It changed.'), { status: 409 }); },
+  };
+  const { s } = sheet(api);
+  s.mode = 'view';
+  s.invoice = DRAFT;
+  await s.ask('approve');
+  now = { ...DRAFT, updated_at: 'later', total: 345 };
+  await s.confirmAction();
+  assert.equal(JSON.stringify(sent), JSON.stringify([{ shown: { updated_at: 'then', gst_registered: true } }]));
+  assert.deepEqual([s.confirming, s.error, s.invoice.total, s.saving], ['', 'It changed.', 345, false]);
+  api.getInvoice = async () => { throw new Error('No connection'); };
+  await s.ask('approve');
+  assert.deepEqual([s.confirming, s.error, s.saving], ['', 'No connection', false]);
 });
 
 test('a reference Xero can’t take is said before it is dropped', async () => {

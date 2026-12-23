@@ -97,6 +97,8 @@ is visible in the git history, not just the changelog).
 
 ## Rules
 
+- An advisory that fails `uv_audit` on main blocks every merge, so its fix goes first: label the MR
+  `fixes-main` when you create it, and follow `docs/main-repair.md`.
 - Never bulk-upgrade unrelated packages in the same PR as a CVE fix — a security fix
   should be reviewable and revertable on its own. Routine bumps can batch together if
   none of them are individually risky (patch-version, no changelog concerns).

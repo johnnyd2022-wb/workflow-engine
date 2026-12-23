@@ -6,6 +6,7 @@ from flask import g, has_app_context
 
 from app.core.db import SessionLocal
 from app.core.db.repositories.audit_repo import AuditRepository
+from app.core.security.tenant_scope import tenant_scope
 from app.observability import get_logger
 
 LOGGER = get_logger(__name__)
@@ -45,10 +46,11 @@ def log_action(
     db = SessionLocal()
     try:
         audit_repo = AuditRepository(db)
-        audit_repo.write_log(
-            org_id=org_id, user_id=user_id, action=action, entity=entity, entity_id=entity_id, metadata=metadata
-        )
-        db.commit()
+        with tenant_scope(org_id):  # a sign-in is recorded before the request has an organisation
+            audit_repo.write_log(
+                org_id=org_id, user_id=user_id, action=action, entity=entity, entity_id=entity_id, metadata=metadata
+            )
+            db.commit()
     except Exception as e:
         # Log error but don't fail the operation
         LOGGER.warning("audit_write_failed", error=str(e), action=action, entity=entity)

@@ -8,6 +8,7 @@ from playwright.sync_api import expect
 from werkzeug.serving import make_server
 
 from app.core.db.models.user import User
+from tests.e2e.conftest import server_tls
 from tests.factories import DEFAULT_TEST_PASSWORD
 from tests.test_compliant_routes import flask_app  # noqa: F401
 from tests.test_custom_roles import org  # noqa: F401
@@ -21,7 +22,7 @@ def site_roles_server(org, db, flask_app):  # noqa: F811
     o, _ = org
     a, _ = _sites(db, o.id)
     actor = db.query(User).filter(User.org_id == o.id).one()
-    server = make_server("127.0.0.1", 0, flask_app, threaded=True, ssl_context="adhoc")
+    server = make_server("127.0.0.1", 0, flask_app, threaded=True, ssl_context=server_tls())
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:

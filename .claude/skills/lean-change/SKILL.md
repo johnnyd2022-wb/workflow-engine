@@ -11,7 +11,7 @@ is `.agents/verification-tiers.md`; read it first. The switch is `.agents/workfl
 ## Steps
 
 1. **Understand the ask.** Bug: symptom, where, request_id. Feature: one-line outcome and
-   acceptance criteria. Review: the area. Check `docs/source-to-sale-plan.md` for the item ID.
+   acceptance criteria. Review: the area. Check the board for a task or plan item (`docs/source-to-sale-plan.md` says where).
    Use the worktree and preflight report `/entrypoint` handed you.
 2. **Tier it before building.** `python3 scripts/risk_tier.py --base origin/main --json` on the
    files you expect to touch (`--paths ...`), then on the real diff. Write the tier and reasons

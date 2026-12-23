@@ -152,7 +152,7 @@ def promise(db, org_id: UUID, data: dict, *, today: date) -> dict:
     from app.features.planning import placement
     from app.features.planning.batch_models import PlanningWorkflowSetting
     from app.features.planning.batch_service import resolve_planning_site
-    from app.features.planning.stock import AVAILABILITY_RULE, on_hand
+    from app.features.planning.stock import AVAILABILITY_RULE, STOCK_RULE, on_hand
 
     try:
         output_id = UUID(str((data or {}).get("source_output_id")))
@@ -179,6 +179,7 @@ def promise(db, org_id: UUID, data: dict, *, today: date) -> dict:
         "in_stock": float(in_stock),
         "resting": float(resting),
         "availability_rule": AVAILABILITY_RULE,
+        "stock_rule": STOCK_RULE,
     }
     if in_stock >= quantity:
         return {

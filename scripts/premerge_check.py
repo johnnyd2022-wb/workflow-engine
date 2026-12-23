@@ -7,6 +7,8 @@ together: a second migration head, a new route missing from a list, a renamed ar
 throwaway worktree and checks that:
 
 * there is exactly one alembic head;
+* a Terraform plan the MR carries was made from the files main will have (terraform/ci.py refuses to apply it
+  otherwise, but only after the merge, which turns main red);
 * every test file still loads;
 * the tests that compare the whole codebase with a written list still pass (CONSISTENCY).
 
@@ -45,6 +47,13 @@ HEADS = (
     "from alembic.config import Config; from alembic.script import ScriptDirectory; "
     "print(*ScriptDirectory.from_config(Config('alembic.ini')).get_heads())"
 )
+
+
+# What terraform/ci.py's config_digest() covers: the plan stands only for exactly these files.
+TERRAFORM = re.compile(r"\.gitlab-ci\.yml|terraform/ci\.(yml|py)|terraform/(cloudflare|modules)/.*\.(tf|hcl|json)")
+
+# terraform/ci.yml runs a plan on the MR, and an apply on main, when any of these changes.
+PLANNED = re.compile(r"\.gitlab-ci\.yml|terraform/ci\.(yml|py)|terraform/(cloudflare|modules|tests)/.*")
 
 
 class CheckError(RuntimeError):
@@ -88,6 +97,26 @@ def join(tree: Path, head: str) -> str | None:
     return None
 
 
+def terraform_files(ref: str, cwd: Path) -> dict[str, str]:
+    """Path -> content ID of what a Terraform plan made at ``ref`` stands for."""
+    rows = (line.split("\t") for line in git("ls-tree", "-r", ref, cwd=cwd).splitlines())
+    return {path: meta.split()[2] for meta, path in rows if TERRAFORM.fullmatch(path)}
+
+
+def stale_plan(tree: Path, main: str, head: str) -> str | None:
+    """Call after ``join``. The MR's plan was made from its own files, so the joined ones must be the same."""
+    if not any(
+        map(PLANNED.fullmatch, git("diff", "--name-only", "--no-renames", f"{main}...{head}", cwd=tree).splitlines())
+    ):
+        return None  # no plan ran
+    planned = terraform_files(head, tree)
+    joined = terraform_files(git("write-tree", cwd=tree), tree)
+    changed = sorted(path for path in planned.keys() | joined.keys() if planned.get(path) != joined.get(path))
+    if not changed:
+        return None
+    return f"its Terraform plan is out of date (main changed {', '.join(changed[:5])}): merge main in and review the new plan"
+
+
 def one_head(tree: Path, python: str) -> str | None:
     out = run(python, "-c", HEADS, cwd=tree)
     if out.returncode:
@@ -126,6 +155,8 @@ def check(main: str, head: str) -> list[str]:
         git("worktree", "add", "-q", "--detach", str(tree), main)
         try:
             if clash := join(tree, head):
+                return [clash]
+            if clash := stale_plan(tree, main, head):
                 return [clash]
             sync = run("uv", "sync", "-q", "--frozen", "--extra", "dev", "--extra", "mcp", cwd=tree, timeout=120)
             if sync.returncode:

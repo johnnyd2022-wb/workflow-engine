@@ -246,12 +246,14 @@ def org(db):
     db.commit()
     org_id = o.id  # read now: a request that rolled back can leave ``o`` detached and expired
     yield o
+    from app.core.db.models.api_idempotency_key import ApiIdempotencyKey
     from app.core.db.models.process import Process
     from app.core.db.models.step import Step
 
     db.rollback()
-    # Products declared by tests (tests/product_outputs.output_for) are workflows of this org.
-    for model in (Step, Process):
+    # Products declared by tests (tests/product_outputs.output_for) are workflows of this org. Creating an
+    # invoice through the API stores its Idempotency-Key against the org (!845).
+    for model in (ApiIdempotencyKey, Step, Process):
         db.query(model).filter(model.org_id == org_id).delete(synchronize_session=False)
     db.query(Organisation).filter(Organisation.id == org_id).delete(synchronize_session=False)
     db.commit()

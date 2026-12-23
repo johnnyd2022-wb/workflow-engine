@@ -136,3 +136,7 @@ stale_after_minutes = 180
 rp_id = localhost
 rp_name = Biz-E
 origins = https://localhost:8005, http://localhost:8005
+
+[security]
+; A web request that reads a customer table with no organisation set: raise refuses it, warn logs it.
+tenant_filter_mode = raise

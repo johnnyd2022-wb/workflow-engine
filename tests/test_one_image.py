@@ -85,3 +85,29 @@ def test_a_retried_job_cannot_promote_an_image_that_is_not_on_test():
     assert browser.index(check) < browser.index("uv run pytest") < browser.rindex(check)
     assert promote.index(check) < promote.index("docker tag")
     assert "docker pull" not in promote  # a pull could swap in other bytes after the check
+
+
+@pytest.mark.parametrize(
+    ("built", "running", "rolls_back"),
+    [
+        ("sha256:app", "sha256:app", True),
+        ("sha256:app", "sha256:newer", False),  # an old pipeline retried after a newer deploy
+        (None, "sha256:newer", False),  # the same, after this commit's image was cleaned up
+        ("sha256:app", None, True),  # no app container at all: test needs one
+    ],
+)
+def test_a_rollback_only_replaces_this_commits_app(tmp_path, built, running, rolls_back):
+    known = ({"reg/app:test-abc": built} if built else {}) | ({"workflow-engine-test": running} if running else {})
+    cases = "\n".join(f'"{name}") echo "{value}" ;;' for name, value in known.items())
+    (tmp_path / "scripts").mkdir()
+    for path, body in (
+        (tmp_path / "docker", f'case "${{@: -1}}" in\n{cases}\n*) exit 1 ;;\nesac\n'),
+        (tmp_path / "scripts/deploy_test_simple.sh", 'echo "deployed $1"\n'),
+    ):
+        path.write_text("#!/bin/bash\n" + body)
+        path.chmod(0o755)
+    command = ["bash", str(ROOT / "ci/roll_back_test.sh"), "reg", "abc"]
+    env = {"PATH": f"{tmp_path}:/usr/bin:/bin"}
+    done = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True, check=True)
+    assert ("deployed reg/app:test-stable" in done.stdout) is rolls_back
+    assert _script("rollback_test_on_failure").count("ci/roll_back_test.sh") == 1

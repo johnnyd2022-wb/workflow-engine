@@ -6,10 +6,11 @@ from sqlalchemy import Column, Date, DateTime, ForeignKey, Index, Numeric, Strin
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from app.core.db.models.models import Base
+from app.core.db.models.tenant_mixin import TenantScoped
 from app.core.utils.time import utc_now
 
 
-class ComplianceRecord(Base):
+class ComplianceRecord(TenantScoped, Base):
     __tablename__ = "compliance_records"
     __table_args__ = (
         Index("ix_compliance_records_org_framework", "org_id", "framework_slug"),

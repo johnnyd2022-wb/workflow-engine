@@ -6,10 +6,11 @@ from sqlalchemy import Column, DateTime, ForeignKey, Index, Integer, String
 from sqlalchemy.dialects.postgresql import UUID
 
 from app.core.db.models.models import Base
+from app.core.db.models.tenant_mixin import TenantScoped
 from app.core.utils.time import utc_now
 
 
-class ComplianceRecordFile(Base):
+class ComplianceRecordFile(TenantScoped, Base):
     __tablename__ = "compliance_record_files"
     __table_args__ = (Index("ix_compliance_record_files_org_record", "org_id", "record_id"),)
 
