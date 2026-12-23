@@ -99,6 +99,17 @@ After approval, editing the invoice (which can re-match stock) and voiding it al
 - **R4** While invoices go to Xero, a customer that exists only in Biz-E can't be invoiced (409
   `customer_link_required`). There is no per-invoice override; the choice is org-wide.
 
+**Product mappings when Xero is added** (SALES-NX-MAPPING, `mapping_rules.py`):
+
+- **M1** Invoice items and their products stay as they are. A Xero code equal to an item's code is
+  suggested under Sales settings with the item's product and pack size. It applies only once accepted.
+- **M2** Two rules matching one Xero line for the same product and pack size agree (the older is used).
+  Rules for different products or pack sizes clash: the line waits and batch matching names them.
+  Saving a rule that would clash exactly with an active one is refused (409 `mapping_conflict`).
+- **M3** Adding, replacing or turning off a rule leaves a past sale on its batches while its product
+  and units are unchanged. Pointing a rule at another product still re-matches its Xero sales.
+- **M4** A mapping on a Biz-E invoice or invoice item can be turned off, not deleted.
+
 ## Sizing verdict (read this first)
 
 We are close on the **read** side and missing the **write** side.
