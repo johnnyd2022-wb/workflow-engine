@@ -350,6 +350,8 @@ ENDPOINT_COVERAGE = {
     ("crm.crm_identity.link_customer", "POST"): "blocked",
     ("crm.crm_identity.review_customer_matches", "GET"): "blocked",
     ("crm.crm_identity.unlink_customer", "DELETE"): "blocked",
+    ("crm.crm_export.download_export", "GET"): "blocked",
+    ("crm.crm_export.preview_export", "GET"): "blocked",
     ("crm.crm_overlaps.decide_overlap", "POST"): "blocked",
     ("crm.crm_overlaps.find_invoices", "GET"): "blocked",
     ("crm.crm_overlaps.held_sales", "GET"): "blocked",

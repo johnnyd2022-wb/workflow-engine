@@ -514,6 +514,72 @@ operations:
       description: The customer, now in Xero.
       schema:
         $ref: "#/components/schemas/LinkedCustomer"
+  crm_crm_export_preview_export:
+    summary: Preview an export of biz-e invoices
+    description: >-
+      What the CSV for these dates would hold: approved invoices and credit notes issued in biz-e, their totals
+      by currency (credit notes taken off), what is left out, and which may already be in Xero.
+    parameters:
+      - name: from
+        in: query
+        required: true
+        description: The first invoice date to include.
+        schema: {type: string, format: date}
+      - name: to
+        in: query
+        required: true
+        description: The last invoice date to include.
+        schema: {type: string, format: date}
+    errors: [400]
+    response:
+      description: Counts, totals and duplicate warnings.
+      schema:
+        type: object
+        required: [from, to, invoices, credit_notes, drafts, voided, totals, in_xero, maybe_in_xero]
+        properties:
+          from: {type: string, format: date}
+          to: {type: string, format: date}
+          invoices: {type: integer}
+          credit_notes: {type: integer}
+          drafts: {type: integer, description: Drafts dated in the period. They are left out.}
+          voided: {type: array, items: {type: string}, description: Numbers of voided documents. They are left out.}
+          totals:
+            type: array
+            items:
+              type: object
+              required: [currency, excl_gst, gst, incl_gst]
+              properties:
+                currency: {type: string}
+                excl_gst: {type: string, description: An exact decimal.}
+                gst: {type: string}
+                incl_gst: {type: string}
+          in_xero: {type: array, items: {type: string}, description: Numbers somebody confirmed are also in Xero.}
+          maybe_in_xero: {type: array, items: {type: string}, description: Numbers that look the same as a Xero sale.}
+  crm_crm_export_download_export:
+    summary: Download biz-e invoices as a CSV
+    description: >-
+      One row per line of each approved invoice and credit note issued in biz-e, with credit notes as minus
+      amounts. Nothing is sent to Xero. Every download is recorded, and each person can make 20 an hour.
+    parameters:
+      - name: from
+        in: query
+        required: true
+        description: The first invoice date to include.
+        schema: {type: string, format: date}
+      - name: to
+        in: query
+        required: true
+        description: The last invoice date to include.
+        schema: {type: string, format: date}
+    errors: [400]
+    response:
+      description: The file's name and its text.
+      schema:
+        type: object
+        required: [filename, csv]
+        properties:
+          filename: {type: string}
+          csv: {type: string, description: "The whole file, starting with a byte order mark so Excel reads macrons."}
   crm_crm_overlaps_review_overlaps:
     summary: List sales that may be in both Xero and Biz-E
     description: >-
