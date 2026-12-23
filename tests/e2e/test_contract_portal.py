@@ -89,9 +89,12 @@ def test_publish_invite_and_customer_readonly_portal_at_phone_width(browser, app
         page.reload()
         for subject in ("Smaple 2", "Sample 2"):
             page.locator('form[data-ask-subject] [name="subject"]').fill(subject)
-            page.get_by_role("button", name="Ask for approval").click()
+            # The page reloads itself after each one. Wait for that, or the next click lands before its script is ready.
+            with page.expect_event("load"):
+                page.get_by_role("button", name="Ask for approval").click()
             expect(page.locator("[data-approval]", has_text=subject)).to_be_visible()
-        page.locator("[data-approval]", has_text="Smaple 2").get_by_role("button", name="Withdraw request").click()
+        with page.expect_event("load"):
+            page.locator("[data-approval]", has_text="Smaple 2").get_by_role("button", name="Withdraw request").click()
         expect(page.locator("[data-approval]", has_text="Smaple 2")).to_have_count(0)
         email = f"portal-e2e-{uuid4().hex[:8]}@brand.test"
         invite = page.locator("form[data-invite]")
