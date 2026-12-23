@@ -126,7 +126,7 @@ class PortalDocument(TenantScoped, Base):
 
 
 class PortalApproval(TenantScoped, Base):
-    """One customer decision on one explicitly shared document."""
+    """One customer decision, on a shared document or on something described in words (a sample)."""
 
     __tablename__ = "contract_portal_approvals"
     __table_args__ = (
@@ -160,12 +160,18 @@ class PortalApproval(TenantScoped, Base):
             "(decision IN ('approved','changes_requested') AND responded_by IS NOT NULL AND responded_at IS NOT NULL)",
             name="ck_portal_approval_response",
         ),
+        CheckConstraint("(document_id IS NULL) <> (subject IS NULL)", name="ck_portal_approval_about"),
+        CheckConstraint(
+            "withdrawn_at IS NULL OR (responded_at IS NULL AND subject IS NOT NULL)",
+            name="ck_portal_approval_withdrawn",
+        ),
     )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     order_id = Column(UUID(as_uuid=True), nullable=False)
     customer_id = Column(UUID(as_uuid=True), nullable=False)
-    document_id = Column(UUID(as_uuid=True), nullable=False)
+    document_id = Column(UUID(as_uuid=True), nullable=True)
+    subject = Column(String(255), nullable=True)
     prompt = Column(String(500), nullable=False)
     requested_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
     requested_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)
@@ -173,6 +179,7 @@ class PortalApproval(TenantScoped, Base):
     response_note = Column(String(1000))
     responded_by = Column(UUID(as_uuid=True))
     responded_at = Column(DateTime(timezone=True))
+    withdrawn_at = Column(DateTime(timezone=True))
 
 
 class PortalMessage(TenantScoped, Base):

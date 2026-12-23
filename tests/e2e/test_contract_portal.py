@@ -86,6 +86,13 @@ def test_publish_invite_and_customer_readonly_portal_at_phone_width(browser, app
             data={"document_id": document_id, "prompt": "Approve the shared label proof"},
         )
         assert approval.status == 201, approval.text()
+        page.reload()
+        for subject in ("Smaple 2", "Sample 2"):
+            page.locator('form[data-ask-subject] [name="subject"]').fill(subject)
+            page.get_by_role("button", name="Ask for approval").click()
+            expect(page.locator("[data-approval]", has_text=subject)).to_be_visible()
+        page.locator("[data-approval]", has_text="Smaple 2").get_by_role("button", name="Withdraw request").click()
+        expect(page.locator("[data-approval]", has_text="Smaple 2")).to_have_count(0)
         email = f"portal-e2e-{uuid4().hex[:8]}@brand.test"
         invite = page.locator("form[data-invite]")
         invite.locator('[name="email"]').fill(email)
@@ -125,6 +132,9 @@ def test_publish_invite_and_customer_readonly_portal_at_phone_width(browser, app
         expect(portal.get_by_text("No materials received yet")).to_be_visible()
         expect(portal.get_by_text("Approve the shared label proof")).to_be_visible()
         portal.get_by_role("button", name="Approve proof").click()
+        expect(portal.locator("form[data-approval-api]")).to_have_count(1)
+        expect(portal.get_by_text("Smaple 2")).to_have_count(0)
+        portal.get_by_role("button", name="Approve", exact=True).click()
         expect(portal.locator("form[data-approval-api]")).to_have_count(0)
         assert "approved" in portal.get_by_role("heading", name="10. What's waiting on you").locator("..").inner_text()
         expect(portal.get_by_text("Order declaration: producer licensee responsible for excise.")).to_be_visible()
@@ -137,7 +147,7 @@ def test_publish_invite_and_customer_readonly_portal_at_phone_width(browser, app
         expect(portal.locator('[data-message="customer"]')).to_have_count(1)
         assert "<b>Thanks</b>" in portal.locator('[data-message="customer"]').inner_text()
         expect(portal.get_by_role("heading", name="Order timeline", exact=True)).to_be_visible()
-        expect(portal.locator('[data-timeline-kind="proof_response"]')).to_have_count(1)
+        expect(portal.locator('[data-timeline-kind="proof_response"]')).to_have_count(2)
         expect(portal.locator('[data-timeline-kind="message"]')).to_have_count(1)
         assert portal.locator("h2").count() == 10
         assert portal.locator("main script").count() == 0
@@ -167,7 +177,9 @@ def test_publish_invite_and_customer_readonly_portal_at_phone_width(browser, app
         expect(portal.get_by_text("Reorder requested", exact=False)).to_be_visible()
         expect(portal.get_by_role("button", name="Request reorder", exact=True)).to_have_count(0)
         expect(portal.locator('[data-timeline-kind="reorder_requested"]')).to_have_count(1)
-        expect(portal.locator('[data-timeline-kind="proof_response"]')).to_have_count(0)
+        # The label proof is no longer shared, so its answer is gone; the sample was never a document.
+        expect(portal.locator('[data-timeline-kind="proof_response"]')).to_have_count(1)
+        expect(portal.locator('[data-timeline-kind="proof_response"]')).to_contain_text("Customer approved: Sample 2")
         assert portal.locator("main b").count() == 0
         assert portal.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
         page.reload()

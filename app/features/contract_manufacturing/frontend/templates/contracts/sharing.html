@@ -62,17 +62,27 @@
 <button type="submit" class="btn">Upload copy</button>
 </form>{% for document in documents %}<p>{{ document.title }} <button type="button" class="btn" data-sharing-delete="/api/core/contract-orders/{{ order.id }}/portal-documents/{{ document.id }}">Withdraw document</button>
 </p>{% endfor %}</section>
-<section class="contract-card">
-<h2>Label proof approvals</h2>
-<p>Publish a label proof document first, then request a customer response. Each proof can be requested once; upload a new copy after requested changes.</p>
-{% if publication and not publication.revoked_at and publication.payload.documents['items'] %}
-<form hx-boost="false" data-sharing-api="/api/core/contract-orders/{{ order.id }}/portal-approvals">
+<section class="contract-card" data-approvals>
+<h2>Customer approvals</h2>
+<p>Ask the customer to approve something on their order page. Their answer can't be changed once given.</p>
+{% if not publication or publication.revoked_at %}<p>Publish the order first.</p>{% endif %}
+{% if publication and not publication.revoked_at %}
+<h3>A sample, or anything else</h3>
+<form hx-boost="false" data-sharing-api="/api/core/contract-orders/{{ order.id }}/portal-approvals" data-ask-subject>
+<label>What is it?<input name="subject" maxlength="255" placeholder="Sample 2, sent Monday" required></label>
+<label>What are you asking?<input name="prompt" maxlength="500" value="Please try this and tell us if we can go ahead" required></label>
+<button type="submit" class="btn">Ask for approval</button>
+</form>
+<h3>A label proof</h3>
+<p>Upload the proof and publish it first. Each proof can be requested once; upload a new copy after requested changes.</p>
+{% if publication.payload.documents['items'] %}<form hx-boost="false" data-sharing-api="/api/core/contract-orders/{{ order.id }}/portal-approvals">
 <label>Shared document<select name="document_id" required>{% for document in publication.payload.documents['items'] %}<option value="{{ document.id }}">{{ document.title }}</option>{% endfor %}</select></label>
 <label>Approval request<input name="prompt" maxlength="500" value="Please approve this label proof" required></label>
 <button type="submit" class="btn">Request approval</button>
-</form>
+</form>{% endif %}
 {% endif %}
-{% for approval in approval_requests %}<p>{{ approval.document_title }} · {{ approval.prompt }} · {{ approval.decision or 'Awaiting customer' }}{% if approval.response_note %} · {{ approval.response_note }}{% endif %}</p>{% else %}<p>No approval requests yet.</p>{% endfor %}
+<h3>What you've asked for</h3>
+{% for approval in approval_requests %}<p data-approval>{{ approval.title }} · {{ approval.prompt }} · {{ {'approved': 'Approved', 'changes_requested': 'Changes requested'}.get(approval.decision, 'Awaiting customer') }}{% if approval.response_note %} · {{ approval.response_note }}{% endif %}{% if not approval.document_id and not approval.decision %} <button type="button" class="btn" data-sharing-delete="/api/core/contract-orders/{{ order.id }}/portal-approvals/{{ approval.id }}">Withdraw request</button>{% endif %}</p>{% else %}<p>No approval requests yet.</p>{% endfor %}
 </section>
 <section class="contract-card">
 <h2>Reorder request</h2>

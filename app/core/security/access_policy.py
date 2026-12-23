@@ -315,6 +315,7 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("contracts.portal_revoke_person", None, "users.manage"),
     ("contracts.portal_publish_order", None, "production.record"),
     ("contracts.portal_request_approval", None, "production.record"),
+    ("contracts.portal_withdraw_approval", None, "production.record"),
     ("contracts.portal_send_message", None, "production.record"),
     ("contracts.portal_unpublish_order", None, "production.record"),
     ("contracts.portal_upload_document", None, "production.record"),

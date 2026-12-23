@@ -426,6 +426,83 @@ def test_label_proof_approval_is_scoped_one_time_and_audited(portal_world, db):
     db.rollback()
 
 
+def _ask(context, **body):
+    url = f"/api/core/contract-orders/{context['orders'][0]['id']}/portal-approvals"
+    return context["clients"][0].post(url, json={"prompt": "Can we go ahead?", **body})
+
+
+def test_a_sample_can_be_approved_without_a_document(portal_world, db):
+    w = portal_world
+    order_id = w["orders"][0]["id"]
+    sample = "Sample 2 <script>alert(1)</script>"
+    assert _ask(w, subject=sample).status_code == 409  # not published
+    _publish(w)
+    asked = _ask(w, subject=sample)
+    assert asked.status_code == 201, asked.get_json()
+    customer, other = _accept(w), _accept(w, 1)
+    waiting = customer.get(f"/portal/api/orders/{order_id}").get_json()["order"]["waiting_on_you"]
+    (approval,) = waiting["approvals"]
+    assert waiting["available"] is True
+    assert (approval["title"], approval["document_id"], approval["decision"]) == (sample, None, None)
+    page = customer.get(f"/portal/orders/{order_id}").get_data(as_text=True)
+    assert "Sample 2 &lt;script&gt;" in page and "Approve proof" not in page
+    url = f"/portal/api/orders/{order_id}/approvals/{approval['id']}"
+    assert other.post(url, json={"decision": "approved"}).status_code == 404
+    assert customer.post(url, json={"decision": "approved"}).status_code == 200
+    assert customer.post(url, json={"decision": "approved"}).status_code == 409
+    order = customer.get(f"/portal/api/orders/{order_id}").get_json()["order"]
+    assert "Customer approved: " + sample in [event["label"] for event in order["timeline"]["events"]]
+    row = db.query(PortalApproval).filter_by(id=UUID(approval["id"])).one()
+    row.subject = "Sample 9"
+    with pytest.raises(InternalError):
+        db.flush()
+    db.rollback()
+
+
+@pytest.mark.parametrize("body", [{}, {"subject": " "}, {"subject": "x" * 256}, {"subject": 5}])
+def test_an_approval_must_say_what_it_is_about(portal_world, body):
+    _publish(portal_world)
+    assert _ask(portal_world, **body).status_code == 400
+
+
+def test_an_approval_is_about_one_thing(portal_world):
+    document = _upload(portal_world)
+    _publish(portal_world, document_ids=[document["id"]])
+    assert _ask(portal_world, document_id=document["id"], subject="Sample 1").status_code == 400
+
+
+def test_an_unanswered_request_can_be_withdrawn_and_an_answer_cannot(portal_world, db):
+    w = portal_world
+    order_id = w["orders"][0]["id"]
+    document = _upload(w)
+    _publish(w, document_ids=[document["id"]])
+    customer = _accept(w)
+    first, second, proof = (
+        _ask(w, **about).get_json()["approval_id"]
+        for about in ({"subject": "Smaple 1"}, {"subject": "Sample 1"}, {"document_id": document["id"]})
+    )
+    staff, answer = (
+        f"/api/core/contract-orders/{order_id}/portal-approvals/",
+        f"/portal/api/orders/{order_id}/approvals/",
+    )
+    assert w["clients"][1].delete(staff + first).status_code == 404  # another business
+    assert w["clients"][0].delete(staff + first).status_code == 204
+    assert w["clients"][0].delete(staff + first).status_code == 404
+    assert customer.post(answer + first, json={"decision": "approved"}).status_code == 404
+    seen = customer.get(f"/portal/api/orders/{order_id}").get_json()["order"]
+    assert [approval["title"] for approval in seen["waiting_on_you"]["approvals"]] == ["Sample 1", "Shared CoA"]
+    assert "Smaple" not in str(seen["timeline"])
+    assert "Smaple" not in w["clients"][0].get(f"/core/contracts/{order_id}/portal-sharing").get_data(as_text=True)
+    assert customer.post(answer + second, json={"decision": "approved"}).status_code == 200
+    assert w["clients"][0].delete(staff + second).status_code == 409
+    assert w["clients"][0].delete(staff + proof).status_code == 409
+    row = db.query(PortalApproval).filter_by(id=UUID(first)).one()
+    row.withdrawn_at = None
+    with pytest.raises(InternalError):
+        db.flush()
+    db.rollback()
+
+
 def test_order_thread_is_scoped_ordered_append_only_and_audited(portal_world, db):
     from app.core.db.models.entity_event import EntityEvent
 

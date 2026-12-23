@@ -159,3 +159,6 @@ html[data-spa-theme="dark"] .contract-dispatch__chip--failed { background: rgba(
   #page-content .contract-materials-table td { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; }
   #page-content .contract-materials-table td::before { content: attr(data-label); color: var(--ui-text-muted, var(--text-secondary)); }
 }
+
+#page-content [data-approvals] h3 { margin: 24px 0 6px; }
+#page-content [data-approval] { margin: 0 0 12px; }

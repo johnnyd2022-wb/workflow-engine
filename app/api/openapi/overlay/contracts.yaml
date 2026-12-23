@@ -44,6 +44,8 @@ operations:
     summary: Portal unpublish order
   contracts_portal_upload_document:
     summary: Portal upload document
+  contracts_portal_withdraw_approval:
+    summary: Withdraw an unanswered approval request that isn't about a document
   contracts_receive_customer_material:
     summary: Receive customer material
   contracts_record_dispatch_receipt:

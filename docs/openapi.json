@@ -8353,6 +8353,57 @@
         }
       }
     },
+    "/api/core/contract-orders/{order_id}/portal-approvals/{approval_id}": {
+      "delete": {
+        "operationId": "contracts_portal_withdraw_approval",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "order_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "approval_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request succeeded. The response body is not described yet."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Withdraw an unanswered approval request that isn't about a document",
+        "tags": [
+          "contracts"
+        ],
+        "x-bize": {
+          "domain": "contracts",
+          "mcp": false,
+          "permission": "production.record",
+          "schema_status": "skeleton"
+        }
+      }
+    },
     "/api/core/contract-orders/{order_id}/portal-documents": {
       "post": {
         "operationId": "contracts_portal_upload_document",
