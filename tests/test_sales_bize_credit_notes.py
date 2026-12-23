@@ -15,10 +15,10 @@ from uuid import UUID, uuid4
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.exc import IntegrityError
 
-from app.core.db import db_session
+from app.core.db import db_session, engine
 from app.core.db.models.entity_event import EntityEvent
 from app.core.db.models.user import UserRole
 from app.features.crm.models.sales_invoice import SalesInvoiceSettings
@@ -325,6 +325,26 @@ def test_drafts_edit_and_delete_and_approved_notes_do_neither(db, shop):
     assert _approve(shop, draft, status=409)["error"] == "This credit note is already approved"
     assert shop.client.patch(f"/api/crm/credit-notes/{draft['id']}", json={"reference": "x"}).status_code == 409
     assert shop.client.delete(f"/api/crm/credit-notes/{draft['id']}").status_code == 409
+
+
+def test_a_save_and_a_read_give_the_same_moment_where_the_database_is_on_nz_time(db, shop):
+    """The page compares ``updated_at`` as text, and production's database runs in NZ time."""
+
+    def nz_time(connection):
+        connection.exec_driver_sql("SET LOCAL TIME ZONE 'Pacific/Auckland'")
+
+    invoice = _sold(shop, quantity=3)
+    event.listen(engine, "begin", nz_time)
+    try:
+        saved = _credit(shop, invoice)
+        url = f"/api/crm/credit-notes/{saved['id']}"
+        assert saved["updated_at"] == shop.client.get(url).get_json()["credit_note"]["updated_at"]
+        edited = shop.client.patch(url, json={"reference": "x"}).get_json()["credit_note"]
+        assert edited["updated_at"] == shop.client.get(url).get_json()["credit_note"]["updated_at"]
+        resp = shop.client.post(f"{url}/approve", json={"shown": {"updated_at": edited["updated_at"]}})
+        assert resp.status_code == 200, resp.get_json()
+    finally:
+        event.remove(engine, "begin", nz_time)
 
 
 def test_approving_is_refused_when_what_was_shown_has_changed(db, shop):

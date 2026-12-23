@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import UTC, date, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -688,7 +688,8 @@ def serialise_credit_note(db: Session, note: XeroCreditNote) -> dict:
         "total": num(note.total),
         "authorised_at": note.authorised_at.isoformat() if note.authorised_at else None,
         "voided_at": note.voided_at.isoformat() if note.voided_at else None,
-        "updated_at": note.updated_at.isoformat() if note.updated_at else None,
+        # Always UTC: a page compares it as text, and a row just written and one read back can differ in zone.
+        "updated_at": note.updated_at.astimezone(UTC).isoformat() if note.updated_at else None,
         "line_items": [
             {
                 "id": str(r.id),
