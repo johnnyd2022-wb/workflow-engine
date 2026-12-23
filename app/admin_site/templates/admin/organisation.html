@@ -284,8 +284,12 @@
     </div>
     <dl class="workspace-facts">
       <div><dt>Closed</dt><dd>{{ closure.closed_at.strftime('%-d %b %Y') }}</dd></div>
-      <div><dt>Erased on</dt><dd>{{ closure.grace_until.strftime('%-d %b %Y') }}</dd></div>
+      <div><dt>Due to be erased</dt><dd>{{ closure.grace_until.strftime('%-d %b %Y') if not closure.erased_by else 'Next daily run' if erase_enabled else 'Once erasing is turned on' }}</dd></div>
+      {% if closure.erased_by %}<div><dt>Marked by</dt><dd>{{ closure.erased_by }}</dd></div>{% endif %}
     </dl>
+    {% if not erase_enabled %}
+    <p class="workspace-caption"><strong>Erasing is switched off.</strong> Nothing is deleted until the daily job is turned on.</p>
+    {% endif %}
     <p class="workspace-caption">Cancel only when the customer asks. Sign-in works again at once; Xero, AI assistants and invitations stay disconnected.</p>
     <form class="workspace-form" method="post" action="{{ url_for('admin.cancel_closure', org_id=org.id) }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -294,17 +298,19 @@
         <button type="submit" class="workspace-button workspace-button--primary">Cancel closure</button>
       </div>
     </form>
-    <p class="workspace-caption">Erase now only on the customer's written request. Every record is deleted and this cannot be undone.</p>
-    <form class="workspace-form" method="post" action="{{ url_for('admin.erase_organisation', org_id=org.id) }}">
+    {% if not closure.erased_by %}
+    <p class="workspace-caption">Mark for erasing only on the customer's written request. The daily job then deletes every record, and that can't be undone.</p>
+    <form class="workspace-form" method="post" action="{{ url_for('admin.mark_for_erasing', org_id=org.id) }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <input type="hidden" name="closure_id" value="{{ closure.id }}">
       <label>Type the organisation's name to confirm
         <input type="text" name="confirm_name" autocomplete="off" required>
       </label>
       <div class="workspace-form__actions">
-        <button type="submit" class="workspace-button">Erase now</button>
+        <button type="submit" class="workspace-button">Mark for erasing</button>
       </div>
     </form>
+    {% endif %}
   </section>
   {% else %}
   <section class="workspace-card" aria-labelledby="access-heading">
