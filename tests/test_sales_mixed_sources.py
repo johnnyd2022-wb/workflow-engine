@@ -281,9 +281,11 @@ def test_goods_back_on_one_copy_of_a_credit_are_not_put_back_again(db, shop, cre
     second = lines["bize" if first == "xero" else "xero"]
     assert _get(shop, "/api/crm/returns/pending")["items"] == []
     refused = _back(shop, second)
+    other = "Xero" if first == "xero" else "Biz-E"
     assert (refused.status_code, refused.get_json()["error"]) == (
         400,
-        "Only 0 more can be returned against this credit",
+        f"1 already came back on the matching {other} credit, so no more can be returned here. If they are two "
+        "separate credits, say so in Sales in both Xero and Biz-E, then record this return.",
     )
     assert _stock(db, shop) == 23
     today = sales_today()

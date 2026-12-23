@@ -681,9 +681,18 @@ def record_return(
         credited = (
             abs(_stored(line.quantity)) * credited_units_per_line(line, mapping) if line.quantity is not None else None
         )
-        already = _returned_on_line(session, org_id, line.id)
-        already += returned_on_copies(session, org_id).get(line.id, Decimal(0))
+        on_copy = returned_on_copies(session, org_id).get(line.id, Decimal(0))
+        already = _returned_on_line(session, org_id, line.id) + on_copy
         if credited is not None and already + qty > credited:
+            if on_copy:
+                other = "Biz-E" if credit_note.source == "xero" else "Xero"
+                left = credited - already
+                more = f"only {left.normalize():f} more" if left > 0 else "no more"
+                raise ReturnError(
+                    f"{on_copy.normalize():f} already came back on the matching {other} credit, so {more} can be "
+                    "returned here. If they are two separate "
+                    "credits, say so in Sales in both Xero and Biz-E, then record this return."
+                )
             raise ReturnError(f"Only {(credited - already).normalize():f} more can be returned against this credit")
         if allocation is None:
             product_name = mapping.biz_e_product_name

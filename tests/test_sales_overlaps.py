@@ -154,6 +154,18 @@ def _doc(total="34.50", days=0, number=None, reference=None, currency="NZD", qua
         pytest.param(
             _doc("99.00", 40, reference="for BZ-0001"), _doc(number="BZ-0001"), True, True, id="number-in-reference"
         ),
+        pytest.param(_doc("34.51", 3, "BZ-0001"), _doc(number="BZ-0001"), False, True, id="number-and-rounding"),
+        pytest.param(_doc("34.55", 0, "BZ-0001"), _doc(number="BZ-0001"), False, True, id="number-and-five-cents"),
+        pytest.param(_doc("34.56", 0, "BZ-0001"), _doc(number="BZ-0001"), False, False, id="number-and-six-cents"),
+        pytest.param(_doc("34.51", 4, "BZ-0001"), _doc(number="BZ-0001"), False, False, id="rounding-four-days"),
+        pytest.param(
+            _doc("34.51", 0, "BZ-0001", quantities=(2,)),
+            _doc(number="BZ-0001"),
+            False,
+            False,
+            id="rounding-other-quantities",
+        ),
+        pytest.param(_doc("34.51"), _doc(number="BZ-0001"), False, False, id="rounding-without-the-number"),
         pytest.param(_doc("99.00", 40, "BZ-00012"), _doc(number="BZ-0001"), True, False, id="a-longer-number"),
     ],
 )
@@ -720,6 +732,44 @@ def test_the_same_credit_in_both_counts_once_until_decided(db, shop, xero, impor
         [{"source": "xero", "before": 11.5, "after": 23.0}],
     )
     assert _revenue(db, shop.org_id) == 20.0
+
+
+def test_a_renamed_customer_and_a_cent_of_gst_still_ask(db, shop, xero, sold):
+    renamed = remote_contact("Corner Store 2026 Limited")
+    xero.contacts.append(renamed)
+    remote = remote_invoice(renamed, [remote_line(CODE, 3)], invoice_number="BZ-0001", date=sales_today())
+    remote.total = float(remote.total) + 0.01
+    xero.invoices.append(remote)
+    xero.connect(db, shop.org_id)
+    for full in (True, False):
+        sync(db, shop.org_id, full=full)
+        (pair,) = _pairs(shop)["items"]
+        assert (pair["held"], pair["against"]) == (True, ["Different customers", "Totals a few cents apart"])
+        assert _revenue(db, shop.org_id) == 30.0
+        assert _stock(db, shop) == 22
+    assert _decide(shop, pair["id"], False).status_code == 200
+    assert _revenue(db, shop.org_id) == 60.0
+    assert _stock(db, shop) == 19
+
+
+def test_saying_the_sales_are_two_makes_their_credits_two(db, shop, xero, imported):
+    """One credit, then two sales: the second sale counts, so the credit on it has to as well."""
+    _credit_in_biz_e(shop, imported.bize["id"])
+    xero.credit_notes.append(_remote_credit(imported.contact, imported.invoice))
+    sync(db, shop.org_id)
+    pairs = {p["kind"]: p["id"] for p in _pairs(shop)["items"]}
+    assert _decide(shop, pairs["credit_note"], True).status_code == 200
+    assert _revenue(db, shop.org_id) == 20.0
+    assert _decide(shop, pairs["invoice"], False).status_code == 200
+    assert _revenue(db, shop.org_id) == 40.0, "two sales of 30, a credit of 10 on each"
+    sync(db, shop.org_id)
+    assert _revenue(db, shop.org_id) == 40.0
+
+    # One sale after all: the credits are asked about again, and count once meanwhile.
+    assert _decide(shop, pairs["invoice"], True).status_code == 200
+    assert _revenue(db, shop.org_id) == 20.0
+    credit = next(p for p in _pairs(shop)["items"] if p["kind"] == "credit_note")
+    assert credit["held"] is True and credit["id"] != pairs["credit_note"]
 
 
 # --- linking by hand ----------------------------------------------------------------------------

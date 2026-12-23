@@ -54,6 +54,8 @@ ISSUED = ("AUTHORISED", "PAID")
 # both carry the same reference (a purchase order), which two separate sales rarely do.
 NEAR_DAYS = 3
 NEAR_DAYS_SAME_REFERENCE = 31
+# Two systems can round one sale's GST differently. Counted as near only beside the same number and quantities.
+ROUNDING = Decimal("0.05")
 PAGE = 100
 
 SAME_NUMBER = "Xero names the Biz-E invoice number"
@@ -105,12 +107,16 @@ def compare_invoices(xero, bize, *, same_customer: bool, xero_lines=(), bize_lin
     """Why these may be one sale, ``{"same": [...], "against": [...]}``, or None when they aren't suspected.
 
     Suspected when Xero names the Biz-E invoice number and the customer or the total is the same (two systems
-    can both have an INV-0001); or when the customer, the total and the currency are
+    can both have an INV-0001), or neither is but the total is within ``ROUNDING``, the quantities are the same
+    and the dates are within ``NEAR_DAYS`` (a customer renamed in Xero, a cent of GST); or when the customer, the total and the currency are
     the same, the dates are within ``NEAR_DAYS``, and the date or the quantities are the same too (or both
     carry the same reference, within a month)."""
     if _currency(xero) != _currency(bize) or xero.date is None or bize.date is None:
         return None
     total = _money(xero.total) == _money(bize.total)
+    rounding = (
+        not total and None not in (xero.total, bize.total) and abs(_money(xero.total) - _money(bize.total)) <= ROUNDING
+    )
     days = abs((xero.date - bize.date).days)
     quantities = _quantities(xero_lines) == _quantities(bize_lines) and bool(_quantities(bize_lines))
     reference = (xero.reference or "").strip().casefold()
@@ -118,12 +124,13 @@ def compare_invoices(xero, bize, *, same_customer: bool, xero_lines=(), bize_lin
     named = _names_number(xero, bize.invoice_number)
     alike = same_customer and total and days <= NEAR_DAYS and (days == 0 or quantities)
     ordered = same_customer and total and same_reference and days <= NEAR_DAYS_SAME_REFERENCE
-    if not ((named and (same_customer or total)) or alike or ordered):
+    rounded = rounding and quantities and days <= NEAR_DAYS
+    if not ((named and (same_customer or total or rounded)) or alike or ordered):
         return None
     checks = (
         (named, SAME_NUMBER, None),
         (same_customer, "Same customer", "Different customers"),
-        (total, "Same total", "Different totals"),
+        (total, "Same total", "Totals a few cents apart" if rounding else "Different totals"),
         (days == 0, "Same date", f"{days} day{'' if days == 1 else 's'} apart"),
         (quantities, "Same quantities", "Different quantities"),
         (same_reference, "Same reference", None),
@@ -471,6 +478,22 @@ class SaleOverlapService:
                 and (x.currency or "NZD").upper() == (b.currency or "NZD").upper()
             )
 
+        two_sales = {
+            (p.xero_invoice_id, p.bize_invoice_id) for p in pairs if p.xero_invoice_id and p.status == DISTINCT
+        }
+        invoice_ids = {}
+        if two_sales and any(p.status == DUPLICATE for p in credit_pairs):
+            invoice_ids = dict(
+                self.db.query(XeroInvoice.xero_invoice_id, XeroInvoice.id).filter(
+                    XeroInvoice.org_id == org_id, XeroInvoice.id.in_([x_id for x_id, _b in two_sales])
+                )
+            )
+
+        def on_two_sales(x, b) -> bool:
+            """Somebody has said the sales these credit are two, so these can't be one credit."""
+            keys = [str(key) for key in x.allocated_invoice_ids or []]
+            return any((invoice_ids.get(key), b.invoice_id) in two_sales for key in keys)
+
         for pair in credit_pairs:
             x, b = xero.get(pair.xero_credit_note_id), bize.get(pair.bize_credit_note_id)
             if pair.status in (PENDING, DUPLICATE):
@@ -478,6 +501,8 @@ class SaleOverlapService:
                     pair.status = CLOSED
                     if x is None:
                         self._clear(org_id, XeroCreditNote, pair.xero_credit_note_id)
+                elif on_two_sales(x, b):
+                    pair.status = CLOSED
                 elif not self._follow_totals(org_id, pair, x, b, None) and pair.status == PENDING and not alike(x, b):
                     pair.status = CLOSED
             if x is not None:
