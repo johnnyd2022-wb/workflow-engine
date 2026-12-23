@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -41,6 +42,8 @@ class MadeInputs:
     facts: dict[str, dict] = field(default_factory=dict)  # the lots, as the check records what it saw
     notes: dict[StockKey, list[str]] = field(default_factory=dict)
     circular: set[UUID] = field(default_factory=set)
+    # (batch id, key) -> what a blocked batch still lacks once everything on its way is counted
+    lacking: dict[tuple[str, StockKey], Decimal] = field(default_factory=dict)
     makers: dict[str, PlanningBatch] = field(default_factory=dict)  # supply id -> the batch making it
 
 
@@ -217,6 +220,14 @@ def assess_in_order(engine_batches, batches, recipes, supplies, found: MadeInput
             stock[supply.supply_id] = replace(left.supply, supply=supply)
         for result in done.batches:
             results[result.demand_id] = result
+            for short in result.shortages_at_start:
+                if short.key in keys:
+                    coming = sum(
+                        row.supply.quantity
+                        for row in stock.values()
+                        if row.supply.key == short.key and row.supply.ready_date > result.checked_start_date
+                    )
+                    found.lacking[(result.demand_id, short.key)] = max(short.quantity - coming, Decimal(0))
             batch = by_id[result.demand_id]
             if (
                 result.forecast_ready_date is not None

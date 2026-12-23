@@ -23,6 +23,7 @@ from app.features.planning import batch_service, demand_service, start_service
 from app.features.planning import material_adapter as adapter
 from app.features.planning.batch_models import PlanningBatch
 from tests.features.planning import test_batches as fixtures
+from tests.features.planning import test_demand_sources as sources
 
 demand_world = fixtures.demand_world
 base_demand_world = fixtures.base_demand_world
@@ -48,6 +49,11 @@ def _setting(db, org_id, step, output_id, quantity):
 @pytest.fixture
 def still(db, demand_world):
     org_id, other, outputs = demand_world
+    return add_still(db, org_id, outputs[org_id], other=other, other_gin=outputs[other])
+
+
+def add_still(db, org_id, gin, **extra):
+    """Give the org a workflow that distils the spirit its gin workflow now needs."""
     bottle = db.query(Step).filter(Step.org_id == org_id).one()
     spirit = uuid4()
     process = Process(id=uuid4(), org_id=org_id, name="Distil spirit", is_draft=False)
@@ -66,9 +72,7 @@ def still(db, demand_world):
     db.add(distil)
     bottle.inputs = [{"name": "Neutral spirit", "quantity": "100", "unit": "L", "source_output_id": str(spirit)}]
     db.flush()
-    return SimpleNamespace(
-        org=org_id, other=other, gin=outputs[org_id], spirit=spirit, bottle=bottle, distil=distil, db=db
-    )
+    return SimpleNamespace(db=db, org=org_id, gin=gin, spirit=spirit, bottle=bottle, distil=distil, **extra)
 
 
 def _ready(still):
@@ -146,8 +150,8 @@ def test_held_expired_foreign_or_other_stock_is_not_spirit(db, still):
     _ready(still)
     place_hold(db, still.org, _spirit_lot(still).id, "Off taste", None)
     _spirit_lot(still, expiry_date=TODAY - timedelta(days=1))
-    foreign = _spirit_lot(still)
-    foreign.org_id = still.other
+    # Another business's lot, hostile enough to carry this spirit's output id.
+    sources._stock(db, still.other, still.other_gin, 600, forged_output=still.spirit).unit = "L"
     raw = InventoryRepository(db).create_inventory_item(
         org_id=still.org, name="Neutral spirit", quantity="500", unit="L", inventory_type="raw_material", commit=False
     )
@@ -169,6 +173,7 @@ def test_the_batch_waits_for_a_planned_spirit_batch_and_starts_only_once_it_is_m
     (waiting,) = row["waiting_for"]
     assert (waiting["batch_id"], waiting["material"], waiting["quantity"]) == (str(spirit.id), "Neutral spirit", "100")
     assert row["allocations"] == [] and adapter.WAITING in gin.blockers
+    assert row["shortages"] == [], "the planned batch covers it, so nobody is told to make more"
     assert _blockers(still, gin) == (
         f"Neutral spirit is still to be made by {waiting['batch']}; check materials again once it's in stock",
     )
@@ -198,6 +203,17 @@ def test_a_spirit_batch_short_of_its_own_materials_promises_nothing(db, still):
     rows = _check(still)
     assert rows[str(spirit.id)]["material_status"] == "blocked"
     assert rows[str(gin.id)]["material_status"] == "blocked" and rows[str(gin.id)]["waiting_for"] == []
+
+
+def test_a_batch_short_of_something_else_is_not_told_to_make_spirit_already_planned(db, still):
+    still.bottle.inputs = [*still.bottle.inputs, {"name": "Corks", "quantity": "250", "unit": "units"}]
+    db.flush()
+    _ready(still)
+    (gin,) = _plan(still, still.gin, 250)
+    _plan(still, still.spirit, 100)
+    row = _check(still)[str(gin.id)]
+    assert row["material_status"] == "blocked"
+    assert [short["material"] for short in row["shortages"]] == ["Corks"]
 
 
 def test_a_started_spirit_batch_counts_until_its_lot_is_in_stock(db, still):

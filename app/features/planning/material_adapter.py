@@ -685,7 +685,7 @@ def assess(db, org_id, data, *, today):
         return {"lot_id": identity}
 
     def waiting_for(assessed):
-        """The batches whose output this one counts on, soonest ready first."""
+        """The batches whose output this one counts on."""
         rows = [
             {
                 "batch_id": row.supply_id.removeprefix(intermediates.BATCH),
@@ -707,7 +707,19 @@ def assess(db, org_id, data, *, today):
             for note in made_inputs.notes.get(row.key, ())
         ]
 
+    def shortages_of(assessed):
+        """What more is needed. An input another workflow makes isn't short when a batch of it will cover it."""
+        rows = [
+            row
+            for row in assessed.shortages_at_start
+            if not row.key.product_id.startswith(intermediates.MADE)
+            or (assessed.earliest_start_date is None and short_by(assessed, row) > 0)
+        ]
+        return rows if rows or assessed.earliest_start_date else assessed.shortages_at_start
+
     def short_by(assessed, row):
+        if (assessed.demand_id, row.key) in made_inputs.lacking:
+            return made_inputs.lacking[(assessed.demand_id, row.key)]
         if assessed.earliest_start_date is not None or not row.key.product_id.startswith("lot:"):
             return row.quantity
         spare = max(leftover.get(row.key.product_id.removeprefix("lot:"), Decimal(0)), Decimal(0))
@@ -757,7 +769,7 @@ def assess(db, org_id, data, *, today):
                     "quantity": readable(short_by(assessed, row), row.key.unit)[0],
                     "unit": readable(short_by(assessed, row), row.key.unit)[1],
                 }
-                for row in assessed.shortages_at_start
+                for row in shortages_of(assessed)
             ],
         }
         db.add(
