@@ -16,7 +16,7 @@ pytestmark = pytest.mark.e2e
 
 # path -> (page heading, a card heading that must be present)
 PAGES = {
-    "/core/planner": ("Planner", "Production demand"),
+    "/core/planner": ("Planner", "What to make"),  # was "Production demand" until !641
     "/core/planner/board": ("Production board", "Planned batches"),
     "/core/contracts": ("Contract orders", "Orders"),
     "/core/contracts/materials": ("Customer materials", "Materials held"),
