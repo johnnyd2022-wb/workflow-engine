@@ -64,6 +64,37 @@ def test_settings_that_did_not_load_cannot_be_saved_over(xero, sales_page):  # n
     expect(sales_page.locator("#matching")).to_be_visible()
 
 
+@pytest.mark.parametrize("save_first", [True, False], ids=["save-before-the-answer", "save-after"])
+def test_a_tick_made_while_the_setting_loads_is_what_gets_saved(xero, sales_page, client, save_first):  # noqa: F811
+    # The late answer used to untick the box, so Save turned the sync off.
+    held = []
+    url = "**/api/crm/contact-sync-settings"
+
+    def hold(route):
+        if route.request.method == "GET":
+            held.append(route)
+        else:
+            route.fallback()
+
+    sales_page.route(url, hold)
+    _open(sales_page)
+    toggle = sales_page.locator("[data-sync-default]")
+    save = sales_page.locator("#customers").get_by_role("button", name="Save")
+    toggle.check()
+    if save_first:
+        save.click()
+        expect(sales_page.locator("#customers .ss-save")).to_have_text("Saving…")
+    assert len(held) == 1
+    held.pop().fallback()
+    sales_page.wait_for_load_state("networkidle")
+    if not save_first:
+        expect(toggle).to_be_checked()
+        save.click()
+    expect(sales_page.locator("[data-sync-default-result]")).to_contain_text("On.")
+    expect(toggle).to_be_checked()
+    assert client.get("/api/crm/contact-sync-settings").get_json()["sync_contacts_to_xero"] is True
+
+
 def test_the_overview_map_link_opens_the_form_for_that_line(xero, sales_page):  # noqa: F811
     _open(sales_page, query="&map=Wildflower%20Gin%20700ml")
     dialog = sales_page.get_by_role("dialog", name="Add a mapping")
