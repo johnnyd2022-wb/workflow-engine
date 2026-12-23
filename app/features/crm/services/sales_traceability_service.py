@@ -102,7 +102,8 @@ class SalesTraceabilityService:
         # First: a sale Biz-E already has must not take stock, or count, a second time (SALES-NX-OVERLAP).
         from app.features.crm.services.sale_overlaps import SaleOverlapService
 
-        SaleOverlapService(self.db).stage(org_id)
+        overlaps = SaleOverlapService(self.db)
+        overlaps.stage(org_id, locks_after=True)
         query = self.db.query(XeroInvoice).filter(XeroInvoice.org_id == org_id)
         if source is not None:
             query = query.filter(XeroInvoice.source == source)
@@ -113,6 +114,7 @@ class SalesTraceabilityService:
         # lock, so an hourly sync over a long history doesn't hold up unrelated returns. Taken
         # before any savepoint below, so a Biz-E invoice rolled back to its savepoint keeps them.
         self._held = self._lock_changing_sale_lines(org_id, invoices)
+        overlaps.release_tied(org_id)
         try:
             summary = defaultdict(int)
             confirmed = self._confirm_due_reviews(org_id, source=source)

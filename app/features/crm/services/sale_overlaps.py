@@ -138,10 +138,14 @@ class SaleOverlapService:
     # Holding and releasing
     # ------------------------------------------------------------------
 
-    def stage(self, org_id: UUID) -> list[XeroInvoice]:
+    def stage(self, org_id: UUID, *, locks_after: bool = False) -> list[XeroInvoice]:
         """Bring every held Xero invoice and credit note up to date. Returns the invoices whose holding
         changed; the caller reconciles their stock. An org with no Biz-E invoice, or no Xero one, stops at
-        the first query."""
+        the first query.
+
+        ``locks_after``: the caller locks every sale line it will undo afterwards, all in id order, and then
+        calls ``release_tied``. A sync does: locking some here first would break that order."""
+        self._newly_held = []
         self.db.flush()
         bize = {row.id: row for row in self._issued(org_id, "bize")}
         pairs = self.db.query(SaleOverlap).filter(SaleOverlap.org_id == org_id).all()
@@ -162,8 +166,13 @@ class SaleOverlapService:
                 bize_lines=lines.get(b.id, ()),
             )
 
+        def can_hold(x) -> bool:
+            return x.id not in tied and (locks_after or self._lock_stock(org_id, x))
+
         def hold(x, value):
             if x.overlap != value:
+                if x.overlap is None:
+                    self._newly_held.append(x)
                 x.overlap = value
                 changed[x.id] = x
 
@@ -183,7 +192,7 @@ class SaleOverlapService:
             elif pair.status == PENDING:
                 if pair.evidence != found:
                     pair.evidence = found
-                if x.overlap is None and x.id not in tied and self._lock_stock(org_id, x):
+                if x.overlap is None and can_hold(x):
                     hold(x, PENDING)
         self.db.flush()
 
@@ -211,7 +220,7 @@ class SaleOverlapService:
                 continue
             taken |= {x.id, b.id}
             self.db.add(SaleOverlap(org_id=org_id, xero_invoice_id=x.id, bize_invoice_id=b.id, evidence=evidence))
-            if x.id not in tied and self._lock_stock(org_id, x):
+            if can_hold(x):
                 hold(x, PENDING)
         self.db.flush()
         self.stage_credits(org_id)
@@ -223,6 +232,17 @@ class SaleOverlapService:
                 released=sum(1 for x in changed.values() if not x.overlap),
             )
         return list(changed.values())
+
+    _newly_held: list[XeroInvoice] = []
+
+    def release_tied(self, org_id: UUID) -> None:
+        """After ``stage(locks_after=True)``, once the sale lines are locked: a return saved while that waited
+        means the sale can't be put back whole, so it counts and the pair says so."""
+        tied = self._tied(org_id, self._newly_held)
+        for x in self._newly_held:
+            if x.id in tied:
+                x.overlap = None
+        self.db.flush()
 
     def settle(self, org_id: UUID) -> None:
         """``stage``, then move the stock of whatever was held or released, in the caller's transaction."""
@@ -240,8 +260,12 @@ class SaleOverlapService:
         from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 
         summary: Counter = Counter()
+        traceability = SalesTraceabilityService(self.db)
+        # Sale lines before batches, as every writer of them does. The caller may hold batches already, so
+        # this never waits: a line somebody else has, or that changes meanwhile, is left for the next sync.
+        traceability._held = set().union(*(self._lock_lines(org_id, invoice) or () for invoice in invoices))
         for invoice in sorted(invoices, key=lambda i: (i.overlap is None, i.date, str(i.id))):  # put back first
-            summary.update(SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice))
+            summary.update(traceability._reconcile_invoice(org_id, invoice))
         return dict(summary)
 
     def _issued(self, org_id: UUID, source: str):
@@ -287,22 +311,34 @@ class SaleOverlapService:
         )
         return {by_key[key] for (key,) in returned.union(outing)}
 
+    def _lock_lines(self, org_id: UUID, invoice: XeroInvoice) -> set[UUID] | None:
+        """Lock the invoice's sale lines without waiting. None when somebody else has one, or replaced one
+        while this locked them."""
+        lines = (
+            self.db.query(SalesFifoAllocation.id)
+            .filter(
+                SalesFifoAllocation.org_id == org_id,
+                SalesFifoAllocation.xero_invoice_id == invoice.xero_invoice_id,
+            )
+            .order_by(SalesFifoAllocation.id)
+        )
+        try:
+            with self.db.begin_nested():
+                locked = {line_id for (line_id,) in lines.with_for_update(nowait=True)}
+        except OperationalError as exc:
+            if getattr(exc.orig, "pgcode", None) == "55P03":  # lock_not_available
+                return None
+            raise
+        return locked if locked == {line_id for (line_id,) in lines} else None
+
     def _lock_stock(self, org_id: UUID, invoice: XeroInvoice) -> bool:
         """Lock the invoice's sale lines without waiting, before its stock is put back.
 
         The caller may already hold batches, and a return takes its sale line first and then the batch, so
         waiting here could deadlock. False means a return is being recorded on it right now: it isn't held,
         and once that return is saved it can't be."""
-        try:
-            with self.db.begin_nested():
-                self.db.query(SalesFifoAllocation.id).filter(
-                    SalesFifoAllocation.org_id == org_id,
-                    SalesFifoAllocation.xero_invoice_id == invoice.xero_invoice_id,
-                ).order_by(SalesFifoAllocation.id).with_for_update(nowait=True).all()
-        except OperationalError as exc:
-            if getattr(exc.orig, "pgcode", None) == "55P03":  # lock_not_available
-                return False
-            raise
+        if self._lock_lines(org_id, invoice) is None:
+            return False
         return not self._tied(org_id, [invoice])  # a return saved between the first look and the lock
 
     def _follow_totals(self, org_id: UUID, pair: SaleOverlap, x, b, found: dict | None) -> bool:

@@ -20,10 +20,12 @@ from app.features.crm.models.sales_return import SalesReturn
 from app.features.crm.models.xero_contact import XeroContact
 from app.features.crm.models.xero_credit_note import XeroCreditNote
 from app.features.crm.models.xero_invoice import XeroInvoice
+from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from app.features.crm.repositories.xero_invoice_repo import XeroInvoiceRepository
 from app.features.crm.sales_calendar import sales_today
 from app.features.crm.services import sales_returns
 from app.features.crm.services.sale_overlaps import SaleOverlapService, compare_invoices
+from app.features.crm.services.xero_sync_service import XeroSyncService
 from app.features.xero_sync.services.runner import org_lock
 from tests import test_sales_bize_invoices as invoices
 from tests.costing_helpers import user_client
@@ -31,6 +33,7 @@ from tests.factories import OrganisationFactory
 from tests.sales_xero_helpers import ScriptedXero, remote_contact, remote_invoice, remote_line, sync
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- fixture re-export
 from tests.test_sales_bize_invoices import PRODUCT, _draft, _line
+from tests.test_xero_void_return_concurrency import _until_blocked_or_done
 
 db = invoices.db
 shop = invoices.shop
@@ -436,8 +439,8 @@ def test_approving_in_biz_e_a_sale_xero_already_has(db, shop, xero):
     assert _pairs(shop)["held"]["count"] == 1
 
 
-def _return_one(db, shop, session=None):
-    allocation = db.query(SalesFifoAllocation).filter_by(org_id=shop.org_id).first()
+def _return_one(db, shop, session=None, allocation_id=None):
+    allocation_id = allocation_id or db.query(SalesFifoAllocation).filter_by(org_id=shop.org_id).first().id
     sales_returns.record_return(
         session or db,
         shop.org_id,
@@ -445,7 +448,7 @@ def _return_one(db, shop, session=None):
         condition="resaleable",
         quantity="1",
         received_on=date.today(),
-        allocation_id=allocation.id,
+        allocation_id=allocation_id,
     )
 
 
@@ -483,6 +486,97 @@ def test_approving_does_not_deadlock_with_a_return_on_the_xero_sale(db, shop, xe
         other.commit()
     assert result["resp"].status_code == 200, result["resp"].get_json()
     assert _pairs(shop)["held"]["counted_twice"] == 1
+
+
+def _lines_by_id(db, shop):
+    """The organisation's sale lines in id order, the order every writer locks them in."""
+    return db.query(SalesFifoAllocation).filter_by(org_id=shop.org_id).order_by(SalesFifoAllocation.id).all()
+
+
+def _lock_line(session, allocation_id):
+    session.query(SalesFifoAllocation.id).filter_by(id=allocation_id).with_for_update().one()
+
+
+def test_saying_two_sales_does_not_deadlock_with_a_return(db, shop, xero):
+    """The Xero sale counts all along, and its line has changed since it was matched. Deciding must not undo
+    its stock (the batch) and then wait for the sale line a return already holds."""
+    draft = _xero_first(db, shop, xero)
+    (line,) = _lines_by_id(db, shop)
+    with Session(engine) as other:
+        _lock_line(other, line.id)  # so approving can't hold the Xero sale
+        _approve(shop, draft["id"])
+    (pair,) = _pairs(shop)["items"]
+    assert pair["held"] is False and _stock(db, shop) == 19
+    xero.invoices[0].line_items[0].quantity = 2
+    row = _xero_row(db, shop.org_id, xero.invoices[0])
+    db.query(XeroInvoiceLineItem).filter_by(invoice_id=row.id).one().quantity = 2
+    db.commit()
+    result = {}
+
+    def decide():
+        with shop.app.app_context():
+            result["resp"] = _decide(shop, pair["id"], False)
+
+    worker = threading.Thread(target=decide)
+    with Session(engine) as other:
+        _lock_line(other, line.id)
+        worker.start()
+        worker.join(15)
+        assert not worker.is_alive(), "deciding waited on the return's sale line"
+        _return_one(db, shop, session=other, allocation_id=line.id)
+        other.commit()
+    assert result["resp"].status_code == 200, result["resp"].get_json()
+    assert _stock(db, shop) == 20, "nothing moved but the return"
+    sync(db, shop.org_id)
+    assert _stock(db, shop) == 21, "the next sync matches the line: 3 and 2 out, 1 back"
+
+
+@pytest.mark.parametrize("returned", [False, True])
+def test_a_sync_that_holds_one_sale_and_undoes_another_locks_them_in_order(db, shop, xero, sold, returned):
+    """One Xero sale is voided and another now matches the Biz-E sale. A credit note return across both locks
+    their sale lines in id order; the sync must too, or each waits for the other."""
+    remote = remote_contact("Corner Store")
+    xero.contacts.append(remote)
+    xero.invoices += [remote_invoice(remote, [remote_line(CODE, 1)], invoice_number=f"INV-{n}") for n in (7, 8)]
+    xero.connect(db, shop.org_id)
+    sync(db, shop.org_id)
+    keys = {i.invoice_id: i for i in xero.invoices}
+    low, high = [a for a in _lines_by_id(db, shop) if a.xero_invoice_id in keys]
+    voided, matching = keys[low.xero_invoice_id], keys[high.xero_invoice_id]
+    voided.status = "VOIDED"
+    edited = remote_invoice(remote, [remote_line(CODE, 3)])
+    edited.line_items[0].line_item_id = matching.line_items[0].line_item_id
+    for field in ("line_items", "sub_total", "total_tax", "total", "amount_due"):
+        setattr(matching, field, getattr(edited, field))
+    low_id, high_id = low.id, high.id
+    db.rollback()
+    result = {}
+
+    def run():
+        with Session(engine) as session:
+            try:
+                result["errors"] = XeroSyncService(session).full_sync(shop.org_id, triggered_by="test").errors
+            except Exception as exc:  # noqa: BLE001 - the test asserts on it
+                result["errors"] = [exc]
+
+    worker = threading.Thread(target=run)
+    with Session(engine) as other:
+        _lock_line(other, low_id)
+        worker.start()
+        _until_blocked_or_done(worker)
+        _lock_line(other, high_id)
+        if returned:
+            _return_one(db, shop, session=other, allocation_id=high_id)
+        other.commit()
+    worker.join(15)
+    assert not worker.is_alive() and not result["errors"], result
+    (pair,) = _pairs(shop)["items"]
+    if returned:  # it can't be put back whole any more, so it counts and says so
+        assert (pair["held"], pair["stock_tied"]) == (False, True)
+        assert _stock(db, shop) == 20
+    else:
+        assert pair["held"] is True and _figures(db, shop.org_id) == (SOLD, 1, SOLD)
+        assert _stock(db, shop) == 22
 
 
 def test_nothing_is_decided_while_a_sync_runs(db, shop, imported, monkeypatch):
