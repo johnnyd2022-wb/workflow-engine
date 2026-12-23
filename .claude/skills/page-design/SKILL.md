@@ -266,7 +266,8 @@ python3 scripts/skill_metrics.py record --skill page-design --run-type interacti
 
 ## Report
 
-`.agents/reports/page-design/<page>.md`:
+Save the report on the WB board, on the page's task, with the key
+`report-page-design-<page>` (how: `.claude/skills/repo-conventions/reports.md`):
 
 ```markdown
 # PAGE DESIGN — <page> — <date>

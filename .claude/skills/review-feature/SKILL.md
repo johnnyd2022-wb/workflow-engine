@@ -74,7 +74,8 @@ stage panes for Sauron to discover later.
 
 ## Step 4: Aggregate, patch, re-verify
 
-Merge all reports into `.agents/reports/<slug>/review.md`:
+Merge all reports into `.agents/reports/<slug>/review.md`. It stays a file, like `baseline.md`:
+`scripts/feature_index_sweep.py` reads both to tell which features have been reviewed.
 
 ```markdown
 # REVIEW: <slug>

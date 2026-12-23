@@ -112,7 +112,7 @@ no exceptions. Invoke it as a subagent (or, inside Herdr with a Breaker pane, vi
 ```
 Read and follow the skill at: <abs path>/.claude/skills/test-evaluator/SKILL.md
 Batch: the new/changed test files in `git diff --name-only main...HEAD -- 'tests/**'`
-Task: grade this batch for validity per the skill and write your report.
+Task: grade this batch for validity per the skill and return the full report in your final message.
 End your reply with exactly one line: VERDICT: valid | weakened | gamed | inconclusive
 ```
 
@@ -124,7 +124,11 @@ specced, which escalates.
 
 ## Step 6: Report and ship
 
-`.agents/reports/test-author/<date>.md`:
+Save the grader's report first, with the key `report-test-evaluator-<date>-<batch>`. It is
+read-only and can't save its own.
+
+Save the report on the WB board, on the run's board task, or `SKILL-REPORTS` if it has none, with the key
+`report-test-author-<date>` (how: `.claude/skills/repo-conventions/reports.md`):
 
 ```markdown
 # TEST AUTHORING — <date>
@@ -135,7 +139,7 @@ tests_added:   <file::test_name, …> | none
 tests_updated: <file::test_name — justifying behaviour change> | none
 map_rows_changed: <row — old status → new status>
 suite_result: <N passed, N skipped> (<split honest — never "all green" if any skipped>)
-evaluator_verdict: valid | weakened | gamed | inconclusive  (report: <path>)
+evaluator_verdict: valid | weakened | gamed | inconclusive  (report: <task> <key>)
 verdict: covered | gaps-open | blocked-by-evaluator
 ```
 

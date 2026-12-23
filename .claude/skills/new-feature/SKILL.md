@@ -91,7 +91,7 @@ Register the blueprint in the app factory. Then build to the spec:
 - Log state changes per the observability event convention (`<slug>.<verb_past>`); it is cheaper to emit them now than to retrofit in step 5.
 - Commit on a feature branch `feat/<slug>`. Verification agents audit the tree, not your intentions.
 
-**After the build is green, hand the diff to the Breaker.** Per `.agents/model-routing.json`, `build-review` runs on Codex (`gpt-5.6-sol`) — fresh eyes on a separate quota pool. It is **advisory**: log its findings into the round file and carry on, surfacing them in the MR description. A Codex quota exhaustion must not strand an unattended run. In tabs mode this is one command (`agent_launch.py launch build-review --base main`); in adversarial mode it is the herdr-multi-agent-collab Workflow A handoff.
+**After the build is green, hand the diff to the Breaker.** Per `.agents/model-routing.json`, `build-review` runs on Codex (`gpt-5.6-sol`) — fresh eyes on a separate quota pool. It is **advisory**: log its findings on the feature's board task (`wb log <task> build-review finding "..."`) and carry on, surfacing them in the MR description. A Codex quota exhaustion must not strand an unattended run. In tabs mode this is one command (`agent_launch.py launch build-review --base main`); in adversarial mode it is the herdr-multi-agent-collab Workflow A handoff.
 
 ## Steps 3-6: Verification
 
@@ -122,7 +122,7 @@ Note which stages *can* return `patched` at all: the routing table gives graders
 
 ## Step 7: Patch loop and circuit breaker
 
-`findings-open` from any stage comes back to you: fix (that is builder work), then re-run only the failed stage plus ci-gate. Track rounds in `.agents/reports/<slug>/rounds.md`. If the same finding survives **two full rounds**, stop, write up what was tried and your best hypotheses, and escalate to the user. Grinding a third round on the same wall burns tokens and usually means the spec or the design is wrong, which is a human decision.
+`findings-open` from any stage comes back to you: fix (that is builder work), then re-run only the failed stage plus ci-gate. Log each round on the feature's board task: `wb log <task> new-feature note "round <n>: <stage>, <finding>, <what changed>"`. If the same finding survives **two full rounds**, stop, write up what was tried and your best hypotheses, and escalate to the user. Grinding a third round on the same wall burns tokens and usually means the spec or the design is wrong, which is a human decision.
 
 **Escalation must reach the human, not wait silently.** "Escalate to the user" fails the walk-away case if there is no user in the room. When the breaker trips (or any impasse per `.agents/autonomy.md`), do both: (1) push what you have as a **`Draft:` MR** via merge-request with the impasse, the two-or-three hypotheses, and the failing stage's report linked in the description — a reviewable artifact beats a lost session; (2) fire a **`PushNotification`** summarising the block and the MR link, so the founder finds it at their leisure instead of discovering a stalled run. A notification the human reads later is not a blocking question — it's the autonomy policy's escalation channel (`.agents/autonomy.md` → Escalation, point 5).
 

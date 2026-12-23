@@ -140,7 +140,8 @@ logging layer would have hidden a real export failure later.
 
 ## Step 7: Report and ship
 
-`.agents/reports/suite-warden/<date>.md`:
+Save the report on the WB board, on the run's board task, or `SKILL-REPORTS` if it has none, with the key
+`report-suite-warden-<date>` (how: `.claude/skills/repo-conventions/reports.md`):
 
 ```markdown
 # SUITE HEALTH — <date>

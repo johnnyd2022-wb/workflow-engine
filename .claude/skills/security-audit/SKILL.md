@@ -102,7 +102,8 @@ you added under each finding's `rule_added:` line in the report (§4).
 
 ## 4. Report and patch
 
-Write `.agents/reports/<slug>/security.md`:
+For an audit of one feature, write `.agents/reports/<slug>/security.md`. It stays a file because the
+chain's later stages read it. A scheduled sweep saves to the board instead (section 6).
 
 ```markdown
 # SECURITY: <slug>
@@ -158,7 +159,7 @@ Invoke the target skill with the finding as its input:
 symptom/finding: <F-id> <file:line> <one-line description>
 evidence: <repro command, scanner rule id, or the query that leaks>
 severity: <why this matters — what an attacker gets>
-report: .agents/reports/<slug>/security.md
+report: .agents/reports/<slug>/security.md, or the sweep's `wb doc` task and key
 ```
 
 **The adversarial flow comes for free, and that's the point.** `fix-bug` and `dependency-update` both run their own verification chain, and inside Herdr with a Codex partner they route it through `herdr-multi-agent-collab` — so the Architect writes the security fix and the Breaker attacks it, in a pane that didn't write it. A security patch reviewed only by its author is the weakest link in this whole system; this is how it gets a hostile second reader without a human in the loop. Outside Herdr the same work happens via subagents. Don't re-derive which — preflight's `verification_mode` already said.
@@ -175,8 +176,10 @@ Caps and honesty, per `.agents/autonomy.md`:
 
 Suited to a weekly routine (`/schedule`). A sweep run:
 
-1. preflight → scanners → `.agents/reports/security-audit/<date>.md`
-2. diffs against the previous sweep — **new** findings are the signal; a standing count that never moves is what people stop reading
+1. preflight → scanners → a report on the WB board: task `SKILL-REPORTS`, key
+   `report-security-audit-<date>` (how: `.claude/skills/repo-conventions/reports.md`)
+2. diffs against the previous sweep (`wb doc SKILL-REPORTS` lists them; older ones are in
+   `.agents/reports/security-audit/`) — **new** findings are the signal; a standing count that never moves is what people stop reading
 3. remediates the top new finding class (one MR), logs the rest
 4. reports the standing total honestly, including what it couldn't scan
 5. records the run so the scorecard tracks this skill over time (`.agents/autonomy.md` → Measure yourself): `python scripts/skill_metrics.py record --skill security-audit --run-type scheduled --verdict <clean|patched|findings-open> --findings <n new> --ref <branch or sweep date>`

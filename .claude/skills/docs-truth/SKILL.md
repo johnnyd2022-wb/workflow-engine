@@ -104,7 +104,8 @@ the evidence and a recommendation. The human decides.
 
 ## Step 5: Report
 
-`.agents/reports/docs-truth/<date>.md`:
+Save the report on the WB board, on the run's board task, or `SKILL-REPORTS` if it has none, with the key
+`report-docs-truth-<date>` (how: `.claude/skills/repo-conventions/reports.md`):
 
 ```markdown
 # DOCS TRUTH — <date>
