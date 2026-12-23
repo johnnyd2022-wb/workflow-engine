@@ -8377,14 +8377,20 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "The request succeeded. The response body is not described yet."
+          "204": {
+            "description": "The customer can no longer see or answer the request."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         },
         "security": [
@@ -8400,7 +8406,7 @@
           "domain": "contracts",
           "mcp": false,
           "permission": "production.record",
-          "schema_status": "skeleton"
+          "schema_status": "documented"
         }
       }
     },
