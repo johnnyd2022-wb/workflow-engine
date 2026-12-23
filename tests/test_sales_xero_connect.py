@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import importlib
 from datetime import timedelta
 from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 import requests
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.db import engine
@@ -33,7 +39,8 @@ from tests import test_xero_webhook as webhooks
 from tests.costing_helpers import user_client
 from tests.sales_xero_helpers import FULL_SCOPES, ScriptedXero, remote_contact, remote_invoice, remote_line, sync
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- fixture re-export
-from tests.test_sales_overlaps import CODE, _figures, _pairs, _remote_credit, _stock
+from tests.test_sales_bize_invoices import _draft, _line
+from tests.test_sales_overlaps import CODE, _approve, _figures, _pairs, _remote_credit, _stock
 from tests.test_xero_sync_worker import drain
 
 db = overlaps.db
@@ -258,6 +265,17 @@ def test_a_sale_with_a_return_is_not_held_by_a_later_date(db, shop, first, secon
     assert shop.client.put(DATE, json={"counts_from": sales_today().isoformat()}).status_code == 200
     db.refresh(invoice)
     assert invoice.overlap is None and _stock(db, shop) == stock
+    # Nor when it was suspected to be a Biz-E sale and that one is voided.
+    shop.client.put("/api/crm/invoice-destination", json={"issue_invoices_in": "bize"})
+    draft = _draft(shop, [_line(shop, quantity="1")])
+    invoice.reference = _approve(shop, draft["id"])["invoice_number"]
+    db.commit()
+    SaleOverlapService(db).settle(shop.org_id)
+    db.commit()
+    assert _pairs(shop)["items"][0]["stock_tied"] is True
+    assert shop.client.post(f"/api/crm/invoices/{draft['id']}/void").status_code == 200
+    db.refresh(invoice)
+    assert _pairs(shop)["items"] == [] and invoice.overlap is None and _stock(db, shop) == stock
 
 
 def test_credit_notes_follow_the_date_too(db, shop, first, second, monkeypatch):
@@ -505,3 +523,30 @@ def test_a_business_on_one_xero_organisation_works_as_it_did(db, shop, first, mo
         assert _stock(db, shop) == 21
     spy.assert_not_called()
     assert _status(shop)["counts_from"] is None
+
+
+def test_the_migration_wont_go_back_while_sales_are_held_by_date(monkeypatch):
+    """Without the date they would count again, so the downgrade refuses until none are left."""
+    migration = importlib.import_module("app.core.db.migrations.versions.sales_nx_connect_001")
+    schema = "connect_" + uuid4().hex
+    with engine.connect() as connection:
+        transaction = connection.begin()
+        try:
+            connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+            connection.execute(text(f'SET LOCAL search_path TO "{schema}"'))
+            connection.execute(text("CREATE TABLE xero_tenants(id int)"))
+            for table in migration.DOCUMENTS:
+                rule = f"CONSTRAINT ck_{table}_overlap CHECK (overlap IN ('pending', 'duplicate'))"
+                connection.execute(text(f"CREATE TABLE {table}(source text, overlap text, {rule})"))
+            monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(connection)))
+            migration.upgrade()
+            for table in migration.DOCUMENTS:
+                connection.execute(text(f"INSERT INTO {table} VALUES ('xero', 'earlier')"))
+                with pytest.raises(RuntimeError, match="1 Xero document"):
+                    migration.downgrade()
+                connection.execute(text(f"DELETE FROM {table}"))
+            migration.downgrade()
+            with pytest.raises(IntegrityError), connection.begin_nested():
+                connection.execute(text("INSERT INTO xero_invoices VALUES ('xero', 'earlier')"))
+        finally:
+            transaction.rollback()

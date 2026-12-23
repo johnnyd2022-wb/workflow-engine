@@ -234,8 +234,12 @@ def test_the_view_link_of_a_biz_e_invoice_is_its_print_page(shop, xero_calls):
 
 
 def test_ac8_a_xero_invoice_pdf_is_still_fetched_from_xero_and_has_no_print_page(db, shop, monkeypatch):
-    fetched = []
-    monkeypatch.setattr(xero_api_client_module.XeroAPIClient, "__init__", lambda self, db, org_id: None)
+    fetched, pins = [], []
+    monkeypatch.setattr(
+        xero_api_client_module.XeroAPIClient,
+        "__init__",
+        lambda self, db, org_id, *, expected_tenant_id=None: pins.append(expected_tenant_id),
+    )
     monkeypatch.setattr(
         xero_api_client_module.XeroAPIClient,
         "get_invoice_pdf",
@@ -256,6 +260,7 @@ def test_ac8_a_xero_invoice_pdf_is_still_fetched_from_xero_and_has_no_print_page
     resp = shop.client.get(f"/api/crm/invoices/{xero.id}/pdf")
     assert resp.status_code == 200 and resp.data == b"%PDF-from-xero"
     assert fetched == [xero.xero_invoice_id]
+    assert pins == ["tenant-x"], "asked only of the Xero organisation the invoice came from"
     assert shop.client.get(f"/crm/invoices/{xero.id}/print").status_code == 404
 
 
