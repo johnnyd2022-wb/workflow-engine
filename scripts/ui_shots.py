@@ -87,6 +87,15 @@ SEED_KINDS = (
 )
 
 
+# `premises` switches multiple sites on, and then stock can't simply be moved out of the licensed area, which
+# other seeds (`excise`) do. So these run after the rest, whatever order they are asked for in.
+SEED_LAST = ("premises", "moves")
+
+
+def in_seed_order(kinds) -> list[str]:
+    return sorted(kinds, key=lambda kind: SEED_LAST.index(kind) + 1 if kind in SEED_LAST else 0)
+
+
 def say(*parts) -> None:
     print("ui-shots:", *parts, flush=True)
 
@@ -1801,14 +1810,24 @@ def _seed_stocktake(db, org_id, inv) -> None:
     db.commit()
 
     current = stocktake_service.start_stocktake(db, org_id, today, "scheduled", None, user.id)
-    lines = sorted(lines_of(current), key=lambda line: str(line.inventory_item_id))
+    # A bulk line this close to its tank reading counts as matching, so the lines with a difference are the
+    # ones with the least tolerance: bottles first, the biggest tank last.
+    lines = sorted(
+        lines_of(current),
+        key=lambda line: (
+            stocktake_service._tolerance(line.unit, None) * line.expected_quantity,
+            -line.expected_quantity,
+            str(line.inventory_item_id),
+        ),
+    )
     if len(lines) < 4:
         raise SystemExit("ui-shots: `stocktake` needs the `stock` seed's finished goods first")
-    stocktake_service.record_count(db, lines[0], lines[0].expected_quantity)  # matches
-    stocktake_service.record_count(db, lines[1], lines[1].expected_quantity - 6)  # six short
-    stocktake_service.record_count(db, lines[2], lines[2].expected_quantity + 2)  # two over
-    stocktake_service.record_count(db, lines[3], lines[3].expected_quantity - 1)
-    stocktake_service.resolve_line(db, org_id, lines[3], [{"reason": "investigating", "quantity": "1"}], user.id, today)
+    short, over, unsure, matching = *lines[:3], lines[-1]
+    stocktake_service.record_count(db, matching, matching.expected_quantity)
+    stocktake_service.record_count(db, short, short.expected_quantity - 6)
+    stocktake_service.record_count(db, over, over.expected_quantity + 2)
+    stocktake_service.record_count(db, unsure, unsure.expected_quantity - 1)
+    stocktake_service.resolve_line(db, org_id, unsure, [{"reason": "investigating", "quantity": "1"}], user.id, today)
     db.commit()
 
 
@@ -2119,8 +2138,10 @@ def _seed_premises(db, org_id, inv) -> None:
     storage licence over the bond store, an older licence that has ended, and a cellar door
     shop that sits outside any licensed area."""
     from app.core.db.models.organisation import Organisation
+    from app.core.db.models.process import ProcessCategory
     from app.core.db.models.site import Site
     from app.core.db.models.stock_location import StockLocation
+    from app.core.db.repositories.process_repo import ProcessRepository
     from app.features.compliant.modules.nz_alcohol import premises
 
     today = date.today()
@@ -2214,6 +2235,26 @@ def _seed_premises(db, org_id, inv) -> None:
             },
         )
         db.flush()
+    # Each product the distillery makes is a workflow output: Customs treatment is looked up by it, never by
+    # name, so without one the compliance module refuses to move the stock (`moves`).
+    outputs = {
+        name: uuid.uuid4()
+        for name in ("Navy Strength Gin 700ml", "London Dry Gin 700ml", "Barrel-aged Gin 500ml", "Gin base spirit")
+    }
+    procs = ProcessRepository(db)
+    process = procs.create_process(org_id, "House gins", category=ProcessCategory.MANUFACTURING, is_draft=False)
+    procs.add_step(
+        process_id=process.id,
+        org_id=org_id,
+        step_number=1,
+        position=1000,
+        name="Bottle and label",
+        inputs=[],
+        outputs=[
+            {"id": str(output_id), "name": name, "quantity": 100, "unit": "L" if name == "Gin base spirit" else "units"}
+            for name, output_id in outputs.items()
+        ],
+    )
     # Stock at more than one place: cases under bond at Seaview, bottles at the cellar door.
     for site, place, name, qty, unit, kind, batch, days in (
         (bond, "Bay 1", "Navy Strength Gin 700ml", "180", "units", "final_product", "NSG-2609", 700),
@@ -2235,6 +2276,7 @@ def _seed_premises(db, org_id, inv) -> None:
             expiry_date=today + timedelta(days=days) if days else None,
             location_id=places[place].id if place else None,
             site_id=site.id,
+            source_output_id=outputs.get(name),
             commit=False,
         )
     db.commit()
@@ -3378,7 +3420,7 @@ def cmd_seed(args) -> int:
         )
     )
     inv = InventoryRepository(db)
-    for kind in args.kinds:
+    for kind in in_seed_order(args.kinds):
         {
             "stock": _seed_stock,
             "lineage": _seed_lineage,

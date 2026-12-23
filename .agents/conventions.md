@@ -87,6 +87,12 @@ no repeated `UUID(...)` cast) — but this file records the pattern, it doesn't 
 call sites. Flagged to Johnny in the same pass that produced this file; a repo-wide
 rename is a judgment call for him, not something to silently do mid-feature.
 
+**No organisation, no read.** In a web request, an ORM statement on a tenant's table before the
+organisation is known raises `TenantContextMissingError` (`app/core/db/tenant_filter.py`;
+`[security] tenant_filter_mode`, `warn` in production for now). Only a lookup that finds out *whose*
+request it is may come first: wrap just that lookup in `unscoped()` and say why. Raw SQL isn't covered, nor are the few ORM
+forms listed in that module.
+
 ## 4. Request/response validation
 
 No marshmallow/DRF-style schema layer repo-wide. Where a payload is complex or

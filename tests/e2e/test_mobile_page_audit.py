@@ -18,16 +18,14 @@ from playwright.sync_api import expect
 from app.core.db import db_session
 from app.core.db.models.execution_step import ExecutionStepStatus
 from app.core.db.models.user import User, UserRole
-from app.core.db.repositories.feature_subscription_repo import FeatureSubscriptionRepository
 from app.core.db.repositories.process_repo import ProcessRepository
 from app.core.security.people import issue_invite
-from app.features.compliant.service import ComplianceService
 from app.features.contract_manufacturing.models.orders import ContractCustomer, ContractOrder
 from app.features.crm.models.xero_contact import XeroContact
 from app.features.crm.services.xero_oauth_service import XeroOAuthService
 from app.features.operational_cases.models.operational_case import OperationalCase
 from app.utils.config_loader import config
-from tests.e2e.conftest import assert_clean_page, attach_probe, login_through_ui
+from tests.e2e.conftest import assert_clean_page, attach_probe, login_through_ui, org_features
 from tests.e2e.page_load_audit import audit_current_page
 from tests.factories import ExecutionFactory, InventoryItemFactory, ProcessFactory, UserFactory
 
@@ -104,11 +102,10 @@ def mobile_audit_subscription(e2e_user):
     user = db.get(User, user_id)
     original_role = user.role
     user.role = UserRole.ADMIN
-    FeatureSubscriptionRepository(db).grant(e2e_user["org_id"], "compliant")
-    ComplianceService(db).upsert_profile(e2e_user["org_id"], {"enabled": True, "industry_module": "nz_alcohol"})
     db.commit()
     try:
-        yield
+        with org_features(e2e_user["org_id"], "compliant", profile={"enabled": True, "industry_module": "nz_alcohol"}):
+            yield
     finally:
         db = db_session()
         db.get(User, user_id).role = original_role
