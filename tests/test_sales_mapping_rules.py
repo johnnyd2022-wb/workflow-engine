@@ -18,6 +18,7 @@ from app.core.db.models.user import UserRole
 from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
 from app.features.crm.models.product_mapping import ProductMapping
+from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from app.features.crm.sales_calendar import sales_today
@@ -288,6 +289,73 @@ def test_adding_replacing_or_turning_off_rules_leaves_past_sales_on_their_batche
         .one()
     )
     assert (line.item_code, line.product_mapping_id) == ("WG700", store.mapping.id)
+
+
+@pytest.mark.parametrize("route", ["edit", "replace then edit", "replace at the new size", "turn off and replace"])
+def test_a_new_pack_size_leaves_past_sales_as_sold_and_applies_to_the_next(db, store, route):
+    """Two bottles sold one per line; the Xero code then means a case of six, whichever way that is said."""
+    gin = store.mapping.biz_e_source_output_id
+    rule = _map(store, "WG700", gin)["product_mapping"]
+    past = _xero_sale(db, store.org_id, 2, code="WG700")
+    _sync(db, store.org_id)
+    sold = _allocations(db, store.org_id)
+    assert _stock(db, store) == [D("3"), D("20")]
+
+    if route.startswith("replace"):
+        assert store.client.delete(f"{MAPPINGS}/{rule['id']}").status_code == 200
+    elif route.startswith("turn off"):
+        assert store.client.put(f"{MAPPINGS}/{rule['id']}", json={"is_active": False}).status_code == 200
+    if route == "replace then edit":
+        rule = _map(store, "WG700", gin)["product_mapping"]
+        _sync(db, store.org_id)
+    if route.endswith("edit"):
+        resp = store.client.put(f"{MAPPINGS}/{rule['id']}", json={"units_per_line": 6})
+        assert resp.status_code == 200, resp.get_json()
+    else:
+        _map(store, "WG700", gin, name="Gin by the case", units_per_line=6)
+    assert _sync(db, store.org_id) == {"already_allocated": 1}
+    assert (_allocations(db, store.org_id), _stock(db, store)) == (sold, [D("3"), D("20")])
+    assert _unmatched(store) == [], "the queue agrees nothing is wrong with it"
+
+    # A sale that never took stock is matched at the size now: a case of six.
+    _xero_sale(db, store.org_id, 1, code="WG700")
+    _sync(db, store.org_id)
+    assert _stock(db, store) == [D("0"), D("17")]
+
+    # Xero changing the past sale's quantity makes it a new sale, at the size now (as an edit does).
+    line = db.query(XeroInvoiceLineItem).join(XeroInvoice).filter(XeroInvoice.xero_invoice_id == past).one()
+    line.quantity = D("1")
+    db.commit()
+    _sync(db, store.org_id)
+    assert sum(_stock(db, store)) == D("13")
+
+
+def test_a_past_sale_with_no_recorded_size_is_held_when_its_rule_is_replaced_at_another(db, store):
+    """Sold before sizes were recorded: nothing says which size it was, so the owner is asked."""
+    gin = store.mapping.biz_e_source_output_id
+    rule = _map(store, "WG700", gin)["product_mapping"]
+    _xero_sale(db, store.org_id, 2, code="WG700")
+    _sync(db, store.org_id)
+    db.query(SalesFifoAllocation).filter(SalesFifoAllocation.org_id == store.org_id).update({"units_per_line": None})
+    db.commit()
+    store.client.delete(f"{MAPPINGS}/{rule['id']}")
+    _map(store, "WG700", gin, units_per_line=6)
+    assert _sync(db, store.org_id) == {"size_unknown": 1}
+    assert _stock(db, store) == [D("3"), D("20")]
+    (row,) = _unmatched(store)
+    assert (row["reason"], row["size_unknown"]) == ("allocation_mismatch", True)
+
+
+def test_replacing_a_rule_with_another_products_uses_that_products_size(db, store):
+    lot_id, barrel = _second_product(db, store)
+    rule = _map(store, "GIN-A", store.mapping.biz_e_source_output_id)["product_mapping"]
+    _xero_sale(db, store.org_id, 1, code="GIN-A")
+    _sync(db, store.org_id)
+    store.client.delete(f"{MAPPINGS}/{rule['id']}")
+    _map(store, "GIN-A", barrel, name="Barrel Gin", units_per_line=6)
+    _sync(db, store.org_id)
+    assert _stock(db, store) == [D("5"), D("20")]
+    assert D(str(db.get(InventoryItem, lot_id).quantity)) == D("4")
 
 
 def test_pointing_a_rule_at_another_product_still_re_matches_its_xero_sales(db, store):

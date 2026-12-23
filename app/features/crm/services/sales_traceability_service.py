@@ -257,10 +257,11 @@ class SalesTraceabilityService:
         quantity = _positive_quantity(line.quantity)
         if match is None or quantity is None or match.biz_e_source_output_id is None:
             return True
-        quantity, size = _line_units(invoice, line, quantity, match, existing)
+        same = _same_sale(existing, match, {outputs.get(a.inventory_item_id) for a in existing})
+        quantity, size = _line_units(invoice, line, quantity, match, existing, same)
         if sum((parse_stored_quantity_to_decimal(a.quantity) for a in existing), Decimal("0")) != quantity:
             # A line whose size was never recorded is held for the owner, not re-matched.
-            return _size_unknown(existing, match, quantity)
+            return _size_unknown(existing, quantity, same)
         if not _same_outputs(existing, match, {outputs.get(a.inventory_item_id) for a in existing}):
             return False
         # Same bottles, but now a sale at another size (or a size never recorded): the sale lines
@@ -362,7 +363,8 @@ class SalesTraceabilityService:
                 continue
             # Plan 1.2: a "Case of 6" line takes 6 stock units per quantity, at the size its sale
             # was matched at while Xero's quantity is unchanged (wb XERO-PACK-SIZE-RESYNC).
-            quantity, size = _line_units(invoice, line, quantity, match, existing)
+            same = self._same_sale(existing, match)
+            quantity, size = _line_units(invoice, line, quantity, match, existing, same)
             if match.biz_e_source_output_id is None:
                 # NAMEID-FIFO: a mapping that names a product but not its workflow output can't
                 # say whose stock to take. Never guess by name: the line waits in review (reason
@@ -386,7 +388,7 @@ class SalesTraceabilityService:
                 # A customer return already put some of this line back; its batches stand.
                 summary["kept_for_return"] += 1
                 continue
-            if _size_unknown(existing, match, quantity):
+            if _size_unknown(existing, quantity, same):
                 # Sold before sizes were recorded, and its bottles don't agree with the size now:
                 # nothing proves which size it sold at, so nothing moves. The matching queue lists
                 # it (allocation_mismatch, size_unknown) for the owner to choose its batches.
@@ -599,7 +601,8 @@ class SalesTraceabilityService:
         if quantity is None:
             raise ValueError("This line has no quantity")
         existing = self._line_allocations(org_id, invoice_id, line_key)
-        needed, _size = _line_units(invoice, line, quantity, match, existing)
+        same = self._same_sale(existing, match)
+        needed, _size = _line_units(invoice, line, quantity, match, existing, same)
         return invoice, line, match, needed
 
     def confirm_line(self, org_id: UUID, invoice_id: str, line_key: str) -> int:
@@ -855,6 +858,8 @@ class SalesTraceabilityService:
                 SalesFifoAllocation.xero_invoice_id,
                 SalesFifoAllocation.xero_line_key,
                 SalesFifoAllocation.quantity,
+                SalesFifoAllocation.org_id,
+                SalesFifoAllocation.inventory_item_id,
                 SalesFifoAllocation.product_mapping_id,
                 SalesFifoAllocation.units_per_line,
             )
@@ -940,7 +945,8 @@ class SalesTraceabilityService:
                     if match is None or quantity is None:
                         continue
                     sold = allocation_rows[(invoice.xero_invoice_id, line_key)]
-                    needed, _size = _line_units(invoice, line, quantity, match, sold)
+                    same = self._same_sale(sold, match)
+                    needed, _size = _line_units(invoice, line, quantity, match, sold, same)
                     if existing == needed:
                         continue
                     rows.append(
@@ -955,9 +961,7 @@ class SalesTraceabilityService:
                             "quantity": f"{needed.normalize():f}",
                             "available": f"{existing.normalize():f}",
                             "reason": "allocation_mismatch",
-                            "size_unknown": _size_unknown(
-                                allocation_rows[(invoice.xero_invoice_id, line_key)], match, needed
-                            ),
+                            "size_unknown": _size_unknown(sold, needed, same),
                         }
                     )
                     if len(rows) >= limit:
@@ -988,11 +992,11 @@ class SalesTraceabilityService:
                 available = Decimal("0")
                 if match is not None and match.biz_e_source_output_id is None:
                     product_name = match.biz_e_product_name
-                    needed, _size = _line_units(invoice, line, quantity, match, [])
+                    needed, _size = _line_units(invoice, line, quantity, match, [], False)
                     reason = "needs_product"
                 elif match is not None:
                     product_name = match.biz_e_product_name
-                    needed, _size = _line_units(invoice, line, quantity, match, [])
+                    needed, _size = _line_units(invoice, line, quantity, match, [], False)
                     stock_key = match.biz_e_source_output_id
                     if stock_key not in stock_cache:
                         available = Decimal("0")
@@ -1076,7 +1080,8 @@ class SalesTraceabilityService:
         """The matching-queue fields for a line the sync holds because of its returns, or None."""
         if not existing or match is None or quantity is None or match.biz_e_source_output_id is None:
             return None
-        needed, _size = _line_units(invoice, line, quantity, match, existing)
+        same = self._same_sale(existing, match)
+        needed, _size = _line_units(invoice, line, quantity, match, existing, same)
         if self._matches_existing(existing, match, needed):
             return None
         kind = self._return_conflict(existing, match, needed, strategy, returned)
@@ -1156,7 +1161,7 @@ class SalesTraceabilityService:
                         "description": line.description,
                         "product_name": match.biz_e_product_name,
                         **_product_ref(match),
-                        "quantity": f"{_line_units(inv, line, quantity, match, [])[0].normalize():f}",
+                        "quantity": f"{_line_units(inv, line, quantity, match, [], False)[0].normalize():f}",
                     }
                 )
                 if len(out) >= limit:
@@ -1215,6 +1220,12 @@ class SalesTraceabilityService:
             return False
         if sum((parse_stored_quantity_to_decimal(row.quantity) for row in existing), Decimal("0")) != quantity:
             return False
+        return self._same_product(existing, mapping)
+
+    def _same_sale(self, existing, mapping: ProductMapping) -> bool:
+        """``_same_sale`` below, reading the lots only when these sale lines name another mapping."""
+        if all(a.product_mapping_id == mapping.id for a in existing):
+            return True
         return self._same_product(existing, mapping)
 
     def _same_product(self, existing: list[SalesFifoAllocation], mapping: ProductMapping) -> bool:
@@ -1461,8 +1472,14 @@ def _same_outputs(existing, mapping: ProductMapping, outputs: set) -> bool:
     return outputs <= {mapping.biz_e_source_output_id, None}
 
 
+def _same_sale(existing, mapping: ProductMapping, outputs: set) -> bool:
+    """These sale lines were matched by this mapping, or by another one for the same product: replacing
+    a mapping is no more a new sale than editing it, so the size they were sold at still holds."""
+    return all(a.product_mapping_id == mapping.id for a in existing) or _same_outputs(existing, mapping, outputs)
+
+
 def _line_units(
-    invoice: XeroInvoice, line: XeroInvoiceLineItem, quantity: Decimal, match: ProductMapping, existing
+    invoice: XeroInvoice, line: XeroInvoiceLineItem, quantity: Decimal, match: ProductMapping, existing, same: bool
 ) -> tuple[Decimal, int]:
     """Stock units ``line`` takes, and the pack size that makes them.
 
@@ -1472,7 +1489,7 @@ def _line_units(
     if invoice.source == "bize" and line.units_per_line is not None:
         size = int(line.units_per_line)
         return quantity * size, size
-    return _sold_units(quantity, match, existing)
+    return _sold_units(quantity, match, existing, same)
 
 
 def _kept(existing, returned: dict) -> Decimal:
@@ -1483,19 +1500,19 @@ def _kept(existing, returned: dict) -> Decimal:
     )
 
 
-def _sold_units(quantity: Decimal, match: ProductMapping, existing) -> tuple[Decimal, int]:
+def _sold_units(quantity: Decimal, match: ProductMapping, existing, same: bool) -> tuple[Decimal, int]:
     """Stock units a line of ``quantity`` takes, and the pack size that makes them.
 
-    A line already matched under this mapping keeps the size its sale lines recorded while Xero's
+    A line already matched under this mapping, or one it replaced (``same``: ``_same_sale``), keeps the size its sale lines recorded while Xero's
     quantity for it is unchanged (their units are still quantity x that size): a re-sync after the
     mapping's pack size is edited leaves a past sale on the batches it took (wb
     XERO-PACK-SIZE-RESYNC). Any other line, including one whose quantity changed in Xero, is
-    matched afresh at the mapping's size now. ``existing`` rows need ``quantity``,
-    ``product_mapping_id`` and ``units_per_line``.
+    matched afresh at the mapping's size now. ``existing`` rows need ``quantity`` and
+    ``units_per_line``.
     """
     size = int(getattr(match, "units_per_line", None) or 1)
     recorded = {getattr(a, "units_per_line", None) for a in existing}
-    if existing and len(recorded) == 1 and all(a.product_mapping_id == match.id for a in existing):
+    if existing and len(recorded) == 1 and same:
         (was,) = recorded
         if was is not None and was != size:
             sold = sum((parse_stored_quantity_to_decimal(a.quantity) for a in existing), Decimal("0"))
@@ -1512,13 +1529,13 @@ def _needs_size(existing, size: int) -> bool:
     )
 
 
-def _size_unknown(existing, match: ProductMapping, needed: Decimal) -> bool:
-    """A line matched under this mapping before sizes were recorded (none of its sale lines has one)
+def _size_unknown(existing, needed: Decimal, same: bool) -> bool:
+    """A line of the ``same`` sale matched before sizes were recorded (none of its sale lines has one)
     whose bottles don't agree with ``needed`` at the size now. The pack size may have been edited
     since it was matched, so re-matching it could put back bottles the customer holds: it is held
     for the owner instead (Codex on !874)."""
     rows = [a for a in existing if getattr(a, "tasting_allocation_id", None) is None]
-    if not rows or any(a.product_mapping_id != match.id or a.units_per_line is not None for a in rows):
+    if not rows or not same or any(a.units_per_line is not None for a in rows):
         return False
     return sum((parse_stored_quantity_to_decimal(a.quantity) for a in rows), Decimal("0")) != needed
 
