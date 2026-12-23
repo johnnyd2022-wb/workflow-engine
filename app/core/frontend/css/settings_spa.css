@@ -105,3 +105,9 @@
   body.settings-page #page-content .settings-card .btn.btn-primary,
   body.settings-page #page-content .settings-card .btn.btn-secondary { width: 100%; box-sizing: border-box; }
 }
+
+/* Google as the second step (google_account_settings.html). */
+.settings-page .settings-google-trust, .settings-page .settings-google-trust form { display: grid; justify-items: start; gap: 16px; }
+.settings-page .settings-google-trust > * { margin: 0; }
+.settings-page .settings-google-trust__check { display: flex; align-items: flex-start; gap: 10px; }
+.settings-page .settings-google-trust__check input { flex: none; margin-top: 4px; }
