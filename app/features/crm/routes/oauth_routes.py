@@ -13,7 +13,7 @@ from pydantic import StringConstraints
 from app.core.db import db_session
 from app.core.security.permissions import requires_auth
 from app.core.utils.emit_event import emit_event
-from app.features.crm.services import xero_switch
+from app.features.crm.services import xero_setup, xero_switch
 from app.features.crm.services.sale_overlaps import OverlapError, SaleOverlapService
 from app.features.crm.services.xero_oauth_service import XeroOAuthService
 from app.features.phone_app.hand_back import mark_state
@@ -305,7 +305,36 @@ def _finish_connection(org_id: UUID, service: XeroOAuthService, connection: dict
     if enqueue_sync_quietly(service.db, org_id, "full", triggered_by="oauth_connect") is not None:
         service.db.commit()
 
+    if xero_setup.setup_open(service.db, org_id):
+        return redirect("/crm/xero/setup")
     return redirect("/crm/customers?xero_connected=1")
+
+
+@oauth_bp.route("/crm/xero/setup", methods=["GET"])
+@requires_auth
+def xero_setup_page():
+    """The steps after connecting Xero. It can be left at any point and opened again."""
+    return render_template("crm/xero_setup.html", active_page="crm")
+
+
+@oauth_bp.route("/api/crm/xero/setup", methods=["GET"])
+@requires_auth
+def xero_setup_state():
+    """Where setting up Xero has got to: the import, what needs a person, and where new invoices go."""
+    return jsonify(xero_setup.setup_state(db_session(), g.current_org_id)), 200
+
+
+@oauth_bp.route("/api/crm/xero/setup/finish", methods=["POST"])
+@requires_auth
+def xero_setup_finish():
+    """Finish setting up Xero. Whatever is still undecided stays held, and can be reviewed later."""
+    db = db_session()
+    try:
+        xero_setup.finish(db, g.current_org_id, actor_id=UUID(g.user_id) if g.user_id else None)
+    except xero_setup.SetupError as exc:
+        db.rollback()
+        return jsonify({"error": exc.message, "code": exc.code}), 409
+    return jsonify({"finished": True}), 200
 
 
 @oauth_bp.route("/api/crm/xero/status", methods=["GET"])

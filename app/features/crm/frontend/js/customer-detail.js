@@ -658,6 +658,7 @@ function crmCustomerDetail(contactId) {
 
     invoiceNumber(inv) { return inv.invoice_number || 'Draft'; },
     invoiceStatus(inv) { return invoiceStatusWords(inv, invoiceToday()); },
+    notCounted(inv) { return notCountedWords(inv); },
 
     // A Biz-E invoice was saved, approved, paid, voided or deleted: the list and the figures above follow.
     async afterInvoiceChange() {

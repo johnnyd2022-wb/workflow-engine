@@ -376,6 +376,14 @@ unmapped in stock matching, manual assignment and every report, whatever its des
   notes dated before it are held (`overlap = 'earlier'`), and the pages with a total say so. Purchases for
   costing start from the same date. Going back to an organisation keeps the date it had, or none. A first
   connection never has a date, so every sale counts, as before. An outage isn't a disconnection (R3).
+- **R8** After connecting (`app/features/crm/services/xero_setup.py`, page `/crm/xero/setup`). A new Xero
+  organisation opens the setup page: how the import is going, which customers may be in both, how many sales are
+  held, which sales match no product, and where new invoices go. Every step is read from the records it is about,
+  so the page can be left and somebody else can carry on. Finishing needs the import to have worked once and the
+  destination to have been answered; nothing else. What is left stays held, so it can't count twice, and stays
+  under Sales. `xero_tenants.setup_finished_at` says it is done, per Xero organisation: reconnecting a finished
+  one goes straight back to Sales, moving to another opens setup again, and connections from before this count as
+  finished. Until then Sales and Integrations link back to it.
 
 ### Routes (all under the `crm` blueprint, `idempotent_write` on every POST/PATCH)
 | Route | Permission |

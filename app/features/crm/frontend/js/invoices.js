@@ -72,9 +72,10 @@ function crmInvoices() {
     number(inv) { return inv.invoice_number || 'Draft'; },
     statusWords(inv) { return invoiceStatusWords(inv, invoiceToday()); },
     statusClass(inv) { return invoiceStatusClass(inv, invoiceToday()); },
+    notCounted(inv) { return notCountedWords(inv); },
     money(value, code) { return invoiceMoney(value, code); },
     date(value) { return invoiceDate(value); },
-    rowLabel(inv) { return `Open ${inv.invoice_number || 'draft'} for ${inv.contact_name || 'no customer'}`; },
+    rowLabel(inv) { return `Open ${inv.invoice_number || 'draft'} for ${inv.contact_name || 'no customer'}${inv.overlap ? `. ${notCountedWords(inv)}` : ''}`; },
 
     open(id) { window.dispatchEvent(new CustomEvent('crm-invoice-open', { detail: { id } })); },
     newInvoice() { window.dispatchEvent(new CustomEvent('crm-invoice-new', { detail: { customer: null } })); },
