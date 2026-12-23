@@ -29,8 +29,10 @@ Design decisions worth not re-deriving (spec D1-D5):
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import copy
+import hashlib
 import os
 import re
 import socket
@@ -220,6 +222,28 @@ def app_url(e2e_preconditions) -> str:
     finally:
         server.shutdown()
         thread.join(timeout=5)
+
+
+def trust_test_certificate() -> str:
+    """The Chromium flag that accepts the test server's own certificate.
+
+    ``ignore_https_errors`` isn't enough. Under it, every new connection still reports a certificate
+    error and the request starts again on another one. A busy page can run out of restarts (32), and
+    then one stylesheet or API call fails with ERR_TOO_MANY_RETRIES without reaching the server.
+    """
+    from cryptography import x509
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    key = x509.load_pem_x509_certificate(CERT_FILE.read_bytes()).public_key()
+    digest = hashlib.sha256(key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)).digest()
+    return f"--ignore-certificate-errors-spki-list={base64.b64encode(digest).decode()}"
+
+
+@pytest.fixture(scope="session")
+def browser_type_launch_args(browser_type_launch_args, browser_name):
+    if browser_name != "chromium" or not CERT_FILE.exists():
+        return browser_type_launch_args
+    return {**browser_type_launch_args, "args": [*browser_type_launch_args.get("args", []), trust_test_certificate()]}
 
 
 @pytest.fixture(scope="session")

@@ -3568,13 +3568,15 @@ def cmd_shoot(args) -> int:
 
     from playwright.sync_api import sync_playwright
 
+    from tests.e2e.conftest import trust_test_certificate
+
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     server, url = _boot()
     failed, errors = [], []
     try:
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch()
+            browser = playwright.chromium.launch(args=[trust_test_certificate()])
             context = browser.new_context(base_url=url, ignore_https_errors=True, locale="en-NZ", viewport=DESKTOP)
             page = context.new_page()
             page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)

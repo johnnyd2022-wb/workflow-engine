@@ -18,6 +18,7 @@ from __future__ import annotations
 from sqlalchemy import and_, column, exists, false, func, literal, or_, select, table, true
 from sqlalchemy.dialects.postgresql import JSONB
 
+from app.core.security.tenant_scope import unscoped
 from app.core.utils.time import utc_now
 from app.features.hub import FEATURE_KEY
 from app.features.hub.models import HubBusinessProfile, HubMember, HubOrgSettings
@@ -91,12 +92,14 @@ def live_org_ids(db, org_ids) -> set:
     ids = {i for i in org_ids if i is not None}
     if not ids:
         return set()
-    return {
-        row
-        for (row,) in db.query(HubBusinessProfile.org_id).filter(
-            HubBusinessProfile.org_id.in_(ids), business_live_clause()
-        )
-    }
+    # A public story is read by people with no organisation, and it is about someone else's.
+    with unscoped():
+        return {
+            row
+            for (row,) in db.query(HubBusinessProfile.org_id).filter(
+                HubBusinessProfile.org_id.in_(ids), business_live_clause()
+            )
+        }
 
 
 def live_business_orgs_select():

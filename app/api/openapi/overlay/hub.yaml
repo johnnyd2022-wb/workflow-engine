@@ -1037,6 +1037,7 @@ schemas:
       regular_price: *id005
       availability: *id005
       image_url: {type: string}
+      stock_rule: {type: object, additionalProperties: false, required: [id, description], properties: {id: {type: string, enum: [recorded, on_hand, usable, sellable]}, description: {type: string}}, description: "Which stock rule the figure was counted by, and what it counts."}
       product_output_id: {type: string, format: uuid, description: "Only for an authorised publisher editing their own offer."}
       stock_visibility: {type: string, enum: [status, hidden, exact]}
       empty_action: {type: string, enum: [sold_out, pause]}

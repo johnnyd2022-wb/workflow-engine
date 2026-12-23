@@ -10,6 +10,8 @@ oldest first.
 
 ```
 .gitlab-ci.yml (parent)                         ci/pipeline.yml (child: every CI job)
+  main_green  seconds, no queue: stops a merge request while main is red
+  ci_mr_repair  … group ci-mr-repair       ──►    the same as ci_mr, for the MR that repairs main (docs/main-repair.md)
   ci_mr    trigger, resource_group ci-mr   ──►    ruff, relevant_tests, mr_e2e, semgrep-sast, …
   ci_main  trigger, resource_group ci-main ──►    affected_tests, …, docker_build_publish, deploy_test, …
   ci_main_tests  … group ci-main-tests     ──►    unit_tests, after ci_main (docs/main-fast-lane.md)
@@ -122,7 +124,7 @@ its own. So in `ci/pipeline.yml`:
 | `$CI_COMMIT_BEFORE_SHA` | `$BIZE_COMMIT_BEFORE_SHA` |
 | `changes: [paths]` | `changes: {compare_to: $CI_MERGE_REQUEST_DIFF_BASE_SHA, paths: [...]}`. Without `compare_to`, `changes` is always true in a child |
 
-Never give a child job the `ci-mr`, `ci-main` or `ci-main-tests` resource group: under `oldest_first` it would
+Never give a child job the `ci-mr`, `ci-mr-repair`, `ci-main` or `ci-main-tests` resource group: under `oldest_first` it would
 wait on its own parent forever. Terraform stays in the parent because its rules read
 `CI_PIPELINE_SOURCE`.
 
@@ -133,6 +135,7 @@ used them:
 
 ```bash
 glab api -X PUT "projects/76311154/resource_groups/ci-mr"   -f process_mode=oldest_first
+glab api -X PUT "projects/76311154/resource_groups/ci-mr-repair" -f process_mode=oldest_first
 glab api -X PUT "projects/76311154/resource_groups/ci-main" -f process_mode=oldest_first
 glab api -X PUT "projects/76311154/resource_groups/ci-main-tests" -f process_mode=oldest_first
 glab api "projects/76311154/resource_groups" | python3 -m json.tool   # check: all oldest_first

@@ -127,7 +127,7 @@ def _request_fast(monkeypatch):
 
 def test_fast_docs_have_no_runtime_requirements(monkeypatch):
     _request_fast(monkeypatch)
-    plan = selector.fast_plan(["docs/go-live-checklist.md"], "base", "head")
+    plan = selector.fast_plan(["docs/production-deploy.md"], "base", "head")
     assert plan["mode"] == "fast"
     assert plan["tests"] == []
     assert not any(plan[key] for key in plan if key.startswith("needs_"))

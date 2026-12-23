@@ -12,7 +12,7 @@ from html import escape
 from io import BytesIO
 from typing import Any
 
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.pagesizes import A4
@@ -330,12 +330,31 @@ def _core_evidence(story: list[Any], row: dict[str, Any], styles: dict[str, Para
         _paragraph(story, f"{item.get('title') or 'Operational evidence'} — {item.get('detail') or ''}", styles["body"])
 
 
+def _leaves(node: Any) -> int:
+    """How many pages a PDF's page tree lists, readable or not."""
+    node = node.get_object() if node is not None else None
+    if not isinstance(node, dict) or "/Kids" not in node:
+        return 1
+    return sum(_leaves(kid) for kid in node["/Kids"])
+
+
+def _reads_whole(content: bytes) -> bool:
+    """Every page of this PDF can go into the pack. pypdf drops a page it can't make sense of without
+    saying so, and can fail after adding some, so it is tried on a scratch document first."""
+    reader = PdfReader(BytesIO(content))
+    scratch = PdfWriter()
+    scratch.append(reader)
+    return 0 < len(scratch.pages) == _leaves(reader.trailer["/Root"]["/Pages"])
+
+
 def _image_story(evidence: dict[str, Any], styles: dict[str, ParagraphStyle]) -> tuple[list[Any], bool]:
     story: list[Any] = [Paragraph("Uploaded evidence", styles["label"])]
     _paragraph(story, f"{evidence['file_name']} · {evidence['mime_type']}", styles["body"])
     try:
         image = Image(BytesIO(evidence["content"]))
         image._restrictSize(170 * mm, 190 * mm)
+        # Only drawing reads the whole image, and a damaged one must not stop the pack: draw it once here.
+        _segment_with_footer([image])
         story.extend([Spacer(1, 3 * mm), image])
         return story, True
     except Exception:
@@ -498,15 +517,18 @@ def build_np3_evidence_register_pdf(
             )
             if mime_type == "application/pdf":
                 try:
+                    whole = _reads_whole(content)
+                except Exception:
+                    whole = False
+                if whole:
                     writer.append(BytesIO(content))
                     continue
-                except Exception:
-                    _append_document(
-                        writer,
-                        _attachment_cover(
-                            evidence, styles, "The PDF could not be rendered. Its original file is embedded below."
-                        ),
-                    )
+                _append_document(
+                    writer,
+                    _attachment_cover(
+                        evidence, styles, "The PDF could not be rendered. Its original file is embedded below."
+                    ),
+                )
             writer.add_attachment(evidence["file_name"], content)
     if story:
         _append_document(writer, story)

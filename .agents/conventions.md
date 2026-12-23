@@ -120,6 +120,11 @@ publishing, HTTP callbacks, or fire-and-forget async work** — side effects bel
 commit or in an out-of-band worker. This is enforced by review, not by a lint rule; treat
 it as load-bearing.
 
+**How much stock there is.** Don't write a new stock filter. Ask
+`app/core/services/stock_availability.py` for `recorded`, `on_hand`, `usable` or `sellable`, and send
+`describe(rule)` as `stock_rule` with the figure. Planning and Hub use it; stock value, stocktake and sales
+matching still have their own filters.
+
 ## 6. Testing — flat files on shared fixtures (older files still carry their own)
 
 Actual layout is `tests/test_<thing>.py`, flat — **not** `tests/unit/<slug>/` +
