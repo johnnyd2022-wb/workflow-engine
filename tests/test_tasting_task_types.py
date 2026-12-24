@@ -15,7 +15,7 @@ from tests.test_tastings import world as base_world
 
 @pytest.fixture
 def world(db):
-    return base_world.__wrapped__(db)
+    yield from base_world.__wrapped__(db)
 
 
 @pytest.fixture
