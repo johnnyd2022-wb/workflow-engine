@@ -5,9 +5,11 @@
   window.bize.onPage('[data-settings-root]', function (root) {
     const groups = Array.from(root.querySelectorAll('[data-settings-group]'));
     const links = Array.from(root.querySelectorAll('[data-settings-link]'));
-    let active = 'account';
+    // Staff limited to some sites have the security category alone.
+    const first = groups.some(item => item.dataset.settingsGroup === 'account') ? 'account' : groups[0].dataset.settingsGroup;
+    let active = first;
     function select(group) {
-      active = groups.some(item => item.dataset.settingsGroup === group) ? group : 'account';
+      active = groups.some(item => item.dataset.settingsGroup === group) ? group : first;
       groups.forEach(item => { item.hidden = item.dataset.settingsGroup !== active; });
       links.forEach(link => {
         if (link.dataset.settingsLink === active) link.setAttribute('aria-current', 'page');
@@ -24,7 +26,7 @@
       window.history.pushState(window.history.state, '', url);
     }
     function fromHash() {
-      const group = window.location.hash.replace('#settings-', '') || 'account';
+      const group = window.location.hash.replace('#settings-', '') || first;
       if (groups.some(item => item.dataset.settingsGroup === group)) select(group);
     }
     root.addEventListener('click', click);

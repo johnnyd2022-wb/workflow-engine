@@ -11,7 +11,7 @@ from urllib.parse import urlencode
 from flask import g, has_request_context, request
 
 from app.core.security.access_policy import has_permission
-from app.core.security.staff_site_scope import STOCK_PAGE, selected_scope
+from app.core.security.staff_site_scope import ACCOUNT_PAGE, STOCK_PAGE, selected_scope
 from app.ui.page_registry import PAGES, SECTION_LABELS, SECTION_TABS, WORKSPACE_TAB_GROUPS, Tab
 
 _BY_PATH = {page.path: page for page in PAGES}
@@ -200,8 +200,8 @@ def _hidden(tab: Tab, conditions: dict[str, bool]) -> bool:
 def section_tabs(section: str | None, user) -> list[Tab]:
     """At most four permitted primary destinations, with role-aware fallbacks."""
     available = {tab.key: tab for tab in SECTION_TABS.get(section or "", ()) if _permitted(tab, user)}
-    if selected_scope() is not None:  # limited to some sites: the stock page is all they can open
-        return [tab for tab in available.values() if tab.path == STOCK_PAGE]
+    if selected_scope() is not None:  # limited to some sites: their stock and their own account
+        return [tab for tab in available.values() if tab.path in (STOCK_PAGE, ACCOUNT_PAGE)]
     groups = WORKSPACE_TAB_GROUPS.get(section or "")
     if groups is None:
         return list(available.values())

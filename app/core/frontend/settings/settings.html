@@ -21,6 +21,7 @@
   <link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='settings-design.css') }}">
   <div class="max-content workspace-overview settings-overview" data-settings-root>
 
+    {% if not limited_to_sites %}
     <!-- Long-session warning: security nudge when timeout > 24h and 2FA disabled; not an enforcement mechanism -->
     <div id="long-session-banner" class="long-session-banner" role="alert" aria-live="polite" style="display: none;">
       <div class="long-session-banner-content">
@@ -31,7 +32,11 @@
         </div>
       </div>
     </div>
+    {% endif %}
+    {# Someone limited to some sites has their own password, two-factor and passkeys here, and nothing else. Each
+       request the page makes is opened by name in staff_site_endpoint_registry.py; hiding a card opens or shuts nothing. #}
     <div class="settings-layout">
+      {% if not limited_to_sites %}
       <nav class="settings-nav" aria-label="Account sections">
         <a href="#settings-account" data-settings-link="account" aria-current="page">Profile</a>
         <a href="#settings-security" data-settings-link="security">Security and sign-in</a>
@@ -40,7 +45,9 @@
         {% if can('settings.manage') %}<a href="#settings-records" data-settings-link="records">Your records</a>{% endif %}
         {% if can('settings.manage') %}<a href="#settings-close" data-settings-link="close">Close account</a>{% endif %}
       </nav>
+      {% endif %}
       <div class="settings-groups">
+        {% if not limited_to_sites %}
         <section class="settings-group" id="settings-account" data-settings-group="account">
           <div class="settings-group-heading" role="heading" aria-level="2"><span>My account</span><small>Profile and contact details</small></div>
           <div class="settings-group-content">
@@ -122,8 +129,9 @@
           </div>
         </section>
 
+        {% endif %}
         <section class="settings-group" id="settings-security" data-settings-group="security">
-          <div class="settings-group-heading" role="heading" aria-level="2"><span>Security and sign-in</span><small>Password, passkeys, two-factor authentication and sessions</small></div>
+          <div class="settings-group-heading" role="heading" aria-level="2"><span>Security and sign-in</span><small>Password, passkeys, two-factor authentication{% if not limited_to_sites %} and sessions{% endif %}</small></div>
           <div class="settings-group-content">
           <section class="workspace-card settings-card">
             <div class="card-header">
@@ -200,6 +208,7 @@
             </div>
           </section>
 
+          {% if not limited_to_sites %}
           <section class="workspace-card settings-card">
             <div class="card-header">
               <h2 class="card-title">Session settings</h2>
@@ -225,9 +234,22 @@
           </section>
 
           {% include 'google_account_settings.html' %}
+          {% else %}
+          {# The sidebar's own button isn't on a phone, where this page is the only place they can sign out. #}
+          <section class="workspace-card settings-card">
+            <div class="card-header">
+              <h2 class="card-title">Sign out</h2>
+            </div>
+            <div class="card-content">
+              <p class="settings-records-copy">Finish on this device. If you share it, sign out when you’re done.</p>
+              <button type="button" class="workspace-button" data-account-sign-out data-action="handleAccountInfoLogout" data-action-fallback-href="/">Sign out</button>
+            </div>
+          </section>
+          {% endif %}
           </div>
         </section>
 
+        {% if not limited_to_sites %}
         <section class="settings-group" id="settings-preferences" data-settings-group="preferences">
           <div class="settings-group-heading" role="heading" aria-level="2"><span>Preferences</span><small>How the app looks on this device</small></div>
           <div class="settings-group-content">
@@ -252,6 +274,7 @@
           </div>
         </section>
 
+        {% endif %}
         {% if can('settings.manage') %}{% include "billing/section.html" %}{% endif %}
         {% if can('settings.manage') %}
         {# GL-P10: one download of everything the business holds, for admins only. #}

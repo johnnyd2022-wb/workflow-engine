@@ -79,7 +79,7 @@ def test_the_page_is_their_site_and_nothing_they_cannot_open(limited, sales_page
     expect(page.locator("#inv-filter-process")).to_be_hidden()
     page.wait_for_load_state("networkidle")
     links = page.eval_on_selector_all("a[href^='/']", "els => els.map(e => e.getAttribute('href'))")
-    assert set(links) <= {"/core", "/core/inventory/view"}, links
+    assert set(links) <= {"/core", "/core/inventory/view", "/core/settings"}, links
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     _shot(page, f"list-{size}")
     page.locator(ROWS).first.click()

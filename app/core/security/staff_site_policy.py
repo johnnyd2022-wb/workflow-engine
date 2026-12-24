@@ -11,7 +11,7 @@ from app.core.db import db_session
 from app.core.security.access_policy import has_permission
 from app.core.security.staff_site_endpoint_registry import ENDPOINT_COVERAGE
 from app.core.security.staff_site_roles import SELECTED_SITE_ROLES_ACTIVE
-from app.core.security.staff_site_scope import STOCK_PAGE, load_staff_site_scope, selected_scope
+from app.core.security.staff_site_scope import ACCOUNT_PAGE, STOCK_PAGE, load_staff_site_scope, selected_scope
 
 # Authentication and immutable assets only. The ordinary RBAC PUBLIC classification
 # includes /auth/me and broad serve_* handlers; it is not a site-data safety contract.
@@ -70,9 +70,10 @@ def setup_staff_site_policy(app):
                 return None
             # A page the browser is opening names text/html; a script, picture or API call doesn't.
             is_page = "text/html" in request.headers.get("Accept", "") and not request.path.startswith("/api/")
-            if method == "GET" and is_page and has_permission(user, "inventory.view"):
-                # Home and every other page: the one page this role has. Never a loop, as they may open it.
-                return redirect(STOCK_PAGE)
+            if method == "GET" and is_page:
+                # Home and every other page: their stock, or their own account if the role can't see stock.
+                # Never a loop, as they may open it.
+                return redirect(STOCK_PAGE if has_permission(user, "inventory.view") else ACCOUNT_PAGE)
         return jsonify(
             {
                 "error": "Access with this site's role is not available. Ask an admin to use an all-sites role.",

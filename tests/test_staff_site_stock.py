@@ -1,4 +1,6 @@
-"""What someone limited to some sites can see and do (S2S-SITES-STAFF): the stock at their own sites, nothing else.
+"""What someone limited to some sites can see and do (S2S-SITES-STAFF): the stock at their own sites.
+
+Their own sign-in settings are in test_staff_site_account.py.
 
 ``SELECTED_SITE_ROLES_ACTIVE`` stays off in the code; these tests turn it on to prove what it would open."""
 
@@ -20,6 +22,7 @@ from tests.test_custom_roles import _login, org  # noqa: F401
 from tests.test_staff_site_roles import _person, _role, _sites
 
 PAGE = {"Accept": "text/html"}
+OWN_SIGN_IN = ("auth.", "passkeys.", "core.settings")
 
 
 @pytest.fixture
@@ -141,14 +144,14 @@ def test_the_site_picker_names_only_their_sites(two_sites, flask_app, switched_o
 def test_every_page_leads_to_their_stock_and_the_page_offers_nothing_else(two_sites, flask_app, switched_on):
     _o, admin, shed, bond, _mine, _theirs = two_sites
     staff, _, _ = _staff(flask_app, admin, shed)
-    for path in ("/core/dashboard", "/core", "/core/people", "/core/settings"):
+    for path in ("/core/dashboard", "/core", "/core/people", "/core/integrations"):
         assert staff.get(path, headers=PAGE).location == "/core/inventory/view", path
     # Anything that isn't a page being opened is refused, not answered with a page.
     assert staff.get("/core/people", headers={"Accept": "*/*"}).status_code == 403
     assert staff.get("/api/core/executions", headers=PAGE).status_code == 403
     page = staff.get("/core/inventory/view", headers=PAGE).get_data(as_text=True)
     assert "What is on hand at your sites." in page and bond.name not in page
-    for path in ("/core/inventory/live", "/core/notifications", "/core/settings", "/core/dashboard"):
+    for path in ("/core/inventory/live", "/core/notifications", "/core/dashboard"):
         assert f'href="{path}"' not in page, path
         assert f'href="{path}"' in admin.get("/core/inventory/view", headers=PAGE).get_data(as_text=True), path
     assert 'data-can-adjust="false"' in page and "live-sync.js" not in page
@@ -177,10 +180,12 @@ def test_the_role_can_only_look_whatever_else_it_grants(two_sites, db, flask_app
     assert db.get(InventoryItem, mine.id).quantity == before
 
 
-def test_a_role_without_stock_gets_a_plain_refusal_not_a_loop(two_sites, flask_app, switched_on):
+def test_a_role_without_stock_has_its_account_page_and_no_stock(two_sites, flask_app, switched_on):
     _o, admin, shed, _bond, _mine, _theirs = two_sites
     staff, _, _ = _staff(flask_app, admin, shed, base_role="sales", permissions=["sales.view"])
-    assert staff.get("/core/dashboard", headers=PAGE).status_code == 403
+    for path in ("/core/dashboard", "/core/inventory/view", "/core/people"):
+        followed = staff.get(path, headers=PAGE, follow_redirects=True)  # raises on a loop
+        assert followed.status_code == 200 and followed.request.path == "/core/settings", path
     assert staff.get("/api/core/inventory").status_code == 403
 
 
@@ -194,7 +199,8 @@ def test_with_the_gate_off_even_a_role_set_in_the_database_opens_nothing(two_sit
     db.commit()
     staff = _login(flask_app, email)
     for path, value in ENDPOINT_COVERAGE.items():
-        if value == "scoped":
+        # What test_staff_site_account.py opens is tried there, with the methods and bodies it takes.
+        if value == "scoped" and (path[0] == "auth.get_current_user" or not path[0].startswith(OWN_SIGN_IN)):
             url = {
                 "auth.get_current_user": "/auth/me",
                 "core.inventory_view": "/core/inventory/view",

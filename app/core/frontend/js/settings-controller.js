@@ -479,8 +479,8 @@
 
     window.loadSettings = loadSettings;
     window.saveSettings = saveSettings;
-    // Load settings on page load
-    loadSettings();
+    // Load settings on page load. Staff limited to some sites have no profile or session cards.
+    if (document.getElementById('settings-org-name')) loadSettings();
 
     // Load 2FA status on page load
     async function load2FAStatus() {
@@ -1437,7 +1437,7 @@
       });
     }
 
-    loadSessionTimeout();
+    if (timeoutInput) loadSessionTimeout();
 
     // Add password policy checking to new password field
     if (window.PasswordPolicy) {

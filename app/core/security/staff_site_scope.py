@@ -18,6 +18,7 @@ from app.core.db.models.user import User, UserRole
 # only with the routes that use it, once they answer for the person's own sites alone.
 SELECTED_PERMISSIONS = frozenset({"inventory.view"})
 STOCK_PAGE = "/core/inventory/view"  # where every other page sends them
+ACCOUNT_PAGE = "/core/settings"  # their own password, two-factor and passkeys, whatever the role grants
 
 
 @dataclass(frozen=True)

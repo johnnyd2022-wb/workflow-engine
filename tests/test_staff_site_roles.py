@@ -57,12 +57,25 @@ def test_endpoint_registry_covers_live_methods_and_new_routes_deny(flask_app):
     live = {(r.endpoint, m) for r in flask_app.url_map.iter_rules() for m in r.methods - {"HEAD", "OPTIONS"}}
     assert not live - set(ENDPOINT_COVERAGE)
     # Every endpoint open to someone limited to some sites, by name: opening another is a reviewed change here,
-    # with its own test in test_staff_site_stock.py that it answers for the person's own sites alone.
+    # with its own test that it answers for the person's own sites (test_staff_site_stock.py) or their own sign-in
+    # (test_staff_site_account.py) alone.
     assert set(ENDPOINT_COVERAGE.values()) == {"blocked", "scoped"}
     assert {key for key, value in ENDPOINT_COVERAGE.items() if value == "scoped"} == {
+        ("auth.change_password", "POST"),
+        ("auth.disable_2fa", "POST"),
+        ("auth.enable_2fa", "POST"),
+        ("auth.enroll_2fa", "POST"),
+        ("auth.get_csrf_token", "GET"),
         ("auth.get_current_user", "GET"),
         ("core.inventory_view", "GET"),
         ("core.list_inventory", "GET"),
+        ("core.settings", "GET"),  # their own password, two-factor and passkeys; the rest of the page is left out
+        ("passkeys.confirm_identity", "POST"),
+        ("passkeys.list_passkeys", "GET"),
+        ("passkeys.register_passkey", "POST"),
+        ("passkeys.registration_options", "POST"),
+        ("passkeys.remove_passkey", "DELETE"),
+        ("passkeys.rename_passkey", "PATCH"),
         ("serve_ui_shared", "GET"),  # the app's own scripts and styles, no organisation's data
         ("sites.site_choices", "GET"),
     }
