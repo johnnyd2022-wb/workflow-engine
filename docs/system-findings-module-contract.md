@@ -92,6 +92,9 @@ an `href` to a page the person can't open. Entries with the same `show` are list
 marker per request, after the shared cache, and never sends it (`finding_visibility.py`). The check's
 `message` and `category` go to everyone, so keep names out of them.
 
+For work assigned to someone without the answer, `restricted` may also hold
+`"own": {"user_id": "<uuid>", "show": {...}}`: that person gets this `show` instead.
+
 ## Rules
 
 - `id` is required, stable for the underlying action, and unique within the module check.

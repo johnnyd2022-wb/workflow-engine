@@ -172,6 +172,14 @@ def list_tasks(
     return [row for row in rows if not status or row["status"] == status]
 
 
+def tasks_for_viewer(rows: list[dict[str, Any]], viewer) -> list[dict[str, Any]]:
+    """``rows`` as ``viewer`` may read them: Sales tasks keep their details for people with sales access."""
+    from app.features.compliance_checks.finding_visibility import for_viewer
+    from app.features.crm.services.task_visibility import marked
+
+    return [for_viewer(marked(row), viewer) if row["source"] == "crm" else row for row in rows]
+
+
 def _parse_optional_date(raw: Any) -> date | None:
     if raw in {None, ""}:
         return None
@@ -592,18 +600,17 @@ def register_routes(bp) -> None:
     @bp.route("/api/core/tasks", methods=["GET"])
     @requires_auth
     def list_core_tasks():
+        from app.features.activity_log.services.event_visibility import current_viewer
+
         try:
-            return jsonify(
-                {
-                    "tasks": list_tasks(
-                        db_session(),
-                        org_id(),
-                        query_text("source", default="all", max_length=8),
-                        query_text("status", max_length=12) or None,
-                        query_text("archive", default="active", max_length=8),
-                    )
-                }
+            rows = list_tasks(
+                db_session(),
+                org_id(),
+                query_text("source", default="all", max_length=8),
+                query_text("status", max_length=12) or None,
+                query_text("archive", default="active", max_length=8),
             )
+            return jsonify({"tasks": tasks_for_viewer(rows, current_viewer())})
         except (TaskError, InvalidInputError) as exc:
             return failure(exc)
 

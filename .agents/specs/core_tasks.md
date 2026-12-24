@@ -29,6 +29,11 @@ The Core board reads Core tasks and CRM tasks in bounded organisation-scoped que
 cards are visibly labelled and link to CRM for editing, preserving their customer link.
 Core task writes never depend on CRM being enabled.
 
+Without `sales.view` a CRM task reads "A sales task", with its assignee, due date, status and priority: no
+title, description or link. The person it is assigned to also reads the title and description. The board and
+the due-task notifications share this rule (`app/features/crm/services/task_visibility.py`); it is applied to
+the API reply, so the page's search can't match what was left out.
+
 ## Lanes and recovery
 
 The standard To Do, In Progress, Done, and Cancelled lanes are status projections. Custom

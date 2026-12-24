@@ -9,6 +9,9 @@ anything out for one reader. Instead it marks an entry that holds details not ev
 ``needs`` is one of ``Viewer.answers()``. Someone without it gets ``show`` in place of the whole entry, so a
 field added to the entry later stays hidden until it is added to ``show``. Entries may share one ``show``:
 it is listed once. The marker itself is never sent.
+
+``own`` is optional: ``{"user_id": ..., "show": {...}}`` is what that one person gets instead of ``show``, for
+work assigned to someone who can't read the rest.
 """
 
 from __future__ import annotations
@@ -25,6 +28,9 @@ def for_viewer(value: Any, viewer: Viewer) -> Any:
     if isinstance(value, dict):
         marker = value.get(RESTRICTED)
         if marker is not None and marker["needs"] not in viewer.answers():
+            own = marker.get("own")
+            if own and viewer.user_id is not None and own["user_id"] == str(viewer.user_id):
+                return dict(own["show"])
             return dict(marker["show"])
         return {key: for_viewer(entry, viewer) for key, entry in value.items() if key != RESTRICTED}
     if isinstance(value, (list, tuple)):
