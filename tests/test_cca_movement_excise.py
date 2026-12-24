@@ -14,7 +14,7 @@ from app.features.compliant.models.alcohol_product_profile import AlcoholProduct
 from app.features.compliant.models.customs_premises import CustomsCoverage, CustomsLicence
 from app.features.compliant.models.excise import ExciseRate
 from app.features.compliant.modules.nz_alcohol.movement_excise import (
-    capture_spirits_removal_basis,
+    capture_removal_basis,
     cca_movement_register,
     cca_period_review,
 )
@@ -54,7 +54,7 @@ def measured(db, movement):  # noqa: F811
 
 def test_tested_basis_freezes_the_source_cca_measurement_and_applicable_rate(db, measured):
     org, context, product, source, rate = measured
-    decision = capture_spirits_removal_basis(db, org, context, product, source)
+    decision = capture_removal_basis(db, org, context, product, source)
     assert decision.valid
     fact = json.loads(decision.evidence)
     assert Decimal(fact["litres"]) == Decimal("8.4")
@@ -118,7 +118,7 @@ def test_home_removal_policy_requires_prelocked_producer_duty_and_exact_source(d
 def test_unverified_or_invalid_strength_cannot_form_a_basis(db, measured, value):
     org, context, product, source, _ = measured
     context.approval["measured_abv_percent"] = value
-    assert not capture_spirits_removal_basis(db, org, context, product, source).valid
+    assert not capture_removal_basis(db, org, context, product, source).valid
 
 
 @pytest.mark.parametrize(
@@ -135,36 +135,36 @@ def test_unverified_or_invalid_strength_cannot_form_a_basis(db, measured, value)
 def test_documented_testing_and_volume_are_required(db, measured, changes):
     org, context, product, source, _ = measured
     context.approval.update(changes)
-    assert not capture_spirits_removal_basis(db, org, context, product, source).valid
+    assert not capture_removal_basis(db, org, context, product, source).valid
 
 
 @pytest.mark.parametrize("owner", [str(uuid4()), False, {}], ids=["a-customer-id", "false", "empty-dict"])
 def test_contract_duty_is_not_inferred_from_material_owner(db, measured, owner):
     org, context, product, source, _ = measured
     context.source_snapshot = {"contract_customer_id": owner}
-    assert not capture_spirits_removal_basis(db, org, context, product, source).valid
+    assert not capture_removal_basis(db, org, context, product, source).valid
     context.source_snapshot = {}
-    assert not capture_spirits_removal_basis(db, org, context, product, source).valid
+    assert not capture_removal_basis(db, org, context, product, source).valid
 
 
 def test_foreign_and_uncovered_source_or_wrong_product_are_blocked(db, measured):
     org, context, product, source, _ = measured
-    assert not capture_spirits_removal_basis(db, uuid4(), context, product, source).valid
+    assert not capture_removal_basis(db, uuid4(), context, product, source).valid
     context.source_location_id = uuid4()
-    assert not capture_spirits_removal_basis(db, org, context, product, source).valid
+    assert not capture_removal_basis(db, org, context, product, source).valid
     context.source_location_id = None
     # The product is the stock's output (NAMEID-EXCISE): a rename changes nothing, another output is refused.
     context.product_name = "Renamed product"
-    assert capture_spirits_removal_basis(db, org, context, product, source).valid
+    assert capture_removal_basis(db, org, context, product, source).valid
     context.source_snapshot["source_output_id"] = str(uuid4())
-    assert not capture_spirits_removal_basis(db, org, context, product, source).valid
+    assert not capture_removal_basis(db, org, context, product, source).valid
 
 
 @pytest.mark.parametrize("unit,quantity,expected", [("L", "10", "10"), ("mL", "1000", "1"), ("bottles", "2", "1.4")])
 def test_supported_physical_volume_bases(db, measured, unit, quantity, expected):
     org, context, product, source, _ = measured
     context.unit, context.quantity = unit, Decimal(quantity)
-    decision = capture_spirits_removal_basis(db, org, context, product, source)
+    decision = capture_removal_basis(db, org, context, product, source)
     assert decision.valid
     assert Decimal(json.loads(decision.evidence)["litres"]) == Decimal(expected)
 
@@ -173,13 +173,13 @@ def test_supported_physical_volume_bases(db, measured, unit, quantity, expected)
 def test_unknown_pack_conversion_or_fractional_counts_are_blocked(db, measured, unit, quantity):
     org, context, product, source, _ = measured
     context.unit, context.quantity = unit, Decimal(quantity)
-    assert not capture_spirits_removal_basis(db, org, context, product, source).valid
+    assert not capture_removal_basis(db, org, context, product, source).valid
 
 
 def test_missing_rate_does_not_become_zero_duty(db, measured):
     org, context, product, source, _ = measured
     product.customs_product_code = "NO-RATE"
-    decision = capture_spirits_removal_basis(db, org, context, product, source)
+    decision = capture_removal_basis(db, org, context, product, source)
     assert not decision.valid and "rate" in decision.reason.lower()
 
 
@@ -336,3 +336,54 @@ def test_register_groups_immutable_cca_dispatch_once_despite_partial_receipts(db
     assert review["total_duty"] is None and review["nil_return"] is None
     assert current["nil_return"] is None and current["total_duty"] is None
     assert cca_movement_register(db, uuid4(), date(2026, 9, 1), date(2026, 10, 1))["licences"] == []
+
+
+# ── Every dutiable product, not only spirits (S2S-SITES-MOVES) ───────────────
+
+
+@pytest.mark.parametrize(
+    ("kind", "category", "abv", "method", "item", "basis", "duty"),
+    [
+        # 12 x 700 mL = 8.4 L, at the built-in guide's September 2026 rates.
+        ("rtd", "spirit_drink", "6", "analysis", "99.45.76J", "per_lal", "19.66"),  # 0.504 LAL x 38.999
+        ("rtd", "spirit_drink", "6.1", "analysis", "99.45.78E", "per_litre", "26.21"),  # 8.4 L x 3.1199
+        ("wine", "wine", "13", "analysis", "99.20.20L", "per_litre", "32.76"),  # 8.4 L x 3.8999
+        ("cider", "fermented_other", "5", "analysis", "99.30.26E", "per_lal", "16.38"),  # 0.42 LAL x 38.999
+        ("beer", "beer", "5", "label", "99.10.50G", "per_lal", "16.38"),
+        ("spirits", "gin", "45", "hydrometric", "99.45.35A", "per_lal", "268.51"),  # 3.78 LAL x 71.034
+    ],
+)
+def test_each_product_type_uses_its_own_item_and_rate(db, measured, kind, category, abv, method, item, basis, duty):
+    org, context, product, source, _ = measured
+    product.product_type, product.excise_category, product.customs_product_code = kind, category, None
+    context.approval.update(measured_abv_percent=abv, measurement_method=method)
+    decision = capture_removal_basis(db, org, context, product, source)
+    assert decision.valid, decision.reason
+    fact = json.loads(decision.evidence)
+    assert (fact["tariff_item"], fact["excise_duty_only"]) == (item, duty)
+    assert fact["rate"]["source"] == "built_in_guide" and basis in fact["rate"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "abv", "method", "why"),
+    [
+        ("wine", "13", "hydrometric", "spirits only"),
+        ("cider", "5", "label", "beer only"),
+        ("spirits", "45", "label", "beer only"),
+        ("beer", "1.15", "analysis", "isn't dutiable"),
+        ("spirits", "23", "analysis", "over 23%"),
+    ],
+)
+def test_a_strength_customs_would_not_accept_is_refused(db, measured, kind, abv, method, why):
+    org, context, product, source, _ = measured
+    product.product_type = kind
+    context.approval.update(measured_abv_percent=abv, measurement_method=method)
+    decision = capture_removal_basis(db, org, context, product, source)
+    assert not decision.valid and why in decision.reason
+
+
+def test_a_product_with_no_excise_category_is_not_guessed(db, measured):
+    org, context, product, source, _ = measured
+    product.customs_product_code = None
+    decision = capture_removal_basis(db, org, context, product, source)
+    assert not decision.valid and "excise category" in decision.reason

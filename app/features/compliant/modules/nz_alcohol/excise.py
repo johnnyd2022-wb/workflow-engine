@@ -45,7 +45,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -129,6 +129,7 @@ class Removal:
     transfer: dict | None = None  # for "cca_transfer": destination and register status
     frozen_basis: dict | None = None  # immutable tasting removal facts
     received_at: dict | None = None  # customer return: the site/location it was received into (GL-P01b)
+    abv: Decimal | None = None  # tested for this removal and recorded with it; else the lot's own is used
     record: str | None = None  # the row that made it, as "kind:id": what tells two alike removals apart
 
 
@@ -224,6 +225,7 @@ def _site_transfer_removals(session: Session, org_id: UUID, start: date, end: da
                 item=item,
                 quantity=Decimal(str(transfer.quantity)),
                 reference=f"Dispatched to {destination or 'another site'} ({transfer.consignment_reference})",
+                abv=_tested_abv(evidence),
                 record=f"site_transfer:{transfer.id}",
             )
         )
@@ -587,6 +589,20 @@ def _lot_abv(
         return None
 
 
+def _tested_abv(evidence: dict) -> Decimal | None:
+    """The strength tested for a dispatch, frozen in its decision. Customs takes the tested strength over the target."""
+    basis = evidence.get("removal_basis")
+    try:
+        tested = Decimal(str(basis["measured_abv_percent"]))
+    except (KeyError, TypeError, InvalidOperation):
+        return None
+    return tested if tested.is_finite() else None
+
+
+def _removal_abv(session: Session, removal: Removal, profile: AlcoholProductProfile | None) -> Decimal | None:
+    return removal.abv if removal.abv is not None else _lot_abv(session, removal.item, profile)
+
+
 def _litres(quantity: Decimal, unit: str, profile: AlcoholProductProfile | None) -> Decimal | None:
     u = normalize_unit(unit)
     if u == "l":
@@ -701,7 +717,7 @@ def _period_lines(
             )
             continue
         litres = _litres(r.quantity, r.item.unit, profile)
-        abv = _lot_abv(session, r.item, profile)
+        abv = _removal_abv(session, r, profile)
         if r.kind == "cca_transfer":
             # Not entered for duty; its LAL is shown when it can be worked out, for the register.
             lal = litres * abv / 100 if litres is not None and abv is not None else None
@@ -1268,7 +1284,7 @@ def _late_adjustments(session: Session, org_id: UUID, before: date, licence_id: 
                 profile = profiles.for_item(removal.item)
                 litres = _litres(removal.quantity, removal.item.unit, profile)
                 problem = _setup_problem(
-                    removal.item, profiles, profile, litres, _lot_abv(session, removal.item, profile)
+                    removal.item, profiles, profile, litres, _removal_abv(session, removal, profile)
                 )
                 if problem is not None:
                     out.append(

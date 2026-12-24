@@ -1,19 +1,25 @@
 """Capture reviewed LAL movement facts without a stock write or a lodgement claim.
 
 Callers must supply the trusted locked movement context and same-org product/CCA.
-This first basis supports tested spirits over23% ABV and configured LAL rates only.
-It does not open a removal route or change the legacy excise draft.
+Any dutiable product is covered: the item and rate are the ones the excise entry uses (the
+business's own rate, else the built-in guide), charged per litre of alcohol or per litre of drink.
+
+Strength follows Customs' volume of alcohol rules: analysis suits any product, a hydrometer spirits
+only, and a label strength only beer from a licensee making up to 2 million litres a year.
+https://www.customs.govt.nz/business/excise/alcohol-and-excise/volume-of-alcohol-rules-summary-for-excise-declarants
 """
 
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
+from decimal import Decimal, InvalidOperation, localcontext
 
 from app.core.domain.library_stock import library_output_id
 from app.core.utils.unit_conversion import normalize_unit
 from app.features.compliant.models.excise import ExciseRate
+from app.features.compliant.modules.nz_alcohol import excise_tariff
+from app.features.compliant.modules.nz_alcohol.excise import _rate_for, duty_for, resolve_rate, tariff_item_for
 from app.features.compliant.modules.nz_alcohol.premises import licence_for_area
 from app.features.compliant.product_profiles import as_uuid
 
@@ -127,7 +133,27 @@ def _text(value):
     return value.strip()
 
 
-def capture_spirits_removal_basis(session, org_id, context, product, source_licence):
+def _strength(product, data):
+    """(strength, how it was established) for this product, as Customs accepts it."""
+    spirits = product.product_type == "spirits"
+    abv = _positive(data.get("measured_abv_percent"))
+    if abv > 100:
+        raise ValueError("Strength can't be more than 100% ABV")
+    if spirits and abv <= 23:
+        raise ValueError("Spirits are over 23% ABV. Check the strength, or the product's type")
+    if abv <= excise_tariff.NOT_DUTIABLE_MAX_ABV:
+        raise ValueError("At 1.15% ABV or less this drink isn't dutiable, so it can't be recorded as an excise removal")
+    method = data.get("measurement_method")
+    if method == "hydrometric" and not spirits:
+        raise ValueError("Customs accepts hydrometer testing for spirits only. Record analysis")
+    if method == "label" and product.product_type != "beer":
+        raise ValueError("Customs accepts a label strength for beer only. Record analysis")
+    if method not in ("analysis", "hydrometric", "label"):
+        raise ValueError("Record how the strength was tested")
+    return abv, method
+
+
+def capture_removal_basis(session, org_id, context, product, source_licence):
     """Build immutable producer-owned physical-removal evidence; never commit."""
     try:
         if context.operation != "dispatch" or type(context.occurred_on) is not date:
@@ -154,19 +180,14 @@ def capture_spirits_removal_basis(session, org_id, context, product, source_lice
             or source["contract_customer_id"] is not None
         ):
             raise ValueError("A trusted producer-owner snapshot is required; contract duty needs its own adapter")
-        if str(context.inventory_type).casefold() != "final_product" or product.product_type != "spirits":
-            raise ValueError("This removal basis supports classified finished spirits only")
-        if not product.is_active or not product.customs_product_code:
-            raise ValueError("Record the active product's excise tariff before removal")
+        if str(context.inventory_type).casefold() != "final_product":
+            raise ValueError("Only a finished product can be removed for home consumption")
+        if not product.is_active:
+            raise ValueError("This product is turned off in Compliance settings")
         data = context.approval
         if not isinstance(data, Mapping):
             raise ValueError("Record the measurement evidence before removal")
-        abv = _positive(data.get("measured_abv_percent"))
-        if abv <= 23 or abv > 100:
-            raise ValueError("This LAL basis supports tested spirits over23% and no more than100% ABV")
-        method = data.get("measurement_method")
-        if not isinstance(method, str) or method not in {"analysis", "hydrometric"}:
-            raise ValueError("Record analysis or hydrometric testing for these spirits")
+        abv, method = _strength(product, data)
         measured_on = date.fromisoformat(data.get("measured_on"))
         if measured_on > context.occurred_on:
             raise ValueError("Strength testing must precede the physical removal")
@@ -186,27 +207,25 @@ def capture_spirits_removal_basis(session, org_id, context, product, source_lice
             litres = quantity * pack_ml / 1000
         else:
             raise ValueError("The product's removal volume basis is unresolved")
-        rate = (
-            session.query(ExciseRate)
-            .filter(
-                ExciseRate.org_id == org_id,
-                ExciseRate.tariff_item == product.customs_product_code,
-                ExciseRate.effective_from <= context.occurred_on,
-            )
-            .order_by(ExciseRate.effective_from.desc())
-            .first()
+        tariff_item = tariff_item_for(product, abv)
+        if tariff_item is None:
+            raise ValueError("Choose this product's excise category in Compliance settings before removal")
+        rates = (
+            session.query(ExciseRate).filter(ExciseRate.org_id == org_id, ExciseRate.tariff_item == tariff_item).all()
         )
-        if rate is None:
-            raise ValueError("Configure the LAL rate in force on the removal date")
-        per_lal = _positive(rate.rate_per_lal)
+        found = resolve_rate(rates, tariff_item, context.occurred_on)
+        if found is None:
+            raise ValueError("There's no duty rate for this product's tariff item on the removal date")
+        own = _rate_for(rates, tariff_item, context.occurred_on)
+        amount, basis = _positive(found[0]), found[1]
         with localcontext() as arithmetic:
             arithmetic.prec = 60
             lal = litres * abv / 100
-            duty = (lal * per_lal).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            duty = duty_for((amount, basis), litres, lal)
         fact = {
-            "version": "nz_spirits_lal_removal_1",
+            "version": "nz_removal_2",
             "treatment": "home_consumption",
-            "duty_basis": "lal",
+            "duty_basis": "lal" if basis == excise_tariff.PER_LAL else "litres",
             "transfer_id": str(context.transfer_id),
             "source_item_id": str(context.source_item_id),
             "source_site_id": str(context.source_site_id),
@@ -223,7 +242,7 @@ def capture_spirits_removal_basis(session, org_id, context, product, source_lice
             },
             "product_id": str(product.id),
             "product_name": context.product_name,
-            "tariff_item": product.customs_product_code,
+            "tariff_item": tariff_item,
             "occurred_on": context.occurred_on.isoformat(),
             "quantity": str(quantity),
             "unit": context.unit,
@@ -235,7 +254,12 @@ def capture_spirits_removal_basis(session, org_id, context, product, source_lice
             "measured_on": measured_on.isoformat(),
             "measurement_reference": measurement_reference,
             "volume_reference": volume_reference,
-            "rate": {"id": str(rate.id), "effective_from": rate.effective_from.isoformat(), "per_lal": str(per_lal)},
+            "rate": {
+                "id": str(own.id) if own else None,
+                "effective_from": own.effective_from.isoformat() if own else None,
+                "source": "business" if own else "built_in_guide",
+                basis: str(amount),
+            },
             "excise_duty_only": str(duty),
             "levy": None,
             "gst": None,
@@ -245,7 +269,7 @@ def capture_spirits_removal_basis(session, org_id, context, product, source_lice
             "authorises_physical_removal": False,
             "recorded_by": str(context.actor_id),
         }
-        return CapturedRemovalBasis(True, "Recorded tested spirits LAL removal basis", json.dumps(fact, sort_keys=True))
+        return CapturedRemovalBasis(True, "Recorded tested removal basis", json.dumps(fact, sort_keys=True))
     except (ValueError, TypeError) as exc:
         return CapturedRemovalBasis(False, str(exc) or "Removal evidence is incomplete")
 
@@ -355,6 +379,8 @@ def cca_movement_register(session, org_id, start, end):
             and authority.get("authority")
             in {
                 "same_legal_entity",
+                "further_manufacture",
+                "duty_free_or_export",
                 "prior_customs_approval",
             }
         ):

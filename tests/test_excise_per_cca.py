@@ -211,7 +211,7 @@ def test_a_single_site_business_is_unchanged(world):  # noqa: F811
     assert record.licence_id is None
 
 
-def _dispatch_for_home_consumption(two_ccas):
+def _dispatch_for_home_consumption(two_ccas, to_shop=True, **approval):
     """Six bottles from the bond store to the duty-paid cellar door shop, through the real NZ policy."""
     from app.core.db.models.user import User
     from app.features.compliant.platform.stock_movements import evaluate_stock_movement, prepare_stock_movement
@@ -231,18 +231,44 @@ def _dispatch_for_home_consumption(two_ccas):
         {
             "source_item_id": str(bond_lot.id),
             "destination_site_id": str(shop.site_id),
-            "destination_location_id": str(shop.id),
+            "destination_location_id": str(shop.id) if to_shop else None,
             "quantity": "6",
             "carrier": "Own van",
             "consignment_reference": "MV-HOME",
             "occurred_on": "2026-08-20",
-            "approval": HOME_CONSUMPTION,
+            "approval": {**HOME_CONSUMPTION, **approval},
         },
         evaluate_stock_movement,
         prepare_stock_movement,
     )
     db.commit()
     return transfer
+
+
+def test_a_move_for_further_manufacture_is_registered_and_not_charged(two_ccas):
+    from app.features.compliant.modules.nz_alcohol.movement_excise import cca_movement_register
+
+    db, org, oss = two_ccas["db"], two_ccas["org"], two_ccas["oss"]
+    transfer = _dispatch_for_home_consumption(
+        two_ccas, to_shop=False, authority="further_manufacture", destination_activity="manufacturing"
+    )
+    register = cca_movement_register(db, org.id, AUG, date(2026, 9, 1))
+    (movement,) = [m for g in register["licences"] for m in g["movements"] if m["transfer_id"] == str(transfer.id)]
+    assert movement["treatment"] == "recorded_excise_unpaid_transfer" and register["unresolved_movements"] == []
+    bond = excise.draft(db, org.id, AUG, "monthly", today=TODAY, licence_id=oss.id)
+    assert _references(bond) == ["INV-BOND"]
+
+
+def test_the_entry_uses_the_strength_tested_for_the_dispatch(two_ccas):
+    """Customs charges on the tested strength. The lot says 44%; the test before it left said 45%."""
+    db, org, oss = two_ccas["db"], two_ccas["org"], two_ccas["oss"]
+    transfer = _dispatch_for_home_consumption(two_ccas, measured_abv_percent="45")
+    bond = excise.draft(db, org.id, AUG, "monthly", today=TODAY, licence_id=oss.id)
+    rows = {r["reference"]: r for line in bond["lines"] for r in line["removals"]}
+    moved = rows["Dispatched to Main site (MV-HOME)"]
+    assert (moved["abv_percent"], moved["lal"]) == ("45", "1.89")  # 6 x 0.7 L x 45%
+    assert transfer.decision_snapshot["removal_basis"]["measured_abv_percent"] == "45"
+    assert rows["INV-BOND"]["abv_percent"] == "44"  # a sale still uses the lot's own
 
 
 def test_a_removal_for_home_consumption_between_sites_is_in_its_source_entry(two_ccas):

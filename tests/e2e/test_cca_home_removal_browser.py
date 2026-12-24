@@ -1,5 +1,6 @@
 """Real HTTPS and phone-size home-removal evidence form, with no request interception."""
 
+import os
 import threading
 from datetime import date
 from decimal import Decimal
@@ -124,5 +125,53 @@ def test_measured_home_dispatch_and_partial_receipt(browser, removal_server, db,
         expect(card).to_contain_text("4 of 10 received")
         assert not errors
         assert page.evaluate("document.documentElement.scrollWidth") <= width
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize(("width", "height"), [(1440, 900), (1280, 800), (390, 844)])
+def test_wine_leaves_the_licensed_area_on_an_analysis_not_a_hydrometer(browser, removal_server, db, width, height):
+    """Only spirits could be recorded before. Customs takes a hydrometer reading for spirits only."""
+    url, email, site_id, shop_id, org_id = removal_server
+    with unscoped():
+        profile = db.query(AlcoholProductProfile).filter(AlcoholProductProfile.org_id == org_id).one()
+        profile.product_type, profile.excise_category, profile.customs_product_code = "wine", "wine", None
+        db.commit()
+    context = browser.new_context(ignore_https_errors=True, viewport={"width": width, "height": height})
+    try:
+        assert context.request.post(url + "/auth/login", data={"email": email, "password": DEFAULT_TEST_PASSWORD}).ok
+        page = context.new_page()
+        page.goto(url + "/core/site-transfers")
+        page.locator("[data-transfers-move]").click()
+        page.locator(".tr-pick__row").first.click()
+        dialog = page.locator("[data-move-dialog]")
+        dialog.locator("#mv-quantity").fill("10")
+        dialog.locator("#mv-to").select_option(f"{site_id}|{shop_id}")
+        dialog.locator("#mv-carrier").fill("Own van")
+        dialog.locator("#mv-reference").fill("WINE-1")
+        dialog.locator('[name="approval.destination_activity"]').select_option("selling")
+        dialog.locator('[name="approval.authority"]').select_option("home_consumption")
+        dialog.locator('[name="approval.evidence_reference"]').fill("Excise removal review")
+        dialog.get_by_label("Tested strength (% ABV)").fill("13")
+        method = dialog.get_by_label("Strength testing method")
+        method.select_option("hydrometric")
+        dialog.locator('[name="approval.measured_on"]').fill(date.today().isoformat())
+        dialog.locator('[name="approval.measurement_reference"]').fill("Lab report 12")
+        dialog.locator('[name="approval.volume_reference"]').fill("750 mL bottle record")
+        dispatch = dialog.get_by_role("button", name="Dispatch", exact=True)
+        dispatch.click()
+        expect(dialog).to_contain_text("Customs accepts hydrometer testing for spirits only")
+        assert page.evaluate("document.documentElement.scrollWidth") <= width
+        if directory := os.environ.get("MOBILE_AUDIT_SCREENSHOTS"):
+            page.screenshot(path=f"{directory}/wine-{width}.png")
+            dialog.locator('[name="approval.authority"]').scroll_into_view_if_needed()
+            page.screenshot(path=f"{directory}/authority-{width}.png")
+        method.select_option("analysis")
+        dispatch.click()
+        expect(page.locator("[data-transfer-id]")).to_contain_text("In transit")
+        with unscoped():
+            transfer = db.query(SiteStockTransfer).filter(SiteStockTransfer.org_id == org_id).one()
+            basis = transfer.decision_snapshot["removal_basis"]
+            assert (basis["tariff_item"], basis["duty_basis"]) == ("99.20.20L", "litres")
     finally:
         context.close()
