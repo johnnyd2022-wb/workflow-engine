@@ -179,7 +179,7 @@ def main(argv: list[str]) -> int:
     if argv and not dry:
         print(__doc__)
         return 2
-    # source=push leaves out the nightly and Renovate schedules, which share the queue.
+    # source=push leaves out the nightly schedule, which shares the queue.
     runs = glab("pipelines?ref=main&source=push&per_page=50")
     queued = sorted((run for run in runs if run["status"] == QUEUED), key=lambda run: run["id"])
     # One queue to deploy, one for the full suite. A pipeline is in at most one of them.
