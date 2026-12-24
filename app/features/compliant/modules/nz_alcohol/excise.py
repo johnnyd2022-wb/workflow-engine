@@ -717,7 +717,13 @@ def _left_out(session: Session, removal: Removal, profiles: ProductProfiles) -> 
         return profiles.is_not_alcohol(fact.get("source_output_id"), abv)
     if not profiles.is_not_alcohol(removal.item.source_output_id):
         return False
-    return profiles.is_not_alcohol(removal.item.source_output_id, _lot_abv(session, removal.item, None))
+    return profiles.is_not_alcohol(removal.item.source_output_id, _removal_abv(session, removal, None))
+
+
+def _declared_as_alcohol(session: Session, profiles: ProductProfiles) -> set[UUID]:
+    """The products a lodged entry has ever declared any litres of alcohol for."""
+    declared = lodged_between(session, profiles.org_id, None, date.max)
+    return {profiles.setup_output_id(row["output_id"]) for row in declared if Decimal(row["measure"]) > 0}
 
 
 def _list_left_out(rows: list[tuple[Removal, dict]], profiles: ProductProfiles) -> list[dict]:
@@ -763,6 +769,12 @@ def _period_lines(
     returns = []
     transfers = []
     left_out = [r for r in removals if _left_out(session, r, profiles)]
+    if any(r.kind == "returned" for r in left_out):
+        # Declared as alcohol before it was marked: duty may have been paid, so one sent back is listed as ever.
+        paid = _declared_as_alcohol(session, profiles)
+        left_out = [
+            r for r in left_out if r.kind != "returned" or profiles.setup_output_id(r.item.source_output_id) not in paid
+        ]
     skipped = {id(r) for r in left_out}
     removals = [r for r in removals if id(r) not in skipped]
     for r in removals:
@@ -891,7 +903,7 @@ def _period_lines(
         + _transfer_problems(transfers),
         "returns": returns,
         "cca_transfers": transfers,
-        # No duty was paid on one that came back, so there is no credit to raise either.
+        # One that came back is no credit to raise, unless it was once declared as alcohol (above).
         "not_alcohol": _list_left_out([(r, {}) for r in left_out if r.kind != "returned"], profiles),
     }
     from app.features.tastings.services.excise_adapter import add_frozen_lines
@@ -1416,12 +1428,14 @@ def _late_adjustments(
             "belongs_to": lodgement.period_start.isoformat(),
             "belongs_to_label": period_label(lodgement.period_start, lodgement.period_end + timedelta(days=1)),
         }
-        left_out = [r for r in late if _left_out(session, r, profiles)]
+        removals, already, fewer, counted = declared.settle(lodgement, in_period, late)
+        # After settling, so a sale declared before its product was marked is still set against what was declared:
+        # only its extra units are left out, and fewer can still be a credit if alcohol was declared.
+        left_out = [r for r in removals if _left_out(session, r, profiles)]
         late_left_out += [(r, period) for r in left_out if r.record not in listed]
         skipped = {id(r) for r in left_out}
-        late = [r for r in late if id(r) not in skipped]
-        removals, already, fewer, counted = declared.settle(lodgement, in_period, late)
-        credits += fewer
+        removals = [r for r in removals if id(r) not in skipped]
+        credits += [c for c in fewer if Decimal(c["lal"]) > 0 or not profiles.is_not_alcohol(c["output_id"])]
         matched |= counted
         if not removals:
             continue

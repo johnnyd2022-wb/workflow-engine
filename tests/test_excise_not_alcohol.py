@@ -8,12 +8,14 @@ from decimal import Decimal
 import pytest
 
 from app.core.db.models.audit_log import AuditLog
+from app.core.db.models.stock_location import StockTransfer
 from app.core.domain.library_stock import library_output_id
 from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
 from app.features.compliant.models.excise import ExciseLodgement
 from app.features.compliant.models.not_alcohol_product import NotAlcoholProduct
 from app.features.compliant.modules.nz_alcohol import excise, sales_excise
 from app.features.crm.models.product_mapping import ProductMapping
+from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from tests.product_outputs import output_for
@@ -277,3 +279,104 @@ def test_only_a_marked_product_without_a_strength_skips_the_site_licence_advice(
     is_alcohol = NZAlcoholProductionChecks._is_alcohol
     assert is_alcohol(shop["db"], shop["org"].id, shop["output"]) is not marked
     assert is_alcohol(shop["db"], shop["org"].id, output_for(shop["db"], shop["org"].id, GIN))
+
+
+# --- a sale changed after its entry was lodged (with EXCISE-LATE-GAPS) ---------------------------
+
+
+def _change(shop, invoice, quantity):
+    """The invoice line edited after lodging: its stock is put back and taken again in a new record; 0 voids it."""
+    db = shop["db"]
+    db.query(SalesFifoAllocation).filter_by(org_id=shop["org"].id, xero_invoice_id=invoice.xero_invoice_id).delete()
+    if quantity:
+        db.add(
+            SalesFifoAllocation(
+                org_id=shop["org"].id,
+                xero_invoice_id=invoice.xero_invoice_id,
+                xero_line_key="l1",
+                inventory_item_id=shop["box"].id,
+                product_name=BOX,
+                quantity=Decimal(quantity),
+                unit="bottles",
+            )
+        )
+    else:
+        db.query(XeroInvoice).filter_by(id=invoice.id).update({"status": "VOIDED"})
+    db.commit()
+
+
+def _box_sale(shop):
+    return shop["db"].query(XeroInvoice).filter_by(org_id=shop["org"].id, invoice_number="INV-BOX").one()
+
+
+CHANGES = pytest.mark.parametrize("quantity", [5, 1, 0], ids=["raised", "cut", "voided"])
+
+
+@CHANGES
+def test_a_marked_products_sale_changed_after_lodging_owes_nothing_and_is_no_credit(shop, quantity):
+    _mark(shop)
+    _lodge(shop)
+    _change(shop, _box_sale(shop), quantity)
+    october = _draft(shop, OCTOBER)
+    assert (october["problems"], october["adjustments"], october["returns"]) == ([], [], [])
+    assert october["total_duty"] == "0" and october["entry"]["complete"]
+    assert _left_out(october) == ([(str(quantity), ["INV-BOX"])] if quantity else [])
+
+
+def _declared_then_marked(shop, **setup):
+    """September declared the 3 boxes under ``setup``; then the setup was cleared and the product marked."""
+    profile = _setup(shop, pack_volume_ml=Decimal("700"), customs_product_code="2208.50.00", **setup)
+    _lodge(shop)
+    shop["db"].refresh(profile)
+    profile.customs_product_code = profile.abv_percent = None
+    shop["db"].commit()
+    assert _mark(shop, confirmed=True).status_code == 200
+
+
+@CHANGES
+def test_a_sale_declared_as_alcohol_before_the_mark_can_still_be_a_credit(shop, quantity):
+    """Duty may have been paid on it, so fewer units now is a possible credit; more units owe nothing."""
+    _declared_then_marked(shop, abv_percent=Decimal("40"))
+    lodged = _draft(shop)
+    _change(shop, _box_sale(shop), quantity)
+    october = _draft(shop, OCTOBER)
+    assert october["problems"] == [] and october["adjustments"] == [] and october["total_duty"] == "0"
+    if quantity > 3:
+        assert october["returns"] == [] and _left_out(october) == [("2", ["INV-BOX"])]  # only the extra
+    else:
+        (credit,) = october["returns"]
+        assert (credit["kind"], credit["quantity"]) == ("sale_reduced", str(3 - quantity))
+        assert Decimal(credit["lal"]) == Decimal("0.28") * (3 - quantity)
+    _lodge(shop, OCTOBER)
+    november = _draft(shop, NOVEMBER)
+    assert november["returns"] == [] and november["not_alcohol"] == [] and november["adjustments"] == []
+    assert _draft(shop)["lines"] == lodged["lines"]
+
+
+@CHANGES
+def test_a_sale_declared_with_no_alcohol_before_the_mark_is_never_a_credit(shop, quantity):
+    """The old workaround: 0% under a tariff item. No duty was declared, so there is none to claim back."""
+    _declared_then_marked(shop, abv_percent=Decimal("0"))
+    _change(shop, _box_sale(shop), quantity)
+    october = _draft(shop, OCTOBER)
+    assert (october["problems"], october["adjustments"], october["returns"]) == ([], [], [])
+
+
+@pytest.mark.parametrize(("strength", "listed"), [("40", 1), ("0", 0)], ids=["declared-alcohol", "declared-none"])
+def test_a_marked_product_sent_back_is_a_possible_credit_only_if_alcohol_was_declared(shop, strength, listed):
+    db, org = shop["db"], shop["org"]
+    _declared_then_marked(shop, abv_percent=Decimal(strength))
+    box = shop["box"]
+    db.add(
+        StockTransfer(
+            org_id=org.id,
+            from_item_id=box.id,
+            to_item_id=box.id,
+            quantity=1,
+            unit="bottles",
+            direction="in",
+            occurred_on=OCTOBER,
+        )
+    )
+    db.commit()
+    assert len(_draft(shop, OCTOBER)["returns"]) == listed
