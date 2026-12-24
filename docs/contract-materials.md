@@ -59,6 +59,11 @@ an actual transaction-bound material preflight. Unassigned executions use produc
 stock; customer/mixed lines may consume only their own customer's raw stock. The scope
 cannot survive commit, bypass an inactive/cancelled order or accept caller owner tags.
 
+Finished goods follow the same rule when their order says the customer owns them: only a batch for that
+customer's order may use them (`services/goods_as_input.py`). The lot's own batch link decides, not a tag
+on the lot, so a cancelled order gives its goods back to the producer. The input picker reads the reason
+from `input_block_reason`. A batch created before `APPLIES_FROM` carries on without the rule.
+
 Output creation and reduce-only reconciliation defer commit to the completion caller.
 A later output failure rolls back inputs, outputs, reconciliation balances, step state
 and events together. Ordinary WIP/finished outputs retain producer title in this slice.

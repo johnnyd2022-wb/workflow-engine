@@ -363,6 +363,12 @@
 
   function buildChipsFragment(inv, getExpiredReason) {
     var frag = doc.createDocumentFragment();
+    if (inv.input_block_reason) {
+      var why = doc.createElement('p');
+      why.className = 'exec-picker-card__blocked';
+      why.textContent = inv.input_block_reason;
+      frag.appendChild(why);
+    }
     if (inv.supplier) {
       var sp = doc.createElement('span');
       sp.className = 'exec-picker-chip';
@@ -474,10 +480,14 @@
 
     var card = doc.createElement('div');
     card.className = 'exec-picker-card';
-    card.setAttribute('role', 'button');
-    card.tabIndex = 0;
+    if (inv.input_block_reason) {
+      card.dataset.blocked = 'true'; // to read, not to pick
+    } else {
+      card.setAttribute('role', 'button');
+      card.tabIndex = 0;
+    }
     card.dataset.invId = rawId;
-    card.setAttribute('aria-pressed', isPending ? 'true' : 'false');
+    if (!inv.input_block_reason) card.setAttribute('aria-pressed', isPending ? 'true' : 'false');
     card.dataset.expanded = 'false';
 
     var topOuter = doc.createElement('div');
@@ -547,7 +557,7 @@
     var subP = card.querySelector('.exec-picker-card__sub');
     if (titleP) titleP.textContent = inv.name || 'Unnamed';
     if (subP) subP.textContent = IDisp.quantityUnitLine(inv);
-    card.setAttribute('aria-pressed', isPending ? 'true' : 'false');
+    if (!inv.input_block_reason) card.setAttribute('aria-pressed', isPending ? 'true' : 'false');
     card.dataset.invId = rawId;
     var toggleBtn = card.querySelector('.exec-picker-card__toggle');
     if (toggleBtn) toggleBtn.dataset.invId = rawId;

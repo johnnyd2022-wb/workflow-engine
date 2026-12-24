@@ -533,6 +533,7 @@
             var btn = ev.target && ev.target.closest ? ev.target.closest('.exec-picker-card') : null;
             if (!btn) return;
             ev.preventDefault();
+            if (btn.getAttribute('data-blocked') === 'true') return; // the card says why
             var invId = btn.getAttribute('data-inv-id') || '';
             var targetRow = materialActiveRow || (rowsContainer && rowsContainer.firstElementChild);
             if (!targetRow) return;

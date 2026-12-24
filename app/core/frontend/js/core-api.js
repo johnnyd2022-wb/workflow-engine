@@ -246,6 +246,8 @@ window.CoreAPI = window.CoreAPI || {
         // hydration, audit history) -- ~20x smaller, for callers that only need the
         // core item fields (e.g. the sourcemap browse grid).
         if (options.compact) params.append('view', 'compact');
+        // The batch the lots are for: decides each lot's input_block_reason.
+        if (options.executionId) params.append('execution_id', options.executionId);
         const query = params.toString() ? `?${params.toString()}` : '';
         const signal = options.signal;
         return this.request(`/inventory${query}`, signal ? { signal } : {});

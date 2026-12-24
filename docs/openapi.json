@@ -1943,6 +1943,13 @@
             "format": "uuid",
             "type": "string"
           },
+          "input_block_reason": {
+            "description": "Why this lot can't be used as an input in the batch given as `execution_id` (without one, in a batch that isn't for a contract order), or null. Set when a contract order says its customer owns the lot. Absent in the compact view.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "inventory_type": {
             "description": "Where the lot sits in production, such as a raw material, work in progress or a final product.",
             "type": "string"
@@ -12840,6 +12847,15 @@
             "description": "Only lots held at this site.",
             "in": "query",
             "name": "site_id",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The batch the lots would go into. It decides `input_block_reason` and does not filter the list.",
+            "in": "query",
+            "name": "execution_id",
             "schema": {
               "format": "uuid",
               "type": "string"
