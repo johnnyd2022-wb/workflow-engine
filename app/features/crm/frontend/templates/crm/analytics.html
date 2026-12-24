@@ -277,10 +277,11 @@ function crmAnalytics() {
     loadingChurn: true,
     loadingContact: true,
     error: null,
-    _chartInstance: null,
+    _onResize: null,
 
     async init() {
-      window.addEventListener('resize', () => this.drawChart());
+      this._onResize = () => this.drawChart();
+      window.addEventListener('resize', this._onResize);
       try {
         const savedTop = localStorage.getItem('crm-analytics-product-top-n');
         if (savedTop === 'all') this.productShowAll = true;
@@ -374,6 +375,11 @@ function crmAnalytics() {
       this.loadingContact = true;
       this.error = null;
       await Promise.all([this.loadSales(), this.loadBreakdown(), this.loadChurn(), this.loadContact(), this.loadProductSales()]);
+    },
+
+    // Alpine calls this when an in-app link replaces the page; the window outlives it.
+    destroy() {
+      window.removeEventListener('resize', this._onResize);
     },
 
     async loadSales() {
@@ -494,7 +500,9 @@ function crmAnalytics() {
     },
 
     drawChart() {
-      const canvas = document.getElementById('salesChart');
+      // Only this page's own canvas: the next visit has one with the same id.
+      if (!this.$root.isConnected) return;
+      const canvas = this.$root.querySelector('#salesChart');
       if (!canvas || !this.salesData.length) return;
 
       const dpr = window.devicePixelRatio || 1;
