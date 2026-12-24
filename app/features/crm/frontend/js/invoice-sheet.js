@@ -130,6 +130,7 @@ function invoiceStockNote(summary, productsOff = []) {
   if (s.needs_product) parts.push(`${lines(s.needs_product)} need a product chosen`);
   if (s.insufficient_stock) parts.push(`${lines(s.insufficient_stock)} ${s.insufficient_stock === 1 ? 'is' : 'are'} waiting for stock`);
   if (s.awaiting_assignment) parts.push(`${lines(s.awaiting_assignment)} ${s.awaiting_assignment === 1 ? 'is' : 'are'} waiting for you to choose a batch`);
+  if (s.credited_unanswered) parts.push(`${lines(s.credited_unanswered)} ${s.credited_unanswered === 1 ? 'was' : 'were'} credited, so Batch matching asks whether the goods went out`);
   if (s.deferred || s.returned_needs_review || s.fractional_quantity || s.invalid_quantity || s.size_unknown) parts.push('some stock needs checking');
   return parts.length ? `${parts.join('; ')}.`.replace(/^./, (c) => c.toUpperCase()) : '';
 }

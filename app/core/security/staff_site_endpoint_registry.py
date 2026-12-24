@@ -254,6 +254,7 @@ ENDPOINT_COVERAGE = {
     ("core.update_inventory_item", "PUT"): "blocked",
     ("core.update_process", "PUT"): "blocked",
     ("core.update_step", "PUT"): "blocked",
+    ("crm.crm_api.answer_credited_sale", "POST"): "blocked",
     ("crm.crm_api.assign_matching_line", "POST"): "blocked",
     ("crm.crm_api.assign_task_lane", "PUT"): "blocked",
     ("crm.crm_api.churn_risk", "GET"): "blocked",

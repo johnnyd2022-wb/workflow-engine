@@ -32,7 +32,7 @@
   <div role="status" class="mt-notice" x-show="notice" x-text="notice" x-cloak></div>
   <div class="mt-toolbar">
     <div class="mt-filters" role="group" aria-label="Filter sales">
-      <template x-for="f in filters" :key="f.id">
+      <template x-for="f in shownFilters" :key="f.id">
         <button :aria-pressed="filter === f.id" @click="filter=f.id">
           <span x-text="f.name"></span><b x-text="subset(f.id).length"></b>
         </button>
@@ -103,6 +103,13 @@
               {% if can_pick %}
               <button class="crm-btn crm-btn--secondary" x-show="line.group === 'review' && needed(line) > 0" :disabled="busy || opening || picker" @click="openPicker(line, $el)">Change batch</button>
               <button class="crm-btn crm-btn--primary" x-show="canChoose(line)" :disabled="busy || opening || picker" @click="openPicker(line, $el)">Choose batch</button>
+              <template x-if="asksCredit(line)">
+                <div class="mt-answers">
+                  <button class="crm-btn crm-btn--secondary" :disabled="busy || picker" @click="answerCredit(line, false)" x-text="stayedLabel(line)"></button>
+                  <button class="crm-btn crm-btn--secondary" :disabled="busy || picker" @click="answerCredit(line, true)" x-text="wentOutLabel(line)"></button>
+                </div>
+              </template>
+              <button class="crm-btn crm-btn--secondary" x-show="line.group === 'answered'" :disabled="busy || picker" @click="answerCredit(line, Number(line.not_sent) > 0)" x-text="'Change to ' + (Number(line.not_sent) ? wentOutLabel(line) : stayedLabel(line)).toLowerCase()"></button>
               <button class="crm-btn crm-btn--primary" x-show="line.reason === 'awaiting_replay' || line.reason === 'allocation_mismatch'" :disabled="busy || picker" @click="runNow()">Re-run matching</button>
               {% endif %}
               <button class="crm-btn crm-btn--primary" x-show="line.group === 'review'" :disabled="busy || picker" @click="confirm(line)">Looks right</button>

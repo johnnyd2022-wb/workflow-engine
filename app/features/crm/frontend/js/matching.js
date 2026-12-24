@@ -22,6 +22,7 @@ function crmMatching() {
       { id: 'pick', name: 'To match' },
       { id: 'review', name: 'Review' },
       { id: 'fix', name: 'Needs attention' },
+      { id: 'answered', name: 'Credited, answered' },
     ],
     products: [], // [{ source_output_id, label }]: every finished product, labelled "Workflow – Output" when names collide
     productChoice: {}, // { [mapping id]: chosen source_output_id } for lines whose mapping names no product
@@ -73,6 +74,12 @@ function crmMatching() {
         const pick = line.reason === 'awaiting_assignment' || line.conflict === 'pick_batches';
         add(line, pick ? 'pick' : 'fix');
       }
+      // Only under their own filter: nothing is left to do, but an answer can be changed. Its own key, so a line
+      // still waiting for stock keeps its row too.
+      for (const line of data.answered_credits || []) {
+        const key = JSON.stringify(['answered', line.invoice_id, line.line_key]);
+        rows.set(key, { ...line, key, group: 'answered' });
+      }
       return [...rows.values()];
     },
 
@@ -85,7 +92,12 @@ function crmMatching() {
     },
 
     subset(group) {
-      return group === 'all' ? this.results : this.results.filter(row => row.group === group);
+      if (group === 'all') return this.results.filter(row => row.group !== 'answered');
+      return this.results.filter(row => row.group === group);
+    },
+
+    get shownFilters() {
+      return this.filters.filter(f => f.id !== 'answered' || this.rows.some(row => row.group === 'answered'));
     },
 
     clearFilters() {
@@ -127,10 +139,11 @@ function crmMatching() {
 
     statusLabel(line) {
       if (line.group === 'review') return 'Suggested match';
+      if (line.group === 'answered') return Number(line.not_sent) ? this.stayedLabel(line) : this.wentOutLabel(line);
       if (line.conflict === 'pick_batches') return 'Edited after return';
       if (line.group === 'pick') return 'Ready to match';
       return {
-        no_stock: 'Short on stock', unmapped: 'Unmapped item', ambiguous: 'Two mappings match', mapping_off: 'Mapping turned off', site_unclear: 'Site needed', needs_product: 'Product needed',
+        credited: 'Credited: did it go out?', no_stock: 'Short on stock', unmapped: 'Unmapped item', ambiguous: 'Two mappings match', mapping_off: 'Mapping turned off', site_unclear: 'Site needed', needs_product: 'Product needed',
         returned_conflict: 'Check in Xero', invalid_quantity: 'Check quantity',
         awaiting_replay: 'Stock available', allocation_mismatch: 'Quantity changed',
       }[line.reason] || 'Needs attention';
@@ -170,7 +183,23 @@ function crmMatching() {
       return 'Receive stock';
     },
 
+    // A sale credited before it took any stock: a credit can't say whether the goods left.
+    asksCredit(line) {
+      return line.reason === 'credited';
+    },
+
+    wentOutLabel(line) {
+      return Number(line.quantity) === 1 ? 'It went out' : `All ${line.quantity} went out`;
+    },
+
+    stayedLabel(line) {
+      const left = matchingQuantity(line.quantity - line.credited);
+      return left > 0 ? `Only ${left} went out` : 'None went out';
+    },
+
     detail(line) {
+      if (this.asksCredit(line)) return `${line.credited} of ${line.quantity} credited before any stock was taken. Only what went out comes off stock.`;
+      if (line.group === 'answered') return `${line.credited} of ${line.quantity} credited.`;
       if (line.conflict === 'pick_batches') return `${line.returned} returned · ${line.to_pick} left to match`;
       if (line.group === 'review') return '';
       if (line.reason === 'unmapped') return 'No product mapping';
@@ -205,6 +234,21 @@ function crmMatching() {
       return this.update(async () => {
         await CRMAPI.request('/matching/confirm', { method: 'POST', body: { invoice_id: line.invoice_id, line_key: line.line_key } });
         return `Confirmed ${line.invoice_number || 'sale'}.`;
+      });
+    },
+
+    answerCredit(line, wentOut) {
+      return this.update(async () => {
+        const res = await CRMAPI.request('/matching/credited', {
+          method: 'POST', body: { invoice_id: line.invoice_id, line_key: line.line_key, went_out: wentOut },
+        });
+        const s = res.summary || {};
+        const name = line.invoice_number || 'Sale';
+        if (s.never_sent) return `${name} takes no stock.`;
+        if (s.allocated || s.already_allocated) return `${name} matched to stock.`;
+        if (s.awaiting_assignment) return `Saved. Choose a batch for ${name}.`;
+        if (s.insufficient_stock) return `Saved. ${name} is waiting for stock.`;
+        return `Saved the answer for ${name}.`;
       });
     },
 
@@ -321,7 +365,8 @@ function crmMatching() {
         const res = await CRMAPI.request('/matching/run', { method: 'POST' });
         const s = res.summary || {};
         const needs = s.needs_product ? `, ${s.needs_product} need a product picked` : '';
-        return `Matching re-run: ${s.allocated || 0} matched, ${s.awaiting_assignment || 0} waiting for a batch${needs}, ${s.auto_confirmed || 0} confirmed after review.`;
+        const credited = s.credited_unanswered ? `, ${s.credited_unanswered} credited and waiting for your answer` : '';
+        return `Matching re-run: ${s.allocated || 0} matched, ${s.awaiting_assignment || 0} waiting for a batch${needs}${credited}, ${s.auto_confirmed || 0} confirmed after review.`;
       });
     },
   };

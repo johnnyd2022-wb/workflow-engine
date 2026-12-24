@@ -35,6 +35,7 @@ from app.features.crm.routes.crm_payloads import (
     ContactSyncSettingsInput,
     CreateMappingInput,
     CreateTaskInput,
+    CreditedSaleInput,
     LineRefInput,
     NoReturnNoteInput,
     NoteInput,
@@ -1896,6 +1897,45 @@ def assign_matching_line():
         db_session.rollback()
         return jsonify({"error": str(e)}), 400
     return jsonify({"assigned": len(created), "presold": any(a.presold for a in created)}), 200
+
+
+# The answer decides what comes off stock, so it needs what choosing a batch does.
+@api_bp.route("/api/crm/matching/credited", methods=["POST"])
+@requires_auth
+@requires_permission("inventory.adjust")
+def answer_credited_sale():
+    """Say whether a sale credited before it took any stock went out, and match it accordingly."""
+    from app.core.utils.log_action import log_action
+    from app.features.crm.services import bize_invoices
+    from app.features.crm.services.sales_traceability_service import ReturnedSaleLineError, SaleLinesChangedError
+    from app.features.xero_sync.services.org_lock import take_org_transaction_lock
+
+    data = read_json(CreditedSaleInput)
+    # Under the org's sync lock, as choosing a batch is: a sync can't match the sale meanwhile.
+    if not take_org_transaction_lock(db_session(), UUID(g.org_id), bize_invoices.SYNC_LOCK_WAIT_MS):
+        db_session.rollback()
+        return jsonify({"error": "A sync is running, try again in a moment"}), 409
+    try:
+        summary = _traceability().answer_credited(
+            UUID(g.org_id),
+            data.invoice_id,
+            data.line_key,
+            went_out=data.went_out,
+            user_id=UUID(g.user_id) if g.user_id else None,
+        )
+        db_session.commit()
+    except (ReturnedSaleLineError, SaleLinesChangedError) as e:
+        db_session.rollback()
+        return jsonify({"error": str(e)}), 409
+    except ValueError as e:
+        db_session.rollback()
+        return jsonify({"error": str(e)}), 400
+    log_action(
+        "credited_sale_answered",
+        "sale_line",
+        metadata={"invoice_id": data.invoice_id, "line_key": data.line_key, "went_out": data.went_out},
+    )
+    return jsonify({"summary": summary}), 200
 
 
 @api_bp.route("/api/crm/matching/run", methods=["POST"])

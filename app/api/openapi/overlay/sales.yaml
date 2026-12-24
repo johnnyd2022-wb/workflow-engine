@@ -1234,6 +1234,8 @@ operations:
     x-bize:
       kind: record
   # ---- skeleton summaries: generated starting points, replace as a route is documented ----
+  crm_crm_api_answer_credited_sale:
+    summary: Answer a credited sale
   crm_crm_api_assign_matching_line:
     summary: Assign matching line
   crm_crm_api_assign_task_lane:
