@@ -728,8 +728,9 @@ def _link_invoice_lines(db, org_id, event, lines, sources, links):
         if line is None or not line.source_item_id:
             raise TastingError("Link invoice lines to stock taken as bottles")
         source = sources[line.source_item_id]
+        sale = (invoice_id, line_key)
         try:
-            invoice, _xero_line, match, quantity = sales._line_and_match(org_id, invoice_id, line_key)
+            invoice, _xero_line, match, quantity, _size = sales._line_and_match(org_id, *sale, at_outing=True)
         except ValueError as exc:
             raise TastingError(str(exc)) from None
         if (invoice.invoice_type or "").upper() != "ACCREC" or (invoice.status or "").upper() not in (

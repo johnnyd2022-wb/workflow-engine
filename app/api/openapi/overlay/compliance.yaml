@@ -222,6 +222,23 @@ operations:
                   sales now smaller than their lodged entry declared.
                 items: {type: object, additionalProperties: true}
               problems: {type: array, items: {type: object, additionalProperties: true}}
+              credited_waiting:
+                type: array
+                description: >-
+                  Credited sales in the period that have taken no stock, so they aren't in the totals. Either nobody has
+                  said whether the goods went out (`went_out` is null), or that many units did and no batch is matched.
+                  `reason` says why no duty can be claimed on the product. With several licences, each licence's entry
+                  lists them.
+                items:
+                  type: object
+                  properties:
+                    reference: {type: string}
+                    date: {type: string}
+                    product: {type: string}
+                    units: {type: string}
+                    credited: {type: string}
+                    went_out: {type: [string, "null"]}
+                    reason: {type: [string, "null"]}
               entry: {type: object, additionalProperties: true}
       example:
         settings: {frequency: monthly, reminders_from: null, tracking_from: null}
@@ -238,6 +255,7 @@ operations:
         - {path: "draft.adjustments[].reference", origin: xero}
         - {path: "draft.returns[].reference", origin: xero}
         - {path: "draft.cca_transfers[].reference", origin: xero}
+        - {path: "draft.credited_waiting[].reference", origin: xero}
       concepts: [compliance.excise_periods, compliance.cca_movements]
       related_operations: [compliant_compliant_api_list_excise_periods, compliant_compliant_api_get_excise_position]
   # ---- skeleton summaries: generated starting points, replace as a route is documented ----

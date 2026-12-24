@@ -22,6 +22,7 @@ from app.features.crm.models.xero_contact import XeroContact
 from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from app.features.crm.repositories.sales_traceability_repo import SalesTraceabilityConfigRepository
+from app.features.crm.services.credited_sales import CreditedSale, credited_sales, save_answer
 from app.features.crm.services.mapping_rules import agreed, text_matches, why_unmatched
 from app.features.crm.services.ship_from import ShipFrom, ShipFromError
 
@@ -115,6 +116,7 @@ class SalesTraceabilityService:
         # sale lines keeps (returns, batch reassignment, outing links). Unchanged invoices take no
         # lock, so an hourly sync over a long history doesn't hold up unrelated returns. Taken
         # before any savepoint below, so a biz-e invoice rolled back to its savepoint keeps them.
+        self._credited = credited_sales(self, org_id)
         self._held = self._lock_changing_sale_lines(org_id, invoices)
         overlaps.release_tied(org_id)
         self._ship_from = ShipFrom(self.db, org_id)
@@ -138,11 +140,16 @@ class SalesTraceabilityService:
                 for key, value in result.items():
                     summary[key] += value
         finally:
-            self._held = self._ship_from = None
+            self._held = self._ship_from = self._credited = None
         return dict(summary)
 
     _held: set[UUID] | None = None
     _ship_from: ShipFrom | None = None
+    # Sale lines with credited units, read once for a whole run (credited_sales.py).
+    _credited: dict[tuple[str, str], CreditedSale] | None = None
+
+    def _credited_sales(self, org_id: UUID) -> dict[tuple[str, str], CreditedSale]:
+        return self._credited if self._credited is not None else credited_sales(self, org_id)
 
     def lock_sale_lines(self, org_id: UUID, allocation_ids) -> set[UUID]:
         """Lock these sale lines ``FOR UPDATE`` in id order; returns the ids that still exist.
@@ -252,11 +259,13 @@ class SalesTraceabilityService:
                     continue
                 for index, line in enumerate(line_items[invoice.id]):
                     existing = lines_of.get((line.xero_line_item_id or f"position:{index + 1}").strip())
-                    if existing and not self._line_stands(invoice, line, existing, mappings, strict, outputs):
+                    key = (invoice.xero_invoice_id, (line.xero_line_item_id or f"position:{index + 1}").strip())
+                    not_sent = _not_sent(self._credited, key)
+                    if existing and not self._line_stands(invoice, line, existing, mappings, strict, outputs, not_sent):
                         changing.update(a.id for a in existing)
         return self.lock_sale_lines(org_id, changing)
 
-    def _line_stands(self, invoice, line, existing, mappings, strict, outputs) -> bool:
+    def _line_stands(self, invoice, line, existing, mappings, strict, outputs, not_sent: Decimal) -> bool:
         """``_reconcile_invoice``'s verdict on a line with sale lines: True when it leaves them be."""
         if any(a.tasting_allocation_id for a in existing):
             return True
@@ -265,7 +274,7 @@ class SalesTraceabilityService:
         if match is None or quantity is None or match.biz_e_source_output_id is None:
             return True
         same = _same_sale(existing, match, {outputs.get(a.inventory_item_id) for a in existing})
-        quantity, size = _line_units(invoice, line, quantity, match, existing, same)
+        quantity, size = _line_units(invoice, line, quantity, match, existing, same, not_sent)
         if sum((parse_stored_quantity_to_decimal(a.quantity) for a in existing), Decimal("0")) != quantity:
             # A line whose size was never recorded is held for the owner, not re-matched.
             return _size_unknown(existing, quantity, same)
@@ -346,6 +355,7 @@ class SalesTraceabilityService:
             if invoice.contact_id
             else None
         )
+        credited = self._credited_sales(org_id)
         summary = defaultdict(int)
         for line_key, line in zip(keys, line_items, strict=True):
             match = self._find_mapping(line, mappings, strict)
@@ -370,13 +380,24 @@ class SalesTraceabilityService:
             # was matched at while Xero's quantity is unchanged (wb XERO-PACK-SIZE-RESYNC).
             outputs = self._lot_outputs(existing)
             same = self._same_sale(existing, match, outputs)
-            quantity, size = _line_units(invoice, line, quantity, match, existing, same)
+            sale = credited.get((invoice.xero_invoice_id, line_key))
+            quantity, size = _line_units(
+                invoice, line, quantity, match, existing, same, sale.not_sent if sale else Decimal("0")
+            )
             if match.biz_e_source_output_id is None:
                 # NAMEID-FIFO: a mapping that names a product but not its workflow output can't
                 # say whose stock to take. Never guess by name: the line waits in review (reason
                 # "needs_product") until the owner picks the product. Earlier matches stand.
                 if not existing:
                     summary["needs_product"] += 1
+                continue
+            if sale is not None and sale.asks and not existing:
+                # Credited before it took any stock: only a person knows whether the goods went out.
+                # It waits on Batch matching (wb CRM-MATCH-CREDITED-SALE).
+                summary["credited_unanswered"] += 1
+                continue
+            if quantity <= 0 and not existing:
+                summary["never_sent"] += 1
                 continue
             if self._matches_existing(existing, match, quantity, outputs):
                 if _needs_size(existing, size):
@@ -576,7 +597,9 @@ class SalesTraceabilityService:
             self.db.flush()
         return len({(a.xero_invoice_id, a.xero_line_key) for a in due})
 
-    def _line_and_match(self, org_id: UUID, invoice_id: str, line_key: str):
+    def _line_and_match(self, org_id: UUID, invoice_id: str, line_key: str, *, at_outing: bool = False):
+        """The sale line, its mapping, and the stock units it takes at which pack size. ``at_outing``: its bottles
+        left with a tasting or event, so a credit can't mean they never went out."""
         # populate_existing: a second read after locking must see an edit committed meanwhile.
         invoice = (
             self.db.query(XeroInvoice)
@@ -619,8 +642,15 @@ class SalesTraceabilityService:
             raise ValueError("This line has no quantity")
         existing = self._line_allocations(org_id, invoice_id, line_key)
         same = self._same_sale(existing, match)
-        needed, _size = _line_units(invoice, line, quantity, match, existing, same)
-        return invoice, line, match, needed
+        sale = None if at_outing else self._credited_sales(org_id).get((invoice_id, line_key))
+        if sale is not None and sale.asks and not existing:
+            raise ValueError("Part or all of this sale was credited. Say whether the goods went out first")
+        needed, size = _line_units(
+            invoice, line, quantity, match, existing, same, sale.not_sent if sale else Decimal("0")
+        )
+        if needed <= 0:
+            raise ValueError("None of this sale went out, so it takes no stock")
+        return invoice, line, match, needed, size
 
     def confirm_line(self, org_id: UUID, invoice_id: str, line_key: str) -> int:
         allocations = self._line_allocations(org_id, invoice_id, line_key)
@@ -634,7 +664,7 @@ class SalesTraceabilityService:
         self, org_id: UUID, invoice_id: str, line_key: str, picks: list[dict], site_id: UUID | None = None
     ) -> list[SalesFifoAllocation]:
         """Put a sale line on the batches the owner chose (replacing any earlier match)."""
-        invoice, _line, match, needed = self._line_and_match(org_id, invoice_id, line_key)
+        invoice, _line, match, needed, _size = self._line_and_match(org_id, invoice_id, line_key)
         if match.biz_e_source_output_id is None:
             raise ValueError("Pick which product this sale is for before choosing its batches")
         parsed = []
@@ -655,7 +685,7 @@ class SalesTraceabilityService:
         # this waited may have changed it. Read the line again now it can't change, and refuse
         # (retryably) rather than save picks made for another quantity.
         try:
-            _invoice, _line, fresh, fresh_needed = self._line_and_match(org_id, invoice_id, line_key)
+            _invoice, _line, fresh, fresh_needed, size = self._line_and_match(org_id, invoice_id, line_key)
         except ValueError as error:
             raise SaleLinesChangedError(f"This sale changed in Xero meanwhile: {error}") from None
         if fresh.id != match.id or fresh_needed != needed:
@@ -714,8 +744,7 @@ class SalesTraceabilityService:
                 raise ValueError(f"That batch isn't {match.biz_e_product_name}")
             rows.append(row)
         created = self._onto_kept(org_id, invoice, line_key, match, existing, returned, rows)
-        # The size ``needed`` was worked out at (wb XERO-PACK-SIZE-RESYNC): line quantity x size.
-        size = int(needed / _positive_quantity(_line.quantity))
+        # ``size`` is what ``needed`` was worked out at (wb XERO-PACK-SIZE-RESYNC).
         for allocation in dict.fromkeys([*created, *(a for a in existing if returned.get(a.id))]):
             # The owner chose these batches: nothing left to review.
             allocation.status = "confirmed"
@@ -744,7 +773,7 @@ class SalesTraceabilityService:
 
         ships = ShipFrom(self.db, org_id)
         if site_id is None and invoice_id and line_key and ships.on:
-            _invoice, line, _match, _needed = self._line_and_match(org_id, invoice_id, line_key)
+            _invoice, line, _match, _needed, _size = self._line_and_match(org_id, invoice_id, line_key)
             site = ships.site_for(line)
             site_id = site.id if site is not None else None
         selected_site = resolve_site(self.db, org_id, site_id)
@@ -846,14 +875,16 @@ class SalesTraceabilityService:
                     "unit": a.unit,
                 }
             )
-        to_assign = self._lines_to_assign(org_id, limit) if strategy == "manual" else []
-        unmatched = self._unmatched_sales_lines(org_id, limit)
+        credited = self._credited_sales(org_id)
+        to_assign = self._lines_to_assign(org_id, limit, credited) if strategy == "manual" else []
+        unmatched = self._unmatched_sales_lines(org_id, limit, credited)
+        answered = self._answered_credits(org_id, limit, credited)
         # Labels say which product is which when two share a name ("Workflow – Output").
         from app.core.services.product_identity import NEEDS_PRODUCT_MESSAGE, product_outputs
 
         products = product_outputs(self.db, org_id)
         labels = {p["source_output_id"]: p["label"] for p in products}
-        for row in [*to_assign, *unmatched]:
+        for row in [*to_assign, *unmatched, *answered]:
             row["product_label"] = labels.get(row.get("source_output_id") or "", row.get("product_name"))
             if row.get("reason") == "needs_product":
                 row["message"] = NEEDS_PRODUCT_MESSAGE
@@ -864,11 +895,15 @@ class SalesTraceabilityService:
             "pending_review": list(grouped.values()),
             "to_assign": to_assign,
             "unmatched": unmatched,
+            "answered_credits": answered,
             "products": [{"source_output_id": p["source_output_id"], "label": p["label"]} for p in products],
         }
 
-    def _unmatched_sales_lines(self, org_id: UUID, limit: int) -> list[dict]:
+    def _unmatched_sales_lines(
+        self, org_id: UUID, limit: int, credited: dict[tuple[str, str], CreditedSale] | None = None
+    ) -> list[dict]:
         """Return active post-go-live sale lines that have no mapping or enough stock."""
+        credited = self._credited_sales(org_id) if credited is None else credited
         go_live = self._go_live_date(org_id)
         config = self.config_repo.get_for_org(org_id)
         strict = True if config is None else bool(config.strict_mapping)
@@ -941,6 +976,8 @@ class SalesTraceabilityService:
                 match = self._find_mapping(line, mappings, strict)
                 quantity = _positive_quantity(line.quantity)
                 existing = allocated.get((invoice.xero_invoice_id, line_key))
+                sale = credited.get((invoice.xero_invoice_id, line_key))
+                not_sent = _not_sent(credited, (invoice.xero_invoice_id, line_key))
                 conflict = self._returned_conflict_row(
                     invoice,
                     line,
@@ -950,6 +987,7 @@ class SalesTraceabilityService:
                     quantity,
                     strategy,
                     outputs,
+                    not_sent,
                 )
                 if conflict is not None:
                     # Held by the sync (wb XERO-EDIT-AFTER-RETURN): listed by what is wrong, not by
@@ -979,7 +1017,7 @@ class SalesTraceabilityService:
                         continue
                     sold = allocation_rows[(invoice.xero_invoice_id, line_key)]
                     same = self._same_sale(sold, match, outputs)
-                    needed, _size = _line_units(invoice, line, quantity, match, sold, same)
+                    needed, _size = _line_units(invoice, line, quantity, match, sold, same, not_sent)
                     if existing == needed:
                         continue
                     rows.append(
@@ -1029,7 +1067,28 @@ class SalesTraceabilityService:
                     reason = "needs_product"
                 elif match is not None:
                     product_name = match.biz_e_product_name
-                    needed, _size = _line_units(invoice, line, quantity, match, [], False)
+                    needed, _size = _line_units(invoice, line, quantity, match, [], False, not_sent)
+                    if needed <= 0:
+                        continue  # credited, and none of it went out: it takes no stock
+                    if sale is not None and sale.asks:
+                        rows.append(
+                            {
+                                "invoice_id": invoice.xero_invoice_id,
+                                "line_key": line_key,
+                                "invoice_number": invoice.invoice_number,
+                                "invoice_date": invoice.date.isoformat() if invoice.date else None,
+                                "description": line.description,
+                                "item_code": line.item_code,
+                                "product_name": product_name,
+                                **_product_ref(match),
+                                "quantity": f"{needed.normalize():f}",
+                                "credited": f"{sale.credited.normalize():f}",
+                                "reason": "credited",
+                            }
+                        )
+                        if len(rows) >= limit:
+                            return rows
+                        continue
                     # Only the stock at the site this sale ships from counts, as FIFO takes it.
                     try:
                         site = ships.site_for(line)
@@ -1104,8 +1163,9 @@ class SalesTraceabilityService:
     def sales_without_stock(self, org_id: UUID, *, since: date) -> list[dict]:
         """Lines of approved sales dated on or after ``since`` and the go-live date that sell a known product
         and have taken no stock yet, whether or not there is any: what the planner still has to make sure
-        of. Units credited since are taken off (``_less_credited``). Nothing until a go-live date is set:
-        before that, old sales can't be told from new orders. One dict per line: ``line`` (its stable key),
+        of. Units credited since are taken off, unless somebody said they went out (``credited_sales``). Nothing
+        until a go-live date is set: before that, old sales can't be told from new orders. One dict per line:
+        ``line`` (its stable key),
         ``invoice_id``, ``source_output_id``, ``units``, ``sold_on`` and the invoice's ``contact_id`` and
         ``xero_contact_id``."""
         go_live = self._go_live_date(org_id)
@@ -1142,6 +1202,7 @@ class SalesTraceabilityService:
             .all()
         }
         lines_by_invoice = self._invoice_lines_by_id(org_id, invoices)
+        credited = self._credited_sales(org_id)
         out = []
         for invoice in invoices:
             for index, line in enumerate(lines_by_invoice[invoice.id]):
@@ -1153,6 +1214,12 @@ class SalesTraceabilityService:
                 if match is None or match.biz_e_source_output_id is None:
                     continue
                 units, _size = _line_units(invoice, line, quantity, match, [], False)
+                sale = credited.get((invoice.xero_invoice_id, line_key))
+                if sale is not None:
+                    # Until somebody says, a credited customer isn't owed the goods.
+                    units -= sale.credited if sale.asks else sale.not_sent
+                if units <= 0:
+                    continue
                 out.append(
                     {
                         "line": f"{invoice.id}:{line_key}",
@@ -1165,70 +1232,111 @@ class SalesTraceabilityService:
                         "sold_on": invoice.date,
                     }
                 )
-        return self._less_credited(org_id, out)
+        return out
 
-    def _less_credited(self, org_id: UUID, waiting: list[dict]) -> list[dict]:
-        """``waiting`` sale lines less what credit notes have cancelled: a customer who was credited before the
-        goods were made isn't owed them. A credit counts against the invoices it is applied to, for the
-        workflow output its line is linked to, oldest invoice first and never below nothing. Units that
-        physically came back had been delivered, so they cancel no wait. A credit applied to no invoice, or
-        whose line has no product, can't be tied to a sale and changes nothing."""
-        from sqlalchemy import cast
-        from sqlalchemy.dialects.postgresql import ARRAY, TEXT
-
-        from app.features.crm.models.sales_return import SalesReturn
-        from app.features.crm.models.xero_credit_note import XeroCreditNote
-        from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
-        from app.features.crm.services.sales_returns import credited_units_per_line
-
-        invoice_ids = sorted({row["xero_invoice_id"] for row in waiting})
-        if not invoice_ids:
-            return []
-        credits = (
-            self.db.query(XeroCreditNoteLine, XeroCreditNote.allocated_invoice_ids, ProductMapping)
-            .join(
-                XeroCreditNote,
-                (XeroCreditNote.org_id == XeroCreditNoteLine.org_id)
-                & (XeroCreditNote.id == XeroCreditNoteLine.credit_note_id),
-            )
-            .join(
-                ProductMapping,
-                (ProductMapping.org_id == XeroCreditNoteLine.org_id)
-                & (ProductMapping.id == XeroCreditNoteLine.product_mapping_id),
-            )
-            .filter(
-                XeroCreditNoteLine.org_id == org_id,
-                XeroCreditNoteLine.is_current.is_(True),
-                XeroCreditNote.status.in_(_SALE_STATUSES),
-                XeroCreditNote.allocated_invoice_ids.has_any(cast(invoice_ids, ARRAY(TEXT))),
-            )
-            .order_by(XeroCreditNote.date, XeroCreditNoteLine.id)
+    def credited_candidates(self, org_id: UUID, invoice_keys: set[str], answers) -> tuple[list[dict], set]:
+        """The lines of these approved sales a credit may be about: ``(lines, keys of those with stock taken)``.
+        Each has its ``key``, ``source_output_id``, ``units`` sold and ``sold_on``. A line that has taken stock is
+        left out unless there is an answer about it: a credit never undoes a match."""
+        invoices = (
+            self.db.query(XeroInvoice)
+            .filter(XeroInvoice.org_id == org_id, XeroInvoice.xero_invoice_id.in_(invoice_keys))
             .all()
         )
-        if not credits:
-            return waiting
-        returned = {
-            row.credit_note_line_id: row.quantity
-            for row in self.db.query(SalesReturn.credit_note_line_id, func.sum(SalesReturn.quantity).label("quantity"))
-            .filter(
-                SalesReturn.org_id == org_id,
-                SalesReturn.credit_note_line_id.in_([line.id for line, _ids, _mapping in credits]),
-            )
-            .group_by(SalesReturn.credit_note_line_id)
+        go_live = self._go_live_date(org_id)
+        invoices = [
+            i for i in invoices if _is_active_sale(i) and not (go_live is not None and i.date and i.date < go_live)
+        ]
+        if not invoices:
+            return [], set()
+        config = self.config_repo.get_for_org(org_id)
+        strict = True if config is None else bool(config.strict_mapping)
+        mappings = (
+            self.db.query(ProductMapping)
+            .filter(ProductMapping.org_id == org_id, ProductMapping.is_active.is_(True))
             .all()
-        }
-        oldest_first = sorted(waiting, key=lambda row: (row["sold_on"], row["line"]))
-        for line, applied_to, mapping in credits:
-            quantity = _positive_quantity(line.quantity)
-            if quantity is None:
-                continue
-            left = quantity * credited_units_per_line(line, mapping) - (returned.get(line.id) or 0)
-            for row in oldest_first:
-                if row["xero_invoice_id"] in applied_to and row["source_output_id"] == mapping.biz_e_source_output_id:
-                    taken = max(min(row["units"], left), Decimal(0))
-                    row["units"] -= taken
-                    left -= taken
-        return [row for row in waiting if row["units"] > 0]
+        )
+        taken: dict[tuple[str, str], list] = defaultdict(list)
+        for a in (
+            self.db.query(SalesFifoAllocation)
+            .filter(
+                SalesFifoAllocation.org_id == org_id,
+                SalesFifoAllocation.xero_invoice_id.in_([i.xero_invoice_id for i in invoices]),
+            )
+            .all()
+        ):
+            taken[(a.xero_invoice_id, a.xero_line_key)].append(a)
+        outputs = self._lot_outputs([a for rows in taken.values() for a in rows])
+        lines_by_invoice = self._invoice_lines_by_id(org_id, invoices)
+        out = []
+        for invoice in invoices:
+            for index, line in enumerate(lines_by_invoice[invoice.id]):
+                key = (invoice.xero_invoice_id, (line.xero_line_item_id or f"position:{index + 1}").strip())
+                existing, answer = taken.get(key, []), answers.get(key)
+                quantity = _positive_quantity(line.quantity)
+                match = self._find_mapping(line, mappings, strict)
+                if (existing and answer is None) or quantity is None or match is None:
+                    continue
+                if match.biz_e_source_output_id is None:
+                    continue
+                not_sent = Decimal(answer.units_not_sent) if existing else Decimal("0")
+                same = self._same_sale(existing, match, outputs)
+                _needed, size = _line_units(invoice, line, quantity, match, existing, same, not_sent)
+                out.append(
+                    {
+                        "key": key,
+                        "source_output_id": match.biz_e_source_output_id,
+                        "units": quantity * size,
+                        "sold_on": invoice.date,
+                    }
+                )
+        return out, set(taken)
+
+    def answer_credited(self, org_id: UUID, invoice_id: str, line_key: str, *, went_out: bool, user_id) -> dict:
+        """Record whether a credited sale's goods went out, and match the line accordingly. Can be answered again."""
+        key = (invoice_id, line_key)
+        # The line's own sale lines first, before any batch, as every writer of them takes them.
+        self._line_allocations(org_id, invoice_id, line_key, lock=True)
+        sale = credited_sales(self, org_id).get(key)
+        if sale is None or not (sale.asks or sale.answered):
+            raise ValueError("This sale has no credit to ask about now. Reload and check it again")
+        save_answer(self.db, org_id, key, sale, went_out=went_out, user_id=user_id)
+        invoice = self.db.query(XeroInvoice).filter_by(org_id=org_id, xero_invoice_id=invoice_id).one()
+        return self._reconcile_invoice(org_id, invoice, only=frozenset({line_key}))
+
+    def _answered_credits(self, org_id: UUID, limit: int, credited: dict[tuple[str, str], CreditedSale]) -> list[dict]:
+        """The credited sales somebody has answered about, newest first, so an answer can be changed."""
+        answered = {key: sale for key, sale in credited.items() if sale.answered}
+        if not answered:
+            return []
+        invoices = (
+            self.db.query(XeroInvoice)
+            .filter(XeroInvoice.org_id == org_id, XeroInvoice.xero_invoice_id.in_({key[0] for key in answered}))
+            .order_by(XeroInvoice.date.desc().nulls_last(), XeroInvoice.id)
+            .all()
+        )
+        lines_by_invoice = self._invoice_lines_by_id(org_id, invoices)
+        out = []
+        for invoice in invoices:
+            for index, line in enumerate(lines_by_invoice[invoice.id]):
+                line_key = (line.xero_line_item_id or f"position:{index + 1}").strip()
+                sale = answered.get((invoice.xero_invoice_id, line_key))
+                if sale is None:
+                    continue
+                out.append(
+                    {
+                        "invoice_id": invoice.xero_invoice_id,
+                        "line_key": line_key,
+                        "invoice_number": invoice.invoice_number,
+                        "invoice_date": invoice.date.isoformat() if invoice.date else None,
+                        "description": line.description,
+                        "item_code": line.item_code,
+                        "quantity": f"{sale.sold.normalize():f}",
+                        "credited": f"{sale.credited.normalize():f}",
+                        "not_sent": f"{sale.not_sent.normalize():f}",
+                    }
+                )
+        return out[:limit]
 
     def _lines_with_returns(self, org_id: UUID):
         """Sale lines of every invoice line a customer has sent anything back on, by line, and what
@@ -1266,13 +1374,13 @@ class SalesTraceabilityService:
         return by_line, returned
 
     def _returned_conflict_row(
-        self, invoice, line, existing, returned, match, quantity, strategy, outputs: dict
+        self, invoice, line, existing, returned, match, quantity, strategy, outputs: dict, not_sent: Decimal
     ) -> dict | None:
         """The matching-queue fields for a line the sync holds because of its returns, or None."""
         if not existing or match is None or quantity is None or match.biz_e_source_output_id is None:
             return None
         same = self._same_sale(existing, match, outputs)
-        needed, _size = _line_units(invoice, line, quantity, match, existing, same)
+        needed, _size = _line_units(invoice, line, quantity, match, existing, same, not_sent)
         if self._matches_existing(existing, match, needed, outputs):
             return None
         kind = self._return_conflict(existing, match, needed, strategy, returned, outputs)
@@ -1302,7 +1410,7 @@ class SalesTraceabilityService:
             "message": message,
         }
 
-    def _lines_to_assign(self, org_id: UUID, limit: int) -> list[dict]:
+    def _lines_to_assign(self, org_id: UUID, limit: int, credited: dict[tuple[str, str], CreditedSale]) -> list[dict]:
         go_live = self._go_live_date(org_id)
         config = self.config_repo.get_for_org(org_id)
         strict = True if config is None else bool(config.strict_mapping)
@@ -1341,6 +1449,12 @@ class SalesTraceabilityService:
                     # A mapping with no workflow output is listed under "unmatched" as
                     # needs_product: no batch can be chosen until its product is.
                     continue
+                sale = credited.get((inv.xero_invoice_id, key))
+                needed, _size = _line_units(
+                    inv, line, quantity, match, [], False, sale.not_sent if sale else Decimal("0")
+                )
+                if needed <= 0 or (sale is not None and sale.asks):
+                    continue  # credited: nothing to pick, or somebody has to say first ("unmatched" lists it)
                 out.append(
                     {
                         "invoice_id": inv.xero_invoice_id,
@@ -1350,7 +1464,7 @@ class SalesTraceabilityService:
                         "description": line.description,
                         "product_name": match.biz_e_product_name,
                         **_product_ref(match),
-                        "quantity": f"{_line_units(inv, line, quantity, match, [], False)[0].normalize():f}",
+                        "quantity": f"{needed.normalize():f}",
                     }
                 )
                 if len(out) >= limit:
@@ -1685,18 +1799,32 @@ def _same_sale(existing, mapping: ProductMapping, outputs: set) -> bool:
     return all(a.product_mapping_id == mapping.id for a in existing) or _same_outputs(existing, mapping, outputs)
 
 
+def _not_sent(credited: dict[tuple[str, str], CreditedSale] | None, key: tuple[str, str]) -> Decimal:
+    sale = (credited or {}).get(key)
+    return sale.not_sent if sale is not None else Decimal("0")
+
+
 def _line_units(
-    invoice: XeroInvoice, line: XeroInvoiceLineItem, quantity: Decimal, match: ProductMapping, existing, same: bool
+    invoice: XeroInvoice,
+    line: XeroInvoiceLineItem,
+    quantity: Decimal,
+    match: ProductMapping,
+    existing,
+    same: bool,
+    not_sent: Decimal = Decimal("0"),
 ) -> tuple[Decimal, int]:
-    """Stock units ``line`` takes, and the pack size that makes them.
+    """Stock units ``line`` takes, and the pack size that makes them. ``not_sent`` are credited units somebody
+    said never left (credited_sales.py), so the line takes that many fewer.
 
     A biz-e invoice line records its pack size when the invoice is approved (and again only when an
     edit matches its sale afresh), so it is always matched at that size (!852 review), even where its
     quantity changed. Any other line follows its sale lines (``_sold_units``)."""
     if invoice.source == "bize" and line.units_per_line is not None:
         size = int(line.units_per_line)
-        return quantity * size, size
-    return _sold_units(quantity, match, existing, same)
+        units = quantity * size
+    else:
+        units, size = _sold_units(quantity, match, existing, same, not_sent)
+    return max(units - not_sent, Decimal("0")), size
 
 
 def _kept(existing, returned: dict) -> Decimal:
@@ -1707,7 +1835,9 @@ def _kept(existing, returned: dict) -> Decimal:
     )
 
 
-def _sold_units(quantity: Decimal, match: ProductMapping, existing, same: bool) -> tuple[Decimal, int]:
+def _sold_units(
+    quantity: Decimal, match: ProductMapping, existing, same: bool, not_sent: Decimal = Decimal("0")
+) -> tuple[Decimal, int]:
     """Stock units a line of ``quantity`` takes, and the pack size that makes them.
 
     A line already matched under this mapping, or under one it replaced (``same``: ``_same_sale``),
@@ -1723,7 +1853,7 @@ def _sold_units(quantity: Decimal, match: ProductMapping, existing, same: bool) 
         (was,) = recorded
         if was is not None and was != size:
             sold = sum((parse_stored_quantity_to_decimal(a.quantity) for a in existing), Decimal("0"))
-            if sold == quantity * was:
+            if sold + not_sent == quantity * was:
                 return quantity * was, int(was)
     return quantity * size, size
 

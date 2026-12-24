@@ -1091,6 +1091,51 @@ def _lodgement(session: Session, org_id: UUID, start: date, licence_id: UUID | N
     )
 
 
+def credited_waiting(session: Session, org_id: UUID, start: date, end: date) -> list[dict]:
+    """Credited sales dated in [start, end) that have taken no stock, though their goods left or may have
+    (CRM-MATCH-CREDITED-SALE): ``went_out`` is None until somebody says, then the units that did and wait for a
+    batch. None is in the entry's totals, so the entry names them. Which licence one left isn't known until it takes
+    stock, so with several every licence's entry does. A sale to another CCA is left out: no duty is owed on it
+    either way. One matched after lodging is carried to the next entry as any late removal is. ``reason`` is why no
+    duty can be claimed on the product, as for a removal of it."""
+    from app.features.compliant.modules.nz_alcohol import cca_transfers
+    from app.features.crm.services.credited_sales import waiting_between
+
+    waiting = waiting_between(session, org_id, start, end)
+    if not waiting:
+        return []
+    transfers = cca_transfers.for_invoices(session, org_id, [invoice for invoice, _sale in waiting])
+    profiles = ProductProfiles(session, org_id)
+    out = []
+    for invoice, sale in waiting:
+        if invoice.xero_invoice_id in transfers:
+            continue
+        profile = profiles.for_output(sale.output_id)
+        out.append(
+            {
+                "reference": invoice.invoice_number or "Sale with no invoice number",
+                "date": sale.sold_on.isoformat(),
+                "product": profiles.label(profile, sale.output_id, "Product"),
+                "units": _s(sale.sold),
+                "credited": _s(sale.credited),
+                "went_out": None if sale.asks else _s(sale.sold - sale.not_sent),
+                "reason": _no_duty_reason(profile),
+            }
+        )
+    return out
+
+
+def _no_duty_reason(profile: AlcoholProductProfile | None) -> str | None:
+    """Why a product can't be said to owe duty before its batch is known: excise doesn't know it as alcohol, or its
+    own strength is under the dutiable minimum and no tariff item was typed for it."""
+    if profile is None:
+        return "Not set up as an excise product"
+    abv = profile.abv_percent
+    if abv is not None and abv <= excise_tariff.NOT_DUTIABLE_MAX_ABV and not profile.customs_product_code:
+        return f"Not dutiable at {_s(abv)}% ABV"
+    return None
+
+
 def draft(
     session: Session,
     org_id: UUID,
@@ -1113,6 +1158,7 @@ def draft(
         "per_cca": False,
         "cca": None,
         "ccas": [],
+        "credited_waiting": credited_waiting(session, org_id, start, end),
     }
     if per_cca(session, org_id):
         licences = cca_licences(session, org_id, start, end)
@@ -1159,6 +1205,8 @@ def draft(
             "lodged_on": lodged.lodged_on.isoformat(),
             "entry_reference": lodged.entry_reference,
             "nil_return": lodged.nil_return,
+            # Those still waiting now; the snapshot keeps the ones it was lodged without.
+            "credited_waiting": base["credited_waiting"],
         }
 
     current = compute_lines(session, org_id, removals_between(session, org_id, start, end, licence_id), start)
@@ -1393,6 +1441,8 @@ def lodge(
         k: current[k]
         for k in ("lines", "entry", "total_lal", "total_duty", "problems", "returns", "adjustments", "cca_transfers")
     }
+    if current["credited_waiting"]:
+        snapshot["credited_waiting"] = current["credited_waiting"]
     if current.get("cca"):
         snapshot["cca"] = current["cca"]
     record = ExciseLodgement(
@@ -1715,6 +1765,19 @@ def reminder(session: Session, org_id: UUID, profile, today: date | None = None)
         if len(waiting) > 1
         else ""
     )
+    unanswered = sum(w["went_out"] is None for w in current["credited_waiting"])
+    unmatched = len(current["credited_waiting"]) - unanswered
+    if unmatched:
+        more = (
+            f" {unmatched} credited sale{' ' if unmatched == 1 else 's '}went out with no batch matched, "
+            f"so {'it isn' if unmatched == 1 else 'they aren'}'t in it: match {'it' if unmatched == 1 else 'them'} "
+            f"first.{more}"
+        )
+    if unanswered:
+        more = (
+            f" {unanswered} credited sale{' isn' if unanswered == 1 else 's aren'}'t in it: "
+            f"say whether the goods went out first.{more}"
+        )
     return {
         "id": f"excise-lodgement-{current['period_start']}" + (f"-{cca['id']}" if cca else ""),
         "title": f"Excise {'nil return' if nil else 'entry'}{for_cca} for {current['label']} due {due.strftime('%-d %b %Y')}",

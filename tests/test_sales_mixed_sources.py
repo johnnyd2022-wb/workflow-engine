@@ -190,6 +190,12 @@ def test_a_decision_changes_every_page_alike(db, shop, mixed):
     # Two sales after all: another 30 and 3 units, and a credit of 10.
     assert _decide(shop, pairs["credit_note"], False).status_code == 200
     assert _decide(shop, pairs["invoice"], False).status_code == 200
+    # INV-1 took no stock while it was held and has a unit credited, so it waits to be told whether that went out.
+    (waiting,) = [r for r in _get(shop, "/api/crm/matching")["unmatched"] if r["reason"] == "credited"]
+    assert (waiting["invoice_number"], waiting["quantity"], waiting["credited"]) == ("INV-1", "3", "1")
+    assert _stock(db, shop) == 12
+    answer = {"invoice_id": waiting["invoice_id"], "line_key": waiting["line_key"], "went_out": True}
+    assert shop.client.post("/api/crm/matching/credited", json=answer).status_code == 200
     third = db.query(XeroInvoice).filter_by(org_id=shop.org_id, invoice_number="INV-1").one().contact_id
     pages, _recalled = _pages(db, shop, mixed)
     own = _get(shop, f"/api/crm/customers/{third}/analytics")  # the Xero customer nobody has linked yet

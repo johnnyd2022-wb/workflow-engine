@@ -83,6 +83,7 @@
 .mt-lot strong { font-size: .96rem; }
 .mt-actions { margin-left: auto; }
 .mt-actions:empty { display: none; }
+.mt-answers { display: flex; flex-wrap: wrap; gap: 8px; }
 .mt-choose select { flex: 1 1 160px; }
 .mt-picker { padding-top: 12px; border-top: 1px solid var(--ui-border); }
 .mt-root .mt-reset { background: transparent; border: 0; padding: 0; font-weight: 650; text-align: left; }
@@ -116,6 +117,7 @@
   .mt-label { font-size: .64rem; letter-spacing: .02em; }
   .mt-actions { width: 100%; }
   .mt-actions .crm-btn { flex: 1; }
+  .mt-answers { width: 100%; }
   .mt-root input { font-size: 16px; }
 }
 .mt-invoice { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

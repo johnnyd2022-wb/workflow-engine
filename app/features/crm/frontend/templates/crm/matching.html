@@ -32,7 +32,7 @@
   <div role="status" class="mt-notice" x-show="notice" x-text="notice" x-cloak></div>
   <div class="mt-toolbar">
     <div class="mt-filters" role="group" aria-label="Filter sales">
-      <template x-for="f in filters" :key="f.id">
+      <template x-for="f in shownFilters" :key="f.id">
         <button :aria-pressed="filter === f.id" @click="filter=f.id">
           <span x-text="f.name"></span><b x-text="subset(f.id).length"></b>
         </button>
@@ -45,9 +45,9 @@
   </div>
   <div class="mt-empty" x-show="loading" role="status">Loading sales…</div>
   <div x-cloak x-show="!loading && !error && !subset(filter).length" class="mt-empty">
-    <strong x-text="rows.length ? 'No sales match these filters' : 'All caught up'"></strong>
-    <button x-show="rows.length" class="crm-btn crm-btn--secondary" @click="clearFilters()">Show all sales</button>
-    <span x-show="!rows.length">No sales need matching or review.</span>
+    <strong x-text="hasOpen ? 'No sales match these filters' : 'All caught up'"></strong>
+    <button x-show="hasOpen" class="crm-btn crm-btn--secondary" @click="clearFilters()">Show all sales</button>
+    <span x-show="!hasOpen">No sales need matching or review.</span>
   </div>
   <div class="mt-feed" x-cloak>
     <div class="mt-head" x-show="subset(filter).length"><span>Invoice line</span><span>Batch match</span></div>
@@ -103,6 +103,13 @@
               {% if can_pick %}
               <button class="crm-btn crm-btn--secondary" x-show="line.group === 'review' && needed(line) > 0" :disabled="busy || opening || picker" @click="openPicker(line, $el)">Change batch</button>
               <button class="crm-btn crm-btn--primary" x-show="canChoose(line)" :disabled="busy || opening || picker" @click="openPicker(line, $el)">Choose batch</button>
+              <template x-if="asksCredit(line)">
+                <div class="mt-answers">
+                  <button class="crm-btn crm-btn--secondary" :disabled="busy || picker" @click="answerCredit(line, false)" x-text="stayedLabel(line)"></button>
+                  <button class="crm-btn crm-btn--secondary" :disabled="busy || picker" @click="answerCredit(line, true)" x-text="wentOutLabel(line)"></button>
+                </div>
+              </template>
+              <button class="crm-btn crm-btn--secondary" x-show="line.group === 'answered'" :disabled="busy || picker" @click="changeCredit(line)" x-text="changeLabel(line)"></button>
               <button class="crm-btn crm-btn--primary" x-show="line.reason === 'awaiting_replay' || line.reason === 'allocation_mismatch'" :disabled="busy || picker" @click="runNow()">Re-run matching</button>
               {% endif %}
               <button class="crm-btn crm-btn--primary" x-show="line.group === 'review'" :disabled="busy || picker" @click="confirm(line)">Looks right</button>

@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import ConfigDict, Field, JsonValue, StringConstraints
+from pydantic import ConfigDict, Field, JsonValue, StrictBool, StringConstraints
 
 from app.utils.request_validation import CleanName, JsonInput
 
@@ -79,6 +79,10 @@ class BulkMappingsInput(JsonInput):
 class LineRefInput(JsonInput):
     invoice_id: ExternalId
     line_key: ExternalId
+
+
+class CreditedSaleInput(LineRefInput):
+    went_out: StrictBool
 
 
 class AssignMatchingLineInput(LineRefInput):

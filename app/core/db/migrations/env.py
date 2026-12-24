@@ -49,6 +49,7 @@ from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from app.features.crm.models.xero_credit_note import XeroCreditNote
 from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
+from app.features.crm.models.credited_sale_answer import CreditedSaleAnswer  # noqa: F401
 from app.features.crm.models.sales_channel_site import SalesChannelSite  # noqa: F401
 from app.features.crm.models.sales_return import SalesReturn
 from app.features.crm.models.sales_invoice import SalesInvoiceSettings  # noqa: F401
