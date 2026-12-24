@@ -60,7 +60,7 @@ decision out of this review's scope.
 
 | Route | Method | Purpose |
 |---|---|---|
-| `/api/core/entities/<entity_type>/<entity_id>/story` | GET | Full event timeline for one entity |
+| `/api/core/entities/<entity_type>/<entity_id>/story` | GET | Event timeline for one entity, newest page first |
 | `/api/core/entities/<entity_type>/<entity_id>/summary` | GET | Pre-computed summary + 10 most recent events |
 | `/api/core/entities/activity` | GET | Org-wide activity feed, filterable |
 
@@ -73,8 +73,9 @@ decision out of this review's scope.
 - AC1: An `entity_type` outside the valid set returns 400 `"Invalid entity_type"`.
 - AC2: A non-UUID `entity_id` returns 400 `"Invalid entity_id"`, never a 500.
 - AC3: Events are filtered by both `EntityEvent.org_id == caller's org` and
-  `EntityEvent.entity_id == eid`, ordered oldest-first, paginated (`limit` capped at 500,
-  default 200; `offset`). A cross-tenant `entity_id` returns an empty, valid `events: []`
+  `EntityEvent.entity_id == eid`, ordered oldest-first. The default page is the newest
+  events (`limit` capped at 500, default 200); `offset` counts back from the newest, `older` is how many
+  are left before this page and `returned` how far to move `offset` for the next one. A cross-tenant `entity_id` returns an empty, valid `events: []`
   list — cross-org existence is not distinguishable from non-existence, same standard as
   the traceability slice's AC2.
 - AC4: `total` reflects the same org+entity-scoped count, independent of pagination.

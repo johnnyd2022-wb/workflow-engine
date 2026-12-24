@@ -926,3 +926,26 @@ html[data-spa-theme="dark"] .bize-help::backdrop { background: rgba(0, 0, 0, 0.6
 /* The page wrapper around a primary_card already pads the page; the header and card start where
    the breadcrumb does, as on every other page. */
 #page-content .max-content:has(> .primary-task) { padding-inline: 0; }
+
+/* ── History: older entries left out (app/ui/shared/entity-history.js) ── */
+.history-older { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin: 12px 0; padding: 8px 8px 8px 14px; border: 1px solid var(--ui-border, #dce4e9); border-radius: 8px; color: var(--ui-text-muted, #64748b); font-size: 13px; line-height: 1.4; }
+.history-older button { min-height: 36px; margin: 0; padding: 0 12px; border: 1px solid var(--ui-border, #dce4e9); border-radius: 8px; background: var(--ui-surface, #fff); color: var(--ui-accent-strong, #115e59); font: inherit; font-weight: 600; cursor: pointer; }
+.history-older button:hover { border-color: var(--ui-accent, #0f766e); }
+.history-older button:focus-visible { outline: 3px solid var(--ui-accent, #0f766e); outline-offset: 2px; }
+.history-older button:disabled { opacity: 0.6; cursor: default; }
+/* The history side panels hang off <body>, outside the #page-content that carries the dark palette. */
+html[data-spa-theme="dark"] :is(.sm-story-panel, .pl-story-panel) {
+  --bg-card: #17232f;
+  --bg-page: #101a25;
+  --bg-hover: rgb(255 255 255 / 5%);
+  --border-default: #2c3d4b;
+  --border-light: #2c3d4b;
+  --text-primary: #ffffff;
+  --text-secondary: #d6dee6;
+  --text-tertiary: #a4b4c5;
+  --ui-surface: #17232f;
+  --ui-border: #2c3d4b;
+  --ui-text-muted: #d6dee6;
+}
+html[data-spa-theme="dark"] :is(.sm-story-panel .sm-story-diff__before, .pl-story-diff__before) { color: #f87171; }
+html[data-spa-theme="dark"] :is(.sm-story-panel .sm-story-diff__after, .pl-story-diff__after) { color: #4ade80; }

@@ -367,6 +367,101 @@ class TestEntityStory:
         ats = [e["at"] for e in body["events"]]
         assert ats == sorted(ats), "events must be ordered oldest-first"
 
+    def _pages(self, app_client, item_id, limit):
+        """Every page, newest first, the way a screen's "Show older" walks them."""
+        pages, offset = [], 0
+        while True:
+            url = f"/api/core/entities/inventory_item/{item_id}/story?limit={limit}&offset={offset}"
+            body = app_client.get(url).get_json()
+            pages.append(body)
+            offset += body["returned"]
+            if not body["older"]:
+                return pages
+
+    def _plant_steps(self, db, org_id, item_id, count, when):
+        """`count` events, the i-th reading "Quantity adjusted i → i+1"; `when(i)` is its time."""
+        first = db.execute(
+            text("SELECT COALESCE(MAX(seq), 0) + 1 FROM entity_events WHERE org_id = :o"), {"o": str(org_id)}
+        ).scalar()
+        for i in range(count):
+            db.add(
+                EntityEvent(
+                    org_id=org_id,
+                    seq=first + i,
+                    event_type="inventory_item.quantity_adjusted",
+                    entity_type="inventory_item",
+                    entity_id=item_id,
+                    actor_type="user",
+                    payload={"quantity_before": i, "quantity_after": i + 1, "unit": "kg"},
+                    created_at=when(i),
+                )
+            )
+        db.commit()
+
+    def test_a_long_history_opens_on_the_newest_events_and_counts_the_older_ones(self, db, org, app_client):
+        """Past 200 events the default page was the oldest 200, so the latest change was never shown."""
+        item_id, start = uuid4(), datetime.now(UTC) - timedelta(days=1)
+        self._plant_steps(db, org.id, item_id, 202, lambda i: start + timedelta(seconds=i))
+
+        url = f"/api/core/entities/inventory_item/{item_id}/story"
+        body = app_client.get(url).get_json()
+        before = [e["payload"]["quantity_before"] for e in body["events"]]
+        assert before == list(range(2, 202)), "the newest 200, still oldest first"
+        assert (body["total"], body["older"], body["returned"]) == (202, 2, 200)
+
+        rest = app_client.get(f"{url}?offset=200").get_json()
+        assert (rest["older"], [e["payload"]["quantity_before"] for e in rest["events"]]) == (0, [0, 1])
+
+    def test_events_recorded_at_the_same_moment_keep_their_order_across_pages(self, db, org, app_client):
+        """One transaction stamps every event with the same time; only seq says which came first."""
+        item_id, moment = uuid4(), datetime.now(UTC)
+        self._plant_steps(db, org.id, item_id, 7, lambda i: moment)
+        pages = self._pages(app_client, item_id, 3)
+        assert [[e["payload"]["quantity_before"] for e in p["events"]] for p in pages] == [[4, 5, 6], [1, 2, 3], [0]]
+
+    def test_old_format_entries_appear_once_on_the_page_they_belong_to(self, db, org, app_client):
+        from app.core.db.repositories.inventory_repo import InventoryRepository
+
+        start = datetime.now(UTC) - timedelta(days=30)
+
+        def entry(minutes, name):
+            when = (start + timedelta(minutes=minutes)).isoformat() if minutes is not None else None
+            return {"timestamp_utc": when, "operator_name": name, "quantity_added": "1"}
+
+        # The item's own "created" event is now, so it is the newest: index 6 of 7.
+        item = InventoryRepository(db).create_inventory_item(
+            org_id=org.id,
+            name="Two formats",
+            quantity="4",
+            unit="kg",
+            inventory_type="raw_material",
+            extra_data={
+                "inventory_audit_history": [
+                    entry(None, "undated"),
+                    entry(-5, "before everything"),
+                    entry(15, "between 1 and 2"),
+                    entry(39.95, "just before 4"),  # within 10 s of event 4, so it is event 4's own entry
+                    entry(45, "between 4 and 5"),
+                ]
+            },
+        )
+        db.commit()
+        self._plant_steps(db, org.id, item.id, 6, lambda i: start + timedelta(minutes=10 * i))
+
+        def shown(page):
+            return [
+                e["actor"] if e["event_type"].endswith("legacy_entry") else (e["payload"] or {}).get("quantity_before")
+                for e in page["events"]
+            ]
+
+        pages = self._pages(app_client, item.id, 3)
+        assert [shown(p) for p in pages] == [
+            [4, "between 4 and 5", 5, None],
+            [1, "between 1 and 2", 2, 3],
+            ["undated", "before everything", 0],
+        ]
+        assert shown(self._pages(app_client, item.id, 200)[0]) == shown(pages[2]) + shown(pages[1]) + shown(pages[0])
+
     def test_ac5_events_carry_summary_and_diff_rows(self, db, org, app_client):
         item_id = uuid4()
         _plant_event(

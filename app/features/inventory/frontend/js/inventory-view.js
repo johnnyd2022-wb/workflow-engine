@@ -983,8 +983,9 @@
 
   function loadHistory(itemId, sectionEl, body) {
     var ascending = false;
-    var events = [];
+    var history = null;
     function draw() {
+      var events = history.events;
       body.replaceChildren();
       if (!events.length) { body.appendChild(el('span', 'inv-muted', 'No history recorded yet.')); return; }
       if (events.length > 1) {
@@ -1017,15 +1018,12 @@
         timeline.appendChild(li);
       });
       body.appendChild(timeline);
+      window.EntityHistory.place(body, history, ascending, draw);
     }
-    fetch('/api/core/entities/inventory_item/' + encodeURIComponent(itemId) + '/story', { credentials: 'same-origin' })
-      .then(function (response) {
-        if (!response.ok) throw new Error('story ' + response.status);
-        return response.json();
-      })
-      .then(function (data) {
+    window.EntityHistory.load('inventory_item', itemId)
+      .then(function (loaded) {
         if (state.item !== itemId || !sectionEl.isConnected) return;
-        events = data.events || [];
+        history = loaded;
         draw();
       })
       .catch(function () {
