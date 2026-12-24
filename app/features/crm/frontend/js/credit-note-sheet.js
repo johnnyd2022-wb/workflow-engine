@@ -8,14 +8,15 @@
    A credit note is money. The server never moves stock for one: a credited product then waits under
    "Did stock come back?" on the Sales overview. */
 
-const COUNTS_AS_CREDIT = ['AUTHORISED', 'PAID'];
+// `var`, not `const`: an in-app visit runs this file again in the same window, where `const` throws.
+var COUNTS_AS_CREDIT = ['AUTHORISED', 'PAID'];
 
 // Which invoice line a credited one came off: the closest match first. The server caps a product's units
 // across its lines, so what no line matches closely still uses up the rest of that product. A line with no
 // product is only ever matched by both its words and its price: an added "Freight" of $5 isn't the freight.
-const sameProduct = (a, b) => (a.product_mapping_id || null) === (b.product_mapping_id || null);
-const samePrice = (a, b) => Number(a.unit_amount) === Number(b.unit_amount);
-const CREDITED_FROM = [
+var sameProduct = (a, b) => (a.product_mapping_id || null) === (b.product_mapping_id || null);
+var samePrice = (a, b) => Number(a.unit_amount) === Number(b.unit_amount);
+var CREDITED_FROM = [
   (line, credited) => sameProduct(line, credited) && samePrice(line, credited) && (line.description || '') === (credited.description || ''),
   (line, credited) => Boolean(line.product_mapping_id) && sameProduct(line, credited) && samePrice(line, credited),
   (line, credited) => Boolean(line.product_mapping_id) && sameProduct(line, credited),
