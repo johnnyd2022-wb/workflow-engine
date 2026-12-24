@@ -417,3 +417,21 @@ html[data-spa-theme="dark"] #page-content .customs-page .excise-cca__state--todo
 #page-content .customs-breakdown ul.customs-breakdown__lots { padding-left: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
 #page-content .customs-breakdown__lots .product-image-heading { gap: 10px; }
 #page-content .customs-product__made-by-field { display: flex; flex-direction: column; gap: 4px; width: min(100%, 22rem); font-size: 12px; color: var(--ui-text-muted, #64748b); }
+
+/* "Not alcohol": a quiet button beside a link, and the question it asks, in a sheet from the bottom. */
+#page-content .customs-link-button { width: auto; min-height: 0; padding: 0; border: 0; background: none; box-shadow: none; color: inherit; font: inherit; font-weight: 700; text-decoration: underline; cursor: pointer; }
+#page-content .customs-product__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+#page-content .customs-product__actions .customs-link-button { min-height: 40px; font-size: 13px; font-weight: 600; color: var(--ui-accent-strong, #0f766e); text-decoration: none; white-space: nowrap; }
+#page-content .customs-product__note + .customs-product__actions { align-self: center; }
+#page-content .customs-product__note { align-self: center; margin: 0; font-size: 13px; line-height: 1.5; color: var(--ui-text-muted, #64748b); overflow-wrap: anywhere; }
+#page-content .customs-sheet { position: fixed; inset: auto 0 0; margin: 0 auto; box-sizing: border-box; width: min(560px, 100vw); max-width: none; max-height: min(88vh, calc(100dvh - 24px)); overflow: auto; padding: 22px 24px calc(20px + env(safe-area-inset-bottom)); border: 1px solid var(--ui-border, #e2e8f0); border-bottom: 0; border-radius: 16px 16px 0 0; background: var(--ui-surface, #fff); color: var(--ui-text, #172033); box-shadow: 0 -8px 32px rgb(15 23 42 / 18%); animation: customs-sheet-up .22s ease-out; }
+#page-content .customs-sheet::backdrop { background: rgb(15 23 42 / 45%); }
+#page-content .customs-sheet h2 { margin: 0 0 10px; font-size: 18px; font-weight: 600; overflow-wrap: anywhere; }
+#page-content .customs-sheet p { margin: 0 0 10px; font-size: 15px; line-height: 1.5; }
+#page-content .customs-sheet p[hidden] { display: none; }
+#page-content .customs-sheet__warning { padding: 12px 14px; border: 1px solid #fedf89; border-radius: var(--ui-radius-md, 10px); background: #fffaeb; color: #7a4a00; }
+html[data-spa-theme="dark"] #page-content .customs-sheet__warning { background: rgba(247, 144, 9, .08); border-color: rgba(247, 144, 9, .3); color: #fdb022; }
+#page-content .customs-sheet__actions { display: flex; justify-content: flex-end; gap: 12px; margin-top: 18px; }
+@keyframes customs-sheet-up { from { transform: translateY(100%); } to { transform: translateY(0); } }
+@media (prefers-reduced-motion: reduce) { #page-content .customs-sheet { animation: none; } }
+@media (max-width: 480px) { #page-content .customs-sheet__actions .workspace-button { flex: 1 1 0; } }

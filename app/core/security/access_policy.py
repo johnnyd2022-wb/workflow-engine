@@ -557,6 +557,7 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("compliant.compliant_api.update_excise_settings", None, "compliance.manage"),
     ("compliant.compliant_api.add_excise_rate", None, "compliance.manage"),
     ("compliant.compliant_api.save_excise_product", None, "compliance.manage"),
+    ("compliant.compliant_api.set_excise_product_not_alcohol", None, "compliance.manage"),
     ("compliant.compliant_api.update_abv_rules", None, "compliance.manage"),
     ("compliant.compliant_api.update_np3_check_settings", None, "compliance.manage"),
     # Files on NP check evidence: attaching is recording, downloading is viewing.

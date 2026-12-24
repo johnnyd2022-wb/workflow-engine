@@ -130,6 +130,8 @@
             </ul>
           </div>
 
+          <p class="ex-foot" x-show="notAlcohol" x-cloak data-excise-not-alcohol><span x-text="notAlcohol"></span></p>
+
           <a class="crm-btn crm-btn--secondary crm-btn--sm ex-lodge-link" x-show="report.complete" :href="('/compliant/nz-alcohol/customs?period=' + (report.month) + '-01')">Lodged it? Record it in Customs →</a>
           <div class="ex-foot">
             <p class="ex-copy-desktop">

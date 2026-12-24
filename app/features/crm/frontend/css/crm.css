@@ -1283,6 +1283,7 @@ html:not([data-spa-theme="dark"]) .crm-badge--medium { color: #b45309; }
 .ex-lede a, .ex-attention a, .ex-foot a { color: var(--crm-teal); }
 .ex-lodge-link { display: inline-flex; margin: 0 0 12px; }
 .ex-foot { font-size: .78rem; color: var(--text-secondary, #6b7280); line-height: 1.5; max-width: 72ch; }
+.ex-report > .ex-foot[data-excise-not-alcohol] { margin: 0 0 12px; }
 @media (max-width: 720px) {
   .ex-copy-desktop { display: none; }
   .ex-copy-mobile { display: block; }

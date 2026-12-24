@@ -10,6 +10,9 @@ Library stock (a run's part-filled remainder, ``app.core.domain.library_stock``)
 liquid as its bottles, so it shares their profile: its derived id resolves to the bottles' profile.
 A profile with no ``output_id`` (an old one nobody has linked) matches nothing; Customs settings
 asks for its "Workflow – Output". It is never matched by name.
+
+A product a person has marked "Not alcohol" (``NotAlcoholProduct``, WB EXCISE-NOT-ALCOHOL) is known the same way,
+by its output id. Anything on record that says it has alcohol in it beats the mark.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from app.core.domain.library_stock import library_output_id
 from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
+from app.features.compliant.models.not_alcohol_product import NotAlcoholProduct
 
 
 def as_uuid(value) -> UUID | None:
@@ -57,6 +61,30 @@ def profiles_by_output(session: Session, org_id: UUID) -> dict[UUID, AlcoholProd
     )
 
 
+def says_alcohol(profile: AlcoholProductProfile) -> bool:
+    """Whether this Customs setup treats the product as alcohol: a product type, a strength or a tariff item.
+    A pack size alone doesn't, nor a 0% strength."""
+    return bool(profile.excise_category or profile.customs_product_code or (profile.abv_percent or 0) > 0)
+
+
+def is_marked_not_alcohol(session: Session, org_id: UUID, output_id) -> bool:
+    """Whether a person marked this output (a bottle's or its library stock's) "Not alcohol"."""
+    output_id = as_uuid(output_id)
+    marked = session.query(NotAlcoholProduct.output_id).filter(NotAlcoholProduct.org_id == org_id)
+    return any(output_id in (row, library_output_id(row)) for (row,) in marked)
+
+
+def not_alcohol_outputs(session: Session, org_id: UUID, by_output: dict) -> set[UUID]:
+    """The output ids (and their library stock's) marked "Not alcohol", less any set up as alcohol since."""
+    marked = set()
+    rows = session.query(NotAlcoholProduct.output_id).filter(NotAlcoholProduct.org_id == org_id).all()
+    for (output_id,) in rows:
+        profile = by_output.get(output_id)
+        if profile is None or not says_alcohol(profile):
+            marked |= {output_id, library_output_id(output_id)}
+    return marked
+
+
 def profile_for_output(session: Session, org_id: UUID, output_id) -> AlcoholProductProfile | None:
     """The active profile of one output id (a bottle's or its library stock's), or None."""
     output_id = as_uuid(output_id)
@@ -72,6 +100,7 @@ class ProductProfiles:
         self.session = session
         self.org_id = org_id
         self.by_output = profiles_by_output(session, org_id)
+        self.not_alcohol = not_alcohol_outputs(session, org_id, self.by_output)
         self._labels: dict[UUID, str] | None = None
         self._library_parents: dict[UUID, UUID] = {}
 
@@ -81,6 +110,11 @@ class ProductProfiles:
 
     def for_item(self, item) -> AlcoholProductProfile | None:
         return self.for_output(getattr(item, "source_output_id", None))
+
+    def is_not_alcohol(self, output_id, abv=None) -> bool:
+        """Whether a person marked this product "Not alcohol". A batch with its own strength (``abv``) isn't
+        covered: it is a problem to look at, never left out."""
+        return as_uuid(output_id) in self.not_alcohol and not (abv is not None and abv > 0)
 
     def _output_labels(self) -> dict[UUID, str]:
         """``{output id: label}``, the library-stock id of each output labelled as its bottles."""

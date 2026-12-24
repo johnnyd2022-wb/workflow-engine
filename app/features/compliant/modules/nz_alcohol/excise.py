@@ -38,6 +38,10 @@ record); stock in no licensed area was already duty-paid and is left out. A disp
 site to another that Customs treats as a removal for home consumption is a removal for its
 source CCA; a CCA-to-CCA transfer under the same legal entity or prior approval is not.
 
+**Not alcohol.** A product a person marked "Not alcohol" (``not_alcohol`` module) owes nothing and stops nothing.
+Its removals are listed under ``not_alcohol``, so a wrong mark can be noticed. If the mark is undone after an entry
+was lodged without them, the next entry carries them as it does any late removal.
+
 This is a draft to check before lodging, not tax advice.
 """
 
@@ -59,7 +63,13 @@ from app.features.compliant.models.alcohol_product_profile import AlcoholProduct
 from app.features.compliant.models.excise import ExciseLodgement, ExciseRate
 from app.features.compliant.modules.nz_alcohol import excise_tariff
 from app.features.compliant.modules.nz_alcohol.nz_calendar import is_statutory_working_day
-from app.features.compliant.product_profiles import ProductProfiles, as_uuid, profiles_by_output
+from app.features.compliant.product_profiles import (
+    ProductProfiles,
+    as_uuid,
+    index_profiles,
+    not_alcohol_outputs,
+    profiles_by_output,
+)
 
 FREQUENCIES = ("monthly", "six_monthly", "twelve_monthly")
 ABV_PROMPT_LABEL = "ABV (%)"
@@ -661,17 +671,67 @@ def _setup_problem(item: InventoryItem, profiles: ProductProfiles, profile, litr
     if profile is not None and litres is not None and abv is not None:
         return None
     output_id = profiles.setup_output_id(item.source_output_id)
+    marked = profiles.is_not_alcohol(item.source_output_id)
     return {
         "product": profiles.label(profile, item.source_output_id, _base_name(item.name)),
         "reason": (
-            "Not set up as an excise product"
+            f"Marked as not alcohol, but a batch records {_s(abv)}% ABV"
+            if marked and abv is not None
+            else "Not set up as an excise product"
             if profile is None
             else ("Pack volume missing" if litres is None else "No ABV recorded for this batch or product")
         ),
         # Ids for the Settings link, never shown: which product row to open.
         "profile_id": str(profile.id) if profile is not None else None,
         "output_id": str(output_id) if output_id is not None else None,
+        # Offer "Not alcohol" here only when nothing we can see says otherwise; the server checks again.
+        "can_mark_not_alcohol": bool(profile is None and output_id and not marked and not (abv and abv > 0)),
     }
+
+
+def _left_out(session: Session, removal: Removal, profiles: ProductProfiles) -> bool:
+    """Whether a removal is of a product marked "Not alcohol", with no strength of its own on record."""
+    fact = removal.frozen_basis
+    if fact is not None:  # a tasting: its record is never rewritten, only read as not alcohol now
+        abv = as_decimal(fact.get("abv_percent"))
+        return profiles.is_not_alcohol(fact.get("source_output_id"), abv)
+    if not profiles.is_not_alcohol(removal.item.source_output_id):
+        return False
+    return profiles.is_not_alcohol(removal.item.source_output_id, _lot_abv(session, removal.item, None))
+
+
+def _list_left_out(rows: list[tuple[Removal, dict]], profiles: ProductProfiles) -> list[dict]:
+    """What was left out as "Not alcohol", one row per product and unit, naming each removal. ``rows`` are
+    ``(removal, extra)``: ``extra`` names the period a late one belongs to."""
+    products: dict = {}
+    for r, extra in rows:
+        source = (r.frozen_basis or {}).get("source_output_id") if r.frozen_basis else r.item.source_output_id
+        output_id = profiles.setup_output_id(as_uuid(source))
+        unit = normalize_unit(r.item.unit)
+        row = products.setdefault(
+            (output_id, unit),
+            {
+                "product": profiles.label(None, output_id, _base_name(r.item.name)),
+                "output_id": str(output_id),
+                "quantity": Decimal("0"),
+                "unit": r.item.unit,
+                "removals": [],
+            },
+        )
+        row["quantity"] += Decimal(str(r.quantity))
+        row["removals"].append(
+            {
+                "record": r.record,
+                "kind": r.kind,
+                "item_id": str(r.item.id) if r.item.id else None,
+                "date": r.occurred_on.isoformat(),
+                "reference": r.reference,
+                "quantity": _s(r.quantity),
+                **extra,
+            }
+        )
+    out = [{**row, "quantity": _s(row["quantity"])} for row in products.values()]
+    return sorted(out, key=lambda row: (row["product"].casefold(), row["output_id"], row["unit"]))
 
 
 def _period_lines(
@@ -682,6 +742,9 @@ def _period_lines(
     problems: dict = {}
     returns = []
     transfers = []
+    left_out = [r for r in removals if _left_out(session, r, profiles)]
+    skipped = {id(r) for r in left_out}
+    removals = [r for r in removals if id(r) not in skipped]
     for r in removals:
         if r.frozen_basis is not None:
             continue
@@ -807,6 +870,8 @@ def _period_lines(
         + _transfer_problems(transfers),
         "returns": returns,
         "cca_transfers": transfers,
+        # No duty was paid on one that came back, so there is no credit to raise either.
+        "not_alcohol": _list_left_out([(r, {}) for r in left_out if r.kind != "returned"], profiles),
     }
     from app.features.tastings.services.excise_adapter import add_frozen_lines
 
@@ -878,6 +943,10 @@ def entry_lines(lines: list[dict], rates: list[ExciseRate], rate_date: date) -> 
         "total_gst": f"{totals['gst']:f}",
         "total": f"{totals['duty'] + totals['levy'] + totals['gst']:f}",
     }
+
+
+def as_decimal(value) -> Decimal | None:
+    return Decimal(str(value)) if value not in (None, "") else None
 
 
 def _s(value) -> str:
@@ -1090,6 +1159,7 @@ def credited_waiting(session: Session, org_id: UUID, start: date, end: date) -> 
         if invoice.xero_invoice_id in transfers:
             continue
         profile = profiles.for_output(sale.output_id)
+        marked = profiles.is_not_alcohol(sale.output_id)
         out.append(
             {
                 "reference": invoice.invoice_number or "Sale with no invoice number",
@@ -1098,7 +1168,7 @@ def credited_waiting(session: Session, org_id: UUID, start: date, end: date) -> 
                 "units": _s(sale.sold),
                 "credited": _s(sale.credited),
                 "went_out": None if sale.asks else _s(sale.sold - sale.not_sent),
-                "reason": _no_duty_reason(profile),
+                "reason": "Marked as not alcohol" if marked else _no_duty_reason(profile),
             }
         )
     return out
@@ -1157,6 +1227,7 @@ def draft(
                 "lines": [],
                 "returns": [],
                 "cca_transfers": [],
+                "not_alcohol": [],
                 "adjustments": [],
                 "problems": [
                     {
@@ -1179,6 +1250,7 @@ def draft(
     if lodged is not None:
         return {
             **base,
+            "not_alcohol": [],
             **lodged.snapshot,
             "status": "lodged",
             "lodged_on": lodged.lodged_on.isoformat(),
@@ -1191,7 +1263,8 @@ def draft(
     current = compute_lines(session, org_id, removals_between(session, org_id, start, end, licence_id), start)
     # Rates are taken at the period's start; a lodged snapshot above keeps the rates it was filed with.
     base["rates_guide"] = excise_tariff.guide_status(start)
-    adjustments = _late_adjustments(session, org_id, start, licence_id)
+    adjustments, late_left_out = _late_adjustments(session, org_id, start, licence_id)
+    current["not_alcohol"] = _join_left_out(current["not_alcohol"], late_left_out)
     from app.features.tastings.services.excise_adapter import add_frozen_adjustments
 
     add_frozen_adjustments(current, adjustments)
@@ -1208,12 +1281,23 @@ def draft(
     return {**base, **current, "status": "draft", "adjustments": adjustments}
 
 
+def _join_left_out(current: list[dict], late: list[dict]) -> list[dict]:
+    """The period's own rows with the late ones added to the same product and unit."""
+    rows = {(row["output_id"], normalize_unit(row["unit"])): row for row in current}
+    for row in late:
+        same = rows.setdefault((row["output_id"], normalize_unit(row["unit"])), row)
+        if same is not row:
+            same["quantity"] = _s(Decimal(same["quantity"]) + Decimal(row["quantity"]))
+            same["removals"].extend(row["removals"])
+    return list(rows.values())
+
+
 def _add_late_problem(problems: list[dict], adjustment: dict) -> None:
     """A late removal that can't be worked out stops the entry, on one line with others needing the same setup."""
     if "profile_id" not in adjustment:  # a tasting: its own recorded reason
         problems.append({"product": adjustment["product"], "reason": adjustment["reason"], "removals": 1})
         return
-    problem = {k: adjustment[k] for k in ("product", "reason", "profile_id", "output_id")}
+    problem = {k: adjustment[k] for k in ("product", "reason", "profile_id", "output_id", "can_mark_not_alcohol")}
     same = next((p for p in problems if all(p.get(k) == v for k, v in problem.items())), None)
     if same is None:
         problems.append({**problem, "removals": 1})
@@ -1260,9 +1344,14 @@ def _still_owed(late: list[dict], carried: list[dict]) -> list[dict]:
     return owed
 
 
-def _late_adjustments(session: Session, org_id: UUID, before: date, licence_id: UUID | None = None) -> list[dict]:
+def _late_adjustments(
+    session: Session, org_id: UUID, before: date, licence_id: UUID | None = None
+) -> tuple[list[dict], list[dict]]:
     """Removals recorded after their (earlier) period was lodged, not yet carried. Per CCA
-    licence when one is given: each licence carries only its own."""
+    licence when one is given: each licence carries only its own.
+
+    Also those an entry was lodged without because their product was marked "Not alcohol", once that mark is undone.
+    Second, the late ones of products marked so now, not yet listed on an entry."""
     same_licence = ExciseLodgement.licence_id.is_not_distinct_from(licence_id)
     lodgements = (
         session.query(ExciseLodgement)
@@ -1274,7 +1363,15 @@ def _late_adjustments(session: Session, org_id: UUID, before: date, licence_id: 
         for later in session.query(ExciseLodgement).filter(ExciseLodgement.org_id == org_id, same_licence).all()
         for adj in (later.snapshot or {}).get("adjustments", [])
     ]
+    listed = {
+        r["record"]
+        for later in session.query(ExciseLodgement).filter(ExciseLodgement.org_id == org_id, same_licence).all()
+        for product in (later.snapshot or {}).get("not_alcohol", [])
+        for r in product["removals"]
+        if r["record"]
+    }
     out = []
+    late_left_out: list[tuple[Removal, dict]] = []
     profiles = ProductProfiles(session, org_id) if lodgements else None
     for lodgement in lodgements:
         cutoff = lodgement.created_at
@@ -1284,10 +1381,16 @@ def _late_adjustments(session: Session, org_id: UUID, before: date, licence_id: 
                 session, org_id, lodgement.period_start, lodgement.period_end + timedelta(days=1), licence_id
             )
             if r.kind not in ("returned", "cca_transfer")
-            and r.recorded_at is not None
-            and cutoff is not None
-            and r.recorded_at > cutoff
+            and ((r.recorded_at is not None and cutoff is not None and r.recorded_at > cutoff) or r.record in listed)
         ]
+        period = {
+            "belongs_to": lodgement.period_start.isoformat(),
+            "belongs_to_label": period_label(lodgement.period_start, lodgement.period_end + timedelta(days=1)),
+        }
+        left_out = [r for r in removals if _left_out(session, r, profiles)]
+        late_left_out += [(r, period) for r in left_out if r.record not in listed]
+        skipped = {id(r) for r in left_out}
+        removals = [r for r in removals if id(r) not in skipped]
         if not removals:
             continue
         computed = compute_lines(session, org_id, removals, lodgement.period_start)
@@ -1373,7 +1476,10 @@ def _late_adjustments(session: Session, org_id: UUID, before: date, licence_id: 
             if (output := profiles.setup_output_id(source))
         }
         carried = [c if c.get("output_id") else {**c, "output_id": products.get(c.get("item_id"))} for c in carried]
-    return _still_owed(out, carried)
+    for adjustment in out:
+        if adjustment["record"] in listed:
+            adjustment["was_not_alcohol"] = True
+    return _still_owed(out, carried), _list_left_out(late_left_out, profiles) if late_left_out else []
 
 
 def lodge(
@@ -1402,6 +1508,8 @@ def lodge(
     }
     if current["credited_waiting"]:
         snapshot["credited_waiting"] = current["credited_waiting"]
+    if current["not_alcohol"]:
+        snapshot["not_alcohol"] = current["not_alcohol"]
     if current.get("cca"):
         snapshot["cca"] = current["cca"]
     record = ExciseLodgement(
@@ -1619,11 +1727,13 @@ def position(session: Session, org_id: UUID, profile, today: date | None = None)
 
     profiles = session.query(AlcoholProductProfile).filter(AlcoholProductProfile.org_id == org_id).all()
     active = [p for p in profiles if p.is_active]
+    not_alcohol = not_alcohol_outputs(session, org_id, index_profiles(active))
     # A profile with no workflow output describes no stock (wb NAMEID-EXCISE): it needs its pick.
     incomplete = [
         p.inventory_name
         for p in active
-        if p.output_id is None or not p.pack_volume_ml or not (p.excise_category or p.customs_product_code)
+        if p.output_id not in not_alcohol
+        and (p.output_id is None or not p.pack_volume_ml or not (p.excise_category or p.customs_product_code))
     ]
     complete = all((d.get("entry") or {}).get("complete") for d in currents)
     return {

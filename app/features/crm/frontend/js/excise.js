@@ -57,6 +57,13 @@ function crmExcise() {
       });
     },
 
+    // Products somebody marked "Not alcohol" in Customs settings: sold, but in none of these figures.
+    get notAlcohol() {
+      const rows = (this.report && this.report.not_alcohol) || [];
+      if (!rows.length) return '';
+      return 'Left out as not alcohol: ' + rows.map((r) => `${r.product} (${this.num(r.units, 4)} ${r.unit})`).join(', ') + '.';
+    },
+
     shortMonth(m) {
       const [y, mo] = m.month.split('-').map(Number);
       return new Date(y, mo - 1, 1).toLocaleDateString('en-NZ', { month: 'short', year: 'numeric' });

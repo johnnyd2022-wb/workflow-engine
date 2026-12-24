@@ -75,6 +75,7 @@ from app.features.compliant.models.compliance_report import ComplianceReport
 from app.features.compliant.models.customs_premises import CustomsCoverage, CustomsLicence
 from app.features.compliant.models.food_registration import FoodRegistration, FoodRegistrationSite
 from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
+from app.features.compliant.models.not_alcohol_product import NotAlcoholProduct  # noqa: F401
 from app.features.operational_cases.models.operational_case import OperationalCase
 from app.features.operational_cases.models.operational_case_event import OperationalCaseEvent
 from app.features.operational_cases.models.operational_case_link import OperationalCaseLink

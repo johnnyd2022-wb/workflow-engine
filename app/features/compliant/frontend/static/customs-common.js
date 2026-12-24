@@ -11,7 +11,7 @@
     if (method !== 'GET') headers['X-CSRFToken'] = csrf();
     var res = await fetch(url, { method: method, credentials: 'include', headers: headers, body: body === undefined ? undefined : JSON.stringify(body) });
     var data = {}; try { data = await res.json(); } catch (_) {}
-    if (!res.ok) { var err = new Error(data.error || ('Request failed (' + res.status + ')')); err.status = res.status; throw err; }
+    if (!res.ok) { var err = new Error(data.error || ('Request failed (' + res.status + ')')); err.status = res.status; err.data = data; throw err; }
     return data;
   }
 
@@ -147,9 +147,47 @@
     return rows;
   }
 
+  function setNotAlcohol(outputId, on, confirmed) {
+    return api('PUT', '/api/compliant/nz-alcohol/excise/products/not-alcohol', { output_id: outputId, not_alcohol: on, confirmed: Boolean(confirmed) });
+  }
+
+  // Mark a product "Not alcohol" (WB EXCISE-NOT-ALCOHOL): always a question first, asked in a sheet from the
+  // bottom of the screen. A product a lodged entry declared asks a second time, in the server's words.
+  function askNotAlcohol(host, product, done) {
+    var confirmed = false;
+    var warning = el('p', { className: 'customs-sheet__warning', role: 'alert', hidden: '' });
+    var yes = el('button', { type: 'button', className: 'workspace-button workspace-button--primary', text: 'It’s not alcohol' });
+    var no = el('button', { type: 'button', className: 'workspace-button', text: 'Cancel' });
+    var sheet = el('dialog', { className: 'customs-sheet', 'aria-labelledby': 'customs-sheet-title' }, [
+      el('h2', { id: 'customs-sheet-title', text: 'Is ' + product.name + ' not alcohol?' }),
+      el('p', { text: 'Choose this for things like gift boxes, glasses and soft drinks. Its sales will owe no duty and won’t hold up an entry. Each entry still lists them, and you can undo it in Customs settings.' }),
+      el('p', { text: 'If it has any alcohol in it, set it up as a product instead.' }),
+      warning,
+      el('div', { className: 'customs-sheet__actions' }, [no, yes]),
+    ]);
+    no.addEventListener('click', function () { sheet.close(); });
+    sheet.addEventListener('close', function () { sheet.remove(); });
+    yes.addEventListener('click', async function () {
+      yes.disabled = true;
+      try {
+        await setNotAlcohol(product.output_id, true, confirmed);
+        sheet.close();
+        await done();
+      } catch (err) {
+        warning.textContent = err.message; warning.hidden = false;
+        confirmed = Boolean(err.data && err.data.needs_confirmation);
+        if (confirmed) { yes.textContent = 'Mark it anyway'; yes.disabled = false; }
+        else if (err.status === 409) yes.hidden = true;
+        else yes.disabled = false;
+      }
+    });
+    host.append(sheet);
+    sheet.showModal();
+  }
+
   window.CustomsUI = {
     api: api, saveKey: saveKey, keepKeyAfter: keepKeyAfter, el: el, fmtDate: fmtDate, shortDate: shortDate, money: money, wholeMoney: wholeMoney, num: num,
     qty: qty, amount: amount, dayMonth: dayMonth, todayIso: todayIso, daysUntil: daysUntil, plural: plural, displayReference: displayReference, stockProductKey: stockProductKey, failer: failer, markNotLoaded: markNotLoaded, fact: fact,
-    productImage: productImage, lotGroupImage: lotGroupImage, disambiguate: disambiguate,
+    productImage: productImage, lotGroupImage: lotGroupImage, setNotAlcohol: setNotAlcohol, askNotAlcohol: askNotAlcohol, disambiguate: disambiguate,
   };
 })();

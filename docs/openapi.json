@@ -4895,6 +4895,34 @@
                           },
                           "type": "array"
                         },
+                        "not_alcohol": {
+                          "description": "Removals of products a person has marked as not alcohol, by product. They owe nothing and are in no total; they are listed so a wrong mark can be noticed. A removal with `belongs_to` came in after that period was lodged.",
+                          "items": {
+                            "properties": {
+                              "output_id": {
+                                "type": "string"
+                              },
+                              "product": {
+                                "type": "string"
+                              },
+                              "quantity": {
+                                "type": "string"
+                              },
+                              "removals": {
+                                "items": {
+                                  "additionalProperties": true,
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              },
+                              "unit": {
+                                "type": "string"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
                         "open": {
                           "type": "boolean"
                         },
@@ -5005,6 +5033,10 @@
             {
               "origin": "xero",
               "path": "draft.credited_waiting[].reference"
+            },
+            {
+              "origin": "xero",
+              "path": "draft.not_alcohol[].removals[].reference"
             }
           ],
           "permission": "compliance.view",
@@ -5632,6 +5664,64 @@
           "mcp": false,
           "permission": "compliance.manage",
           "schema_status": "skeleton"
+        }
+      }
+    },
+    "/api/compliant/nz-alcohol/excise/products/not-alcohol": {
+      "put": {
+        "description": "Says that one product, by its workflow output's id, isn't alcohol. Its removals then owe no excise and don't stop an entry, and each entry still lists them. Lodged entries never change. Refused (409) while the product has a product type, strength or tariff item, or a batch with a strength. If a lodged entry declared it, the first call answers 409 with `needs_confirmation` true; send `confirmed` true to go ahead.",
+        "operationId": "compliant_compliant_api_set_excise_product_not_alcohol",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "not_alcohol": true
+                },
+                "schema": {
+                  "properties": {
+                    "not_alcohol": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "not_alcohol"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "What the product is marked as now."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Mark a product as not alcohol, or undo it",
+        "tags": [
+          "compliance"
+        ],
+        "x-bize": {
+          "domain": "compliance",
+          "feature": "compliant",
+          "mcp": false,
+          "permission": "compliance.manage",
+          "schema_status": "documented"
         }
       }
     },

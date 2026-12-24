@@ -20,7 +20,7 @@ from app.core.utils.log_action import log_action
 from app.features.compliant import product_images
 from app.features.compliant import record_files as record_files_module
 from app.features.compliant.models import ComplianceRecord, ComplianceReport
-from app.features.compliant.modules.nz_alcohol import excise_tariff
+from app.features.compliant.modules.nz_alcohol import excise_tariff, not_alcohol
 from app.features.compliant.modules.nz_alcohol.catalogue import capture_requirements, framework_by_slug
 from app.features.compliant.modules.nz_alcohol.live_evidence import source_labels
 from app.features.compliant.modules.nz_alcohol.national_programmes import GUIDANCE
@@ -36,7 +36,7 @@ from app.features.compliant.modules.nz_alcohol.workflow_rules import (
 )
 from app.features.compliant.np3_evidence_pdf import build_np3_evidence_register_pdf
 from app.features.compliant.platform.workflow_rules import workflow_context
-from app.features.compliant.product_profiles import as_uuid
+from app.features.compliant.product_profiles import as_uuid, is_marked_not_alcohol
 from app.features.compliant.routes.validation_payloads import (
     ABVRulesInput,
     AlcoholProductInput,
@@ -47,6 +47,7 @@ from app.features.compliant.routes.validation_payloads import (
     ExciseProductInput,
     ExciseRateInput,
     ExciseSettingsInput,
+    NotAlcoholInput,
     NPLogInput,
     ReportInput,
     ReviewIntervalInput,
@@ -678,6 +679,8 @@ def create_alcohol_product():
     outputs = [o for o in product_images.final_outputs(db_session, org_id) if o["output_id"] == data["output_id"]]
     if len(outputs) != 1:
         return InvalidInputError({"output_id": "Choose one of your workflows' final outputs."}).response()
+    if is_marked_not_alcohol(db_session, org_id, data["output_id"]):
+        return jsonify({"error": "That product is marked as not alcohol. Undo that in Customs settings first."}), 409
     data["customs_product_code"] = data["customs_product_code"] or None
     data["inventory_name"] = _profile_label(org_id, outputs[0])
     data["process_id"] = outputs[0]["process_id"]
@@ -1161,6 +1164,7 @@ def list_excise_products(saved_profile_id=None):
     profiles = _service().product_profiles(org_id)
     outputs = product_images.customs_outputs(db_session, org_id)
     image_urls = product_images.workflow_image_urls(db_session, org_id, (o["process_id"] for o in outputs))
+    marks = not_alcohol.marks(db_session, org_id)
     rows = []
     for p, output, choices in product_images.customs_product_rows(outputs, profiles):
         linked = output["process_id"] if output else None
@@ -1186,6 +1190,8 @@ def list_excise_products(saved_profile_id=None):
                 ],
                 "product_image_url": image_urls.get(linked),
                 "configured": p is not None,
+                # Who marked it "Not alcohol" and when, or null (WB EXCISE-NOT-ALCOHOL).
+                "not_alcohol": marks.get(output_id),
                 "pack_volume_ml": f"{Decimal(str(p.pack_volume_ml)).normalize():f}"
                 if p is not None and p.pack_volume_ml
                 else None,
@@ -1200,6 +1206,43 @@ def list_excise_products(saved_profile_id=None):
     if saved_profile_id is not None:
         body["saved_profile_id"] = str(saved_profile_id)
     return jsonify(body), 200
+
+
+@api_bp.route("/api/compliant/nz-alcohol/excise/products/not-alcohol", methods=["PUT"])
+@requires_auth
+def set_excise_product_not_alcohol():
+    """Mark one product as not alcohol, or undo it, by its workflow output's id (WB EXCISE-NOT-ALCOHOL).
+
+    Its removals then owe nothing and don't stop an entry, and each entry still lists them. Refused while its
+    setup or a batch says it has alcohol in it; asks for ``confirmed`` when a lodged entry declared it."""
+    try:
+        data = read_json(NotAlcoholInput)
+    except InvalidInputError as exc:
+        return exc.response()
+    org_id = g.current_org_id
+    if not data.not_alcohol:
+        changed = not_alcohol.unmark(db_session, org_id, data.output_id)
+    else:
+        if data.output_id not in {o["output_id"] for o in product_images.customs_outputs(db_session, org_id)}:
+            return InvalidInputError({"output_id": "Choose one of your products."}).response()
+        changed = not is_marked_not_alcohol(db_session, org_id, data.output_id)
+        try:
+            not_alcohol.mark(db_session, org_id, data.output_id, g.current_user.id, confirmed=data.confirmed)
+        except not_alcohol.DeclaredBeforeError as exc:
+            db_session.rollback()
+            return jsonify({"error": str(exc), "needs_confirmation": True}), 409
+        except not_alcohol.MarkRefusedError as exc:
+            db_session.rollback()
+            return jsonify({"error": str(exc), "needs_confirmation": False}), 409
+    db_session.commit()
+    if changed:
+        log_action(
+            "create" if data.not_alcohol else "delete",
+            "compliance_not_alcohol_product",
+            data.output_id,
+            {"not_alcohol": data.not_alcohol, "confirmed_after_lodging": data.confirmed},
+        )
+    return jsonify({"not_alcohol": data.not_alcohol}), 200
 
 
 def _profile_label(org_id, output: dict, exclude=None) -> str:
@@ -1279,6 +1322,9 @@ def save_excise_product():
         taken = query.filter(AlcoholProductProfile.output_id == selection["output_id"]).one_or_none()
         if taken is not None and taken is not profile:
             return InvalidInputError({"output_id": "That workflow output already has its Customs setup."}).response()
+
+    if is_marked_not_alcohol(db_session, org_id, selection["output_id"] if selection else profile.output_id):
+        return jsonify({"error": "This product is marked as not alcohol. Undo that first."}), 409
 
     created = profile is None
     if created:

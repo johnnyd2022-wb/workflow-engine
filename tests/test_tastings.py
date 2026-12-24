@@ -538,6 +538,38 @@ def test_backdated_unresolved_capture_blocks_next_period_nil(db, world):
         )
 
 
+@pytest.mark.parametrize("late", [False, True], ids=["own-month", "after-lodging"])
+def test_marking_a_poured_product_not_alcohol_clears_the_open_entry_and_keeps_its_record(db, world, late):
+    """WB EXCISE-NOT-ALCOHOL: a tonic poured before anyone marked it. The dispatch record is never rewritten."""
+    from app.features.compliant.modules.nz_alcohol import not_alcohol
+
+    org, rep, item, profile, _rate = world
+    today = date(2026, 12, 1)
+    profile.abv_percent = profile.customs_product_code = profile.excise_category = None
+    item.extra_data = {"opening_stock": True}
+    db.commit()
+    if late:
+        excise.lodge(db, org.id, date(2026, 10, 1), "monthly", date(2026, 11, 2), None, rep.id, today=today)
+        db.commit()
+    dispatched(db, world)
+    recorded = dict(db.query(TastingStockLot).filter_by(org_id=org.id).one().snapshot)
+    assert recorded["problems"]
+    start = date(2026, 11, 1) if late else date(2026, 10, 1)
+    assert excise.draft(db, org.id, start, "monthly", today=today)["problems"]
+
+    not_alcohol.mark(db, org.id, item.source_output_id, rep.id)
+    db.commit()
+    draft = excise.draft(db, org.id, start, "monthly", today=today)
+    assert draft["problems"] == [] and draft["adjustments"] == [] and draft["entry"]["complete"]
+    assert [(p["quantity"], len(p["removals"])) for p in draft["not_alcohol"]] == [("2", 1)]
+    db.expire_all()
+    assert db.query(TastingStockLot).filter_by(org_id=org.id).one().snapshot == recorded
+
+    not_alcohol.unmark(db, org.id, item.source_output_id)
+    db.commit()
+    assert excise.draft(db, org.id, start, "monthly", today=today)["problems"]
+
+
 def test_rate_rollover_uses_each_physical_dispatch_date_and_metadata_library_is_excluded(db, world):
     org, rep, item, *_ = world
     db.add(ExciseRate(org_id=org.id, tariff_item="TEST-TASTING", rate_per_lal="100", effective_from=date(2026, 10, 1)))

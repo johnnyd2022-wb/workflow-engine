@@ -34,6 +34,7 @@ Periods are monthly, six-monthly or twelve-monthly.
 
 - A **lodged** period is a stored snapshot. A removal recorded afterwards, such as a late invoice, is carried into the next open period as an adjustment naming the period it belongs to.
 - With several sites, each CCA licence has its own entry, chosen with `cca`.
+- A product a person has marked **Not alcohol** (a gift box, a tonic) owes nothing and doesn't stop an entry. Its removals are listed under `not_alcohol`. If the mark is undone after an entry was lodged without them, the next entry carries them as adjustments.
 - Lines with missing product setup appear as `problems`, and the entry is marked incomplete.
 
 ## Authoritative operations

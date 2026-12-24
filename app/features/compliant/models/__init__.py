@@ -10,6 +10,7 @@ from app.features.compliant.models.customs_premises import CustomsCoverage, Cust
 from app.features.compliant.models.excise import ExciseLodgement, ExciseRate
 from app.features.compliant.models.food_registration import FoodRegistration, FoodRegistrationSite
 from app.features.compliant.models.licensing import LicensingLogEntry, LiquorLicence, ManagerCertificate
+from app.features.compliant.models.not_alcohol_product import NotAlcoholProduct
 from app.features.compliant.models.verification import ComplianceVerification, ComplianceVerificationAction
 
 __all__ = [
@@ -31,4 +32,5 @@ __all__ = [
     "LicensingLogEntry",
     "LiquorLicence",
     "ManagerCertificate",
+    "NotAlcoholProduct",
 ]
