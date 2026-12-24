@@ -96,8 +96,9 @@ def _returned_on_line(session: Session, org_id: UUID, line_id: UUID) -> Decimal:
     return _stored(total)
 
 
-def returned_on_copies(session: Session, org_id: UUID) -> dict[UUID, Decimal]:
+def returned_on_copies(session: Session, org_id: UUID, *, stock_only: bool = False) -> dict[UUID, Decimal]:
     """Goods already back against the other copy of a credit both systems have, per credit line.
+    ``stock_only`` gives the part of them that came back as stock, leaving out what was destroyed.
 
     While the two count as one credit, one bottle back is one bottle: recording it against either copy
     covers both. Matched by product, never more than the line has left. Saying they are two credits ends it."""
@@ -127,14 +128,31 @@ def returned_on_copies(session: Session, org_id: UUID) -> dict[UUID, Decimal]:
     }
     if not own:
         return {}
+    destroyed = (
+        {
+            line_id: _stored(total)
+            for line_id, total in session.query(SalesReturn.credit_note_line_id, func.sum(SalesReturn.quantity))
+            .filter(
+                SalesReturn.org_id == org_id,
+                SalesReturn.credit_note_line_id.in_(list(own)),
+                SalesReturn.condition == "destroyed",
+            )
+            .group_by(SalesReturn.credit_note_line_id)
+        }
+        if stock_only
+        else {}
+    )
 
     def product(mapping):
         return mapping.biz_e_source_output_id or mapping.id
 
     back: dict[tuple, Decimal] = {}
+    in_stock: dict[tuple, Decimal] = {}
     for line, mapping in lines:
         key = (copies[line.credit_note_id], product(mapping))
-        back[key] = back.get(key, Decimal(0)) + own.get(line.id, Decimal(0))
+        total = own.get(line.id, Decimal(0))
+        back[key] = back.get(key, Decimal(0)) + total
+        in_stock[key] = in_stock.get(key, Decimal(0)) + total - destroyed.get(line.id, Decimal(0))
     covered = {}
     for line, mapping in lines:
         key = (line.credit_note_id, product(mapping))
@@ -142,8 +160,10 @@ def returned_on_copies(session: Session, org_id: UUID) -> dict[UUID, Decimal]:
         room = credited * credited_units_per_line(line, mapping) - own.get(line.id, Decimal(0))
         take = max(min(room, back.get(key, Decimal(0))), Decimal(0))
         if take:
-            covered[line.id] = take
             back[key] -= take
+            kept = min(take, in_stock[key])
+            in_stock[key] -= kept
+            covered[line.id] = kept if stock_only else take
     return covered
 
 

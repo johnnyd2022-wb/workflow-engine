@@ -47,7 +47,9 @@ an admin releases the hold with a note. If you write them off, record the lot as
 
 - Destroyed (by the customer, a carrier or you on arrival): choose **Destroyed: nothing back**.
   The return is recorded as a lot and immediately written off, so the loss is on the wastage register
-  with the reason "Customer return destroyed". No duty credit is listed.
+  with the reason "Customer return destroyed". No duty credit is listed. Margins keep the cost of
+  these goods, because the stock is gone; only goods that came back as stock (fine or damaged) come
+  off it. The wastage entry is the record of the same loss, so don't add it to the cost in Margins.
 - Kept by the customer, or a price-only credit: use **Credit only · no goods** with a note. The
   credit note stays and nothing else changes.
 

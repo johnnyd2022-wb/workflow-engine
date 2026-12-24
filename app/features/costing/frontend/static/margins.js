@@ -336,6 +336,9 @@
           parts.push(units(l.unbatched_units) + ' not matched to a batch' + (l.unbatched_status === 'unknown'
             ? ' — no cost for this product yet' : ' (estimated from the product\u2019s average cost)'));
         }
+        if (Number(l.destroyed_units) > 0) {
+          parts.push(units(l.destroyed_units) + ' came back destroyed, so the cost stays in');
+        }
         if (parts.length) li.appendChild(el('p', 'mg-sale__batches', parts.join(' · ')));
         ul.appendChild(li);
       });

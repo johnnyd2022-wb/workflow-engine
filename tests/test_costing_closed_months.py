@@ -91,25 +91,18 @@ def test_a_cost_added_after_the_close_moves_only_the_margins(world, db):
     assert _closed(world)["2026-10"] == ("75.00", "50.00", "25.00")
 
 
-@pytest.mark.parametrize(
-    ("condition", "closed_cost", "difference"),
-    [("resaleable", "30.00", "0.00"), ("damaged", "50.00", "-20.00"), ("destroyed", "50.00", "-20.00")],
-)
-def test_only_a_return_into_its_own_batch_comes_off_the_closed_cost(world, db, condition, closed_cost, difference):
-    """Five sold at $10 and two come back. Margins take the two off whatever their condition. The close takes
-    them off the sales only when they rejoined their batch: damaged or destroyed goods are a lot of their own,
-    which it counts as stock added."""
+def _sell_five_and_return_two(world, db, condition):
+    """Five sold at $10 in October, two of them credited and back in ``condition``."""
     from app.features.crm.models.xero_credit_note import XeroCreditNote
 
-    org = world["org"]
     gin = world["lot"]("B1", unit_cost=10)
-    _month_end(db, org, SEP)
+    _month_end(db, world["org"], SEP)
     invoice = _sell(world, gin, 5, date(2026, 10, 7))
     line = _credit(world, db)
     db.get(XeroCreditNote, line.credit_note_id).allocated_invoice_ids = [invoice.xero_invoice_id]
     returned = record_return(
         db,
-        org.id,
+        world["org"].id,
         None,
         condition=condition,
         quantity="2",
@@ -117,14 +110,44 @@ def test_only_a_return_into_its_own_batch_comes_off_the_closed_cost(world, db, c
         credit_note_line_id=line.id,
     )
     db.commit()
+    return gin, returned
+
+
+@pytest.mark.parametrize(
+    ("condition", "margins_cost", "closed_cost", "difference"),
+    [
+        ("resaleable", "30.00", "30.00", "0.00"),
+        ("damaged", "30.00", "50.00", "-20.00"),
+        ("destroyed", "50.00", "50.00", "0.00"),
+    ],
+)
+def test_which_returns_come_off_each_cost(world, db, condition, margins_cost, closed_cost, difference):
+    """Margins take a return off the cost while it is still stock. The close takes it off the sales only when it
+    rejoined its batch: damaged goods are a lot of their own, which it counts as stock added. Destroyed goods
+    are gone, so they stay in both (wb COGS-DESTROYED-RETURNS)."""
+    org = world["org"]
+    gin, returned = _sell_five_and_return_two(world, db, condition)
     assert (returned.resulting_lot_id == gin.id) is (condition == "resaleable")
     october = _month_end(db, org, OCT)
-    assert _closed(world)["2026-10"] == ("30.00", closed_cost, difference)
+    assert _closed(world)["2026-10"] == (margins_cost, closed_cost, difference)
     added = {
         m.inventory_item_id
         for m in db.query(stock_value.StockValueMovement).filter_by(snapshot_id=october.id, kind="added_other")
     }
     assert (returned.resulting_lot_id in added) is (condition != "resaleable")
+
+
+def test_a_destroyed_return_is_one_loss_in_the_close(world, db):
+    """The write-off is the same two bottles as the sale's cost. The close adds the returned lot at the last known
+    price and wastes it at once, so the month loses $50 of stock, never $70."""
+    org = world["org"]
+    _gin, returned = _sell_five_and_return_two(world, db, "destroyed")
+    october = _month_end(db, org, OCT)
+    moves = db.query(stock_value.StockValueMovement).filter_by(snapshot_id=october.id).all()
+    of_return = {m.kind: Decimal(str(m.value)) for m in moves if m.inventory_item_id == returned.resulting_lot_id}
+    assert of_return == {"added_other": 20, "wastage": -20}
+    assert sum(Decimal(str(m.value)) for m in moves) == -50
+    assert _closed(world)["2026-10"] == ("50.00", "50.00", "0.00")
 
 
 def test_only_a_month_closed_at_both_ends_is_compared(world, db):

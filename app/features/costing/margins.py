@@ -13,7 +13,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from types import SimpleNamespace
 from uuid import UUID
 
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from app.core.db.models.inventory_item import InventoryItem, InventoryType
@@ -319,6 +319,7 @@ def report(db: Session, org_id: UUID, start: date, end: date) -> dict:
                 "unbatched_units": "0",
                 "batches": [],
                 "credit_note": True,
+                "destroyed_units": f"{credit['destroyed_units']:f}",
             }
         )
 
@@ -438,7 +439,12 @@ def _unmapped_total(unmapped, base_currency: str) -> dict:
 
 
 def _credits(db: Session, org_id: UUID, start: date, end: date) -> list[dict]:
-    """Authorised/paid sales credit notes on mapped lines, dated in [start, end)."""
+    """Authorised/paid sales credit notes on mapped lines, dated in [start, end).
+
+    ``returned_units`` are the ones that came back as stock, so their cost comes off the sale.
+    ``destroyed_units`` came back destroyed: that stock is gone, so its cost stays in the margin
+    (wb COGS-DESTROYED-RETURNS). The month close agrees, by leaving the sale's cost as it was.
+    """
     from app.features.crm.models.product_mapping import ProductMapping
     from app.features.crm.models.sales_return import SalesReturn
     from app.features.crm.models.xero_credit_note import XeroCreditNote
@@ -450,13 +456,20 @@ def _credits(db: Session, org_id: UUID, start: date, end: date) -> list[dict]:
             SalesReturn.org_id.label("org_id"),
             SalesReturn.credit_note_line_id.label("line_id"),
             func.sum(SalesReturn.quantity).label("quantity"),
+            func.sum(case((SalesReturn.condition == "destroyed", SalesReturn.quantity), else_=0)).label("destroyed"),
         )
         .filter(SalesReturn.org_id == org_id, SalesReturn.credit_note_line_id.isnot(None))
         .group_by(SalesReturn.org_id, SalesReturn.credit_note_line_id)
         .subquery()
     )
     rows = (
-        db.query(XeroCreditNoteLine, XeroCreditNote, ProductMapping, func.coalesce(returned.c.quantity, 0))
+        db.query(
+            XeroCreditNoteLine,
+            XeroCreditNote,
+            ProductMapping,
+            func.coalesce(returned.c.quantity, 0),
+            func.coalesce(returned.c.destroyed, 0),
+        )
         .join(
             XeroCreditNote,
             (XeroCreditNote.org_id == XeroCreditNoteLine.org_id)
@@ -482,7 +495,7 @@ def _credits(db: Session, org_id: UUID, start: date, end: date) -> list[dict]:
         .all()
     )
     lines_by_note: dict[UUID, list[XeroCreditNoteLine]] = defaultdict(list)
-    note_ids = {note.id for _line, note, _mapping, _returned in rows}
+    note_ids = {note.id for _line, note, *_ in rows}
     if note_ids:
         for credit_line in (
             db.query(XeroCreditNoteLine)
@@ -496,13 +509,16 @@ def _credits(db: Session, org_id: UUID, start: date, end: date) -> list[dict]:
             lines_by_note[credit_line.credit_note_id].append(credit_line)
     out = []
     on_copies = returned_on_copies(db, org_id)
-    for line, note, mapping, returned_quantity in rows:
+    stock_on_copies = returned_on_copies(db, org_id, stock_only=True) if on_copies else {}
+    for line, note, mapping, returned_quantity, destroyed_quantity in rows:
         quantity = Decimal(str(line.quantity or 0))
         if not quantity.is_finite() or quantity <= 0:
             continue
         units = quantity * credited_units_per_line(line, mapping)
         back = Decimal(str(returned_quantity)) + on_copies.get(line.id, ZERO)
-        returned_units = min(back, units)  # returns are recorded in stock units
+        back = min(back, units)  # returns are recorded in stock units
+        in_stock = Decimal(str(returned_quantity)) - Decimal(str(destroyed_quantity))
+        returned_units = min(in_stock + stock_on_copies.get(line.id, ZERO), back)
         from app.features.crm.services.sales_sources import _ex_gst, _tax_inclusive
 
         raw_fields = note.raw_fields or {}
@@ -531,6 +547,7 @@ def _credits(db: Session, org_id: UUID, start: date, end: date) -> list[dict]:
                 "reference": note.number or "Unnumbered credit note",
                 "units": units,
                 "returned_units": returned_units,
+                "destroyed_units": back - returned_units,
                 "amount": amount,
                 "currency": note.currency,
             }

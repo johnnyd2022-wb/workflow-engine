@@ -37,7 +37,7 @@ def test_a_closed_month_shows_the_gap_and_no_closed_month_shows_nothing(logged_i
         row = card.get_by_role("row", name="Oct 2026")
         row.wait_for()
         assert row.inner_text().split("\t") == ["Oct 2026", "$70.00", "$50.00", "$20.00 more here"]
-        assert "returned goods that didn’t go back into their batch" in card.inner_text()
+        assert "goods returned damaged or to another place" in card.inner_text()
 
         closed.clear()
         page.get_by_role("button", name="Show").click()
