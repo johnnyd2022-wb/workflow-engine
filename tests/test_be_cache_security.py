@@ -42,6 +42,10 @@ def _app_today() -> date:
     return datetime.now(ZoneInfo("Pacific/Auckland")).date()
 
 
+# An Admin's reading of Home; who sees less is tests/test_activity_log_visibility.py.
+SEES_ALL = {"sales": True, "people": True, "production": True, "inventory": True}
+
+
 def _event(db, org_id, *, event_type="inventory_item.updated", commit=True, actor_type="user", label="thing"):
     ev = EventWriter(db, org_id).emit(
         event_type=event_type,
@@ -193,15 +197,17 @@ def test_scope_and_requires_are_validated_at_decoration():
 def test_home_activity_cold_warm_off_equal_the_reference_and_each_event_refreshes(db, org, be_cache, monkeypatch):  # noqa: F811
     today = _app_today()
     _event(db, org.id, label="first")
-    ref = home_activity.uncached(db, org.id, today=today)
-    assert home_activity(db, org.id, today=today) == ref == home_activity(db, org.id, today=today)
+    ref = home_activity.uncached(db, org.id, today=today, **SEES_ALL)
+    assert (
+        home_activity(db, org.id, today=today, **SEES_ALL) == ref == home_activity(db, org.id, today=today, **SEES_ALL)
+    )
     assert metrics.snapshot()["home_activity.hit"] == 1
     _event(db, org.id, label="second")  # an insert: no trigger, the seq moves
-    fresh = home_activity(db, org.id, today=today)
-    assert fresh == home_activity.uncached(db, org.id, today=today) != ref
+    fresh = home_activity(db, org.id, today=today, **SEES_ALL)
+    assert fresh == home_activity.uncached(db, org.id, today=today, **SEES_ALL) != ref
     assert fresh["operator_actions_week"] == ref["operator_actions_week"] + 1
     monkeypatch.setenv("BIZE_CACHE_ENABLED", "0")
-    assert home_activity(db, org.id, today=today) == fresh
+    assert home_activity(db, org.id, today=today, **SEES_ALL) == fresh
 
 
 def test_home_activity_counts_only_operators_and_keeps_its_day_and_week(db, org, be_cache):  # noqa: F811
@@ -216,22 +222,25 @@ def test_home_activity_counts_only_operators_and_keeps_its_day_and_week(db, org,
         text("UPDATE entity_events SET created_at = now() - interval '8 days' WHERE id = :i"), {"i": str(old.id)}
     )
     db.commit()
-    for got in (home_activity(db, org.id, today=today), home_activity(db, org.id, today=today)):  # cold, warm
+    for got in (
+        home_activity(db, org.id, today=today, **SEES_ALL),
+        home_activity(db, org.id, today=today, **SEES_ALL),
+    ):  # cold, warm
         assert got["operator_actions_week"] == 1
         assert got["operator_counts_by_day"] == [(today, 1)]
         day_ids = {item["id"] for item in got["audit_log"]["day"]["items"]}
         assert day_ids == {str(mine.id), str(system.id)}
         assert str(login.id) not in str(got) and str(old.id) not in str(got["audit_log"]["day"])
-    tomorrow = home_activity(db, org.id, today=today + timedelta(days=1))
+    tomorrow = home_activity(db, org.id, today=today + timedelta(days=1), **SEES_ALL)
     assert tomorrow["audit_log"]["day"]["items"] == []  # the day is in the key and in the window
 
 
 def test_a_rolled_back_event_cannot_alias_the_next_committed_one(db, org, be_cache):  # noqa: F811
     today = _app_today()
     _event(db, org.id, label="base")
-    committed = home_activity(db, org.id, today=today)
+    committed = home_activity(db, org.id, today=today, **SEES_ALL)
     ghost = _event(db, org.id, label="ghost", commit=False)  # takes seq N, never commits
-    mine = home_activity(db, org.id, today=today)  # this request sees its own event, keyed privately
+    mine = home_activity(db, org.id, today=today, **SEES_ALL)  # this request sees its own event, keyed privately
     assert mine["operator_actions_week"] == committed["operator_actions_week"] + 1
     ghost_seq = ghost.seq
     db.rollback()
@@ -239,8 +248,8 @@ def test_a_rolled_back_event_cannot_alias_the_next_committed_one(db, org, be_cac
     try:
         real = _event(other, org.id, label="real")  # gets the same seq N
         assert real.seq == ghost_seq
-        got = home_activity(other, org.id, today=today)
-        assert got == home_activity.uncached(other, org.id, today=today)
+        got = home_activity(other, org.id, today=today, **SEES_ALL)
+        assert got == home_activity.uncached(other, org.id, today=today, **SEES_ALL)
         ids = str(got["audit_log"])
         assert str(real.id) in ids and str(ghost.id) not in ids
     finally:
@@ -250,14 +259,14 @@ def test_a_rolled_back_event_cannot_alias_the_next_committed_one(db, org, be_cac
 def test_rewriting_an_events_timestamp_like_the_replay_scripts_refreshes(db, org, be_cache):  # noqa: F811
     today = _app_today()
     ev = _event(db, org.id, label="moved")
-    before = home_activity(db, org.id, today=today)
+    before = home_activity(db, org.id, today=today, **SEES_ALL)
     db.execute(
         text("UPDATE entity_events SET created_at = :t WHERE id = :i"),
         {"t": datetime.now(UTC) - timedelta(days=60), "i": str(ev.id)},
     )  # a script's UPDATE: the seq does not move, the update trigger bumps the generation
     db.commit()
-    after = home_activity(db, org.id, today=today)
-    assert after == home_activity.uncached(db, org.id, today=today)
+    after = home_activity(db, org.id, today=today, **SEES_ALL)
+    assert after == home_activity.uncached(db, org.id, today=today, **SEES_ALL)
     assert after["operator_actions_week"] == before["operator_actions_week"] - 1
 
 
@@ -281,10 +290,10 @@ def test_two_orgs_activity_never_mixes(db, be_cache):  # noqa: F811
     ea = _event(db, a.id)
     eb = _event(db, b.id)
     today = _app_today()
-    ra, rb = home_activity(db, a.id, today=today), home_activity(db, b.id, today=today)
+    ra, rb = home_activity(db, a.id, today=today, **SEES_ALL), home_activity(db, b.id, today=today, **SEES_ALL)
     assert str(ea.id) in str(ra) and str(eb.id) not in str(ra)
     assert str(eb.id) in str(rb) and str(ea.id) not in str(rb)
-    assert home_activity(db, a.id, today=today) == ra  # warm, still its own
+    assert home_activity(db, a.id, today=today, **SEES_ALL) == ra  # warm, still its own
 
 
 # ------------------------------------------------------------------------------------------------

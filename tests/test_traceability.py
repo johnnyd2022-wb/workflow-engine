@@ -403,6 +403,7 @@ class TestTemporalDAGTracerUnit:
         assert str(foreign_wip_id) not in node_ids, "other org's produced-item edge leaked into this org's graph"
 
     def test_timeline_includes_all_connected_events_ordered_oldest_first(self, db, org):
+        from app.features.activity_log.services.event_visibility import Viewer
         from app.features.traceability.temporal_dag_tracer import TemporalDAGTracer
 
         raw_id, exec_id = uuid4(), uuid4()
@@ -424,7 +425,9 @@ class TestTemporalDAGTracerUnit:
             )
         db.commit()
 
-        tracer = TemporalDAGTracer(db, org.id, now + timedelta(minutes=1), max_depth=5)
+        tracer = TemporalDAGTracer(
+            db, org.id, now + timedelta(minutes=1), max_depth=5, viewer=Viewer(production=True, inventory=True)
+        )
         result = tracer.trace(raw_id, "inventory_item")
 
         timeline = result["timeline"]

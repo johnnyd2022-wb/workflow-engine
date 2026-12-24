@@ -9,7 +9,9 @@ computation.
 ``SEQUENCE_TOKEN_TABLES``); the maintenance scripts that rewrite events bump a generation through
 ``cache_generations_002``. ``today`` is in the key, so day and week boundaries roll over with it.
 
-Same content for every viewer of Home (the uncached code filters by nothing but org and dates).
+The log's content depends on what the viewer may read (``activity_log``'s ``event_visibility``), so the
+answers that decide it (``Viewer``'s) are part of the key. Home shows nobody their own
+account events. The counts are of every operator action, whoever is looking.
 """
 
 from __future__ import annotations
@@ -19,10 +21,20 @@ from uuid import UUID
 
 from app.core.cache import cached
 from app.core.db.models.entity_event import EntityEvent
+from app.features.activity_log.services.event_visibility import Viewer
 
 
-@cached("home_activity", depends_on=("entity_events",), version=1)
-def home_activity(session, org_id: UUID, *, today: date) -> dict:
+@cached("home_activity", depends_on=("entity_events",), version=2)
+def home_activity(
+    session,
+    org_id: UUID,
+    *,
+    today: date,
+    sales: bool = False,
+    people: bool = False,
+    production: bool = False,
+    inventory: bool = False,
+) -> dict:
     from app.features.dashboard.routes.dashboard_routes import (
         _dashboard_event_counts_by_day,
         _dashboard_event_log_period,
@@ -42,12 +54,13 @@ def home_activity(session, org_id: UUID, *, today: date) -> dict:
         .count()
     )
     counts = _dashboard_event_counts_by_day(org_id, session, week_start, next_week_start, actor_type="user")
+    viewer = Viewer(sales=sales, people=people, production=production, inventory=inventory)
     return {
         "operator_actions_week": operator_actions,
         "audit_log": {
             "limit": 10,
-            "day": _dashboard_event_log_period(org_id, session, day_start, next_day_start, limit=10),
-            "week": _dashboard_event_log_period(org_id, session, week_start, next_week_start, limit=10),
+            "day": _dashboard_event_log_period(org_id, session, day_start, next_day_start, limit=10, viewer=viewer),
+            "week": _dashboard_event_log_period(org_id, session, week_start, next_week_start, limit=10, viewer=viewer),
         },
         # (day, count) pairs: the codec keeps dict keys to strings.
         "operator_counts_by_day": sorted(counts.items()),

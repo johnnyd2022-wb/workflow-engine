@@ -47,8 +47,11 @@ whether `audit_logs` writes should be wired into a read path or retired is a pro
 decision out of this review's scope.
 
 ## Users & permissions
-- roles: any authenticated user of the org. No `@requires_role` gate on any route in this
-  surface — read access to audit history is not role-restricted.
+- roles: the access policy decides who reaches the routes; what each person then sees is decided by
+  `app/features/activity_log/services/event_visibility.py`: each kind of event needs the permission its own
+  page needs (sales records `sales.view`, stock `inventory.view`, workflows, batches and tasks
+  `production.view`), customer details need `sales.view`, and other people's account events need
+  `users.manage`. It also covers Home's recent activity and the sourcemap's historical trace.
 - tenant_scoped: **no** — one confirmed gap (AC7 below). The other two routes correctly
   resolve `org_id = UUID(g.org_id)` from session-derived tenant-context middleware and filter
   every query by it.
