@@ -58,7 +58,7 @@
         </header>
         <div class="core-tasks__lane-body" @dragover.prevent="setTaskDragOver(lane.id)" @dragleave="clearTaskDragOver(lane.id)" @drop.prevent="dropInLane(lane)">
           <template x-for="task in tasksForLane(lane)" :key="task.key">
-            <article class="core-tasks__card" :class="{'core-tasks__card--crm': task.source === 'crm'}" :draggable="task.editable"
+            <article class="core-tasks__card" :class="{'core-tasks__card--crm': task.source === 'crm', 'core-tasks__card--closed': !task.editable && !task.href}" :draggable="task.editable"
               @dragstart="startTaskDrag(task)" @dragend="endTaskDrag()" @click="openTask(task)">
               <div class="core-tasks__card-top"><span class="core-tasks__source" x-text="task.source_label"></span><span class="core-tasks__archived-tag" x-show="task.archived" x-cloak>Archived</span><span class="core-tasks__priority" :class="'priority-' + task.priority" x-text="task.priority"></span></div>
               <h4 x-text="task.title"></h4><p x-show="task.description" x-text="task.description"></p>
