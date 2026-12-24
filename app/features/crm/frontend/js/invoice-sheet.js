@@ -12,7 +12,8 @@
                           Xero form takes over with what was typed (another page goes to the customer first)
 */
 
-const INVOICE_GST_RATE = 0.15;
+// `var`, not `const`: an in-app visit runs this file again in the same window, where `const` throws.
+var INVOICE_GST_RATE = 0.15;
 
 // Half up to the cent, as the server rounds each line. toFixed(6) first drops binary noise (1.005 * 100).
 function invoiceCents(value) {
@@ -89,7 +90,7 @@ function newInvoiceLine(values = {}) {
 }
 
 // What was typed, handed to the customer's page when the invoice carries on there. Read once.
-const INVOICE_CARRY_KEY = 'crm-invoice-carry';
+var INVOICE_CARRY_KEY = 'crm-invoice-carry';
 
 function keepInvoiceForCustomerPage(typed) {
   try { window.sessionStorage.setItem(INVOICE_CARRY_KEY, JSON.stringify(typed)); return true; } catch (_) { return false; }
