@@ -91,7 +91,7 @@ semgrep-sast:
 
 # Guards that uv.lock still matches pyproject.toml -- catches an edited pyproject that
 # never got re-locked. This is a consistency check, not an upgrade check: it does NOT
-# look for newer versions (that's Renovate's job, below) and Renovate does not replace it --
+# look for newer versions (that's Renovate's job, see below) and Renovate does not replace it --
 # Renovate's own MRs still need to pass this.
 lockfile_consistency:
   image: $CI_REGISTRY_IMAGE/ci:$CI_IMAGE_TAG
@@ -105,30 +105,9 @@ lockfile_consistency:
     - *if_schedule
   allow_failure: true
 
-# Renovate: proposes dependency/Docker-base-image/pre-commit-hook version bumps as MRs
-# on a schedule (config: renovate.json). Distinct from lockfile_consistency above,
-# which only checks uv.lock is in sync -- this looks for newer versions to upgrade to.
-# Needs a GitLab pipeline schedule (Settings > CI/CD > Schedules) targeting this job's
-# ref, and a RENOVATE_TOKEN CI/CD variable (masked, protected) holding a project or
-# group access token with `api` scope + Developer/Maintainer role, so Renovate can open
-# MRs. Neither is set up by this file -- both are account-level actions for a human, and
-# neither exists yet, so this job has never run (WB task CI-RENOVATE-ON).
-renovate:
-  stage: test
-  image: renovate/renovate:latest
-  variables:
-    RENOVATE_PLATFORM: gitlab
-    RENOVATE_ENDPOINT: "${CI_SERVER_URL}/api/v4"
-    RENOVATE_TOKEN: "${RENOVATE_TOKEN}"
-    RENOVATE_AUTODISCOVER: "false"
-    RENOVATE_REPOSITORIES: "${CI_PROJECT_PATH}"
-  script:
-    - renovate
-  rules:
-    - *nightly_never
-    - *tests_lane_never
-    - *if_schedule
-  allow_failure: true
+# Renovate (config: renovate.json) opens the dependency-update MRs. It runs in its own project,
+# whistlebird/renovate-runner: on a schedule here, its result would count as main's (check_main_pipeline.py),
+# and its token would be within reach of these jobs.
 
 # Run ruff linter
 # Note: This checks only. To auto-fix locally, run: uv run workflow lint --fix
@@ -1081,7 +1060,7 @@ migration_reversibility:
 #
 # CI_REGISTRY_USER / CI_REGISTRY_PASSWORD / CI_REGISTRY are auto-populated by
 # GitLab for every job once the project's Container Registry is enabled -- no
-# manual token needed for this part, unlike Renovate/Socket below.
+# manual token needed for this part, unlike Socket below.
 docker_build_publish:
   stage: build
   interruptible: false

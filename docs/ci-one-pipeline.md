@@ -25,7 +25,7 @@ oldest first.
   `merge-queue.sh` see the child's result.
 - `ci_mr` takes merge-request pipelines and branch pipelines for branches with no MR yet.
   `ci_main` takes main: merges (affected tests → build → `deploy_test`) and schedules (the nightly
-  E2E run and Renovate). A long nightly run therefore holds up a merge's deploy until it ends.
+  E2E run). A long nightly run therefore holds up a merge's deploy until it ends.
 - A waiting pipeline shows its trigger job as "Waiting for resource: ci-mr".
 - **Superseded MR pipelines leave the queue.** `workflow:auto_cancel:on_new_commit:
   interruptible` plus `interruptible: true` on `ci_mr` cancel an older pipeline for the same
@@ -45,7 +45,7 @@ A run of merges can queue for a long time. The newest queued pipeline holds the 
 older ones, so `scripts/main_queue.py` cancels the older ones every two minutes. It does the same for
 deployed pipelines that wait for the full suite. In the deploy queue it leaves alone:
 
-- a pipeline that has ever started, a retried one included, and the nightly and Renovate schedules
+- a pipeline that has ever started, a retried one included, and the nightly schedule
 - one with a job of its own, such as `terraform_cloudflare_apply`: that job only applies the MR it
   was reviewed in
 - one that changes `services/pulse`, which `pulse_go` checks on main only when it changed
@@ -155,3 +155,9 @@ A parent pipeline's `/pipelines/:id/jobs` lists only its own jobs (Terraform). T
 the child, reached through `/pipelines/:id/bridges` → `downstream_pipeline.id`.
 `scripts/ci_health.py` follows the bridges (`failed_jobs_with_children`). Any watcher that reads
 job names from a pipeline ID must do the same.
+
+## Dependency updates (Renovate)
+
+Renovate runs in its own project, `whistlebird/renovate-runner`, on weekday mornings, and opens its merge
+requests here. What it updates is set by `renovate.json`. Don't move it to a schedule in this project: `main_green`
+reads a commit's latest pipeline, so a passing Renovate run on main would hide a failing one.

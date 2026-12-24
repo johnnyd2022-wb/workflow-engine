@@ -133,7 +133,7 @@ RULES: list[tuple[str, str | None, str]] = [
         r"|Could not resolve host|TLS handshake timeout|502 Bad Gateway|503 Service Unavailable|i/o timeout)",
     ),
     ("security_gate", r"^(socket_security|gitleaks|semgrep.*|sast)$", r"."),
-    ("lockfile", r"^(lockfile_consistency|renovate)$", r"."),
+    ("lockfile", r"^lockfile_consistency$", r"."),
     ("lint_format", r"^(ruff|backend_size|feature_index_routes|data_stores)$", r"."),
     ("migration", r"^migration_reversibility$", r"."),
     ("deploy", r"^(deploy_|promote_|rollback_|docker_build|ci_image_build)", r"."),

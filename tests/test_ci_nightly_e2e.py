@@ -43,7 +43,7 @@ def test_build_and_deploy_jobs_skip_the_nightly_pipeline():
 def test_other_scheduled_jobs_skip_the_nightly_pipeline():
     jobs = _jobs()
     scheduled = [n for n, b in jobs.items() if n not in NIGHTLY_JOBS and re.search(r"(?m)^    - \*if_schedule\s*$", b)]
-    assert scheduled, "expected renovate/lockfile_consistency to be schedule jobs"
+    assert scheduled, "expected lockfile_consistency to be a schedule job"
     assert [n for n in scheduled if not _excludes_nightly(jobs[n])] == []
 
 

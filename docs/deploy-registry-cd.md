@@ -171,7 +171,7 @@ without that one env var.
 **GitLab Container Registry** must be enabled for the project (Settings → General →
 Visibility → Container Registry). `CI_REGISTRY`, `CI_REGISTRY_USER`,
 `CI_REGISTRY_PASSWORD`, and `CI_REGISTRY_IMAGE` are then auto-populated by GitLab for every
-job — no separate token needed for the registry itself, unlike Renovate/Socket.
+job — no separate token needed for the registry itself, unlike Socket.
 
 ## Production is not deployed by CI
 
