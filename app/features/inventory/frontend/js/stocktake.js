@@ -370,7 +370,7 @@
         var place = el('select', { 'aria-label': 'Place' }, [el('option', { value: '', text: 'Where?' })].concat(current.places
           .filter(function (p) { return p.id !== line.place_id; })
           .map(function (p) { return el('option', { value: p.id, text: p.picker_label }); })));
-        var when = el('input', { type: 'date', 'aria-label': 'Date it happened', max: new Date().toISOString().slice(0, 10) });
+        var when = el('input', { type: 'date', 'aria-label': 'Date it happened', max: window.localIsoDate() });
         var note = el('input', { type: 'text', maxlength: '500', placeholder: 'Note', 'aria-label': 'Note' });
         var remove = el('button', { type: 'button', className: 'st-remove', 'aria-label': 'Remove this reason', text: '×' });
         var row = el('div', { className: 'st-part' }, [

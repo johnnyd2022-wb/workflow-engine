@@ -34,8 +34,7 @@
   // ── Dates in words ─────────────────────────────────────────────────────────────────────
   function todayStart() { var d = new Date(); d.setHours(0, 0, 0, 0); return d; }
   function todayKey() {
-    var d = new Date();
-    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    return window.localIsoDate();
   }
   function parseDay(value) {
     if (!value) return null;

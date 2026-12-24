@@ -631,13 +631,11 @@ function crmCustomerDetail(contactId) {
     },
 
     resetInvoiceForm() {
-      const today = new Date();
-      const iso = today.toISOString().slice(0, 10);
       // One key per opened sheet, kept across resubmits of it: a retry after a lost reply (or a
       // routing switch) is the same request to the server, which never makes a second draft.
       this.invoiceKey = crypto.randomUUID();
       this.invoiceForm = {
-        invoice_date: iso,
+        invoice_date: window.localIsoDate(),
         due_date: '',
         line_items: [blankInvoiceLine()],
       };
@@ -717,7 +715,7 @@ function crmCustomerDetail(contactId) {
       const base = new Date(invoiceDateIso + 'T00:00:00');
       if (Number.isNaN(base.getTime())) return '';
       base.setDate(base.getDate() + 30);
-      return base.toISOString().slice(0, 10);
+      return window.localIsoDate(base);
     },
 
     suggestDueDateFromPaymentTerms(invoiceDateIso) {
@@ -736,7 +734,7 @@ function crmCustomerDetail(contactId) {
       if (typeRaw.includes('DAYSAFTER')) {
         const addDays = Math.max(0, day);
         result.setDate(result.getDate() + addDays);
-        return result.toISOString().slice(0, 10);
+        return window.localIsoDate(result);
       }
 
       // Month-anchored terms such as OFCURRENTMONTH / OFFOLLOWINGMONTH / MONTHSAFTER...
@@ -751,7 +749,7 @@ function crmCustomerDetail(contactId) {
         const dueDay = day > 0 ? day : base.getDate();
         const last = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
         target.setDate(Math.min(dueDay, last));
-        return target.toISOString().slice(0, 10);
+        return window.localIsoDate(target);
       }
 
       // Fallback: if we only have day, use that day in current month; if already passed, next month.
@@ -764,7 +762,7 @@ function crmCustomerDetail(contactId) {
           const nextLast = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
           target.setDate(Math.min(day, nextLast));
         }
-        return target.toISOString().slice(0, 10);
+        return window.localIsoDate(target);
       }
       return '';
     },
@@ -963,8 +961,8 @@ function crmCustomerDetail(contactId) {
       const start = new Date(end);
       start.setMonth(start.getMonth() - 5);
       start.setDate(1);
-      this.analyticsDateFrom = start.toISOString().slice(0, 10);
-      this.analyticsDateTo = end.toISOString().slice(0, 10);
+      this.analyticsDateFrom = window.localIsoDate(start);
+      this.analyticsDateTo = window.localIsoDate(end);
       this.analyticsDraftFrom = this.analyticsDateFrom;
       this.analyticsDraftTo = this.analyticsDateTo;
     },

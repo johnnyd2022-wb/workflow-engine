@@ -40,7 +40,7 @@
   function wholeMoney(v) { return v == null ? '—' : '$' + Number(v).toLocaleString('en-NZ', { maximumFractionDigits: 0 }); }
   function num(v, dp) { return v == null ? '—' : Number(v).toLocaleString('en-NZ', { minimumFractionDigits: dp, maximumFractionDigits: dp }); }
   function qty(v) { return v == null ? '—' : Number(v).toLocaleString('en-NZ', { maximumFractionDigits: 3 }); }
-  function todayIso() { var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  function todayIso() { return window.localIsoDate(); }
   function daysUntil(iso) { return Math.round((new Date(iso + 'T00:00:00') - new Date(todayIso() + 'T00:00:00')) / 86400000); }
   // "12 Oct" this year, "12 Oct 2027" otherwise: a date without its year can read as the wrong one.
   function dayMonth(iso) {

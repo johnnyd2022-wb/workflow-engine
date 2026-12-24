@@ -942,6 +942,18 @@ if (typeof window !== 'undefined') {
     })();
 
     /**
+     * A calendar date as YYYY-MM-DD where the person is; today when no date is given. This is the only place that
+     * does it: toISOString() is the UTC date, which in New Zealand is the day before until 12 noon or 1pm, and
+     * always for a Date set to local midnight (tests/test_local_dates_in_scripts.py).
+     * @param {Date} [date]
+     * @returns {string}
+     */
+    window.localIsoDate = function(date) {
+        var d = date || new Date();
+        return String(d.getFullYear()).padStart(4, '0') + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    };
+
+    /**
      * Parse an ISO date/datetime string (backend or input). Prefer over string concat to avoid breakage if format changes.
      * @param {string} isoString - ISO 8601 or date-only (e.g. YYYY-MM-DD)
      * @returns {number|null} Timestamp in ms, or null if invalid

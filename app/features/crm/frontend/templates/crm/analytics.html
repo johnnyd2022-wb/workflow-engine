@@ -289,9 +289,8 @@ function crmAnalytics() {
       } catch (_) {}
       const today = new Date();
       const yearAgo = new Date(today); yearAgo.setFullYear(today.getFullYear() - 1);
-      const localDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      this.productStartDate = localDate(yearAgo);
-      this.productEndDate = localDate(today);
+      this.productStartDate = window.localIsoDate(yearAgo);
+      this.productEndDate = window.localIsoDate(today);
       await this.loadAll();
     },
 

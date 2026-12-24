@@ -73,10 +73,7 @@
     return n > 0 ? 'in ' + n + ' days' : Math.abs(n) + ' days ago';
   }
 
-  function todayIso() {
-    var d = new Date();
-    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-  }
+  function todayIso() { return window.localIsoDate(); }
 
   function chip(code, label) {
     return el('span', { className: 'lic-status lic-status--' + (TONES[code] || 'muted'), text: label });
@@ -331,7 +328,7 @@
       $('[data-check-form-title]').textContent = CHECK_NAMES[c.control_id] || 'Record a check';
       $('[data-check-form-asks]').textContent = c.description;
       var review = new Date(); review.setFullYear(review.getFullYear() + 1);
-      form.due_date.value = review.getFullYear() + '-' + String(review.getMonth() + 1).padStart(2, '0') + '-' + String(review.getDate()).padStart(2, '0');
+      form.due_date.value = window.localIsoDate(review);
       openDialog('check');
     }
 

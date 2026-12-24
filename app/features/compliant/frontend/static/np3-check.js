@@ -602,7 +602,7 @@
     if (leaf) leaf.textContent = check.topic;
     root.querySelector('[data-np3-check-summary]').textContent = check.requirement_summary;
     var stateEl = root.querySelector('[data-np3-check-state]');
-    var overdue = check.review_due_date && check.review_due_date < new Date().toISOString().slice(0, 10);
+    var overdue = check.review_due_date && check.review_due_date < window.localIsoDate();
     var state = check.open_remediation ? ['bad', 'Follow-up open']
       : overdue ? ['bad', 'Review overdue']
       : check.guidance_update_required ? ['warn', 'Guidance changed']

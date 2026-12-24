@@ -60,15 +60,9 @@ function creditStatusClass(credit) {
   return { DRAFT: 'crm-badge--draft', AUTHORISED: 'crm-badge--paid', PAID: 'crm-badge--paid' }[credit?.status] || 'crm-badge--archived';
 }
 
-// The date where the person is. toISOString() is UTC, which is yesterday on a New Zealand morning.
-function invoiceToday() {
-  const now = new Date();
-  return invoiceIsoDate(now);
-}
+function invoiceToday() { return window.localIsoDate(); }
 
-function invoiceIsoDate(d) {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
+function invoiceIsoDate(d) { return window.localIsoDate(d); }
 
 function invoiceMoney(value, code) {
   if (value == null || value === '') return '—';

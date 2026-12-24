@@ -116,8 +116,7 @@
         return new Date(iso + 'T00:00:00').toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' });
       }
       function today() {
-        var d = new Date();
-        return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+        return window.localIsoDate();
       }
       function perWord(basis) { return basis === 'per_litre' ? 'per litre' : 'per batch'; }
       function typedAmount(raw) {

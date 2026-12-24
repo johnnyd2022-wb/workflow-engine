@@ -82,8 +82,7 @@
     }
     function lastMonth() {
       var d = new Date(); var s = new Date(d.getFullYear(), d.getMonth() - 1, 1); var e = new Date(d.getFullYear(), d.getMonth(), 0);
-      function iso(x) { return x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0'); }
-      return [iso(s), iso(e), s.toLocaleDateString('en-NZ', { month: 'long', year: 'numeric' })];
+      return [window.localIsoDate(s), window.localIsoDate(e), s.toLocaleDateString('en-NZ', { month: 'long', year: 'numeric' })];
     }
     function evidenceForm(control, onSaved) {
       var cap = control.capture || {};
@@ -141,7 +140,7 @@
         key = key || U.saveKey();
         var dueDate = due && due.value ? due.value : null;
         var months = Number(review.value || 0);
-        if (!dueDate && months) { var n = new Date(); n.setMonth(n.getMonth() + months); dueDate = n.toISOString().slice(0, 10); }
+        if (!dueDate && months) { var n = new Date(); n.setMonth(n.getMonth() + months); dueDate = window.localIsoDate(n); }
         try {
           await api('POST', '/api/compliant/records', {
             framework_slug: FRAMEWORK, control_id: control.control_id, record_type: type.value, status: statusSel.value,

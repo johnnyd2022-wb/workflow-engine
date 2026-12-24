@@ -37,9 +37,9 @@
         await Promise.all([this.loadConfig(), this.loadLanes(), this.loadUsers(), this.loadTasks('active')]);
         this.applyLanePreferences();
       },
-      todayIso() { const d = new Date(); d.setHours(0, 0, 0, 0); return d.toISOString().slice(0, 10); },
+      todayIso() { return window.localIsoDate(); },
       parseIsoDate(iso) { const d = new Date(`${iso}T00:00:00`); d.setHours(0, 0, 0, 0); return d; },
-      buildCalDay(dateObj) { const d = new Date(dateObj); d.setHours(0, 0, 0, 0); const iso = d.toISOString().slice(0, 10); return { date: d, iso, dow: d.toLocaleDateString('en', { weekday: 'short' }), dom: d.getDate(), isToday: iso === this.todayIso() }; },
+      buildCalDay(dateObj) { const d = new Date(dateObj); d.setHours(0, 0, 0, 0); const iso = window.localIsoDate(d); return { date: d, iso, dow: d.toLocaleDateString('en', { weekday: 'short' }), dom: d.getDate(), isToday: iso === this.todayIso() }; },
       buildCalDays(start, end) { const days = []; const cursor = new Date(start); const last = new Date(end); cursor.setHours(0, 0, 0, 0); last.setHours(0, 0, 0, 0); while (cursor <= last) { days.push(this.buildCalDay(cursor)); cursor.setDate(cursor.getDate() + 1); } return days; },
       initCalendarWindow(anchorIso) { const anchor = this.parseIsoDate(anchorIso || this.todayIso()); this.calDays = this.buildCalDays(new Date(anchor.getFullYear(), anchor.getMonth(), 1), new Date(anchor.getFullYear(), anchor.getMonth() + 1, 0)); this.$nextTick(() => { this.centerCalendar(); this.updateCalVisibleMonthLabel(); }); },
       centerCalendar() { const strip = this.$refs.calStrip; if (!strip || !this.calDays.length) return; const first = strip.querySelector(`[data-cal-day="${this.calDays[0].iso}"]`); const last = strip.querySelector(`[data-cal-day="${this.calDays[this.calDays.length - 1].iso}"]`); if (!first || !last) return; strip.scrollLeft = Math.max(0, ((first.offsetLeft + last.offsetLeft + last.offsetWidth) / 2) - (strip.clientWidth / 2)); },
