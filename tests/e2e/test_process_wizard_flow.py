@@ -17,7 +17,7 @@ of this file) never leak into other tests.
 import uuid
 
 import pytest
-from playwright.sync_api import Page
+from playwright.sync_api import Page, expect
 
 from tests.e2e.conftest import csrf_headers
 
@@ -258,3 +258,98 @@ def test_inputs_step_loads_inventory_compact_not_the_full_list(logged_in_page: P
     assert plain, f"no /api/core/inventory call on the Inputs step: {inv_calls}"
     assert all("view=compact" in c for c in plain), f"Inputs step fetched the fat inventory list: {inv_calls}"
     assert not any("type=raw_material" in c for c in inv_calls), f"redundant raw-material call still fires: {inv_calls}"
+
+
+# --------------------------------------------------------------------------------------
+# The Outputs step: add, check, remove and clear outputs (process-modal-outputs.js).
+# --------------------------------------------------------------------------------------
+
+
+def _use_the_outputs_step(page: Page) -> None:
+    """Name, type, add, remove and clear outputs: what every kind of visit must support."""
+    outputs = page.locator("#guided-outputs-list > div")
+    count = page.locator("#guided-outputs-sticky-count")
+    add = page.locator("#add-output-btn")
+    expect(outputs).to_have_count(1)
+    expect(count).to_have_text("1 output")
+    expect(add).to_have_text("+ Add another output")
+
+    first = outputs.first
+    first.locator(".guided-output-name").fill("Strained base")
+    expect(first.locator(".guided-output-name-display")).to_have_text("Strained base")
+    first.get_by_role("button", name="Final product").click()
+    expect(first).to_have_attribute("data-output-inventory-type", "final_product")
+
+    add.click()
+    expect(outputs).to_have_count(2)
+    expect(count).to_have_text("2 outputs")
+    expect(first.locator(".guided-output-content")).to_be_hidden()
+    outputs.last.get_by_role("button", name="Remove").click()
+    expect(count).to_have_text("1 output")
+    expect(first.locator(".guided-output-name-display")).to_have_text("Strained base")
+
+    page.locator("#guided-outputs-sticky-clear").click()
+    expect(outputs).to_have_count(1)
+    expect(outputs.first.locator(".guided-output-name")).to_have_value("")
+
+
+def _check_the_expiry_and_ready_rules(page: Page) -> None:
+    first = page.locator("#guided-outputs-list > div").first
+    first.locator(".spa-advanced-toggle").click()
+    expiry = first.locator(".guided-output-expiry-pane")
+    ready = first.locator(".guided-output-ready-date-pane")
+    expiry.get_by_role("button", name="Fixed period").click()
+    expiry.locator(".guided-output-expiry-value").fill("5")
+    expiry.locator(".guided-output-expiry-warning-value").fill("9")
+    expect(expiry.locator(".guided-output-expiry-warning-error")).to_be_visible()
+    ready.get_by_role("button", name="Fixed period").click()
+    ready.locator(".guided-output-ready-date-value").fill("7")
+    ready.locator(".guided-output-ready-date-warning-value").fill("9")
+    expect(ready.locator(".guided-output-ready-date-warning-error")).to_be_visible()
+    clash = first.locator(".guided-output-expiry-ready-validation-error")
+    expect(clash).to_be_visible()
+    expiry.locator(".guided-output-expiry-value").fill("30")
+    expect(clash).to_be_hidden()
+
+
+def test_outputs_step_works_when_opened_directly(logged_in_page: Page):
+    page = logged_in_page
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    pid, _sid = _create_process_with_step(page, f"E2E Outputs {uuid.uuid4().hex[:8]}")
+
+    page.goto(f"/core/flows/create/outputs?id={pid}")
+    _use_the_outputs_step(page)
+    _check_the_expiry_and_ready_rules(page)
+    assert errors == []
+
+
+def test_outputs_step_works_after_a_boosted_visit(logged_in_page: Page):
+    """A boosted visit swaps in the page and runs its scripts in list order, without a full
+    load. A script missing from that list, or listed too late, throws here."""
+    page = logged_in_page
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    pid, _sid = _create_process_with_step(page, f"E2E Outputs boosted {uuid.uuid4().hex[:8]}")
+
+    page.goto("/core/flows")
+    page.wait_for_load_state("networkidle")
+    assert page.evaluate("typeof window.addGuidedOutput") == "undefined", "the wizard is already loaded here"
+    page.evaluate("window.__sameDocument = true")
+    page.evaluate(
+        """url => {
+          const link = Object.assign(document.createElement('a'), { href: url, textContent: 'Outputs' });
+          document.getElementById('page-content').prepend(link);
+          window.htmx.process(link);
+          link.click();
+        }""",
+        f"/core/flows/create/outputs?id={pid}",
+    )
+    page.wait_for_url("**/core/flows/create/outputs?*")
+    page.wait_for_function("typeof window.addGuidedOutput === 'function'")
+    assert page.evaluate("window.__sameDocument") is True, "expected an in-page visit, got a full load"
+    # The wizard starts itself only on a full load, which is how its own links move between
+    # steps. So the first output isn't added here; Clear starts the list with an empty one.
+    page.locator("#guided-outputs-sticky-clear").click()
+    _use_the_outputs_step(page)
+    assert errors == []
