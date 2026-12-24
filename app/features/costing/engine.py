@@ -269,6 +269,7 @@ class CostEngine:
             cost = self._solve(("lot", item.id))
         except TooLargeError:
             return self._too_large_lot(item)
+        from app.features.costing.paid_for import receipts
         from app.features.costing.service import active_entries, editable_reason, lot_provenance
 
         entries = active_entries(self.db, self.org_id, item.id)
@@ -309,6 +310,8 @@ class CostEngine:
             ],
             "editable": editable_reason(self.db, self.org_id, item) is None,
             "provenance": lot_provenance(self.db, self.org_id, item),
+            # Stock a contract customer owns was never bought, so nobody paid for it.
+            "paid_for": [] if item.contract_customer_id else receipts(self.db, self.org_id, item.id),
         }
         if self.include_overheads:
             body.update(self._split_unit(cost.unit_known, cost.unit_overhead))

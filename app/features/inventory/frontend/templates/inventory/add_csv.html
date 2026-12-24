@@ -32,6 +32,8 @@
           <p class="site-pick__hint">For every row. Add a <strong>Site</strong> column to send some rows somewhere else.</p>
         </section>
 
+        <section class="spa-form-section" data-csv-paid-for hidden><div data-csv-paid-for-anchor hidden></div></section>
+
         <div id="csv-drop-zone" style="border: 2px dashed var(--border-default); border-radius: var(--radius-lg); padding: 24px; text-align: center; background: var(--ui-surface-subtle, #f9fafb); cursor: pointer; min-height: 80px; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 8px;">
           <span style="color: var(--text-secondary); font-size: 14px;">Drop CSV here or</span>
           <input type="file" id="csv-file-input" accept=".csv,text/csv" style="display: none;">
@@ -67,7 +69,7 @@
     .csv-import-summary__hint { margin: 0; font-size: 0.875rem; color: var(--text-secondary); line-height: 1.5; }
     .csv-import-summary__actions .btn { min-height: 44px; }
     /* display:flex on these would otherwise beat the hidden attribute. */
-    .csv-import-summary[hidden], [data-csv-site][hidden] { display: none; }
+    .csv-import-summary[hidden], [data-csv-site][hidden], [data-csv-paid-for][hidden] { display: none; }
   </style>
   <link rel="stylesheet" href="{{ url_for('costing.static', filename='cost-ui.css') }}">
   <script src="{{ url_for('costing.static', filename='cost-ui.js') }}" defer></script>
@@ -76,7 +78,18 @@
       var S = window.__csvInventoryPage = window.__csvInventoryPage || {};
       // Live cost (8.1e-2): a Total Paid column / field for people who may enter cost.
       S.canCost = false;
-      function loadCostAccess() { window.BizECost.me().then(function (who) { S.canCost = !!who.can_manage; }); }
+      function loadCostAccess() {
+        window.BizECost.me().then(function (who) {
+          S.canCost = !!who.can_manage;
+          var section = document.querySelector('[data-csv-paid-for]');
+          if (!S.canCost || !section || S.paidFor) return;
+          // Who paid, once for the whole file. A file names no ids, so it isn't a column.
+          S.paidFor = window.BizECost.paidForField(section.querySelector('[data-csv-paid-for-anchor]'), {
+            id: 'csv-paid-for', hint: 'Who paid for the stock in this file. ', labelClass: 'spa-field-label', inputClass: 'spa-inp',
+            onReady: function () { section.hidden = false; },
+          });
+        });
+      }
       if (window.BizECost) loadCostAccess(); else document.addEventListener('bizecost:ready', loadCostAccess, { once: true });
       S.csvValidatedData = null;
       S.pendingRows = null;
@@ -428,9 +441,13 @@
         }
         // One key per file being added, kept until the server answers for certain, so "Try again"
         // after a lost reply replays the same save instead of adding the stock twice.
-        if (!S.commitKey) S.commitKey = window.CoreAPI._newIdempotencyKey ? window.CoreAPI._newIdempotencyKey() : null;
+        if (!S.commitKey) {
+          S.commitKey = window.CoreAPI._newIdempotencyKey ? window.CoreAPI._newIdempotencyKey() : null;
+          S.commitPaidFor = S.paidFor ? S.paidFor.value() : {}; // the same answer on every try of this save
+        }
+        var file = Object.assign({ rows: S.acceptedRows }, S.commitPaidFor);
         CoreAPI.inventoryCsvCommit(
-          window.BizeSite ? window.BizeSite.into({ rows: S.acceptedRows }, S.sitePick) : { rows: S.acceptedRows },
+          window.BizeSite ? window.BizeSite.into(file, S.sitePick) : file,
           S.commitKey ? { idempotencyKey: S.commitKey } : {}
         ).then(function(res) {
           S.commitKey = null;
@@ -481,7 +498,7 @@
             return;
           }
           if (res.created && res.created.length) {
-            window.location.href = '/core';
+            window.BizECost.paidForProblems(res, function () { window.location.href = '/core'; });
           } else {
             if (wrap) wrap.innerHTML = '';
             if (prog) { prog.textContent = ''; prog.style.display = 'none'; }

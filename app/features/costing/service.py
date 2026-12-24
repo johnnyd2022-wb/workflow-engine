@@ -69,17 +69,6 @@ def created_flow(db: Session, org_id: UUID, item_id: UUID) -> CostFlow | None:
     )
 
 
-def price_new_lot(db: Session, org_id: UUID, item: InventoryItem, amount: Decimal, user_id=None) -> None:
-    """Price a lot just added by hand, CSV or scan on its ``created`` flow (no commit)."""
-    db.flush()
-    flow = created_flow(db, org_id, item.id)
-    if flow is None:
-        raise CostingError("This lot can't take a price when it's added")
-    set_lot_price(
-        db, org_id, item.id, amount=amount, quantity=item.quantity, kind="manual", cost_flow_id=flow.id, user_id=user_id
-    )
-
-
 def lot_provenance(db: Session, org_id: UUID, item: InventoryItem) -> dict | None:
     """Where a lot's cost comes from, for the cost panel: the newest purchase recorded into it,
     the batch that made it, or the lot it was moved from. Hrefs are same-origin paths."""
@@ -181,8 +170,9 @@ def get_lot(db: Session, org_id: UUID, item_id: Any, *, for_update: bool = False
     return item
 
 
-def editable_reason(db: Session, org_id: UUID, item: InventoryItem) -> str | None:
-    """None when a price can be typed on this lot; otherwise why not."""
+def editable_reason(db: Session, org_id: UUID, item: InventoryItem, *, cost_flow_id: UUID | None = None) -> str | None:
+    """None when a price can be typed on this lot; otherwise why not. With ``cost_flow_id``, the question is
+    about that one delivery: a purchase that paid for another delivery of the lot doesn't stop it."""
     if item.contract_customer_id:
         return "This stock belongs to a customer, so it costs you nothing"
     if item.transfer_receipt_id or item.source_execution_step_id:
@@ -201,17 +191,15 @@ def editable_reason(db: Session, org_id: UUID, item: InventoryItem) -> str | Non
         return "This lot's cost comes from where it was made or moved from"
     from app.features.costing.models import PurchaseAllocation
 
-    paid = (
-        db.query(PurchaseAllocation.id)
-        .filter(
-            PurchaseAllocation.org_id == org_id,
-            PurchaseAllocation.inventory_item_id == item.id,
-            PurchaseAllocation.status.in_(("active", "orphaned")),
-            PurchaseAllocation.amount >= 0,
-        )
-        .first()
+    paid = db.query(PurchaseAllocation.id).filter(
+        PurchaseAllocation.org_id == org_id,
+        PurchaseAllocation.inventory_item_id == item.id,
+        PurchaseAllocation.status.in_(("active", "orphaned")),
+        PurchaseAllocation.amount >= 0,
     )
-    if paid:
+    if cost_flow_id is not None:
+        paid = paid.filter(PurchaseAllocation.cost_flow_id == cost_flow_id)
+    if paid.first():
         return "This lot is priced by a purchase; change the purchase instead"
     return None
 
@@ -248,7 +236,7 @@ def set_lot_price(
     if kind not in ENTRY_KINDS:
         raise CostingError("kind must be 'manual' or 'free'")
     item = get_lot(db, org_id, item_id, for_update=True)
-    reason = editable_reason(db, org_id, item)
+    reason = editable_reason(db, org_id, item, cost_flow_id=_parse_uuid(cost_flow_id) if cost_flow_id else None)
     if reason:
         raise CostingError(reason)
 

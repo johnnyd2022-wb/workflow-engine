@@ -48,9 +48,10 @@
         els.error.textContent = 'Costs couldn’t load: ' + err.message;
         els.error.hidden = false;
       })
-      .finally(function () { root.setAttribute('aria-busy', 'false'); });
+      .finally(function () { root.setAttribute('aria-busy', 'false'); showLinked(); });
     bindSettings();
     bindOverheads();
+    bindPayers();
 
     /* ------------------------------------------------ how costs are worked out (settings) */
     function bindSettings() {
@@ -248,6 +249,81 @@
           .then(function () { closeSheet(); return loadRates(); })
           .catch(function (err) { formError.textContent = err.message; })
           .finally(function () { saving = false; save.disabled = false; });
+      });
+    }
+
+    /* A link straight to a section: go there once what's above it has loaded and stopped pushing it down. */
+    function showLinked() {
+      var section = window.location.hash === '#paid-for' && document.getElementById('paid-for');
+      if (section && root.getAttribute('aria-busy') === 'false') section.scrollIntoView();
+    }
+
+    /* ------------------------------------------------ who pays for stock (wb LIVE-COGS-PAIDBY) */
+    function bindPayers() {
+      var section = root.querySelector('[data-payers]');
+      if (!section) return;
+      var list = section.querySelector('[data-payers-list]');
+      var error = section.querySelector('[data-payers-error]');
+      var addBtn = section.querySelector('[data-payers-add]');
+      var sheet = root.querySelector('[data-payers-sheet]');
+      var form = sheet.querySelector('[data-payers-form]');
+      var formError = sheet.querySelector('[data-payers-form-error]');
+      var save = sheet.querySelector('[data-payers-save]');
+      var url = API + '/paid-for-choices';
+      var editing = null;
+
+      load().then(showLinked);
+
+      function load() {
+        return get(url).then(function (data) {
+          error.textContent = '';
+          var inUse = data.choices.filter(function (c) { return c.is_active; });
+          var retired = data.choices.filter(function (c) { return !c.is_active; });
+          list.replaceChildren();
+          inUse.concat(retired).forEach(function (c) { list.appendChild(row(c)); });
+        }).catch(function (err) { error.textContent = 'The list couldn’t load: ' + err.message; });
+      }
+      function row(choice) {
+        var li = el('li', 'co-row co-payers__row');
+        li.appendChild(el('span', 'co-payers__name' + (choice.is_active ? '' : ' is-off'), choice.name + (choice.is_active ? '' : ' (not in use)')));
+        var actions = el('span', 'cost-entry__actions');
+        if (choice.is_active) actions.appendChild(button('Rename', choice, function () { open(choice); }));
+        actions.appendChild(button(choice.is_active ? 'Stop using' : 'Use again', choice, function (btn) {
+          btn.disabled = true;
+          window.BizECost.request('PUT', url + '/' + encodeURIComponent(choice.id), { is_active: !choice.is_active })
+            .then(load).catch(function (err) { btn.disabled = false; error.textContent = err.message; });
+        }));
+        li.appendChild(actions);
+        return li;
+      }
+      function button(text, choice, press) {
+        var btn = el('button', 'workspace-button cost-link-button', text);
+        btn.type = 'button';
+        btn.setAttribute('aria-label', text + ' ' + choice.name);
+        btn.addEventListener('click', function () { press(btn); });
+        return btn;
+      }
+      function open(choice) {
+        editing = choice;
+        sheet.querySelector('[data-payers-title]').textContent = choice ? 'Rename ' + choice.name : 'Add a choice';
+        sheet.querySelector('[data-payers-hint]').textContent = choice ? 'Stock already marked with it shows the new name.' : '';
+        form.elements.name.value = choice ? choice.name : '';
+        formError.textContent = '';
+        sheet.showModal();
+        form.elements.name.focus();
+      }
+      addBtn.addEventListener('click', function () { open(null); });
+      sheet.querySelector('[data-payers-cancel]').addEventListener('click', function () { sheet.close(); });
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var name = form.elements.name.value.trim();
+        if (!name) { formError.textContent = 'Give it a name, like Owner personally.'; form.elements.name.focus(); return; }
+        if (save.disabled) return;
+        save.disabled = true;
+        window.BizECost.request(editing ? 'PUT' : 'POST', editing ? url + '/' + encodeURIComponent(editing.id) : url, { name: name })
+          .then(function () { sheet.close(); return load(); })
+          .catch(function (err) { formError.textContent = err.message; })
+          .finally(function () { save.disabled = false; });
       });
     }
 

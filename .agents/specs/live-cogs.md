@@ -1742,6 +1742,21 @@ a clear "Back to new purchases" exit. 409 needs-reconnect shown as a reconnect p
 - AC97: without `costs.view` (or without the feature) the inventory detail, batch detail,
   Add Inventory and Home pages render no cost element and make no costing write.
 
+### "Paid for by" on Add Inventory (Johnny, 2026-12-25: both)
+
+Two optional facts about one delivery (its `created` or `added` flow), shown to whoever sees "total paid":
+
+- **Who paid**: one id from the organisation's own list (`paid_for_choices`; starters Business account,
+  Credit card, Owner personally). A note only; it changes no cost and needs no accounting. A choice is
+  renamed or retired, never deleted, so old stock always reads.
+- **The Xero purchase**: an ordinary `purchase_allocations` row on exactly that delivery, so the purchase is
+  its price and no typed price is kept beside it. A typed total is the part of the purchase used; blank takes
+  what's left.
+
+Neither can stop stock being added: the reply's `paid_for_problems` says what wasn't saved. A CSV takes one
+payer for the file and no purchase. Recording on Purchases, go-live stocktakes, returns and moves don't ask.
+Code: `app/features/costing/paid_for.py`; tests: `tests/test_costing_paid_for.py`.
+
 ## 8.1f-3a build contract — material price history
 
 Answers "what am I paying for juniper, and is it going up?". A material is every non-contract lot

@@ -2562,6 +2562,45 @@
               "null"
             ]
           },
+          "paid_for": {
+            "description": "Each delivery of stock into the lot and who paid for it, oldest first. A note only; it changes no cost.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "added_at": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "choice": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/PaidForChoice"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Who paid, from the business's own list; null when nobody has said. One no longer in use still shows here."
+                },
+                "quantity": {
+                  "description": "How much was added, in the lot's unit.",
+                  "type": "string"
+                },
+                "receipt_id": {
+                  "format": "uuid",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "receipt_id",
+                "added_at",
+                "quantity",
+                "choice"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "priced_quantity": {
             "type": "string"
           },
@@ -2732,6 +2771,29 @@
           "currency",
           "not_converted",
           "ex_gst_unknown"
+        ],
+        "type": "object"
+      },
+      "PaidForChoice": {
+        "additionalProperties": false,
+        "description": "One choice of who pays for stock, from the business's own list.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "is_active": {
+            "description": "False once the business has stopped using it.",
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "is_active"
         ],
         "type": "object"
       },
@@ -9138,6 +9200,18 @@
                   ],
                   "name": "Juniper berries",
                   "pack_breakdown": null,
+                  "paid_for": [
+                    {
+                      "added_at": "2026-11-03T02:10:00+00:00",
+                      "choice": {
+                        "id": "5d0c8f8e-3f43-4c34-9d43-7b4a3c1c2f77",
+                        "is_active": true,
+                        "name": "Owner personally"
+                      },
+                      "quantity": "12.5",
+                      "receipt_id": "9b1f7a52-6a33-4c55-8f6e-0d9b4f0f8d10"
+                    }
+                  ],
                   "priced_quantity": "0",
                   "provenance": null,
                   "source": "none",
@@ -9288,6 +9362,70 @@
           "mcp": false,
           "permission": "costs.manage",
           "schema_status": "skeleton"
+        }
+      }
+    },
+    "/api/core/costing/lots/{item_id}/receipts/{receipt_id}/paid-for": {
+      "put": {
+        "description": "Send `choice_id`, or null to clear it. No cost changes.",
+        "operationId": "costing_put_receipt_paid_for",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "receipt_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LotCost"
+                }
+              }
+            },
+            "description": "The lot's cost, with who paid for each delivery in `paid_for`."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Say who paid for a delivery of stock",
+        "tags": [
+          "costing"
+        ],
+        "x-bize": {
+          "domain": "costing",
+          "feature": "costing",
+          "mcp": false,
+          "permission": "costs.manage",
+          "schema_status": "documented"
         }
       }
     },
@@ -9883,6 +10021,181 @@
         }
       }
     },
+    "/api/core/costing/paid-for-choices": {
+      "get": {
+        "operationId": "costing_list_paid_for_choices",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "choices": [
+                    {
+                      "id": "5d0c8f8e-3f43-4c34-9d43-7b4a3c1c2f77",
+                      "is_active": true,
+                      "name": "Owner personally"
+                    }
+                  ]
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "choices": {
+                      "items": {
+                        "$ref": "#/components/schemas/PaidForChoice"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "choices"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Every choice, including ones no longer in use."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List who pays for stock",
+        "tags": [
+          "costing"
+        ],
+        "x-bize": {
+          "domain": "costing",
+          "feature": "costing",
+          "mcp": false,
+          "permission": "costs.view",
+          "schema_status": "documented"
+        }
+      },
+      "post": {
+        "description": "Send `name`. 409 when a choice in use already has it.",
+        "operationId": "costing_create_paid_for_choice",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "id": "5d0c8f8e-3f43-4c34-9d43-7b4a3c1c2f77",
+                  "is_active": true,
+                  "name": "Owner personally"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/PaidForChoice"
+                }
+              }
+            },
+            "description": "The new choice."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Add a choice to who pays for stock",
+        "tags": [
+          "costing"
+        ],
+        "x-bize": {
+          "domain": "costing",
+          "feature": "costing",
+          "mcp": false,
+          "permission": "costs.manage",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/core/costing/paid-for-choices/{choice_id}": {
+      "put": {
+        "description": "Send `name`, `is_active` or both. Stock already marked with the choice shows its new name.",
+        "operationId": "costing_update_paid_for_choice",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "choice_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "id": "5d0c8f8e-3f43-4c34-9d43-7b4a3c1c2f77",
+                  "is_active": true,
+                  "name": "Owner personally"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/PaidForChoice"
+                }
+              }
+            },
+            "description": "The choice as it is now."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Rename, retire or bring back a choice of who pays for stock",
+        "tags": [
+          "costing"
+        ],
+        "x-bize": {
+          "domain": "costing",
+          "feature": "costing",
+          "mcp": false,
+          "permission": "costs.manage",
+          "schema_status": "documented"
+        }
+      }
+    },
     "/api/core/costing/purchases": {
       "get": {
         "operationId": "costing_list_purchases",
@@ -10093,6 +10406,107 @@
           }
         ],
         "summary": "Follow a historical purchases run",
+        "tags": [
+          "costing"
+        ],
+        "x-bize": {
+          "domain": "costing",
+          "feature": "costing",
+          "mcp": false,
+          "permission": "costs.view",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/core/costing/purchases/open": {
+      "get": {
+        "description": "The newest 50 purchases with money left on them, for linking stock as it is added.",
+        "operationId": "costing_list_open_purchases",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "purchases": [
+                    {
+                      "date": "2026-11-10",
+                      "description": "Juniper",
+                      "line_id": "3a5f7a60-8f0c-4a86-9f0b-6f0f5e2a7d11",
+                      "open": "90.00",
+                      "payee": "Botanical Supply Co"
+                    }
+                  ]
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "purchases": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "date": {
+                            "format": "date",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "description": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "line_id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "open": {
+                            "description": "What is left on it, before GST.",
+                            "type": "string"
+                          },
+                          "payee": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "line_id",
+                          "payee",
+                          "date",
+                          "description",
+                          "open"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "purchases"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The purchases, newest first; empty with no accounting connected."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List purchases waiting to be recorded",
         "tags": [
           "costing"
         ],

@@ -411,6 +411,64 @@ class OverheadRate(TenantScoped, Base):
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)
 
 
+class PaidForChoice(TenantScoped, Base):
+    """Someone or something that pays for stock, on the short list a business sets up (wb LIVE-COGS-PAIDBY).
+    Retired, never deleted: stock already marked with it still names it. See ``paid_for.py``."""
+
+    __tablename__ = "paid_for_choices"
+    __table_args__ = (
+        UniqueConstraint("org_id", "id", name="uq_paid_for_choices_org_id"),
+        CheckConstraint("length(btrim(name)) BETWEEN 1 AND 60", name="ck_paid_for_choices_name"),
+        Index(
+            "uq_paid_for_choices_active_name",
+            "org_id",
+            sa.text("lower(btrim(name))"),
+            unique=True,
+            postgresql_where=sa.text("is_active"),
+        ),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    name = Column(String(60), nullable=False)
+    is_active = Column(Boolean, nullable=False, default=True, server_default=sa.true())
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)
+
+
+class StockReceiptPayer(TenantScoped, Base):
+    """Who paid for one delivery (a ``created`` or ``added`` cost flow). A note: it changes no cost."""
+
+    __tablename__ = "stock_receipt_payers"
+    __table_args__ = (
+        UniqueConstraint("org_id", "cost_flow_id", name="uq_stock_receipt_payers_receipt"),
+        ForeignKeyConstraint(
+            ["org_id", "cost_flow_id"],
+            ["cost_flows.org_id", "cost_flows.id"],
+            name="fk_stock_receipt_payers_receipt",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["org_id", "choice_id"],
+            ["paid_for_choices.org_id", "paid_for_choices.id"],
+            name="fk_stock_receipt_payers_choice",
+        ),
+        ForeignKeyConstraint(
+            ["org_id", "recorded_by_user_id"],
+            ["users.org_id", "users.id"],
+            name="fk_stock_receipt_payers_recorder",
+            ondelete="SET NULL (recorded_by_user_id)",
+        ),
+        Index("ix_stock_receipt_payers_choice", "org_id", "choice_id"),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    cost_flow_id = Column(UUID(as_uuid=True), nullable=False)
+    choice_id = Column(UUID(as_uuid=True), nullable=False)
+    recorded_by_user_id = Column(UUID(as_uuid=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)
+
+
 SNAPSHOT_KINDS = ("month_end", "manual")
 SNAPSHOT_TRIGGERS = ("xero_sync", "costing_read", "manual")
 LINE_STATUSES = ("actual", "estimated", "partial", "unknown")
