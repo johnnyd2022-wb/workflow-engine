@@ -91,6 +91,14 @@ expiry changes. An open board updates itself, unless you have a card open: then 
 Each blocker is shown as a sentence. Starting creates the execution once, even if you press it
 twice.
 
+## Closed days
+
+Under **Planning settings, Closed days**, close a site for a day with a reason, such as a verification
+visit or a stocktake. biz-e doesn't add these itself: a booked visit isn't recorded anywhere else, so
+somebody has to enter the day. Batches that aren't pinned, and that nobody placed by hand, move so no step
+works that day; waiting time isn't affected. A batch that stays can't start until it's moved. Opening the
+day again doesn't move batches back.
+
 ## Not done yet
 
 - Lots with no workflow output aren't counted as stock (design review P4).

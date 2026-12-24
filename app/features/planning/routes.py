@@ -536,6 +536,34 @@ def save_capacity(site_id):
     return jsonify({"setting": setting_dict(row)})
 
 
+@planning_bp.post("/api/core/planner/capacity/sites/<uuid:site_id>/closed-days")
+@requires_auth
+@requires_org_scope
+def save_closed_day(site_id):
+    """Close a site for a day with a reason, or open it again by sending no reason."""
+    from app.features.planning.capacity_service import save_closed_day as save
+    from app.features.planning.capacity_service import setting_dict
+
+    try:
+        data = read_service_json()
+        row = save(db_session, _org_id(), site_id, data, today=date.today())
+        db_session.add(
+            AuditLog(
+                org_id=_org_id(),
+                user_id=g.current_user.id,
+                action="planning_site_day_closed" if data["reason"] is not None else "planning_site_day_opened",
+                entity="planning_capacity_setting",
+                entity_id=row.id,
+                meta_data={"site_id": str(row.site_id), "day": data["day"], "reason": data["reason"]},
+            )
+        )
+        moved = _replan("site_day_changed")
+        db_session.commit()
+    except ValueError as exc:
+        return _planning_error(exc)
+    return jsonify({"setting": setting_dict(row), "moved": moved})
+
+
 @planning_bp.post("/api/core/planner/replan")
 @requires_auth
 @requires_org_scope

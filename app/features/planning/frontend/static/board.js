@@ -314,6 +314,41 @@
       if (old < 0) capacityReview.settings.push(result.setting); else capacityReview.settings[old] = result.setting;
       showCapacitySettings(); await loadBoard();
     }
+    function closedOn(key) {
+      return (capacityReview?.settings || []).flatMap(row => (row.closed_days || []).filter(item => item.day === key).map(item => {
+        const site = capacityReview.sites.find(entry => entry.id === row.site_id);
+        return (capacityReview.sites.length > 1 && site ? site.name + ' closed: ' : 'Closed: ') + item.reason;
+      }));
+    }
+    function showClosedDays() {
+      const form = root.querySelector('[data-closed-day-form]');
+      if (!form || !capacityReview) return;
+      const select = form.elements.site_id; const selected = select.value; select.replaceChildren();
+      capacityReview.sites.forEach(site => option(select, site.id, site.name));
+      if (capacityReview.sites.some(site => site.id === selected)) select.value = selected;
+      form.querySelector('[data-closed-day-site-field]').hidden = capacityReview.sites.length === 1;
+      form.elements.day.min = iso(new Date());
+      const list = root.querySelector('[data-closed-day-list]'); list.replaceChildren();
+      const rows = capacityReview.settings.flatMap(row => (row.closed_days || []).filter(item => item.day >= iso(new Date())).map(item => ({...item, site: capacityReview.sites.find(site => site.id === row.site_id)}))).filter(row => row.site);
+      rows.sort((a, b) => a.day.localeCompare(b.day));
+      if (!rows.length) list.append(node('li', 'No closed days coming up.', 'board-closed-days__empty'));
+      rows.forEach(row => {
+        const item = node('li'); const when = day(row.day).toLocaleDateString('en-NZ', {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'});
+        item.append(node('strong', when), node('span', (capacityReview.sites.length > 1 ? row.site.name + ' · ' : '') + row.reason, 'board-closed-days__why'));
+        const button = node('button', 'Open again', 'workspace-button'); button.type = 'button'; button.setAttribute('aria-label', 'Open again on ' + when);
+        button.addEventListener('click', () => saveClosedDay(button, row.site.id, row.day, null));
+        item.append(button); list.append(item);
+      });
+    }
+    async function saveClosedDay(button, siteId, key, reason) {
+      button.disabled = true; error.hidden = true; notice.textContent = '';
+      try {
+        await api('/api/core/planner/capacity/sites/' + siteId + '/closed-days', {day: key, reason});
+        await loadBoard();
+        notice.textContent = reason === null ? 'Day opened again. Batches already moved stay where they are.' : 'Day closed. See "What the planner changed" for any batches it moved.';
+        return true;
+      } catch (exc) { fail(exc); return false; } finally { button.disabled = false; }
+    }
     function daysOf(dates) {
       const keys = [];
       for (let current = dates.start; current <= dates.end; current = add(current, 1)) keys.push({key: iso(current), date: current});
@@ -357,6 +392,7 @@
         if (view === 'month' && entry === entries[0]) section.style.gridColumnStart = String(weekday + 1);
         dropDay(section, entry.key);
         section.append(dayHeading(entry));
+        closedOn(entry.key).forEach(text => { section.dataset.closed = 'true'; section.append(node('p', text, 'board-day__closed')); });
         const list = node('div', undefined, 'board-day__batches');
         todays.forEach(batch => list.append(batchCard(batch)));
         if (!todays.length) list.append(node('p', 'No batches', 'board-day__empty'));
@@ -392,7 +428,7 @@
         if (requestNumber !== boardRequest || !alive) return;
         materialAssessment = observed.assessment;
         lastBoard = {dates, result};
-        capacityReview = capacity; renderCapacity(); showCapacitySettings();
+        capacityReview = capacity; renderCapacity(); showCapacitySettings(); showClosedDays();
         clearDrag();
         const title = root.querySelector('[data-board-title]');
         title.textContent = rangeTitle(dates);
@@ -489,6 +525,10 @@
         await saveCapacity({...config, assignments: config.assignments.filter(row => row.step_id !== stepId).concat([{step_id: stepId, group_id: form.elements.group_id.value}])});
         notice.textContent = 'Step resource assignment saved; observed load refreshed.';
       } catch (exc) { fail(exc); } finally { button.disabled = false; }
+    });
+    root.querySelector('[data-closed-day-form]')?.addEventListener('submit', async function (event) {
+      event.preventDefault(); const form = event.currentTarget;
+      if (await saveClosedDay(form.querySelector('button'), form.elements.site_id.value, form.elements.day.value, form.elements.reason.value)) { form.elements.day.value = ''; form.elements.reason.value = ''; }
     });
     rangeForm.elements.date.value = iso(new Date());
     rangeForm.addEventListener('submit', event => { event.preventDefault(); show(); });

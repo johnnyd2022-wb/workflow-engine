@@ -136,6 +136,47 @@ operations:
       outside_text: []
       concepts: [planning.planned_batches, production.batches]
       related_operations: [planning_get_stock_cover, core_list_executions]
+  planning_save_closed_day:
+    summary: Close a site for a day, or open it again
+    description: >-
+      Closes one site for one day, such as for a verification visit or a stocktake, or opens it again when
+      `reason` is null. Batches that aren't pinned, and that nobody placed by hand, move off a closed day at
+      once; opening a day moves nothing back. Only that day changes: the site's other closed days and its
+      resources stay as they are. Sending the same day again changes its reason.
+    request_body:
+      required: true
+      schema:
+        type: object
+        additionalProperties: false
+        required: [day, reason]
+        properties:
+          day: {type: string, format: date, description: "YYYY-MM-DD, from today to two years ahead."}
+          reason: {type: [string, "null"], maxLength: 100, description: "Why the site is closed, or null to open it again."}
+    errors: [400]
+    response:
+      description: The site's planner settings after the change, and how many batches it changed.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [setting, moved]
+        properties:
+          setting:
+            type: object
+            additionalProperties: true
+            required: [site_id, revision, closed_days]
+            properties:
+              site_id: {type: string, format: uuid}
+              revision: {type: integer, description: "The resource settings' revision. Closing a day doesn't change it."}
+              closed_days:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [day, reason]
+                  properties:
+                    day: {type: string, format: date}
+                    reason: {type: string}
+          moved: {type: integer, description: "Batches the planner moved, added or cancelled."}
   # ---- skeleton summaries: generated starting points, replace as a route is documented ----
   planning_add_demand:
     summary: Add demand
