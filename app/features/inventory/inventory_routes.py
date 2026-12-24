@@ -163,6 +163,15 @@ def register_routes(bp):
             except ValueError:
                 return jsonify({"error": "Invalid site_id parameter"}), 400
 
+        # The input picker asks which lots can't go into a batch; "new" is one not saved yet.
+        for_batch = request.args.get("for_batch")
+        execution_id = None
+        if for_batch and for_batch != "new":
+            try:
+                execution_id = UUID(for_batch)
+            except ValueError:
+                return jsonify({"error": "Invalid for_batch parameter"}), 400
+
         scope = selected_scope()
         if scope is not None:
             if process_id is not None:
@@ -243,6 +252,12 @@ def register_routes(bp):
         from app.core.services.lot_holds import open_holds
 
         holds_by_id = open_holds(db_session, org_id, [item.id for item in items])
+        # A contract customer's own finished goods only go into that customer's batches.
+        blocked_by_id = {}
+        if for_batch:
+            from app.features.contract_manufacturing.services.goods_as_input import refused_goods
+
+            blocked_by_id = refused_goods(db_session, org_id, [item.id for item in items], execution_id)
 
         # Where each line is: its site, and the stock area inside it (one query for the names).
         from app.core.db.models.stock_location import StockLocation
@@ -666,6 +681,7 @@ def register_routes(bp):
                     "location_id": str(item.location_id) if item.location_id else None,
                     "location_name": location_names.get(item.location_id),
                     "committed": committed_by_id.get(str(item.id), []),
+                    **({"input_block_reason": blocked_by_id.get(item.id)} if for_batch else {}),
                     "quality_hold": (
                         {
                             "id": str(holds_by_id[item.id].id),

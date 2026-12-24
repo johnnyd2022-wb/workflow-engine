@@ -114,6 +114,7 @@ def validate_execution_materials(db, org_id, execution_id, actual_inputs, actual
     Requires the coordinated inventory owner column. Missing ownership schema fails
     closed rather than silently treating a customer's lot as producer-owned.
     """
+    from app.features.contract_manufacturing.services.goods_as_input import refused_goods
     from app.features.contract_manufacturing.services.stock_guard import PREFLIGHT_KEY, remember_preflight
 
     db.info.pop(PREFLIGHT_KEY, None)
@@ -153,5 +154,8 @@ def validate_execution_materials(db, org_id, execution_id, actual_inputs, actual
         if item.contract_customer_id is not None and not enabled:
             raise MaterialScopeError("Customer material operations are switched off", 409)
         validate_material_owner(scope, item.org_id, item.contract_customer_id, item.inventory_type)
+    refused = refused_goods(db, org_id, item_ids, scope.execution_id)
+    if refused:
+        raise MaterialScopeError(" ".join(sorted(refused.values())), 409)
     remember_preflight(db, scope, items)
     return scope

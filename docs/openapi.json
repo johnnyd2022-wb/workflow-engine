@@ -1943,6 +1943,13 @@
             "format": "uuid",
             "type": "string"
           },
+          "input_block_reason": {
+            "description": "Only with `for_batch`. Why this lot can't be used as an input in that batch, or null. Set when a contract order says its customer owns the lot. Absent in the compact view.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "inventory_type": {
             "description": "Where the lot sits in production, such as a raw material, work in progress or a final product.",
             "type": "string"
@@ -12985,6 +12992,14 @@
             "name": "site_id",
             "schema": {
               "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The id of the batch the lots would go into, or `new` for one not saved yet. Adds `input_block_reason` to each lot and does not filter the list.",
+            "in": "query",
+            "name": "for_batch",
+            "schema": {
               "type": "string"
             }
           },

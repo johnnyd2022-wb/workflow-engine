@@ -166,6 +166,20 @@
   box-shadow: 0 0 0 3px hsla(145, 70%, 42%, 0.22);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--success, hsl(145, 70%, 42%)) 22%, transparent);
 }
+.exec-picker-card[data-blocked='true'] {
+  cursor: default;
+  background: var(--bg-secondary, #f3f4f6);
+}
+.exec-picker-card[data-blocked='true']:hover {
+  border-color: var(--border-default, #e5e7eb);
+}
+.exec-picker-card__blocked {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text-primary, #111827);
+}
 .exec-picker-card[data-expanded='false'] {
   min-height: 176px;
 }

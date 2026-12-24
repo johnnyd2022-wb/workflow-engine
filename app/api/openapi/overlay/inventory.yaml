@@ -49,6 +49,11 @@ schemas:
         type: array
         description: Planned batches that already hold some of this lot.
         items: {type: object, additionalProperties: true}
+      input_block_reason:
+        type: [string, "null"]
+        description: >-
+          Only with `for_batch`. Why this lot can't be used as an input in that batch, or null. Set when a
+          contract order says its customer owns the lot. Absent in the compact view.
       system_findings:
         type: array
         description: Things that need attention on this lot, such as expired stock.
@@ -159,6 +164,12 @@ operations:
         in: query
         description: Only lots held at this site.
         schema: {type: string, format: uuid}
+      - name: for_batch
+        in: query
+        description: >-
+          The id of the batch the lots would go into, or `new` for one not saved yet. Adds `input_block_reason`
+          to each lot and does not filter the list.
+        schema: {type: string}
       - name: view
         in: query
         description: "Set to compact for a lighter list: only id, name, display_label, inventory_type, quantity, unit, supplier, supplier_batch_number, expiry_date and site_id per lot, and `has_more` and `next_cursor` always present."
