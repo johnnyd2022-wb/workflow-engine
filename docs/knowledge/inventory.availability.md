@@ -32,6 +32,7 @@ Never assume that all physically present stock is usable.
 - **Past expiry.** Planning leaves out a lot whose `expiry_date` has passed.
 - **Spoken for.** Quantity recorded as an input on a step that is not finished stays in `quantity` until the step completes. Planning subtracts it. Planned batches can also commit a lot (`committed` on the list).
 - **Owner.** Customer-owned material is not the producer's stock. Finished goods a contract order says belong to its customer go only into that customer's batches: ask the list with `for_batch` and `input_block_reason` says which lots that batch can't use.
+- **Made for a contract order.** Planning leaves out what an open contract order still needs of the goods its own batches made. Sales matching does not.
 - **Site.** Planning counts stock per site.
 - **Flags.** Planning also treats a lot flagged `on_hold`, `quarantined` or `in_transit` in its extra data as unavailable.
 
