@@ -1944,7 +1944,7 @@
             "type": "string"
           },
           "input_block_reason": {
-            "description": "Why this lot can't be used as an input in the batch given as `execution_id` (without one, in a batch that isn't for a contract order), or null. Set when a contract order says its customer owns the lot. Absent in the compact view.",
+            "description": "Only with `for_batch`. Why this lot can't be used as an input in that batch, or null. Set when a contract order says its customer owns the lot. Absent in the compact view.",
             "type": [
               "string",
               "null"
@@ -12853,11 +12853,10 @@
             }
           },
           {
-            "description": "The batch the lots would go into. It decides `input_block_reason` and does not filter the list.",
+            "description": "The id of the batch the lots would go into, or `new` for one not saved yet. Adds `input_block_reason` to each lot and does not filter the list.",
             "in": "query",
-            "name": "execution_id",
+            "name": "for_batch",
             "schema": {
-              "format": "uuid",
               "type": "string"
             }
           },

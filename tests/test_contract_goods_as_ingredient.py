@@ -49,10 +49,9 @@ def _use(w, batch, made):
     return complete(w["clients"][0], *batch, made, outputs=[{"name": "Gift box", "quantity": 2, "unit": "kg"}])
 
 
-def _reason(w, made, execution_id=None):
+def _reason(w, made, for_batch="new"):
     """What the input picker is told about the lot."""
-    query = f"?execution_id={execution_id}" if execution_id else ""
-    rows = w["clients"][0].get(f"/api/core/inventory{query}").get_json()["inventory_items"]
+    rows = w["clients"][0].get(f"/api/core/inventory?for_batch={for_batch}").get_json()["inventory_items"]
     return next(row["input_block_reason"] for row in rows if row["id"] == str(made.id))
 
 
@@ -135,12 +134,14 @@ def test_one_refused_lot_stops_the_whole_step(owned, db):  # noqa: F811
 def test_the_picker_treats_a_batch_not_saved_yet_as_the_producers(owned, db):  # noqa: F811
     made, _ = _finished(db, owned, finished_goods_owner="customer")
     assert _reason(owned, made) == REFUSED
+    rows = owned["clients"][0].get("/api/core/inventory").get_json()["inventory_items"]
+    assert not any("input_block_reason" in row for row in rows)  # only the picker asks, so only it pays
 
 
 def test_the_picker_refuses_a_bad_batch_id_and_ignores_another_businesss(owned, db):  # noqa: F811
     made, _ = _finished(db, owned, finished_goods_owner="customer")
     client = owned["clients"][0]
-    assert client.get("/api/core/inventory?execution_id=nope").status_code == 400
+    assert client.get("/api/core/inventory?for_batch=nope").status_code == 400
     assert _reason(owned, made, uuid4()) == REFUSED
     others = ExecutionRepository(db).create_execution(
         owned["orgs"][1].id, ProcessFactory(org_id=owned["orgs"][1].id).id
