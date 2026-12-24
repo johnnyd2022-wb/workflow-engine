@@ -1517,6 +1517,8 @@
           }
 
           if (response.ok) {
+            // A new password starts a new session, so everything else on this page needs its token.
+            if (data.csrf_token) window.BizeSession?.useToken(data.csrf_token);
             passwordResetForm.reset();
             if (document.getElementById('new-password-warnings')) document.getElementById('new-password-warnings').style.display = 'none';
             showSuccessNotification('Password updated successfully.');
