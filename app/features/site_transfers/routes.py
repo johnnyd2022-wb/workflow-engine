@@ -1,8 +1,11 @@
 """Tenant-scoped transfer API and screen; policy integration is fail-closed."""
 
+import base64
+import io
 from uuid import UUID
 
-from flask import Blueprint, g, jsonify, render_template, request
+import qrcode
+from flask import Blueprint, g, jsonify, render_template, request, url_for
 from sqlalchemy.exc import IntegrityError
 
 from app.core.db import db_session
@@ -223,6 +226,15 @@ def receive(transfer_id):
     return jsonify({"receipt_id": str(receipt.id), "idempotent_replay": replay}), 200 if replay else 201
 
 
+def _docket_code(transfer):
+    """A QR code that opens this delivery on Stock transfers, ready to receive."""
+    code = qrcode.QRCode(box_size=6, border=4, error_correction=qrcode.constants.ERROR_CORRECT_M)
+    code.add_data(request.host_url.rstrip("/") + url_for("site_transfers.page", transfer=str(transfer.id)))
+    image = io.BytesIO()
+    code.make_image(fill_color="black", back_color="white").save(image, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(image.getvalue()).decode("ascii")
+
+
 @site_transfers_bp.route("/core/site-transfers/<transfer_id>/docket", methods=["GET"])
 @requires_auth
 def docket(transfer_id):
@@ -258,5 +270,9 @@ def docket(transfer_id):
             if fields:
                 evidence.append((label, fields))
     return render_template(
-        "site_transfers/docket.html", transfer=transfer, state=service.serialise_transfer(transfer), evidence=evidence
+        "site_transfers/docket.html",
+        transfer=transfer,
+        state=service.serialise_transfer(transfer),
+        evidence=evidence,
+        code=_docket_code(transfer),
     )

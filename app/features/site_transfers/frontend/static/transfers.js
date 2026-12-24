@@ -20,6 +20,7 @@
     var moveButton = $('[data-transfers-move]');
     var pick = $('[data-transfers-pick]');
     var canAdjust = root.dataset.canAdjust === 'true';
+    var scanButton = $('[data-transfers-scan]');
     var data = null;
 
     function el(tag, cls, text) {
@@ -159,6 +160,7 @@
     function card(t) {
       var article = el('article', 'tr-card tr-card--' + t.status);
       article.dataset.transferId = t.id;
+      article.tabIndex = -1;
       var head = el('div', 'tr-card__head');
       var title = el('h3', 'tr-card__title');
       title.append(el('span', '', t.product_name), el('span', 'tr-card__qty', fmt(t.quantity) + ' ' + t.unit));
@@ -214,8 +216,11 @@
       $('[data-transfers-arriving-caption]').textContent = open.length === 1 ? 'One delivery is on its way.' : open.length + ' deliveries are on their way.';
       open.forEach(function (t) { arrivingList.append(card(t)); });
       closed.forEach(function (t) { list.append(card(t)); });
-      if (moveButton) moveButton.hidden = !(data.available && canAdjust && data.canAuthorise && data.stock.length);
+      if (moveButton) moveButton.hidden = !canMove();
+      scanButton.hidden = !(open.length || canMove());
     }
+
+    function canMove() { return !!(data.available && canAdjust && data.canAuthorise && data.stock.length); }
 
     async function load() {
       root.setAttribute('aria-busy', 'true');
@@ -241,6 +246,80 @@
       }
     }
 
+    function shelf(s) {
+      var area = s.location_id && data.locations.get(s.location_id);
+      return siteName(s.site_id) + (area ? ' · ' + area : '');
+    }
+    function move(s) {
+      window.BizeMove.open({ id: s.id, name: s.name, quantity: s.quantity, unit: s.unit, site_id: s.site_id,
+        location_id: s.location_id, where: shelf(s) },
+      { onDone: function (r) {
+        say(r.dispatched ? s.name + ' is on its way to ' + r.label + '.' : s.name + ' moved to ' + r.label + '.');
+        load();
+      } });
+    }
+
+    // Bring one delivery to the person's attention. It is never received for them: they still say what arrived.
+    function showDelivery(id) {
+      var found = Array.prototype.find.call(root.querySelectorAll('[data-transfer-id]'), function (c) { return c.dataset.transferId === id; });
+      if (!found) return;
+      root.querySelectorAll('.tr-card--found').forEach(function (c) { c.classList.remove('tr-card--found'); });
+      found.classList.add('tr-card--found');
+      found.scrollIntoView({ block: 'center' });
+      found.focus({ preventScroll: true }); // not its button: a hand scanner's Enter would press it
+      if (found.classList.contains('tr-card--received')) say('This delivery has already been received.');
+    }
+    async function openDelivery(id) {
+      try {
+        // The list holds the newest transfers; an old docket can point at one that isn't in it.
+        if (!data.transfers.some(function (t) { return t.id === id; })) {
+          data.transfers.push((await api('/api/core/site-transfers/' + encodeURIComponent(id))).transfer);
+          render();
+        }
+        showDelivery(id);
+      } catch (_) { fail(new Error('That docket doesn’t match a delivery of yours.')); }
+    }
+
+    // A docket's code is this page's address with the delivery in it.
+    function docketTransfer(code) {
+      try {
+        var url = new URL(code);
+        return url.pathname === '/core/site-transfers' ? url.searchParams.get('transfer') : null;
+      } catch (_) { return null; }
+    }
+    function plain(code) {
+      var text = String(code || '').trim().toLowerCase();
+      return /^0\d{12}$/.test(text) ? text.slice(1) : text; // the same product code, as 13 digits or 12
+    }
+    function onCode(code) {
+      var id = docketTransfer(code);
+      if (id) { scan.close(); openDelivery(id); return ''; }
+      var wanted = plain(code);
+      if (!wanted) return 'That code is empty.';
+      var found = [];
+      function add(title, detail, act) {
+        var b = el('button', 'tr-pick__row');
+        b.type = 'button';
+        b.append(el('strong', '', title), el('span', '', detail));
+        b.addEventListener('click', function () { scan.close(); act(); });
+        found.push({ button: b, act: act });
+      }
+      data.transfers.forEach(function (t) {
+        if (!(Number(t.transit_quantity) > 0) || [t.barcode, t.batch, t.consignment_reference].map(plain).indexOf(wanted) === -1) return;
+        add('Receive ' + t.product_name, [fmt(t.transit_quantity) + ' ' + t.unit + ' on the way to ' + placeName(t, 'destination'), t.consignment_reference].filter(Boolean).join(' · '),
+          function () { showDelivery(t.id); });
+      });
+      if (canMove()) data.stock.forEach(function (s) {
+        if ([s.barcode, s.batch].map(plain).indexOf(wanted) === -1) return;
+        add('Move ' + s.name, [fmt(s.quantity) + ' ' + s.unit + ' at ' + shelf(s), s.batch].filter(Boolean).join(' · '), function () { move(s); });
+      });
+      if (!found.length) return 'Nothing on the way or in stock matches ' + code + '.';
+      if (found.length === 1) { scan.close(); found[0].act(); return ''; }
+      return found.map(function (f) { return f.button; });
+    }
+    var scan = window.BizeTransferScan($('[data-transfers-scan-sheet]'), onCode);
+    scanButton.addEventListener('click', scan.open);
+
     // Move stock: pick the line, then the shared Move dialog.
     function openPicker() {
       var search = pick.querySelector('#tr-pick-search');
@@ -253,16 +332,10 @@
         rows.forEach(function (s) {
           var b = el('button', 'tr-pick__row');
           b.type = 'button';
-          var area = s.location_id && data.locations.get(s.location_id);
-          b.append(el('strong', '', s.name), el('span', '', [fmt(s.quantity) + ' ' + s.unit, siteName(s.site_id) + (area ? ' · ' + area : ''), s.batch].filter(Boolean).join(' · ')));
+          b.append(el('strong', '', s.name), el('span', '', [fmt(s.quantity) + ' ' + s.unit, shelf(s), s.batch].filter(Boolean).join(' · ')));
           b.addEventListener('click', function () {
             pick.close();
-            window.BizeMove.open({ id: s.id, name: s.name, quantity: s.quantity, unit: s.unit, site_id: s.site_id,
-              location_id: s.location_id, where: siteName(s.site_id) + (s.location_id && data.locations.get(s.location_id) ? ' · ' + data.locations.get(s.location_id) : '') },
-            { onDone: function (r) {
-              say(r.dispatched ? s.name + ' is on its way to ' + r.label + '.' : s.name + ' moved to ' + r.label + '.');
-              load();
-            } });
+            move(s);
           });
           box.append(b);
         });
@@ -275,7 +348,13 @@
     }
     if (moveButton) moveButton.addEventListener('click', openPicker);
 
-    load();
+    load().then(function () {
+      var id = new URLSearchParams(window.location.search).get('transfer');
+      if (!id || !data) return;
+      window.history.replaceState(window.history.state, '', window.location.pathname);
+      openDelivery(id);
+    });
+    return scan.destroy;
   }
   // Runs at first load and after every boosted swap that brings the page in (page-init.js).
   bize.onPage('[data-transfers-root]', init);

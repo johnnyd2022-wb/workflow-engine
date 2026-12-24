@@ -74,9 +74,18 @@ including opt-in-off legacy shipping. Settings use `FOR NO KEY UPDATE`, followed
 locks. The common organisation → site order prevents a mode change from expanding FIFO
 scope mid-transaction and permits tenant foreign-key `KEY SHARE` checks without deadlock.
 
+## Scanning
+
+The docket prints a QR code holding this page's address with the delivery's id
+(`/core/site-transfers?transfer=<id>`), so a phone's own camera app opens the delivery too. The
+id only selects a row: the API checks the organisation as for any other request. The page's Scan sheet
+(`scan.js`) reads a code by phone camera, hand scanner or typing, and matches it against open
+deliveries (barcode, batch or consignment reference) and stock on hand (barcode or batch). More
+than one match asks which. A scan only finds things: receiving and moving are still confirmed by a person.
+
 ## Scope still open
 
-This does not complete 7.1d/e/f: drag-and-drop or barcode picking, customer-owned transfers, food/liquor findings, excise-ledger removals/losses,
+This does not complete 7.1d/e/f: drag-and-drop, customer-owned transfers, food/liquor findings, excise-ledger removals/losses,
 per-site stocktakes, sales-channel mapping, all-screen totals and staff-by-site grants
 remain follow-ups. Transit and receipt accounting guards are application ORM guards;
 privileged database maintenance can bypass them and is outside public API mutation paths.

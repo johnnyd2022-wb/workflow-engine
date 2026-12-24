@@ -11,6 +11,7 @@
     <div><h1>Stock transfers</h1><p>Stock moving between your sites: what is on its way, and what has arrived.</p></div>
     <div class="workspace-header__actions">
       <a class="workspace-button" href="/core/inventory/view">Inventory</a>
+      <button type="button" class="workspace-button" data-transfers-scan hidden>Scan</button>
       {% if can('inventory.adjust') %}<button type="button" class="workspace-button workspace-button--primary" data-transfers-move hidden>Move stock</button>{% endif %}
     </div>
   </header>
@@ -38,6 +39,28 @@
       <div class="tr-pick__actions"><button type="submit" class="workspace-button">Cancel</button></div>
     </form>
   </dialog>
+
+  <dialog class="tr-scan" data-transfers-scan-sheet aria-labelledby="tr-scan-title"
+          data-zxing-src="{{ url_for('core.serve_core_js', filename='zxing-library.min.js') }}">
+    <div class="tr-scan__head">
+      <h2 id="tr-scan-title" tabindex="-1" autofocus>Scan a docket or a stock barcode</h2>
+      <button type="button" class="tr-scan__close" data-scan-close aria-label="Close">×</button>
+    </div>
+    <div class="tr-scan__body">
+      <div class="tr-scan__view" data-scan-view hidden><video muted playsinline aria-label="Camera"></video></div>
+      <p class="tr-scan__note" role="status" data-scan-note hidden></p>
+      <div class="tr-scan__choices" data-scan-choices></div>
+      <button type="button" class="workspace-button" data-scan-camera hidden>Use the camera</button>
+      <form class="tr-scan__form" hx-boost="false">
+        <label for="tr-scan-code">Barcode, batch or consignment reference</label>
+        <div class="tr-scan__row">
+          <input id="tr-scan-code" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="500">
+          <button type="submit" class="workspace-button workspace-button--primary">Find</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
 </div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('site_transfers.static', filename='transfers.js') }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('site_transfers.static', filename='scan.js') }}"></script>
+<script src="{{ url_for('site_transfers.static', filename='transfers.js') }}"></script>{% endblock %}
