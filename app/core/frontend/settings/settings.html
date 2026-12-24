@@ -234,17 +234,6 @@
           </section>
 
           {% include 'google_account_settings.html' %}
-          {% else %}
-          {# The sidebar's own button isn't on a phone, where this page is the only place they can sign out. #}
-          <section class="workspace-card settings-card">
-            <div class="card-header">
-              <h2 class="card-title">Sign out</h2>
-            </div>
-            <div class="card-content">
-              <p class="settings-records-copy">Finish on this device. If you share it, sign out when you’re done.</p>
-              <button type="button" class="workspace-button" data-account-sign-out data-action="handleAccountInfoLogout" data-action-fallback-href="/">Sign out</button>
-            </div>
-          </section>
           {% endif %}
           </div>
         </section>
@@ -359,9 +348,6 @@
       color: var(--text-primary); font-size: 14px; line-height: 1.45;
     }
     .settings-2fa-required[hidden] { display: none; }
-    #2fa-enrollment-modal.active {
-      display: flex !important;
-    }
     .text-error {
       color: #ef4444;
       font-size: 0.875rem;
@@ -389,13 +375,13 @@
     </div>
   </div>
   
-  <!-- 2FA Enrollment Modal (core2-style card, hidden until Enable 2FA) -->
-  <div id="2fa-enrollment-modal" class="modal-overlay" aria-hidden="true" style="display: none;">
-    <div class="card settings-modal-card" style="max-width: min(44rem, 92vw); width: 100%; padding: 24px;">
+  <!-- Setting up an authenticator app: a bottom sheet, shut until the browser opens it as a modal dialog. -->
+  <dialog id="2fa-enrollment-modal" class="settings-2fa-sheet" aria-labelledby="2fa-enrollment-title">
+    <div class="settings-2fa-sheet__body">
       <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px;">
-        <h2 style="font-size: 20px; font-weight: 600; color: var(--text-primary);">Set Up Two-Factor Authentication</h2>
-        <button id="2fa-close-btn" style="padding: 8px; border: none; background: transparent; color: var(--text-tertiary); cursor: pointer; border-radius: var(--radius-md);">
-          <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <h2 id="2fa-enrollment-title" tabindex="-1" style="font-size: 20px; font-weight: 600; color: var(--text-primary);">Set Up Two-Factor Authentication</h2>
+        <button type="button" id="2fa-close-btn" aria-label="Close" style="padding: 8px; border: none; background: transparent; color: var(--text-tertiary); cursor: pointer; border-radius: var(--radius-md);">
+          <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <line x1="18" y1="6" x2="6" y2="18"></line>
             <line x1="6" y1="6" x2="18" y2="18"></line>
           </svg>
@@ -403,7 +389,7 @@
       </div>
       <!-- Step 1: QR Code Display -->
       <div id="2fa-enrollment-step1" style="display: flex; flex-direction: column; gap: 16px;">
-        <p style="color: var(--text-secondary); font-size: 14px; line-height: 1.5;">
+        <p data-2fa-step-lead tabindex="-1" style="color: var(--text-secondary); font-size: 14px; line-height: 1.5;">
           Scan this QR code with your authenticator app (Google Authenticator, Authy, etc.)
         </p>
         <div style="display: flex; justify-content: center; margin: 1rem 0; padding: 1.5rem; background: #FFFFFF; border-radius: 0.75rem; border: 1px solid rgba(0, 0, 0, 0.1);">
@@ -423,12 +409,12 @@
       
       <!-- Step 2: First Token Verification -->
       <div id="2fa-enrollment-step2" style="display: none; flex-direction: column; gap: 16px;">
-        <p style="color: var(--text-primary); font-size: 14px; font-weight: 500; margin: 0;">Enter the first 6-digit code from your authenticator app</p>
+        <p id="2fa-step2-lead" style="color: var(--text-primary); font-size: 14px; font-weight: 500; margin: 0;">Enter the first 6-digit code from your authenticator app</p>
         <div>
-          <label style="display: block; font-size: 14px; font-weight: 500; color: var(--text-primary); margin-bottom: 8px;">First Code</label>
-          <input type="text" id="2fa-verification-code-1" placeholder="000000" maxlength="6" pattern="[0-9]{6}" style="width: 100%; padding: 10px 16px; border-radius: var(--radius-lg); border: 1px solid var(--border-default); background: var(--bg-card); color: var(--text-primary); font-size: 14px;">
+          <label for="2fa-verification-code-1" style="display: block; font-size: 14px; font-weight: 500; color: var(--text-primary); margin-bottom: 8px;">First Code</label>
+          <input type="text" id="2fa-verification-code-1" inputmode="numeric" autocomplete="one-time-code" aria-describedby="2fa-step2-lead 2fa-error" placeholder="000000" maxlength="6" pattern="[0-9]{6}" style="width: 100%; padding: 10px 16px; border-radius: var(--radius-lg); border: 1px solid var(--border-default); background: var(--bg-card); color: var(--text-primary); font-size: 14px;">
         </div>
-        <div id="2fa-error" class="text-error" style="display: none; padding: 12px; border-radius: var(--radius-md); background: var(--error-bg, #fef2f2); border: 1px solid var(--error); font-size: 14px;"></div>
+        <div id="2fa-error" role="alert" class="text-error" style="display: none; padding: 12px; border-radius: var(--radius-md); background: var(--error-bg, #fef2f2); border: 1px solid var(--error); font-size: 14px;"></div>
         <div style="display: flex; gap: 12px; justify-content: flex-end;">
           <button type="button" id="2fa-back-to-step1-btn" class="btn btn-secondary">Back</button>
           <button type="button" id="2fa-verify-token1-btn" class="btn btn-primary">Verify First Code</button>
@@ -437,13 +423,13 @@
       
       <!-- Step 3: Second Token Verification -->
       <div id="2fa-enrollment-step3" style="display: none; flex-direction: column; gap: 16px;">
-        <p style="color: var(--text-primary); font-size: 14px; font-weight: 500; margin: 0;">Enter the next 6-digit code from your authenticator app</p>
-        <p style="color: var(--text-secondary); font-size: 14px; line-height: 1.5; margin: 0;">Wait for a new code to appear (codes change every 30 seconds), then enter it below.</p>
+        <p id="2fa-step3-lead" style="color: var(--text-primary); font-size: 14px; font-weight: 500; margin: 0;">Enter the next 6-digit code from your authenticator app</p>
+        <p style="color: var(--text-secondary); font-size: 14px; line-height: 1.5; margin: 0;" id="2fa-step3-wait">Wait for a new code to appear (codes change every 30 seconds), then enter it below.</p>
         <div>
-          <label style="display: block; font-size: 14px; font-weight: 500; color: var(--text-primary); margin-bottom: 8px;">Second Code</label>
-          <input type="text" id="2fa-verification-code-2" placeholder="000000" maxlength="6" pattern="[0-9]{6}" style="width: 100%; padding: 10px 16px; border-radius: var(--radius-lg); border: 1px solid var(--border-default); background: var(--bg-card); color: var(--text-primary); font-size: 14px;">
+          <label for="2fa-verification-code-2" style="display: block; font-size: 14px; font-weight: 500; color: var(--text-primary); margin-bottom: 8px;">Second Code</label>
+          <input type="text" id="2fa-verification-code-2" inputmode="numeric" autocomplete="one-time-code" aria-describedby="2fa-step3-lead 2fa-step3-wait 2fa-error-step3" placeholder="000000" maxlength="6" pattern="[0-9]{6}" style="width: 100%; padding: 10px 16px; border-radius: var(--radius-lg); border: 1px solid var(--border-default); background: var(--bg-card); color: var(--text-primary); font-size: 14px;">
         </div>
-        <div id="2fa-error-step3" class="text-error" style="display: none; padding: 12px; border-radius: var(--radius-md); background: var(--error-bg, #fef2f2); border: 1px solid var(--error); font-size: 14px;"></div>
+        <div id="2fa-error-step3" role="alert" class="text-error" style="display: none; padding: 12px; border-radius: var(--radius-md); background: var(--error-bg, #fef2f2); border: 1px solid var(--error); font-size: 14px;"></div>
         <div style="display: flex; gap: 12px; justify-content: flex-end;">
           <button type="button" id="2fa-back-to-step2-btn" class="btn btn-secondary">Back</button>
           <button type="button" id="2fa-verify-token2-btn" class="btn btn-primary">Verify & Enable 2FA</button>
@@ -452,7 +438,7 @@
       
       <!-- Step 4: Backup Codes Display and Confirmation -->
       <div id="2fa-enrollment-step4" style="display: none; flex-direction: column; gap: 16px;">
-        <p style="color: var(--text-primary); font-size: 14px; font-weight: 600; margin: 0;">Save Your Backup Codes</p>
+        <p data-2fa-step-lead tabindex="-1" style="color: var(--text-primary); font-size: 14px; font-weight: 600; margin: 0;">Save Your Backup Codes</p>
         <div style="padding: 16px; border-radius: var(--radius-lg); background: var(--error-bg, #fef2f2); border: 1px solid var(--error);">
           <p style="color: var(--error); font-size: 14px; font-weight: 600; margin: 0 0 8px 0;">Important</p>
           <p style="color: var(--text-secondary); font-size: 14px; margin: 0; line-height: 1.5;">
@@ -460,8 +446,8 @@
           </p>
         </div>
         <div style="padding: 16px; border-radius: var(--radius-lg); border: 1px solid var(--border-default); background: var(--bg-secondary, #f9fafb);">
-          <p style="font-size: 14px; font-weight: 500; color: var(--text-primary); margin: 0 0 12px 0;">Your Backup Codes:</p>
-          <div id="backup-codes-container" style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; font-family: monospace; font-size: 14px;">
+          <p id="2fa-backup-codes-title" style="font-size: 14px; font-weight: 500; color: var(--text-primary); margin: 0 0 12px 0;">Your Backup Codes:</p>
+          <div id="backup-codes-container" role="list" aria-labelledby="2fa-backup-codes-title" style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; font-family: monospace; font-size: 14px;">
             <!-- Backup codes will be inserted here -->
           </div>
         </div>
@@ -477,7 +463,7 @@
         </div>
       </div>
     </div>
-  </div>
+  </dialog>
   <template id="settings-disable-2fa-template">
         <div class="card" style="max-width: 500px; width: 90%; padding: 24px;">
           <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px;">

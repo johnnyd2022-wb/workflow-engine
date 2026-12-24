@@ -103,7 +103,8 @@ def test_the_page_holds_their_own_sign_in_and_nothing_else(two_sites, flask_app,
     html, full = page.get_data(as_text=True), admin.get(ACCOUNT_PAGE, headers=PAGE).get_data(as_text=True)
     for theirs in ('id="password-reset-form"', 'id="2fa-status-section"', "data-passkeys-card", "sidebar-logout-btn"):
         assert theirs in html and theirs in full, theirs
-    assert "data-account-sign-out" in html and "data-account-sign-out" not in full
+    # Signing out is in the sidebar and the account menu for everyone, never a card of its own here.
+    assert "data-account-sign-out" not in html and html.count(">Sign out<") == full.count(">Sign out<")
     for not_theirs in (
         'id="settings-org-name"',
         'id="settings-email"',
