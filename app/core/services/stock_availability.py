@@ -146,14 +146,13 @@ def _lots(db, org_id, rule, filters, as_of, owner_id, still_counting, order_good
         return query.order_by(InventoryItem.id).all()
 
     from app.core.db.repositories.inventory_repo import (
-        order_goods_predicate,
         physical_stock_predicate,
         producer_goods_predicate,
     )
     from app.core.services.lot_holds import held_lot_ids_subquery
 
     if order_goods:
-        owned = order_goods_predicate()
+        owned = InventoryItem.inventory_type == InventoryType.FINAL_PRODUCT.value
     elif owner_id is not None:
         owned = InventoryItem.contract_customer_id == owner_id
     else:
@@ -192,7 +191,7 @@ def lots(
     """(what each lot contributes, reasons). ``filters`` say which product and site.
 
     ``owner_id`` is a contract customer; None is the producer. ``order_goods`` asks instead for finished
-    goods made for contract orders whose customer owns them; ``filters`` must say which. ``as_of`` is the day expiry is judged
+    goods whoever owns them, for contract orders; ``filters`` must say which. ``as_of`` is the day expiry is judged
     against. For usable and sellable, ``ready_by`` leaves out a lot not ready by that moment; without
     it every lot is returned with its ``ready_at``, for a caller that plans ahead. A lot in a unit that
     can't be converted is left out, with a reason; one ``leave_out`` picks is dropped without."""

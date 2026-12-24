@@ -51,8 +51,9 @@ nothing. Cancelling an entry dismisses it for those batches. Nothing is planned 
 
 Planning a demand nets it against stock on hand and batches already planned for other orders,
 earliest due first. A resting lot only meets an order due on or after its Ready Date. It then rounds the shortfall up to whole batches and dates them back from the
-due date along the workflow's step timings. A contract customer's order is met only from that
-customer's stock. Each batch keeps a snapshot of its quantity, timing and workflow version, so a
+due date along the workflow's step timings. A contract order is met only from that
+customer's stock and from goods its own linked batches have made, whoever owns them. What an open order
+still needs of those goods isn't counted as your spare stock; anything made beyond it is. Each batch keeps a snapshot of its quantity, timing and workflow version, so a
 later settings change doesn't alter it.
 
 With several sites, **Choose for me** plans it at the main site if that site can make it, else at the
