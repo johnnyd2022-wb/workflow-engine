@@ -56,6 +56,24 @@ def text_value(value, field, limit, required=True):
     return value
 
 
+def finished_outputs(snapshot):
+    """What a recipe version finishes: the outputs of its last step, less samples. Only these are stored as
+    finished goods, so only these can be dispatched. Last means by position then id, as a batch's steps are
+    ordered (execution_repo)."""
+    steps = snapshot.get("steps") or []
+    if not steps:
+        return []
+    placed = all(step.get("position") is not None for step in steps)
+    last = max(
+        steps, key=lambda step: (Decimal(str(step["position" if placed else "step_number"])), str(step.get("id")))
+    )
+    return [
+        output
+        for output in last.get("outputs") or []
+        if isinstance(output, dict) and not (output.get("extra_data") or {}).get("sample_only")
+    ]
+
+
 def object_body(data, allowed):
     if not isinstance(data, dict):
         raise OrderError("JSON object required")
@@ -131,9 +149,7 @@ class ContractOrderService:
                 "label": f"{version.snapshot.get('name', 'Workflow')} v{version.version_number} · {output.get('name', 'Output')}",
             }
             for version in versions
-            for step in version.snapshot.get("steps", [])
-            for output in step.get("outputs") or []
-            if isinstance(output, dict)
+            for output in finished_outputs(version.snapshot)
         ]
 
     def batch_choices(self):
@@ -378,6 +394,7 @@ class ContractOrderService:
             row.materials_source = source
         if "spec_reference" in data:
             row.spec_reference = text_value(data["spec_reference"], "spec_reference", 500, False)
+        mapped = (row.process_version_id, row.source_output_id)
         for field in ("process_id", "process_version_id", "source_output_id"):
             if field in data:
                 setattr(row, field, identifier(data[field], field) if data[field] else None)
@@ -406,6 +423,14 @@ class ContractOrderService:
             ]
             if not any(str(output.get("id")) == str(row.source_output_id) for output in outputs):
                 raise OrderError("Product output must belong to the selected recipe version")
+            # A line saved before this rule keeps its product until somebody changes it.
+            if (row.process_version_id, row.source_output_id) != mapped and not any(
+                str(output.get("id")) == str(row.source_output_id) for output in finished_outputs(version.snapshot)
+            ):
+                raise OrderError(
+                    "Choose a finished product from the recipe's last step. "
+                    "Samples, and what earlier steps make, can't be dispatched to the customer."
+                )
 
     def add_line(self, order_id, data):
         order = self.order(order_id, lock=True)

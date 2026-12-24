@@ -7,6 +7,10 @@ order before production staff link batches to its lines. Each batch belongs to a
 one line; a line can have several batches. Shared production across several lines needs
 a later explicit allocation model.
 
+A line can name the product it's for, from a recipe version. Only finished products are offered and accepted:
+what the recipe's last step makes, less samples. What earlier steps make is work in progress and can't be
+dispatched. An order made before this rule keeps its product until somebody changes it.
+
 Materials are declared per line (producer, customer or mixed). Duty responsibility is
 declared per order (producer licensee, customer licensee or underbond to the customer's
 CCA); either customer option needs a CCA reference. These declarations do not change

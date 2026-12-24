@@ -3,13 +3,14 @@
 import re
 from datetime import date
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy.exc import IntegrityError
 
 from app.core.db.models.entity_event import EntityEvent
 from app.core.db.models.execution_step import ExecutionStep
+from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.organisation import Organisation
 from app.core.db.models.process_version import ProcessVersion
 from app.core.db.models.user import UserRole
@@ -23,7 +24,8 @@ from app.features.contract_manufacturing.models import (
     ContractOrderLine,
 )
 from app.features.contract_manufacturing.services.demand import contract_demand
-from app.features.contract_manufacturing.services.orders import ContractOrderService
+from app.features.contract_manufacturing.services.dispatches import dispatchable
+from app.features.contract_manufacturing.services.orders import ContractOrderService, finished_outputs
 from app.features.crm.models.xero_contact import XeroContact
 from tests.dag_traversal_helpers import clear_org_synthetic_data
 from tests.factories import DEFAULT_TEST_PASSWORD, ExecutionFactory, OrganisationFactory, ProcessFactory, UserFactory
@@ -621,3 +623,148 @@ def test_updating_an_order_loads_its_lines_and_batches_once_and_locks_only_the_o
     # An update that goes through still answers with every line and its batch.
     saved = client.patch(f"{API}/{big['id']}", json={"due_date": "2026-11-25"}).get_json()["order"]
     assert [len(line["batches"]) for line in saved["lines"]] == [1, 1, 1]
+
+
+def _two_step_recipe(db, org_id):
+    """Rest, then Bottle: a middle product, a finished one and a sample."""
+    process = ProcessFactory(org_id=org_id, name="Two steps")
+    made = {"middle": uuid4(), "gin": uuid4(), "sample": uuid4()}
+    steps = [
+        ("Rest", [{"id": str(made["middle"]), "name": "Rested spirit", "quantity": 100, "unit": "L"}]),
+        (
+            "Bottle",
+            [
+                {"id": str(made["gin"]), "name": "Gin", "quantity": 600, "unit": "bottles"},
+                {
+                    "id": str(made["sample"]),
+                    "name": "QA sample",
+                    "quantity": 1,
+                    "unit": "bottles",
+                    "extra_data": {"sample_only": True},
+                },
+            ],
+        ),
+    ]
+    for number, (name, outputs) in enumerate(steps, 1):
+        ProcessRepository(db).add_step(
+            org_id=org_id,
+            process_id=process.id,
+            step_number=number,
+            position=1000 * number,
+            name=name,
+            inputs=[],
+            outputs=outputs,
+        )
+    version = (
+        db.query(ProcessVersion)
+        .filter(ProcessVersion.process_id == process.id)
+        .order_by(ProcessVersion.version_number.desc())
+        .first()
+    )
+    return process, version, made
+
+
+def _line(version, output, **changes):
+    return {
+        "product_name": "Gin",
+        "quantity": "60",
+        "unit": "L",
+        "materials_source": "producer",
+        "process_version_id": str(version.id),
+        "source_output_id": str(output),
+        **changes,
+    }
+
+
+def test_only_what_the_last_step_makes_can_be_dispatched(world, db):
+    """Why an order must name a finished product: what the batch route stores for each step."""
+    org, client = world["orgs"][0], world["clients"][0]
+    process, version, made = _two_step_recipe(db, org.id)
+    order = _order(client, _customer(client)["id"], lines=[_line(version, made["gin"])])
+    execution = ExecutionRepository(db).create_execution(org.id, process.id)
+    db.commit()
+    url = f"{API}/{order['id']}/lines/{order['lines'][0]['id']}/batches"
+    response = client.post(url, json={"execution_id": str(execution.id)})
+    assert response.status_code == 201, response.get_json()
+    steps = db.query(ExecutionStep).filter_by(execution_id=execution.id).order_by(ExecutionStep.step_number)
+    outputs = [
+        [("middle", "Rested spirit", 100, "L")],
+        [("gin", "Gin", 600, "bottles"), ("sample", "QA sample", 1, "bottles")],
+    ]
+    for step_id, rows in zip([step.id for step in steps], outputs, strict=True):
+        body = {
+            "actual_outputs": [{"output_id": str(made[k]), "name": n, "quantity": q, "unit": u} for k, n, q, u in rows]
+        }
+        done = client.post(f"/api/core/executions/{execution.id}/steps/{step_id}/complete", json=body)
+        assert done.status_code == 200, done.get_json()
+    stored = {row.source_output_id: row.inventory_type for row in db.query(InventoryItem).filter_by(org_id=org.id)}
+    middle, gin, sample = made["middle"], made["gin"], made["sample"]
+    assert stored == {middle: "work_in_progress", gin: "final_product", sample: "work_in_progress"}
+    assert [lot["product_name"] for lot in dispatchable(db, org.id, UUID(order["id"]))] == ["Gin"]
+
+
+@pytest.mark.parametrize("product", ["middle", "sample"])
+def test_an_order_cannot_name_something_that_is_never_finished(world, db, product):
+    org, client = world["orgs"][0], world["clients"][0]
+    _process, version, made = _two_step_recipe(db, org.id)
+    body = {
+        "customer_id": _customer(client)["id"],
+        "reference": "CO-MIDDLE",
+        "due_date": "2026-11-20",
+        "status": "confirmed",
+        "duty_responsibility": "producer_licensee",
+        "lines": [_line(version, made[product])],
+    }
+    refused = client.post(API, json=body)
+    assert refused.status_code == 400 and "last step" in refused.get_json()["error"]
+    assert db.query(ContractOrder).filter_by(org_id=org.id).count() == 0
+
+    order = client.post(API, json={**body, "lines": [_line(version, made["gin"])]}).get_json()["order"]
+    lines = f"{API}/{order['id']}/lines"
+    assert client.post(lines, json=_line(version, made[product])).status_code == 400
+    change = {"source_output_id": str(made[product])}
+    assert client.patch(f"{lines}/{order['lines'][0]['id']}", json=change).status_code == 400
+    (kept,) = client.get(f"{API}/{order['id']}").get_json()["order"]["lines"]
+    assert kept["source_output_id"] == str(made["gin"])
+
+
+def test_the_order_form_offers_only_finished_products(world, db):
+    org = world["orgs"][0]
+    _process, version, made = _two_step_recipe(db, org.id)
+    values = [row["value"] for row in ContractOrderService(db, org.id).recipe_choices()]
+    assert [value for value in values if value.startswith(str(version.id))] == [f"{version.id}|{made['gin']}"]
+
+
+def test_an_order_made_before_the_rule_can_still_be_edited(world, db):
+    org, client = world["orgs"][0], world["clients"][0]
+    _process, version, made = _two_step_recipe(db, org.id)
+    order = _order(client, _customer(client)["id"], lines=[_line(version, made["gin"])])
+    row = db.query(ContractOrderLine).filter_by(org_id=org.id).one()
+    row.source_output_id = made["middle"]
+    db.commit()
+    url = f"{API}/{order['id']}/lines/{row.id}"
+    assert client.patch(url, json={"quantity": "70"}).status_code == 200
+    assert client.patch(url, json={"source_output_id": str(made["middle"])}).status_code == 200
+    assert client.patch(url, json={"source_output_id": str(made["sample"])}).status_code == 400
+    db.expire_all()
+    assert (row.quantity, row.source_output_id) == (70, made["middle"])
+
+
+def _snap(*steps):
+    keys = ("id", "position", "step_number")
+    return {"steps": [{**dict(zip(keys, step, strict=True)), "outputs": [{"id": step[0]}]} for step in steps]}
+
+
+@pytest.mark.parametrize(
+    ("snapshot", "last"),
+    [
+        (_snap(("a", "10", 2), ("b", "9", 1)), ["a"]),  # by number, not by text
+        (_snap(("a", "1.5", 1), ("b", "1", 2)), ["a"]),  # moved steps: position decides, as it does for a batch
+        (_snap(("a", "1", 2), ("b", "1", 1)), ["b"]),  # equal positions: the id decides, as it does for a batch
+        (_snap(("a", None, 1), ("b", None, 2)), ["b"]),  # a version saved before positions
+        ({"steps": []}, []),
+        ({}, []),
+    ],
+)
+def test_the_last_step_is_the_one_a_batch_would_finish_on(snapshot, last):
+    assert [output["id"] for output in finished_outputs(snapshot)] == last
