@@ -610,7 +610,7 @@ def entity_story(entity_type: str, entity_id: str):
         {**_event_to_dict(ev), "summary": human_summary(ev), "diff_rows": _event_diff_rows(ev)} for ev in events
     ]
 
-    if etype == "inventory_item":
+    if etype == "inventory_item" and viewer.inventory:
         event_dicts = _merge_inventory_legacy_audit(db, eid, org_id, event_dicts, events)
 
     if total == 0 and not event_dicts:

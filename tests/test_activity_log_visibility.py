@@ -17,6 +17,7 @@ import pytest
 
 from app.core.backend.event_writer import EventWriter
 from app.core.db.models.entity_event import EntityEvent
+from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.user import UserRole
 from app.core.db.repositories.user_repo import UserRepository
 from app.core.security.auth_service import AuthService
@@ -355,6 +356,11 @@ def test_a_custom_role_reads_stock_history_only_with_stock_permission(db, world)
     db.get(User, user_id).custom_role_id = role.id
     db.commit()
     client, lot = world["clients"][UserRole.PRODUCTION], world["lot_id"]
+    entry = {"timestamp_utc": "2025-01-01T00:00:00+00:00", "operator_name": "Ana", "quantity_added": "4"}
+    item = db.get(InventoryItem, lot)
+    item.extra_data = {**(item.extra_data or {}), "inventory_audit_history": [entry]}  # history from before events
+    db.commit()
+    assert "Ana" in _ok(world["clients"][UserRole.ADMIN].get(f"/api/core/entities/inventory_item/{lot}/story"))
     assert client.get(f"/api/core/entities/inventory_item/{lot}/story").get_json()["events"] == []
     summary = client.get(f"/api/core/entities/inventory_item/{lot}/summary").get_json()
     assert (summary["summary"], summary["recent_events"]) == ({}, [])
