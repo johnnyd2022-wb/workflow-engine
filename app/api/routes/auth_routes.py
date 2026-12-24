@@ -1699,6 +1699,8 @@ def check_password_policy():
 @requires_auth
 def change_password():
     """Change user password. Requires authentication and current password verification."""
+    from flask_wtf.csrf import generate_csrf
+
     try:
         data = read_json(ChangePasswordInput)
     except InvalidInputError as exc:
@@ -1785,7 +1787,9 @@ def change_password():
         # (SESSION-END-ON-ACCOUNT-CHANGE). This device's stream re-tickets on the new session.
         cut_streams(db, updated_user.id, updated_user.org_id)
 
-        return jsonify({"message": "Password updated successfully"}), 200
+        # The page that asked still holds the ended session's CSRF token; hand it this one's. In the answer, not left to
+        # /auth/csrf-token: the two-factor gate refuses that to an administrator who hasn't set two-factor up yet.
+        return jsonify({"message": "Password updated successfully", "csrf_token": generate_csrf()}), 200
 
     except Exception:
         logger.exception("Failed to change password")

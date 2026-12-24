@@ -9,10 +9,12 @@
  *  - signing in there rotates the session and its CSRF secret, so this page's token is stale.
  *    When a write comes back 400 with code "csrf" while signed in, the page fetches a fresh
  *    token, puts it in its meta tag and sends that write again, once. A CSRF failure means the
- *    write never ran, so the retry can't duplicate it;
+ *    write never ran, so the retry can't duplicate it. The /auth/ routes get this too (setting up
+ *    two-factor from Settings), but not the notice: a 401 there is about what was typed;
  *  - coming back to this tab signed in hides the notice and refreshes the token straight away.
  *
- * Every client reads the meta tag at request time, so the next save uses the new token.
+ * Every client reads the meta tag at request time, so the next save uses the new token. A page that
+ * is handed a new token (Settings, after a password change) gives it to BizeSession.useToken().
  * Loaded once from base_spa.html.
  */
 (function () {
@@ -76,14 +78,21 @@
     return box;
   }
 
+  // Everything on the page that sends the token: the meta tag, and the hidden field in plain forms.
+  function useToken(token) {
+    var meta = document.querySelector('meta[name="csrf-token"]');
+    if (meta) meta.setAttribute('content', token);
+    document.querySelectorAll('input[type="hidden"][name="csrf_token"]').forEach(function (field) { field.value = token; });
+    return token;
+  }
+  window.BizeSession = { useToken: useToken };
+
   function refreshToken() {
     return originalFetch('/auth/csrf-token', { credentials: 'include', headers: { Accept: 'application/json' } })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (data) {
         if (!data || !data.csrf_token) return null;
-        var meta = document.querySelector('meta[name="csrf-token"]');
-        if (meta) meta.setAttribute('content', data.csrf_token);
-        return data.csrf_token;
+        return useToken(data.csrf_token);
       })
       .catch(function () { return null; });
   }
@@ -100,7 +109,8 @@
   window.fetch = function (input, init) {
     var method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
     var url = typeof input === 'string' ? input : (input && input.url) || '';
-    var watched = WRITES[method] && sameOrigin(url) && !isAuthRoute(url);
+    var watched = WRITES[method] && sameOrigin(url);
+    var auth = isAuthRoute(url);
     var pending = originalFetch.apply(this, arguments);
     if (!watched) return pending;
     // A Request object's body can only be read once; only plain (url, init) calls are retried.
@@ -109,14 +119,14 @@
       if (response.status !== 401 && (response.status !== 400 || !canRetry)) return response;
       return response.clone().json().catch(function () { return null; }).then(function (body) {
         if (response.status === 401) {
-          if (!body || body.code !== 'reauth_required') notice();
+          if (!auth && (!body || body.code !== 'reauth_required')) notice();
           return response;
         }
         if (!body || body.code !== 'csrf') return response;
         return refreshToken().then(function (token) {
           if (!token) return response;
           return originalFetch(input, withToken(init, token)).then(function (retried) {
-            if (retried.status !== 401) return retried;
+            if (retried.status !== 401 || auth) return retried;
             return retried.clone().json().catch(function () { return null; }).then(function (body) {
               if (!body || body.code !== 'reauth_required') notice();
               return retried;
