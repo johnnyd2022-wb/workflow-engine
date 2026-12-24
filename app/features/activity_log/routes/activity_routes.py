@@ -10,6 +10,12 @@ from flask import g, jsonify, request
 
 from app.core.db import db_session
 from app.core.security.permissions import requires_auth
+from app.features.activity_log.services.event_visibility import (
+    current_viewer,
+    may_read_summary,
+    redacted,
+    visible_to,
+)
 from app.observability import get_logger
 from app.utils.request_validation import InvalidInputError, query_int, query_text
 
@@ -594,22 +600,17 @@ def entity_story(entity_type: str, entity_id: str):
         return exc.response()
 
     db = db_session()
-    events = (
-        db.query(EntityEvent)
-        .filter(EntityEvent.org_id == org_id, EntityEvent.entity_id == eid)
-        .order_by(EntityEvent.created_at.asc())
-        .offset(offset)
-        .limit(limit)
-        .all()
-    )
+    viewer = current_viewer()
+    mine = db.query(EntityEvent).filter(EntityEvent.org_id == org_id, EntityEvent.entity_id == eid, *visible_to(viewer))
+    events = [redacted(ev, viewer) for ev in mine.order_by(EntityEvent.created_at.asc()).offset(offset).limit(limit)]
 
-    total = db.query(EntityEvent).filter(EntityEvent.org_id == org_id, EntityEvent.entity_id == eid).count()
+    total = mine.count()
 
     event_dicts = [
         {**_event_to_dict(ev), "summary": human_summary(ev), "diff_rows": _event_diff_rows(ev)} for ev in events
     ]
 
-    if etype == "inventory_item":
+    if etype == "inventory_item" and viewer.inventory:
         event_dicts = _merge_inventory_legacy_audit(db, eid, org_id, event_dicts, events)
 
     if total == 0 and not event_dicts:
@@ -763,6 +764,7 @@ def entity_summary_detail(entity_type: str, entity_id: str):
 
     org_id = UUID(g.org_id)
     db = db_session()
+    viewer = current_viewer()
 
     # Pull pre-computed summary
     summary_row = (
@@ -770,16 +772,18 @@ def entity_summary_detail(entity_type: str, entity_id: str):
         .filter(EntityEventSummary.entity_id == eid, EntityEventSummary.org_id == org_id)
         .first()
     )
-    summary = summary_row.summary if summary_row else {}
+    summary = {}
+    if summary_row and may_read_summary(viewer, summary_row.entity_type, eid):
+        summary = summary_row.summary
 
     # Pull most recent 10 events for "recent_events" display
-    recent = (
-        db.query(EntityEvent)
-        .filter(EntityEvent.org_id == org_id, EntityEvent.entity_id == eid)
+    recent = [
+        redacted(ev, viewer)
+        for ev in db.query(EntityEvent)
+        .filter(EntityEvent.org_id == org_id, EntityEvent.entity_id == eid, *visible_to(viewer))
         .order_by(EntityEvent.created_at.desc())
         .limit(10)
-        .all()
-    )
+    ]
 
     if summary_row is None and not recent:
         _log_activity_access_denied(org_id, etype, eid)
@@ -834,7 +838,8 @@ def entity_activity_feed():
         return exc.response()
 
     db = db_session()
-    q = db.query(EntityEvent).filter(EntityEvent.org_id == org_id)
+    viewer = current_viewer()
+    q = db.query(EntityEvent).filter(EntityEvent.org_id == org_id, *visible_to(viewer))
 
     if entity_types_param:
         allowed = [t.strip() for t in entity_types_param.split(",") if t.strip()]
@@ -847,7 +852,7 @@ def entity_activity_feed():
         q = q.filter(EntityEvent.created_at <= datetime.combine(to_date, time.max, tzinfo=UTC))
 
     total = q.count()
-    events = q.order_by(EntityEvent.created_at.desc()).offset(offset).limit(limit).all()
+    events = [redacted(ev, viewer) for ev in q.order_by(EntityEvent.created_at.desc()).offset(offset).limit(limit)]
 
     return jsonify(
         {

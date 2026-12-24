@@ -12,6 +12,7 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from app.features.activity_log.services.event_visibility import Viewer, redacted, visible_to
 from app.observability import traced
 
 # Kept as a local copy rather than importing from dagtraversal.py — the two tracers are
@@ -57,7 +58,8 @@ class TemporalDAGTracer:
     4. Return the subgraph (nodes + edges) as a serialisable dict.
     """
 
-    def __init__(self, db: Session, org_id: UUID, as_of: datetime, max_depth: int = 5):
+    def __init__(self, db: Session, org_id: UUID, as_of: datetime, max_depth: int = 5, viewer: Viewer = Viewer()):
+        self.viewer = viewer
         self.db = db
         self.org_id = org_id
         self.as_of = as_of
@@ -161,12 +163,13 @@ class TemporalDAGTracer:
                 EntityEvent.entity_id == entity_id,
                 EntityEvent.org_id == self.org_id,
                 EntityEvent.created_at <= self.as_of,
+                *visible_to(self.viewer),
             )
             .order_by(EntityEvent.created_at.desc())
             .limit(1)
             .first()
         )
-        return ev.payload if ev else None
+        return redacted(ev, self.viewer).payload if ev else None
 
     def _collect_node_metadata(self, step_events: list) -> dict[str, dict[str, Any]]:
         """Per-node batch_id/custom_prompts, keyed by item_id or execution_id, sourced from
@@ -258,6 +261,7 @@ class TemporalDAGTracer:
                 EntityEvent.org_id == self.org_id,
                 EntityEvent.entity_id.in_(valid_uuids),
                 EntityEvent.created_at <= self.as_of,
+                *visible_to(self.viewer),
             )
             .order_by(EntityEvent.created_at.asc())
             .limit(200)

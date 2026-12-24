@@ -9,7 +9,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from flask import g, jsonify, render_template, request
-from sqlalchemy import func, select
+from sqlalchemy import false, func, select
 
 from app.core.db import db_session
 from app.core.db.models.entity_event import EntityEvent
@@ -20,6 +20,7 @@ from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.core.db.repositories.process_repo import ProcessRepository
 from app.core.security.permissions import has_permission, requires_auth
 from app.features.activity_log.routes.activity_routes import human_summary
+from app.features.activity_log.services.event_visibility import Viewer, current_viewer, redacted, visible_to
 from app.observability import get_logger
 from app.utils.config_loader import config
 from app.utils.request_validation import InvalidInputError, query_text
@@ -197,11 +198,16 @@ def _dashboard_build_compliance_summary(results: list[Any], system_status: dict[
 
 
 def _dashboard_event_log_period(
-    org_id: UUID, session, period_start: datetime, period_end: datetime, limit: int = 10
+    org_id: UUID,
+    session,
+    period_start: datetime,
+    period_end: datetime,
+    limit: int = 10,
+    viewer: Viewer = Viewer(),
 ) -> dict[str, Any]:
     q = (
         session.query(EntityEvent)
-        .filter(EntityEvent.org_id == org_id)
+        .filter(EntityEvent.org_id == org_id, *visible_to(viewer))
         .filter(EntityEvent.created_at >= period_start, EntityEvent.created_at < period_end)
         .filter(EntityEvent.event_type.notin_(["user.login", "user.login_failed"]))
     )
@@ -213,6 +219,9 @@ def _dashboard_event_log_period(
         )
         & sync_job_expr.isnot(None)
     )
+    if not viewer.sales:
+        # The sync that would head these is a sales record this reader can't see: list the stock moves themselves.
+        is_sale_adjustment = false()
     sale_events_q = q.filter(is_sale_adjustment)
     sale_sync_job_ids = sale_events_q.with_entities(sync_job_expr).distinct()
     completed_sync_without_sales = (EntityEvent.event_type == "crm_xero.sync_completed") & (
@@ -222,7 +231,10 @@ def _dashboard_event_log_period(
     raw_total = q.count()
     sale_events_q = q.filter(is_sale_adjustment)
     sale_event_count = sale_events_q.count()
-    events = q.filter(~is_sale_adjustment).order_by(EntityEvent.created_at.desc()).limit(limit).all()
+    events = [
+        redacted(event, viewer)
+        for event in q.filter(~is_sale_adjustment).order_by(EntityEvent.created_at.desc()).limit(limit)
+    ]
     sync_events = {
         str((event.payload or {}).get("sync_job_id")): event
         for event in events
@@ -930,7 +942,16 @@ def get_dashboard_summary():
     # The activity block reads through be-cache (app/features/dashboard/services/home_activity.py).
     from app.features.dashboard.services.home_activity import home_activity
 
-    activity = home_activity(db_session, g.current_org_id, today=today)
+    viewer = current_viewer()
+    activity = home_activity(
+        db_session,
+        g.current_org_id,
+        today=today,
+        sales=viewer.sales,
+        people=viewer.people,
+        production=viewer.production,
+        inventory=viewer.inventory,
+    )
     operator_actions_this_week = activity["operator_actions_week"]
     audit_log = activity["audit_log"]
 

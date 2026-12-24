@@ -2,7 +2,7 @@
   "_doc": "Written by scripts/cache_graph.py --write (fingerprints) and by reviewers (reviewed: why each unresolved boundary reads no undeclared data). The fingerprint is part of every cache key. docs/be-cache.md.",
   "caches": {
     "home_activity": {
-      "fingerprint": "85b69cc8b57793af48a73947ac02f1069d743498c7eea2b1ef056d9f6d8d35d0",
+      "fingerprint": "2682a3550008ffa71e37aacad324a49eb3dc72275a20335753203ccf8701e750",
       "reviewed": {
         "dispatch: .get(...) on an unknown receiver; app candidates that touch data: Store.get, FeatureSubscriptionRepository.get, XeroPendingConnectionRepository.get, XeroTokenRepository.get, SettingsRepository.get, TastingRepository.get, Config.get, AppClient.get, Knowledge.get, ReplayClient.get @ _dashboard_event_log_period": {
           "calls": [

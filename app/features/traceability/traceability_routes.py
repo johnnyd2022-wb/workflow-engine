@@ -19,6 +19,7 @@ from app.core.domain.execution_entry_timing import entry_timing
 from app.core.security.permissions import requires_auth
 from app.core.utils.inventory_quantity import quantity_to_api_str
 from app.features.activity_log.routes.activity_routes import human_summary
+from app.features.activity_log.services.event_visibility import redacted, trace_viewer
 from app.observability import get_logger
 from app.utils.request_validation import (
     InvalidInputError,
@@ -584,7 +585,8 @@ def register_routes(bp):
 
             from app.features.traceability.temporal_dag_tracer import TemporalDAGTracer
 
-            tracer = TemporalDAGTracer(db, org_id, as_of, max_depth=depth)
+            viewer = trace_viewer()
+            tracer = TemporalDAGTracer(db, org_id, as_of, max_depth=depth, viewer=viewer)
             result = tracer.trace(root_id, root_type)
 
             # Annotate timeline with human summaries
@@ -600,7 +602,7 @@ def register_routes(bp):
                     "at": item["at"],
                     "event_type": item["event_type"],
                     "entity_id": item["entity_id"],
-                    "summary": human_summary(events_by_id[item["event_id"]])
+                    "summary": human_summary(redacted(events_by_id[item["event_id"]], viewer))
                     if item.get("event_id") and item["event_id"] in events_by_id
                     else item["event_type"].replace(".", " — ").replace("_", " ").capitalize(),
                     "actor": item.get("actor"),
