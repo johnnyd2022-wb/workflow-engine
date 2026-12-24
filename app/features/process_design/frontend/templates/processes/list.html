@@ -297,7 +297,7 @@
       });
 
       // ── Inline story panel ──────────────────────────────────
-      var _plStoryEvents = [];
+      var _plStory = null;
       var _plStoryAsc = true;
 
       function openProcessStoryPanel(processId, processName) {
@@ -329,20 +329,21 @@
         }
         document.getElementById('pl-story-title').textContent = processName;
         document.getElementById('pl-story-body').innerHTML = '<div class="pl-story-loading">Loading…</div>';
-        _plStoryEvents = [];
+        var request = _plStory = { events: [] };  // a slower answer for another workflow is dropped
         _plStoryAsc = true;
         var sortBtn = document.getElementById('pl-story-sort');
         if (sortBtn) sortBtn.textContent = '↑ Oldest first';
         panel.classList.add('pl-story-panel--open');
         document.body.classList.add('pl-story-panel-active');
 
-        fetch('/api/core/entities/process/' + encodeURIComponent(processId) + '/story', { credentials: 'same-origin' })
-          .then(function (r) { return r.json(); })
-          .then(function (data) {
-            _plStoryEvents = data.events || [];
+        window.EntityHistory.load('process', processId)
+          .then(function (history) {
+            if (_plStory !== request) return;
+            _plStory = history;
             renderProcessStory();
           })
           .catch(function () {
+            if (_plStory !== request) return;
             var b = document.getElementById('pl-story-body');
             if (b) b.innerHTML = '<p class="pl-story-empty">Could not load history.</p>';
           });
@@ -357,7 +358,7 @@
       function renderProcessStory() {
         var body = document.getElementById('pl-story-body');
         if (!body) return;
-        var events = _plStoryAsc ? _plStoryEvents : _plStoryEvents.slice().reverse();
+        var events = _plStoryAsc ? _plStory.events : _plStory.events.slice().reverse();
         if (!events.length) {
           body.innerHTML = '<p class="pl-story-empty">No history recorded yet.</p>';
           return;
@@ -377,6 +378,7 @@
         });
         html += '</ol>';
         body.innerHTML = html;
+        window.EntityHistory.place(body, _plStory, _plStoryAsc, renderProcessStory);
       }
 
       function buildPlDiff(diffRows) {

@@ -11540,7 +11540,7 @@
     },
     "/api/core/entities/{entity_type}/{entity_id}/story": {
       "get": {
-        "description": "Used when drilling into a card to see its complete audit history.\nFor inventory items, legacy extra_data.inventory_audit_history entries are\nmerged in so nothing is lost — deduplicated against entity_events by timestamp.",
+        "description": "Used when drilling into a card to see its audit history. ``offset`` counts back from the newest\nevent, so ``offset=<returned so far>`` is the page before.\nFor inventory items, legacy extra_data.inventory_audit_history entries are\nmerged in so nothing is lost — deduplicated against entity_events by timestamp.",
         "operationId": "core_entity_story",
         "parameters": [
           {
@@ -11576,7 +11576,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Full event timeline for a single entity, ordered chronologically.",
+        "summary": "The newest events of a single entity, oldest first, and how many older ones there are.",
         "tags": [
           "platform"
         ],

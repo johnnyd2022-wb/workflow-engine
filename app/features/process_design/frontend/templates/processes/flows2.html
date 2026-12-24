@@ -97,7 +97,7 @@
             </section>
             <script nonce="{{ csp_nonce() }}">
               (function () {
-                var _events = [];
+                var _history = null;
                 var _asc = true;
 
                 function esc(s) { var d = document.createElement('div'); d.textContent = String(s || ''); return d.innerHTML; }
@@ -144,7 +144,7 @@
                     '</ol>';
                 }
                 function render(body) {
-                  var sorted = _asc ? _events : _events.slice().reverse();
+                  var sorted = _asc ? _history.events : _history.events.slice().reverse();
                   body.innerHTML =
                     '<div class="flows2-audit-sortbar">' +
                       '<button class="flows2-audit-sortbar__btn" type="button">' +
@@ -156,6 +156,7 @@
                     _asc = !_asc;
                     render(body);
                   });
+                  window.EntityHistory.place(body, _history, _asc, function () { render(body); });
                 }
 
                 var det = document.getElementById('flows2-audit-log-details');
@@ -166,12 +167,11 @@
                   if (!body || body.dataset.loaded === 'true') return;
                   var pid = window.processId;
                   if (!pid) { body.innerHTML = '<p class="flows2-audit-log__placeholder">Process not loaded.</p>'; return; }
-                  fetch('/api/core/entities/process/' + encodeURIComponent(pid) + '/story', { credentials: 'same-origin' })
-                    .then(function (r) { return r.json(); })
-                    .then(function (data) {
+                  window.EntityHistory.load('process', pid)
+                    .then(function (history) {
                       body.dataset.loaded = 'true';
-                      _events = data.events || [];
-                      if (!_events.length) {
+                      _history = history;
+                      if (!_history.events.length) {
                         body.innerHTML = '<p class="flows2-audit-log__placeholder">No history recorded yet.</p>';
                         return;
                       }

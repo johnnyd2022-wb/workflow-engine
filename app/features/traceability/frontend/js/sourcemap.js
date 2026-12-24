@@ -11,6 +11,7 @@
   let allInventory = [];
   let allExecutions = [];
   let _smAllActivity = [];
+  let _smActivityTotal = 0;
   let _smActivityEntityType = ''; // '' = all, or 'inventory_item' | 'process' | 'execution'
   let _smActivityOperator = '';   // '' = all operators
   let allOutOfStockRawMaterials = [];
@@ -155,6 +156,7 @@
     allProcesses = processesData.processes || [];
     allExecutions = (executionsData.executions || []).filter(e => e && e.id);
     _smAllActivity = activityData.events || [];
+    _smActivityTotal = activityData.total || 0;
     // the Activity tab may have rendered empty before this landed
     if (currentBrowseTab === 'activity') {
       const grid = document.querySelector('.sm-browse-grid');
@@ -390,6 +392,12 @@
           grid.insertAdjacentHTML('beforeend', `<div class="sm-browse-empty" style="margin-top:16px">${smEsc(msg)}</div>`);
         } else {
           grid.appendChild(smBuildActivityFeed(filtered));
+        }
+        if (_smActivityTotal > _smAllActivity.length) {
+          const note = document.createElement('p');
+          note.className = 'sm-act-limit';
+          note.textContent = `Only the latest ${_smAllActivity.length} entries are listed and searched here. For older ones, open an item's audit history.`;
+          grid.appendChild(note);
         }
         break;
       }
@@ -1454,7 +1462,7 @@
   }
 
   /* ── Entity story panel (slide-in drawer) ───────────────── */
-  let _smStoryEvents = [];
+  let _smStory = null;
   let _smStoryAsc = true;
 
   function smEnsureStoryPanel() {
@@ -1514,7 +1522,7 @@
   function _smRenderStoryBody() {
     const body = document.getElementById('sm-story-panel-body');
     if (!body) return;
-    const events = _smStoryAsc ? _smStoryEvents : _smStoryEvents.slice().reverse();
+    const events = _smStoryAsc ? _smStory.events : _smStory.events.slice().reverse();
     const ol = document.createElement('ol');
     ol.className = 'sm-story-timeline';
     events.forEach((ev) => {
@@ -1553,6 +1561,7 @@
     });
     body.innerHTML = '';
     body.appendChild(ol);
+    window.EntityHistory.place(body, _smStory, _smStoryAsc, _smRenderStoryBody);
   }
 
   function smOpenStoryPanel(itemId, itemName, entityType) {
@@ -1563,25 +1572,24 @@
     const sortBtn = document.getElementById('sm-story-panel-sort');
     if (title) title.textContent = itemName;
     if (body) body.innerHTML = '<div class="sm-loading">Loading…</div>';
-    _smStoryEvents = [];
+    const request = (_smStory = { events: [] }); // a slower answer for another item is dropped
     _smStoryAsc = true;
     if (sortBtn) sortBtn.textContent = '↑ Oldest first';
     panel.classList.add('sm-story-panel--open');
     document.body.classList.add('sm-story-panel-active');
 
-    fetch(`/api/core/entities/${encodeURIComponent(entityType)}/${encodeURIComponent(itemId)}/story`, { credentials: 'same-origin' })
-      .then((r) => r.json())
-      .then((data) => {
-        if (!body) return;
-        _smStoryEvents = data.events || [];
-        if (!_smStoryEvents.length) {
+    window.EntityHistory.load(entityType, itemId)
+      .then((history) => {
+        if (!body || _smStory !== request) return;
+        _smStory = history;
+        if (!_smStory.events.length) {
           body.innerHTML = '<p class="sm-story-panel__empty">No history recorded yet.</p>';
           return;
         }
         _smRenderStoryBody();
       })
       .catch(() => {
-        if (body) body.innerHTML = '<p class="sm-story-panel__empty">Could not load history.</p>';
+        if (body && _smStory === request) body.innerHTML = '<p class="sm-story-panel__empty">Could not load history.</p>';
       });
   }
 

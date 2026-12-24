@@ -575,9 +575,10 @@ def human_summary(ev) -> str:
 
 @requires_auth
 def entity_story(entity_type: str, entity_id: str):
-    """Full event timeline for a single entity, ordered chronologically.
+    """The newest events of a single entity, oldest first, and how many older ones there are.
 
-    Used when drilling into a card to see its complete audit history.
+    Used when drilling into a card to see its audit history. ``offset`` counts back from the newest
+    event, so ``offset=<returned so far>`` is the page before.
     For inventory items, legacy extra_data.inventory_audit_history entries are
     merged in so nothing is lost — deduplicated against entity_events by timestamp.
     """
@@ -602,16 +603,22 @@ def entity_story(entity_type: str, entity_id: str):
     db = db_session()
     viewer = current_viewer()
     mine = db.query(EntityEvent).filter(EntityEvent.org_id == org_id, EntityEvent.entity_id == eid, *visible_to(viewer))
-    events = [redacted(ev, viewer) for ev in mine.order_by(EntityEvent.created_at.asc()).offset(offset).limit(limit)]
+    newest_first = mine.order_by(EntityEvent.created_at.desc(), EntityEvent.seq.desc())
+    events = [redacted(ev, viewer) for ev in newest_first.offset(offset).limit(limit)][::-1]
 
     total = mine.count()
+    older = max(total - offset - len(events), 0)
 
     event_dicts = [
         {**_event_to_dict(ev), "summary": human_summary(ev), "diff_rows": _event_diff_rows(ev)} for ev in events
     ]
 
     if etype == "inventory_item" and viewer.inventory:
-        event_dicts = _merge_inventory_legacy_audit(db, eid, org_id, event_dicts, events)
+        page_starts = events[0].created_at if older and events else None
+        newer = newest_first.offset(offset - 1).first() if offset else None
+        event_dicts = _merge_inventory_legacy_audit(
+            db, eid, org_id, event_dicts, events, page_starts=page_starts, page_ends=newer and newer.created_at
+        )
 
     if total == 0 and not event_dicts:
         _log_activity_access_denied(org_id, etype, eid)
@@ -622,18 +629,25 @@ def entity_story(entity_type: str, entity_id: str):
             "entity_type": etype,
             "total": total,
             "offset": offset,
+            "returned": len(events),  # without the legacy entries merged in, which offset doesn't count
+            "older": older,
             "events": event_dicts,
         }
     ), 200
 
 
-def _merge_inventory_legacy_audit(db, eid: UUID, org_id: UUID, event_dicts: list, events: list) -> list:
+def _merge_inventory_legacy_audit(
+    db, eid: UUID, org_id: UUID, event_dicts: list, events: list, *, page_starts=None, page_ends=None
+) -> list:
     """Merge extra_data.inventory_audit_history into the entity_events timeline.
 
     - Entries within 10 s of an existing entity_event are considered the same
       action: the display name from the legacy entry augments the actor field.
     - Entries with no matching entity_event are inserted as standalone timeline
       items (covers pre-event-sourcing items and barcode re-stocks).
+    - When the events are one page of more, ``page_starts`` is its oldest event's time (None on the
+      oldest page) and ``page_ends`` the next newer event's (None on the newest page): an entry from
+      outside those belongs to another page.
     - user_id is always stripped.
     """
     from datetime import datetime
@@ -647,6 +661,17 @@ def _merge_inventory_legacy_audit(db, eid: UUID, org_id: UUID, event_dicts: list
     legacy_entries = item.extra_data.get("inventory_audit_history") or []
     if not legacy_entries:
         return event_dicts
+
+    def _naive(moment):
+        return moment.replace(tzinfo=None) if moment else None
+
+    page_starts, page_ends = _naive(page_starts), _naive(page_ends)
+
+    def _on_another_page(ts):
+        if ts is None:  # undated entries sort first, so they go with the oldest page
+            return page_starts is not None
+        # Within 10 s of the next newer event, it is that event's entry.
+        return bool((page_starts and ts < page_starts) or (page_ends and (page_ends - ts).total_seconds() < 10))
 
     # Build a lookup of entity_event timestamps (naive UTC) → index in event_dicts
     ev_timestamps = []
@@ -718,7 +743,7 @@ def _merge_inventory_legacy_audit(db, eid: UUID, org_id: UUID, event_dicts: list
                 if name not in current:
                     event_dicts[matched_idx] = dict(event_dicts[matched_idx])
                     event_dicts[matched_idx]["actor"] = f"{name} ({current})" if current else name
-        else:
+        elif not _on_another_page(legacy_ts):
             extra_events.append(
                 {
                     "id": f"legacy_{entry.get('timestamp_utc', '')}",

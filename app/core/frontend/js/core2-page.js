@@ -1002,16 +1002,17 @@
 
       function loadLotHistory(container, itemId) {
         container.replaceChildren(el('span', 'core2-active-batches-empty', 'Loading...'));
-        fetch('/api/core/entities/inventory_item/' + encodeURIComponent(itemId) + '/story', { credentials: 'same-origin' })
-          .then(function (r) { return r.json(); })
-          .then(function (data) {
+        window.EntityHistory.load('inventory_item', itemId)
+          .then(function (history) {
             if (!container.isConnected) return;
-            const events = data.events || [];
-            if (!events.length) {
+            if (!history.events.length) {
               container.replaceChildren(el('span', 'core2-active-batches-empty', 'No history recorded yet.'));
               return;
             }
-            container.innerHTML = renderTimelineEvents(events.slice().reverse());
+            (function draw() {
+              container.innerHTML = renderTimelineEvents(history.events.slice().reverse());
+              window.EntityHistory.place(container, history, false, draw);
+            })();
           })
           .catch(function () {
             if (!container.isConnected) return;

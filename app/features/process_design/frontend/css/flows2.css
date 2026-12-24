@@ -1015,9 +1015,8 @@
     .flows2-audit-timeline__time {
       font-size: 0.7rem;
       color: var(--text-tertiary, #9ca3af);
-      white-space: nowrap;
       padding-top: 3px;
-      max-width: 90px;
+      white-space: nowrap;
       text-align: right;
     }
     .flows2-audit-diff {
