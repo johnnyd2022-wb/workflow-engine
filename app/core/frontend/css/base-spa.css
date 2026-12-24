@@ -840,7 +840,8 @@ body.htmx-request-loading #page-content {
 /* ---------------------------------------------------------------------------------------------
  * GL-C04: Help and contact. A menu item in the account menu (every layout) and its dialog.
  * ------------------------------------------------------------------------------------------- */
-.bee-menu__help {
+.bee-menu__help,
+.bee-menu__sign-out {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -856,15 +857,23 @@ body.htmx-request-loading #page-content {
   font: 600 0.9rem "Roboto", system-ui, sans-serif;
   cursor: pointer;
 }
-.bee-menu__help svg { width: 18px; height: 18px; }
+.bee-menu__help svg,
+.bee-menu__sign-out svg { width: 18px; height: 18px; }
 .bee-menu__help:hover,
-.bee-menu__help:focus-visible {
+.bee-menu__help:focus-visible,
+.bee-menu__sign-out:hover,
+.bee-menu__sign-out:focus-visible {
   background: rgba(255, 255, 255, 0.14);
   outline: 2px solid #2dd4bf;
   outline-offset: 2px;
 }
 @media (max-width: 767px) {
-  .bee-menu__help { min-width: 160px; }
+  .bee-menu__help,
+  .bee-menu__sign-out { min-width: 160px; }
+}
+/* The sidebar has its own button from here up. */
+@media (min-width: 768px) {
+  .bee-menu__sign-out { display: none; }
 }
 
 .bize-help {
