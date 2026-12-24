@@ -288,3 +288,15 @@ def test_the_reminder_to_lodge_mentions_it(world, credited):
     said = excise.reminder(world["db"], world["org"].id, profile, today=date(2026, 10, 5))
     assert "1 credited sale went out with no batch matched, so it isn't in it: match it first." in said["description"]
     assert "say whether" not in said["description"]
+
+
+def test_a_waiting_sale_of_a_product_marked_not_alcohol_says_so(world, credited):
+    from app.features.compliant.modules.nz_alcohol import not_alcohol
+
+    db, org = world["db"], world["org"]
+    db.query(AlcoholProductProfile).filter_by(org_id=org.id).delete()
+    not_alcohol.mark(db, org.id, output_for(db, org.id, GIN), None)
+    db.commit()
+    credited(12)
+    (waiting,) = _draft(world, SEPTEMBER)["credited_waiting"]
+    assert waiting["reason"] == "Marked as not alcohol"

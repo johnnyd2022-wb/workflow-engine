@@ -584,6 +584,7 @@ class ComplianceService:
         movements = [
             (movement, output_id, profiles.label(profiles.for_output(output_id), output_id, name))
             for movement, output_id, name in rows
+            if not profiles.is_not_alcohol(output_id)
         ]
         linked = {profile.id for profile in profiles.by_output.values()}
         return calculate_customs_reconciliation(profiles.by_output, movements, profiled_product_count=len(linked))

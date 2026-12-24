@@ -116,8 +116,14 @@ def add_frozen_lines(result, removals):
 
 
 def add_cca_rows(db, org_id, start, end, groups, unresolved):
+    from app.features.compliant.modules.nz_alcohol.excise import as_decimal
+    from app.features.compliant.product_profiles import ProductProfiles
+
+    profiles = ProductProfiles(db, org_id)
     for lot in TastingRepository(db).removals(org_id, start, end):
         fact = lot.snapshot
+        if profiles.is_not_alcohol(fact.get("source_output_id"), as_decimal(fact.get("abv_percent"))):
+            continue  # marked "Not alcohol" since: no Customs movement to account for
         source = fact.get("source_cca")
         identity = {"tasting_stock_lot_id": str(lot.id), "tasting_id": str(lot.tasting_id)}
         if not source or fact.get("problems"):

@@ -174,7 +174,7 @@
         items.push({ text: U.plural(p.removals, 'sale') + ' to another CCA: ' + p.reason.charAt(0).toLowerCase() + p.reason.slice(1) + '.', href: TRANSFERS, link: 'Record the movement' });
         return;
       }
-      items.push({ text: p.product + ': ' + p.reason + (p.removals ? ' (' + U.plural(p.removals, 'removal') + ' left out)' : ''), href: SETTINGS + (p.profile_id ? '?profile=' + encodeURIComponent(p.profile_id) : p.output_id ? '?output=' + encodeURIComponent(p.output_id) : '') });
+      items.push({ text: p.product + ': ' + p.reason + (p.removals ? ' (' + U.plural(p.removals, 'removal') + ' left out)' : ''), href: SETTINGS + (p.profile_id ? '?profile=' + encodeURIComponent(p.profile_id) : p.output_id ? '?output=' + encodeURIComponent(p.output_id) : ''), ask: p.can_mark_not_alcohol ? { name: p.product, output_id: p.output_id } : null });
     });
     if (!items.length) return null;
     var box = el('div', { className: 'customs-attention', role: 'note' });
@@ -183,10 +183,30 @@
     items.forEach(function (t) {
       var li = el('li', { text: t.text + ' ' });
       if (t.href) li.append(el('a', { href: t.href, text: t.link || 'Fix in Settings' }));
+      if (t.ask) {
+        var ask = el('button', { type: 'button', className: 'customs-link-button', text: 'Not alcohol?', 'aria-label': 'Mark ' + t.ask.name + ' as not alcohol' });
+        ask.addEventListener('click', function () {
+          U.askNotAlcohol(page, t.ask, async function () {
+            try { await loadPeriods(); await loadDraft(d.period_start); loadPosition(); } catch (err) { fail(err.message); }
+          });
+        });
+        li.append(' or ', ask);
+      }
       ul.append(li);
     });
     box.append(ul);
     return box;
+  }
+
+  // Products somebody marked "Not alcohol": in no total, but named, so a wrong mark is noticed.
+  function notAlcoholPiece(d) {
+    var rows = d.not_alcohol || [];
+    if (!rows.length) return null;
+    var named = rows.map(function (p) { return p.product + ' (' + U.amount(p.quantity, p.unit) + ')'; }).join(', ');
+    return el('p', { className: 'customs-note', 'data-excise-not-alcohol': '' }, [
+      document.createTextNode('Left out as not alcohol: ' + named + '. '),
+      el('a', { href: SETTINGS + '?output=' + encodeURIComponent(rows[0].output_id), text: 'Change in Settings' }),
+    ]);
   }
 
   // Credited sales that took no stock are in no entry yet, though their goods left or may have
@@ -356,7 +376,7 @@
 
   function lateText(a) {
     var text = a.product + ': ' + a.quantity + ' on ' + fmtDate(a.date) + ' (' + U.displayReference(a.reference) + ')' + (a.lal != null ? ', ' + a.lal + ' LAL' : '') +
-      ', belongs to ' + a.belongs_to_label + ' but was recorded after it was lodged. ' +
+      ', belongs to ' + a.belongs_to_label + (a.was_not_alcohol ? ' but was left out as not alcohol. ' : ' but was recorded after it was lodged. ') +
       (a.already_declared ? 'This is only the extra: ' + U.qty(a.already_declared) + ' of this sale ' + (Number(a.already_declared) === 1 ? 'was' : 'were') + ' already declared. ' : '');
     if (a.unresolved) return text + 'Not in the totals: ' + a.reason.charAt(0).toLowerCase() + a.reason.slice(1) + '.';
     return text + (lateInTotal(a) ? 'Included in the totals.' : 'Not in the totals.');
@@ -472,7 +492,7 @@
   function renderDraft(d) {
     draftEl.replaceChildren();
     // The entry sheet: the four figures to copy (tiles when wide, a list on a phone), the lines, then record it.
-    [headPiece(d), problemsPiece(d), creditedPiece(d), tilesPiece(d), summaryListPiece(d), entryTablePiece(d), latePiece(d), transfersPiece(d), creditPiece(d), lodgePiece(d), linksPiece(d), breakdownPiece(d)].forEach(function (p) { if (p) draftEl.append(p); });
+    [headPiece(d), problemsPiece(d), creditedPiece(d), tilesPiece(d), summaryListPiece(d), entryTablePiece(d), latePiece(d), notAlcoholPiece(d), transfersPiece(d), creditPiece(d), lodgePiece(d), linksPiece(d), breakdownPiece(d)].forEach(function (p) { if (p) draftEl.append(p); });
   }
 
   // --- where things stand -----------------------------------------------------------------

@@ -387,6 +387,7 @@ UNSEEDED = {
         "draft.cca_transfers[].customer": "not exercised: app/features/compliant/modules/nz_alcohol/cca_transfers.py:305",
         "draft.cca_transfers[].reference": "not exercised: cca_transfers.py:304 (Xero invoice number)",
         "draft.credited_waiting[].reference": "not exercised: excise.py credited_waiting (Xero invoice number)",
+        "draft.not_alcohol[].removals[].reference": "checked at the service level by the excise test below",
     },
 }
 
@@ -411,7 +412,7 @@ def test_excise_period_text_from_xero_is_declared(excise_world):  # noqa: F811
     """The period's removals carry the customer's name and the invoice number; a late sale reappears as an adjustment."""
     from datetime import date
 
-    from app.features.compliant.modules.nz_alcohol import excise
+    from app.features.compliant.modules.nz_alcohol import excise, not_alcohol
     from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
     from app.features.crm.models.xero_contact import XeroContact
     from app.features.crm.models.xero_invoice import XeroInvoice
@@ -430,6 +431,9 @@ def test_excise_period_text_from_xero_is_declared(excise_world):  # noqa: F811
 
     vat = w["lot"]("VAT44", 50)
     declared_sale = sell("excise_invoice", date(2026, 9, 10), "12")
+    box = w["lot"]("BOX1", 5, abv=None, name="Gift box")
+    not_alcohol.mark(db, org.id, box.source_output_id, None)
+    w["sell"](box, "1", date(2026, 9, 11), plant("excise_box_invoice"))
     september = excise.draft(db, org.id, date(2026, 9, 1), "monthly", today=date(2026, 10, 5))
     excise.lodge(db, org.id, date(2026, 9, 1), "monthly", date(2026, 10, 16), None, None, today=date(2026, 10, 16))
     sell("excise_late_invoice", date(2026, 9, 28))  # entered after September was lodged
@@ -448,6 +452,7 @@ def test_excise_period_text_from_xero_is_declared(excise_world):  # noqa: F811
         "draft.lines[].removals[].customer",
         "draft.lines[].removals[].reference",
         "draft.adjustments[].reference",
+        "draft.not_alcohol[].removals[].reference",
         "draft.returns[].reference",
     } <= set(seen), f"the seed no longer reaches the excise text: {seen}"
     undeclared = {path: sorted(kinds) for path, kinds in seen.items() if path not in declared(op)}

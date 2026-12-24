@@ -16,7 +16,7 @@ from decimal import Decimal, InvalidOperation
 from app.features.compliant.modules.nz_alcohol.movement_registrations import coverage_findings
 from app.features.compliant.modules.nz_alcohol.premises import licence_for_area
 from app.features.compliant.platform.stock_movements import MovementDecision
-from app.features.compliant.product_profiles import profile_for_output
+from app.features.compliant.product_profiles import is_marked_not_alcohol, profile_for_output
 
 POLICY_VERSION = "nz_alcohol_cca_1"
 
@@ -175,6 +175,8 @@ class NZAlcoholMovementPolicy:
         # The lot's own product, by the workflow output it was made from (wb NAMEID-EXCISE), never its name.
         stock = context.source_snapshot if isinstance(context.source_snapshot, Mapping) else {}
         product = profile_for_output(session, org_id, stock.get("source_output_id"))
+        if product is None and is_marked_not_alcohol(session, org_id, stock.get("source_output_id")):
+            return _deny("This product is marked as not alcohol, and moves between sites can't leave those out yet")
         if product is None:
             return _deny("Classify this product's Customs treatment before transferring it")
         if context.operation == "loss":

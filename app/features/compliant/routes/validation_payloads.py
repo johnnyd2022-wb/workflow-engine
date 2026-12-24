@@ -5,7 +5,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BeforeValidator, ConfigDict, Field, field_validator, model_validator
+from pydantic import BeforeValidator, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from app.utils.request_validation import CleanName, CleanText, JsonInput, StoredJson, validate_json_storage
 
@@ -70,6 +70,12 @@ class ExciseProductInput(JsonInput):
     process_id: UUID | None = None
     profile_id: UUID | None = None
     output_id: UUID | None = None
+
+
+class NotAlcoholInput(JsonInput):
+    output_id: UUID
+    not_alcohol: StrictBool
+    confirmed: StrictBool = False  # yes, though it was declared on a lodged entry
 
 
 class VerificationContextInput(JsonInput):

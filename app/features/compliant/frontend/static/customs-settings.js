@@ -27,6 +27,7 @@
     }
     function missing(p) {
       var out = [];
+      if (p.not_alcohol) return out;
       if (p.needs_output) out.push('its workflow output');
       if (!p.excise_category && !p.tariff_item) out.push('product type');
       if (!p.pack_volume_ml) out.push('pack size');
@@ -54,7 +55,7 @@
       // Unfinished first: they are why an entry can't be worked out.
       products.sort(function (a, b) { return (missing(b).length > 0) - (missing(a).length > 0) || a.name.localeCompare(b.name); });
       var todo = products.filter(function (p) { return missing(p).length; }).length;
-      if (summary) summary.textContent = todo ? U.plural(todo, 'product') + ' still need setting up before their removals can go on an entry.' : (products.length === 1 ? 'Your product is set up for Customs.' : 'All ' + products.length + ' products are set up for Customs.');
+      if (summary) summary.textContent = todo ? U.plural(todo, 'product') + ' still need setting up before their removals can go on an entry.' : (products.length === 1 ? 'Your product is set up for Customs.' : 'All ' + products.length + ' products are sorted for Customs.');
       // Links from the entry name a product by id (never shown), so the right row opens.
       var params = new URLSearchParams(window.location.search);
       var targetProfile = params.get('profile'), targetOutput = params.get('output');
@@ -67,7 +68,7 @@
         if (!target && ((targetProfile && p.profile_id === targetProfile) || (targetOutput && p.output_id === targetOutput))) target = f;
         var head = el('div', { className: 'customs-product__head' }, [
           el('strong', { className: 'customs-product__name', text: p.name }),
-          el('span', { className: 'customs-chip customs-chip--' + (gaps.length ? 'open' : 'complete'), text: gaps.length ? 'Needs ' + gaps.join(' and ') : 'Ready' }),
+          el('span', { className: 'customs-chip' + (p.not_alcohol ? '' : ' customs-chip--' + (gaps.length ? 'open' : 'complete')), text: p.not_alcohol ? 'Not alcohol' : gaps.length ? 'Needs ' + gaps.join(' and ') : 'Ready' }),
         ]);
         // A product is its workflow output, by id (NAMEID-EXCISE). A setup saved before that, with no
         // output, describes no stock until the person picks its "Workflow – Output": never a guess by name.
@@ -83,6 +84,17 @@
           head.append(el('span', { className: 'customs-product__from', text: 'From ' + p.workflow }));
         }
         var who = el('div', { className: 'product-image-heading customs-product__who' }, [U.productImage(p.product_image_url, 'workflow'), head]);
+        if (p.not_alcohol) {
+          var undo = el('button', { type: 'button', className: 'workspace-button', text: 'Undo', 'aria-label': 'Undo not alcohol for ' + p.name });
+          undo.addEventListener('click', async function () {
+            fail(''); undo.disabled = true;
+            try { await U.setNotAlcohol(p.output_id, false); await loadProducts(); } catch (err) { fail(err.message); undo.disabled = false; }
+          });
+          var when = new Date(p.not_alcohol.marked_at).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' });
+          f.append(who, el('p', { className: 'customs-product__note', text: 'Left out of excise. Marked by ' + (p.not_alcohol.marked_by || 'someone who has left') + ' on ' + when + '.' }), el('div', { className: 'customs-product__actions' }, [undo]));
+          wrap.append(f);
+          return;
+        }
         var type = categorySelect(id, p.name, p.excise_category);
         var vol = el('input', { name: 'pack_volume_ml', id: id + '-vol', type: 'number', min: '0.01', max: '100000', step: '0.01', placeholder: '700', 'aria-label': 'Pack size in mL for ' + p.name });
         var abv = el('input', { name: 'abv_fallback', id: id + '-abv', type: 'number', min: '0', max: '100', step: '0.0001', placeholder: '—', 'aria-label': 'Fallback ABV for ' + p.name });
@@ -92,7 +104,15 @@
         var fields = el('div', { className: 'customs-product__fields' }, [
           field('Product type', type), field('Pack size', vol, 'mL'), field('ABV fallback', abv, '%'), field('Tariff item override', tar),
         ]);
-        f.append(who, fields, el('div', { className: 'customs-product__actions' }, [save]));
+        var actions = el('div', { className: 'customs-product__actions' }, [save]);
+        if (p.output_id && !p.excise_category) {
+          var mark = el('button', { type: 'button', className: 'customs-link-button', text: 'Not alcohol?', 'aria-label': 'Mark ' + p.name + ' as not alcohol' });
+          mark.addEventListener('click', function () {
+            U.askNotAlcohol(page, p, function () { return loadProducts().catch(function (err) { fail(err.message); }); });
+          });
+          actions.append(mark);
+        }
+        f.append(who, fields, actions);
         f.addEventListener('submit', async function (e) {
           e.preventDefault(); fail(''); save.disabled = true;
           try {

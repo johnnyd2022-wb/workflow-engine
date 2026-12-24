@@ -73,6 +73,7 @@ ENDPOINT_COVERAGE = {
     ("compliant.compliant_api.np3_audit_check", "GET"): "blocked",
     ("compliant.compliant_api.overview", "GET"): "blocked",
     ("compliant.compliant_api.save_excise_product", "PUT"): "blocked",
+    ("compliant.compliant_api.set_excise_product_not_alcohol", "PUT"): "blocked",
     ("compliant.compliant_api.update_abv_rules", "PUT"): "blocked",
     ("compliant.compliant_api.update_excise_settings", "PUT"): "blocked",
     ("compliant.compliant_api.update_np3_check_settings", "PUT"): "blocked",

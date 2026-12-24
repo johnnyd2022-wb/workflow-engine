@@ -9,6 +9,7 @@ from datetime import date
 from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
 from app.features.compliant.modules.nz_alcohol.food_registrations import covers_activity
 from app.features.compliant.modules.nz_alcohol.premises import manufacturing_sites
+from app.features.compliant.product_profiles import is_marked_not_alcohol, says_alcohol
 
 
 class NZAlcoholProductionChecks:
@@ -38,9 +39,9 @@ class NZAlcoholProductionChecks:
 
     @staticmethod
     def _is_alcohol(session, org_id, output_id) -> bool:
-        return (
-            session.query(AlcoholProductProfile.id)
+        profile = (
+            session.query(AlcoholProductProfile)
             .filter(AlcoholProductProfile.org_id == org_id, AlcoholProductProfile.output_id == output_id)
             .first()
-            is not None
         )
+        return profile is not None and (says_alcohol(profile) or not is_marked_not_alcohol(session, org_id, output_id))

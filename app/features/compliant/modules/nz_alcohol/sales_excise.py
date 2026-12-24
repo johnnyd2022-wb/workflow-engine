@@ -100,6 +100,7 @@ class _Context:
 
 def _report(ctx: _Context, start: date, lines, unmapped, today: date) -> dict:
     rows: dict[tuple[str, str | None], dict] = {}
+    left_out: dict[tuple, dict] = {}  # marked "Not alcohol": named, never counted
     for line in lines:
         parts = []
         covered = Decimal("0")
@@ -128,6 +129,11 @@ def _report(ctx: _Context, start: date, lines, unmapped, today: date) -> dict:
             )
         for qty, unit, abv, output_id, name, profile in parts:
             product = ctx.profiles.label(profile, output_id, _base_name(name))
+            if ctx.profiles.is_not_alcohol(output_id, abv):
+                key = (ctx.profiles.setup_output_id(output_id), normalize_unit(unit))
+                skipped = left_out.setdefault(key, {"product": product, "units": Decimal("0"), "unit": unit})
+                skipped["units"] += qty
+                continue
             key = (ctx.profiles.key(profile, output_id, product), _s(abv) if abv is not None else None)
             row = rows.setdefault(
                 key,
@@ -226,6 +232,10 @@ def _report(ctx: _Context, start: date, lines, unmapped, today: date) -> dict:
             "gst": f"{totals['gst'].quantize(_Q2):f}",
         },
         "problems": list(problems.values()),
+        "not_alcohol": [
+            {**row, "units": _s(row["units"])}
+            for row in sorted(left_out.values(), key=lambda r: (r["product"].casefold(), r["unit"]))
+        ],
         "unmapped": {
             "count": len(unmapped),
             "lines": [

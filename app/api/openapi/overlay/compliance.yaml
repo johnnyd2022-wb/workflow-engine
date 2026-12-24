@@ -239,6 +239,20 @@ operations:
                     credited: {type: string}
                     went_out: {type: [string, "null"]}
                     reason: {type: [string, "null"]}
+              not_alcohol:
+                type: array
+                description: >-
+                  Removals of products a person has marked as not alcohol, by product. They owe nothing and are in no
+                  total; they are listed so a wrong mark can be noticed. A removal with `belongs_to` came in after that
+                  period was lodged.
+                items:
+                  type: object
+                  properties:
+                    product: {type: string}
+                    output_id: {type: string}
+                    quantity: {type: string}
+                    unit: {type: string}
+                    removals: {type: array, items: {type: object, additionalProperties: true}}
               entry: {type: object, additionalProperties: true}
       example:
         settings: {frequency: monthly, reminders_from: null, tracking_from: null}
@@ -256,6 +270,7 @@ operations:
         - {path: "draft.returns[].reference", origin: xero}
         - {path: "draft.cca_transfers[].reference", origin: xero}
         - {path: "draft.credited_waiting[].reference", origin: xero}
+        - {path: "draft.not_alcohol[].removals[].reference", origin: xero}
       concepts: [compliance.excise_periods, compliance.cca_movements]
       related_operations: [compliant_compliant_api_list_excise_periods, compliant_compliant_api_get_excise_position]
   # ---- skeleton summaries: generated starting points, replace as a route is documented ----
@@ -285,6 +300,22 @@ operations:
     summary: Get overview
   compliant_compliant_api_save_excise_product:
     summary: Save excise product
+  compliant_compliant_api_set_excise_product_not_alcohol:
+    summary: Mark a product as not alcohol, or undo it
+    description: >-
+      Says that one product, by its workflow output's id, isn't alcohol. Its removals then owe no excise and don't stop
+      an entry, and each entry still lists them. Lodged entries never change. Refused (409) while the product has a
+      product type, strength or tariff item, or a batch with a strength. If a lodged entry declared it, the first call
+      answers 409 with `needs_confirmation` true; send `confirmed` true to go ahead.
+    errors: [400, 409]
+    response:
+      description: What the product is marked as now.
+      schema:
+        type: object
+        required: [not_alcohol]
+        properties:
+          not_alcohol: {type: boolean}
+      example: {not_alcohol: true}
   compliant_compliant_api_update_excise_settings:
     summary: Update excise settings
   compliant_compliant_api_update_np3_check_settings:
