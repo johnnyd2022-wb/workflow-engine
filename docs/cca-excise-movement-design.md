@@ -36,18 +36,22 @@ sets out physical removals, consumption, loss/destruction and nil returns.
 [Volume of alcohol rules](https://www.customs.govt.nz/business/excise/alcohol-and-excise/volume-of-alcohol-rules-summary-for-excise-declarants)
 requires tested/verified strength and distinguishes LAL from beverage volume.
 [Excise-unpaid movements](https://www.customs.govt.nz/business/excise/alcohol-and-excise/moving-products-excise-unpaid)
-sets out movement authorities and OSS prior-approval requirements.
+sets out movement authorities and OSS prior-approval requirements. Both were checked again on
+24 December 2026: from an LMA or OSS, moves to an LMA for further manufacture, to a CCA of the same
+legal entity and to a duty-free shop or export warehouse need no prior approval; a destination OSS does.
 
 ## Implemented prerequisite interface
 
-`capture_spirits_removal_basis` returns a frozen `CapturedRemovalBasis(valid,
+`capture_removal_basis` returns a frozen `CapturedRemovalBasis(valid,
 reason,evidence)` with canonical JSON. Its validity is distinct from movement
-permission. It requires exact dated source CCA coverage, a matching active spirits
+permission. It requires exact dated source CCA coverage, a matching active product
 classification, a trusted producer-owner snapshot, documentary volume/testing
-references and testing no later than dispatch. Only spirits over23% ABV, L/mL or
-whole bottles/cans/kegs, and the existing explicitly LAL rate table are supported.
-The applicable configured rate and all measurement values are copied into the
-snapshot. Contract duty payer, levy and GST remain unknown. This helper does not
+references and testing no later than dispatch. Any dutiable finished product is covered,
+in L/mL or whole bottles/cans/kegs. The tariff item and rate are the ones the excise entry
+uses: the business's own rate, else the built-in guide, per LAL or per litre of drink.
+Analysis suits any product, a hydrometer spirits only, and a verified label strength beer
+only. The rate and all measurement values are copied into the snapshot, and the entry for
+the period uses the strength tested here, not the lot's earlier figure. Contract duty payer, levy and GST remain unknown. This helper does not
 write stock, authorise a removal, commit, create a lodged return or automatically
 persist tax evidence. That integration remains to be delivered.
 

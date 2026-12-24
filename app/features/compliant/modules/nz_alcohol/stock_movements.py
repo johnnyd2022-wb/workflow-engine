@@ -1,9 +1,11 @@
 """Evidence-backed CCA movement policy; full accounting release remains closed.
 
-Authority: Customs 'Moving products excise-unpaid'. Destination OSS movements
-require prior approval even where both premises belong to the same legal entity.
-Further-manufacture, product-owner and export authorities need trusted contracts
-before this implementation can accept them; they are not inferred from site kind.
+Authority: Customs 'Moving products excise-unpaid', which lists the moves that need no prior approval:
+https://www.customs.govt.nz/business/excise/alcohol-and-excise/moving-products-excise-unpaid
+From an LMA or OSS those are an LMA for further manufacture, a CCA of the same legal entity, and a
+duty-free shop or export warehouse. A destination OSS always needs prior approval, even within the
+same legal entity. The person states the authority; it is checked against the registered licences,
+never inferred from them. Moves to a contract customer's own CCA are not between sites.
 """
 
 import json
@@ -82,6 +84,11 @@ class NZAlcoholMovementPolicy:
                     "required": True,
                     "options": [
                         {"value": "same_legal_entity", "label": "CCA licences held by the same legal entity"},
+                        {
+                            "value": "further_manufacture",
+                            "label": "Further manufacture at a manufacturing CCA (including first bottling or labelling)",
+                        },
+                        {"value": "duty_free_or_export", "label": "Licensed duty-free shop or export warehouse"},
                         {"value": "prior_customs_approval", "label": "Prior Customs approval"},
                         {"value": "home_consumption", "label": "Removal for home consumption (producer is liable)"},
                     ],
@@ -110,7 +117,7 @@ class NZAlcoholMovementPolicy:
                     "name": "measured_abv_percent",
                     "show_when": {"authority": ["home_consumption"]},
                     "type": "text",
-                    "label": "Tested spirits strength (% ABV)",
+                    "label": "Tested strength (% ABV)",
                     "required": False,
                 },
                 {
@@ -121,7 +128,11 @@ class NZAlcoholMovementPolicy:
                     "required": False,
                     "options": [
                         {"value": "analysis", "label": "Analysis"},
-                        {"value": "hydrometric", "label": "Hydrometric"},
+                        {"value": "hydrometric", "label": "Hydrometric (spirits only)"},
+                        {
+                            "value": "label",
+                            "label": "Verified label strength (beer only, making up to 2 million litres a year)",
+                        },
                     ],
                 },
                 {
@@ -223,6 +234,14 @@ class NZAlcoholMovementPolicy:
                 return _deny("Movement to off-site storage requires prior Customs approval")
             if source.kind not in {"lma", "oss"} or source.legal_entity_reference != destination.legal_entity_reference:
                 return _deny("The registered licences do not establish this same-entity authority")
+        elif authority in ("further_manufacture", "duty_free_or_export"):
+            if source.kind not in {"lma", "oss"}:
+                return _deny("Only a manufacturing or off-site storage CCA can send stock this way")
+            if authority == "further_manufacture":
+                if destination.kind != "lma" or approval.get("destination_activity") != "manufacturing":
+                    return _deny("Further manufacture needs a manufacturing CCA, and manufacturing as its activity")
+            elif destination.kind not in {"duty_free", "export"}:
+                return _deny("The destination isn't licensed as a duty-free shop or export warehouse")
         else:
             return _deny("This movement authority is not yet supported; record prior Customs approval")
         evidence = {
@@ -251,7 +270,7 @@ class NZAlcoholMovementPolicy:
         return MovementDecision(True, "Recorded CCA movement authority", json.dumps(evidence, sort_keys=True))
 
     def _home_consumption(self, session, org_id, context, source, product, quantity):
-        from app.features.compliant.modules.nz_alcohol.movement_excise import capture_spirits_removal_basis
+        from app.features.compliant.modules.nz_alcohol.movement_excise import capture_removal_basis
 
         prepared = context.prepared_context
         snapshot = context.source_snapshot
@@ -263,7 +282,7 @@ class NZAlcoholMovementPolicy:
             return _deny("Source production provenance changed before the removal")
         if prepared.get("duty_responsibility") != "producer_licensee":
             return _deny("Customer contract duty needs verified CCA authority and cannot use producer home consumption")
-        captured = capture_spirits_removal_basis(session, org_id, context, product, source)
+        captured = capture_removal_basis(session, org_id, context, product, source)
         if not captured.valid:
             return _deny(captured.reason)
         evidence = {

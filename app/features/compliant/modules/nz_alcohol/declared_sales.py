@@ -1,0 +1,275 @@
+"""What a lodged excise entry already declared of each sale, against what that sale is now (wb EXCISE-LATE-GAPS).
+
+A sale can change after its period is lodged: the invoice's quantity goes up or down, or it is voided. Its stock is
+then put back and taken again in new records, so the whole sale looks newly recorded. Only the difference is:
+
+- **More now than declared:** the extra units are owed, and carried into the next entry.
+- **Fewer now than declared:** a possible duty credit, listed beside the returns. Never taken off what is owed.
+- **The same:** nothing, whichever batch the bottles now come from.
+
+A sale is one invoice's units of one product. The invoice and the product are matched by id; an entry lodged before
+entries kept the invoice's id is matched by its number, and only when that is one invoice. Whatever can't be matched is
+left to ``excise._still_owed``. Lodged entries are only read here, never changed.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import replace
+from datetime import timedelta
+from decimal import ROUND_HALF_UP, Decimal
+from uuid import UUID
+
+from sqlalchemy import or_
+from sqlalchemy.orm import Session
+
+from app.core.db.models.inventory_item import InventoryItem
+from app.core.utils.unit_conversion import normalize_unit
+from app.features.compliant.product_profiles import as_uuid
+
+REDUCED = "sale_reduced"
+_ZERO = Decimal("0")
+
+
+def _text(value: Decimal) -> str:
+    return f"{value.normalize():f}"
+
+
+class DeclaredSales:
+    """The sales in one licence's lodged entries, and what the same sales are now. Read once for a whole draft."""
+
+    def __init__(self, session: Session, org_id: UUID, lodgements: list, carried: list[dict], credited: list[dict]):
+        from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
+
+        self.session, self.org_id = session, org_id
+        # {period start: [(sign, fact)]}: declared in the period's own entry or carried into a later one, less
+        # the credits a later entry has already listed.
+        self.facts: dict[str, list[tuple[int, dict]]] = defaultdict(list)
+        for lodgement in lodgements:
+            start = lodgement.period_start.isoformat()
+            for line in (lodgement.snapshot or {}).get("lines", []):
+                for removal in line.get("removals", []):
+                    if removal.get("kind") == "sale":
+                        self.facts[start].append(
+                            (1, {**removal, "product": line.get("product"), "output_id": line.get("output_id")})
+                        )
+        for adjustment in carried:
+            if adjustment.get("kind", "sale") == "sale" and not adjustment.get("frozen_basis"):
+                self.facts[adjustment["belongs_to"]].append((1, adjustment))
+        for credit in credited:
+            self.facts[credit["belongs_to"]].append((-1, credit))
+
+        facts = [fact for period in self.facts.values() for _, fact in period]
+        self._resolve_invoices(facts, SalesFifoAllocation)
+        self.sold = defaultdict(list)
+        if self.invoices:
+            allocations = (
+                session.query(SalesFifoAllocation)
+                .filter(
+                    SalesFifoAllocation.org_id == org_id,
+                    SalesFifoAllocation.xero_invoice_id.in_(self.invoices),
+                    # Sold at a tasting or event: declared when it left, never as this sale.
+                    SalesFifoAllocation.tasting_allocation_id.is_(None),
+                )
+                .all()
+            )
+            for allocation in allocations:
+                self.sold[allocation.xero_invoice_id].append(allocation)
+        self._load_returns()
+        lots = {as_uuid(fact.get("item_id")) for fact in facts} - {None}
+        lots |= {a.inventory_item_id for rows in self.sold.values() for a in rows}
+        self.lots = (
+            {
+                lot: (output, unit)
+                for lot, output, unit in session.query(
+                    InventoryItem.id, InventoryItem.source_output_id, InventoryItem.unit
+                ).filter(InventoryItem.org_id == org_id, InventoryItem.id.in_(lots))
+            }
+            if lots
+            else {}
+        )
+
+    def _resolve_invoices(self, facts: list[dict], allocations) -> None:
+        """Which invoice each declared sale is, by its id; else by its own sale record; else by a number only it has."""
+        from app.features.crm.models.xero_invoice import XeroInvoice
+
+        self.invoices: dict[str, XeroInvoice] = {}
+        self._by_fact: dict[int, str] = {}
+        if not facts:
+            return
+        unnamed = [fact for fact in facts if not fact.get("invoice_id")]
+        records = {as_uuid((fact.get("record") or "").removeprefix("sale:")) for fact in unnamed} - {None}
+        by_record = (
+            {
+                f"sale:{row_id}": invoice_id
+                for row_id, invoice_id in self.session.query(allocations.id, allocations.xero_invoice_id).filter(
+                    allocations.org_id == self.org_id, allocations.id.in_(records)
+                )
+            }
+            if records
+            else {}
+        )
+        ids = {fact["invoice_id"] for fact in facts if fact.get("invoice_id")} | set(by_record.values())
+        numbers = {fact["reference"] for fact in unnamed if fact.get("reference")}
+        rows = (
+            self.session.query(XeroInvoice)
+            .filter(
+                XeroInvoice.org_id == self.org_id,
+                or_(XeroInvoice.xero_invoice_id.in_(ids | numbers), XeroInvoice.invoice_number.in_(numbers)),
+            )
+            .all()
+        )
+        known = {row.xero_invoice_id: row for row in rows}
+        for fact in facts:
+            invoice_id = fact.get("invoice_id") or by_record.get(fact.get("record"))
+            if invoice_id is None:
+                alike = [r for r in rows if fact.get("reference") in (r.invoice_number, r.xero_invoice_id)]
+                if len(alike) == 1:
+                    invoice_id = alike[0].xero_invoice_id
+            if invoice_id in known:
+                self._by_fact[id(fact)] = invoice_id
+                self.invoices[invoice_id] = known[invoice_id]
+
+    def _load_returns(self) -> None:
+        """Units a customer sent back on a sale record that has since gone (a voided sale): {invoice: [(lot, units)]}.
+
+        The return has its own line on the entry for the day it came back, and a destroyed one is no credit at all,
+        so neither is a credit again here."""
+        from app.features.crm.models.sales_return import SalesReturn
+
+        self.sent_back = defaultdict(list)
+        if not self.invoices:
+            return
+        standing = {a.id for rows in self.sold.values() for a in rows}
+        returns = (
+            self.session.query(SalesReturn)
+            .filter(
+                SalesReturn.org_id == self.org_id,
+                SalesReturn.xero_invoice_id.in_(self.invoices),
+                SalesReturn.allocation_id.isnot(None),
+            )
+            .all()
+        )
+        for ret in returns:
+            if ret.allocation_id not in standing:
+                self.sent_back[ret.xero_invoice_id].append((ret.original_lot_id, Decimal(ret.quantity)))
+
+    def _product(self, fact: dict) -> UUID | None:
+        """The product by the lot sold, else as the entry recorded it."""
+        lot = self.lots.get(as_uuid(fact.get("item_id")))
+        return lot[0] if lot else as_uuid(fact.get("output_id"))
+
+    def _declared(self, lodgement) -> dict[tuple, list[tuple[int, dict]]]:
+        """The entry's sales by (invoice, product), leaving out any that can't be compared."""
+        end = lodgement.period_end + timedelta(days=1)
+        groups, unclear = defaultdict(list), set()
+        for sign, fact in self.facts.get(lodgement.period_start.isoformat(), []):
+            invoice_id = self._by_fact.get(id(fact))
+            if invoice_id is None:
+                continue
+            product = self._product(fact)
+            sold_on = self.invoices[invoice_id].date
+            if product is None or sold_on is None or not lodgement.period_start <= sold_on < end:
+                unclear.add(invoice_id)  # an invoice moved to another period belongs to that one now
+            groups[(invoice_id, product)].append((sign, fact))
+        return {key: facts for key, facts in groups.items() if key[0] not in unclear}
+
+    def settle(self, lodgement, removals: list, late: list) -> tuple[list, dict, list[dict], set[int]]:
+        """``(late, already, credits, matched)`` for one lodged period, given every removal in it now.
+
+        ``late`` with each sale the entry declared cut to the units it didn't; ``already`` the units it did, by the
+        record of each one cut; ``credits`` the sales now smaller than declared; ``matched`` the ``id()`` of the
+        carried adjustments counted here."""
+        late_records = {r.record for r in late}
+        now = defaultdict(list)
+        for removal in removals:
+            if removal.kind == "sale" and removal.invoice_id:
+                now[(removal.invoice_id, removal.item.source_output_id)].append(removal)
+        settled, matched, credits = {}, set(), []
+        already = {}
+        short = []
+        for key, facts in self._declared(lodgement).items():
+            lots = {as_uuid(fact.get("item_id")) for _, fact in facts}
+            declared = defaultdict(lambda: _ZERO)
+            for sign, fact in facts:
+                declared[as_uuid(fact.get("item_id"))] += sign * Decimal(str(fact["quantity"]))
+            # What the sale is now. A lot this entry declared counts wherever it has been moved since; another lot
+            # counts only if the sale took it since, from this licence's area.
+            standing = defaultdict(lambda: _ZERO)
+            for a in self.sold.get(key[0], []):
+                if self.lots.get(a.inventory_item_id, (None,))[0] != key[1]:
+                    continue
+                if None in lots or a.inventory_item_id in lots or f"sale:{a.id}" in late_records:
+                    standing[a.inventory_item_id] += Decimal(a.quantity)
+            for lot, units in self.sent_back.get(key[0], []):
+                if None in lots or lot in lots:
+                    standing[lot] += units
+            if len({normalize_unit(self.lots[lot][1]) for lot in (*declared, *standing) if lot in self.lots}) > 1:
+                continue  # bottles against litres: the quantities can't be compared
+            matched |= {id(fact) for _, fact in facts}
+            settled[key] = []
+            total = sum(declared.values(), _ZERO)
+            change = sum(standing.values(), _ZERO) - total
+            if change < 0:
+                short.append((key, facts, declared, standing, -change))
+                continue
+            seen = {fact.get("record") for _, fact in facts}
+            room = {lot: units - declared.get(lot, _ZERO) for lot, units in standing.items()}
+            for r in sorted(now[key], key=lambda r: (r.record in seen, r.record not in late_records)):
+                units = min(r.quantity, room.get(r.item.id, _ZERO), change)
+                if units > 0:
+                    settled[key].append(replace(r, quantity=units))
+                    room[r.item.id] -= units
+                    change -= units
+                    if total > 0:
+                        already[r.record] = _text(total)
+        waiting = self._waiting([key[0] for key, *_ in short])
+        for key, facts, declared, standing, fewer in short:
+            credits += self._credits(lodgement, facts, declared, standing, fewer - waiting.get(key, _ZERO))
+
+        kept = [r for r in late if r.kind != "sale" or (r.invoice_id, r.item.source_output_id) not in settled]
+        return kept + [r for rows in settled.values() for r in rows], already, credits, matched
+
+    def _waiting(self, invoice_ids: list[str]) -> dict[tuple, Decimal]:
+        """Units still sold but waiting for someone to choose their batch, by (invoice, product): not a smaller sale."""
+        dates = [self.invoices[i].date for i in invoice_ids]
+        if not dates:
+            return {}
+        from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
+
+        out = defaultdict(lambda: _ZERO)
+        for line in SalesTraceabilityService(self.session).sales_without_stock(self.org_id, since=min(dates)):
+            out[(line["xero_invoice_id"], line["source_output_id"])] += line["units"]
+        return out
+
+    def _credits(self, lodgement, facts, declared, standing, fewer: Decimal) -> list[dict]:
+        from app.features.compliant.modules.nz_alcohol.excise import period_label
+
+        out = []
+        for lot, units in declared.items():
+            units = min(units - standing.get(lot, _ZERO), fewer)
+            if units <= 0:
+                continue
+            fewer -= units
+            entered = [f for sign, f in facts if sign > 0 and as_uuid(f.get("item_id")) == lot]
+            quantity = sum((Decimal(str(f["quantity"])) for f in entered), _ZERO)
+            # The alcohol as it was declared, not as the lot reads today.
+            lal = sum((Decimal(str(f["lal"])) for f in entered), _ZERO) * units / quantity
+            out.append(
+                {
+                    "kind": REDUCED,
+                    "belongs_to": lodgement.period_start.isoformat(),
+                    "belongs_to_label": period_label(lodgement.period_start, lodgement.period_end + timedelta(days=1)),
+                    "product": entered[0]["product"],
+                    "output_id": entered[0].get("output_id"),
+                    "item_id": str(lot) if lot else None,
+                    "invoice_id": self._by_fact[id(entered[0])],
+                    "quantity": _text(units),
+                    "declared": _text(sum(declared.values(), _ZERO)),
+                    "unit": self.lots[lot][1] if lot in self.lots else "",
+                    "date": entered[0]["date"],
+                    "reference": entered[0]["reference"],
+                    "lal": _text(lal.quantize(Decimal("0.0001"), ROUND_HALF_UP)),
+                }
+            )
+        return out

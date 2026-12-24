@@ -4836,6 +4836,7 @@
                       "additionalProperties": true,
                       "properties": {
                         "adjustments": {
+                          "description": "Removals that belong to a period already lodged and were recorded after it. For a sale that entry declared and that is larger now, only the extra units, with `already_declared`.",
                           "items": {
                             "additionalProperties": true,
                             "type": "object"
@@ -4939,6 +4940,14 @@
                           },
                           "type": "array"
                         },
+                        "returns": {
+                          "description": "Possible duty credits, never taken off the totals: stock that came back, and (kind `sale_reduced`) sales now smaller than their lodged entry declared.",
+                          "items": {
+                            "additionalProperties": true,
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
                         "status": {
                           "type": "string"
                         },
@@ -5025,6 +5034,10 @@
             {
               "origin": "xero",
               "path": "draft.adjustments[].reference"
+            },
+            {
+              "origin": "xero",
+              "path": "draft.returns[].reference"
             },
             {
               "origin": "xero",

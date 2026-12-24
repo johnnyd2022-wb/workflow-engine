@@ -187,4 +187,34 @@ def test_requirements_are_module_owned_and_fresh_per_request(db, movement):
     }
     next(field for field in first["fields"] if field["name"] == "authority")["options"].clear()
     fresh = movement_requirements(db, org)
-    assert len(next(field for field in fresh["fields"] if field["name"] == "authority")["options"]) == 3
+    assert len(next(field for field in fresh["fields"] if field["name"] == "authority")["options"]) == 5
+
+
+@pytest.mark.parametrize(
+    ("authority", "activity", "source_kind", "destination_kind", "allowed"),
+    [
+        ("further_manufacture", "manufacturing", "lma", "lma", True),
+        ("further_manufacture", "manufacturing", "oss", "lma", True),
+        ("further_manufacture", "storage", "lma", "lma", False),
+        ("further_manufacture", "manufacturing", "lma", "export", False),
+        ("further_manufacture", "manufacturing", "lma", "oss", False),  # off-site storage always needs approval
+        ("further_manufacture", "manufacturing", "export", "lma", False),
+        ("duty_free_or_export", "selling", "lma", "duty_free", True),
+        ("duty_free_or_export", "storage", "oss", "export", True),
+        ("duty_free_or_export", "storage", "lma", "lma", False),
+        ("duty_free_or_export", "storage", "lma", "oss", False),
+        ("duty_free_or_export", "storage", "duty_free", "export", False),
+    ],
+)
+def test_the_moves_customs_allows_without_approval(
+    db, movement, authority, activity, source_kind, destination_kind, allowed
+):
+    """Between different legal entities, so the same-entity authority can't be what allows it."""
+    org, context, source, destination = movement
+    source.kind, destination.kind, destination.legal_entity_reference = source_kind, destination_kind, "Other entity"
+    db.flush()
+    context.approval = {"authority": authority, "destination_activity": activity, "evidence_reference": "Order 7"}
+    decision = evaluate_stock_movement(db, org, context)
+    assert decision.allowed is allowed, decision.reason
+    if allowed:
+        assert json.loads(decision.evidence)["authority"]["authority"] == authority
