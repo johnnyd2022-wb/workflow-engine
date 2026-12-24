@@ -383,6 +383,8 @@ UNSEEDED = {
         "draft.lines[].removals[].customer": "checked at the service level by the excise test below (excise.py:663)",
         "draft.lines[].removals[].reference": "checked at the service level by the excise test below (excise.py:662)",
         "draft.adjustments[].reference": "checked at the service level by the excise test below (excise.py:1100)",
+        "draft.entry.lines[].late.reference": "checked at the service level by the excise test below (late_removals.py)",
+        "draft.left_out[].reference": "checked at the service level by the excise test below (late_removals.py)",
         "draft.returns[].reference": "checked at the service level by the excise test below (declared_sales.py)",
         "draft.cca_transfers[].customer": "not exercised: app/features/compliant/modules/nz_alcohol/cca_transfers.py:305",
         "draft.cca_transfers[].reference": "not exercised: cca_transfers.py:304 (Xero invoice number)",
@@ -412,7 +414,7 @@ def test_excise_period_text_from_xero_is_declared(excise_world):  # noqa: F811
     """The period's removals carry the customer's name and the invoice number; a late sale reappears as an adjustment."""
     from datetime import date
 
-    from app.features.compliant.modules.nz_alcohol import excise, not_alcohol
+    from app.features.compliant.modules.nz_alcohol import excise, late_removals, not_alcohol
     from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
     from app.features.crm.models.xero_contact import XeroContact
     from app.features.crm.models.xero_invoice import XeroInvoice
@@ -437,6 +439,20 @@ def test_excise_period_text_from_xero_is_declared(excise_world):  # noqa: F811
     september = excise.draft(db, org.id, date(2026, 9, 1), "monthly", today=date(2026, 10, 5))
     excise.lodge(db, org.id, date(2026, 9, 1), "monthly", date(2026, 10, 16), None, None, today=date(2026, 10, 16))
     sell("excise_late_invoice", date(2026, 9, 28))  # entered after September was lodged
+    sell("excise_left_out_invoice", date(2026, 9, 29), "1")
+    left_out = excise.draft(db, org.id, date(2026, 10, 1), "monthly", today=date(2026, 11, 5))["adjustments"][-1]
+    late_removals.leave_out(
+        db,
+        org.id,
+        date(2026, 10, 1),
+        "monthly",
+        record=left_out["record"],
+        belongs_to=date(2026, 9, 1),
+        quantity=1,
+        reason="Amended September",
+        user_id=None,
+        today=date(2026, 11, 5),
+    )
     db.query(SalesFifoAllocation).filter_by(org_id=org.id, xero_invoice_id=declared_sale.xero_invoice_id).update(
         {"quantity": 10}
     )  # and the declared sale made smaller
@@ -452,6 +468,8 @@ def test_excise_period_text_from_xero_is_declared(excise_world):  # noqa: F811
         "draft.lines[].removals[].customer",
         "draft.lines[].removals[].reference",
         "draft.adjustments[].reference",
+        "draft.entry.lines[].late.reference",
+        "draft.left_out[].reference",
         "draft.not_alcohol[].removals[].reference",
         "draft.returns[].reference",
     } <= set(seen), f"the seed no longer reaches the excise text: {seen}"

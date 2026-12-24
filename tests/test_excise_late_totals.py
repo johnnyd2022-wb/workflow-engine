@@ -319,3 +319,20 @@ def test_a_period_lodged_again_does_not_count_its_late_sale_twice(late, carried)
     assert _draft(late, NOVEMBER)["adjustments"] == []
     assert _declared_lal(late) == Decimal("7.392")
     assert db.query(SalesFifoAllocation).filter_by(org_id=org.id).count() == 3
+
+
+def test_two_people_cannot_change_an_organisations_entries_at_once(late):
+    """Lodging and leaving out wait for each other, so a sale is never both carried and left out."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.orm import Session
+
+    (adjustment,) = _draft(late, OCTOBER)["adjustments"]
+    org_id = late["org"].id
+    late_removals.lock(late["db"], org_id)  # somebody is part way through leaving it out
+    with Session(late["db"].get_bind()) as other:
+        other.execute(text("SET LOCAL lock_timeout = '300ms'"))
+        with pytest.raises(OperationalError, match="lock timeout"):
+            excise.lodge(other, org_id, OCTOBER, "monthly", OCTOBER, None, None, today=TODAY)
+    _leave_out(late, OCTOBER, adjustment)
+    assert _lodge(late, OCTOBER).snapshot["adjustments"] == []

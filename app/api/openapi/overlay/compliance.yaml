@@ -310,8 +310,30 @@ operations:
     summary: List excise rates
   compliant_compliant_api_leave_out_late_sale:
     summary: Leave a late sale out of an excise entry
+    errors: [400, 409]
+    response:
+      status: 201
+      description: The entry without that sale, as `compliant_compliant_api_get_excise_period` returns it.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [draft]
+        properties:
+          draft: {type: object, additionalProperties: true}
+      example:
+        draft: {label: November 2026, status: draft, total_duty: "0", adjustments: [], left_out: [{reference: INV-1019, quantity: "2", duty: "39.49", reason: Amended October with Customs}]}
   compliant_compliant_api_put_back_late_sale:
     summary: Put a left-out late sale back
+    errors: [404]
+    response:
+      description: It is owed on the next entry lodged.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [put_back]
+        properties:
+          put_back: {type: boolean}
+      example: {put_back: true}
   compliant_compliant_api_lodge_excise_period:
     summary: Lodge excise period
   compliant_compliant_api_np3_audit:
