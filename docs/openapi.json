@@ -25193,17 +25193,39 @@
     },
     "/api/crm/matching/credited": {
       "post": {
+        "description": "A sale credited before it took any stock waits on Batch matching (reason `credited`) until somebody says whether the goods went out. If they did, the line takes stock for all its units; if not, for the units that weren't credited, or none. Can be answered again. Moves stock, so it also needs `inventory.adjust`.",
         "operationId": "crm_crm_api_answer_credited_sale",
         "parameters": [],
         "responses": {
           "200": {
-            "description": "The request succeeded. The response body is not described yet."
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "summary": {
+                      "$ref": "#/components/schemas/MatchingSummary"
+                    }
+                  },
+                  "required": [
+                    "summary"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "What stock matching did with the line."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         },
         "security": [
@@ -25211,7 +25233,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Answer a credited sale",
+        "summary": "Say whether a credited sale went out",
         "tags": [
           "sales"
         ],
@@ -25220,7 +25242,7 @@
           "feature": "crm",
           "mcp": false,
           "permission": "sales.record",
-          "schema_status": "skeleton"
+          "schema_status": "documented"
         }
       }
     },

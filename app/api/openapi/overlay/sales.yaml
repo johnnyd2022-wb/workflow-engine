@@ -1235,7 +1235,19 @@ operations:
       kind: record
   # ---- skeleton summaries: generated starting points, replace as a route is documented ----
   crm_crm_api_answer_credited_sale:
-    summary: Answer a credited sale
+    summary: Say whether a credited sale went out
+    description: >-
+      A sale credited before it took any stock waits on Batch matching (reason `credited`) until somebody says whether
+      the goods went out. If they did, the line takes stock for all its units; if not, for the units that weren't
+      credited, or none. Can be answered again. Moves stock, so it also needs `inventory.adjust`.
+    errors: [400, 409]
+    response:
+      description: What stock matching did with the line.
+      schema:
+        type: object
+        required: [summary]
+        properties:
+          summary: {$ref: "#/components/schemas/MatchingSummary"}
   crm_crm_api_assign_matching_line:
     summary: Assign matching line
   crm_crm_api_assign_task_lane:
