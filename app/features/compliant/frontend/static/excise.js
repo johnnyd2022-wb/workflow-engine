@@ -337,7 +337,11 @@
     var body = el('tbody');
     e.lines.forEach(function (l) {
       var row = el('tr');
-      cols.forEach(function (c) { row.append(el('td', { className: c[1], text: String(c[2](l)), 'data-label': c[0] })); });
+      cols.forEach(function (c) {
+        var cell = el('td', { className: c[1], text: String(c[2](l)), 'data-label': c[0] });
+        if (c[1] === 'desc' && l.late) cell.append(el('span', { className: 'customs-late-tag', text: 'Late: ' + U.displayReference(l.late.reference) + ', ' + fmtDate(l.late.date) }));
+        row.append(cell);
+      });
       body.append(row);
     });
     table.append(body);
@@ -358,20 +362,129 @@
     return p;
   }
 
-  // Only a tasting removal carries the duty recorded when it left, so only those are added to the
-  // totals (add_frozen_adjustments). One that still needs setup is a problem above, not listed here.
-  function lateInTotal(a) { return Boolean(a.frozen_basis); }
+  // A late removal has its own line and its duty in the totals. One with no duty was only listed, by an entry
+  // lodged before late sales were added up; one that still needs setup is a problem above, not listed here.
+  function lateInTotal(a) { return Boolean(a.entry || a.frozen_basis); }
 
   function lateOutsideTotal(d) {
     return (d.adjustments || []).filter(function (a) { return !a.unresolved && !lateInTotal(a); });
   }
 
-  function latePiece(d) {
+  function lateNoun(rows) { return rows.every(function (a) { return a.kind === 'sale'; }) ? 'late sale' : 'late removal'; }
+
+  function lateLine(a) {
+    return a.product + ' · ' + (a.unit ? U.amount(a.quantity, a.unit) : U.qty(a.quantity)) + ' · ' + U.displayReference(a.reference) + ' on ' + fmtDate(a.date) + (a.duty != null ? ' · ' + money(a.duty) + ' duty' : '');
+  }
+
+  function stampDay(at) { return new Date(at).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' }); }
+
+  // An earlier entry still to lodge shows the same late sales: whichever is lodged first carries them.
+  function alsoOn(d, late) {
+    var from = late.map(function (a) { return a.belongs_to; }).sort()[0];
+    return state.periods.filter(function (p) {
+      return p.status !== 'lodged' && periodStatus(p).key !== 'untracked' && p.period_start > from && p.period_start < d.period_start;
+    }).pop();
+  }
+
+  async function refresh(d) {
+    await loadPeriods(); await loadDraft(d.period_start); loadPosition();
+  }
+
+  function listedOnlyPiece(d) {
     var late = lateOutsideTotal(d);
     if (!late.length) return null;
     var lal = late.reduce(function (n, a) { return n + Number(a.lal || 0); }, 0);
-    return el('p', { className: 'customs-note', 'data-excise-late': '', text: 'Not in these totals: ' + U.plural(late.length, 'removal') + ' (' + num(lal, 3) + ' LAL) from ' + (late.length === 1 ? 'a period' : 'periods') + ' already lodged. ' +
+    return el('p', { className: 'customs-note', 'data-excise-listed-only': '', text: 'Not in these totals: ' + U.plural(late.length, 'removal') + ' (' + num(lal, 3) + ' LAL) from ' + (late.length === 1 ? 'a period' : 'periods') + ' already lodged. ' +
       (late.length === 1 ? 'It is' : 'They are') + ' listed under “Carried in from lodged periods” below.' });
+  }
+
+  function latePiece(d) {
+    var late = (d.adjustments || []).filter(lateInTotal);
+    if (!late.length) return null;
+    var one = late.length === 1;
+    var duty = late.reduce(function (n, a) { return n + Number(a.duty || (a.frozen_basis || {}).duty || 0); }, 0);
+    var box = el('div', { className: 'customs-note customs-late-sales', 'data-excise-late': '' });
+    box.append(el('strong', { text: 'These totals include ' + U.plural(late.length, lateNoun(late)) }),
+      el('p', { text: (one ? 'It was' : 'They were') + ' recorded after ' + (one ? 'its' : 'their') + ' own period was lodged, so ' + (one ? 'its ' : 'their ') + money(duty) + ' of duty is owed here.' }));
+    var other = d.status === 'lodged' ? null : alsoOn(d, late);
+    if (other) box.append(el('p', { text: other.label + ' isn’t lodged yet and may show the same ones. Whichever entry you lodge first carries them.' }));
+    var ul = el('ul');
+    late.forEach(function (a) {
+      var li = el('li', {}, [el('span', { text: lateLine(a) + (a.listed_on ? '. The ' + a.listed_on + ' entry listed it, but left its duty out of the total.' : '') })]);
+      if (d.status !== 'lodged') {
+        var out = el('button', { type: 'button', className: 'customs-link-button', text: 'Leave out', 'aria-label': 'Leave out ' + U.displayReference(a.reference) + ', ' + a.product });
+        out.addEventListener('click', function () { askLeaveOut(d, a); });
+        li.append(out);
+      }
+      ul.append(li);
+    });
+    box.append(ul);
+    return box;
+  }
+
+  function askLeaveOut(d, a) {
+    var warning = el('p', { className: 'customs-sheet__warning', role: 'alert', hidden: '' });
+    var reason = el('textarea', { id: 'late-reason', rows: '2', maxlength: '500', required: '', placeholder: 'For example: amended the entry with Customs on 3 December' });
+    var yes = el('button', { type: 'submit', className: 'workspace-button workspace-button--primary', text: 'Leave it out' });
+    var no = el('button', { type: 'button', className: 'workspace-button', text: 'Cancel' });
+    var form = el('form', {}, [
+      el('h2', { id: 'late-sheet-title', text: 'Leave ' + U.displayReference(a.reference) + ' out of this entry?' }),
+      el('p', { text: lateLine(a) }),
+      el('p', { text: 'Do this only if its duty has been paid another way, such as by amending the ' + a.belongs_to_label + ' entry. biz-e then treats it as declared. You can put it back.' }),
+      el('p', {}, [document.createTextNode('If the sale itself is wrong, correct the invoice, or its batch in '), el('a', { href: MATCHING, text: 'Batch matching' }), document.createTextNode('. This entry follows.')]),
+      el('label', { className: 'customs-sheet__field', for: 'late-reason' }, [document.createTextNode('Why?'), reason]),
+      warning,
+      el('div', { className: 'customs-sheet__actions' }, [no, yes]),
+    ]);
+    var sheet = el('dialog', { className: 'customs-sheet', 'aria-labelledby': 'late-sheet-title' }, [form]);
+    no.addEventListener('click', function () { sheet.close(); });
+    sheet.addEventListener('close', function () { sheet.remove(); });
+    form.addEventListener('submit', async function (e) {
+      e.preventDefault(); warning.hidden = true; yes.disabled = true;
+      try {
+        var body = { period_start: d.period_start, record: a.record, belongs_to: a.belongs_to, quantity: a.quantity, reason: reason.value };
+        if (d.cca) body.cca = d.cca.id;
+        await api('POST', '/api/compliant/nz-alcohol/excise/left-out', body);
+      } catch (err) { warning.textContent = err.message; warning.hidden = false; yes.disabled = false; return; }
+      sheet.close();
+      try { await refresh(d); } catch (err) { fail(err.message); }
+    });
+    page.append(sheet);
+    sheet.showModal();
+  }
+
+  // Late sales somebody left out: in no total, but named with the reason, and able to be put back.
+  function leftOutPiece(d) {
+    var rows = d.left_out || [];
+    if (!rows.length) return null;
+    var box = el('div', { className: 'customs-note customs-late-sales', 'data-excise-left-out': '' });
+    box.append(el('strong', { text: 'Left out of these totals: ' + U.plural(rows.length, lateNoun(rows)) }));
+    var ul = el('ul');
+    rows.forEach(function (a) {
+      var who = 'Left out' + (a.left_out_by ? ' by ' + a.left_out_by : '') + ' on ' + stampDay(a.left_out_at) + ': ' + a.reason;
+      var li = el('li', {}, [el('span', {}, [document.createTextNode(lateLine(a)), el('span', { className: 'customs-late-sales__why', text: who })])]);
+      if (a.put_back_at) {
+        li.append(el('span', { text: 'Put back ' + stampDay(a.put_back_at) }));
+      } else {
+        var back = el('button', { type: 'button', className: 'customs-link-button', text: 'Put back', 'aria-label': 'Put back ' + U.displayReference(a.reference) + ', ' + a.product });
+        back.addEventListener('click', async function () {
+          fail(''); back.disabled = true;
+          try { await api('DELETE', '/api/compliant/nz-alcohol/excise/left-out/' + encodeURIComponent(a.id)); await refresh(d); }
+          catch (err) { fail(err.message); back.disabled = false; }
+        });
+        li.append(back);
+      }
+      ul.append(li);
+    });
+    box.append(ul);
+    if (d.status === 'lodged') box.append(el('p', { text: 'This entry is locked. Anything put back goes on your next entry.' }));
+    return box;
+  }
+
+  function declaredElsewherePiece(d) {
+    var rows = d.declared_elsewhere || [];
+    if (!rows.length) return null;
+    return el('p', { className: 'customs-note', 'data-excise-elsewhere': '', text: 'Not counted again: ' + rows.map(lateLine).join('; ') + '. ' + (rows.length === 1 ? 'It was' : 'They were') + ' already declared on another entry, or left out.' });
   }
 
   function lateText(a) {
@@ -492,7 +605,7 @@
   function renderDraft(d) {
     draftEl.replaceChildren();
     // The entry sheet: the four figures to copy (tiles when wide, a list on a phone), the lines, then record it.
-    [headPiece(d), problemsPiece(d), creditedPiece(d), tilesPiece(d), summaryListPiece(d), entryTablePiece(d), latePiece(d), notAlcoholPiece(d), transfersPiece(d), creditPiece(d), lodgePiece(d), linksPiece(d), breakdownPiece(d)].forEach(function (p) { if (p) draftEl.append(p); });
+    [headPiece(d), problemsPiece(d), creditedPiece(d), tilesPiece(d), summaryListPiece(d), entryTablePiece(d), latePiece(d), listedOnlyPiece(d), leftOutPiece(d), declaredElsewherePiece(d), notAlcoholPiece(d), transfersPiece(d), creditPiece(d), lodgePiece(d), linksPiece(d), breakdownPiece(d)].forEach(function (p) { if (p) draftEl.append(p); });
   }
 
   // --- where things stand -----------------------------------------------------------------

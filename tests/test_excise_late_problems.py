@@ -116,11 +116,11 @@ def test_a_removal_already_carried_is_not_a_problem_when_its_setup_goes(world):
     assert november["problems"] == [] and november["adjustments"] == []
 
 
-def test_totals_leave_late_sales_out_as_before(world):
-    """How late duty is paid is Johnny's to decide (EXCISE-LATE-NOT-IN-TOTAL): this only says so on the page."""
+def test_a_late_sale_that_can_be_worked_out_is_in_the_totals(world):
+    """Johnny, 25 December 2026: a late sale is taken from the current period's excise (EXCISE-LATE-NOT-IN-TOTAL)."""
     gin = world["lot"]("GIN", 50)
     _lodge(world, SEPTEMBER)
     world["sell"](gin, "2", SOLD, "INV-LATE")
     october = _draft(world, OCTOBER)
-    assert october["total_duty"] == "0" or float(october["total_duty"]) == 0
-    assert len(october["adjustments"]) == 1 and not october["adjustments"][0].get("frozen_basis")
+    assert (october["total_duty"], october["entry"]["total_duty"]) == ("39.49", "39.49")
+    assert len(october["adjustments"]) == 1 and october["problems"] == []

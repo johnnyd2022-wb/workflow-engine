@@ -43,6 +43,7 @@ from app.features.compliant.routes.validation_payloads import (
     AttestationInput,
     ComplianceProfileInput,
     ComplianceRecordInput,
+    ExciseLeaveOutInput,
     ExciseLodgementInput,
     ExciseProductInput,
     ExciseRateInput,
@@ -1083,6 +1084,69 @@ def lodge_excise_period():
     )
     lodged = excise.draft(db_session, _org_id(), start, cfg["frequency"], licence_id=licence_id)
     return jsonify({"draft": _with_product_images(lodged)}), 201
+
+
+@api_bp.route("/api/compliant/nz-alcohol/excise/left-out", methods=["POST"])
+@requires_auth
+def leave_out_late_sale():
+    """Leave one late sale out of an entry not yet lodged, because its duty was paid another way (say why).
+
+    Its units count as declared from then on. Undo it with the matching DELETE."""
+    from app.features.compliant.modules.nz_alcohol import late_removals
+
+    excise, cfg = _excise_cfg()
+    try:
+        data = read_json(ExciseLeaveOutInput)
+        row = late_removals.leave_out(
+            db_session,
+            _org_id(),
+            data.period_start,
+            cfg["frequency"],
+            record=data.record,
+            belongs_to=data.belongs_to,
+            quantity=data.quantity,
+            reason=data.reason,
+            user_id=g.current_user.id,
+            licence_id=data.cca,
+        )
+        details = {**_left_out_details(row), "reason": row.reason}
+        row_id = row.id
+        db_session.commit()
+    except InvalidInputError as exc:
+        return exc.response()
+    except late_removals.NotOnEntryError as exc:
+        db_session.rollback()
+        return jsonify({"error": str(exc)}), 409
+    except ValueError as exc:
+        db_session.rollback()
+        return jsonify({"error": str(exc)}), 400
+    log_action("create", "excise_left_out_removal", row_id, details)
+    current = excise.draft(db_session, _org_id(), data.period_start, cfg["frequency"], licence_id=data.cca)
+    return jsonify({"draft": _with_product_images(current)}), 201
+
+
+@api_bp.route("/api/compliant/nz-alcohol/excise/left-out/<uuid:left_out_id>", methods=["DELETE"])
+@requires_auth
+def put_back_late_sale(left_out_id):
+    """Put a late sale that was left out back, so the next entry lodged owes its duty. Both decisions stay on record."""
+    from app.features.compliant.modules.nz_alcohol import late_removals
+
+    row = late_removals.put_back(db_session, _org_id(), left_out_id, g.current_user.id)
+    if row is None:
+        db_session.rollback()
+        return jsonify({"error": "That sale wasn't found."}), 404
+    details = _left_out_details(row)
+    db_session.commit()
+    log_action("delete", "excise_left_out_removal", left_out_id, details)
+    return jsonify({"put_back": True}), 200
+
+
+def _left_out_details(row) -> dict:
+    return {
+        "belongs_to": row.belongs_to.isoformat(),
+        "cca": str(row.licence_id) if row.licence_id else None,
+        **{key: row.removal.get(key) for key in ("record", "reference", "quantity", "duty")},
+    }
 
 
 @api_bp.route("/api/compliant/nz-alcohol/excise/rates", methods=["GET"])

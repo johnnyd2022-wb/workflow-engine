@@ -212,8 +212,11 @@ operations:
               adjustments:
                 type: array
                 description: >-
-                  Removals that belong to a period already lodged and were recorded after it. For a sale that entry
-                  declared and that is larger now, only the extra units, with `already_declared`.
+                  Removals that belong to a period already lodged and were recorded after it. Each is owed on this
+                  entry: `duty` at the rate on the day it left, in the totals and in its own `entry` line (marked
+                  `late`). For a sale that entry declared and that is larger now, only the extra units, with
+                  `already_declared`. `unresolved` ones aren't in the totals and stop the entry; `reason` says why.
+                  In an entry lodged before late sales were added to totals, one with no `duty` was only listed.
                 items: {type: object, additionalProperties: true}
               returns:
                 type: array
@@ -222,6 +225,13 @@ operations:
                   sales now smaller than their lodged entry declared.
                 items: {type: object, additionalProperties: true}
               problems: {type: array, items: {type: object, additionalProperties: true}}
+              left_out:
+                type: array
+                description: >-
+                  Late sales a person left out of the totals because their duty was paid another way, with their
+                  `reason`, who and when. `put_back_at` is set once one is put back, which makes it owed on the next
+                  entry lodged.
+                items: {type: object, additionalProperties: true}
               credited_waiting:
                 type: array
                 description: >-
@@ -267,6 +277,8 @@ operations:
         - {path: "draft.lines[].removals[].reference", origin: xero}
         - {path: "draft.cca_transfers[].customer", origin: xero}
         - {path: "draft.adjustments[].reference", origin: xero}
+        - {path: "draft.entry.lines[].late.reference", origin: xero}
+        - {path: "draft.left_out[].reference", origin: xero}
         - {path: "draft.returns[].reference", origin: xero}
         - {path: "draft.cca_transfers[].reference", origin: xero}
         - {path: "draft.credited_waiting[].reference", origin: xero}
@@ -296,6 +308,10 @@ operations:
     summary: List alcohol products
   compliant_compliant_api_list_excise_rates:
     summary: List excise rates
+  compliant_compliant_api_leave_out_late_sale:
+    summary: Leave a late sale out of an excise entry
+  compliant_compliant_api_put_back_late_sale:
+    summary: Put a left-out late sale back
   compliant_compliant_api_lodge_excise_period:
     summary: Lodge excise period
   compliant_compliant_api_np3_audit:
