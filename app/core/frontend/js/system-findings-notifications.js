@@ -201,7 +201,8 @@
         title: text(task.title, 'A task'),
         detail: (source === 'crm' ? 'Sales' : 'Production') + ' task · ' + who,
         due: task.due_date,
-        primary: { label: 'Open the task', href: source === 'crm' ? '/crm/tasks' : '/core/tasks' }
+        // href null: a Sales task this person may know about but can't open.
+        primary: task.href === null ? null : { label: 'Open the task', href: source === 'crm' ? '/crm/tasks' : '/core/tasks' }
       });
     });
   }

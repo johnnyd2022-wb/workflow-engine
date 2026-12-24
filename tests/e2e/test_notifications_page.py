@@ -130,3 +130,50 @@ def test_several_expired_lots_can_be_disposed_of_together(busy):
     page.wait_for_url(re.compile(r"/core/inventory/dispose\?item_ids="))
     expect(page.locator(".dispose-list__item")).to_have_count(2)
     expect(page.locator("#dispose-bulk-reason")).to_have_value("Expired")
+
+
+@pytest.mark.parametrize("role", [UserRole.PRODUCTION, UserRole.ADMIN], ids=lambda r: r.value)
+def test_sales_work_names_the_sale_only_with_sales_access(browser, app_url, fresh_user, db, role):
+    """Without sales access: what is waiting and since when, with no customer, invoice or dead link."""
+    from app.core.db.models.organisation import Organisation
+    from app.features.crm.models.crm_task import CRMTask
+    from app.features.crm.models.xero_invoice import XeroInvoice
+    from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
+
+    user = fresh_user(role)
+    org_id, today = UUID(user["org_id"]), date.today()
+    db.get(Organisation, org_id).go_live_date = today - timedelta(days=30)
+    for number in ("INV-0042", "INV-0043"):
+        invoice = XeroInvoice(
+            org_id=org_id, xero_invoice_id=f"{org_id}-{number}", xero_tenant_id="test-tenant",
+            invoice_number=number, invoice_type="ACCREC", status="AUTHORISED", date=today,
+        )  # fmt: skip
+        db.add(invoice)
+        db.flush()
+        db.add(XeroInvoiceLineItem(org_id=org_id, invoice_id=invoice.id, description="Dry gin", quantity=3))
+    db.add(CRMTask(org_id=org_id, title="Call Harbour Bottle Store", due_date=today - timedelta(days=3)))
+    db.commit()
+
+    context = browser.new_context(base_url=app_url, ignore_https_errors=True, viewport={"width": 390, "height": 844})
+    page = context.new_page()
+    attach_probe(page)
+    try:
+        login_through_ui(page, user["email"], user["password"])
+        _open(page)
+        shown = page.locator("[data-notifications-page]").inner_text()
+        if role == UserRole.ADMIN:
+            expect(_row(page, "Sale INV-0042 needs a batch match")).to_have_count(1)
+            task = _row(page, "Call Harbour Bottle Store")
+            expect(task.get_by_role("link", name="Open the task")).to_have_attribute("href", "/crm/tasks")
+        else:
+            assert "INV-00" not in shown and "Harbour" not in shown
+            sales = _row(page, "2 sales need a batch match")
+            expect(sales).to_have_count(1)
+            expect(sales.locator(".nt-row__action")).to_have_count(0)
+            task = _row(page, "A sales task")
+            expect(task.locator(".nt-when")).to_have_text("3 days late")
+            expect(task.locator(".nt-row__action")).to_have_count(0)
+        expect(page.locator("#topbar-notifications-count")).to_have_text("2")
+        assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1")
+    finally:
+        context.close()

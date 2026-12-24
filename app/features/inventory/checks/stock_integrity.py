@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from uuid import UUID
 
@@ -217,8 +217,11 @@ def run_stock_integrity_check(org_id: UUID, session: Session) -> CheckResult:
     org = session.get(Organisation, org_id)
     if org is not None and org.go_live_date is not None:
         service = SalesTraceabilityService(session)
-        for line in service._unmatched_sales_lines(org_id, limit=1_000_000):
+        lines = service._unmatched_sales_lines(org_id, limit=1_000_000)
+        by_reason = Counter(line.get("reason") for line in lines)
+        for line in lines:
             reason = line.get("reason")
+            count = by_reason[reason]
             alerts.append(
                 {
                     "id": f"sale:{line['invoice_id']}:{line['line_key']}",
@@ -231,6 +234,20 @@ def run_stock_integrity_check(org_id: UUID, session: Session) -> CheckResult:
                     "href": "/crm/matching",
                     "action_label": "Match the sale",
                     "area": "Sales",
+                    # Without sales access: that sales are waiting and why, once per reason, naming none of
+                    # them and with no link to a page they can't open.
+                    "restricted": {
+                        "needs": "sales",
+                        "show": {
+                            "id": f"sales-unmatched:{reason or 'unknown'}",
+                            "title": f"{count} sale{' needs' if count == 1 else 's need'} a batch match",
+                            "description": (
+                                f"Reason: {reason or 'missing reason'}. Someone with sales access can match or "
+                                f"correct {'it' if count == 1 else 'them'}."
+                            ),
+                            "area": "Sales",
+                        },
+                    },
                 }
             )
 

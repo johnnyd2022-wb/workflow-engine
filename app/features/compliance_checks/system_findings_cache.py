@@ -32,6 +32,7 @@ from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
 
+from app.features.activity_log.services.event_visibility import Viewer
 from app.observability import get_logger
 
 logger = get_logger(__name__)
@@ -70,8 +71,9 @@ def _fetch(session, org_id: UUID):
 
 
 # Bump when a cached check's output changes shape or wording, so a deploy doesn't serve the old
-# findings until the next midnight. (2: stock findings link to their lot and read in plain words.)
-PAYLOAD_VERSION = 2
+# findings until the next midnight. (2: stock findings link to their lot and read in plain words.
+# 3: a sale waiting for a batch match says what a reader without sales access gets instead.)
+PAYLOAD_VERSION = 3
 
 
 def _fresh(row, now: datetime) -> bool:
@@ -293,12 +295,14 @@ def _banner_finding_data(check_id: str, data):
     }
 
 
-def get_or_compute(org_id: UUID, session) -> dict:
+def get_or_compute(org_id: UUID, session, viewer: Viewer | None = None) -> dict:
     """The `{findings, system_status}` payload for the /core banner: DAG-heavy checks from
     the per-org cache, cheap checks recomputed live, merged, with each finding's `data`
-    trimmed to what the banner renders."""
+    trimmed to what the banner renders and to what ``viewer`` may read (the most restricted
+    reader when none is given)."""
     from flask import json as flask_json
 
+    from app.features.compliance_checks.finding_visibility import for_viewer
     from app.features.compliance_checks.system_status import build_system_status_payload
 
     results = get_check_results(org_id, session)
@@ -312,7 +316,7 @@ def get_or_compute(org_id: UUID, session) -> dict:
             continue
         finding = {"text": r.message, "check_id": r.check_id}
         if r.data is not None:
-            finding["data"] = _banner_finding_data(r.check_id, r.data)
+            finding["data"] = for_viewer(_banner_finding_data(r.check_id, r.data), viewer or Viewer())
         findings.append(finding)
 
     system_status = build_system_status_payload(org_id, session, results)
