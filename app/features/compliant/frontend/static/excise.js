@@ -189,22 +189,31 @@
     return box;
   }
 
-  // Credited sales nobody has answered about take no stock, so their duty is in no entry yet
-  // (CRM-MATCH-CREDITED-SALE). A warning, not a block: one answered later goes on the next entry.
-  function creditedCount(d) { return U.plural((d.credited_waiting || []).length, 'credited sale') + ((d.credited_waiting || []).length === 1 ? ' isn’t' : ' aren’t'); }
-
+  // Credited sales that took no stock are in no entry yet, though their goods left or may have
+  // (CRM-MATCH-CREDITED-SALE). A warning, not a block: one matched later goes on the next entry.
   function creditedPiece(d) {
     var waiting = d.credited_waiting || [];
     if (!waiting.length) return null;
     var box = el('div', { className: 'customs-attention', role: 'note', 'data-excise-credited': '' });
-    var next = d.status === 'lodged' ? 'If they did, say so and your next entry lists them as late.' : 'If they did, duty is owed, so answer before you lodge.';
-    box.append(el('strong', { text: creditedCount(d) + ' in these totals' }), el('p', { text: 'Nobody has said whether the goods went out. ' + next + ((d.ccas || []).length > 1 ? ' Each licence’s entry shows this until then, because the stock hasn’t been matched to a licence.' : '') }));
+    var next = waiting.some(function (w) { return !w.reason; }) ? 'Duty is owed on alcohol that went out. ' : '';
+    next += d.status === 'lodged' ? 'Once a sale is matched to a batch, your next entry lists it as late.' : 'Settle ' + (waiting.length === 1 ? 'it' : 'them') + ' on Batch matching before you lodge.';
+    box.append(el('strong', { text: U.plural(waiting.length, 'credited sale') + (waiting.length === 1 ? ' isn’t' : ' aren’t') + ' in these totals' }), el('p', { text: next + ((d.ccas || []).length > 1 ? ' Each licence’s entry shows this until then, because the stock hasn’t been matched to a licence.' : '') }));
     var ul = el('ul');
     waiting.forEach(function (w) {
-      ul.append(el('li', { text: w.reference + ' on ' + fmtDate(w.date) + ' · ' + w.product + ' · ' + U.qty(w.units) + ' sold, ' + U.qty(w.credited) + ' credited' }));
+      var state = w.went_out == null ? 'Nobody has said whether the goods went out.' : U.qty(w.went_out) + ' went out, but no batch is matched.';
+      ul.append(el('li', { text: w.reference + ' on ' + fmtDate(w.date) + ' · ' + w.product + ' · ' + U.qty(w.units) + ' sold, ' + U.qty(w.credited) + ' credited. ' + state + (w.reason ? ' ' + w.reason + ', so no duty is shown as owed.' : '') }));
     });
-    box.append(ul, el('a', { href: MATCHING, text: 'Answer on Batch matching' }));
+    box.append(ul, el('a', { href: MATCHING, text: 'Open Batch matching' }));
     return box;
+  }
+
+  function creditedLodgeText(waiting) {
+    var gone = waiting.filter(function (w) { return w.went_out != null; }).length;
+    var asked = waiting.length - gone;
+    var text = '';
+    if (asked) text += U.plural(asked, 'credited sale') + (asked === 1 ? ' isn’t' : ' aren’t') + ' in this entry: nobody has said whether the goods went out. ';
+    if (gone) text += U.plural(gone, 'credited sale') + ' went out with no batch matched, so ' + (gone === 1 ? 'it isn’t' : 'they aren’t') + ' in this entry. ';
+    return text + 'If you lodge now, your next entry lists any that are matched later. ';
   }
 
   function copyButton(value, label) {
@@ -428,8 +437,8 @@
     var btn = el('button', { type: 'submit', className: 'workspace-button workspace-button--primary', text: (nil ? 'Record nil return as lodged' : 'Record as lodged') + forCca });
     if ((d.credited_waiting || []).length) {
       form.append(el('p', { className: 'customs-lodge__warning', 'data-excise-credited-lodge': '' }, [
-        document.createTextNode(creditedCount(d) + ' in this entry. If you lodge now and the goods did go out, your next entry lists them as late. '),
-        el('a', { href: MATCHING, text: 'Answer first' }),
+        document.createTextNode(creditedLodgeText(d.credited_waiting)),
+        el('a', { href: MATCHING, text: 'Open Batch matching' }),
       ]));
     }
     form.append(ref, on, btn);

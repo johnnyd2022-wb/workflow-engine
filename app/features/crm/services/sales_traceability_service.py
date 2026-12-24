@@ -1163,8 +1163,9 @@ class SalesTraceabilityService:
     def sales_without_stock(self, org_id: UUID, *, since: date) -> list[dict]:
         """Lines of approved sales dated on or after ``since`` and the go-live date that sell a known product
         and have taken no stock yet, whether or not there is any: what the planner still has to make sure
-        of. Units credited since are taken off, unless somebody said they went out (``credited_sales``). Nothing until a go-live date is set:
-        before that, old sales can't be told from new orders. One dict per line: ``line`` (its stable key),
+        of. Units credited since are taken off, unless somebody said they went out (``credited_sales``). Nothing
+        until a go-live date is set: before that, old sales can't be told from new orders. One dict per line:
+        ``line`` (its stable key),
         ``invoice_id``, ``source_output_id``, ``units``, ``sold_on`` and the invoice's ``contact_id`` and
         ``xero_contact_id``."""
         go_live = self._go_live_date(org_id)

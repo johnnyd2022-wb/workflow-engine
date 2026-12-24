@@ -34,7 +34,8 @@ SIZES = pytest.mark.parametrize("size", [(390, 844), (1280, 800), (1440, 900)], 
 
 @pytest.fixture
 def credited(two_ccas, db, org):  # noqa: F811
-    """Two sales last month, credited before they took stock, and nobody has said whether the goods went out."""
+    """Three sales last month, credited before they took stock: one nobody has answered about, one of which 18 went
+    out with no batch matched, and one of a product excise doesn't know."""
     with unscoped():
         mapping = ProductMapping(
             org_id=org.id,
@@ -46,7 +47,27 @@ def credited(two_ccas, db, org):  # noqa: F811
         db.add(mapping)
         db.flush()
         _sale(db, org.id, mapping, "INV-FULL", 12, 12, _last_month() + timedelta(days=6))
-        _sale(db, org.id, mapping, "INV-PART", 24, 6, _last_month() + timedelta(days=9))
+        part = _sale(db, org.id, mapping, "INV-PART", 24, 6, _last_month() + timedelta(days=9))
+        db.add(
+            CreditedSaleAnswer(
+                org_id=org.id,
+                xero_invoice_id=part.xero_invoice_id,
+                xero_line_key="l1",
+                units_sold=24,
+                units_credited=6,
+                units_not_sent=6,
+            )
+        )
+        tonic = ProductMapping(
+            org_id=org.id,
+            biz_e_product_name="Tonic",
+            biz_e_source_output_id=output_for(db, org.id, "Tonic"),
+            xero_description_pattern="House tonic",
+            match_type="exact",
+        )
+        db.add(tonic)
+        db.flush()
+        _sale(db, org.id, tonic, "INV-TONIC", 8, 8, _last_month() + timedelta(days=12), "House tonic")
         db.commit()
     yield
     db.rollback()
@@ -65,20 +86,23 @@ def test_the_entry_warns_and_can_still_be_lodged(sales_page, credited, db, org, 
     page.set_viewport_size({"width": size[0], "height": size[1]})
     page.goto(f"{BASE}/compliant/nz-alcohol/customs?period={_last_month().isoformat()}")
     note, by_button = page.locator("[data-excise-credited]"), page.locator("[data-excise-credited-lodge]")
-    expect(note).to_contain_text("2 credited sales aren’t in these totals")
-    expect(note.locator("li")).to_have_count(2)
-    expect(note.locator("li").nth(1)).to_contain_text("INV-PART")
-    expect(note.locator("li").nth(1)).to_contain_text(f"{GIN} · 24 sold, 6 credited")
+    expect(note).to_contain_text("3 credited sales aren’t in these totals")
+    full, part, tonic = (note.locator("li").nth(i) for i in range(3))
+    expect(full).to_contain_text("INV-FULL")
+    expect(full).to_contain_text("Nobody has said whether the goods went out.")
+    expect(part).to_contain_text(f"{GIN} · 24 sold, 6 credited. 18 went out, but no batch is matched.")
+    expect(tonic).to_contain_text("Not set up as an excise product, so no duty is shown as owed.")
     expect(note.get_by_role("link")).to_have_attribute("href", "/crm/matching")
     expect(note).not_to_contain_text("licence")
-    expect(by_button).to_contain_text("2 credited sales aren’t in this entry.")
+    expect(by_button).to_contain_text("2 credited sales aren’t in this entry: nobody has said")
+    expect(by_button).to_contain_text("1 credited sale went out with no batch matched, so it isn’t in this entry.")
     expect(by_button.get_by_role("link")).to_have_attribute("href", "/crm/matching")
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     assert visible_uuids(note.inner_text()) == []
 
     page.get_by_role("button", name="Record as lodged").click()
     expect(page.locator("[data-excise-draft]")).to_contain_text("Recorded as lodged")
-    expect(note).to_contain_text("your next entry lists them as late")
+    expect(note).to_contain_text("your next entry lists it as late")
     expect(by_button).to_have_count(0)
     assert errors == []
 

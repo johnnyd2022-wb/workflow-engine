@@ -1,4 +1,4 @@
-"""A credited sale still waiting for an answer takes no stock, so it isn't in the excise totals. The entry says so
+"""A credited sale whose goods left, or may have, isn't in the excise totals until it takes stock. The entry says so
 (CRM-MATCH-CREDITED-SALE)."""
 
 # ruff: noqa: F811 -- re-exported pytest fixtures
@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import pytest
 
+from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
 from app.features.compliant.models.excise import ExciseLodgement
 from app.features.compliant.modules.nz_alcohol import excise
 from app.features.crm.models.credited_sale_answer import CreditedSaleAnswer
@@ -210,10 +211,80 @@ def test_every_licence_shows_it_and_only_the_one_it_left_carries_it(two_ccas, cr
     assert world["db"].query(ExciseLodgement).filter_by(org_id=world["org"].id).count() == 2
 
 
+def _state(world, start=SEPTEMBER):
+    return [(w["reference"], w["went_out"]) for w in _draft(world, start)["credited_waiting"]]
+
+
+@pytest.mark.parametrize(("units", "went_out", "gone"), [(12, True, "12"), (5, True, "12"), (5, False, "7")])
+def test_goods_that_went_out_with_nothing_in_stock_stay_named_until_a_batch_is_matched(
+    world, credited, units, went_out, gone
+):
+    invoice = credited(units)
+    _match(world)
+    assert _state(world) == [("INV-CREDITED", None)]
+    _answer(world, invoice, went_out)
+    assert _state(world) == [("INV-CREDITED", gone)]
+    _lodge(world, SEPTEMBER)
+    assert _state(world) == [("INV-CREDITED", gone)]
+
+    world["lot"]("VAT", 50)
+    _match(world)
+    assert _state(world) == []
+    assert [a["quantity"] for a in _draft(world, OCTOBER)["adjustments"]] == [gone]
+
+
+def test_goods_that_went_out_stay_named_until_somebody_picks_the_batch(world, credited):
+    lot = world["lot"]("VAT", 50)
+    config = {"matching_strategy": "manual", "manual_review_days": 7, "strict_mapping": True}
+    assert world["client"].put("/api/crm/traceability-config", json=config).status_code == 200
+    invoice = credited(12)
+    _answer(world, invoice, went_out=True)
+    assert _state(world) == [("INV-CREDITED", "12")]
+    picks = [{"inventory_item_id": str(lot.id), "quantity": "12"}]
+    body = {"invoice_id": invoice.xero_invoice_id, "line_key": "l1", "picks": picks}
+    assert world["client"].post("/api/crm/matching/assign", json=body).status_code == 200
+    assert _state(world) == []
+    assert _draft(world, SEPTEMBER)["lines"][0]["units"] == "12"
+
+
+def test_a_sale_none_of_which_went_out_is_not_named_even_with_nothing_in_stock(world, credited):
+    _answer(world, credited(12), went_out=False)
+    assert _state(world) == []
+
+
+def test_a_product_excise_does_not_know_is_named_without_saying_duty_is_owed(world, credited):
+    """Sold normally, a tonic or gift box is "Not set up as an excise product", with no duty worked out."""
+    db, org = world["db"], world["org"]
+    lot, invoice = world["lot"]("BOX", 50), credited(12)
+    profile = db.query(AlcoholProductProfile).filter_by(org_id=org.id).one()
+    assert _draft(world, SEPTEMBER)["credited_waiting"][0]["reason"] is None
+
+    # Set up, but with a strength Customs charges no duty on, and no tariff item typed.
+    profile.abv_percent, profile.customs_product_code = Decimal("0.5"), None
+    db.commit()
+    assert _draft(world, SEPTEMBER)["credited_waiting"][0]["reason"] == "Not dutiable at 0.5% ABV"
+
+    db.delete(profile)
+    db.commit()
+    d = _draft(world, SEPTEMBER)
+    assert d["credited_waiting"][0]["reason"] == "Not set up as an excise product"
+    assert d["problems"] == [] and d["entry"]["complete"]  # a warning: it doesn't stop the entry
+
+    # The same product once it takes stock: the entry's own words for it, and no duty.
+    _answer(world, invoice, went_out=True)
+    d = _draft(world, SEPTEMBER)
+    assert lot.id and (d["credited_waiting"], d["lines"], d["total_duty"]) == ([], [], "0")
+    assert [p["reason"] for p in d["problems"]] == ["Not set up as an excise product"]
+
+
 def test_the_reminder_to_lodge_mentions_it(world, credited):
     from types import SimpleNamespace
 
-    credited(12)
+    invoice = credited(12)
     profile = SimpleNamespace(settings={"excise_tracking_from": "2026-09-01"}, created_at=None)
     said = excise.reminder(world["db"], world["org"].id, profile, today=date(2026, 10, 5))
-    assert "1 credited sale isn't in it" in said["description"]
+    assert "1 credited sale isn't in it: say whether the goods went out first." in said["description"]
+    _answer(world, invoice, went_out=True)
+    said = excise.reminder(world["db"], world["org"].id, profile, today=date(2026, 10, 5))
+    assert "1 credited sale went out with no batch matched, so it isn't in it: match it first." in said["description"]
+    assert "say whether" not in said["description"]

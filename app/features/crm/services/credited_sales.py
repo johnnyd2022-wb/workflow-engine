@@ -37,6 +37,7 @@ class CreditedSale:
     not_sent: Decimal
     asks: bool
     answered: bool
+    matched: bool  # has taken stock
     output_id: UUID
     sold_on: date | None
 
@@ -144,6 +145,7 @@ def credited_sales(service, org_id: UUID) -> dict[tuple[str, str], CreditedSale]
             not_sent=min(Decimal(answer.units_not_sent), credited) if stands else _ZERO,
             asks=not stands and key not in matched,
             answered=stands,
+            matched=key in matched,
             output_id=lines[key]["source_output_id"],
             sold_on=lines[key]["sold_on"],
         )
@@ -151,14 +153,15 @@ def credited_sales(service, org_id: UUID) -> dict[tuple[str, str], CreditedSale]
 
 
 def waiting_between(db: Session, org_id: UUID, start: date, end: date) -> list[tuple]:
-    """``(invoice, CreditedSale)`` for each credited sale dated in [start, end) that nobody has answered about yet."""
+    """``(invoice, CreditedSale)`` for each credited sale dated in [start, end) whose goods left, or may have, and
+    that has taken no stock: nobody has answered about it, or somebody said goods went out and no batch is matched."""
     from app.features.crm.models.xero_invoice import XeroInvoice
     from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 
     waiting = [
         (key[0], sale)
         for key, sale in credited_sales(SalesTraceabilityService(db), org_id).items()
-        if sale.asks and sale.sold_on is not None and start <= sale.sold_on < end
+        if not sale.matched and sale.sold > sale.not_sent and sale.sold_on is not None and start <= sale.sold_on < end
     ]
     if not waiting:
         return []

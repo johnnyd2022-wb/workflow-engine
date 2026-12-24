@@ -22,7 +22,7 @@ from tests.uuid_text import visible_uuids
 pytestmark = pytest.mark.e2e
 
 
-def _sale(db, org_id, mapping, number, units, credited, day=None):
+def _sale(db, org_id, mapping, number, units, credited, day=None, description="House gin"):
     invoice = XeroInvoice(
         org_id=org_id,
         xero_invoice_id=f"inv-{uuid4()}",
@@ -49,7 +49,7 @@ def _sale(db, org_id, mapping, number, units, credited, day=None):
                 org_id=org_id,
                 invoice_id=invoice.id,
                 xero_line_item_id="l1",
-                description="House gin",
+                description=description,
                 quantity=Decimal(units),
             ),
             XeroCreditNoteLine(
@@ -62,6 +62,7 @@ def _sale(db, org_id, mapping, number, units, credited, day=None):
             ),
         ]
     )
+    return invoice
 
 
 @pytest.fixture
