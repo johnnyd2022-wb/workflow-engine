@@ -31,6 +31,8 @@
     loadWizardSessionMergeBase,
     migrateProcessFlowSpaStorage,
     shouldMergePersistSpaFormFields,
+    replaceWizardUrl,
+    isOnOwnUrl,
     PROCESS_FLOW_PENDING_NEW_STEP_KEY
   } = window.ProcessModalSession;
   const {
@@ -232,7 +234,7 @@
       try {
         const u = new URL(window.location.href);
         u.searchParams.set('id', data.processId);
-        window.history.replaceState({}, '', u);
+        replaceWizardUrl(u);
       } catch (e) {}
     }
     restoreDocFields(data);
@@ -500,7 +502,7 @@
         // Update URL to include the new process ID
         const newUrl = new URL(window.location);
         newUrl.searchParams.set('id', processId);
-        window.history.replaceState({}, '', newUrl);
+        replaceWizardUrl(newUrl);
       } else {
         // Mark existing process as draft
         await CoreAPI.updateProcess(processId, { is_draft: true });
@@ -2056,7 +2058,7 @@
       if (!processId) throw new Error('Could not create process (missing id)');
       const newUrl = new URL(window.location.href);
       newUrl.searchParams.set('id', processId);
-      window.history.replaceState({}, '', newUrl);
+      replaceWizardUrl(newUrl);
     }
 
     let stepCount = 1;
@@ -2731,11 +2733,10 @@
       syncGuidedNewInputExecutionSegments(row);
     });
   }
-  window.initProcessFlowWizardFromDom = initProcessFlowWizardFromDom;
 
   // Close modal on overlay click or close button — show "Save as draft or discard?" first
   // Use data-create-step-close so the global [data-modal-close] handler (e.g. on flows2) does not run and close the modal before our prompt appears
-  document.addEventListener('DOMContentLoaded', async function() {
+  async function startWizard() {
     if (isProcessFlowSpaPage()) {
       await initProcessFlowWizardFromDom();
     }
@@ -2851,14 +2852,27 @@
     initStep4SegmentControls();
     initGuidedOutputsListModeSegments();
     initGuidedNewInputExecutionSegments();
-  });
+  }
 
-  window.addEventListener('pagehide', function() {
-    if (!isProcessFlowSpaPage()) return;
+  // The visitor moved on while this visit's scripts were still loading: the page isn't ours.
+  if (!document.currentScript.isConnected) return;
+
+  // After a boosted visit DOMContentLoaded is long gone, and this script runs once for the new page.
+  if (window.ProcessFlowPage.swappedIn) startWizard();
+  else document.addEventListener('DOMContentLoaded', startWizard);
+
+  function persistOnPageHide() {
+    if (!isProcessFlowSpaPage() || !isOnOwnUrl()) return;
     if (typeof window.persistSpaWizardState === 'function') {
       try {
         window.persistSpaWizardState();
       } catch (e) {}
     }
+  }
+  window.addEventListener('pagehide', persistOnPageHide);
+
+  window.ProcessFlowPage.onLeave(function() {
+    processFlowWizardInitGeneration += 1; // stops a restore still under way
+    window.removeEventListener('pagehide', persistOnPageHide);
   });
 })();

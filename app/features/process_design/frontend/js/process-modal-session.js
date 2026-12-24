@@ -3,6 +3,19 @@
 
   const PROCESS_FLOW_PENDING_NEW_STEP_KEY = 'processFlowWizardPendingNewStep';
 
+  // The session key this page's own URL gives. Browser Back changes the URL before the page goes.
+  let ownStorageKey = getProcessFlowSpaStorageKey();
+
+  /** Change the wizard's URL in place, keeping the history entry's state: htmx needs it for Back and Forward. */
+  function replaceWizardUrl(url) {
+    window.history.replaceState(window.history.state, '', url);
+    ownStorageKey = getProcessFlowSpaStorageKey();
+  }
+
+  function isOnOwnUrl() {
+    return getProcessFlowSpaStorageKey() === ownStorageKey;
+  }
+
   function getDraftKey() {
     const urlParams = new URLSearchParams(window.location.search);
     const processId = urlParams.get('id');
@@ -49,7 +62,7 @@
     if (id) sessionStorage.removeItem('process-flow-spa-wizard-v1-' + id);
     params.delete('fresh');
     const query = params.toString();
-    window.history.replaceState({}, '', window.location.pathname + (query ? '?' + query : ''));
+    replaceWizardUrl(window.location.pathname + (query ? '?' + query : ''));
   }
 
   function getProcessFlowSpaStorageKey() {
@@ -110,6 +123,8 @@
     getProcessFlowSpaStorageKey,
     clearProcessFlowWizardRecoveryState,
     bindProcessFlowWizardExitCleanup,
-    migrateProcessFlowSpaStorage
+    migrateProcessFlowSpaStorage,
+    replaceWizardUrl,
+    isOnOwnUrl
   });
 })();

@@ -266,7 +266,7 @@ def test_inputs_step_loads_inventory_compact_not_the_full_list(logged_in_page: P
 
 
 def _use_the_outputs_step(page: Page) -> None:
-    """Name, type, add, remove and clear outputs: what every kind of visit must support."""
+    """Name, type, add, remove and clear outputs."""
     outputs = page.locator("#guided-outputs-list > div")
     count = page.locator("#guided-outputs-sticky-count")
     add = page.locator("#add-output-btn")
@@ -324,9 +324,27 @@ def test_outputs_step_works_when_opened_directly(logged_in_page: Page):
     assert errors == []
 
 
+def _follow_link_in_page(page: Page, href: str) -> None:
+    """Click a link the way the app's own pages offer one: htmx swaps the page in, no full load."""
+    page.evaluate("window.__sameDocument = true")
+    page.evaluate(
+        """href => {
+          const link = Object.assign(document.createElement('a'), { href, textContent: 'Go' });
+          document.getElementById('page-content').prepend(link);
+          window.htmx.process(link);
+          link.click();
+        }""",
+        href,
+    )
+
+
+def _assert_no_full_load(page: Page) -> None:
+    assert page.evaluate("window.__sameDocument") is True, "expected an in-page visit, got a full load"
+
+
 def test_outputs_step_works_after_a_boosted_visit(logged_in_page: Page):
     """A boosted visit swaps in the page and runs its scripts in list order, without a full
-    load. A script missing from that list, or listed too late, throws here."""
+    load. The first output is there, and the expiry and ready-date rules work, as on a full load."""
     page = logged_in_page
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -335,21 +353,170 @@ def test_outputs_step_works_after_a_boosted_visit(logged_in_page: Page):
     page.goto("/core/flows")
     page.wait_for_load_state("networkidle")
     assert page.evaluate("typeof window.addGuidedOutput") == "undefined", "the wizard is already loaded here"
+    _follow_link_in_page(page, f"/core/flows/create/outputs?id={pid}")
+    page.wait_for_url("**/core/flows/create/outputs?*")
+    _use_the_outputs_step(page)
+    _check_the_expiry_and_ready_rules(page)
+    _assert_no_full_load(page)
+    assert errors == []
+
+
+# --------------------------------------------------------------------------------------
+# The wizard starts on a boosted visit too, once, and lets go of the page when it is left.
+# --------------------------------------------------------------------------------------
+
+_WORKFLOW_NAME = "#guided-process-workflow-name"
+
+
+def _open_wizard_from_chooser(page: Page) -> None:
     page.evaluate("window.__sameDocument = true")
+    page.get_by_test_id("chooser-scratch").click()
+    _wait_for_overview(page)
+    _assert_no_full_load(page)
+
+
+def _wait_for_overview(page: Page) -> None:
+    page.wait_for_url("**/core/flows/create/process-overview")  # the wizard takes ?fresh=1 off when it starts
+    expect(page.locator(_WORKFLOW_NAME)).to_be_visible()
+
+
+def _saves_when_the_page_goes(page: Page) -> int:
+    """How many times leaving the page would save the wizard: one per listener still attached."""
+    return page.evaluate(
+        """() => {
+          let saves = 0;
+          const real = Storage.prototype.setItem;
+          Storage.prototype.setItem = function (key, value) {
+            if (key.startsWith('process-flow-spa-wizard-')) saves += 1;
+            return real.call(this, key, value);
+          };
+          window.dispatchEvent(new PageTransitionEvent('pagehide'));
+          Storage.prototype.setItem = real;
+          return saves;
+        }"""
+    )
+
+
+def _saved_drafts(page: Page) -> list[str]:
+    return page.evaluate("Object.keys(sessionStorage).filter(k => k.startsWith('process-flow-spa-wizard-'))")
+
+
+@pytest.mark.parametrize("way_in", ["chooser", "template catalogue"])
+def test_workflow_name_is_kept_after_starting_from_a_link(logged_in_page: Page, way_in: str):
+    page = logged_in_page
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    if way_in == "chooser":
+        page.goto("/core/flows/create/start")
+        page.get_by_test_id("chooser-scratch").click()
+    else:
+        page.goto("/core/flows/create/template-catalog")
+        page.get_by_role("link", name="Start from scratch instead").click()
+    page.wait_for_url("**/core/flows/create/process-overview*")
+    page.wait_for_load_state("networkidle")
+
+    page.locator(_WORKFLOW_NAME).fill("Winter gin")
+    page.locator("[data-action=goFromProcessOverviewToStepName]").click()
+    page.wait_for_url("**/core/flows/create/step-name*")
+    page.locator(".flow-wizard-sticky-back").click()
+    page.wait_for_url("**/core/flows/create/process-overview*")
+    expect(page.locator(_WORKFLOW_NAME)).to_have_value("Winter gin")
+    assert errors == []
+
+
+def test_browser_back_and_forward_keep_the_workflow_name(logged_in_page: Page):
+    page = logged_in_page
+    page.goto("/core/flows/create/start")
+    _open_wizard_from_chooser(page)
+    page.locator(_WORKFLOW_NAME).fill("Half-typed gin")
+
+    page.go_back()
+    # htmx answers Back with a reload of the page it lands on; go on once it is listening there again.
+    page.wait_for_function(
+        "performance.getEntriesByType('navigation')[0].type === 'reload' && typeof window.onpopstate === 'function'"
+    )
+    expect(page.get_by_test_id("chooser-scratch")).to_be_visible()
+    page.go_forward()
+    _wait_for_overview(page)
+    expect(page.locator(_WORKFLOW_NAME)).to_have_value("Half-typed gin")
+
+
+def test_repeat_visits_start_the_wizard_once_and_leaving_lets_go(logged_in_page: Page):
+    page = logged_in_page
+    page.goto("/core/flows/create/start")
+    for _visit in range(3):
+        _open_wizard_from_chooser(page)
+        # Leaving by a link in the app drops the draft, so each visit starts empty.
+        expect(page.locator(_WORKFLOW_NAME)).to_have_value("")
+        page.locator(_WORKFLOW_NAME).fill("Abandoned gin")
+        assert _saves_when_the_page_goes(page) == 1
+
+        _follow_link_in_page(page, "/core/processes")
+        page.wait_for_url("**/core/processes")
+        expect(page.locator(_WORKFLOW_NAME)).to_have_count(0)
+        _assert_no_full_load(page)
+        assert page.evaluate("[document.body.dataset.page, document.body.dataset.flowWizardPage]") == [None, None]
+        assert _saves_when_the_page_goes(page) == 0
+        assert _saved_drafts(page) == []
+
+        _follow_link_in_page(page, "/core/flows/create/start")
+        page.wait_for_url("**/core/flows/create/start")
+
+
+def test_moving_between_stages_in_page_starts_each_stage_once(logged_in_page: Page):
+    page = logged_in_page
+    pid, _sid = _create_process_with_step(page, f"E2E Stages {uuid.uuid4().hex[:8]}")
+    page.goto(f"/core/flows/create/evidence-and-prompts?id={pid}")  # a full load first
+    page.wait_for_load_state("networkidle")
+
+    for _visit in range(2):
+        _follow_link_in_page(page, f"/core/flows/create/outputs?id={pid}")
+        page.wait_for_url("**/core/flows/create/outputs?*")
+        expect(page.locator("#guided-outputs-list > div")).to_have_count(1)
+        assert page.evaluate("document.body.dataset.flowWizardPage") == "outputs"
+        page.locator("#add-output-btn").click()
+        expect(page.locator("#guided-outputs-list > div")).to_have_count(2)
+        assert _saves_when_the_page_goes(page) == 1
+        page.locator("#guided-outputs-sticky-clear").click()
+
+        _follow_link_in_page(page, f"/core/flows/create/evidence-and-prompts?id={pid}")
+        page.wait_for_url("**/core/flows/create/evidence-and-prompts?*")
+        required = page.locator('[data-step4-mode-target="evidence"][data-value="required"]')
+        required.click()
+        expect(required).to_have_attribute("aria-pressed", "true")
+        assert _saves_when_the_page_goes(page) == 1
+        _assert_no_full_load(page)
+
+
+def test_a_second_visit_before_the_first_has_loaded_starts_the_wizard_once(logged_in_page: Page):
+    """Two quick visits queue the wizard's scripts twice. Only the visit on screen may start."""
+    page = logged_in_page
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    pid, _sid = _create_process_with_step(page, f"E2E Quick {uuid.uuid4().hex[:8]}")
+    url = f"/core/flows/create/outputs?id={pid}"
+    page.goto("/core/flows")
+    page.wait_for_load_state("networkidle")
+
+    # Swap the second visit in as soon as the first is on the page, before its scripts have run.
     page.evaluate(
         """url => {
-          const link = Object.assign(document.createElement('a'), { href: url, textContent: 'Outputs' });
-          document.getElementById('page-content').prepend(link);
-          window.htmx.process(link);
-          link.click();
+          window.__sameDocument = true;
+          const visit = () => window.htmx.ajax('GET', url, { target: '#page-content', select: '#page-content > *' });
+          window.__visits = 0;
+          document.body.addEventListener('htmx:afterSettle', () => {
+            window.__visits += 1;
+            if (window.__visits === 1) visit();
+          });
+          visit();
         }""",
-        f"/core/flows/create/outputs?id={pid}",
+        url,
     )
-    page.wait_for_url("**/core/flows/create/outputs?*")
-    page.wait_for_function("typeof window.addGuidedOutput === 'function'")
-    assert page.evaluate("window.__sameDocument") is True, "expected an in-page visit, got a full load"
-    # The wizard starts itself only on a full load, which is how its own links move between
-    # steps. So the first output isn't added here; Clear starts the list with an empty one.
-    page.locator("#guided-outputs-sticky-clear").click()
-    _use_the_outputs_step(page)
+    page.wait_for_function("window.__visits >= 2")
+    page.wait_for_load_state("networkidle")
+    _assert_no_full_load(page)
+    expect(page.locator("#guided-outputs-list > div")).to_have_count(1)
+    page.locator("#add-output-btn").click()
+    expect(page.locator("#guided-outputs-list > div")).to_have_count(2)
+    assert _saves_when_the_page_goes(page) == 1
     assert errors == []
