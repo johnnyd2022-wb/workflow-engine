@@ -529,7 +529,7 @@
   function breakdownPiece(d) {
     if (!(d.lines || []).length && !(d.adjustments || []).length) return null;
     var det = el('details', { className: 'customs-breakdown' });
-    var count = (d.lines || []).reduce(function (n, l) { return n + l.removals.length; }, 0);
+    var count = (d.lines || []).reduce(function (n, l) { return n + l.removals.length; }, 0) + (d.adjustments || []).filter(lateInTotal).length;
     det.append(el('summary', { text: 'Where these figures come from · ' + U.plural(count, 'removal') }));
     var kinds = { sale: 'Sold', moved_out: 'Moved out', contract_dispatch: 'Contract dispatch' };
     (d.lines || []).forEach(function (l) {

@@ -32,7 +32,10 @@ Periods are monthly, six-monthly or twelve-monthly.
 
 ## How the records relate
 
-- A **lodged** period is a stored snapshot. A removal recorded afterwards, such as a late invoice, is carried into the next open period as an adjustment naming the period it belongs to.
+- A **lodged** period is a stored snapshot. A removal recorded afterwards, such as a late invoice, is owed on the next entry lodged: an adjustment naming the period it belongs to, with its own entry line (marked `late`) and its duty in the totals, at the rate on the day it left. Every unlodged later draft shows it; the first one lodged carries it, and no other entry does.
+- A person can leave a late sale out with a reason, because its duty was paid another way. It is then listed under `left_out`, counts as declared, and can be put back.
+- Entries lodged before late sales were added to totals only listed them (no `duty` on the adjustment). Those are owed on the next entry.
+- A sale that is smaller now than its entry declared is listed under `returns` as a possible credit, never deducted.
 - With several sites, each CCA licence has its own entry, chosen with `cca`.
 - A product a person has marked **Not alcohol** (a gift box, a tonic) owes nothing and doesn't stop an entry. Its removals are listed under `not_alcohol`. If the mark is undone after an entry was lodged without them, the next entry carries them as adjustments.
 - Lines with missing product setup appear as `problems`, and the entry is marked incomplete.
