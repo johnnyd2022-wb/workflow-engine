@@ -1,7 +1,8 @@
 """Audited endpoint inventory for the staff site scope foundation.
 
 Every handler remains blocked for selected staff pending its subject/projection audit, except the "scoped" ones:
-those were reviewed, and answer only for the person's own sites (tests/test_staff_site_roles.py names them all).
+those were reviewed, and answer only for the person's own sites or their own sign-in, never another person's
+(tests/test_staff_site_roles.py names them all).
 New endpoints and methods default to deny; the coverage test requires explicit review.
 Public/session-exit handlers are exempt in middleware, independently of this inventory.
 """
@@ -33,13 +34,13 @@ ENDPOINT_COVERAGE = {
     ("billing.set_contact", "PUT"): "blocked",
     ("billing.static", "GET"): "blocked",
     ("auth.cancel_2fa", "POST"): "blocked",
-    ("auth.change_password", "POST"): "blocked",
+    ("auth.change_password", "POST"): "scoped",
     ("auth.check_password_policy", "POST"): "blocked",
-    ("auth.disable_2fa", "POST"): "blocked",
-    ("auth.enable_2fa", "POST"): "blocked",
-    ("auth.enroll_2fa", "POST"): "blocked",
+    ("auth.disable_2fa", "POST"): "scoped",
+    ("auth.enable_2fa", "POST"): "scoped",
+    ("auth.enroll_2fa", "POST"): "scoped",
     ("auth.get_current_user", "GET"): "scoped",
-    ("auth.get_csrf_token", "GET"): "blocked",
+    ("auth.get_csrf_token", "GET"): "scoped",
     ("auth.login", "POST"): "blocked",
     ("auth.logout", "POST"): "blocked",
     ("auth.manage_session_timeout", "GET"): "blocked",
@@ -237,7 +238,7 @@ ENDPOINT_COVERAGE = {
     ("core.serve_core_img", "GET"): "blocked",
     ("core.serve_core_inventory_static", "GET"): "blocked",
     ("core.serve_core_js", "GET"): "blocked",
-    ("core.settings", "GET"): "blocked",
+    ("core.settings", "GET"): "scoped",
     ("core.sourcemap", "GET"): "blocked",
     ("core.sourcemap_objects", "GET"): "blocked",
     ("core.sourcemap_trace", "POST"): "blocked",
@@ -631,12 +632,12 @@ ENDPOINT_COVERAGE = {
     ("passkey_login.passwordless_options", "POST"): "blocked",
     ("passkey_login.passwordless_verify", "POST"): "blocked",
     ("passkey_login.static", "GET"): "blocked",
-    ("passkeys.confirm_identity", "POST"): "blocked",
-    ("passkeys.list_passkeys", "GET"): "blocked",
-    ("passkeys.register_passkey", "POST"): "blocked",
-    ("passkeys.registration_options", "POST"): "blocked",
-    ("passkeys.remove_passkey", "DELETE"): "blocked",
-    ("passkeys.rename_passkey", "PATCH"): "blocked",
+    ("passkeys.confirm_identity", "POST"): "scoped",
+    ("passkeys.list_passkeys", "GET"): "scoped",
+    ("passkeys.register_passkey", "POST"): "scoped",
+    ("passkeys.registration_options", "POST"): "scoped",
+    ("passkeys.remove_passkey", "DELETE"): "scoped",
+    ("passkeys.rename_passkey", "PATCH"): "scoped",
     ("google_auth.challenge", "GET"): "blocked",
     ("google_auth.invite", "POST"): "blocked",
     ("google_auth.link", "POST"): "blocked",

@@ -37,7 +37,8 @@ requires an explicit audit entry. Being listed as blocked is not an operational 
 
 ## First step built: looking at the stock at their own sites
 
-With the gate switched on, a selected-site role can do one thing: see the stock at its sites. The gate
+With the gate switched on, a selected-site role can see the stock at its sites, and look after its own sign-in
+(next section). The gate
 is still off, so nobody can be given such a role yet; Johnny decides when.
 
 | Endpoint | What it answers |
@@ -49,9 +50,28 @@ is still off, so nobody can be given such a role yet; Johnny decides when.
 | `serve_ui_shared` | The app's own scripts and styles, no organisation's data. |
 
 `permissions_for` narrows such a person to `SELECTED_PERMISSIONS` (`inventory.view`), whatever else the role
-grants, so every page hides what they can't use. Opening any other page goes to the Inventory page; every other
-request answers 403. `tests/test_staff_site_roles.py` names every open endpoint, so opening one more is a reviewed
-change. They have no Settings page yet, so they can't change their own password or two-factor sign-in there.
+grants, so every page hides what they can't use. Opening any other page goes to the Inventory page, or to their account
+page if the role can't see stock; every other request answers 403. `tests/test_staff_site_roles.py` names every open endpoint, so opening one more is a reviewed
+change.
+
+## Second step built: their own sign-in
+
+`/core/settings` (`core.settings`) opens for them with their password, two-factor, passkeys and a sign-out button.
+The profile, session length, appearance, Google link and every business section are left out of the page, and the
+requests behind them stay blocked. Nothing opened takes a person or a site: each acts on the signed-in person, and
+someone else's passkey id is a 404.
+
+| Endpoint | What it does |
+| --- | --- |
+| `auth.change_password` | Their own password, with the current one. |
+| `auth.enroll_2fa`, `auth.enable_2fa`, `auth.disable_2fa` | Their own authenticator app. |
+| `passkeys.*` | Their own passkeys, and confirming it's them first. |
+| `auth.get_csrf_token` | A fresh token for the open page. Changing the password starts a new session, so the page needs one. |
+
+Signing out was already open. The two-factor gate (`two_factor_policy.py`) runs first and sends anyone who must set
+up two-factor to this page, so the page has to open for them; until they finish, the gate refuses the rest. Today it
+asks only administrators, who can't be limited to some sites. `tests/test_staff_site_account.py` turns it on for
+everyone to prove the two work together. A role left with no sites is refused everything but signing out.
 
 ## Next activation audit
 
