@@ -68,7 +68,7 @@ def test_the_task_board_knows_today_and_saves_the_day_you_pick(morning, db):
 
     day = page.locator(".core-tasks__cal-day.today")
     expect(day.locator(".dom")).to_have_text("1")
-    day.press("Enter")  # by keyboard: a mouse click never selects a day (BUG-TASKS-CALENDAR-MOUSE-CLICK)
+    day.click()
     expect(card).to_have_count(1)
     expect(card).to_contain_text("Order bottles")
     page.get_by_role("button", name="New task").click()
