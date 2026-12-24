@@ -17,10 +17,13 @@ from app.core.db.models.site import Site
 from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.core.security.tenant_scope import unscoped
 from app.features.compliant.modules.nz_alcohol import excise
+from app.features.crm.models.credited_sale_answer import CreditedSaleAnswer
 from app.features.crm.models.product_mapping import ProductMapping
 from app.features.crm.models.sales_channel_site import SalesChannelSite
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from app.features.crm.models.sales_traceability_config import SalesTraceabilityConfig
+from app.features.crm.models.xero_credit_note import XeroCreditNote
+from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
 from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
@@ -181,6 +184,38 @@ def test_a_changed_sale_stays_at_the_site_it_shipped_from_and_asks_when_that_run
     assert shop.left() == (10, 1), "it keeps what it has until somebody says"
     (waiting,) = shop.waiting()
     assert waiting["reason"] == "choose_site" and [s["available"] for s in waiting["sites"]] == ["10", "10"]
+
+
+def test_a_credited_sale_is_asked_whether_it_went_out_first_then_from_where(shop):
+    ref = shop.sell()
+    note = XeroCreditNote(
+        org_id=shop.org_id, xero_credit_note_id=f"cn-{ref}", xero_tenant_id="t", status="AUTHORISED",
+        date=date(2026, 9, 2), total=Decimal(1), allocated_invoice_ids=[ref],
+    )  # fmt: skip
+    shop.db.add(note)
+    shop.db.flush()
+    mapping = shop.db.query(ProductMapping).filter_by(org_id=shop.org_id).one()
+    shop.db.add(
+        XeroCreditNoteLine(
+            org_id=shop.org_id, credit_note_id=note.id, line_key="c1", quantity=Decimal(1), units_per_line=1,
+            product_mapping_id=mapping.id,
+        )
+    )  # fmt: skip
+    shop.db.commit()
+    try:
+        assert _match(shop) == {"credited_unanswered": 1}
+        assert _answer(shop.admin, ref, shop.bond).status_code == 400
+        body = {"invoice_id": ref, "line_key": f"{ref}-1", "went_out": False}
+        said = shop.admin.post("/api/crm/matching/credited", json=body)
+        assert said.get_json()["summary"] == {"site_to_choose": 1}
+        assert _answer(shop.admin, ref, shop.bond).status_code == 200
+        shop.db.expire_all()
+        assert shop.left() == (10, 7), "three of the four went out"
+    finally:
+        shop.db.rollback()
+        for model in (CreditedSaleAnswer, XeroCreditNoteLine, XeroCreditNote):
+            shop.db.query(model).filter_by(org_id=shop.org_id).delete()
+        shop.db.commit()
 
 
 def test_a_void_puts_the_stock_back_where_it_came_from(shop):
