@@ -597,7 +597,9 @@ class SalesTraceabilityService:
             self.db.flush()
         return len({(a.xero_invoice_id, a.xero_line_key) for a in due})
 
-    def _line_and_match(self, org_id: UUID, invoice_id: str, line_key: str):
+    def _line_and_match(self, org_id: UUID, invoice_id: str, line_key: str, *, at_outing: bool = False):
+        """The sale line, its mapping, and the stock units it takes at which pack size. ``at_outing``: its bottles
+        left with a tasting or event, so a credit can't mean they never went out."""
         # populate_existing: a second read after locking must see an edit committed meanwhile.
         invoice = (
             self.db.query(XeroInvoice)
@@ -640,7 +642,7 @@ class SalesTraceabilityService:
             raise ValueError("This line has no quantity")
         existing = self._line_allocations(org_id, invoice_id, line_key)
         same = self._same_sale(existing, match)
-        sale = self._credited_sales(org_id).get((invoice_id, line_key))
+        sale = None if at_outing else self._credited_sales(org_id).get((invoice_id, line_key))
         if sale is not None and sale.asks and not existing:
             raise ValueError("Part or all of this sale was credited. Say whether the goods went out first")
         needed, size = _line_units(

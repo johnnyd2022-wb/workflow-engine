@@ -197,6 +197,16 @@ function crmMatching() {
       return left > 0 ? `Only ${left} went out` : 'None went out';
     },
 
+    changeLabel(line) {
+      const other = Number(line.not_sent) ? this.wentOutLabel(line) : this.stayedLabel(line);
+      return 'Change to ' + other.toLowerCase();
+    },
+
+    // Answered sales leave nothing to do, so they don't stop the page saying all caught up.
+    get hasOpen() {
+      return this.filter === 'answered' || this.rows.some(row => row.group !== 'answered');
+    },
+
     detail(line) {
       if (this.asksCredit(line)) return `${line.credited} of ${line.quantity} credited before any stock was taken. Only what went out comes off stock.`;
       if (line.group === 'answered') return `${line.credited} of ${line.quantity} credited.`;
@@ -250,6 +260,10 @@ function crmMatching() {
         if (s.insufficient_stock) return `Saved. ${name} is waiting for stock.`;
         return `Saved the answer for ${name}.`;
       });
+    },
+
+    changeCredit(line) {
+      return this.answerCredit(line, Number(line.not_sent) > 0);
     },
 
     async openPicker(line, button) {

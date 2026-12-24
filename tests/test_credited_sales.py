@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 
 from app.core.db.models.inventory_item import InventoryItem
+from app.core.db.models.organisation import Organisation
 from app.features.crm.models.credited_sale_answer import CreditedSaleAnswer
 from app.features.crm.models.product_mapping import ProductMapping
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
@@ -240,3 +241,25 @@ def test_another_businesss_sale_cannot_be_answered(shop, waiting):
             uuid4(), invoice.xero_invoice_id, line.xero_line_item_id, went_out=True, user_id=None
         )
     assert _left(shop) == 500
+
+
+@pytest.mark.parametrize(("went_out", "needed"), [(None, 60), (True, 100), (False, 60)])
+def test_the_planner_makes_what_the_customer_is_still_owed(shop, went_out, needed):
+    """100 sold with none made yet, 40 credited: 60 to make, unless somebody says all 100 went out."""
+    db, org = shop["db"], shop["org"]
+    db.get(Organisation, org.id).go_live_date = date(2026, 7, 1)
+    invoice, line = shop["invoice"](SOLD, 100)
+    _credit(shop, invoice, 40)
+    if went_out is not None:
+        assert _answer(shop, invoice, line, went_out).status_code == 200
+    (row,) = SalesTraceabilityService(db).sales_without_stock(org.id, since=date(2026, 7, 1))
+    assert row["units"] == needed
+
+
+def test_a_credited_sale_can_still_be_linked_to_the_event_it_sold_at(shop, waiting):
+    """Its bottles left with the event, whatever was credited since: the link takes the whole line, unasked."""
+    invoice, line, _note = waiting(100)
+    service, where = SalesTraceabilityService(shop["db"]), (invoice.xero_invoice_id, line.xero_line_item_id)
+    assert service._line_and_match(shop["org"].id, *where, at_outing=True)[3] == 100
+    with pytest.raises(ValueError, match="went out"):
+        service._line_and_match(shop["org"].id, *where)

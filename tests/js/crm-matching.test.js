@@ -112,3 +112,20 @@ test('batch availability identifies the units that reassignment releases', () =>
   assert.equal(ui.availableLabel({ ...batch, available_from_sale: '2' }), '4 each (2 from this sale)');
   assert.equal(ui.availableLabel({ ...batch, available_from_sale: '0' }), '4 each');
 });
+
+test('a credited sale asks what went out, and its answer stays off the main list', async () => {
+  const writes = [];
+  const ui = page(async (url, options) => {
+    if (options) writes.push([url, options.body]);
+    return { summary: { never_sent: 1 } };
+  });
+  const credited = { ...sale, quantity: '100', credited: '40', reason: 'credited' };
+  ui.rows = ui.feed({ unmatched: [credited], answered_credits: [{ ...credited, reason: undefined, line_key: 'two', not_sent: '40' }] });
+  assert.deepEqual(Array.from(ui.subset('all'), (row) => row.group), ['fix']);
+  const [line] = ui.subset('fix');
+  assert.deepEqual([ui.stayedLabel(line), ui.wentOutLabel(line)], ['Only 60 went out', 'All 100 went out']);
+  assert.equal(ui.stayedLabel({ quantity: '1', credited: '1' }), 'None went out');
+  assert.equal(ui.statusLabel(ui.subset('answered')[0]), 'Only 60 went out');
+  await ui.answerCredit(line, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(writes)), [['/matching/credited', { invoice_id: 'invoice', line_key: 'one', went_out: false }]]);
+});
