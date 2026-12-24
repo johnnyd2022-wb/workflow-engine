@@ -44,10 +44,10 @@
     var output = root.querySelector('[data-cca-period-results]');
     var select = form.elements.licence_id;
     var today = new Date();
-    var start = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
-    var end = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 1));
-    form.elements.start.value = start.toISOString().slice(0, 10);
-    form.elements.end.value = end.toISOString().slice(0, 10);
+    var start = new Date(today.getFullYear(), today.getMonth(), 1);
+    var end = new Date(today.getFullYear(), today.getMonth() + 1, 1);
+    form.elements.start.value = window.localIsoDate(start);
+    form.elements.end.value = window.localIsoDate(end);
     try {
       var premises = await getJson('/api/compliant/nz-alcohol/premises');
       (premises.licences || []).filter(function (licence) { return licence.kind === 'lma' || licence.kind === 'oss'; })

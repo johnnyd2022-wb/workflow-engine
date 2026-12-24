@@ -587,7 +587,7 @@
       historyOpen.addEventListener('click', function () {
         hError.hidden = true;
         var today = new Date();
-        var iso = function (d) { return d.toISOString().slice(0, 10); };
+        var iso = window.localIsoDate;
         var from = new Date(today.getFullYear(), today.getMonth() - 3, 1);
         hForm.elements.from.value = hForm.elements.from.value || iso(from);
         hForm.elements.to.value = hForm.elements.to.value || iso(today);

@@ -149,7 +149,7 @@
     function render(status) {
       state.status = status;
       var date = $('[data-gl-date]');
-      date.value = status.go_live_date || new Date().toISOString().slice(0, 10);
+      date.value = status.go_live_date || window.localIsoDate();
       root.querySelector('[data-gl-step="date"]').classList.toggle('gl-step--done', !!status.go_live_date);
       var wf = status.workflow_count || 0;
       $('[data-gl-workflow-summary]').textContent = wf

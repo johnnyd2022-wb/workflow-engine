@@ -9,6 +9,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const { localIsoDate } = require('./local-date.js');
 
 const DIR = path.join(__dirname, '..', '..', 'app', 'features', 'crm', 'frontend', 'js');
 const load = (name) => fs.readFileSync(path.join(DIR, name), 'utf8');
@@ -31,7 +32,7 @@ function sheet({ invoice = INVOICE, credits = [], credit = null, settings = { gs
   class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail; } }
   const context = vm.createContext({
     CRMAPI: api, CustomEvent, Intl, setTimeout, clearTimeout, crypto: require('node:crypto').webcrypto,
-    window: { dispatchEvent() {}, confirm: () => true }, document: { activeElement: null },
+    window: { dispatchEvent() {}, confirm: () => true, localIsoDate }, document: { activeElement: null },
   });
   vm.runInContext(load('invoice-sheet.js') + '\n' + load('credit-note-sheet.js'), context);
   const s = context.crmCreditNoteSheet();

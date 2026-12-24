@@ -297,7 +297,7 @@ function crmOverview() {
       const [y, m] = month.split('-').map((x) => Number(x));
       if (!y || !m) return '';
       const d = new Date(y, m, 0);
-      return d.toISOString().slice(0, 10);
+      return window.localIsoDate(d);
     },
 
     openDateRangeModal() {

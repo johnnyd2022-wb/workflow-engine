@@ -17,10 +17,7 @@
     return node;
   }
 
-  function todayIso() {
-    var d = new Date();
-    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-  }
+  function todayIso() { return window.localIsoDate(); }
   function day(iso) { return new Date(iso + 'T00:00:00'); }
   function fmt(iso) { return iso ? day(iso).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' }) : ''; }
   function daysFrom(iso) { return Math.round((day(iso) - day(todayIso())) / DAY); }

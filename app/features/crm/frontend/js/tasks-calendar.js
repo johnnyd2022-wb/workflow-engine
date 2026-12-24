@@ -18,11 +18,7 @@ function crmTasks() {
     ];
   }
 
-  // A local calendar date as YYYY-MM-DD. toISOString() gives the UTC date, which in New Zealand
-  // is the day before until 1pm, so due dates landed on the wrong day.
-  function localIso(d) {
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  }
+  function localIso(d) { return window.localIsoDate(d); }
 
   function parseIso(iso) {
     const d = new Date(`${iso}T00:00:00`);

@@ -244,10 +244,7 @@
     return dialog;
   }
 
-  function todayIso() {
-    var d = new Date();
-    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-  }
+  function todayIso() { return window.localIsoDate(); }
 
   function renderTrace(root, trace) {
     var body = root.querySelector('[data-trace-body]');

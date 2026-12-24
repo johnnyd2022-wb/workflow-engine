@@ -9,6 +9,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const { localIsoDate } = require('./local-date.js');
 
 const DIR = path.join(__dirname, '..', '..', 'app', 'features', 'crm', 'frontend', 'js');
 const load = (name) => fs.readFileSync(path.join(DIR, name), 'utf8');
@@ -19,6 +20,7 @@ function sandbox(api = {}) {
     location: { search: '', assign: (url) => events.push(['go', url]) },
     dispatchEvent: (e) => events.push([e.type, e.detail]),
     confirm: () => true,
+    localIsoDate,
   };
   class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail; } }
   const context = vm.createContext({

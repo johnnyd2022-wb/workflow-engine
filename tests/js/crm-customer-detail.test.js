@@ -15,6 +15,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const { localIsoDate } = require('./local-date.js');
 
 const SRC = fs.readFileSync(
   path.join(__dirname, '..', '..', 'app', 'features', 'crm', 'frontend', 'js', 'customer-detail.js'),
@@ -26,7 +27,7 @@ const TEMPLATE = fs.readFileSync(
 );
 
 function makePage() {
-  const context = vm.createContext({ CRMAPI: {}, document: { getElementById: () => null }, window: {}, console });
+  const context = vm.createContext({ CRMAPI: {}, document: { getElementById: () => null }, window: { localIsoDate }, console });
   vm.runInContext(SRC, context);
   const page = context.crmCustomerDetail('contact-1');
   page.$nextTick = (fn) => fn && fn();
@@ -68,7 +69,7 @@ test('Invoices tab fetches paginated history instead of stopping at five recent 
       calls.push(params);
       return { invoices: params.page === 1 ? invoices : [{ id: 'invoice-26' }], page: params.page, total: 26 };
     },
-  }, document: { getElementById: () => null }, window: {}, console });
+  }, document: { getElementById: () => null }, window: { localIsoDate }, console });
   vm.runInContext(SRC, context);
   const detail = context.crmCustomerDetail('contact-1');
   detail.$nextTick = (fn) => fn && fn();
@@ -105,7 +106,7 @@ function makeInvoicePage({ fail = [], alert = null } = {}) {
     },
     crypto: { randomUUID: () => `uuid-${++uuids}` },
     document: { getElementById: () => null, querySelector: () => null },
-    window: { dispatchEvent: () => {} },
+    window: { dispatchEvent: () => {}, localIsoDate },
     CustomEvent: class { constructor(name) { this.type = name; } },
     alert: alert || ((message) => { throw new Error(`unexpected alert: ${message}`); }),
     console,
