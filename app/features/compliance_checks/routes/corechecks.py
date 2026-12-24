@@ -284,8 +284,9 @@ def register_routes(bp):
         immediately by any inventory/execution/process mutation and recomputed once,
         lazily, on the next request. See app/features/compliance_checks/system_findings_cache.py.
         """
+        from app.features.activity_log.services.event_visibility import current_viewer
         from app.features.compliance_checks.system_findings_cache import get_or_compute
 
         org_id = UUID(g.org_id)
-        payload = get_or_compute(org_id, db_session())
+        payload = get_or_compute(org_id, db_session(), current_viewer())
         return jsonify(payload), 200

@@ -70,6 +70,28 @@ An optional `milestone` is shown under the module score. It must have a nonempty
 `label`, an ISO calendar `date` or null, and a boolean `overdue`. Invalid milestones are
 omitted without losing the rest of the summary. Core does not calculate module deadlines.
 
+## Details not everyone may read
+
+Everyone who can sign in to a workspace gets the same findings, whatever their role. When an entry in
+`system_alerts` or `details` names something only some people may read (an invoice, a customer), add:
+
+```python
+"restricted": {
+    "needs": "sales",  # an answer from event_visibility.Viewer: sales, production or inventory
+    "show": {          # sent in place of the whole entry to anyone without it
+        "id": "sales-unmatched:no_stock",
+        "title": "2 sales need a batch match",
+        "description": "Reason: no_stock. Someone with sales access can match or correct them.",
+        "area": "Sales",
+    },
+}
+```
+
+`show` still says that something needs doing. Leave out the names, any ID that identifies the record, and
+an `href` to a page the person can't open. Entries with the same `show` are listed once. Core applies the
+marker per request, after the shared cache, and never sends it (`finding_visibility.py`). The check's
+`message` and `category` go to everyone, so keep names out of them.
+
 ## Rules
 
 - `id` is required, stable for the underlying action, and unique within the module check.
