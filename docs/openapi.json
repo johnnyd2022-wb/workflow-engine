@@ -483,6 +483,13 @@
               "null"
             ]
           },
+          "sites_to_choose": {
+            "description": "On a draft, the lines whose stock is held at more than one site, so approving asks which site each ships from (send the answers as `ship_from`). Empty for a business with one site. Left out of invoice lists.",
+            "items": {
+              "$ref": "#/components/schemas/SiteQuestion"
+            },
+            "type": "array"
+          },
           "source": {
             "enum": [
               "xero",
@@ -2924,6 +2931,64 @@
           "step_count",
           "active_executions",
           "completed_executions"
+        ],
+        "type": "object"
+      },
+      "SiteQuestion": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "line_key": {
+            "type": "string"
+          },
+          "sites": {
+            "items": {
+              "properties": {
+                "available": {
+                  "type": "string"
+                },
+                "enough": {
+                  "description": "Has all the units the line needs.",
+                  "type": "boolean"
+                },
+                "id": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "available",
+                "enough"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "suggested_site_id": {
+            "description": "A site with enough; null when only several together have it.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "units": {
+            "description": "Stock units the line takes.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "line_key",
+          "description",
+          "units",
+          "sites",
+          "suggested_site_id"
         ],
         "type": "object"
       },
@@ -25177,6 +25242,14 @@
             "application/json": {
               "schema": {
                 "properties": {
+                  "ship_from": {
+                    "additionalProperties": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "description": "The site each line ships from, by `line_key` (see the draft's `sites_to_choose`). A line left out that still has to ask takes no stock yet: it waits on Batch matching.",
+                    "type": "object"
+                  },
                   "shown": {
                     "additionalProperties": false,
                     "properties": {
@@ -25982,6 +26055,61 @@
           "mcp": false,
           "permission": "sales.record",
           "schema_status": "skeleton"
+        }
+      }
+    },
+    "/api/crm/matching/sites": {
+      "post": {
+        "description": "A sale whose product is in stock at more than one site waits on Batch matching (reason `choose_site`) until somebody says which site it ships from. This takes each line's stock from the site given, for all the lines or none of them. Moves stock, so it also needs `inventory.adjust`.",
+        "operationId": "crm_crm_api_confirm_matching_sites",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "summary": {
+                      "$ref": "#/components/schemas/MatchingSummary"
+                    }
+                  },
+                  "required": [
+                    "summary"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "What stock matching did with the lines."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Say which site a waiting sale ships from",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.record",
+          "schema_status": "documented"
         }
       }
     },

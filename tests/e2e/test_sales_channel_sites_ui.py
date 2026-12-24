@@ -87,7 +87,7 @@ def test_link_an_option_to_a_site_and_back(xero, sales_page, client, db, org, si
     _sell(db, org, ("o-door", "Cellar door"), ("o-trade", "Trade"))
     section = _open(sales_page)
     choice = section.get_by_label("Channel: Cellar door")
-    expect(choice.locator("option:checked")).to_have_text("Distillery (main site)")
+    expect(choice.locator("option:checked")).to_have_text("Ask when several sites have stock")
     expect(section.get_by_role("button", name="Save")).to_be_disabled()
 
     choice.select_option(label="Cellar door")
@@ -100,6 +100,15 @@ def test_link_an_option_to_a_site_and_back(xero, sales_page, client, db, org, si
     choice = section.get_by_label("Channel: Cellar door")
     expect(choice.locator("option:checked")).to_have_text("Cellar door")
     choice.select_option(label="Distillery (main site)")
+    section.get_by_role("button", name="Save").click()
+    expect(section.get_by_role("status")).to_have_text("Saved.")
+    main = next(s["id"] for s in client.get("/api/crm/channel-sites").get_json()["sites"] if s["is_default"])
+    linked = {c["option_id"]: c["site_id"] for c in client.get("/api/crm/channel-sites").get_json()["channels"]}
+    assert linked == {"o-door": main, "o-trade": None}, "always the main site is not the same as asking"
+
+    choice = _open(sales_page).get_by_label("Channel: Cellar door")
+    expect(choice.locator("option:checked")).to_have_text("Distillery (main site)")
+    choice.select_option(label="Ask when several sites have stock")
     section.get_by_role("button", name="Save").click()
     expect(section.get_by_role("status")).to_have_text("Saved.")
     assert all(c["site_id"] is None for c in client.get("/api/crm/channel-sites").get_json()["channels"])
@@ -154,7 +163,7 @@ def test_batch_matching_says_which_site_is_short_and_links_an_unclear_one(
     xero, sales_page, db, org, sites, width, height
 ):
     with unscoped():
-        for site, held in ((sites["Cellar door"], "1"), (sites["Bond store"], "50")):
+        for site, held in ((sites["Cellar door"], "1"), (sites["Bond store"], "2")):
             InventoryItemFactory(
                 org_id=org.id,
                 name="Gin",

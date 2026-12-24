@@ -171,7 +171,7 @@ def test_barcode_add_cannot_put_stock_in_the_wrong_site(released, db):
         assert remote.quantity == 12
 
 
-def test_xero_default_shipping_and_explicit_manual_rematch(released, db):
+def test_xero_sale_asks_which_site_then_an_explicit_manual_rematch(released, db):
     from app.features.crm.models.product_mapping import ProductMapping
     from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
     from app.features.crm.models.xero_invoice import XeroInvoice
@@ -197,7 +197,9 @@ def test_xero_default_shipping_and_explicit_manual_rematch(released, db):
             invoice_id = "sites-sale-" + str(uuid4())
             _add_sale(db, org.id, invoice_id=invoice_id, description="Gin", quantity="2")
             service = SalesTraceabilityService(db)
-            assert service.reconcile_org(org.id)["allocated"] == 1
+            assert service.reconcile_org(org.id) == {"site_to_choose": 1}
+            assert local.quantity == 10 and remote.quantity == 20
+            service.confirm_sites(org.id, invoice_id, {invoice_id + "-line-1": local.site_id})
             db.commit()
 
             assert local.quantity == 8 and remote.quantity == 20
@@ -214,7 +216,7 @@ def test_xero_default_shipping_and_explicit_manual_rematch(released, db):
             assert [row["inventory_item_id"] for row in candidates.get_json()["batches"]] == [str(remote.id)]
             picks = [{"inventory_item_id": str(remote.id), "quantity": "2"}]
             with pytest.raises(ValueError, match="shipping site"):
-                service.assign_line(org.id, invoice_id, invoice_id + "-line-1", picks)
+                service.assign_line(org.id, invoice_id, invoice_id + "-line-1", picks, site_id=local.site_id)
             db.rollback()
             response = admin.post(
                 "/api/crm/matching/assign",

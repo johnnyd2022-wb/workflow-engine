@@ -13,24 +13,22 @@ function crmChannelSites() {
       return this.load();
     },
 
-    get mainSite() {
-      const name = this.sites.find((site) => site.is_default)?.name;
-      return !name || name === 'Main site' ? 'Main site' : `${name} (main site)`;
+    siteName(site) {
+      if (!site.is_active) return `${site.name} (not in use)`;
+      return site.is_default && site.name !== 'Main site' ? `${site.name} (main site)` : site.name;
     },
 
     show(data) {
-      const main = data.sites.find((site) => site.is_default)?.id;
       this.sites = data.sites;
-      // The main site is the choice with no link, so it is listed once.
       this.channels = data.channels.map((channel) => {
-        const choice = channel.site_id && channel.site_id !== main ? channel.site_id : '';
+        const choice = channel.site_id || ''; // no link: biz-e asks when several sites have stock
         return { ...channel, choice, saved: choice };
       });
     },
 
     // A site no longer in use stays listed only where it is still linked.
     choices(channel) {
-      return this.sites.filter((site) => !site.is_default && (site.is_active || site.id === channel.saved));
+      return this.sites.filter((site) => site.is_active || site.id === channel.saved);
     },
 
     changed() {

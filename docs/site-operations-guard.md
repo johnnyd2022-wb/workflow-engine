@@ -12,8 +12,9 @@ activate cross-site transfers, licence coverage, channel mapping or site-restric
 - Produced inventory inherits its producing execution's site. New same-org, active
   site tags are validated; existing physical site tags remain immutable.
 - FIFO and manual lot consumption take optional `site_id` (shipping site). With
-  multiple sites on, omission uses the default site. Automatic Xero allocation and
-  manual candidate lists therefore use the default until channel mapping is delivered.
+  multiple sites on, omission uses the default site. A sale
+  settles its own site first (one site has the stock, a linked channel, or a person says):
+  see `app/features/crm/services/ship_from.py`.
   Existing sale reversals restore their original recorded lot.
 - Stock, location and execution creation routes pass validated site IDs to their
   repositories. Barcode additions cannot add to a different site's barcode lot.

@@ -124,6 +124,7 @@ function invoiceStockNote(summary, productsOff = []) {
   if (s.unmapped) parts.push(`${lines(s.unmapped)} took no stock, because ${s.unmapped === 1 ? "it isn't" : "they aren't"} matched to a product`);
   if (s.needs_product) parts.push(`${lines(s.needs_product)} need a product chosen`);
   if (s.insufficient_stock) parts.push(`${lines(s.insufficient_stock)} ${s.insufficient_stock === 1 ? 'is' : 'are'} waiting for stock`);
+  if (s.site_to_choose) parts.push(`${lines(s.site_to_choose)} ${s.site_to_choose === 1 ? 'is' : 'are'} waiting for you to choose a site`);
   if (s.awaiting_assignment) parts.push(`${lines(s.awaiting_assignment)} ${s.awaiting_assignment === 1 ? 'is' : 'are'} waiting for you to choose a batch`);
   if (s.credited_unanswered) parts.push(`${lines(s.credited_unanswered)} ${s.credited_unanswered === 1 ? 'was' : 'were'} credited, so Batch matching asks whether the goods went out`);
   if (s.deferred || s.returned_needs_review || s.fractional_quantity || s.invalid_quantity || s.size_unknown) parts.push('some stock needs checking');
@@ -153,6 +154,7 @@ function crmInvoiceSheet() {
     creditsError: '',
     confirming: '',        // '', 'approve', 'mark-paid', 'void' or 'delete'
     paidOn: '',
+    shipFrom: {},          // the site each line in the draft's sites_to_choose ships from
     destination: {},
     where: '',             // where a new invoice goes: 'bize', 'xero', or '' until it's chosen
     linkMessage: '',
@@ -390,6 +392,8 @@ function crmInvoiceSheet() {
           return;
         }
       }
+      this.shipFrom = Object.fromEntries((this.invoice.sites_to_choose || [])
+        .filter((line) => line.suggested_site_id).map((line) => [line.line_key, line.suggested_site_id]));
       this.confirming = action;
     },
 
@@ -418,6 +422,15 @@ function crmInvoiceSheet() {
       if (this.confirming !== 'approve' || !products.length) return '';
       const one = new Set(products.map((p) => p.name)).size === 1;
       return `${invoiceProductsOff(products)}, so approving takes no stock for ${one ? 'it' : 'them'}. To take the stock, turn ${one ? 'it' : 'them'} on before you approve.`;
+    },
+
+    // Lines whose stock is at more than one site: approving asks which each ships from.
+    get siteQuestions() { return this.confirming === 'approve' ? this.invoice?.sites_to_choose || [] : []; },
+    siteLabel(site) { return `${site.name} (${site.enough ? '' : 'only '}${site.available} in stock)`; },
+
+    splitNote(line) {
+      const held = line.sites.map((site) => `${site.available} at ${site.name}`).join(', ');
+      return `${held}. No one site has enough, so approve it, then choose its batches in Batch matching.`;
     },
 
     // Approving takes GST off a draft written while the business was registered, if it no longer is.
@@ -462,7 +475,7 @@ function crmInvoiceSheet() {
           this.mode = '';
           return;
         }
-        const body = { approve: { shown: this.shown }, 'mark-paid': { confirm: true, paid_on: this.paidOn || null } }[action] || {};
+        const body = { approve: { shown: this.shown, ship_from: this.shipFrom }, 'mark-paid': { confirm: true, paid_on: this.paidOn || null } }[action] || {};
         const data = await CRMAPI.invoiceAction(this.invoice.id, action, body, requestKey);
         this.invoice = data.invoice;
         this.stockNote = invoiceStockNote(data.matching, action === 'approve' ? data.invoice.products_off : []);

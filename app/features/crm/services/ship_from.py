@@ -1,11 +1,13 @@
 """Which site a sale takes its stock from, with several sites on (plan 7.1f).
 
-A sale ships from the main site unless its Xero tracking option (a sales channel, such as "Cellar door") is linked
-to another. When the links can't settle it, the sale waits on Batch matching: stock is never taken from a guess.
+When one site holds all the stock of a product, the sale takes it from there. When several do, a person confirms which
+(on the approve question for a biz-e invoice, on Batch matching for the rest), unless a Xero tracking option (a sales
+channel, such as "Cellar door") is linked to a site that has enough. Stock is never taken from a guess.
 """
 
 from __future__ import annotations
 
+from decimal import Decimal
 from functools import cached_property
 from uuid import UUID
 
@@ -26,6 +28,33 @@ TWO_SITES = "This sale's tracking options are linked to different sites. Change 
 
 class ShipFromError(ValueError):
     """The site can't be settled. The message says why, for the people who match sales."""
+
+
+class SeveralSitesError(ShipFromError):
+    """Several sites hold stock for the sale, so a person says which it ships from.
+
+    ``sites`` are those holding any, main site first; ``suggested`` is one that has enough, or None when only
+    several together do (then the person chooses the batches)."""
+
+    def __init__(self, sites: list[Site], stock: dict[UUID, Decimal], needed: Decimal, prefer: Site | None):
+        super().__init__("More than one site has stock for this sale. Choose which it ships from")
+        self.sites, self.stock, self.needed = sites, stock, needed
+        enough = [site for site in sites if stock[site.id] >= needed]
+        self.suggested = prefer if prefer in enough else next(iter(enough), None)
+
+    def as_dict(self) -> dict:
+        return {
+            "sites": [
+                {
+                    "id": str(site.id),
+                    "name": site.name,
+                    "available": f"{self.stock[site.id].normalize():f}",
+                    "enough": self.stock[site.id] >= self.needed,
+                }
+                for site in self.sites
+            ],
+            "suggested_site_id": str(self.suggested.id) if self.suggested else None,
+        }
 
 
 class ShipFrom:
@@ -55,10 +84,41 @@ class ShipFrom:
     def _extra_sites_open(self) -> bool:
         return sites_on(self.db, self.org_id, self.on)
 
-    def site_for(self, line) -> Site | None:
-        """The site ``line`` ships from; None while the organisation works as one place."""
+    @cached_property
+    def in_use(self) -> list[Site]:
+        """The sites stock can leave from now, main site first."""
+        sites = [s for s in self._sites.values() if s.is_active and (s.is_default or self._extra_sites_open)]
+        return sorted(sites, key=lambda s: (not s.is_default, s.name.lower(), str(s.id)))
+
+    @cached_property
+    def main(self) -> Site | None:
+        return next((site for site in self._sites.values() if site.is_default), None)
+
+    def site(self, site_id: UUID | None) -> Site | None:
+        """That site, if stock can leave from it now."""
+        return next((site for site in self.in_use if site.id == site_id), None)
+
+    def settle(self, line, stock: dict[UUID, Decimal], needed: Decimal, *, shipped: Site | None = None) -> Site | None:
+        """The one site ``needed`` units of ``line`` come from; None while the organisation works as one place.
+
+        ``stock`` is what each site can ship now; ``shipped`` is where the line's stock came from before an edit.
+        Raises SeveralSitesError when a person has to say. A site that is short comes back as it is: the caller finds it
+        short, and the sale waits for stock."""
         if not self.on:
             return None
+        prefer = shipped or self.linked(line)
+        # To ask even when the linked site has enough, delete these two lines.
+        if prefer is not None and stock.get(prefer.id, Decimal("0")) >= needed:
+            return prefer
+        holding = [site for site in self.in_use if stock.get(site.id, Decimal("0")) > 0]
+        if sum((stock[site.id] for site in holding), Decimal("0")) < needed:
+            return prefer or (holding[0] if len(holding) == 1 else self.main)
+        if prefer is None and len(holding) == 1:
+            return holding[0]
+        raise SeveralSitesError(holding, stock, needed, prefer or self.main)
+
+    def linked(self, line) -> Site | None:
+        """The site ``line``'s tracking options are linked to, if any."""
         used = [entry for entry in (line.tracking or []) if entry.get("name") or entry.get("option")]
         if self._links and any(not entry.get("option_id") for entry in used):
             raise ShipFromError(NO_IDS)
@@ -66,7 +126,7 @@ class ShipFrom:
         if len(linked) > 1:
             raise ShipFromError(TWO_SITES)
         if not linked:
-            return next((site for site in self._sites.values() if site.is_default), None)
+            return None
         site = self._sites[linked.pop()]
         if not site.is_active or not (site.is_default or self._extra_sites_open):
             raise ShipFromError(f"This sale ships from {site.name}, which isn't in use now. Link it to another site.")

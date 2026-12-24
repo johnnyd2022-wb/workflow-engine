@@ -649,6 +649,29 @@ class InventoryRepository:
                 self.db.commit()
             return consumed
 
+    def final_product_stock_by_site(self, org_id: UUID, source_output_id: UUID) -> dict[UUID, Decimal]:
+        """What ``consume_final_product_fifo`` could take of a product at each site now: the same lots, and
+        whole units only for counted goods. Sites with none are left out."""
+        from app.core.services.lot_holds import held_lot_ids_subquery
+
+        rows = self.db.query(InventoryItem.site_id, InventoryItem.quantity, InventoryItem.unit).filter(
+            InventoryItem.org_id == org_id,
+            InventoryItem.source_output_id == source_output_id,
+            InventoryItem.inventory_type == InventoryType.FINAL_PRODUCT.value,
+            producer_goods_predicate(),
+            physical_stock_predicate(),
+            InventoryItem.quantity > 0,
+            InventoryItem.id.not_in(held_lot_ids_subquery(org_id)),
+        )
+        stock: dict[UUID, Decimal] = {}
+        for site_id, quantity, unit in rows:
+            held = parse_stored_quantity_to_decimal(quantity)
+            if is_count_unit(unit):
+                held = held.to_integral_value(rounding=ROUND_FLOOR)
+            if site_id is not None and held > 0:
+                stock[site_id] = stock.get(site_id, Decimal("0")) + held
+        return stock
+
     def consume_final_product_lot(
         self,
         org_id: UUID,

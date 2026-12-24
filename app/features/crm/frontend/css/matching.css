@@ -39,7 +39,7 @@
 .mt-filters [aria-pressed="true"] b { color: white; background: #0f766e; }
 .mt-search { display: flex; align-items: center; margin-bottom: 6px; gap: 8px; padding-left: 12px; border: 1px solid var(--ui-border); background: var(--ui-surface); border-radius: 10px; }
 .mt-search svg { flex: none; }
-.mt-root input, .mt-choose select {
+.mt-root input, .mt-choose select, .mt-site select {
   min-width: 0; border: 1px solid var(--ui-border); border-radius: 8px; color: var(--ui-text);
   background: var(--ui-surface); padding: 8px; font: inherit; height: 38px;
 }
@@ -85,6 +85,10 @@
 .mt-actions:empty { display: none; }
 .mt-answers { display: flex; flex-wrap: wrap; gap: 8px; }
 .mt-choose select { flex: 1 1 160px; }
+.mt-sites { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 12px; }
+.mt-site { display: grid; gap: 4px; flex: 1 1 100%; min-width: 0; font-weight: 600; color: var(--ink); }
+.mt-site:only-of-type { flex: 1 1 200px; }
+.mt-sites .crm-btn { margin-left: auto; min-height: 44px; }
 .mt-picker { padding-top: 12px; border-top: 1px solid var(--ui-border); }
 .mt-root .mt-reset { background: transparent; border: 0; padding: 0; font-weight: 650; text-align: left; }
 .mt-reset:hover:not(:disabled) { text-decoration: underline; }
@@ -118,6 +122,8 @@
   .mt-actions { width: 100%; }
   .mt-actions .crm-btn { flex: 1; }
   .mt-answers { width: 100%; }
+  .mt-sites .crm-btn { flex: 1 1 100%; }
+  .mt-site select { width: 100%; height: 44px; font-size: 16px; }
   .mt-root input { font-size: 16px; }
 }
 .mt-invoice { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
