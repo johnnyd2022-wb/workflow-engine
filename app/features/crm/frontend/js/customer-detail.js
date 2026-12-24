@@ -1125,8 +1125,11 @@ function crmCustomerDetail(contactId) {
     },
 
     drawCustomerAnalyticsCharts() {
+      // The figures can arrive after an in-app link has replaced this page: draw nothing then, and look only
+      // inside this page, as the next customer's page has canvases with the same ids.
+      if (!this.$root.isConnected) return;
       this.drawSimpleBars(
-        document.getElementById('crmCustomerRevenueChart'),
+        this.$root.querySelector('#crmCustomerRevenueChart'),
         (this.customerAnalytics?.monthly_sales || []).map((row) => ({
           label: this.monthLabel(row.month),
           value: Number(row.total || 0),
@@ -1134,7 +1137,7 @@ function crmCustomerDetail(contactId) {
         { showValueLabels: true, maxLabelLines: 2 },
       );
       this.drawSimpleBars(
-        document.getElementById('crmCustomerProductChart'),
+        this.$root.querySelector('#crmCustomerProductChart'),
         (this.customerAnalytics?.top_products || []).slice(0, 6).map((row) => ({
           label: String(row.description || row.item_code || 'Item'),
           value: Number(row.total_revenue || 0),
@@ -1144,6 +1147,7 @@ function crmCustomerDetail(contactId) {
     },
 
     drawSimpleBars(canvas, rows, opts = {}) {
+      if (!canvas || !rows.length) return;
       // Colours from the page's tokens, so the labels stay readable in the dark theme.
       const css = getComputedStyle(canvas);
       const theme = {
@@ -1151,7 +1155,6 @@ function crmCustomerDetail(contactId) {
         text: css.getPropertyValue('--ui-text').trim() || '#0f172a',
         muted: css.getPropertyValue('--ui-text-muted').trim() || '#6b7280',
       };
-      if (!canvas || !rows.length) return;
       const dpr = window.devicePixelRatio || 1;
       const rect = canvas.parentElement.getBoundingClientRect();
       const W = rect.width || 480;
