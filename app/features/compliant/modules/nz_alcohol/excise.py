@@ -29,7 +29,9 @@ for the product's tariff item, else the built-in Customs guide for its product t
 A lodged period is locked as a snapshot. A removal recorded after that (a late invoice,
 a correction) is carried into the next open period as an adjustment naming the period it
 belongs to, so a lodged entry is never silently rewritten. Each is carried once, told apart by
-the id of its own record (``_still_owed``): two removals can share everything else.
+the id of its own record (``_still_owed``): two removals can share everything else. A sale the entry
+declared and that has changed since carries only its extra units; one now smaller is listed as a
+possible credit beside the returns, never deducted (``declared_sales``).
 
 **Several sites (GL-P07 A5).** Once a business works at more than one site, each CCA licence
 lodges its own entry. A removal belongs to the licence that covered the stock's place on the
@@ -131,6 +133,7 @@ class Removal:
     received_at: dict | None = None  # customer return: the site/location it was received into (GL-P01b)
     abv: Decimal | None = None  # tested for this removal and recorded with it; else the lot's own is used
     record: str | None = None  # the row that made it, as "kind:id": what tells two alike removals apart
+    invoice_id: str | None = None  # the invoice of a sale: the same sale after its records are replaced
 
 
 def _licensed(item: InventoryItem, locations: dict) -> bool:
@@ -387,6 +390,7 @@ def _removals(session: Session, org_id: UUID, start: date, end: date, licensed_o
                 customer=contacts.get(invoice.contact_id),
                 transfer=transfer,
                 record=f"sale:{allocation.id}",
+                invoice_id=invoice.xero_invoice_id,
             )
         )
 
@@ -772,6 +776,7 @@ def _period_lines(
             {
                 "kind": r.kind,
                 "record": r.record,
+                **({"invoice_id": r.invoice_id} if r.invoice_id else {}),
                 "item_id": str(r.item.id),
                 "date": r.occurred_on.isoformat(),
                 "reference": r.reference,
@@ -1159,7 +1164,8 @@ def draft(
     current = compute_lines(session, org_id, removals_between(session, org_id, start, end, licence_id), start)
     # Rates are taken at the period's start; a lodged snapshot above keeps the rates it was filed with.
     base["rates_guide"] = excise_tariff.guide_status(start)
-    adjustments = _late_adjustments(session, org_id, start, licence_id)
+    adjustments, credits = _late_adjustments(session, org_id, start, licence_id)
+    current["returns"].extend(credits)
     from app.features.tastings.services.excise_adapter import add_frozen_adjustments
 
     add_frozen_adjustments(current, adjustments)
@@ -1228,34 +1234,47 @@ def _still_owed(late: list[dict], carried: list[dict]) -> list[dict]:
     return owed
 
 
-def _late_adjustments(session: Session, org_id: UUID, before: date, licence_id: UUID | None = None) -> list[dict]:
-    """Removals recorded after their (earlier) period was lodged, not yet carried. Per CCA
-    licence when one is given: each licence carries only its own."""
+def _late_adjustments(
+    session: Session, org_id: UUID, before: date, licence_id: UUID | None = None
+) -> tuple[list[dict], list[dict]]:
+    """``(owed, credits)``: removals recorded after their (earlier) period was lodged, not yet carried, and
+    sales now smaller than their entry declared. Per CCA licence when one is given: each licence carries
+    only its own."""
+    from app.features.compliant.modules.nz_alcohol.declared_sales import REDUCED, DeclaredSales
+
     same_licence = ExciseLodgement.licence_id.is_not_distinct_from(licence_id)
     lodgements = (
         session.query(ExciseLodgement)
         .filter(ExciseLodgement.org_id == org_id, ExciseLodgement.period_start < before, same_licence)
         .all()
     )
-    carried = [
-        adj
-        for later in session.query(ExciseLodgement).filter(ExciseLodgement.org_id == org_id, same_licence).all()
-        for adj in (later.snapshot or {}).get("adjustments", [])
+    if not lodgements:
+        return [], []
+    snapshots = [
+        entry.snapshot or {}
+        for entry in session.query(ExciseLodgement).filter(ExciseLodgement.org_id == org_id, same_licence)
     ]
-    out = []
-    profiles = ProductProfiles(session, org_id) if lodgements else None
+    carried = [adj for snapshot in snapshots for adj in snapshot.get("adjustments", [])]
+    credited = [ret for snapshot in snapshots for ret in snapshot.get("returns", []) if ret.get("kind") == REDUCED]
+    declared = DeclaredSales(session, org_id, lodgements, carried, credited)
+    out, credits, matched = [], [], set()
+    profiles = ProductProfiles(session, org_id)
     for lodgement in lodgements:
         cutoff = lodgement.created_at
-        removals = [
+        in_period = removals_between(
+            session, org_id, lodgement.period_start, lodgement.period_end + timedelta(days=1), licence_id
+        )
+        late = [
             r
-            for r in removals_between(
-                session, org_id, lodgement.period_start, lodgement.period_end + timedelta(days=1), licence_id
-            )
+            for r in in_period
             if r.kind not in ("returned", "cca_transfer")
             and r.recorded_at is not None
             and cutoff is not None
             and r.recorded_at > cutoff
         ]
+        removals, already, fewer, counted = declared.settle(lodgement, in_period, late)
+        credits += fewer
+        matched |= counted
         if not removals:
             continue
         computed = compute_lines(session, org_id, removals, lodgement.period_start)
@@ -1296,6 +1315,7 @@ def _late_adjustments(session: Session, org_id: UUID, before: date, licence_id: 
                             **problem,
                             "item_id": str(removal.item.id),
                             "record": removal.record,
+                            **({"already_declared": already[removal.record]} if removal.record in already else {}),
                             "tariff_item": None,
                             "reference": removal.reference,
                             "date": removal.occurred_on.isoformat(),
@@ -1317,6 +1337,9 @@ def _late_adjustments(session: Session, org_id: UUID, before: date, licence_id: 
                         "output_id": line.get("output_id"),
                         "item_id": removal.get("item_id"),
                         "record": removal["record"],
+                        **({"invoice_id": removal["invoice_id"]} if removal.get("invoice_id") else {}),
+                        # A sale declared already, and now larger: this is only the extra.
+                        **({"already_declared": already[removal["record"]]} if removal["record"] in already else {}),
                         "tariff_item": line["tariff_item"],
                         **{k: removal[k] for k in ("reference", "date", "quantity", "lal", "kind")},
                         **(
@@ -1330,6 +1353,8 @@ def _late_adjustments(session: Session, org_id: UUID, before: date, licence_id: 
                         ),
                     }
                 )
+    # A sale's carried units are in its declared total already.
+    carried = [c for c in carried if id(c) not in matched]
     # An entry can name a carried removal's lot but not its product: the lot's own product, by id, then.
     lots = {as_uuid(c.get("item_id")) for c in carried if c.get("item_id") and not c.get("output_id")} if out else set()
     if lots:
@@ -1341,7 +1366,7 @@ def _late_adjustments(session: Session, org_id: UUID, before: date, licence_id: 
             if (output := profiles.setup_output_id(source))
         }
         carried = [c if c.get("output_id") else {**c, "output_id": products.get(c.get("item_id"))} for c in carried]
-    return _still_owed(out, carried)
+    return _still_owed(out, carried), credits
 
 
 def lodge(

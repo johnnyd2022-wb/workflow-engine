@@ -11,10 +11,12 @@ from decimal import Decimal
 import pytest
 from sqlalchemy.orm.attributes import flag_modified
 
+from app.core.db.models.inventory_item import InventoryItem
 from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
 from app.features.compliant.models.excise import ExciseLodgement
 from app.features.compliant.modules.nz_alcohol import excise
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
+from app.features.crm.models.xero_invoice import XeroInvoice
 from tests.product_outputs import output_for
 from tests.test_compliant_routes import flask_app  # noqa: F401
 from tests.test_excise import GIN, world  # noqa: F401
@@ -169,3 +171,22 @@ def test_a_second_dispatch_alike_in_every_way_is_still_owed(two_ccas, legacy):
     assert len(_owed(two_ccas, OCTOBER, **bond)) == 1
     _lodge(two_ccas, OCTOBER, **bond)
     assert _owed(two_ccas, NOVEMBER, **bond) == []
+
+
+def test_a_declared_sale_taken_again_from_another_licences_stock_moves_between_their_entries(two_ccas):
+    """INV-MAIN's 10 were declared by one licence and now come from the other's bond: a credit there, owed here."""
+    db, org = two_ccas["db"], two_ccas["org"]
+    main, bond = ({"licence_id": two_ccas[key].id} for key in ("lma", "oss"))
+    _lodge(two_ccas, AUG, **main)
+    _lodge(two_ccas, AUG, **bond)
+    lots = {i.supplier_batch_number: i for i in db.query(InventoryItem).filter_by(org_id=org.id)}
+    sold = db.query(SalesFifoAllocation).filter_by(org_id=org.id, inventory_item_id=lots["MAIN"].id).one()
+    invoice = db.query(XeroInvoice).filter_by(org_id=org.id, xero_invoice_id=sold.xero_invoice_id).one()
+    db.delete(sold)
+    db.flush()
+    _add_line(two_ccas, invoice, lots["BOND"], "l1", "10")
+    from_main, from_bond = (_draft(two_ccas, SEPTEMBER, **licence) for licence in (main, bond))
+    assert from_main["adjustments"] == []
+    assert [(r["kind"], r["quantity"]) for r in from_main["returns"]] == [("sale_reduced", "10")]
+    assert [(a["reference"], a["quantity"]) for a in from_bond["adjustments"]] == [("INV-MAIN", "10")]
+    assert from_bond["returns"] == []

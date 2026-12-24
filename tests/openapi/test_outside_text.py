@@ -375,7 +375,7 @@ def test_a_path_inside_an_object_the_schema_leaves_open_is_accepted_and_left_to_
 
 # Declared from reading the code, but not reached by the token sweep. The excise period needs its own org (an
 # excise profile, a rate, a lodged month), so ``test_excise_period_text_from_xero_is_declared`` below seeds it at
-# the service level and checks the three removal paths there. The two CCA-transfer paths need a stock transfer
+# the service level and checks the three removal paths and the smaller sale's there. The two CCA-transfer paths need a stock transfer
 # as well and are reached by neither: each is a promise a reviewer can check at the cited line. A path leaves
 # this list the day the sweep reaches it (the test below fails if it already does).
 UNSEEDED = {
@@ -383,6 +383,7 @@ UNSEEDED = {
         "draft.lines[].removals[].customer": "checked at the service level by the excise test below (excise.py:663)",
         "draft.lines[].removals[].reference": "checked at the service level by the excise test below (excise.py:662)",
         "draft.adjustments[].reference": "checked at the service level by the excise test below (excise.py:1100)",
+        "draft.returns[].reference": "checked at the service level by the excise test below (declared_sales.py)",
         "draft.cca_transfers[].customer": "not exercised: app/features/compliant/modules/nz_alcohol/cca_transfers.py:305",
         "draft.cca_transfers[].reference": "not exercised: cca_transfers.py:304 (Xero invoice number)",
     },
@@ -410,6 +411,7 @@ def test_excise_period_text_from_xero_is_declared(excise_world):  # noqa: F811
     from datetime import date
 
     from app.features.compliant.modules.nz_alcohol import excise
+    from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
     from app.features.crm.models.xero_contact import XeroContact
     from app.features.crm.models.xero_invoice import XeroInvoice
 
@@ -423,12 +425,17 @@ def test_excise_period_text_from_xero_is_declared(excise_world):  # noqa: F811
         invoice = w["sell"](vat, quantity, day, plant(number))
         db.query(XeroInvoice).filter(XeroInvoice.id == invoice.id).update({"contact_id": contact.id})
         db.commit()
+        return invoice
 
     vat = w["lot"]("VAT44", 50)
-    sell("excise_invoice", date(2026, 9, 10), "12")
+    declared_sale = sell("excise_invoice", date(2026, 9, 10), "12")
     september = excise.draft(db, org.id, date(2026, 9, 1), "monthly", today=date(2026, 10, 5))
     excise.lodge(db, org.id, date(2026, 9, 1), "monthly", date(2026, 10, 16), None, None, today=date(2026, 10, 16))
     sell("excise_late_invoice", date(2026, 9, 28))  # entered after September was lodged
+    db.query(SalesFifoAllocation).filter_by(org_id=org.id, xero_invoice_id=declared_sale.xero_invoice_id).update(
+        {"quantity": 10}
+    )  # and the declared sale made smaller
+    db.commit()
     october = excise.draft(db, org.id, date(2026, 10, 1), "monthly", today=date(2026, 11, 5))
 
     op = next(op for oid, _p, op in TOKEN_GETS if oid == "compliant_compliant_api_get_excise_period")
@@ -440,6 +447,7 @@ def test_excise_period_text_from_xero_is_declared(excise_world):  # noqa: F811
         "draft.lines[].removals[].customer",
         "draft.lines[].removals[].reference",
         "draft.adjustments[].reference",
+        "draft.returns[].reference",
     } <= set(seen), f"the seed no longer reaches the excise text: {seen}"
     undeclared = {path: sorted(kinds) for path, kinds in seen.items() if path not in declared(op)}
     assert not undeclared, f"the excise period returns text from Xero at {undeclared} without declaring it"

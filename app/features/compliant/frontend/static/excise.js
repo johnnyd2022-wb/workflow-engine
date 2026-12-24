@@ -328,27 +328,41 @@
 
   function lateText(a) {
     var text = a.product + ': ' + a.quantity + ' on ' + fmtDate(a.date) + ' (' + U.displayReference(a.reference) + ')' + (a.lal != null ? ', ' + a.lal + ' LAL' : '') +
-      ', belongs to ' + a.belongs_to_label + ' but was recorded after it was lodged. ';
+      ', belongs to ' + a.belongs_to_label + ' but was recorded after it was lodged. ' +
+      (a.already_declared ? 'This is only the extra: ' + U.qty(a.already_declared) + ' of this sale ' + (Number(a.already_declared) === 1 ? 'was' : 'were') + ' already declared. ' : '');
     if (a.unresolved) return text + 'Not in the totals: ' + a.reason.charAt(0).toLowerCase() + a.reason.slice(1) + '.';
     return text + (lateInTotal(a) ? 'Included in the totals.' : 'Not in the totals.');
   }
 
-  function creditPiece(d) {
-    if (!(d.returns || []).length) return null;
-    var list = el('ul', { className: 'customs-returns', 'data-excise-returns': '' });
-    d.returns.forEach(function (r) {
+  function creditNote(rows, intro, meta, attr) {
+    if (!rows.length) return null;
+    var list = el('ul', { className: 'customs-returns' });
+    list.setAttribute(attr, '');
+    rows.forEach(function (r) {
       list.append(el('li', { className: 'product-image-heading' }, [
         U.productImage(r.product_image_url),
         el('span', {}, [
           el('strong', { text: r.product }),
-          el('span', { className: 'customs-returns__meta', text: U.qty(r.quantity) + ' ' + r.unit + ' · ' + fmtDate(r.date) + (r.reference ? ' · ' + U.displayReference(r.reference) : '') }),
+          el('span', { className: 'customs-returns__meta', text: meta(r) }),
         ]),
       ]));
     });
-    return el('div', { className: 'customs-note' }, [
-      el('p', { text: 'Stock came back into the licensed area this period. If duty was paid when it left, it may be a duty credit: Trade Single Window has a separate Duty credit field.' }),
-      list,
-    ]);
+    return el('div', { className: 'customs-note' }, [el('p', { text: intro }), list]);
+  }
+
+  // Never taken off the totals: stock that came back, and sales now smaller than their entry declared.
+  function creditPiece(d) {
+    var smaller = (d.returns || []).filter(function (r) { return r.kind === 'sale_reduced'; });
+    var back = (d.returns || []).filter(function (r) { return r.kind !== 'sale_reduced'; });
+    var notes = [
+      creditNote(back, 'Stock came back into the licensed area this period. If duty was paid when it left, it may be a duty credit: Trade Single Window has a separate Duty credit field.', function (r) {
+        return U.qty(r.quantity) + ' ' + r.unit + ' · ' + fmtDate(r.date) + (r.reference ? ' · ' + U.displayReference(r.reference) : '');
+      }, 'data-excise-returns'),
+      creditNote(smaller, (smaller.length === 1 ? 'This sale is' : 'These sales are') + ' smaller now than when declared. If duty was paid on the difference, it may be a duty credit. Nothing has been taken off this entry’s totals.', function (r) {
+        return U.qty(r.quantity) + (r.unit ? ' ' + r.unit : '') + ' fewer than the ' + U.qty(r.declared) + ' declared · ' + r.lal + ' LAL · ' + U.displayReference(r.reference) + ' on ' + fmtDate(r.date) + ' · declared for ' + r.belongs_to_label;
+      }, 'data-excise-smaller-sales'),
+    ].filter(Boolean);
+    return notes.length ? el('div', { className: 'customs-credits' }, notes) : null;
   }
 
   function breakdownPiece(d) {
