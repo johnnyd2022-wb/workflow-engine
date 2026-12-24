@@ -211,6 +211,19 @@ operations:
               lines: {type: array, items: {type: object, additionalProperties: true}}
               adjustments: {type: array, items: {type: object, additionalProperties: true}}
               problems: {type: array, items: {type: object, additionalProperties: true}}
+              credited_waiting:
+                type: array
+                description: >-
+                  Credited sales in the period that nobody has said went out or not. They take no stock until then, so
+                  they aren't in the totals. With several licences, each licence's entry lists them.
+                items:
+                  type: object
+                  properties:
+                    reference: {type: string}
+                    date: {type: string}
+                    product: {type: string}
+                    units: {type: string}
+                    credited: {type: string}
               entry: {type: object, additionalProperties: true}
       example:
         settings: {frequency: monthly, reminders_from: null, tracking_from: null}
@@ -226,6 +239,7 @@ operations:
         - {path: "draft.cca_transfers[].customer", origin: xero}
         - {path: "draft.adjustments[].reference", origin: xero}
         - {path: "draft.cca_transfers[].reference", origin: xero}
+        - {path: "draft.credited_waiting[].reference", origin: xero}
       concepts: [compliance.excise_periods, compliance.cca_movements]
       related_operations: [compliant_compliant_api_list_excise_periods, compliant_compliant_api_get_excise_position]
   # ---- skeleton summaries: generated starting points, replace as a route is documented ----

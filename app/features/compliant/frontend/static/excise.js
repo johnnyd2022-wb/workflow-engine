@@ -8,6 +8,7 @@
   var TSW_LOGIN = 'https://www.tsw.govt.nz/external/application/login/app.html';
   var SETTINGS = '/compliant/nz-alcohol/customs/settings';
   var TRANSFERS = '/compliant/nz-alcohol/customs/transfers';
+  var MATCHING = '/crm/matching';
   var WINDOW = 3; // periods shown before "Earlier": the current one and the two before it
 
   // The SPA shell can swap page content in with HTMX, replacing this section after the
@@ -185,6 +186,24 @@
       ul.append(li);
     });
     box.append(ul);
+    return box;
+  }
+
+  // Credited sales nobody has answered about take no stock, so their duty is in no entry yet
+  // (CRM-MATCH-CREDITED-SALE). A warning, not a block: one answered later goes on the next entry.
+  function creditedCount(d) { return U.plural((d.credited_waiting || []).length, 'credited sale') + ((d.credited_waiting || []).length === 1 ? ' isn’t' : ' aren’t'); }
+
+  function creditedPiece(d) {
+    var waiting = d.credited_waiting || [];
+    if (!waiting.length) return null;
+    var box = el('div', { className: 'customs-attention', role: 'note', 'data-excise-credited': '' });
+    var next = d.status === 'lodged' ? 'If they did, say so and your next entry lists them as late.' : 'If they did, duty is owed, so answer before you lodge.';
+    box.append(el('strong', { text: creditedCount(d) + ' in these totals' }), el('p', { text: 'Nobody has said whether the goods went out. ' + next + ((d.ccas || []).length > 1 ? ' Each licence’s entry shows this until then, because the stock hasn’t been matched to a licence.' : '') }));
+    var ul = el('ul');
+    waiting.forEach(function (w) {
+      ul.append(el('li', { text: w.reference + ' on ' + fmtDate(w.date) + ' · ' + w.product + ' · ' + U.qty(w.units) + ' sold, ' + U.qty(w.credited) + ' credited' }));
+    });
+    box.append(ul, el('a', { href: MATCHING, text: 'Answer on Batch matching' }));
     return box;
   }
 
@@ -407,6 +426,12 @@
     on.value = U.todayIso();
     var forCca = d.cca ? ' for ' + d.cca.number : '';
     var btn = el('button', { type: 'submit', className: 'workspace-button workspace-button--primary', text: (nil ? 'Record nil return as lodged' : 'Record as lodged') + forCca });
+    if ((d.credited_waiting || []).length) {
+      form.append(el('p', { className: 'customs-lodge__warning', 'data-excise-credited-lodge': '' }, [
+        document.createTextNode(creditedCount(d) + ' in this entry. If you lodge now and the goods did go out, your next entry lists them as late. '),
+        el('a', { href: MATCHING, text: 'Answer first' }),
+      ]));
+    }
     form.append(ref, on, btn);
     form.addEventListener('submit', async function (e) {
       e.preventDefault(); fail(''); btn.disabled = true;
@@ -424,7 +449,7 @@
   function renderDraft(d) {
     draftEl.replaceChildren();
     // The entry sheet: the four figures to copy (tiles when wide, a list on a phone), the lines, then record it.
-    [headPiece(d), problemsPiece(d), tilesPiece(d), summaryListPiece(d), entryTablePiece(d), latePiece(d), transfersPiece(d), creditPiece(d), lodgePiece(d), linksPiece(d), breakdownPiece(d)].forEach(function (p) { if (p) draftEl.append(p); });
+    [headPiece(d), problemsPiece(d), creditedPiece(d), tilesPiece(d), summaryListPiece(d), entryTablePiece(d), latePiece(d), transfersPiece(d), creditPiece(d), lodgePiece(d), linksPiece(d), breakdownPiece(d)].forEach(function (p) { if (p) draftEl.append(p); });
   }
 
   // --- where things stand -----------------------------------------------------------------

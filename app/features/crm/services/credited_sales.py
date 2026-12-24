@@ -37,6 +37,8 @@ class CreditedSale:
     not_sent: Decimal
     asks: bool
     answered: bool
+    output_id: UUID
+    sold_on: date | None
 
 
 def _applied_credits(db: Session, org_id: UUID) -> list[tuple]:
@@ -128,10 +130,10 @@ def credited_sales(service, org_id: UUID) -> dict[tuple[str, str], CreditedSale]
         for a in db.query(CreditedSaleAnswer).filter(CreditedSaleAnswer.org_id == org_id)
     }
     waiting, matched = service.credited_candidates(org_id, set().union(*(keys for _, keys, _ in credits)), answers)
-    units = {row["key"]: row["units"] for row in waiting}
+    lines = {row["key"]: row for row in waiting}
     out = {}
     for key, credited in _attribute(credits, waiting).items():
-        sold = units[key]
+        sold = lines[key]["units"]
         answer = answers.get(key)
         stands = answer is not None and (
             key in matched or (Decimal(answer.units_sold), Decimal(answer.units_credited)) == (sold, credited)
@@ -142,8 +144,33 @@ def credited_sales(service, org_id: UUID) -> dict[tuple[str, str], CreditedSale]
             not_sent=min(Decimal(answer.units_not_sent), credited) if stands else _ZERO,
             asks=not stands and key not in matched,
             answered=stands,
+            output_id=lines[key]["source_output_id"],
+            sold_on=lines[key]["sold_on"],
         )
     return out
+
+
+def waiting_between(db: Session, org_id: UUID, start: date, end: date) -> list[tuple]:
+    """``(invoice, CreditedSale)`` for each credited sale dated in [start, end) that nobody has answered about yet."""
+    from app.features.crm.models.xero_invoice import XeroInvoice
+    from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
+
+    waiting = [
+        (key[0], sale)
+        for key, sale in credited_sales(SalesTraceabilityService(db), org_id).items()
+        if sale.asks and sale.sold_on is not None and start <= sale.sold_on < end
+    ]
+    if not waiting:
+        return []
+    invoices = (
+        db.query(XeroInvoice)
+        .filter(XeroInvoice.org_id == org_id, XeroInvoice.xero_invoice_id.in_({key for key, _sale in waiting}))
+        .all()
+    )
+    by_key = {invoice.xero_invoice_id: invoice for invoice in invoices}
+    return sorted(
+        ((by_key[key], sale) for key, sale in waiting), key=lambda w: (w[1].sold_on, w[0].invoice_number or "")
+    )
 
 
 def save_answer(

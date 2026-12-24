@@ -22,7 +22,7 @@ from tests.uuid_text import visible_uuids
 pytestmark = pytest.mark.e2e
 
 
-def _sale(db, org_id, mapping, number, units, credited):
+def _sale(db, org_id, mapping, number, units, credited, day=None):
     invoice = XeroInvoice(
         org_id=org_id,
         xero_invoice_id=f"inv-{uuid4()}",
@@ -30,14 +30,14 @@ def _sale(db, org_id, mapping, number, units, credited):
         invoice_type="ACCREC",
         status="AUTHORISED",
         invoice_number=number,
-        date=date.today(),
+        date=day or date.today(),
     )
     note = XeroCreditNote(
         org_id=org_id,
         xero_credit_note_id=f"cn-{uuid4()}",
         xero_tenant_id="t",
         status="AUTHORISED",
-        date=date.today(),
+        date=day or date.today(),
         total=Decimal(1),
         allocated_invoice_ids=[invoice.xero_invoice_id],
     )

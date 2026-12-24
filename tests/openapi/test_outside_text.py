@@ -385,6 +385,7 @@ UNSEEDED = {
         "draft.adjustments[].reference": "checked at the service level by the excise test below (excise.py:1100)",
         "draft.cca_transfers[].customer": "not exercised: app/features/compliant/modules/nz_alcohol/cca_transfers.py:305",
         "draft.cca_transfers[].reference": "not exercised: cca_transfers.py:304 (Xero invoice number)",
+        "draft.credited_waiting[].reference": "not exercised: excise.py credited_waiting (Xero invoice number)",
     },
 }
 

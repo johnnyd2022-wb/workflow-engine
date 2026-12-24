@@ -4842,6 +4842,30 @@
                           },
                           "type": "array"
                         },
+                        "credited_waiting": {
+                          "description": "Credited sales in the period that nobody has said went out or not. They take no stock until then, so they aren't in the totals. With several licences, each licence's entry lists them.",
+                          "items": {
+                            "properties": {
+                              "credited": {
+                                "type": "string"
+                              },
+                              "date": {
+                                "type": "string"
+                              },
+                              "product": {
+                                "type": "string"
+                              },
+                              "reference": {
+                                "type": "string"
+                              },
+                              "units": {
+                                "type": "string"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
                         "due": {
                           "type": "string"
                         },
@@ -4965,6 +4989,10 @@
             {
               "origin": "xero",
               "path": "draft.cca_transfers[].reference"
+            },
+            {
+              "origin": "xero",
+              "path": "draft.credited_waiting[].reference"
             }
           ],
           "permission": "compliance.view",
