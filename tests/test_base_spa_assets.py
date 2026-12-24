@@ -30,6 +30,7 @@ def test_shared_spa_uses_the_crm_static_endpoint():
         ("crm/customer_detail.html", "customer-detail.js", "crmCustomerDetail"),
         ("crm/tasks.html", "tasks-calendar.js", "crmTasks"),
         ("crm/configuration.html", "configuration.js", "crmConfiguration"),
+        ("crm/configuration.html", "channel-sites.js", "crmChannelSites"),
         ("crm/matching.html", "matching.js", "crmMatching"),
         ("crm/excise.html", "excise.js", "crmExcise"),
         ("integrations/integrations.html", "integrations.js", "xeroIntegration"),

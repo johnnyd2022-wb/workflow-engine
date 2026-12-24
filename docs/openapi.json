@@ -20742,6 +20742,225 @@
         }
       }
     },
+    "/api/crm/channel-sites": {
+      "get": {
+        "description": "A sales channel is one option of a Xero tracking category, such as \"Channel: Cellar door\". `channels` lists the options seen on this organisation's Xero sales, each with the site it is linked to, or null when its sales ship from the main site. `enabled` is false, and both lists are empty, unless the organisation works at several sites.",
+        "operationId": "crm_crm_api_get_sales_channel_sites",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "channels": {
+                      "items": {
+                        "properties": {
+                          "category": {
+                            "type": "string"
+                          },
+                          "option": {
+                            "type": "string"
+                          },
+                          "option_id": {
+                            "description": "Xero's id for the tracking option.",
+                            "type": "string"
+                          },
+                          "site_id": {
+                            "format": "uuid",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "option_id",
+                          "category",
+                          "option",
+                          "site_id"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "sites": {
+                      "items": {
+                        "properties": {
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "is_active": {
+                            "type": "boolean"
+                          },
+                          "is_default": {
+                            "type": "boolean"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "is_default",
+                          "is_active"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "enabled",
+                    "sites",
+                    "channels"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The sites and the tracking options."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List which site each sales channel ships from",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.view",
+          "schema_status": "documented"
+        }
+      },
+      "put": {
+        "description": "Changes only the options listed; a null `site_id` removes the link. Sales matched from now on take stock from the linked site. Stock already taken by earlier sales doesn't move. Needs permission to adjust stock.",
+        "operationId": "crm_crm_api_update_sales_channel_sites",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "channels": {
+                      "items": {
+                        "properties": {
+                          "category": {
+                            "type": "string"
+                          },
+                          "option": {
+                            "type": "string"
+                          },
+                          "option_id": {
+                            "description": "Xero's id for the tracking option.",
+                            "type": "string"
+                          },
+                          "site_id": {
+                            "format": "uuid",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "option_id",
+                          "category",
+                          "option",
+                          "site_id"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "sites": {
+                      "items": {
+                        "properties": {
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "is_active": {
+                            "type": "boolean"
+                          },
+                          "is_default": {
+                            "type": "boolean"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "is_default",
+                          "is_active"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "enabled",
+                    "sites",
+                    "channels"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The sites and the tracking options, as saved."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Link sales channels to the sites they ship from",
+        "tags": [
+          "sales"
+        ],
+        "x-bize": {
+          "domain": "sales",
+          "feature": "crm",
+          "mcp": false,
+          "permission": "sales.manage",
+          "schema_status": "documented"
+        }
+      }
+    },
     "/api/crm/contact-sync-settings": {
       "get": {
         "operationId": "crm_crm_api_get_contact_sync_settings",

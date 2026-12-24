@@ -1314,6 +1314,48 @@ operations:
     summary: Get org line item descriptions
   crm_crm_api_get_task:
     summary: Get task
+  crm_crm_api_get_sales_channel_sites:
+    summary: List which site each sales channel ships from
+    description: >-
+      A sales channel is one option of a Xero tracking category, such as "Channel: Cellar door". `channels` lists the
+      options seen on this organisation's Xero sales, each with the site it is linked to, or null when its sales ship
+      from the main site. `enabled` is false, and both lists are empty, unless the organisation works at several sites.
+    response:
+      description: The sites and the tracking options.
+      schema: &channel_sites
+        type: object
+        required: [enabled, sites, channels]
+        properties:
+          enabled: {type: boolean}
+          sites:
+            type: array
+            items:
+              type: object
+              required: [id, name, is_default, is_active]
+              properties:
+                id: {type: string, format: uuid}
+                name: {type: string}
+                is_default: {type: boolean}
+                is_active: {type: boolean}
+          channels:
+            type: array
+            items:
+              type: object
+              required: [option_id, category, option, site_id]
+              properties:
+                option_id: {type: string, description: Xero's id for the tracking option.}
+                category: {type: string}
+                option: {type: string}
+                site_id: {type: [string, "null"], format: uuid}
+  crm_crm_api_update_sales_channel_sites:
+    summary: Link sales channels to the sites they ship from
+    description: >-
+      Changes only the options listed; a null `site_id` removes the link. Sales matched from now on take stock from
+      the linked site. Stock already taken by earlier sales doesn't move. Needs permission to adjust stock.
+    errors: [400]
+    response:
+      description: The sites and the tracking options, as saved.
+      schema: *channel_sites
   crm_crm_api_get_traceability_config:
     summary: Get traceability config
   crm_crm_api_list_customers:

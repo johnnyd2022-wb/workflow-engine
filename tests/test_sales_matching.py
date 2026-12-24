@@ -710,3 +710,13 @@ def test_an_assignment_racing_another_writer_is_a_retryable_409_that_moves_no_st
     db = world["db"]
     db.expire_all()
     assert Decimal(str(db.get(InventoryItem, lot.id).quantity)) == 10
+
+
+def test_choosing_where_sales_ship_from_needs_permission_to_adjust_stock(world):
+    url, body = "/api/crm/channel-sites", {"channels": [{"option_id": "x", "site_id": None}]}
+    sales = world["login_as"]("sales")
+    assert sales.get(url).status_code == 200
+    denied = sales.put(url, json=body)
+    assert denied.status_code == 403 and denied.get_json()["code"] == "permission_denied"
+    # The owner gets past the check, to "several sites are switched off".
+    assert world["client"].put(url, json=body).status_code == 400

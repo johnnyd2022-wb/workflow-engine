@@ -98,6 +98,15 @@ class TraceabilitySettingsInput(JsonInput):
     ) = None
 
 
+class ChannelSiteInput(JsonInput):
+    option_id: ExternalId
+    site_id: UUID | None
+
+
+class ChannelSitesInput(JsonInput):
+    channels: Annotated[list[ChannelSiteInput], Field(min_length=1, max_length=500)]
+
+
 class NoReturnNoteInput(JsonInput):
     note: Annotated[NoteText, StringConstraints(min_length=1, max_length=500)]
 

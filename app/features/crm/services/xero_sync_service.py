@@ -492,7 +492,7 @@ class XeroSyncService:
                     for li in xi.line_items or []:
                         tracking = None
                         if li.tracking:
-                            tracking = [{"name": t.name, "option": t.option} for t in li.tracking]
+                            tracking = [_tracking_entry(t) for t in li.tracking]
 
                         line_items.append(
                             {
@@ -1003,6 +1003,17 @@ def _allocated_invoice_ids(credit_note) -> list[str]:
         if invoice_id:
             ids.add(str(invoice_id))
     return sorted(ids)
+
+
+def _tracking_entry(used) -> dict:
+    """One tracking option on an invoice line. Its ids survive a rename in Xero, so links to a site use them
+    (ship_from.py); the names are for people."""
+    entry = {"name": used.name, "option": used.option}
+    for key, attribute in (("category_id", "tracking_category_id"), ("option_id", "tracking_option_id")):
+        value = getattr(used, attribute, None)
+        if value:
+            entry[key] = str(value)
+    return entry
 
 
 def _contact_id(contact) -> str | None:
