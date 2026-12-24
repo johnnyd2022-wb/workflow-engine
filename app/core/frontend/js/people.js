@@ -218,7 +218,10 @@
       $(root, '[data-people-load-text]').textContent = text || '';
     }
 
-    async function load() {
+    var loading = null;
+    function load() { return (loading = fetchAll()); }
+
+    async function fetchAll() {
       root.setAttribute('aria-busy', 'true');
       try {
         var me = await api('GET', '/auth/me');
@@ -460,7 +463,11 @@
       setTimeout(function () { roleForm.name.focus(); }, 0);
     }
 
-    $(root, '[data-role-new]').addEventListener('click', function () { openRole(null); });
+    // The button shows before the roles arrive: keep the click and open the form once they do.
+    $(root, '[data-role-new]').addEventListener('click', async function () {
+      if (!rolesState) await loading;
+      if (root.isConnected && !roleDialog.open) openRole(null);
+    });
     $(roleDialog, '[data-role-cancel]').addEventListener('click', function () { roleDialog.close(); });
     // Deleting asks twice in place, rather than through window.confirm.
     $(roleDialog, '[data-role-delete]').addEventListener('click', async function () {

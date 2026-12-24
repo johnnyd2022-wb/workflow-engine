@@ -68,3 +68,30 @@ def test_prepare_selected_role_and_assignment_remains_closed(browser, site_roles
         assert page.evaluate("document.documentElement.scrollWidth") <= width
     finally:
         context.close()
+
+
+def test_new_role_pressed_before_the_roles_arrive_opens_once_they_do(browser, site_roles_server):
+    """The button is on screen while the page is still asking for the roles, and pressing it then did nothing."""
+    url, email, _site_id = site_roles_server
+    context = browser.new_context(ignore_https_errors=True, viewport={"width": 1440, "height": 1000})
+    try:
+        assert (
+            context.request.post(url + "/auth/login", data={"email": email, "password": DEFAULT_TEST_PASSWORD}).status
+            == 200
+        )
+        page = context.new_page()
+        held = []
+        page.route("**/org/roles", lambda route: held.append(route))
+        with page.expect_request("**/org/roles"):
+            page.goto(url + "/core/people#roles")
+        page.get_by_role("button", name="New role").click()
+        form = page.locator("[data-custom-role-form]")
+        expect(form).to_be_hidden()
+        page.wait_for_timeout(100)
+        for route in held:
+            route.continue_()
+        expect(form.locator('[name="name"]')).to_be_visible()
+        expect(form.get_by_label("Site access", exact=True)).to_be_visible()
+        expect(page.locator("[data-people-root]")).to_have_attribute("aria-busy", "false")
+    finally:
+        context.close()
