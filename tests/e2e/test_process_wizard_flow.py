@@ -362,6 +362,101 @@ def test_outputs_step_works_after_a_boosted_visit(logged_in_page: Page):
 
 
 # --------------------------------------------------------------------------------------
+# The Inputs step: stock, an earlier step's output and other materials (process-modal-inputs.js).
+# --------------------------------------------------------------------------------------
+
+
+def _create_process_to_add_inputs_to(page: Page, name: str) -> tuple[str, str]:
+    """A workflow whose first step makes a base, and one item in stock: (process id, item name)."""
+    pid, sid = _create_process_with_step(page, name)
+    made = page.request.put(
+        f"/api/core/processes/{pid}/steps/{sid}",
+        headers=csrf_headers(page),
+        data={"outputs": [{"name": "Strained base", "quantity": 5, "unit": "L"}]},
+    )
+    assert made.ok, f"output setup failed: {made.status} {made.text()}"
+    item = f"E2E juniper {uuid.uuid4().hex[:8]}"
+    stocked = page.request.post(
+        "/api/core/inventory",
+        headers=csrf_headers(page),
+        data={"name": item, "quantity": "9", "unit": "kg", "inventory_type": "raw_material"},
+    )
+    assert stocked.ok, f"stock setup failed: {stocked.status} {stocked.text()}"
+    return pid, item
+
+
+def _use_the_inputs_step(page: Page, item: str) -> None:
+    """Add one input of each kind, then remove and clear them. What is added can't be picked twice."""
+    inputs = page.locator("#guided-inputs-list-unified > div")
+    count = page.locator("#guided-inputs-sticky-count")
+    card = page.locator(".guided-inventory-card", has_text=item)
+    expect(count).to_have_text("0 inputs")
+
+    card.locator(".card-expand-btn").click()
+    card.get_by_role("button", name="Add as input").click()
+    expect(card.locator("select")).to_have_value("kg")
+    card.locator("input[type=number]").fill("2")
+    card.get_by_role("button", name="Click to add").click()
+    expect(inputs).to_have_count(1)
+    expect(inputs.first.locator(".guided-input-name-display")).to_have_text(item)
+    expect(inputs.first.locator(".guided-input-quantity")).to_have_value("2")
+    expect(card).to_have_count(0)
+
+    page.locator("#input-tab-previous-output").click()
+    earlier = page.locator("#guided-previous-outputs-container button", has_text="Strained base")
+    earlier.click()
+    expect(inputs).to_have_count(2)
+    expect(inputs.nth(1).locator(".guided-input-unit")).to_have_value("L")
+    expect(earlier).to_have_count(0)
+
+    page.locator("#input-tab-new").click()
+    page.locator("#add-another-new-btn").click()
+    expect(page.locator("#add-another-new-text")).to_have_text("+ Add another")
+    expect(count).to_have_text("3 inputs")
+    expect(inputs.nth(1).locator(".guided-input-content")).to_be_hidden()  # one open at a time
+    inputs.last.locator(".guided-input-name").fill("Spring water")
+    expect(inputs.last.locator(".guided-input-name-display")).to_have_text("Spring water")
+
+    inputs.first.get_by_role("button", name="Remove").click()
+    expect(count).to_have_text("2 inputs")
+    page.locator("#input-tab-inventory").click()
+    expect(card).to_have_count(1)  # removed, so it can be picked again
+
+    page.locator("#guided-inputs-sticky-clear").click()
+    expect(inputs).to_have_count(0)
+    expect(count).to_have_text("0 inputs")
+    page.locator("#input-tab-previous-output").click()
+    expect(earlier).to_have_count(1)
+
+
+def test_inputs_step_works_when_opened_directly(logged_in_page: Page):
+    page = logged_in_page
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    pid, item = _create_process_to_add_inputs_to(page, f"E2E Inputs {uuid.uuid4().hex[:8]}")
+
+    page.goto(f"/core/flows/create/inputs?id={pid}")
+    _use_the_inputs_step(page, item)
+    assert errors == []
+
+
+def test_inputs_step_works_after_a_boosted_visit(logged_in_page: Page):
+    page = logged_in_page
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    pid, item = _create_process_to_add_inputs_to(page, f"E2E Inputs boosted {uuid.uuid4().hex[:8]}")
+
+    page.goto("/core/flows")
+    page.wait_for_load_state("networkidle")
+    assert page.evaluate("typeof window.addGuidedInput") == "undefined", "the wizard is already loaded here"
+    _follow_link_in_page(page, f"/core/flows/create/inputs?id={pid}")
+    page.wait_for_url("**/core/flows/create/inputs?*")
+    _use_the_inputs_step(page, item)
+    _assert_no_full_load(page)
+    assert errors == []
+
+
+# --------------------------------------------------------------------------------------
 # The wizard starts on a boosted visit too, once, and lets go of the page when it is left.
 # --------------------------------------------------------------------------------------
 
