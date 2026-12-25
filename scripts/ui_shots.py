@@ -53,6 +53,7 @@ REPO = Path(__file__).resolve().parent.parent
 HOME = Path(os.environ.get("UI_SHOTS_HOME", Path.home() / ".cache" / "workflow-engine-ui-shots"))
 STATE = HOME / "state.json"
 ORG_PREFIX = "UI Shots "
+BRAND = "Whistlebird"  # whose products the seeds make; the demo business has its own (demo_orgs.py)
 SEED_KINDS = (
     "stock",
     "purchases",
@@ -125,6 +126,23 @@ def seed_user(db, org_id, email: str, role, **details):
 
     password_hash = AuthService.hash_password(secrets.token_urlsafe(24))
     return UserRepository(db).create_user(org_id=org_id, email=email, password_hash=password_hash, role=role, **details)
+
+
+def product_output(db, org_id, name: str) -> uuid.UUID:
+    """The id of a new one-step workflow's output: what makes a finished product the same product in a lot,
+    a sale and Customs settings."""
+    from app.core.db.models.process import ProcessCategory
+    from app.core.db.repositories.process_repo import ProcessRepository
+
+    output_id = uuid.uuid4()
+    repo = ProcessRepository(db)
+    process = repo.create_process(org_id, f"Make {name}", category=ProcessCategory.MANUFACTURING, is_draft=False)
+    output = {"id": str(output_id), "name": name, "quantity": 1, "unit": "bottles"}
+    repo.add_step(
+        process_id=process.id, org_id=org_id, step_number=1, position=1000, name="Bottle", inputs=[], outputs=[output]
+    )
+    db.flush()
+    return output_id
 
 
 # ── Helpers for scenario files ──────────────────────────────────────────────────────────
@@ -238,7 +256,7 @@ def _seed_stock(db, org_id, inv) -> None:
     made = [
         ("Rested gin 42%", "412", "L", "work_in_progress", "Dry Gin", "Dilute and rest"),
         ("Honey liqueur base", "64", "L", "work_in_progress", "Manuka Honey Liqueur", "Blend"),
-        ("Whistlebird Navy Strength 700 mL", "144", "units", "final_product", "Navy Strength Gin", "Bottle and label"),
+        (f"{BRAND} Navy Strength 700 mL", "144", "units", "final_product", "Navy Strength Gin", "Bottle and label"),
         ("Manuka Honey Liqueur 500 mL", "96", "units", "final_product", "Manuka Honey Liqueur", "Bottle and label"),
     ]
     created = []
@@ -294,7 +312,7 @@ def _seed_lineage(db, org_id, inv) -> None:
 
     procs, execs = ProcessRepository(db), ExecutionRepository(db)
     today = date.today()
-    product = "Whistlebird Dry Gin 700 mL"
+    product = f"{BRAND} Dry Gin 700 mL"
 
     def raw(name, qty, unit, supplier, batch, bought, expires=None):
         return inv.create_inventory_item(
@@ -321,9 +339,7 @@ def _seed_lineage(db, org_id, inv) -> None:
         ("Distil", "Gin distillate 78%", 120, "L"),
         ("Bottle and label", product, 300, "units"),
     ]
-    process = procs.create_process(
-        org_id, "Whistlebird Dry Gin", category=ProcessCategory.MANUFACTURING, is_draft=False
-    )
+    process = procs.create_process(org_id, f"{BRAND} Dry Gin", category=ProcessCategory.MANUFACTURING, is_draft=False)
     # Each output has its own id: the stock it makes carries it, and sales draw by it (NAMEID-FIFO).
     output_ids = [uuid.uuid4() for _ in steps]
     for number, (step_name, output, qty, unit) in enumerate(steps, start=1):
@@ -677,7 +693,7 @@ def _seed_np3(db, org_id, inv) -> None:
     profile = db.query(ComplianceProfile).filter(ComplianceProfile.org_id == org_id).one_or_none()
     if profile is None:
         raise ValueError("np3 requires the compliance seed")
-    user = db.query(User).filter(User.org_id == org_id).first()
+    user = db.query(User).filter(User.org_id == org_id).order_by(User.created_at).first()
     user.first_name, user.last_name = "Jordan", "Lee"  # a name, not an email, on every record
     today = date.today()
 
@@ -842,7 +858,7 @@ def _seed_licensing(db, org_id, inv) -> None:
     if profile is None:
         raise ValueError("licensing requires the compliance seed")
     profile.settings = {**(profile.settings or {}), "liquor_licence_types": ["off", "special"]}
-    user = db.query(User).filter(User.org_id == org_id).first()
+    user = db.query(User).filter(User.org_id == org_id).order_by(User.created_at).first()
     user.first_name, user.last_name = "Jordan", "Lee"
     today = date.today()
     # Expiry placed so the last day to file the renewal is about three weeks away.
@@ -1072,7 +1088,7 @@ def _seed_excise(db, org_id, inv) -> None:
     from app.features.crm.models.xero_invoice import XeroInvoice
     from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 
-    gin, limoncello = "Whistlebird Dry Gin 700 mL", "Whistlebird Limoncello 500 mL"
+    gin, limoncello = f"{BRAND} Dry Gin 700 mL", f"{BRAND} Limoncello 500 mL"
     lot = (
         db.query(InventoryItem)
         .filter(InventoryItem.org_id == org_id, InventoryItem.name == gin)
@@ -1179,7 +1195,7 @@ def _seed_transfers(db, org_id, inv) -> None:
     from app.features.crm.models.xero_contact import XeroContact
     from app.features.crm.models.xero_invoice import XeroInvoice
 
-    gin = "Whistlebird Dry Gin 700 mL"
+    gin = f"{BRAND} Dry Gin 700 mL"
     lot = (
         db.query(InventoryItem)
         .filter(InventoryItem.org_id == org_id, InventoryItem.name == gin)
@@ -1286,7 +1302,7 @@ def _seed_customs_records(db, org_id) -> None:
     from app.core.db.models.user import User
     from app.features.compliant.models.compliance_record import ComplianceRecord
 
-    user = db.query(User).filter(User.org_id == org_id).first()
+    user = db.query(User).filter(User.org_id == org_id).order_by(User.created_at).first()
     today = date.today()
     serial = today.year * 12 + today.month - 1 - 5
     start = date(serial // 12, serial % 12 + 1, 1)
@@ -1418,8 +1434,8 @@ def _seed_production(db, org_id, inv) -> None:
     now = datetime.now(UTC)
     gin = ["Macerate botanicals", "Distil", "Bottle and label"]
     workflows = {
-        "Whistlebird Navy Strength Gin": gin,
-        "Whistlebird Pink Gin": gin[:2] + ["Infuse raspberry", "Bottle and label"],
+        f"{BRAND} Navy Strength Gin": gin,
+        f"{BRAND} Pink Gin": gin[:2] + ["Infuse raspberry", "Bottle and label"],
         "Limoncello": ["Infuse lemon peel", "Blend and sweeten", "Bottle and label"],
     }
     made = {}
@@ -1460,11 +1476,11 @@ def _seed_production(db, org_id, inv) -> None:
         db.commit()
 
     # (workflow, steps already done, hours since it started)
-    start("Whistlebird Navy Strength Gin", 2, 76)
-    start("Whistlebird Navy Strength Gin", 1, 27)
-    start("Whistlebird Navy Strength Gin", 0, 2)
-    start("Whistlebird Pink Gin", 3, 120)
-    start("Whistlebird Pink Gin", 1, 20)
+    start(f"{BRAND} Navy Strength Gin", 2, 76)
+    start(f"{BRAND} Navy Strength Gin", 1, 27)
+    start(f"{BRAND} Navy Strength Gin", 0, 2)
+    start(f"{BRAND} Pink Gin", 3, 120)
+    start(f"{BRAND} Pink Gin", 1, 20)
     start("Limoncello", 1, 190)
     start("Limoncello", 0, 0)
 
@@ -1811,7 +1827,7 @@ def _seed_stocktake(db, org_id, inv) -> None:
     def lines_of(stocktake):
         return db.query(StocktakeLine).filter(StocktakeLine.stocktake_id == stocktake.id).all()
 
-    user = db.query(User).filter(User.org_id == org_id).first()
+    user = db.query(User).filter(User.org_id == org_id).order_by(User.created_at).first()
     user.first_name, user.last_name = "Jordan", "Lee"  # a name, not an email, on every record
     today = date.today()
 
@@ -2341,7 +2357,7 @@ def _seed_moves(db, org_id, inv) -> None:
         )
     db.flush()
     places = {p.name: p for p in db.query(StockLocation).filter(StockLocation.org_id == org_id)}
-    actor = db.query(User).filter(User.org_id == org_id).first()
+    actor = db.query(User).filter(User.org_id == org_id).order_by(User.created_at).first()
     today = date.today()
     approval = {
         "destination_activity": "storage",
@@ -2407,7 +2423,7 @@ def _seed_tasks(db, org_id, inv) -> None:
     contacts = db.query(XeroContact).filter(XeroContact.org_id == org_id).order_by(XeroContact.name).all()
     if not contacts:
         raise ValueError("tasks requires the lineage seed for customer contacts")
-    owner = db.query(User).filter(User.org_id == org_id).first()
+    owner = db.query(User).filter(User.org_id == org_id).order_by(User.created_at).first()
     owner.first_name, owner.last_name = "Jordan", "Lee"
     sam = seed_user(
         db,
@@ -2488,7 +2504,7 @@ def _seed_customer(db, org_id, inv) -> None:
     if top is None:
         raise ValueError("customer requires the lineage and sales seeds for invoices")
     contact = db.get(XeroContact, top[0])
-    user = db.query(User).filter(User.org_id == org_id).first()
+    user = db.query(User).filter(User.org_id == org_id).order_by(User.created_at).first()
     user.first_name, user.last_name = "Jordan", "Lee"
     contact.first_name, contact.last_name = "Aroha", "Wilson"
     contact.email_address, contact.phone_number = "aroha@moorewilsons.example", "04 385 6952"
@@ -2633,12 +2649,11 @@ def _seed_bize_invoices(db, org_id, inv) -> None:
     from app.features.crm.sales_calendar import sales_today
     from app.features.crm.services.bize_credit_notes import BizeCreditNoteService
     from app.features.crm.services.bize_invoices import BizeInvoiceService
-    from tests.product_outputs import output_for
 
     service = BizeInvoiceService(db)
     # One product with stock, so its sales take some and a credit of it asks what came back.
     gin = "Pink gin 700ml"
-    gin_output = output_for(db, org_id, gin)
+    gin_output = product_output(db, org_id, gin)
     inv.create_inventory_item(
         org_id, name=gin, quantity="200", unit="units", inventory_type="final_product", source_output_id=gin_output
     )
@@ -2817,7 +2832,6 @@ def _seed_people(db, org_id, inv) -> None:
     from app.core.db.models.user import UserRole
     from app.core.security.people import issue_invite
     from app.core.utils.time import utc_now
-    from tests.factories import UserFactory
 
     cellar = OrgRole(
         org_id=org_id,
@@ -2840,14 +2854,14 @@ def _seed_people(db, org_id, inv) -> None:
         ("Grace", "Hill", UserRole.AUDITOR, {"access_expires_at": utc_now() + timedelta(days=21)}),
     ]
     for first, last, role, extra in team:
-        user = UserFactory(org_id=org_id, email=f"{first.lower()}.{run}@example.test", role=role)
+        user = seed_user(db, org_id, f"{first.lower()}.{run}@example.test", role)
         user.first_name, user.last_name = first, last
         for key, value in extra.items():
             setattr(user, key, value)
-    invited = UserFactory(org_id=org_id, email=f"kiri.{run}@example.test", role=UserRole.PRODUCTION, is_active=False)
+    invited = seed_user(db, org_id, f"kiri.{run}@example.test", UserRole.PRODUCTION, is_active=False)
     invited.first_name, invited.last_name = "Kiri", "Moana"
     issue_invite(invited)
-    left = UserFactory(org_id=org_id, email=f"dan.{run}@example.test", role=UserRole.PRODUCTION, is_active=False)
+    left = seed_user(db, org_id, f"dan.{run}@example.test", UserRole.PRODUCTION, is_active=False)
     left.first_name, left.last_name = "Dan", "Cole"
     db.commit()
 
@@ -2859,13 +2873,12 @@ def _seed_cases(db, org_id, inv) -> None:
 
     from app.core.db.models.user import User, UserRole
     from app.features.operational_cases.models.operational_case import OperationalCase
-    from tests.factories import UserFactory
 
-    admin = db.query(User).filter(User.org_id == org_id, User.role == UserRole.ADMIN).first()
+    admin = db.query(User).filter(User.org_id == org_id, User.role == UserRole.ADMIN).order_by(User.created_at).first()
     run = uuid.uuid4().hex[:6]
-    owner = UserFactory(org_id=org_id, email=f"hemi.{run}@example.test", role=UserRole.PRODUCTION)
+    owner = seed_user(db, org_id, f"hemi.{run}@example.test", UserRole.PRODUCTION)
     owner.first_name, owner.last_name = "Hemi", "Walker"
-    gone = UserFactory(org_id=org_id, email=f"sione.{run}@example.test", role=UserRole.PRODUCTION, is_active=False)
+    gone = seed_user(db, org_id, f"sione.{run}@example.test", UserRole.PRODUCTION, is_active=False)
     gone.first_name, gone.last_name = "Sione", "Fale"
     db.flush()
     now = datetime.now(UTC)
@@ -3043,7 +3056,7 @@ def _seed_tastings(db, org_id, inv) -> None:
     event("New-release tasting", "Regional Wines & Spirits", 1, products[1])
     event("Meet the distiller", "Moore Wilson's", 3, products[0], "2")
     event("Sunday discovery", "The Bottle Store", 5, products[2])
-    out = event("Afternoon at the tasting room", "Whistlebird cellar door", 0, products[1], "2", True, 14)
+    out = event("Afternoon at the tasting room", f"{BRAND} cellar door", 0, products[1], "2", True, 14)
     tasting_service.dispatch(
         db, org_id, rep.id, out.id, {"actual_date": today.isoformat()}, "seed-dispatch-" + str(out.id)
     )
