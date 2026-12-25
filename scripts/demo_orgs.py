@@ -348,6 +348,7 @@ def _seed_everyday(db, org_id, user) -> None:
     from app.features.crm.models.xero_invoice import XeroInvoice
     from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
     from app.features.crm.services.bize_invoices import BizeInvoiceService
+    from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
     from app.features.planning import capacity_service
 
     today = date.today()
@@ -397,7 +398,7 @@ def _seed_everyday(db, org_id, user) -> None:
         date=today - timedelta(days=2),
         sub_total=Decimal(348),
         total=Decimal("400.20"),
-        amount_due=Decimal("331.20"),
+        amount_due=Decimal("333.50"),
         amount_paid=Decimal(0),
     )
     db.add(sale)
@@ -420,7 +421,7 @@ def _seed_everyday(db, org_id, user) -> None:
         contact=customer.name,
         date=today - timedelta(days=1),
         status="AUTHORISED",
-        total=Decimal("69.00"),
+        total=Decimal("66.70"),
         allocated_invoice_ids=[sale.xero_invoice_id],
     )
     db.add(note)
@@ -432,10 +433,15 @@ def _seed_everyday(db, org_id, user) -> None:
             line_key="demo-line-1",
             description=mapping.xero_description_pattern,
             quantity=Decimal(1),
-            line_amount=Decimal(60),
+            line_amount=Decimal(58),
             product_mapping_id=mapping.id,
         )
     )
+    db.commit()
+
+    # As a sync would have: every sale that can be matched takes its stock, so what's left on Batch matching is a
+    # real question.
+    SalesTraceabilityService(db).reconcile_org(org_id)
     db.commit()
 
 

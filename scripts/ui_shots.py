@@ -2988,7 +2988,7 @@ def _seed_tastings(db, org_id, inv) -> None:
             inventory_type="final_product",
             supplier_batch_number=batch,
             source_output_id=range_output_ids[index],
-            extra_data={"opening_stock": True, "abv_percent": abv, "batch_number": batch},
+            extra_data={"opening_stock": True, "abv_percent": abv},
         )
         profile = (
             db.query(AlcoholProductProfile)

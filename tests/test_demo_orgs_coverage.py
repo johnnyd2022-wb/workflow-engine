@@ -109,5 +109,10 @@ def test_the_established_demo_shows_every_feature_in_the_script(db, demo_org):
     assert db.query(CostFlow).filter_by(org_id=demo_org.id).count() > 10
     assert db.query(ProductMapping).filter_by(org_id=demo_org.id, biz_e_source_output_id=None).count() == 0
     # One credited sale is still waiting for somebody to say whether the goods went out.
-    credited = credited_sales(SalesTraceabilityService(db), demo_org.id)
+    matching = SalesTraceabilityService(db)
+    credited = credited_sales(matching, demo_org.id)
     assert [sale.credited for sale in credited.values() if sale.asks] == [1]
+    # "Re-run matching", pressed in front of a prospect, works and has nothing left to take.
+    again = matching.reconcile_org(demo_org.id)
+    assert again["already_allocated"] > 10 and not again.get("allocated")
+    assert again["credited_unanswered"] == 1
