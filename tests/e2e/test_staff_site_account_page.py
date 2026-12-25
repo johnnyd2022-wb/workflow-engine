@@ -106,7 +106,7 @@ def test_they_change_their_password_add_a_passkey_and_sign_out(passkey_page: Pag
 
 
 def test_on_a_phone_they_get_there_and_sign_out(passkey_page: Page, person, refused):  # noqa: F811
-    """The sidebar and its button aren't on a phone, so the account menu leads here and the page signs them out."""
+    """The sidebar and its button aren't on a phone, so the account menu leads here and signs them out."""
     page = passkey_page
     page.set_viewport_size({"width": 390, "height": 844})
     _sign_in_with_password(page, person)
@@ -116,8 +116,10 @@ def test_on_a_phone_they_get_there_and_sign_out(passkey_page: Page, person, refu
     page.wait_for_url(ACCOUNT)
     page.wait_for_load_state("networkidle")
     assert refused == []
+    expect(page.get_by_role("heading", name="Sign out")).to_have_count(0)  # one Sign out, in the menu
     # From here a request already on its way may rightly be told they have signed out.
-    page.get_by_role("button", name="Sign out", exact=True).click()
+    page.get_by_role("button", name="Account menu").click()
+    page.get_by_role("menuitem", name="Sign out").click()
     page.wait_for_url(re.compile(r"^https://localhost:\d+/(\?.*)?$"))
     page.goto("/core/settings")
     page.wait_for_url(re.compile(r"^https://localhost:\d+/(\?.*)?$"))

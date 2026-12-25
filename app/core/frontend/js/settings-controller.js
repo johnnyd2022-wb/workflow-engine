@@ -177,7 +177,7 @@
                   backupCodes = codes;
                   enrollmentCompleted = false;
                   closeDynamicModals();
-                  document.getElementById('2fa-enrollment-modal').classList.add('active');
+                  open2FAModal();
                   displayBackupCodes(codes);
                   show2FAStep(4);
                   showErrorNotification('⚠️ IMPORTANT: You were viewing your backup codes. Please confirm you have saved them before closing this window.');
@@ -624,7 +624,7 @@
 
           // Show modal and reset to step 1 (close any other dynamic modal first)
           closeDynamicModals();
-          document.getElementById('2fa-enrollment-modal').classList.add('active');
+          open2FAModal();
           show2FAStep(1);
         } else {
           const error = await response.json();
@@ -649,6 +649,13 @@
     let backupCodes = null;
     let enrollmentCompleted = false;
 
+    // A modal dialog: the browser keeps the keyboard and screen readers inside it, and goes back to the
+    // button that opened it when it closes.
+    function open2FAModal() {
+      const modal = document.getElementById('2fa-enrollment-modal');
+      if (!modal.open) modal.showModal();
+    }
+
     // Step navigation functions
     function show2FAStep(step) {
       document.getElementById('2fa-enrollment-step1').style.display = step === 1 ? 'flex' : 'none';
@@ -668,11 +675,13 @@
       document.getElementById('2fa-error-step3').style.display = 'none';
       document.getElementById('2fa-error-step3').textContent = '';
 
-      // Focus on the current input
+      // Focus what the step asks for, so a screen reader reads it out.
       if (step === 2) {
         setTimeout(() => document.getElementById('2fa-verification-code-1').focus(), 100);
       } else if (step === 3) {
         setTimeout(() => document.getElementById('2fa-verification-code-2').focus(), 100);
+      } else {
+        document.querySelector(`[id="2fa-enrollment-step${step}"] [data-2fa-step-lead]`).focus();
       }
     }
 
@@ -863,6 +872,7 @@
       codes.forEach((code, index) => {
         const codeDiv = document.createElement('div');
         codeDiv.style.cssText = 'padding: 0.75rem; background: rgba(255, 255, 255, 0.05); border: 1px solid var(--border); border-radius: 0.5rem; text-align: center; font-weight: 600; color: var(--text);';
+        codeDiv.setAttribute('role', 'listitem');
         codeDiv.textContent = code;
         container.appendChild(codeDiv);
       });
@@ -996,7 +1006,7 @@
         });
       }
 
-      document.getElementById('2fa-enrollment-modal').classList.remove('active');
+      document.getElementById('2fa-enrollment-modal').close();
       enrollmentSecret = null;
       firstToken = null;
       backupCodes = null;
@@ -1043,21 +1053,10 @@
       }
     });
 
-    // Prevent event propagation from modal card to overlay (core2-style)
-    const modal = document.getElementById('2fa-enrollment-modal');
-    if (modal) {
-      const modalCard = modal.querySelector('.card');
-      if (modalCard) {
-        modalCard.addEventListener('click', function(e) {
-          e.stopPropagation();
-        });
-      }
-    }
-
-    // Remove any dynamically created modal overlays (e.g. disable-2fa confirm). Keeps #sessionTimeoutModal and #2fa-enrollment-modal.
+    // Remove any dynamically created modal overlays (e.g. disable-2fa confirm). Keeps #sessionTimeoutModal.
     function closeDynamicModals() {
       document.querySelectorAll('.modal-overlay').forEach(function(el) {
-        if (el.id === 'sessionTimeoutModal' || el.id === '2fa-enrollment-modal') return;
+        if (el.id === 'sessionTimeoutModal') return;
         el.remove();
       });
     }
@@ -1183,14 +1182,10 @@
 
     // Note: Click outside handler is already set up above (lines 980-992) with special handling for step 4
 
-    // Close modal on Escape key
-    pageDocument.addEventListener('keydown', function(e) {
-      if (e.key === 'Escape') {
-        const modal = document.getElementById('2fa-enrollment-modal');
-        if (modal.classList.contains('active')) {
-          close2FAModal();
-        }
-      }
+    // Escape closes it the same way as Cancel does.
+    document.getElementById('2fa-enrollment-modal').addEventListener('cancel', function(e) {
+      e.preventDefault();
+      close2FAModal();
     });
 
     // Load 2FA status on page load
@@ -1656,7 +1651,8 @@
         clearInterval(sessionTimeoutTimer);
       }
 
-      // Show modal
+      // Show modal, over a two-factor sheet that can't be finished now
+      document.getElementById('2fa-enrollment-modal')?.close();
       modal.classList.add('active');
       document.body.style.overflow = 'hidden';
 

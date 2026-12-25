@@ -73,7 +73,7 @@ def test_the_sidebar_collapses_to_a_labelled_rail_and_gives_the_page_its_width(d
     # Each icon stays in its column, so nothing is seen to jump sideways.
     icon = sidebar.get_by_role("link", name="Production", exact=True).locator("svg.nav-link-icon").bounding_box()
     assert abs(icon["x"] - icon_before["x"]) < 0.5
-    expect(sidebar.get_by_role("button", name="Logout")).to_be_visible()
+    expect(sidebar.get_by_role("button", name="Sign out")).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
     assert_clean_page(page)
 
