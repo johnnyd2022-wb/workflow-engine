@@ -649,7 +649,7 @@ def resolve_rate(rates: list[ExciseRate], tariff_item: str | None, on: date) -> 
     """(rate, basis) for a tariff item on a date: the org's own rate first, then the built-in guide."""
     own = _rate_for(rates, tariff_item, on)
     if own is not None:
-        return Decimal(str(own.rate_per_lal)), excise_tariff.PER_LAL
+        return Decimal(str(own.rate_per_lal)), excise_tariff.basis_for_item(tariff_item)
     return excise_tariff.rate_for_item(tariff_item, on)
 
 

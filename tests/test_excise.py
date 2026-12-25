@@ -322,6 +322,51 @@ def test_move_endpoint_and_product_setup(world):
     )
 
 
+@pytest.mark.parametrize(
+    ("category", "abv", "item", "rate", "basis", "line_duty", "entry_duty"),
+    [
+        # 12 x 0.75 L = 9 L of wine x $3.8999. Read as per LAL it was 1.125 x 3.8999 = $4.39.
+        ("wine", "12.5", "99.20.20L", "3.8999", "per_litre", "35.1", "35.10"),
+        # A spirit stays per litre of alcohol: 9 L x 40% = 3.6 LAL x $71.034.
+        ("gin", "40", "99.45.35A", "71.034", "per_lal", "255.72", "255.72"),
+    ],
+    ids=["per-litre-item", "per-lal-item"],
+)
+def test_an_own_rate_is_charged_the_way_customs_charges_its_item(
+    world, category, abv, item, rate, basis, line_duty, entry_duty
+):
+    db, org, client = world["db"], world["org"], world["client"]
+    name = "House pour - final product"
+    db.add(
+        AlcoholProductProfile(
+            org_id=org.id,
+            inventory_name=name,
+            output_id=output_for(db, org.id, name),
+            product_type="spirits",
+            excise_category=category,
+            pack_volume_ml=Decimal("750"),
+        )
+    )
+    db.commit()
+    added = client.post(
+        "/api/compliant/nz-alcohol/excise/rates",
+        json={"tariff_item": item, "rate_per_lal": rate, "effective_from": "2026-07-01"},
+    )
+    assert added.status_code == 200, added.get_json()
+    assert {r["tariff_item"]: r["basis"] for r in added.get_json()["rates"]} == {
+        item: basis,
+        "2208.50.00": "per_lal",  # not a built-in item: read as per litre of alcohol
+    }
+    world["sell"](world["lot"]("H1", 20, abv=abv, name=name), "12", date(2026, 9, 10))
+
+    d = excise.draft(db, org.id, date(2026, 9, 1), "monthly", today=date(2026, 10, 5))
+    (line,) = d["lines"]
+    assert (line["tariff_item"], line["rate"], line["basis"], line["duty"]) == (item, rate, basis, line_duty)
+    assert line["rate_per_lal"] == (rate if basis == "per_lal" else None)
+    (entry,) = d["entry"]["lines"]
+    assert (entry["basis"], entry["duty"]) == (basis, entry_duty)
+
+
 def test_reminder_is_on_by_default_from_when_the_module_was_switched_on(world):
     from datetime import UTC, datetime
 

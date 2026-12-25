@@ -51,6 +51,14 @@ def test_rates_change_on_1_july():
     assert t.rate_for_item("2208.50.00", date(2026, 9, 1)) is None  # not a built-in item
 
 
+def test_every_built_in_item_has_one_basis_for_an_orgs_own_rate():
+    for category in t.CATEGORIES:
+        for _top, band in category.bands:
+            assert t.basis_for_item(band.item) == band.basis, band.item
+    assert t.basis_for_item(" 99.20.20l ") == t.PER_LITRE  # as typed, like rate_for_item
+    assert t.basis_for_item("2208.50.00") == t.basis_for_item(None) == t.PER_LAL
+
+
 def test_levy_is_cents_per_litre_by_class():
     assert t.levy_rate(Decimal("44"), date(2026, 9, 1)) == ("F", Decimal("21.8047"))
     assert t.levy_rate(Decimal("23"), date(2026, 9, 1)) == ("E", Decimal("9.5947"))

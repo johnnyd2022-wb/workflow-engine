@@ -1104,6 +1104,7 @@ def list_excise_rates():
                     "tariff_item": r.tariff_item,
                     "description": r.description,
                     "rate_per_lal": f"{Decimal(str(r.rate_per_lal)).normalize():f}",
+                    "basis": excise_tariff.basis_for_item(r.tariff_item),
                     "effective_from": r.effective_from.isoformat(),
                 }
                 for r in rows

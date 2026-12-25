@@ -21,7 +21,11 @@ from app.core.utils.time import utc_now
 
 
 class ExciseRate(TenantScoped, Base):
-    """Duty per litre of alcohol for one Customs tariff item, from a date (rates change 1 July)."""
+    """An org's own duty rate for one Customs tariff item, from a date (rates change 1 July).
+
+    ``rate_per_lal`` keeps its old name. It is dollars per whatever Customs charges that item on: litres
+    of alcohol, or litres of the drink for wine and the like (``excise_tariff.basis_for_item``).
+    """
 
     __tablename__ = "excise_rates"
     __table_args__ = (

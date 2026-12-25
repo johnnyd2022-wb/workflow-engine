@@ -8,11 +8,14 @@
     if (!page || page.dataset.bound === '1' || !window.CustomsUI) return;
     page.dataset.bound = '1';
     var U = window.CustomsUI;
-    var el = U.el, api = U.api, money = U.money, fmtDate = U.fmtDate;
+    var el = U.el, api = U.api, fmtDate = U.fmtDate;
     var fail = U.failer(page);
     var categories = null;
     var source = null;
     var guide = null;
+
+    // A rate keeps its decimals: money() would show 3.8999 as $3.90.
+    function rateMoney(value) { return '$' + Number(value).toLocaleString('en-NZ', { maximumFractionDigits: 4 }); }
 
     function categorySelect(id, name, value) {
       var sel = el('select', { name: 'excise_category', id: id + '-type', 'aria-label': 'Product type for ' + name });
@@ -165,7 +168,7 @@
           var strength = b.abv_up_to ? 'Over ' + Number(b.abv_above) + '% to ' + Number(b.abv_up_to) + '%' : 'Over ' + Number(b.abv_above) + '%';
           var name = el('td', { 'data-label': 'Product type' });
           if (i === 0) name.append(el('strong', { text: c.label }), el('span', { className: 'customs-rates-table__used', text: used[key].join(', ') }));
-          row.append(name, el('td', { 'data-label': 'Strength', text: strength }), el('td', { className: 'mono', 'data-label': 'Excise item', text: b.item }), el('td', { className: 'num', 'data-label': 'Rate today', text: b.rate ? '$' + Number(b.rate).toLocaleString('en-NZ', { maximumFractionDigits: 4 }) + (b.basis === 'per_litre' ? ' per litre' : ' per LAL') : '—' }));
+          row.append(name, el('td', { 'data-label': 'Strength', text: strength }), el('td', { className: 'mono', 'data-label': 'Excise item', text: b.item }), el('td', { className: 'num', 'data-label': 'Rate today', text: b.rate ? rateMoney(b.rate) + (b.basis === 'per_litre' ? ' per litre' : ' per LAL') : '—' }));
           body.append(row);
         });
       });
@@ -173,12 +176,26 @@
       wrap.append(el('div', { className: 'customs-table-wrap' }, [table]));
     }
 
+    // Says what the typed item's rate is charged on, as the server will read it.
+    function showRateBasis() {
+      // Nothing is said until the built-in items have loaded: a known one must not be called unknown.
+      var item = categories ? document.getElementById('excise-rate-tariff').value.trim().toUpperCase() : '';
+      var basis = null;
+      if (item) categories.forEach(function (c) { c.bands.forEach(function (b) { if (b.item === item) basis = b.basis; }); });
+      var unit = basis === 'per_litre' ? 'litre of drink' : 'litre of alcohol';
+      var input = document.getElementById('excise-rate-value');
+      input.placeholder = !item ? 'Rate in $' : basis === 'per_litre' ? '$ per litre' : '$ per LAL';
+      input.setAttribute('aria-label', item ? 'Rate per ' + unit : 'Rate in dollars');
+      page.querySelector('[data-rate-basis]').textContent = !item ? ''
+        : basis ? item + ' is charged per ' + unit + '.' : item + ' isn\'t a built-in item, so its rate is read as per litre of alcohol.';
+    }
+
     async function loadOverrides() {
       var data = await api('GET', '/api/compliant/nz-alcohol/excise/rates');
       var wrap = page.querySelector('[data-excise-rates]'); wrap.replaceChildren();
       if (!data.rates.length) { wrap.append(el('p', { className: 'excise-hint', text: 'No overrides: every product pays the built-in rate for its type.' })); return; }
       var ul = el('ul', { className: 'customs-plain-list' });
-      data.rates.forEach(function (r) { ul.append(el('li', { text: r.tariff_item + ': ' + money(r.rate_per_lal) + ' per LAL from ' + fmtDate(r.effective_from) })); });
+      data.rates.forEach(function (r) { ul.append(el('li', { text: r.tariff_item + ': ' + rateMoney(r.rate_per_lal) + (r.basis === 'per_litre' ? ' per litre' : ' per LAL') + ' from ' + fmtDate(r.effective_from) })); });
       wrap.append(ul);
     }
 
@@ -216,9 +233,11 @@
     });
     page.querySelector('[data-excise-rate-form]').addEventListener('submit', async function (e) {
       e.preventDefault(); fail(''); var f = e.currentTarget;
-      try { await api('POST', '/api/compliant/nz-alcohol/excise/rates', { tariff_item: f.tariff_item.value, rate_per_lal: f.rate_per_lal.value, effective_from: f.effective_from.value }); f.reset(); await loadOverrides(); }
+      try { await api('POST', '/api/compliant/nz-alcohol/excise/rates', { tariff_item: f.tariff_item.value, rate_per_lal: f.rate_per_lal.value, effective_from: f.effective_from.value }); f.reset(); showRateBasis(); await loadOverrides(); }
       catch (err) { fail(err.message); }
     });
+
+    document.getElementById('excise-rate-tariff').addEventListener('input', showRateBasis);
 
     Promise.all([loadProducts(), loadOverrides(), loadSettings()])
       .catch(function (err) { fail(err.message); })
