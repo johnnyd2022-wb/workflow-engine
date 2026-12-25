@@ -1,4 +1,4 @@
-"""Shared UTC time helper.
+"""Shared time helpers: the UTC instant to store, and that instant in words for a person.
 
 `datetime.utcnow()` returns a naive datetime, which Postgres writes into
 `TIMESTAMPTZ` columns using the session's local timezone rather than UTC.
@@ -8,7 +8,22 @@ always correct, and is used as the bare callable for Column `default=`/
 """
 
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
+
+_NZ = ZoneInfo("Pacific/Auckland")
 
 
 def utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+def nz_date_words(moment: datetime, *, with_time: bool = False) -> str:
+    """A stored instant as a person in New Zealand reads it: "6 Dec 2026", or "6 Dec 2026 at 9:30am".
+
+    ``moment`` must be timezone-aware. Its UTC date is a day early until noon or 1pm in New Zealand.
+    """
+    local = moment.astimezone(_NZ)
+    words = f"{local:%-d %b %Y}"
+    if with_time:
+        words += f" at {local.hour % 12 or 12}:{local:%M}{'am' if local.hour < 12 else 'pm'}"
+    return words
