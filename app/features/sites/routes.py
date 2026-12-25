@@ -184,6 +184,10 @@ def install_site_request_validation(app):
         g.validated_site_id = None
         if request.endpoint not in tagged_endpoints or not getattr(g, "current_user", None):
             return None
+        if selected_scope() is not None:
+            # Limited to some sites: the route checks the site against their role itself (site_recording.py).
+            # Nothing here may answer first, as it would say which sites and barcodes exist elsewhere.
+            return None
         data = request.get_json(silent=True)
         if not isinstance(data, dict):
             return None

@@ -30,9 +30,12 @@ def _sites(db, org_id):
 
 
 def _role(admin, **kwargs):
-    response = admin.post("/org/roles", json={"name": f"Scope-{uuid4()}", "base_role": "member", **kwargs})
+    body = {"name": f"Scope-{uuid4()}", "base_role": "member", **kwargs}
+    response = admin.post("/org/roles", json=body)
     assert response.status_code == 201, response.get_json()
-    return response.get_json()["custom_roles"][-1]
+    # The list comes back in name order, so the new one isn't always last.
+    (made,) = (role for role in response.get_json()["custom_roles"] if role["name"] == body["name"])
+    return made
 
 
 def _person(admin, role):
@@ -67,6 +70,9 @@ def test_endpoint_registry_covers_live_methods_and_new_routes_deny(flask_app):
         ("auth.enroll_2fa", "POST"),
         ("auth.get_csrf_token", "GET"),
         ("auth.get_current_user", "GET"),
+        ("core.adjust_inventory_item_quantity", "POST"),  # test_staff_site_recording.py
+        ("core.create_inventory_item", "POST"),
+        ("core.inventory_add_manual", "GET"),
         ("core.inventory_view", "GET"),
         ("core.list_inventory", "GET"),
         ("core.settings", "GET"),  # their own password, two-factor and passkeys; the rest of the page is left out

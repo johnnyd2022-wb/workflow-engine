@@ -41,6 +41,7 @@ from app.features.inventory.inventory_payloads import (
     CreateInventoryInput,
     UpdateInventoryInput,
 )
+from app.features.inventory.site_recording import delivery_site, own_lot
 from app.features.inventory.site_stock import site_stock
 from app.features.reconciliation.service import find_producing_step
 from app.observability import get_logger
@@ -807,6 +808,12 @@ def register_routes(bp):
 
         repo = InventoryRepository(db_session)
         try:
+            scope = selected_scope()
+            site_id = (
+                delivery_site(db_session, scope, payload)
+                if scope is not None
+                else getattr(g, "validated_site_id", None)
+            )
             # If barcode provided and we have an existing row for it, add quantity to it (one row per barcode per org)
             if barcode:
                 existing = repo.find_by_barcode(org_id, barcode)
@@ -1016,7 +1023,7 @@ def register_routes(bp):
                     source_execution_step_id=source_execution_step_id,
                     source_output_id=source_output_id,
                     extra_data=extra_data if extra_data else None,
-                    site_id=getattr(g, "validated_site_id", None),
+                    site_id=site_id,
                 )
             except IntegrityError:
                 db_session.rollback()
@@ -1220,9 +1227,14 @@ def register_routes(bp):
             return exc.response()
 
         repo = InventoryRepository(db_session)
+        scope = selected_scope()
         try:
+            if scope is not None and own_lot(db_session, scope, item_uuid) is None:
+                db_session.rollback()
+                return jsonify({"error": "Inventory item not found"}), 404
             item = repo.set_inventory_item_quantity(item_uuid, org_id, str(quantity))
         except ValueError as e:
+            db_session.rollback()
             return jsonify({"error": str(e)}), 400
         if not item:
             return jsonify({"error": "Inventory item not found"}), 404

@@ -49,7 +49,7 @@ is still off, so nobody can be given such a role yet; Johnny decides when.
 | `auth.get_current_user` | The person's own account. |
 | `serve_ui_shared` | The app's own scripts and styles, no organisation's data. |
 
-`permissions_for` narrows such a person to `SELECTED_PERMISSIONS` (`inventory.view`), whatever else the role
+`permissions_for` narrows such a person to `SELECTED_PERMISSIONS` (`inventory.view`, and `inventory.adjust` from the third step), whatever else the role
 grants, so every page hides what they can't use. Opening any other page goes to the Inventory page, or to their account
 page if the role can't see stock; every other request answers 403. `tests/test_staff_site_roles.py` names every open endpoint, so opening one more is a reviewed
 change.
@@ -71,11 +71,27 @@ someone else's passkey id is a 404.
 Signing out was already open. The two-factor gate (`two_factor_policy.py`) runs first and sends anyone who must set
 up two-factor to this page, so the page has to open for them; until they finish, the gate refuses the rest. Today it
 asks only administrators, who can't be limited to some sites. `tests/test_staff_site_account.py` turns it on for
-everyone to prove the two work together. A role left with no sites is refused everything but signing out.
+everyone to prove the two work together. A role left with no sites is refused everything but signing out: a page says so and
+offers it (`app/ui/templates/staff_no_sites.html`), and other requests answer 403.
+
+## Third step built: recording stock
+
+A role that grants `inventory.adjust` can add a delivery and correct a count, at its own sites
+(`app/features/inventory/site_recording.py`). The person's sites are read again under the organisation's SHARE lock,
+before the site and lot locks, so a role change and a write take turns (`tests/test_staff_site_recording.py`).
+
+| Endpoint | What it does |
+| --- | --- |
+| `core.inventory_add_manual` | The form for one delivery, without the cost, paid-for and untracked-stock parts. |
+| `core.create_inventory_item` | A new raw-material lot at one of their sites. A site left out means their only site, never the business's default. A barcode, a source batch, details, a cost or a purchase is refused: a barcode is one lot across the business, and the others reach past the person's sites. |
+| `core.adjust_inventory_item_quantity` | The quantity of a lot whose stored site is theirs. Any other lot is the 404 an unknown one gets. |
+
+Editing the rest of a lot, deleting, moving, holding, CSV and barcode scanning, disposals and FIFO consumption stay
+blocked. Transfers, production and stocktakes are the next steps.
 
 ## Next activation audit
 
-The Inventory list is done as above. All of the following remain blocked for selected staff until their reviewed integration.
+The Inventory list, adding a delivery and correcting a count are done as above. All of the following remain blocked for selected staff until their reviewed integration.
 Every server mutation must authorize trusted persisted subjects, rather than client tags.
 An explicit selected/default site may narrow scope, never broaden it; an ungranted default
 or unknown/null historical site fails closed. Customer ownership and staff sites intersect.
