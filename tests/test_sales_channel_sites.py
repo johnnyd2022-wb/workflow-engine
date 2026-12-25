@@ -236,7 +236,7 @@ def test_an_option_on_a_sale_can_be_linked_and_unlinked(shop):
 
 def test_notifications_follow_a_saved_link(shop):
     """Saving a link moves no stock and writes no event, but changes why a waiting sale waits."""
-    shop.db.query(Organisation).filter_by(id=shop.org_id).update({Organisation.go_live_date: date(2026, 8, 1)})
+    shop.db.get(Organisation, shop.org_id).go_live_date = date(2026, 8, 1)
     shop.db.commit()
     shop.sell(DOOR, SOUTH)  # two channels on one line
     ((_title, before),) = sale_alerts(shop.admin)

@@ -374,7 +374,7 @@ def test_ac4_voiding_puts_the_stock_back_on_its_batches_and_a_paid_invoice_canno
 
 def test_voiding_an_invoice_that_never_took_stock_ends_its_notification(db, shop):
     """Nothing to put back, so no stock event: the invoice's own event has to mark the findings old."""
-    db.query(Organisation).filter_by(id=shop.org_id).update({Organisation.go_live_date: sales_today()})
+    db.get(Organisation, shop.org_id).go_live_date = sales_today()
     db.commit()
     invoice = _draft(shop, lines=[_line(shop, quantity=30)])  # 25 units in stock
     approved = shop.client.post(f"/api/crm/invoices/{invoice['id']}/approve")
