@@ -495,7 +495,51 @@
     return text + (lateInTotal(a) ? 'Included in the totals.' : 'Not in the totals.');
   }
 
-  function creditNote(rows, intro, meta, attr) {
+  // Bottles that came back with their duty paid, and have left again: in no total, and why.
+  function dutyPaidPiece(d) {
+    var rows = d.duty_paid || [];
+    if (!rows.length) return null;
+    var box = el('div', { className: 'customs-note customs-late-sales', 'data-excise-duty-paid': '' });
+    var lal = rows.reduce(function (n, r) { return n + Number(r.lal || 0); }, 0);
+    box.append(el('strong', { text: 'Duty already paid, so not charged again' }),
+      el('p', { text: 'These came back into stock after their duty was paid, then left again. Their ' + num(lal, 3) + ' LAL isn’t in the totals.' }));
+    var ul = el('ul');
+    rows.forEach(function (r) {
+      var c = r.credit || {};
+      var from = c.kind === 'sale_reduced'
+        ? 'From ' + U.displayReference(c.reference) + ', which got smaller after ' + c.belongs_to_label + ' was lodged'
+        : 'Back in stock on ' + fmtDate(c.date) + (c.reference ? ': ' + U.displayReference(c.reference) : '');
+      ul.append(el('li', {}, [el('span', {}, [document.createTextNode(lateLine(r)), el('span', { className: 'customs-late-sales__why', text: from })])]));
+    });
+    box.append(ul);
+    return box;
+  }
+
+  // Customs rarely refunds duty, so "no" until someone says otherwise. Can be changed at any time, on a lodged entry too.
+  function creditAnswer(d, r) {
+    if (!r.duty) return null;
+    if (r.duty === 'unpaid') return el('span', { className: 'customs-returns__meta', text: 'No duty was paid on these, so they owe duty when they next leave.' });
+    var asks = Boolean(r.no_sale);
+    var question = asks ? 'Was duty already paid on these?' : 'Did you claim this duty back from Customs?';
+    var choices = asks ? [['Yes, paid', false], ['No', true]] : [['No, not claimed', false], ['Yes, claimed', true]];
+    var now = { paid: false, claimed: true }[r.duty];
+    var group = el('span', { className: 'customs-answer', role: 'group', 'aria-label': question + ' ' + r.product + (r.reference ? ', ' + U.displayReference(r.reference) : '') });
+    choices.forEach(function (c) {
+      var b = el('button', { type: 'button', className: 'customs-answer__choice', 'aria-pressed': String(now === c[1]), text: c[0] });
+      b.addEventListener('click', async function () {
+        if (now === c[1]) return;
+        fail(''); group.querySelectorAll('button').forEach(function (x) { x.disabled = true; });
+        try { await api('POST', '/api/compliant/nz-alcohol/excise/credits', { record: r.record, claimed: c[1] }); await refresh(d); }
+        catch (err) { fail(err.message); group.querySelectorAll('button').forEach(function (x) { x.disabled = false; }); }
+      });
+      group.append(b);
+    });
+    var some = r.duty_was_paid_on ? 'Duty was only paid on ' + U.qty(r.duty_was_paid_on) + ' of them. ' : '';
+    var means = some + (r.duty === 'paid' ? 'They owe no duty when they next leave.' : r.duty === 'claimed' ? 'They owe duty when they next leave.' : 'biz-e has no sale for these. They owe duty when they next leave, unless you say it was paid.');
+    return el('span', { className: 'customs-returns__ask' }, [el('span', { text: question }), group, el('span', { className: 'customs-returns__meta', text: means })]);
+  }
+
+  function creditNote(d, rows, intro, meta, attr) {
     if (!rows.length) return null;
     var list = el('ul', { className: 'customs-returns' });
     list.setAttribute(attr, '');
@@ -505,7 +549,8 @@
         el('span', {}, [
           el('strong', { text: r.product }),
           el('span', { className: 'customs-returns__meta', text: meta(r) }),
-        ]),
+          creditAnswer(d, r),
+        ].filter(Boolean)),
       ]));
     });
     return el('div', { className: 'customs-note' }, [el('p', { text: intro }), list]);
@@ -516,10 +561,10 @@
     var smaller = (d.returns || []).filter(function (r) { return r.kind === 'sale_reduced'; });
     var back = (d.returns || []).filter(function (r) { return r.kind !== 'sale_reduced'; });
     var notes = [
-      creditNote(back, 'Stock came back into the licensed area this period. If duty was paid when it left, it may be a duty credit: Trade Single Window has a separate Duty credit field.', function (r) {
+      creditNote(d, back, 'This stock came back into the licensed area. Nothing has been taken off this entry’s totals. If you claim its duty back, Trade Single Window has a separate Duty credit field.', function (r) {
         return U.qty(r.quantity) + ' ' + r.unit + ' · ' + fmtDate(r.date) + (r.reference ? ' · ' + U.displayReference(r.reference) : '');
       }, 'data-excise-returns'),
-      creditNote(smaller, (smaller.length === 1 ? 'This sale is' : 'These sales are') + ' smaller now than when declared. If duty was paid on the difference, it may be a duty credit. Nothing has been taken off this entry’s totals.', function (r) {
+      creditNote(d, smaller, (smaller.length === 1 ? 'This sale is' : 'These sales are') + ' smaller now than when declared. Nothing has been taken off this entry’s totals.', function (r) {
         return U.qty(r.quantity) + (r.unit ? ' ' + r.unit : '') + ' fewer than the ' + U.qty(r.declared) + ' declared · ' + r.lal + ' LAL · ' + U.displayReference(r.reference) + ' on ' + fmtDate(r.date) + ' · declared for ' + r.belongs_to_label;
       }, 'data-excise-smaller-sales'),
     ].filter(Boolean);
@@ -605,7 +650,7 @@
   function renderDraft(d) {
     draftEl.replaceChildren();
     // The entry sheet: the four figures to copy (tiles when wide, a list on a phone), the lines, then record it.
-    [headPiece(d), problemsPiece(d), creditedPiece(d), tilesPiece(d), summaryListPiece(d), entryTablePiece(d), latePiece(d), listedOnlyPiece(d), leftOutPiece(d), declaredElsewherePiece(d), notAlcoholPiece(d), transfersPiece(d), creditPiece(d), lodgePiece(d), linksPiece(d), breakdownPiece(d)].forEach(function (p) { if (p) draftEl.append(p); });
+    [headPiece(d), problemsPiece(d), creditedPiece(d), tilesPiece(d), summaryListPiece(d), entryTablePiece(d), latePiece(d), dutyPaidPiece(d), listedOnlyPiece(d), leftOutPiece(d), declaredElsewherePiece(d), notAlcoholPiece(d), transfersPiece(d), creditPiece(d), lodgePiece(d), linksPiece(d), breakdownPiece(d)].forEach(function (p) { if (p) draftEl.append(p); });
   }
 
   // --- where things stand -----------------------------------------------------------------

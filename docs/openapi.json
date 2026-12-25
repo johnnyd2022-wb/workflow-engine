@@ -4951,6 +4951,14 @@
                         "due": {
                           "type": "string"
                         },
+                        "duty_paid": {
+                          "description": "Bottles that left but owe nothing here, because they had come back into stock with their duty already paid. `credit` names what they came back from. They are in no total.",
+                          "items": {
+                            "additionalProperties": true,
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
                         "entry": {
                           "additionalProperties": true,
                           "type": "object"
@@ -5018,7 +5026,7 @@
                           "type": "array"
                         },
                         "returns": {
-                          "description": "Possible duty credits, never taken off the totals: stock that came back, and (kind `sale_reduced`) sales now smaller than their lodged entry declared.",
+                          "description": "Possible duty credits, never taken off the totals: stock that came back, and (kind `sale_reduced`) sales now smaller than their lodged entry declared. `duty` says what those bottles owe when they next leave, as it stands now: none (`paid`); duty again, because a person said Customs refunded it (`claimed`) or because none was ever paid (`unpaid`); or duty again until a person says it was paid (`unknown`: `no_sale` is on record for them). `duty_was_paid_on` is set when that was only some of them.",
                           "items": {
                             "additionalProperties": true,
                             "type": "object"
@@ -5123,6 +5131,18 @@
             {
               "origin": "xero",
               "path": "draft.returns[].reference"
+            },
+            {
+              "origin": "xero",
+              "path": "draft.duty_paid[].reference"
+            },
+            {
+              "origin": "xero",
+              "path": "draft.duty_paid[].customer"
+            },
+            {
+              "origin": "xero",
+              "path": "draft.duty_paid[].credit.reference"
             },
             {
               "origin": "xero",
@@ -5242,6 +5262,70 @@
           "mcp": false,
           "permission": "compliance.view",
           "schema_status": "skeleton"
+        }
+      }
+    },
+    "/api/compliant/nz-alcohol/excise/credits": {
+      "post": {
+        "description": "It can be changed at any time, and every answer stays on record. Lodged entries don't change: a sale they left\nout as duty paid is owed on the next entry if its credit turns out to have been claimed.",
+        "operationId": "compliant_compliant_api_answer_excise_credit",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "claimed": false,
+                  "record": "return:3f0c1c1e-6f0e-4a43-9d0b-2f6d5c0f7a11"
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "claimed": {
+                      "type": "boolean"
+                    },
+                    "record": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "record",
+                    "claimed"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The answer that now counts. Read the period again to see what it changes."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Say whether a duty credit was claimed",
+        "tags": [
+          "compliance"
+        ],
+        "x-bize": {
+          "domain": "compliance",
+          "feature": "compliant",
+          "mcp": false,
+          "permission": "compliance.manage",
+          "schema_status": "documented"
         }
       }
     },

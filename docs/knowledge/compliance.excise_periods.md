@@ -36,6 +36,8 @@ Periods are monthly, six-monthly or twelve-monthly.
 - A person can leave a late sale out with a reason, because its duty was paid another way. It is then listed under `left_out`, counts as declared, and can be put back.
 - Entries lodged before late sales were added to totals only listed them (no `duty` on the adjustment). Those are owed on the next entry.
 - A sale that is smaller now than its entry declared is listed under `returns` as a possible credit, never deducted.
+- Bottles that came back with their duty paid owe none when they next leave. They are listed under `duty_paid`, each with the `credit` it came back as, and are in no total. This covers customer returns, stock moved back in, bottles back from a tasting, and sales cut or voided after they were declared.
+- Each row of `returns` has `duty`: `paid` (the default), `claimed` (a person said Customs refunded it, so its bottles owe duty again), `unpaid` (its sale never paid any) or `unknown` (no sale on record: owed until a person says it was paid). An answer changed after lodging never changes the lodged entry; what is then owed goes on the next one.
 - With several sites, each CCA licence has its own entry, chosen with `cca`.
 - A product a person has marked **Not alcohol** (a gift box, a tonic) owes nothing and doesn't stop an entry. Its removals are listed under `not_alcohol`. If the mark is undone after an entry was lodged without them, the next entry carries them as adjustments.
 - Lines with missing product setup appear as `problems`, and the entry is marked incomplete.

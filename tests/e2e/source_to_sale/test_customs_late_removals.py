@@ -10,8 +10,11 @@ from playwright.sync_api import expect
 
 from app.core.db.models.inventory_item import InventoryItem
 from app.features.compliant.models.excise import ExciseLodgement
+from app.features.compliant.models.excise_credit_answer import ExciseCreditAnswer
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
+from app.features.crm.models.sales_return import SalesReturn
 from app.features.crm.models.xero_invoice import XeroInvoice
+from app.features.crm.services import sales_returns
 from tests.e2e.source_to_sale.conftest import PRODUCT
 
 pytestmark = pytest.mark.e2e
@@ -35,7 +38,7 @@ def _lodged(db, org_id, start, adjustments=(), lines=()):
     )
 
 
-def _late_sale(db, org_id, lot, number, quantity):
+def _late_sale(db, org_id, lot, number, quantity, day=LAST_MONTH + timedelta(days=9)):
     invoice = XeroInvoice(
         org_id=org_id,
         xero_invoice_id=str(uuid4()),
@@ -43,7 +46,7 @@ def _late_sale(db, org_id, lot, number, quantity):
         invoice_number=number,
         invoice_type="ACCREC",
         status="AUTHORISED",
-        date=LAST_MONTH + timedelta(days=9),
+        date=day,
     )
     db.add(invoice)
     db.flush()
@@ -220,3 +223,62 @@ def test_a_changed_sale_shows_only_the_difference(changed_sales, size):
     expect(page.locator(".customs-credits")).to_contain_text("Nothing has been taken off this entry’s totals.")
     expect(page.locator("[data-excise-returns]")).to_have_count(0)
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+@pytest.fixture
+def sold_again(alcohol_scenario):
+    """Six bottles were declared last month. Two came back, and three have been sold since."""
+    db, org_id = alcohol_scenario["db"], alcohol_scenario["org_id"]
+    gin = db.query(InventoryItem).filter_by(id=alcohol_scenario["final"].id).one()
+    first = _late_sale(db, org_id, gin, "INV-FIRST", "6")
+    db.flush()
+    sale = db.query(SalesFifoAllocation).filter_by(org_id=org_id, xero_invoice_id=first.xero_invoice_id).one()
+    removal = {
+        "kind": "sale",
+        "record": f"sale:{sale.id}",
+        "invoice_id": first.xero_invoice_id,
+        "item_id": str(gin.id),
+        "date": first.date.isoformat(),
+        "reference": "INV-FIRST",
+        "quantity": "6",
+        "abv_percent": "44",
+        "lal": "1.848",
+    }
+    line = {"product": PRODUCT, "output_id": str(gin.source_output_id), "units": "6", "unit": "bottles", "lal": "1.848"}
+    _lodged(db, org_id, LAST_MONTH, lines=[{**line, "removals": [removal]}])
+    sales_returns.record_return(
+        db, org_id, None, condition="resaleable", quantity="2", received_on=THIS_MONTH, allocation_id=sale.id
+    )
+    _late_sale(db, org_id, gin, "INV-AGAIN", "3", date.today())
+    db.commit()
+    yield alcohol_scenario
+    db.rollback()
+    for model in (ExciseCreditAnswer, SalesReturn):
+        db.query(model).filter_by(org_id=org_id).delete()
+    db.commit()
+
+
+@pytest.mark.parametrize("size", [(390, 844), (1280, 800), (1440, 900)], ids=["mobile", "laptop", "desktop"])
+def test_returned_bottles_sold_again_owe_nothing_until_the_duty_is_claimed(sold_again, size):
+    page = sold_again["page"]
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    page.goto(f"/compliant/nz-alcohol/customs?period={THIS_MONTH.isoformat()}")
+    duty = page.locator(".customs-tile--duty, .customs-summary__row--duty").filter(visible=True)
+    paid = page.locator("[data-excise-duty-paid]")
+    expect(duty).to_contain_text("$19.74")  # 1 of the 3: 0.7 L x 44% x $64.10
+    expect(paid).to_contain_text("Duty already paid, so not charged again")
+    expect(paid.locator("li")).to_contain_text("2 bottles")
+    expect(paid.locator("li")).to_contain_text("INV-AGAIN")
+    expect(paid.locator("li")).to_contain_text("INV-FIRST")
+    answer = page.get_by_role("group", name="Did you claim this duty back from Customs?")
+    expect(answer.get_by_role("button", name="No, not claimed")).to_have_attribute("aria-pressed", "true")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+    answer.get_by_role("button", name="Yes, claimed").click()
+    expect(duty).to_contain_text("$59.23")  # all 3
+    expect(paid).to_have_count(0)
+    page.reload()
+    expect(answer.get_by_role("button", name="Yes, claimed")).to_have_attribute("aria-pressed", "true")
+    answer.get_by_role("button", name="No, not claimed").click()
+    expect(duty).to_contain_text("$19.74")
+    expect(paid).to_be_visible()

@@ -190,6 +190,8 @@ def test_moving_stock_out_is_the_removal_and_its_later_sale_isnt_counted_again(w
             "unit": "bottles",
             "date": "2026-09-20",
             "reference": "Moved to the licensed area",
+            "record": f"move:{back.id}",
+            "duty": "paid",
         }
     ]
 

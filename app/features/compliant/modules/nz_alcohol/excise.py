@@ -50,7 +50,7 @@ This is a draft to check before lodging, not tax advice.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from uuid import UUID
@@ -145,6 +145,7 @@ class Removal:
     abv: Decimal | None = None  # tested for this removal and recorded with it; else the lot's own is used
     record: str | None = None  # the row that made it, as "kind:id": what tells two alike removals apart
     invoice_id: str | None = None  # the invoice of a sale: the same sale after its records are replaced
+    lot_id: UUID | None = None  # stock moved back: the lot it went into, when that isn't ``item``
 
 
 def _licensed(item: InventoryItem, locations: dict) -> bool:
@@ -256,7 +257,34 @@ def removals_between(
     return _removals(session, org_id, start, end)
 
 
-def _cca_removals(session: Session, org_id: UUID, start: date, end: date, licence_id: UUID) -> list[Removal]:
+def returns_between(
+    session: Session, org_id: UUID, start: date, end: date, licence_id: UUID | None = None
+) -> list[Removal]:
+    """Only what came back into the licensed area in [start, end): the "returned" of ``removals_between``."""
+    if licence_id is not None:
+        found = _cca_removals(session, org_id, start, end, licence_id, returns_only=True)
+    else:
+        found = _removals(session, org_id, start, end, returns_only=True)
+    return [r for r in found if r.kind == "returned"]
+
+
+def unlodged_removals(session: Session, org_id: UUID, since: date, licence_id: UUID | None, paid) -> list[Removal]:
+    """Every removal from ``since`` in a period this licence hasn't lodged, less what other entries dealt with."""
+    from app.features.compliant.modules.nz_alcohol import late_removals
+
+    lodged = [(e.period_start, e.period_end) for e in paid.entries if e.licence_id == licence_id]
+    removals = [
+        r
+        for r in removals_between(session, org_id, since, date.max, licence_id)
+        if r.kind != "returned" and not any(start <= r.occurred_on <= end for start, end in lodged)
+    ]
+    facts = late_removals.declared_facts(session, org_id, licence_id) + paid.dealt_with(licence_id)
+    return late_removals.less_already_declared(removals, facts)
+
+
+def _cca_removals(
+    session: Session, org_id: UUID, start: date, end: date, licence_id: UUID, returns_only: bool = False
+) -> list[Removal]:
     area = _AreaLicences(session, org_id)
     out = []
     transfers = {
@@ -268,7 +296,7 @@ def _cca_removals(session: Session, org_id: UUID, start: date, end: date, licenc
             StockTransfer.direction.in_(("out", "in")),
         )
     }
-    for removal in _removals(session, org_id, start, end, licensed_only=False):
+    for removal in _removals(session, org_id, start, end, licensed_only=False, returns_only=returns_only):
         if removal.kind == "tasting":
             # A tasting's frozen record names the CCA it left; one without is a problem for
             # every CCA's entry (unassigned_tastings), never silently dropped.
@@ -289,7 +317,8 @@ def _cca_removals(session: Session, org_id: UUID, start: date, end: date, licenc
             owner = area(removal.item.site_id, removal.item.location_id, removal.occurred_on)
         if owner == licence_id:
             out.append(removal)
-    out.extend(_site_transfer_removals(session, org_id, start, end, licence_id))
+    if not returns_only:
+        out.extend(_site_transfer_removals(session, org_id, start, end, licence_id))
     return out
 
 
@@ -320,6 +349,7 @@ def _outing_returns(session: Session, org_id: UUID, start: date, end: date) -> l
                     item=item,
                     quantity=Decimal(str(line.returned_units)),
                     reference=f"Back from {outing.title}",
+                    record=f"tasting_return:{line.id}",
                 )
             )
     return out
@@ -341,15 +371,32 @@ def unassigned_tastings(session: Session, org_id: UUID, start: date, end: date) 
     ]
 
 
-def _removals(session: Session, org_id: UUID, start: date, end: date, licensed_only: bool = True) -> list[Removal]:
+def _removals(
+    session: Session, org_id: UUID, start: date, end: date, licensed_only: bool = True, returns_only: bool = False
+) -> list[Removal]:
+    locations = {loc.id: loc for loc in session.query(StockLocation).filter(StockLocation.org_id == org_id).all()}
+    out = [] if returns_only else _sales(session, org_id, start, end, locations, licensed_only)
+    out.extend(_moves(session, org_id, start, end, locations, ("in",) if returns_only else ("out", "in")))
+    if not returns_only:
+        from app.features.tastings.services.excise_adapter import legacy_removals
+
+        out.extend(legacy_removals(session, org_id, start, end))
+    out.extend(_outing_returns(session, org_id, start, end))
+    out.extend(_customer_returns(session, org_id, start, end, locations, licensed_only))
+    if not returns_only:
+        out.extend(_contract_dispatches(session, org_id, start, end, locations, licensed_only))
+    return out
+
+
+def _sales(
+    session: Session, org_id: UUID, start: date, end: date, locations: dict, licensed_only: bool
+) -> list[Removal]:
     from app.features.compliant.modules.nz_alcohol import cca_transfers
     from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
     from app.features.crm.models.xero_contact import XeroContact
     from app.features.crm.models.xero_invoice import XeroInvoice
 
-    locations = {loc.id: loc for loc in session.query(StockLocation).filter(StockLocation.org_id == org_id).all()}
     out: list[Removal] = []
-
     rows = (
         session.query(SalesFifoAllocation, XeroInvoice)
         .join(
@@ -387,8 +434,8 @@ def _removals(session: Session, org_id: UUID, start: date, end: date, licensed_o
         item = items.get(allocation.inventory_item_id)
         if item is None or (licensed_only and not _licensed(item, locations)):
             continue  # sold from stock already removed (e.g. a rep's car): counted when it left
-        if allocation.tasting_allocation_id or (item.extra_data or {}).get("duty_paid_return"):
-            continue  # sold at a tasting/event, or from bottles back from one: removed when they left
+        if allocation.tasting_allocation_id:
+            continue  # sold at a tasting or event: removed when they left
         transfer = transfers_by_invoice.get(invoice.xero_invoice_id)
         out.append(
             Removal(
@@ -404,14 +451,20 @@ def _removals(session: Session, org_id: UUID, start: date, end: date, licensed_o
                 invoice_id=invoice.xero_invoice_id,
             )
         )
+    return out
 
+
+def _moves(
+    session: Session, org_id: UUID, start: date, end: date, locations: dict, directions: tuple[str, ...]
+) -> list[Removal]:
+    out: list[Removal] = []
     transfers = (
         session.query(StockTransfer)
         .filter(
             StockTransfer.org_id == org_id,
             StockTransfer.occurred_on >= start,
             StockTransfer.occurred_on < end,
-            StockTransfer.direction.in_(("out", "in")),
+            StockTransfer.direction.in_(directions),
         )
         .all()
     )
@@ -440,14 +493,9 @@ def _removals(session: Session, org_id: UUID, start: date, end: date, licensed_o
                 quantity=Decimal(str(t.quantity)),
                 reference=f"Moved to {dest.name}" if dest else "Moved to the licensed area",
                 record=f"move:{t.id}",
+                lot_id=t.to_item_id if t.direction == "in" else None,
             )
         )
-    from app.features.tastings.services.excise_adapter import legacy_removals
-
-    out.extend(legacy_removals(session, org_id, start, end))
-    out.extend(_outing_returns(session, org_id, start, end))
-    out.extend(_customer_returns(session, org_id, start, end, locations, licensed_only))
-    out.extend(_contract_dispatches(session, org_id, start, end, locations, licensed_only))
     return out
 
 
@@ -489,6 +537,7 @@ def _customer_returns(
                 quantity=Decimal(str(ret.quantity)),
                 reference=f"Customer return: {ret.product_name} ({ret.condition})",
                 received_at={"site_id": ret.site_id, "location_id": ret.location_id},
+                record=f"return:{ret.id}",
             )
         )
     return out
@@ -629,6 +678,46 @@ def _litres(quantity: Decimal, unit: str, profile: AlcoholProductProfile | None)
             return None
         return quantity * Decimal(str(profile.pack_volume_ml)) / 1000
     return None
+
+
+def alcohol_in(session: Session, removal: Removal, profiles: ProductProfiles) -> dict | None:
+    """``{product, output_id, item_id, lal}`` of one removal, or None when its alcohol can't be worked out or it is
+    marked "Not alcohol"."""
+    fact = removal.frozen_basis
+    if _left_out(session, removal, profiles) or (fact or {}).get("problems"):
+        return None
+    lot = str(removal.item.id) if removal.item.id else None
+    if fact is not None:
+        return {
+            "product": fact["product"],
+            "output_id": fact.get("source_output_id"),
+            "item_id": lot,
+            "lal": fact["lal"],
+        }
+    profile = profiles.for_item(removal.item)
+    litres = _litres(removal.quantity, removal.item.unit, profile)
+    abv = _removal_abv(session, removal, profile)
+    if _setup_problem(removal.item, profiles, profile, litres, abv) is not None:
+        return None
+    return {
+        "product": profiles.label(profile, removal.item.source_output_id, _base_name(removal.item.name)),
+        "output_id": str(profile.output_id),
+        "item_id": lot,
+        "lal": _s((litres * abv / 100).quantize(_Q4)),
+    }
+
+
+def less(removal: Removal, quantity: Decimal) -> Removal:
+    """The same removal of only ``quantity``. A tasting's recorded litres and duty are cut by the same share."""
+    fact = removal.frozen_basis
+    if fact is None:
+        return replace(removal, quantity=quantity)
+    share = quantity / removal.quantity
+    cut = {key: _s(Decimal(str(fact[key])) * share) for key in ("litres", "lal") if fact.get(key) is not None}
+    for key in ("duty", "levy", "gst"):
+        if fact.get(key) is not None:
+            cut[key] = f"{(Decimal(str(fact[key])) * share).quantize(_Q2, ROUND_HALF_UP):f}"
+    return replace(removal, quantity=quantity, frozen_basis={**fact, **cut, "quantity": _s(quantity)})
 
 
 def _rate_for(rates: list[ExciseRate], tariff_item: str | None, on: date) -> ExciseRate | None:
@@ -788,6 +877,7 @@ def _period_lines(
         if r.kind == "returned":
             returns.append(
                 {
+                    "record": r.record,
                     "product": product,
                     # The lot, by id: what its photo and lineage are resolved from (IMG-COMPLIANT).
                     "item_id": str(r.item.id),
@@ -1232,11 +1322,14 @@ def draft(
     frequency: str,
     today: date | None = None,
     licence_id: UUID | None = None,
+    paid=None,
 ) -> dict:
     """The entry for one period. With several sites, the entry for one CCA licence: the one
     asked for, else the first by number. ``ccas`` lists the period's licences and whether each
-    has been lodged, for choosing between them."""
+    has been lodged, for choosing between them. ``paid`` is the organisation's ``DutyPaid``, when several drafts
+    are read together."""
     from app.features.compliant.modules.nz_alcohol import late_removals
+    from app.features.compliant.modules.nz_alcohol.duty_paid import DutyPaid
 
     start, end = period_for(start, frequency)
     base = {
@@ -1273,6 +1366,7 @@ def draft(
                 "adjustments": [],
                 "left_out": [],
                 "declared_elsewhere": [],
+                "duty_paid": [],
                 "problems": [
                     {
                         "product": "CCA licences",
@@ -1290,13 +1384,17 @@ def draft(
     else:
         licence_id = None
 
+    paid = paid or DutyPaid(session, org_id)
     lodged = _lodgement(session, org_id, start, licence_id)
     if lodged is not None:
         return {
             **base,
             "not_alcohol": [],
             "declared_elsewhere": [],
+            "duty_paid": [],
             **lodged.snapshot,
+            # What each credit's bottles owe now: an answer can change after lodging, the entry can't.
+            "returns": paid.describe(lodged.snapshot.get("returns", [])),
             "left_out": late_removals.left_out_of_lodged(session, org_id, lodged.snapshot),
             "status": "lodged",
             "lodged_on": lodged.lodged_on.isoformat(),
@@ -1308,11 +1406,16 @@ def draft(
 
     elsewhere = late_removals.belonging_to(start, late_removals.declared_facts(session, org_id, licence_id))
     removals = removals_between(session, org_id, start, end, licence_id)
-    current = compute_lines(session, org_id, late_removals.less_already_declared(removals, elsewhere), start)
+    removals = late_removals.less_already_declared(
+        removals, elsewhere + late_removals.belonging_to(start, paid.dealt_with(licence_id))
+    )
+    period = {"belongs_to": base["period_start"], "belongs_to_label": base["label"]}
+    removals, duty_paid = paid.split(removals, ProductProfiles(session, org_id), period)
+    current = compute_lines(session, org_id, removals, start)
     # Rates are taken at the period's start; a lodged snapshot above keeps the rates it was filed with.
     base["rates_guide"] = excise_tariff.guide_status(start)
-    adjustments, credits, late_left_out = _late_adjustments(session, org_id, start, licence_id)
-    current["returns"].extend(credits)
+    adjustments, credits, late_left_out, late_paid = _late_adjustments(session, org_id, start, licence_id, paid)
+    current["returns"] = paid.describe(current["returns"] + credits)
     current["not_alcohol"] = _join_left_out(current["not_alcohol"], late_left_out)
     late_removals.add_to_totals(current, adjustments)
     for adjustment in adjustments:
@@ -1332,6 +1435,7 @@ def draft(
         "adjustments": adjustments,
         "left_out": late_removals.left_out_of_draft(session, org_id, start, licence_id),
         "declared_elsewhere": elsewhere,
+        "duty_paid": duty_paid + late_paid,
     }
 
 
@@ -1448,31 +1552,54 @@ def _late_row(session: Session, removal: Removal, profiles: ProductProfiles, rat
     }
 
 
+@dataclass
+class _Late:
+    """What earlier lodged periods leave for the next entry, before duty-paid bottles are taken off."""
+
+    owed: list[tuple[dict, Removal]] = field(default_factory=list)
+    credits: list[dict] = field(default_factory=list)  # possible credits no lodged entry has listed
+    left_out: list[tuple[Removal, dict]] = field(default_factory=list)  # as ``_list_left_out`` takes them
+    cuts: list[dict] = field(default_factory=list)  # what is left of each cut sale's credits (``DutyPaid``)
+
+
 def _late_adjustments(
-    session: Session, org_id: UUID, before: date, licence_id: UUID | None = None
-) -> tuple[list[dict], list[dict], list[dict]]:
-    """``(owed, credits, left out)``: removals recorded after their (earlier) period was lodged, not yet carried;
-    sales now smaller than their entry declared; and the late ones of products marked "Not alcohol", not yet listed
-    on an entry. Per CCA licence when one is given: each licence carries only its own.
+    session: Session, org_id: UUID, before: date, licence_id: UUID | None, paid
+) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
+    """``(owed, credits, left out, duty paid)``: removals recorded after their (earlier) period was lodged, not yet
+    carried; what may be a duty credit and no entry has listed; the late ones of products marked "Not alcohol", not yet
+    listed on an entry; and the late units that owe nothing because their duty is already paid. Per CCA licence when
+    one is given: each licence carries only its own."""
+    late = paid.late(licence_id)
+    owed = [(row, removal) for row, removal in late.owed if row["belongs_to"] < before.isoformat()]
+    credits = [row for row in late.credits if row["belongs_to"] < before.isoformat()]
+    left_out = [pair for pair in late.left_out if pair[1]["belongs_to"] < before.isoformat()]
+    if not (owed or credits or left_out):
+        return [], [], [], []
+    profiles = ProductProfiles(session, org_id)
+    rates = session.query(ExciseRate).filter(ExciseRate.org_id == org_id).all()
+    out, duty_paid = [], []
+    for row, removal in owed:
+        period = {key: row[key] for key in ("belongs_to", "belongs_to_label")}
+        dutiable, rows = paid.split([removal], profiles, period)
+        duty_paid += rows
+        if rows:
+            out += [{**row, **_late_row(session, r, profiles, rates)} for r in dutiable]
+        else:
+            out.append(row)
+    return out, credits, _list_left_out(left_out, profiles), duty_paid
 
-    Owed also has those an entry was lodged without because their product was marked, once that mark is undone."""
+
+def settle_late(session: Session, org_id: UUID, licence_id: UUID | None, paid) -> _Late:
+    """What every period this licence has lodged leaves for a later entry. ``DutyPaid.late`` keeps it for one read.
+
+    Owed are removals recorded since; those an entry was lodged without because their product was marked "Not alcohol",
+    once that mark is undone; and those lodged as duty paid that turn out not to be."""
     from app.features.compliant.modules.nz_alcohol import late_removals
-    from app.features.compliant.modules.nz_alcohol.declared_sales import REDUCED, DeclaredSales
+    from app.features.compliant.modules.nz_alcohol.declared_sales import DeclaredSales
 
-    same_licence = ExciseLodgement.licence_id.is_not_distinct_from(licence_id)
-    lodgements = (
-        session.query(ExciseLodgement)
-        .filter(ExciseLodgement.org_id == org_id, ExciseLodgement.period_start < before, same_licence)
-        .all()
-    )
-    if not lodgements:
-        return [], [], []
-    entries_lodged = (
-        session.query(ExciseLodgement)
-        .filter(ExciseLodgement.org_id == org_id, same_licence)
-        .order_by(ExciseLodgement.period_start)
-        .all()
-    )
+    entries_lodged = sorted((e for e in paid.entries if e.licence_id == licence_id), key=lambda e: e.period_start)
+    if not entries_lodged:
+        return _Late()
     snapshots = [entry.snapshot or {} for entry in entries_lodged]
     adjustments = [adj for snapshot in snapshots for adj in snapshot.get("adjustments", [])]
     # Declared: in the totals of the entry that carried it, or left out because its duty was paid another way. One
@@ -1485,9 +1612,21 @@ def _late_adjustments(
         for adj in (entry.snapshot or {}).get("adjustments", [])
         if not late_removals.in_total(adj)
     }
-    credited = [ret for snapshot in snapshots for ret in snapshot.get("returns", []) if ret.get("kind") == REDUCED]
-    declared = DeclaredSales(session, org_id, lodgements, carried, credited)
+    # Or lodged as owing none, because its duty was paid before.
+    carried += paid.dealt_with(licence_id)
+    declared = DeclaredSales(
+        session,
+        org_id,
+        entries_lodged,
+        carried,
+        paid.not_credits_now(licence_id),
+        paid.listings(licence_id),
+    )
     out, credits, matched = [], [], set()
+    removal_of: dict[int, Removal] = {}
+    covered: set[str] = set()
+    # What came back is listed once, on the first entry lodged after it was recorded.
+    listed_back = {ret.get("record") for snapshot in snapshots for ret in snapshot.get("returns", [])}
     profiles = ProductProfiles(session, org_id)
     rates = session.query(ExciseRate).filter(ExciseRate.org_id == org_id).all()
     listed = {
@@ -1498,7 +1637,7 @@ def _late_adjustments(
         if r["record"]
     }
     late_left_out: list[tuple[Removal, dict]] = []
-    for lodgement in lodgements:
+    for lodgement in entries_lodged:
         cutoff = lodgement.created_at
         in_period = removals_between(
             session, org_id, lodgement.period_start, lodgement.period_end + timedelta(days=1), licence_id
@@ -1513,6 +1652,25 @@ def _late_adjustments(
             "belongs_to": lodgement.period_start.isoformat(),
             "belongs_to_label": period_label(lodgement.period_start, lodgement.period_end + timedelta(days=1)),
         }
+        back = [
+            r
+            for r in in_period
+            if r.kind == "returned"
+            and r.record not in listed_back
+            and r.recorded_at is not None
+            and cutoff is not None
+            and r.recorded_at > cutoff
+        ]
+        if back:
+            credits += [
+                {**row, **period}
+                for row in _period_lines(session, back, lodgement.period_start, profiles, rates)["returns"]
+            ]
+        for r in in_period:
+            rest = paid.owed_after_all(r)
+            if rest is not None:
+                covered.add(r.record)
+                late = [x for x in late if x is not r] + ([replace(r, quantity=rest)] if rest > 0 else [])
         removals, already, fewer, counted = declared.settle(lodgement, in_period, late)
         # After settling, so a sale declared before its product was marked is still set against what was declared:
         # only its extra units are left out, and fewer can still be a credit if alcohol was declared.
@@ -1523,16 +1681,16 @@ def _late_adjustments(
         credits += [c for c in fewer if Decimal(c["lal"]) > 0 or not profiles.is_not_alcohol(c["output_id"])]
         matched |= counted
         for removal in removals:
-            out.append(
-                {
-                    **period,
-                    **_late_row(session, removal, profiles, rates),
-                    # A sale declared already, and now larger: this is only the extra.
-                    **({"already_declared": already[removal.record]} if removal.record in already else {}),
-                }
-            )
+            row = {
+                **period,
+                **_late_row(session, removal, profiles, rates),
+                # A sale declared already, and now larger: this is only the extra.
+                **({"already_declared": already[removal.record]} if removal.record in already else {}),
+            }
+            out.append(row)
+            removal_of[id(row)] = removal
     # A sale's carried units are in its declared total already.
-    carried = [c for c in carried if id(c) not in matched]
+    carried = [c for c in carried if id(c) not in matched and c.get("record") not in covered]
     # An entry can name a carried removal's lot but not its product: the lot's own product, by id, then.
     lots = {as_uuid(c.get("item_id")) for c in carried if c.get("item_id") and not c.get("output_id")} if out else set()
     if lots:
@@ -1549,9 +1707,13 @@ def _late_adjustments(
             adjustment["was_not_alcohol"] = True
         if late_removals.alike(adjustment) in listed_only:
             adjustment["listed_on"] = listed_only[late_removals.alike(adjustment)]
-    left_out = _list_left_out(late_left_out, profiles) if late_left_out else []
     out.sort(key=lambda a: (a["belongs_to"], a["date"], a["product"], a["reference"], a["record"] or ""))
-    return _still_owed(out, carried), credits, left_out
+    return _Late(
+        owed=[(row, removal_of[id(row)]) for row in _still_owed(out, carried)],
+        credits=credits,
+        left_out=late_left_out,
+        cuts=declared.cuts,
+    )
 
 
 def lodge(
@@ -1591,6 +1753,8 @@ def lodge(
         snapshot["left_out"] = [{k: v for k, v in row.items() if k not in apart} for row in current["left_out"]]
     if current["declared_elsewhere"]:
         snapshot["declared_elsewhere"] = current["declared_elsewhere"]
+    if current["duty_paid"]:
+        snapshot["duty_paid"] = current["duty_paid"]
     if current.get("cca"):
         snapshot["cca"] = current["cca"]
     record = ExciseLodgement(
@@ -1647,13 +1811,19 @@ TWELVE_MONTHLY_LIMIT = Decimal("50000")
 MONTHLY_FIRST_MONTHS = 6
 
 
-def entries(session: Session, org_id: UUID, start: date, frequency: str, today: date | None = None) -> list[dict]:
+def entries(
+    session: Session, org_id: UUID, start: date, frequency: str, today: date | None = None, paid=None
+) -> list[dict]:
     """Every entry due for a period: one per CCA licence with several sites, else the one."""
-    first = draft(session, org_id, start, frequency, today=today)
+    from app.features.compliant.modules.nz_alcohol.duty_paid import DutyPaid
+
+    paid = paid or DutyPaid(session, org_id)
+    first = draft(session, org_id, start, frequency, today=today, paid=paid)
     if not first["per_cca"] or len(first["ccas"]) < 2:
         return [first]
     return [first] + [
-        draft(session, org_id, start, frequency, today=today, licence_id=UUID(c["id"])) for c in first["ccas"][1:]
+        draft(session, org_id, start, frequency, today=today, licence_id=UUID(c["id"]), paid=paid)
+        for c in first["ccas"][1:]
     ]
 
 
@@ -1672,6 +1842,7 @@ def _finished_estimates(
     year_ago: date,
     current: dict,
     year_lodgements: list[ExciseLodgement],
+    paid,
 ):
     """Yield (period end, due date, duty) for finished entries still to be lodged.
 
@@ -1703,7 +1874,7 @@ def _finished_estimates(
     if current["per_cca"] or len(periods) < 2 or current["status"] == "lodged":
         # Oldest first, so a repeated adjustment stays in the entry that would carry it first.
         for start, end in reversed(periods):
-            for d in entries(session, org_id, start, frequency, today=today):
+            for d in entries(session, org_id, start, frequency, today=today, paid=paid):
                 if d["status"] != "lodged":
                     duty = (d.get("entry") or {}).get("total_duty") or d.get("total_duty")
                     licence = (d.get("cca") or {}).get("id")
@@ -1727,10 +1898,11 @@ def _finished_estimates(
 
     profiles = ProductProfiles(session, org_id)
     rates = session.query(ExciseRate).filter(ExciseRate.org_id == org_id).all()
-    declared = late_removals.declared_facts(session, org_id, None)
+    declared = late_removals.declared_facts(session, org_id, None) + paid.dealt_with(None)
     for start, end in reversed(pending):
         # Rates, levy and rounding still apply independently to each entry.
         removals = late_removals.less_already_declared(buckets[start], late_removals.belonging_to(start, declared))
+        removals, _duty_paid = paid.split(removals, profiles)
         result = _period_lines(session, removals, start, profiles, rates)
         # _late_adjustments excludes amounts carried in ANY lodged snapshot.
         # The current draft contains the same pending set, with a later cutoff.
@@ -1748,6 +1920,7 @@ def position(session: Session, org_id: UUID, profile, today: date | None = None)
     """
     from app.core.db.models.inventory_item import InventoryItem
     from app.core.db.models.stocktake import Stocktake, StocktakeLine, StocktakeResolution
+    from app.features.compliant.modules.nz_alcohol.duty_paid import DutyPaid
     from app.features.inventory import stocktake
 
     today = today or date.today()
@@ -1767,10 +1940,13 @@ def position(session: Session, org_id: UUID, profile, today: date | None = None)
         lodged_count += 1
     start = period_for(today, frequency)[0]
     # With several sites the period's figures are the sum of each CCA's entry.
-    currents = entries(session, org_id, start, frequency, today=today)
+    paid = DutyPaid(session, org_id)
+    currents = entries(session, org_id, start, frequency, today=today, paid=paid)
     current = currents[0]
     since = date.fromisoformat(cfg["reminders_from"]) if cfg["reminders_from"] else None
-    for p_end, due, duty in _finished_estimates(session, org_id, frequency, today, year_ago, current, year_lodgements):
+    for p_end, due, duty in _finished_estimates(
+        session, org_id, frequency, today, year_ago, current, year_lodgements, paid
+    ):
         estimated_duty += Decimal(str(duty or 0))
         if since is None or p_end > since:
             unlodged += 1

@@ -4,7 +4,9 @@ A sale can change after its period is lodged: the invoice's quantity goes up or 
 then put back and taken again in new records, so the whole sale looks newly recorded. Only the difference is:
 
 - **More now than declared:** the extra units are owed, and carried into the next entry.
-- **Fewer now than declared:** a possible duty credit, listed beside the returns. Never taken off what is owed.
+- **Fewer now than declared:** a possible duty credit, listed beside the returns. Never taken off what is owed. Its
+  bottles are back in stock with their duty paid (``duty_paid``), so if the sale goes back up they owe nothing again,
+  unless they were claimed back or sold as something else meanwhile.
 - **The same:** nothing, whichever batch the bottles now come from.
 
 A sale is one invoice's units of one product. The invoice and the product are matched by id; an entry lodged before
@@ -28,6 +30,7 @@ from app.core.utils.unit_conversion import normalize_unit
 from app.features.compliant.product_profiles import as_uuid
 
 REDUCED = "sale_reduced"
+CUT = "cut:"
 _ZERO = Decimal("0")
 
 
@@ -35,15 +38,37 @@ def _text(value: Decimal) -> str:
     return f"{value.normalize():f}"
 
 
+def cut_record(row: dict, listed_before: Decimal) -> str:
+    """The id of one listing of a cut sale. Cut again later, the further units are a listing of their own."""
+    return f"{CUT}{row['belongs_to']}:{row['invoice_id']}:{row['item_id']}:{_text(listed_before)}"
+
+
+def listing_key(row: dict) -> tuple:
+    return row["belongs_to"], row.get("invoice_id"), row.get("item_id")
+
+
 class DeclaredSales:
     """The sales in one licence's lodged entries, and what the same sales are now. Read once for a whole draft."""
 
-    def __init__(self, session: Session, org_id: UUID, lodgements: list, carried: list[dict], credited: list[dict]):
+    def __init__(
+        self,
+        session: Session,
+        org_id: UUID,
+        lodgements: list,
+        carried: list[dict],
+        credited: list[dict],
+        listings: dict[tuple, list[dict]],
+    ):
+        """``carried``: units declared on another entry, or dealt with without one. ``credited``: declared units whose
+        duty no longer counts for the sale. ``listings``: the credits lodged entries have listed, by ``listing_key``."""
         from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 
         self.session, self.org_id = session, org_id
+        self.listings = listings
+        # The credits of each lot of a sale now smaller: every listing of it, and how many units are still unused.
+        self.cuts: list[dict] = []
         # {period start: [(sign, fact)]}: declared in the period's own entry or carried into a later one, less
-        # the credits a later entry has already listed.
+        # those whose duty no longer counts for the sale.
         self.facts: dict[str, list[tuple[int, dict]]] = defaultdict(list)
         for lodgement in lodgements:
             start = lodgement.period_start.isoformat()
@@ -190,9 +215,11 @@ class DeclaredSales:
         short = []
         for key, facts in self._declared(lodgement).items():
             lots = {as_uuid(fact.get("item_id")) for _, fact in facts}
-            declared = defaultdict(lambda: _ZERO)
+            declared, entered = defaultdict(lambda: _ZERO), defaultdict(lambda: _ZERO)
             for sign, fact in facts:
                 declared[as_uuid(fact.get("item_id"))] += sign * Decimal(str(fact["quantity"]))
+                if sign > 0:
+                    entered[as_uuid(fact.get("item_id"))] += Decimal(str(fact["quantity"]))
             # What the sale is now. A lot this entry declared counts wherever it has been moved since; another lot
             # counts only if the sale took it since, from this licence's area.
             standing = defaultdict(lambda: _ZERO)
@@ -209,9 +236,11 @@ class DeclaredSales:
             matched |= {id(fact) for _, fact in facts}
             settled[key] = []
             total = sum(declared.values(), _ZERO)
-            change = sum(standing.values(), _ZERO) - total
+            now_sold = sum(standing.values(), _ZERO)
+            change = now_sold - total
+            if now_sold < sum(entered.values(), _ZERO):
+                short.append((key, facts, declared, entered, standing))
             if change < 0:
-                short.append((key, facts, declared, standing, -change))
                 continue
             seen = {fact.get("record") for _, fact in facts}
             room = {lot: units - declared.get(lot, _ZERO) for lot, units in standing.items()}
@@ -224,8 +253,28 @@ class DeclaredSales:
                     if total > 0:
                         already[r.record] = _text(total)
         waiting = self._waiting([key[0] for key, *_ in short])
-        for key, facts, declared, standing, fewer in short:
-            credits += self._credits(lodgement, facts, declared, standing, fewer - waiting.get(key, _ZERO))
+        for key, facts, declared, entered, standing in short:
+
+            def fewer(of, key=key, facts=facts, standing=standing):
+                units = sum(of.values(), _ZERO) - sum(standing.values(), _ZERO) - waiting.get(key, _ZERO)
+                return self._credits(lodgement, facts, of, standing, units)
+
+            unused = {row["item_id"]: Decimal(row["quantity"]) for row in fewer(declared)}
+            for row in fewer(entered):
+                listed = list(self.listings.get(listing_key(row), []))
+                before = sum((Decimal(str(r["quantity"])) for r in listed), _ZERO)
+                more = Decimal(row["quantity"]) - before
+                if more > 0:
+                    lal = Decimal(row["lal"]) * more / Decimal(row["quantity"])
+                    row = {
+                        **row,
+                        "quantity": _text(more),
+                        "lal": _text(lal.quantize(Decimal("0.0001"), ROUND_HALF_UP)),
+                        "record": cut_record(row, before),
+                    }
+                    credits.append(row)
+                    listed.append(row)
+                self.cuts.append({"listings": listed, "available": unused.get(row["item_id"], _ZERO)})
 
         kept = [r for r in late if r.kind != "sale" or (r.invoice_id, r.item.source_output_id) not in settled]
         return kept + [r for rows in settled.values() for r in rows], already, credits, matched
@@ -246,6 +295,8 @@ class DeclaredSales:
         from app.features.compliant.modules.nz_alcohol.excise import period_label
 
         out = []
+        if fewer <= 0:
+            return out
         for lot, units in declared.items():
             units = min(units - standing.get(lot, _ZERO), fewer)
             if units <= 0:
@@ -254,7 +305,7 @@ class DeclaredSales:
             entered = [f for sign, f in facts if sign > 0 and as_uuid(f.get("item_id")) == lot]
             quantity = sum((Decimal(str(f["quantity"])) for f in entered), _ZERO)
             # The alcohol as it was declared, not as the lot reads today.
-            lal = sum((Decimal(str(f["lal"])) for f in entered), _ZERO) * units / quantity
+            lal = sum((Decimal(str(f["lal"])) for f in entered), _ZERO) * units / quantity if quantity else _ZERO
             out.append(
                 {
                     "kind": REDUCED,
