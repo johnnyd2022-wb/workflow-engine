@@ -11,10 +11,12 @@ import pytest
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.db.models.audit_log import AuditLog
+from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
 from app.features.compliant.models.excise import ExciseLodgement, ExciseRate
 from app.features.compliant.models.excise_left_out import ExciseLeftOutRemoval
 from app.features.compliant.modules.nz_alcohol import excise, late_removals
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
+from tests.product_outputs import output_for
 from tests.test_compliant_routes import _admin_client, flask_app  # noqa: F401
 from tests.test_excise import world  # noqa: F401
 from tests.test_excise_per_cca import AUG, two_ccas  # noqa: F401
@@ -98,6 +100,36 @@ def test_a_late_sale_has_its_own_line_and_is_in_every_total(late):
     assert _totals(october) == (Decimal("3.696"), Decimal("236.92"), Decimal("236.92"))
     assert Decimal(october["entry"]["total_levy"]) > Decimal(own["levy"])
     _adds_up(october)
+
+
+def test_a_late_sale_is_charged_the_way_customs_charges_its_item(world):
+    """A business's own wine rate is per litre of drink, for a late sale as for any other. Typed in lower case."""
+    db, org = world["db"], world["org"]
+    name = "House white - final product"
+    db.add(
+        AlcoholProductProfile(
+            org_id=org.id,
+            inventory_name=name,
+            output_id=output_for(db, org.id, name),
+            product_type="spirits",
+            excise_category="wine",
+            pack_volume_ml=Decimal("750"),
+        )
+    )
+    db.add(
+        ExciseRate(
+            org_id=org.id, tariff_item="99.20.20l", rate_per_lal=Decimal("3.8999"), effective_from=date(2026, 7, 1)
+        )
+    )
+    db.commit()
+    wine = world["lot"]("W1", 20, abv="12.5", name=name)
+    _lodge(world, SEPTEMBER)
+    world["sell"](wine, "12", SOLD, "INV-WINE")
+    october = _draft(world, OCTOBER)
+    (line,) = october["entry"]["lines"]
+    # 12 x 0.75 L = 9 L x $3.8999. Per litre of alcohol it would be $4.39.
+    assert (line["basis"], line["duty"], line["late"]["reference"]) == ("per_litre", "35.10", "INV-WINE")
+    assert october["adjustments"][0]["duty"] == "35.10" == october["entry"]["total_duty"]
 
 
 def test_it_is_locked_in_the_entry_that_carries_it_and_owed_on_no_other(late):
