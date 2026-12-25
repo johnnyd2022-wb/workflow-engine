@@ -4,7 +4,7 @@ Adds one empty table and changes no rows. Downgrade refuses while the table hold
 sales already dealt with would be owed again.
 
 Revision ID: excise_left_out_001
-Revises: not_alcohol_products_001
+Revises: paid_for_by_001
 """
 
 import sqlalchemy as sa
@@ -12,7 +12,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 revision = "excise_left_out_001"
-down_revision = "not_alcohol_products_001"
+down_revision = "paid_for_by_001"
 branch_labels = None
 depends_on = None
 
