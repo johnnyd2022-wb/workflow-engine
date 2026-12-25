@@ -27,6 +27,7 @@ from app.core.domain.ready_date_rules import (
     duration_to_timedelta,
 )
 from app.core.utils.internal_counters import inc_counter
+from app.core.utils.time import nz_date_words
 from app.features.compliance_checks.checks.lot_output import lots_by_output, output_definition_for_lot
 from app.features.compliance_checks.routes.corechecks import CheckResult
 from app.observability import get_logger
@@ -152,7 +153,7 @@ def is_inventory_item_ready_for_consumption(
     if ready_dt is not None and now < ready_dt:
         return (
             False,
-            f"Item '{item.name or 'Unknown'}' is not ready for use until {ready_dt.date().isoformat()}. "
+            f"Item '{item.name or 'Unknown'}' is not ready for use until {nz_date_words(ready_dt)}. "
             "Complete the step from the UI and confirm if you intend to use it anyway.",
         )
     return (True, None)
@@ -385,11 +386,11 @@ def run_output_ready_date_check(org_id: UUID, session: Session) -> CheckResult:
                 if now < warn_dt:
                     severity = SEVERITY_BEFORE_READY
                     state_label = READINESS_STATE_NOT_READY
-                    detail = f"Output '{out_name}' cannot be used until {ready_dt.isoformat()}."
+                    detail = f"Output '{out_name}' cannot be used until {nz_date_words(ready_dt)}."
                 else:
                     severity = SEVERITY_NEAR_READY
                     state_label = READINESS_STATE_NEAR_READY
-                    detail = f"Output '{out_name}' will be ready on {ready_dt.isoformat()}."
+                    detail = f"Output '{out_name}' will be ready on {nz_date_words(ready_dt)}."
 
                 process_name = es.execution.process.name if es.execution and es.execution.process else None
                 step_name = es.step.name if es.step else None

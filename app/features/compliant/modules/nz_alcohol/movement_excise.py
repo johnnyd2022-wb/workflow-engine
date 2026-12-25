@@ -210,9 +210,7 @@ def capture_removal_basis(session, org_id, context, product, source_licence):
         tariff_item = tariff_item_for(product, abv)
         if tariff_item is None:
             raise ValueError("Choose this product's excise category in Compliance settings before removal")
-        rates = (
-            session.query(ExciseRate).filter(ExciseRate.org_id == org_id, ExciseRate.tariff_item == tariff_item).all()
-        )
+        rates = session.query(ExciseRate).filter(ExciseRate.org_id == org_id).all()
         found = resolve_rate(rates, tariff_item, context.occurred_on)
         if found is None:
             raise ValueError("There's no duty rate for this product's tariff item on the removal date")

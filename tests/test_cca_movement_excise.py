@@ -70,6 +70,15 @@ def test_tested_basis_freezes_the_source_cca_measurement_and_applicable_rate(db,
     assert json.loads(decision.evidence) == fact
 
 
+def test_a_rate_saved_in_lower_case_is_charged_on_a_removal(db, measured):
+    org, context, product, source, rate = measured
+    rate.tariff_item = "test-lal-spirits"
+    db.flush()
+    decision = capture_removal_basis(db, org, context, product, source)
+    assert decision.valid, decision
+    assert json.loads(decision.evidence)["rate"]["id"] == str(rate.id)
+
+
 def test_home_removal_policy_requires_prelocked_producer_duty_and_exact_source(db, measured):
     org, context, _product, _source, _rate = measured
     shop = db.query(StockLocation).filter(StockLocation.org_id == org, StockLocation.name == "Cellar door").one()

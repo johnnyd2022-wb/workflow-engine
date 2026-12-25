@@ -117,6 +117,33 @@ def test_invalidating_event_marks_stale_and_forces_recompute(db, authed, monkeyp
     assert _cache_row(db, org.id).stale is False  # recompute cleared it
 
 
+@pytest.mark.parametrize(
+    "event_type",
+    [
+        "crm_invoice.voided",
+        "crm_credit_note.approved",
+        "crm_product_mapping.updated",
+        "crm_traceability_config.updated",
+        "crm_sale_overlap.decided",
+        "crm_xero.sync_completed",
+        "tasting.completed",
+    ],
+)
+def test_a_change_to_sale_matching_marks_the_findings_stale(db, authed, event_type):
+    """Each changes which sales still need a batch match, often without moving any stock."""
+    from app.core.backend.event_writer import EventWriter
+
+    org, client = authed
+    client.get(ENDPOINT)
+    db.expire_all()
+    assert _cache_row(db, org.id).stale is False
+
+    EventWriter(db, org.id).emit(event_type, event_type.split(".")[0], uuid4(), {})
+    db.commit()
+    db.expire_all()
+    assert _cache_row(db, org.id).stale is True
+
+
 def test_unrelated_event_does_not_invalidate(db, authed, monkeypatch):
     org, client = authed
     calls = {"n": 0}

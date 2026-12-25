@@ -19,6 +19,7 @@ from app.core.db.models.execution import Execution
 from app.core.db.models.execution_step import ExecutionStep
 from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.step import Step
+from app.core.utils.time import nz_date_words
 from app.features.compliance_checks.checks.lot_output import lots_by_output
 from app.features.compliance_checks.routes.corechecks import CheckResult
 from app.observability import get_logger
@@ -231,6 +232,8 @@ def run_output_expiry_check(org_id: UUID, session: Session) -> CheckResult:
                 seen_item_ids.add(item.id)
 
                 expiry_at: datetime | None = None
+                # The message names the time of day only for a rule in hours, or a time somebody typed.
+                timed = False
                 warning_value = config.get("warning_value", DEFAULT_WARNING_VALUE)
                 warning_unit = config.get("warning_unit", DEFAULT_WARNING_UNIT)
                 prompt_text = None
@@ -240,6 +243,7 @@ def run_output_expiry_check(org_id: UUID, session: Session) -> CheckResult:
                     du = config.get("duration_unit") or "days"
                     if isinstance(dv, int) and dv > 0:
                         expiry_at = _add_duration(completed_dt, dv, du)
+                        timed = du == "hours"
                         prompt_text = f"Output must be consumed in {dv} {du}."
                 elif mode == "set_at_execution":
                     actual = (
@@ -258,12 +262,14 @@ def run_output_expiry_check(org_id: UUID, session: Session) -> CheckResult:
                             warning_unit = DEFAULT_WARNING_UNIT
                         if a_mode == "datetime":
                             expiry_at = _normalize_dt(actual.get("expiry_at"))
+                            timed = True
                             prompt_text = "Output has an operator-set expiry date/time."
                         elif a_mode == "duration":
                             dv = _as_int(actual.get("duration_value"), None)
                             du = (actual.get("duration_unit") or "days").strip().lower()
                             if dv is not None and dv > 0:
                                 expiry_at = _add_duration(completed_dt, dv, du)
+                                timed = du == "hours"
                                 prompt_text = f"Output must be consumed in {dv} {du}."
 
                 if not expiry_at:
@@ -273,12 +279,13 @@ def run_output_expiry_check(org_id: UUID, session: Session) -> CheckResult:
                     _add_duration(expiry_at, -int(warning_value), warning_unit) if int(warning_value) > 0 else expiry_at
                 )
 
+                when = nz_date_words(expiry_at, with_time=timed)
                 if now > expiry_at:
                     severity = SEVERITY_EXPIRED
-                    message = f"Output '{out_name}' expired on {expiry_at.isoformat()}."
+                    message = f"Output '{out_name}' expired on {when}."
                 elif now >= warn_at:
                     severity = SEVERITY_NEAR_EXPIRY
-                    message = f"Output '{out_name}' expires on {expiry_at.isoformat()}."
+                    message = f"Output '{out_name}' expires on {when}."
                 else:
                     continue
                 if prompt_text:

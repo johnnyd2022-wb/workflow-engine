@@ -271,6 +271,10 @@ def register_routes(bp):
         org = db_session.get(Organisation, _org_id())
         before = org.go_live_date.isoformat() if org.go_live_date else None
         org.go_live_date = go_live
+        # Which sales need a batch match starts at this date, and no event is written for it.
+        from app.features.compliance_checks.system_findings_cache import invalidate
+
+        invalidate(db_session, org.id)
         db_session.commit()
         log_action(
             "set_go_live_date",

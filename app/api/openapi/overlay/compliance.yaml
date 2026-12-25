@@ -276,6 +276,10 @@ operations:
   # ---- skeleton summaries: generated starting points, replace as a route is documented ----
   compliant_compliant_api_add_excise_rate:
     summary: Add excise rate
+    description: >-
+      The organisation's own rate for one tariff item, used instead of the built-in one from its start date.
+      `rate_per_lal` is dollars per litre of alcohol, or per litre of the drink for an item Customs charges
+      that way (wine, for one). The list of rates gives each one's `basis`.
   compliant_compliant_api_create_alcohol_product:
     summary: Create alcohol product
   compliant_compliant_api_create_record:

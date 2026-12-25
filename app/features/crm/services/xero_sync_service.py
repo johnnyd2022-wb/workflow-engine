@@ -840,8 +840,12 @@ class XeroSyncService:
         self._mark_job_failed(job_id, org_id, "Xero rate limit reached; the sync will resume")
 
     def _mark_job_failed(self, job_id: UUID, org_id: UUID, message: str) -> None:
+        from app.features.compliance_checks import system_findings_cache
+
         self.db.rollback()
         self.sync_job_repo.mark_failed(job_id, org_id, error_message=message)
+        # Earlier phases are already committed and this writes no sync event, so say so here.
+        system_findings_cache.invalidate(self.db, org_id)
         self.db.commit()
 
     def _commit_every(self, count: int) -> None:

@@ -631,8 +631,10 @@ def _litres(quantity: Decimal, unit: str, profile: AlcoholProductProfile | None)
 
 
 def _rate_for(rates: list[ExciseRate], tariff_item: str | None, on: date) -> ExciseRate | None:
-    candidates = [r for r in rates if r.tariff_item == tariff_item and r.effective_from <= on]
-    return max(candidates, key=lambda r: r.effective_from) if candidates else None
+    code = excise_tariff.item_code(tariff_item)
+    candidates = [r for r in rates if excise_tariff.item_code(r.tariff_item) == code and r.effective_from <= on]
+    # Older rows can hold two spellings for one date: the upper-case one, which is how rates are now saved, wins.
+    return max(candidates, key=lambda r: (r.effective_from, r.tariff_item == code)) if candidates else None
 
 
 def tariff_item_for(profile: AlcoholProductProfile | None, abv: Decimal | None) -> str | None:
@@ -649,7 +651,7 @@ def resolve_rate(rates: list[ExciseRate], tariff_item: str | None, on: date) -> 
     """(rate, basis) for a tariff item on a date: the org's own rate first, then the built-in guide."""
     own = _rate_for(rates, tariff_item, on)
     if own is not None:
-        return Decimal(str(own.rate_per_lal)), excise_tariff.PER_LAL
+        return Decimal(str(own.rate_per_lal)), excise_tariff.basis_for_item(tariff_item)
     return excise_tariff.rate_for_item(tariff_item, on)
 
 

@@ -1104,6 +1104,7 @@ def list_excise_rates():
                     "tariff_item": r.tariff_item,
                     "description": r.description,
                     "rate_per_lal": f"{Decimal(str(r.rate_per_lal)).normalize():f}",
+                    "basis": excise_tariff.basis_for_item(r.tariff_item),
                     "effective_from": r.effective_from.isoformat(),
                 }
                 for r in rows
@@ -1124,7 +1125,7 @@ def add_excise_rate():
     db_session.add(
         ExciseRate(
             org_id=_org_id(),
-            tariff_item=data.tariff_item,
+            tariff_item=excise_tariff.item_code(data.tariff_item),
             rate_per_lal=data.rate_per_lal,
             effective_from=data.effective_from,
             description=data.description or None,

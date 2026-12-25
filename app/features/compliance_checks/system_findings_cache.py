@@ -46,8 +46,21 @@ _LOCAL_TZ = ZoneInfo("Pacific/Auckland")
 _MAX_AGE = timedelta(hours=25)
 TTL = _MAX_AGE  # kept as a module symbol for callers/tests wanting "the freshness ceiling"
 
-# Event-type prefixes whose mutations can change what the cached check reports.
-_INVALIDATING_PREFIXES = ("inventory_item.", "execution.", "process.")
+# Event-type prefixes whose mutations can change what the cached checks report.
+_INVALIDATING_PREFIXES = (
+    "inventory_item.",
+    "execution.",
+    "process.",
+    # Which sales still need a batch match (inventory.stock_integrity), often changed with no stock
+    # moving. A change that writes no event calls ``invalidate`` itself.
+    "crm_invoice.",
+    "crm_credit_note.",
+    "crm_product_mapping.",
+    "crm_traceability_config.",
+    "crm_sale_overlap.",
+    "crm_xero.",  # the end of a sync that changed anything, among others
+    "tasting.",  # a sale linked to an outing is matched to its bottles
+)
 
 
 def _last_local_midnight(now: datetime) -> datetime:
@@ -348,11 +361,16 @@ def prewarm(org_id: UUID, session) -> bool | None:
 
 
 def mark_stale(session, org_id: UUID, event_type: str) -> None:
-    """Called by EventWriter after a mutation. Marks the cached slice stale so the next
-    request recomputes it. Guarded -- a cache-bookkeeping failure must never fail a
-    mutation."""
-    if not event_type or not event_type.startswith(_INVALIDATING_PREFIXES):
-        return
+    """Called by EventWriter after a mutation. Invalidates the cached slice when the event
+    is of a kind the cached checks read."""
+    if event_type and event_type.startswith(_INVALIDATING_PREFIXES):
+        invalidate(session, org_id)
+
+
+def invalidate(session, org_id: UUID) -> None:
+    """Mark the cached slice stale so the next request recomputes it. Call it in the
+    transaction that makes the change. Guarded -- a cache-bookkeeping failure must never
+    fail a mutation."""
     try:
         session.execute(
             sa.text("UPDATE system_findings_cache SET stale = true WHERE org_id = :org_id AND stale = false"),

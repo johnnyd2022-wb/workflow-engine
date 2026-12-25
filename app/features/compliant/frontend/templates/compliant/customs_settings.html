@@ -29,14 +29,15 @@
       <div data-builtin-rates></div>
       <details class="customs-inline-details">
         <summary>Override a rate</summary>
-        <p class="excise-hint">Only for a tariff item Customs has given you a different rate for. Per litre of alcohol, from its start date.</p>
+        <p class="excise-hint">Only for a tariff item Customs has given you a different rate for. It applies from its start date, the way Customs charges that item: per litre of alcohol, or per litre of the drink (wine, and most drinks of 6% to 14% or up to 2.5%).</p>
         <div data-excise-rates></div>
         <form class="excise-inline-form" data-excise-rate-form hx-boost="false">
           <input name="tariff_item" id="excise-rate-tariff" placeholder="Tariff item" required maxlength="100" aria-label="Tariff item">
-          <input name="rate_per_lal" id="excise-rate-value" type="number" min="0" max="99999999.9999" step="0.0001" placeholder="$ per LAL" required aria-label="Rate per litre of alcohol">
+          <input name="rate_per_lal" id="excise-rate-value" type="number" min="0" max="99999999.9999" step="0.0001" placeholder="Rate in $" required aria-label="Rate in dollars" aria-describedby="excise-rate-basis">
           <input name="effective_from" id="excise-rate-from" type="date" required aria-label="Effective from">
           <button type="submit" class="workspace-button">Add rate</button>
         </form>
+        <p class="excise-hint" id="excise-rate-basis" data-rate-basis aria-live="polite"></p>
       </details>
     </section>
 

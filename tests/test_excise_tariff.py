@@ -2,9 +2,11 @@
 
 from datetime import date
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
+from app.features.compliant.modules.nz_alcohol import excise
 from app.features.compliant.modules.nz_alcohol import excise_tariff as t
 
 
@@ -51,6 +53,14 @@ def test_rates_change_on_1_july():
     assert t.rate_for_item("2208.50.00", date(2026, 9, 1)) is None  # not a built-in item
 
 
+def test_every_built_in_item_has_one_basis_for_an_orgs_own_rate():
+    for category in t.CATEGORIES:
+        for _top, band in category.bands:
+            assert t.basis_for_item(band.item) == band.basis, band.item
+    assert t.basis_for_item(" 99.20.20l ") == t.PER_LITRE  # as typed, like rate_for_item
+    assert t.basis_for_item("2208.50.00") == t.basis_for_item(None) == t.PER_LAL
+
+
 def test_levy_is_cents_per_litre_by_class():
     assert t.levy_rate(Decimal("44"), date(2026, 9, 1)) == ("F", Decimal("21.8047"))
     assert t.levy_rate(Decimal("23"), date(2026, 9, 1)) == ("E", Decimal("9.5947"))
@@ -65,3 +75,14 @@ def test_catalogue_lists_every_type_with_todays_rates():
         {"item": "99.45.35A", "abv_above": "1.15", "abv_up_to": None, "basis": t.PER_LAL, "rate": "71.034"}
     ]
     assert [b["abv_up_to"] for b in cats["spirit_drink"]["bands"]] == ["2.5", "6", "9", "14", "23", None]
+
+
+def test_a_rate_saved_in_lower_case_still_applies_but_one_saved_since_wins():
+    def own(item, rate):
+        return SimpleNamespace(tariff_item=item, rate_per_lal=Decimal(rate), effective_from=date(2026, 7, 1))
+
+    lower, exact = own("99.20.20l", "5"), own("99.20.20L", "6")
+    assert excise.resolve_rate([lower], "99.20.20L", date(2026, 9, 1)) == (Decimal("5"), t.PER_LITRE)
+    for rows in ([lower, exact], [exact, lower]):
+        for asked in ("99.20.20L", "99.20.20l"):  # a product's own code may be typed either way too
+            assert excise.resolve_rate(rows, asked, date(2026, 9, 1)) == (Decimal("6"), t.PER_LITRE)

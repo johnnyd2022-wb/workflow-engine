@@ -22,7 +22,8 @@ excise duty itself carries no GST on the entry. Checked against Whistlebird's lo
 September 2026 entry: duty $2,244.10 + levy $18.21 + GST $2.73 (15% of the levy) = $2,265.04.
 
 An org can still type its own rate for a tariff item on the Customs page; that wins over
-this guide (see ``excise.resolve_rate``). This is a guide for estimates and drafts, not
+this guide (see ``excise.resolve_rate``), and is charged the way Customs charges that item
+(``basis_for_item``). This is a guide for estimates and drafts, not
 tax advice.
 """
 
@@ -259,9 +260,25 @@ def classify(category_key: str | None, abv: Decimal | None) -> Band | None:
     return None
 
 
+def item_code(item: str | None) -> str:
+    """One spelling of a tariff item: the letter a Customs code ends in is typed either case."""
+    return (item or "").strip().upper()
+
+
+def _band_for_item(item: str | None) -> Band | None:
+    return _ITEM_BANDS.get(item_code(item))
+
+
+def basis_for_item(item: str | None) -> str:
+    """What a rate for ``item`` is charged on: litres of drink or litres of alcohol. An item that isn't
+    built in is read as per litre of alcohol."""
+    band = _band_for_item(item)
+    return band.basis if band else PER_LAL
+
+
 def rate_for_item(item: str | None, on: date) -> tuple[Decimal, str] | None:
     """(rate, basis) in force on ``on`` for a built-in excise item; None if unknown or before the guide starts."""
-    band = _ITEM_BANDS.get((item or "").strip().upper())
+    band = _band_for_item(item)
     if band is None:
         return None
     basis, history = RATES[band.band]

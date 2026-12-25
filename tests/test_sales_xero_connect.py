@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.core.db import engine
 from app.core.db.models.entity_event import EntityEvent
 from app.core.db.models.inventory_item import InventoryItem
+from app.core.db.models.organisation import Organisation
 from app.core.db.models.user import UserRole
 from app.features.costing.models import CostingSettings
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
@@ -37,6 +38,7 @@ from app.features.xero_sync.services.runner import org_lock
 from tests import test_sales_overlaps as overlaps
 from tests import test_xero_webhook as webhooks
 from tests.costing_helpers import user_client
+from tests.sale_alerts import sale_alerts
 from tests.sales_xero_helpers import FULL_SCOPES, ScriptedXero, remote_contact, remote_invoice, remote_line, sync
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- fixture re-export
 from tests.test_sales_bize_invoices import _draft, _line
@@ -387,6 +389,22 @@ def _pinned_client(asked):
 
 
 # --- trouble on the way ---------------------------------------------------------------------------
+
+
+def test_notifications_follow_a_sync_that_is_stopped_part_way(db, shop, xero, monkeypatch):
+    """The invoices are committed before Xero says wait, and a stopped sync writes no event."""
+    db.get(Organisation, shop.org_id).go_live_date = sales_today()
+    db.commit()
+    xero.connect(db, shop.org_id)
+    assert sale_alerts(shop.client) == []  # read, so the findings are now cached
+    remote = remote_contact("Corner Store")
+    xero.contacts.append(remote)
+    xero.invoices.append(remote_invoice(remote, [remote_line("NOT-MAPPED", 3)], invoice_number="INV-7"))
+    limited = Mock(side_effect=xero_api_client.XeroRateLimitedError(60))
+    monkeypatch.setattr(xero_api_client.XeroAPIClient, "fetch_all_credit_notes", limited)
+    with pytest.raises(xero_api_client.XeroRateLimitedError):
+        XeroSyncService(db).full_sync(shop.org_id)
+    assert len(sale_alerts(shop.client)) == 1
 
 
 def test_a_first_sync_that_fails_part_way_counts_nothing_until_it_works(db, shop, xero, sold, monkeypatch):
