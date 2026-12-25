@@ -323,17 +323,19 @@ def test_move_endpoint_and_product_setup(world):
 
 
 @pytest.mark.parametrize(
-    ("category", "abv", "item", "rate", "basis", "line_duty", "entry_duty"),
+    ("category", "abv", "typed", "item", "rate", "basis", "line_duty", "entry_duty"),
     [
         # 12 x 0.75 L = 9 L of wine x $3.8999. Read as per LAL it was 1.125 x 3.8999 = $4.39.
-        ("wine", "12.5", "99.20.20L", "3.8999", "per_litre", "35.1", "35.10"),
+        ("wine", "12.5", "99.20.20L", "99.20.20L", "3.8999", "per_litre", "35.1", "35.10"),
         # A spirit stays per litre of alcohol: 9 L x 40% = 3.6 LAL x $71.034.
-        ("gin", "40", "99.45.35A", "71.034", "per_lal", "255.72", "255.72"),
+        ("gin", "40", "99.45.35A", "99.45.35A", "71.034", "per_lal", "255.72", "255.72"),
+        # Typed in lower case it is the same item, and charged: 9 L x $5.1234, not the built-in rate.
+        ("wine", "12.5", "99.20.20l", "99.20.20L", "5.1234", "per_litre", "46.11", "46.11"),
     ],
-    ids=["per-litre-item", "per-lal-item"],
+    ids=["per-litre-item", "per-lal-item", "typed-in-lower-case"],
 )
 def test_an_own_rate_is_charged_the_way_customs_charges_its_item(
-    world, category, abv, item, rate, basis, line_duty, entry_duty
+    world, category, abv, typed, item, rate, basis, line_duty, entry_duty
 ):
     db, org, client = world["db"], world["org"], world["client"]
     name = "House pour - final product"
@@ -350,7 +352,7 @@ def test_an_own_rate_is_charged_the_way_customs_charges_its_item(
     db.commit()
     added = client.post(
         "/api/compliant/nz-alcohol/excise/rates",
-        json={"tariff_item": item, "rate_per_lal": rate, "effective_from": "2026-07-01"},
+        json={"tariff_item": typed, "rate_per_lal": rate, "effective_from": "2026-07-01"},
     )
     assert added.status_code == 200, added.get_json()
     assert {r["tariff_item"]: r["basis"] for r in added.get_json()["rates"]} == {

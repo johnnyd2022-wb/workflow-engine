@@ -260,8 +260,13 @@ def classify(category_key: str | None, abv: Decimal | None) -> Band | None:
     return None
 
 
+def item_code(item: str | None) -> str:
+    """One spelling of a tariff item: the letter a Customs code ends in is typed either case."""
+    return (item or "").strip().upper()
+
+
 def _band_for_item(item: str | None) -> Band | None:
-    return _ITEM_BANDS.get((item or "").strip().upper())
+    return _ITEM_BANDS.get(item_code(item))
 
 
 def basis_for_item(item: str | None) -> str:

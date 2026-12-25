@@ -1125,7 +1125,7 @@ def add_excise_rate():
     db_session.add(
         ExciseRate(
             org_id=_org_id(),
-            tariff_item=data.tariff_item,
+            tariff_item=excise_tariff.item_code(data.tariff_item),
             rate_per_lal=data.rate_per_lal,
             effective_from=data.effective_from,
             description=data.description or None,

@@ -2,9 +2,11 @@
 
 from datetime import date
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
+from app.features.compliant.modules.nz_alcohol import excise
 from app.features.compliant.modules.nz_alcohol import excise_tariff as t
 
 
@@ -73,3 +75,13 @@ def test_catalogue_lists_every_type_with_todays_rates():
         {"item": "99.45.35A", "abv_above": "1.15", "abv_up_to": None, "basis": t.PER_LAL, "rate": "71.034"}
     ]
     assert [b["abv_up_to"] for b in cats["spirit_drink"]["bands"]] == ["2.5", "6", "9", "14", "23", None]
+
+
+def test_a_rate_saved_in_lower_case_still_applies_and_the_exact_spelling_wins():
+    def own(item, rate):
+        return SimpleNamespace(tariff_item=item, rate_per_lal=Decimal(rate), effective_from=date(2026, 7, 1))
+
+    lower, exact = own("99.20.20l", "5"), own("99.20.20L", "6")
+    assert excise.resolve_rate([lower], "99.20.20L", date(2026, 9, 1)) == (Decimal("5"), t.PER_LITRE)
+    for rows in ([lower, exact], [exact, lower]):
+        assert excise.resolve_rate(rows, "99.20.20L", date(2026, 9, 1)) == (Decimal("6"), t.PER_LITRE)
