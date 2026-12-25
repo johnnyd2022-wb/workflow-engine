@@ -59,7 +59,7 @@ newest finished one decides (`scripts/check_main_pipeline.py`).
 
 The nightly can't block anything, so it always passes, and `main_green` reads a commit's newest pipeline.
 When the nightly starts on a commit whose own pipeline failed, `main_queue.py` cancels it, so main still
-counts as red. That night has no browser run: repair main first.
+counts as red until the next merge starts building. That night has no browser run: repair main first.
 
 A cancelled pipeline also leaves out, for its commit:
 
