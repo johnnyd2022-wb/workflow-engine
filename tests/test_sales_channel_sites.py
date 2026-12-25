@@ -247,9 +247,9 @@ def test_notifications_follow_a_saved_link(shop):
     """Saving a link moves no stock and writes no event, but changes why a waiting sale waits."""
     shop.db.get(Organisation, shop.org_id).go_live_date = date(2026, 8, 1)
     shop.db.commit()
-    shop.sell(DOOR, SOUTH)  # two channels on one line
+    shop.sell(DOOR, SOUTH)  # two channels on one line, and both sites hold the gin
     ((_title, before),) = sale_alerts(shop.admin)
-    assert before == "Reason: awaiting_replay. Match or correct this sale line."
+    assert before == "Reason: choose_site. Match or correct this sale line."
 
     assert _put(shop.admin, (DOOR, shop.main), (SOUTH, shop.bond)).status_code == 200
     ((_title, after),) = sale_alerts(shop.admin)
