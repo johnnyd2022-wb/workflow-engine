@@ -90,6 +90,8 @@ EXCLUDED_COLUMNS: dict[tuple[str, str], str] = {
     ("tastings", "dispatch_hash"): "internal",
     ("tastings", "finalise_hash"): "internal",
     ("oauth_grants", "auth_stamp"): "secret",
+    ("evidence_pack_links", "token_hash"): "secret",
+    ("evidence_pack_links", "content"): "a copy of the evidence pack; the records it was made from are exported",
 }
 
 # Columns whose names look secret but hold ordinary business data.

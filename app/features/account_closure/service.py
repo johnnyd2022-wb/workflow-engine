@@ -122,6 +122,7 @@ def close_org(db: Session, user: User, *, confirm_name: str | None, second_facto
     with tenant_scope(org_id):
         grants_revoked = _revoke_mcp_grants(db, org_id, now)
         _revoke_portal_access(db, org_id, now)
+        _cancel_audit_links(db, org_id, now)
     _audit(db, org_id, user.id, "account_closed", {"grace_until": closure.grace_until.isoformat()})
     db.commit()
     logger.info("account_closed", org_id=str(org_id), user_id=str(user.id))
@@ -152,6 +153,12 @@ def _revoke_portal_access(db: Session, org_id, now) -> None:
     db.query(PortalInvite).filter(
         PortalInvite.org_id == org_id, PortalInvite.consumed_at.is_(None), PortalInvite.revoked_at.is_(None)
     ).update({"revoked_at": now}, synchronize_session=False)
+
+
+def _cancel_audit_links(db: Session, org_id, now) -> None:
+    from app.features.audit_pack.repositories.link_repo import EvidencePackLinkRepository
+
+    EvidencePackLinkRepository(db).cancel_all(org_id, now)
 
 
 def _disconnect_xero(db: Session, org_id) -> bool:

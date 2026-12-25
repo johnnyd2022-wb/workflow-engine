@@ -3440,6 +3440,601 @@
         }
       }
     },
+    "/api/compliant/audit-links": {
+      "get": {
+        "description": "Links made to share the evidence pack, newest first, with how often each was opened. Never the link itself.",
+        "operationId": "compliant_compliant_audit_links_list_links",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "links": {
+                      "items": {
+                        "properties": {
+                          "cancelled_at": {
+                            "format": "date-time",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "copied_at": {
+                            "format": "date-time",
+                            "type": "string"
+                          },
+                          "expires_at": {
+                            "format": "date-time",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "label": {
+                            "description": "The business's own note. The auditor never sees it.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "last_opened_at": {
+                            "format": "date-time",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "open_count": {
+                            "type": "integer"
+                          },
+                          "pages": {
+                            "type": "integer"
+                          },
+                          "shared_at": {
+                            "format": "date-time",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "size_bytes": {
+                            "type": "integer"
+                          },
+                          "state": {
+                            "enum": [
+                              "draft",
+                              "working",
+                              "ended",
+                              "cancelled"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "state",
+                          "label",
+                          "copied_at",
+                          "shared_at",
+                          "expires_at",
+                          "cancelled_at",
+                          "pages",
+                          "size_bytes",
+                          "open_count",
+                          "last_opened_at"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "links"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The business's links."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List evidence pack links",
+        "tags": [
+          "compliance"
+        ],
+        "x-bize": {
+          "domain": "compliance",
+          "feature": "compliant",
+          "mcp": false,
+          "permission": "compliance.manage",
+          "schema_status": "documented"
+        }
+      },
+      "post": {
+        "description": "Saves today's pack as a private copy. Shares nothing. Replaces your last copy that wasn't shared.",
+        "operationId": "compliant_compliant_audit_links_make_copy",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "link": {
+                      "properties": {
+                        "cancelled_at": {
+                          "format": "date-time",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "copied_at": {
+                          "format": "date-time",
+                          "type": "string"
+                        },
+                        "expires_at": {
+                          "format": "date-time",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "label": {
+                          "description": "The business's own note. The auditor never sees it.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "last_opened_at": {
+                          "format": "date-time",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "open_count": {
+                          "type": "integer"
+                        },
+                        "pages": {
+                          "type": "integer"
+                        },
+                        "shared_at": {
+                          "format": "date-time",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "size_bytes": {
+                          "type": "integer"
+                        },
+                        "state": {
+                          "enum": [
+                            "draft",
+                            "working",
+                            "ended",
+                            "cancelled"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "state",
+                        "label",
+                        "copied_at",
+                        "shared_at",
+                        "expires_at",
+                        "cancelled_at",
+                        "pages",
+                        "size_bytes",
+                        "open_count",
+                        "last_opened_at"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "link"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The copy, not shared."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/ContentTooLarge"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Copy the evidence pack to check it",
+        "tags": [
+          "compliance"
+        ],
+        "x-bize": {
+          "domain": "compliance",
+          "feature": "compliant",
+          "mcp": false,
+          "permission": "compliance.manage",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/compliant/audit-links/{link_id}/cancel": {
+      "post": {
+        "description": "Stops the link straight away and wipes the copy it opened.",
+        "operationId": "compliant_compliant_audit_links_cancel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "link_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "link": {
+                      "properties": {
+                        "cancelled_at": {
+                          "format": "date-time",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "copied_at": {
+                          "format": "date-time",
+                          "type": "string"
+                        },
+                        "expires_at": {
+                          "format": "date-time",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "label": {
+                          "description": "The business's own note. The auditor never sees it.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "last_opened_at": {
+                          "format": "date-time",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "open_count": {
+                          "type": "integer"
+                        },
+                        "pages": {
+                          "type": "integer"
+                        },
+                        "shared_at": {
+                          "format": "date-time",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "size_bytes": {
+                          "type": "integer"
+                        },
+                        "state": {
+                          "enum": [
+                            "draft",
+                            "working",
+                            "ended",
+                            "cancelled"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "state",
+                        "label",
+                        "copied_at",
+                        "shared_at",
+                        "expires_at",
+                        "cancelled_at",
+                        "pages",
+                        "size_bytes",
+                        "open_count",
+                        "last_opened_at"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "link"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The cancelled link."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Cancel an evidence pack link",
+        "tags": [
+          "compliance"
+        ],
+        "x-bize": {
+          "domain": "compliance",
+          "feature": "compliant",
+          "mcp": false,
+          "permission": "compliance.manage",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/compliant/audit-links/{link_id}/file": {
+      "get": {
+        "operationId": "compliant_compliant_audit_links_read_copy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "link_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/pdf": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The PDF the link opens."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Open a copy of the evidence pack",
+        "tags": [
+          "compliance"
+        ],
+        "x-bize": {
+          "domain": "compliance",
+          "feature": "compliant",
+          "mcp": false,
+          "permission": "compliance.manage",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/compliant/audit-links/{link_id}/share": {
+      "post": {
+        "description": "Turns a copy into a link that works for `days` (1 to 90). The copy must have been opened first, and `confirmed` must be true. `path` holds the whole link and is in this answer only.",
+        "operationId": "compliant_compliant_audit_links_share",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "link_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "link": {
+                      "properties": {
+                        "cancelled_at": {
+                          "format": "date-time",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "copied_at": {
+                          "format": "date-time",
+                          "type": "string"
+                        },
+                        "expires_at": {
+                          "format": "date-time",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "label": {
+                          "description": "The business's own note. The auditor never sees it.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "last_opened_at": {
+                          "format": "date-time",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "open_count": {
+                          "type": "integer"
+                        },
+                        "pages": {
+                          "type": "integer"
+                        },
+                        "shared_at": {
+                          "format": "date-time",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "size_bytes": {
+                          "type": "integer"
+                        },
+                        "state": {
+                          "enum": [
+                            "draft",
+                            "working",
+                            "ended",
+                            "cancelled"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "state",
+                        "label",
+                        "copied_at",
+                        "shared_at",
+                        "expires_at",
+                        "cancelled_at",
+                        "pages",
+                        "size_bytes",
+                        "open_count",
+                        "last_opened_at"
+                      ],
+                      "type": "object"
+                    },
+                    "path": {
+                      "description": "The link's path and secret. Shown once and not kept.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "link",
+                    "path"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The link."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Share a checked copy by private link",
+        "tags": [
+          "compliance"
+        ],
+        "x-bize": {
+          "domain": "compliance",
+          "feature": "compliant",
+          "mcp": false,
+          "permission": "compliance.manage",
+          "schema_status": "documented"
+        }
+      }
+    },
     "/api/compliant/capture-context": {
       "get": {
         "description": "``?step_id=`` (the step definition being executed) adds any rules that apply only to\nthat step; without it, only rules that apply to every step are returned.",

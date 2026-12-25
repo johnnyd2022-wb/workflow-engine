@@ -6,6 +6,9 @@
   </div>
   <div class="workspace-header__actions">
     <a class="workspace-button" href="{{ guidance_url }}" target="_blank" rel="noopener noreferrer">MPI {{ programme_short }} guidance ↗</a>
+    {% if can('compliance.manage') %}
+    <button type="button" class="workspace-button" data-audit-share-open aria-haspopup="dialog">Share with auditor</button>
+    {% endif %}
     <details class="np3-menu">
       <summary class="workspace-button">Download</summary>
       <div class="np3-menu__body">
@@ -19,3 +22,4 @@
   <a href="/compliant/nz-alcohol/food-safety"{% if np3_view == 'summary' %} aria-current="page"{% endif %}>Summary</a>
   <a href="/compliant/nz-alcohol/food-safety/checks"{% if np3_view == 'checks' %} aria-current="page"{% endif %}>Checks</a>
 </nav>
+{% if can('compliance.manage') %}{% include "compliant/_audit_share.html" %}{% endif %}

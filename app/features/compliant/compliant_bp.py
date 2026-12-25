@@ -13,6 +13,7 @@ from flask import Blueprint, abort, g, request, send_from_directory
 from app.core.db import db_session
 from app.core.security.entitlements import org_has_feature
 from app.core.security.permissions import requires_auth
+from app.features.audit_pack.routes.manage import bp as audit_links_bp
 from app.features.compliant.routes.api_routes import api_bp
 from app.features.compliant.routes.cca_movement_routes import cca_movement_bp
 from app.features.compliant.routes.cca_transfer_routes import cca_transfer_bp
@@ -47,6 +48,7 @@ def create_compliant_blueprint() -> Blueprint:
     bp.register_blueprint(licensing_bp)
     bp.register_blueprint(premises_bp)
     bp.register_blueprint(food_registration_bp)
+    bp.register_blueprint(audit_links_bp)
     root = os.path.dirname(os.path.abspath(__file__))
 
     @bp.before_request

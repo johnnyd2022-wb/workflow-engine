@@ -12,7 +12,6 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.backend.idempotency import idempotent_write
 from app.core.db import db_session
-from app.core.db.models.execution_evidence import EVIDENCE_STATUS_ACTIVE, ExecutionEvidence
 from app.core.db.models.user import User, UserRole
 from app.core.security.permissions import requires_auth, requires_role
 from app.core.services.product_identity import output_labels
@@ -34,7 +33,7 @@ from app.features.compliant.modules.nz_alcohol.workflow_rules import (
     validate_abv_rules,
     validate_workflow_settings,
 )
-from app.features.compliant.np3_evidence_pdf import build_np3_evidence_register_pdf
+from app.features.compliant.np3_pack import pack_pdf
 from app.features.compliant.platform.workflow_rules import workflow_context
 from app.features.compliant.product_profiles import as_uuid, is_marked_not_alcohol
 from app.features.compliant.routes.validation_payloads import (
@@ -55,7 +54,6 @@ from app.features.compliant.routes.validation_payloads import (
     ReviewIntervalInput,
 )
 from app.features.compliant.service import ComplianceService, serialise_record
-from app.features.execution.evidence.evidence_service import get_evidence_for_download
 from app.observability import get_logger
 from app.utils.request_validation import InvalidInputError, query_int, query_text, read_json
 
@@ -185,45 +183,8 @@ def np3_audit():
         return jsonify(audit), 200
 
     if export_format == "pdf":
-        uploaded_evidence = []
-        evidence_rows = (
-            db_session.query(ExecutionEvidence)
-            .filter(
-                ExecutionEvidence.org_id == _org_id(),
-                ExecutionEvidence.evidence_status == EVIDENCE_STATUS_ACTIVE,
-            )
-            .order_by(ExecutionEvidence.created_at.asc(), ExecutionEvidence.id.asc())
-            .all()
-        )
-        for evidence in evidence_rows:
-            content, mime_type, file_name, error = get_evidence_for_download(evidence.id, _org_id())
-            uploaded_evidence.append(
-                {
-                    "file_name": file_name or evidence.file_name,
-                    "mime_type": mime_type or evidence.mime_type,
-                    "checksum_sha256": evidence.checksum_sha256,
-                    "content": content,
-                    "error": error,
-                }
-            )
-        record_files = {}
-        for row in audit["rows"]:
-            for item in (*row["history"], *row["log_entries"]):
-                for attachment in item.get("files") or []:
-                    stored = record_files_module.get_file(
-                        db_session, _org_id(), UUID(str(item["id"])), UUID(attachment["id"])
-                    )
-                    record_files[attachment["id"]] = {
-                        **attachment,
-                        "content": record_files_module.read_content(stored) if stored else None,
-                    }
         return Response(
-            build_np3_evidence_register_pdf(
-                audit,
-                uploaded_evidence,
-                record_files,
-                product_images.pdf_images(db_session, _org_id(), audit["products"]),
-            ),
+            pack_pdf(db_session, _org_id(), audit),
             mimetype="application/pdf",
             headers={"Content-Disposition": "attachment; filename=np3-verification-evidence.pdf"},
         )

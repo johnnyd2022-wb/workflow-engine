@@ -577,6 +577,16 @@ ENDPOINT_COVERAGE = {
     ("stocktake.update_stocktake_settings", "PUT"): "blocked",
     # Added after the first registry snapshot: routes delivered by later MRs. Still blocked for
     # selected-site staff until each is audited; customer-portal sessions are not staff sessions.
+    ("audit_pack.details", "POST"): "blocked",
+    ("audit_pack.file", "POST"): "blocked",
+    ("audit_pack.page", "GET"): "blocked",
+    ("audit_pack.static", "GET"): "blocked",
+    ("compliant.compliant_audit_links.cancel", "POST"): "blocked",
+    ("compliant.compliant_audit_links.list_links", "GET"): "blocked",
+    ("compliant.compliant_audit_links.make_copy", "POST"): "blocked",
+    ("compliant.compliant_audit_links.preview", "GET"): "blocked",
+    ("compliant.compliant_audit_links.read_copy", "GET"): "blocked",
+    ("compliant.compliant_audit_links.share", "POST"): "blocked",
     ("compliant.compliant_food_registrations.add_registration", "POST"): "blocked",
     ("compliant.compliant_food_registrations.add_scope", "POST"): "blocked",
     ("compliant.compliant_food_registrations.get_registrations", "GET"): "blocked",
