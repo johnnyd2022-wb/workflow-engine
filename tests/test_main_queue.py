@@ -25,6 +25,7 @@ class GitLab:
         self.starts = None  # starts just after the list was read
 
         self.commits = [("success", "Merge")]  # main's, newest first: (pipeline status, message)
+        self.nightly = None  # (status, the run whose commit it runs on)
         self.requests, self.failed, self.children, self.rerun, self.refused = [], {}, {}, [], set()
 
     def merge_requests(self, path):
@@ -61,6 +62,11 @@ class GitLab:
     def __call__(self, path, method="GET"):
         if (answer := self.merge_requests(path)) is not None or path.endswith("/retry"):
             return answer
+        if path.startswith("pipelines?") and "source=schedule" in path:
+            status, on = self.nightly or (None, None)
+            return [{"id": 77, "sha": f"sha{on}", "status": status}] if status else []
+        if found := re.search(r"source=push&sha=(sha\d+)&", path):
+            return [dict(run) for run in reversed(self.runs) if run["sha"] == found[1]][:1]
         if path.startswith("pipelines?"):
             assert "ref=main" in path and "source=push" in path
             listed = [dict(run) for run in reversed(self.runs)]
@@ -78,6 +84,8 @@ class GitLab:
         if path.endswith("/cancel"):
             assert method == "POST"
             self.cancelled.append(number)
+            if number == 77:
+                return {}
             self.runs[number - 1]["status"] = "canceled"
         elif "/jobs" in path:
             return [{"name": name, "status": self.job_status} for name in self.jobs.get(number, [])]
@@ -217,6 +225,26 @@ def test_dry_run_only_says_what_it_would_do(gitlab, capsys):
 BEFORE, AFTER = "2026-12-22T23:30:00.000Z", "2026-12-23T00:30:00.000Z"
 STOPPED = [("main_green", False, BEFORE)]
 REPAIR = "Update pypdf\n\nRepairs-Main: !914"
+
+
+@pytest.mark.parametrize(
+    "main, nightly, cancelled",
+    [
+        (("failed",), ("running", 1), [77]),
+        (("failed",), ("waiting_for_resource", 1), [77]),
+        (("success",), ("running", 1), []),
+        (("running",), ("waiting_for_resource", 1), []),
+        (("failed", "success"), ("running", 2), []),  # an older commit failed, not the one it runs on
+        (("failed",), ("success", 1), []),  # finished: there is nothing left to cancel
+        (("failed",), None, []),
+    ],
+)
+def test_the_nightly_never_covers_up_a_commit_that_failed(gitlab, main, nightly, cancelled):
+    """Everything in it is advisory, so it passes, and the gate would read a red main as green."""
+    fake = gitlab(*main)
+    fake.nightly = nightly
+    assert queue.main([]) == 0
+    assert fake.cancelled == cancelled
 
 
 def test_a_merge_request_only_a_red_main_stopped_is_rerun(gitlab, capsys):

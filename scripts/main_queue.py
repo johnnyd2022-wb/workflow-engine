@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Cancel main's queued pipelines that a newer queued one already covers, and rerun the merge requests a red
-main stopped once it is repaired (docs/main-repair.md).
+"""Cancel main's queued pipelines that a newer queued one already covers, stop the nightly on a commit that failed,
+and rerun the merge requests a red main stopped once it is repaired (docs/main-repair.md).
 
 Run every two minutes by main-queue.timer (docs/ci-one-pipeline.md). main runs one pipeline at a time, about
 35 minutes each, so when several MRs merge together the queue grows to hours. The newest queued pipeline holds
@@ -103,6 +103,22 @@ def thin_out(waiting: list[dict], still_waiting, why_keep, dry: bool) -> None:
         print(f"{verb} {run['id']} ({run['sha'][:8]}): {newest['id']} ({newest['sha'][:8]}) covers it")
 
 
+def stop_nightly_on_red(dry: bool) -> None:
+    """Cancel the nightly when the commit it runs on failed its own pipeline. Nothing in the nightly may block, so
+    it always passes, and main_green reads a commit's newest pipeline: a red main would count as green until the
+    next merge. main_green blocks on a cancelled pipeline, and its job token can't look up the earlier one."""
+    nightly = glab("pipelines?ref=main&source=schedule&per_page=1")
+    if not nightly or nightly[0]["status"] not in IN_PROGRESS:
+        return
+    run = nightly[0]
+    own = glab(f"pipelines?ref=main&source=push&sha={run['sha']}&per_page=1")
+    if not own or own[0]["status"] != "failed":
+        return
+    if not dry:
+        glab(f"pipelines/{run['id']}/cancel", method="POST")
+    print(f"{'would cancel' if dry else 'cancelled'} nightly {run['id']}: {run['sha'][:8]} failed in {own[0]['id']}")
+
+
 def repaired_at() -> str | None:
     """Since when merge requests may merge, or None while main is red: the same answer as main_green's."""
     newer_to_come = False
@@ -185,6 +201,7 @@ def main(argv: list[str]) -> int:
     # One queue to deploy, one for the full suite. A pipeline is in at most one of them.
     thin_out([run for run in queued if untouched(run)], untouched, why_keep, dry)
     thin_out([run for run in queued if only_full_suite_left(run)], only_full_suite_left, lambda _run: None, dry)
+    stop_nightly_on_red(dry)
     rerun_stopped(dry)
     return 0
 
