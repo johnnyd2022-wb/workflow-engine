@@ -5327,7 +5327,6 @@
             "name": "left_out_id",
             "required": true,
             "schema": {
-              "format": "uuid",
               "type": "string"
             }
           }

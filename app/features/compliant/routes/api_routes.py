@@ -1125,19 +1125,23 @@ def leave_out_late_sale():
     return jsonify({"draft": _with_product_images(current)}), 201
 
 
-@api_bp.route("/api/compliant/nz-alcohol/excise/left-out/<uuid:left_out_id>", methods=["DELETE"])
+@api_bp.route("/api/compliant/nz-alcohol/excise/left-out/<left_out_id>", methods=["DELETE"])
 @requires_auth
-def put_back_late_sale(left_out_id):
+def put_back_late_sale(left_out_id: str):
     """Put a late sale that was left out back, so the next entry lodged owes its duty. Both decisions stay on record."""
     from app.features.compliant.modules.nz_alcohol import late_removals
 
-    row = late_removals.put_back(db_session, _org_id(), left_out_id, g.current_user.id)
+    try:
+        row_id = UUID(left_out_id)
+    except ValueError:
+        return jsonify({"error": "That sale wasn't found."}), 404
+    row = late_removals.put_back(db_session, _org_id(), row_id, g.current_user.id)
     if row is None:
         db_session.rollback()
         return jsonify({"error": "That sale wasn't found."}), 404
     details = _left_out_details(row)
     db_session.commit()
-    log_action("delete", "excise_left_out_removal", left_out_id, details)
+    log_action("delete", "excise_left_out_removal", row_id, details)
     return jsonify({"put_back": True}), 200
 
 

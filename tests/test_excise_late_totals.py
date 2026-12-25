@@ -238,6 +238,7 @@ def test_leaving_out_through_the_page_keeps_who_when_and_why(late):
     assert left["reason"] == "Amended August" and left["left_out_by"] and left["left_out_at"]
 
     assert client.delete(f"{URL}/{uuid4()}").status_code == 404
+    assert client.delete(f"{URL}/not-an-id").status_code == 404
     for _ in range(2):  # a second click changes nothing
         assert client.delete(f"{URL}/{left['id']}").status_code == 200
     db.expire_all()
