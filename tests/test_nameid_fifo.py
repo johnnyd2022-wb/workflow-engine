@@ -192,6 +192,24 @@ def test_fifo_refuses_a_name_where_the_output_id_goes(shop):
         shop.repo.consume_final_product_fifo(shop.org.id, NAME, "1")
 
 
+def test_a_long_or_text_batch_number_never_stops_matching(shop):
+    """A date as the batch number (20261226001) is too big for an integer, and the API stores whatever it is
+    given. Numbers still go lowest first; anything else follows, oldest first."""
+    text = shop.lot(shop.a, 90, qty="2")
+    text.extra_data = {"batch_number": "WB-26-041"}
+    none = shop.lot(shop.a, 95, qty="2")
+    none.extra_data = {}
+    shop.db.commit()
+    long = shop.lot(shop.a, 20261226001, qty="2", made=TODAY)
+    seven = shop.lot(shop.a, 7, qty="2", made=TODAY)
+    ten = shop.lot(shop.a, 10, qty="2", made=TODAY - timedelta(days=200))
+    shop.mapping(shop.a, "Navy gin")
+    for lot in (seven, ten, long, text, none):  # the order they are sold in
+        shop.invoice("Navy gin", "2")
+        assert shop.reconcile()["allocated"] == 1
+        assert shop.qty(lot) == 0
+
+
 def test_renaming_the_product_and_its_lots_does_not_change_which_lots_drain(shop):
     a_lot, b_lot = shop.lot(shop.a, 2), shop.lot(shop.b, 1)
     shop.mapping(shop.a, "Navy gin")
