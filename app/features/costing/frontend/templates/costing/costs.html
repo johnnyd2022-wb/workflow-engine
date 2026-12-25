@@ -110,6 +110,34 @@
   </dialog>
   {% endif %}
 
+  {% if can('costs.manage') %}
+  <section class="co-payers" id="paid-for" data-payers aria-labelledby="co-payers-title">
+    <div class="co-overheads__head">
+      <div>
+        <h2 class="co-section-title" id="co-payers-title">Who pays for stock</h2>
+        <p class="co-section-lead">The choices under “Paid for by” when you add stock. It’s a note, so it never changes a cost.</p>
+      </div>
+      <button type="button" class="workspace-button" data-payers-add>Add a choice</button>
+    </div>
+    <p class="cost-error" data-payers-error role="alert"></p>
+    <ul class="co-list" data-payers-list aria-label="Who pays for stock"></ul>
+  </section>
+  <dialog class="ru-dialog" data-payers-sheet aria-labelledby="co-payer-title">
+    <form method="dialog" hx-boost="false" data-payers-form novalidate>
+      <h2 id="co-payer-title" data-payers-title>Add a choice</h2>
+      <label class="cost-field"><span class="cost-field__label">Name</span>
+        <input type="text" name="name" maxlength="60" autocomplete="off" placeholder="Business account, Credit card…" required>
+        <span class="cost-hint" data-payers-hint></span>
+      </label>
+      <p class="cost-error" role="alert" data-payers-form-error></p>
+      <div class="ru-dialog__actions">
+        <button type="button" class="workspace-button" data-payers-cancel>Cancel</button>
+        <button type="submit" class="workspace-button workspace-button--primary" data-payers-save>Save</button>
+      </div>
+    </form>
+  </dialog>
+  {% endif %}
+
   <section class="co-stock" data-stock hidden aria-labelledby="co-stock-title">
     <h2 class="co-section-title" id="co-stock-title">Stock value</h2>
     <p class="co-section-lead">What the stock on hand is worth at cost, including batches still running.</p>

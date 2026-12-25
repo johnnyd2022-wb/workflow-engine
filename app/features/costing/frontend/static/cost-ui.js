@@ -262,9 +262,61 @@
           body.appendChild(list);
         }
 
+        payers(cost);
+
         if (!cost.editable) return; // its cost comes from where it was made or moved from (Source says which)
         if (!who.can_manage) return;
         body.appendChild(entryForm(cost));
+      }
+
+      /* Who paid for each delivery of this lot. A viewer sees what was said; a manager can say or change it. */
+      function payers(cost) {
+        var receipts = cost.paid_for || [];
+        if (!receipts.some(function (r) { return r.choice; }) && (!who.can_manage || !receipts.length)) return;
+        var box = el('div', 'cost-payers');
+        box.appendChild(el('h4', 'cost-panel__title', 'Paid for by'));
+        var list = el('ul', 'cost-entries');
+        var several = receipts.length > 1;
+        receipts.forEach(function (r) {
+          var li = el('li', 'cost-entries__row');
+          var when = shortDate(r.added_at) + ' · ' + r.quantity + ' ' + (cost.unit || '');
+          if (several) li.appendChild(el('span', '', when));
+          li.appendChild(el('span', 'cost-payers__name' + (r.choice ? '' : ' cost-muted'), r.choice ? r.choice.name : 'Not recorded'));
+          if (who.can_manage) {
+            var change = el('button', 'workspace-button cost-link-button', r.choice ? 'Change' : 'Add');
+            change.type = 'button';
+            change.setAttribute('aria-label', (r.choice ? 'Change' : 'Add') + ' who paid' + (several ? ' for ' + when : ''));
+            change.addEventListener('click', function () { change.disabled = true; choosePayer(r, li, change); });
+            li.appendChild(change);
+          }
+          list.appendChild(li);
+        });
+        box.appendChild(list);
+        body.appendChild(box);
+      }
+
+      function choosePayer(receipt, row, opener) {
+        request('GET', API + '/paid-for-choices').then(function (data) {
+          var select = el('select', 'cost-payers__select');
+          select.setAttribute('aria-label', 'Who paid');
+          var current = receipt.choice ? receipt.choice.id : '';
+          [{ id: '', name: 'Not recorded', is_active: true }].concat(data.choices).forEach(function (c) {
+            if (!c.is_active && c.id !== current) return; // a retired choice stays only where it's in use
+            var option = el('option', '', c.name);
+            option.value = c.id;
+            select.appendChild(option);
+          });
+          select.value = current;
+          select.addEventListener('change', function () {
+            select.disabled = true;
+            var url = API + '/lots/' + encodeURIComponent(itemId) + '/receipts/' + encodeURIComponent(receipt.receipt_id) + '/paid-for';
+            request('PUT', url, { choice_id: select.value || null })
+              .then(function (next) { render(next); })
+              .catch(function (err) { select.disabled = false; select.value = current; showError(err.message); });
+          });
+          row.replaceChild(select, opener);
+          select.focus();
+        }).catch(function (err) { opener.disabled = false; showError(err.message); });
       }
 
       function entryForm(cost) {
@@ -576,6 +628,126 @@
     return handle;
   }
 
+  /* "Paid for by" on Add Inventory (wb LIVE-COGS-PAIDBY), after the Total paid field and for the same
+     people: who paid, from the business's own list, and the Xero purchase that did when one is waiting.
+     Both optional. value() is { paid_for_choice_id, purchase_line_id } with only what was chosen. */
+  function paidForField(anchor, options) {
+    options = options || {};
+    var handle = { value: function () { return {}; }, ready: me() };
+    if (!anchor) return handle;
+    var id = options.id || 'cost-paid-for';
+    handle.ready.then(function (who) {
+      if (!who.can_manage) return null;
+      return Promise.all([
+        request('GET', API + '/paid-for-choices'),
+        options.total ? request('GET', API + '/purchases/open').catch(function () { return { purchases: [] }; }) : { purchases: [] },
+      ]);
+    }).then(function (loaded) {
+      if (!loaded) return;
+      var total = options.total ? options.total() : null; // the Total paid handle
+      var after = total && total.input ? total.input.closest('.cost-add-field') : anchor;
+      var payer = selectField(id, 'Paid for by ', 'Not recorded');
+      loaded[0].choices.forEach(function (c) { if (c.is_active) payer.add(c.id, c.name); });
+      payer.hint.appendChild(document.createTextNode(options.hint || 'Who paid for this stock. '));
+      var edit = el('a', '', 'Change the list');
+      edit.href = '/core/costing/costs#paid-for';
+      payer.hint.appendChild(edit);
+      after.insertAdjacentElement('afterend', payer.wrap);
+
+      var purchases = loaded[1].purchases || [];
+      var purchase = null;
+      if (purchases.length && total && total.input) {
+        purchase = selectField(id + '-purchase', 'Xero purchase ', 'Not linked');
+        purchases.forEach(function (p) {
+          var parts = [p.payee || 'Unknown payee', p.date ? shortDate(p.date) : null, p.description, money(p.open)];
+          purchase.add(p.line_id, parts.filter(Boolean).join(' · '));
+        });
+        payer.wrap.insertAdjacentElement('afterend', purchase.wrap);
+        var filled = null; // what we put in Total paid, so choosing another purchase can replace it
+        var paint = function () {
+          var chosen = purchases.filter(function (p) { return p.line_id === purchase.select.value; })[0];
+          if (!chosen) {
+            purchase.hint.textContent = 'If Xero already has this purchase, link it so its cost is counted once.';
+            return;
+          }
+          var typed = parseMoney(total.input.value);
+          purchase.hint.textContent = typed != null && Number(typed) > Number(chosen.open)
+            ? 'Only ' + money(chosen.open) + ' is left on this purchase, so it can’t pay for all of this.'
+            : 'The cost comes from this purchase, so it counts once.';
+        };
+        purchase.select.addEventListener('change', function () {
+          var chosen = purchases.filter(function (p) { return p.line_id === purchase.select.value; })[0];
+          if (!total.input.value.trim() || total.input.value === filled) {
+            filled = chosen ? String(Number(chosen.open)) : '';
+            total.input.value = filled;
+            if (total.refresh) total.refresh();
+          }
+          paint();
+        });
+        total.input.addEventListener('input', paint);
+        paint();
+      }
+      handle.value = function () {
+        var said = {};
+        if (payer.select.value) said.paid_for_choice_id = payer.select.value;
+        if (purchase && purchase.select.value) said.purchase_line_id = purchase.select.value;
+        return said;
+      };
+      handle.select = payer.select;
+      if (options.onReady) options.onReady();
+    }).catch(function () { /* the list didn't load: adding stock goes on without it */ });
+    return handle;
+
+    function selectField(fieldId, text, none) {
+      var wrap = el('div', 'cost-add-field');
+      var label = el('label', options.labelClass || 'cost-field__label', text);
+      label.htmlFor = fieldId;
+      label.appendChild(el('span', 'cost-optional', '(optional)'));
+      var select = el('select', options.inputClass || '');
+      select.id = fieldId;
+      var hint = el('p', 'cost-hint');
+      hint.id = fieldId + '-hint';
+      hint.setAttribute('aria-live', 'polite');
+      select.setAttribute('aria-describedby', hint.id);
+      var add = function (value, name) {
+        var option = el('option', '', name);
+        option.value = value;
+        select.appendChild(option);
+      };
+      add('', none);
+      wrap.appendChild(label);
+      wrap.appendChild(select);
+      wrap.appendChild(hint);
+      return { wrap: wrap, select: select, hint: hint, add: add };
+    }
+  }
+  function shortDate(iso) {
+    return new Date(iso.length === 10 ? iso + 'T00:00:00' : iso).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' });
+  }
+
+  /* The stock was added, but part of who paid wasn't: say so before moving on. Calls `next` when read,
+     or at once when there's nothing to say. */
+  function paidForProblems(result, next) {
+    var problems = (result && result.paid_for_problems) || [];
+    if (!problems.length) { next(); return; }
+    var sheet = el('dialog', 'ru-dialog cost-paid-for-sheet');
+    sheet.setAttribute('aria-labelledby', 'paid-for-problems-title');
+    var title = el('h2', '', 'Your stock was added');
+    title.id = 'paid-for-problems-title';
+    sheet.appendChild(title);
+    problems.forEach(function (text) { sheet.appendChild(el('p', '', text)); });
+    sheet.appendChild(el('p', 'cost-hint', 'You can change this later from the stock’s Cost details or on Purchases.'));
+    var actions = el('div', 'ru-dialog__actions');
+    var done = el('button', 'workspace-button workspace-button--primary', 'Continue');
+    done.type = 'button';
+    done.addEventListener('click', function () { sheet.close(); });
+    sheet.addEventListener('close', function () { sheet.remove(); next(); });
+    actions.appendChild(done);
+    sheet.appendChild(actions);
+    (document.getElementById('page-content') || document.body).appendChild(sheet);
+    sheet.showModal();
+  }
+
   /* "Pack size" on Add Inventory: what one unit of counted stock holds ("24 × 200 mL"), so a
      workflow can use it in bottles, mL or g and cost each by its share. Not a cost field: shown to
      everyone adding stock, for counted units only. Filled from the item's name until edited. */
@@ -650,6 +822,7 @@
 
   window.BizECost = {
     me: me, lotPanel: lotPanel, batchCard: batchCard, dutyLine: dutyLine, packHint: packHint, totalPaidField: totalPaidField,
+    paidForField: paidForField, paidForProblems: paidForProblems,
     packField: packField, parsePack: parsePack, packText: packText,
     money: money, parseMoney: parseMoney, whenReady: whenReady, request: request,
   };

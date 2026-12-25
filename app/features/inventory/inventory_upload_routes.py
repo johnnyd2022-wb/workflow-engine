@@ -56,6 +56,7 @@ class InventoryCsvRow(JsonInput):
 class CommitInventoryCsv(JsonInput):
     rows: Annotated[list[InventoryCsvRow], Field(max_length=CSV_MAX_ROWS)]
     site_id: UUID | None = None
+    paid_for_choice_id: UUID | None = None  # who paid, for every row of the file
 
 
 def _allowed_units_list():
@@ -512,7 +513,8 @@ def register_routes(bp):
         """
         org_id = UUID(g.org_id)
         try:
-            rows = read_json(CommitInventoryCsv).model_dump(mode="json")["rows"]
+            payload = read_json(CommitInventoryCsv)
+            rows = payload.model_dump(mode="json")["rows"]
         except InvalidInputError as exc:
             return exc.response()
         with start_span("inventory.csv_commit", attributes={"org_id": str(org_id), "max_rows": CSV_MAX_ROWS}):
@@ -574,8 +576,11 @@ def register_routes(bp):
 
             from decimal import Decimal
 
-            from app.features.costing.service import price_new_lot
+            from app.features.costing.paid_for import PaidFor, settle_receipt
+            from app.features.costing.service import created_flow
 
+            paid_for = PaidFor(choice_id=payload.paid_for_choice_id if cost_allowed else None)
+            paid_for_problems: list[str] = []
             user_uuid = UUID(str(g.user_id)) if getattr(g, "user_id", None) else None
             try:
                 for v in validated:
@@ -623,9 +628,14 @@ def register_routes(bp):
                             batch_number,
                         )
                         continue
-                    if v["total_paid"] is not None:
+                    total_paid = None if v["total_paid"] is None else Decimal(v["total_paid"])
+                    if total_paid is not None or paid_for:
                         # 8.1e-2: priced in the batch's one transaction; any failure fails the file
-                        price_new_lot(db_session, org_id, item, Decimal(v["total_paid"]), user_id=user_uuid)
+                        db_session.flush()
+                        receipt = created_flow(db_session, org_id, item.id)
+                        paid_for_problems += settle_receipt(
+                            db_session, org_id, item, receipt, paid_for, total_paid, user_id=user_uuid
+                        )
                     created.append(
                         {
                             "id": str(item.id),
@@ -654,6 +664,8 @@ def register_routes(bp):
                 return jsonify({"error": "Commit failed; no rows committed.", "created": [], "errors": []}), 500
 
             body: dict = {"created": created, "errors": commit_errors}
+            if paid_for_problems:
+                body["paid_for_problems"] = list(dict.fromkeys(paid_for_problems))
             if commit_errors and not created:
                 body["error"] = (
                     "No rows could be added: duplicate batch for each row "

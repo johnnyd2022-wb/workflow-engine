@@ -43,6 +43,9 @@ class CreateInventoryInput(LotFields):
     remaining_balance_to_reconcile: Quantity | None = None
     site_id: UUID | None = None
     total_paid: Decimal | Literal[""] | None = None
+    # Who paid (one of the business's own choices) and the Xero purchase that did: both optional.
+    paid_for_choice_id: OptionalId = None
+    purchase_line_id: OptionalId = None
 
 
 class UpdateInventoryInput(LotFields):

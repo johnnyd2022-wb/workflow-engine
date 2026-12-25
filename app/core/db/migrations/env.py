@@ -91,6 +91,7 @@ from app.features.costing.models import (
     CostingSettings,
     LotCostEntry,
     OverheadRate,
+    PaidForChoice,
     PurchaseAllocation,
     PurchaseDocument,
     PurchaseLine,
@@ -98,6 +99,7 @@ from app.features.costing.models import (
     StockValueLine,
     StockValueMovement,
     StockValueSnapshot,
+    StockReceiptPayer,
 )  # noqa: F401
 from app.features.crm.models.xero_account import XeroAccount  # noqa: F401
 from app.features.mcp_oauth import models as _mcp_oauth_models  # noqa: F401

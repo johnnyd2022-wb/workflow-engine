@@ -314,6 +314,7 @@
     // Live cost (8.1e-2): what this delivery cost, for people who may enter cost. Adding to a
     // barcode already in stock prices just this delivery.
     var costField = { value: function () { return null; } };
+    var paidForField = { value: function () { return {}; } };
     function attachCost() {
       var unitSel = document.getElementById('barcode-inv-unit');
       var qtyInput = document.getElementById('barcode-inv-quantity');
@@ -339,6 +340,13 @@
         hint: 'What this delivery cost. Lets biz-e cost every batch made from it.',
       });
       costField.attached = true;
+      paidForField = window.BizECost.paidForField(unitSel.closest('div'), {
+        id: 'barcode-inv-paid-for',
+        total: function () { return costField; },
+        hint: 'Who paid for this delivery. ',
+        labelClass: 'spa-field-label',
+        inputClass: 'spa-inp',
+      });
       refreshCostHint = function () { if (costField.refresh) costField.refresh(); };
     }
     if (window.BizECost) attachCost(); else document.addEventListener('bizecost:ready', attachCost, { once: true });
@@ -380,6 +388,7 @@
         return false;
       }
       if (paid != null) payload.total_paid = paid;
+      Object.assign(payload, paidForField.value());
       var pack = packField ? packField.value() : null;
       if (pack === false) {
         if (window.showNotification) window.showNotification('error', 'Check pack size', 'Write the pack size like 24 × 200 mL, 700 mL or 25 kg, or leave it blank.');
@@ -393,13 +402,14 @@
         }
         if (window.BizeSite) window.BizeSite.into(payload, sitePick);
         if (!saveKey) saveKey = window.CoreAPI._newIdempotencyKey ? window.CoreAPI._newIdempotencyKey() : null;
-        await window.CoreAPI.createInventoryItem(payload, saveKey ? { idempotencyKey: saveKey } : {});
+        var added = await window.CoreAPI.createInventoryItem(payload, saveKey ? { idempotencyKey: saveKey } : {});
         saveKey = null;
         if (window.showNotification) {
           window.showNotification('success', 'Inventory Item Added', 'The item has been added to inventory.');
         }
         this.reset();
-        window.location.href = '/core';
+        var leave = function () { window.location.href = '/core'; };
+        if (window.BizECost) window.BizECost.paidForProblems(added, leave); else leave();
       } catch (err) {
         if (err && err.status && err.status < 500 && err.status !== 401) saveKey = null;
         console.error('Failed to create inventory item', err);

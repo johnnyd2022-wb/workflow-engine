@@ -75,10 +75,6 @@ Behaviour is fixed; these would pin it:
 
 ## Still open
 
-- **Open question — "Paid for by" on Add Inventory.** The spec names it but never defines it:
-  (a) link the stock to the Xero purchase that paid for it, or (b) who paid (the business, or
-  the owner personally). Founder (12 Nov 2026): leave it open; hunch is it should be optional,
-  with options the org selects. Not built until settled.
 - **Multipack reading in the pack-size hint.** "Tonic 24 x 200ml" treats one unit as the whole
   pack of 24. Someone counting single bottles gets a per-litre figure 24× too low. The forms only
   offer units/pieces, so pack-as-unit was the likelier reading; revisit if it misleads.

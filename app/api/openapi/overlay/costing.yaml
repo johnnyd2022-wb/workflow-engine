@@ -10,6 +10,15 @@ schemas:
       How far a cost can be trusted. `actual`: every input priced from a real purchase or entry.
       `estimated`: priced from the last known price or an average. `partial`: some inputs are unpriced.
       `unknown`: nothing could be priced. A cost that is not known is null beside this status, never 0.
+  PaidForChoice:
+    type: object
+    description: One choice of who pays for stock, from the business's own list.
+    additionalProperties: false
+    required: [id, name, is_active]
+    properties:
+      id: {type: string, format: uuid}
+      name: {type: string}
+      is_active: {type: boolean, description: False once the business has stopped using it.}
   LotCost:
     type: object
     additionalProperties: true
@@ -32,6 +41,22 @@ schemas:
       estimate_from: {type: [object, "null"], additionalProperties: true}
       pack_breakdown: {type: [object, "null"], additionalProperties: true}
       provenance: {type: [object, "array", "null"], additionalProperties: true}
+      paid_for:
+        type: array
+        description: Each delivery of stock into the lot and who paid for it, oldest first. A note only; it changes no cost.
+        items:
+          type: object
+          additionalProperties: false
+          required: [receipt_id, added_at, quantity, choice]
+          properties:
+            receipt_id: {type: string, format: uuid}
+            added_at: {type: string, format: date-time}
+            quantity: {type: string, description: "How much was added, in the lot's unit."}
+            choice:
+              description: Who paid, from the business's own list; null when nobody has said. One no longer in use still shows here.
+              anyOf:
+                - {$ref: "#/components/schemas/PaidForChoice"}
+                - {type: "null"}
       entries:
         type: array
         description: The price entries behind the cost.
@@ -109,6 +134,11 @@ operations:
         estimate_from: null
         pack_breakdown: null
         provenance: null
+        paid_for:
+          - receipt_id: 9b1f7a52-6a33-4c55-8f6e-0d9b4f0f8d10
+            added_at: "2026-11-03T02:10:00+00:00"
+            quantity: "12.5"
+            choice: {id: 5d0c8f8e-3f43-4c34-9d43-7b4a3c1c2f77, name: Owner personally, is_active: true}
         entries: []
         missing: [{inventory_item_id: 6f1c1d52-1f6e-4a54-9f0f-2f7c7a9d1c11, name: Juniper berries}]
         warnings: []
@@ -503,6 +533,65 @@ operations:
     summary: Create overhead rate
   costing_create_rule:
     summary: Create rule
+  costing_create_paid_for_choice:
+    summary: Add a choice to who pays for stock
+    description: "Send `name`. 409 when a choice in use already has it."
+    errors: [400, 409]
+    response:
+      description: The new choice.
+      schema: {$ref: "#/components/schemas/PaidForChoice"}
+      example: {id: 5d0c8f8e-3f43-4c34-9d43-7b4a3c1c2f77, name: Owner personally, is_active: true}
+  costing_update_paid_for_choice:
+    summary: Rename, retire or bring back a choice of who pays for stock
+    description: "Send `name`, `is_active` or both. Stock already marked with the choice shows its new name."
+    errors: [400, 404, 409]
+    response:
+      description: The choice as it is now.
+      schema: {$ref: "#/components/schemas/PaidForChoice"}
+      example: {id: 5d0c8f8e-3f43-4c34-9d43-7b4a3c1c2f77, name: Owner personally, is_active: true}
+  costing_list_paid_for_choices:
+    summary: List who pays for stock
+    response:
+      description: Every choice, including ones no longer in use.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [choices]
+        properties:
+          choices: {type: array, items: {$ref: "#/components/schemas/PaidForChoice"}}
+      example: {choices: [{id: 5d0c8f8e-3f43-4c34-9d43-7b4a3c1c2f77, name: Owner personally, is_active: true}]}
+  costing_put_receipt_paid_for:
+    summary: Say who paid for a delivery of stock
+    description: "Send `choice_id`, or null to clear it. No cost changes."
+    errors: [400, 404]
+    response:
+      description: The lot's cost, with who paid for each delivery in `paid_for`.
+      schema: {$ref: "#/components/schemas/LotCost"}
+  costing_list_open_purchases:
+    summary: List purchases waiting to be recorded
+    description: The newest 50 purchases with money left on them, for linking stock as it is added.
+    response:
+      description: The purchases, newest first; empty with no accounting connected.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [purchases]
+        properties:
+          purchases:
+            type: array
+            items:
+              type: object
+              additionalProperties: false
+              required: [line_id, payee, date, description, open]
+              properties:
+                line_id: {type: string, format: uuid}
+                payee: {type: [string, "null"]}
+                date: {type: [string, "null"], format: date}
+                description: {type: [string, "null"]}
+                open: {type: string, description: "What is left on it, before GST."}
+      example:
+        purchases:
+          - {line_id: 3a5f7a60-8f0c-4a86-9f0b-6f0f5e2a7d11, payee: Botanical Supply Co, date: "2026-11-10", description: Juniper, open: "90.00"}
   costing_delete_lot_cost:
     summary: Delete lot cost
   costing_delete_overhead_rate:

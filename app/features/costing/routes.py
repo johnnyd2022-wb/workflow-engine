@@ -18,7 +18,7 @@ from app.core.security.access_policy import has_permission
 from app.core.security.entitlements import org_has_feature
 from app.core.security.permissions import requires_auth, requires_permission
 from app.core.utils.time import utc_now
-from app.features.costing import FEATURE_KEY, duty_today, overheads, service
+from app.features.costing import FEATURE_KEY, duty_today, overheads, paid_for, service
 from app.features.costing.engine import CostEngine
 from app.features.costing.rules import RuleConflictError
 from app.features.costing.stock_value import StockValueConflictError
@@ -148,6 +148,55 @@ def delete_lot_cost(item_id, entry_id):
     service.deactivate_entry(db_session, _org(), item_id, entry_id)
     db_session.commit()
     return jsonify(CostEngine(db_session, _org()).lot(item_id))
+
+
+# --- who paid for stock (wb LIVE-COGS-PAIDBY) ------------------------------------------------------
+
+
+@costing_bp.errorhandler(paid_for.PaidForConflictError)
+def _paid_for_conflict(error):
+    db_session.rollback()
+    return jsonify({"error": str(error)}), 409
+
+
+@costing_bp.route(f"{API}/paid-for-choices", methods=["GET"])
+@requires_auth
+def list_paid_for_choices():
+    return jsonify({"choices": paid_for.choices(db_session, _org())})
+
+
+@costing_bp.route(f"{API}/paid-for-choices", methods=["POST"])
+@requires_auth
+@idempotent_write("costing_paid_for_choice_create")
+def create_paid_for_choice():
+    choice = paid_for.create(db_session, _org(), read_service_json())
+    db_session.commit()
+    return jsonify(choice), 201
+
+
+@costing_bp.route(f"{API}/paid-for-choices/<choice_id>", methods=["PUT"])
+@requires_auth
+@idempotent_write("costing_paid_for_choice_update")
+def update_paid_for_choice(choice_id):
+    choice = paid_for.update(db_session, _org(), choice_id, read_service_json())
+    db_session.commit()
+    return jsonify(choice)
+
+
+@costing_bp.route(f"{API}/lots/<item_id>/receipts/<receipt_id>/paid-for", methods=["PUT"])
+@requires_auth
+@idempotent_write("costing_receipt_paid_for")
+def put_receipt_paid_for(item_id, receipt_id):
+    paid_for.set_receipt_payer(db_session, _org(), item_id, receipt_id, read_service_json(), user_id=_user_id())
+    db_session.commit()
+    return jsonify(CostEngine(db_session, _org()).lot(item_id))
+
+
+@costing_bp.route(f"{API}/purchases/open", methods=["GET"])
+@requires_auth
+def list_open_purchases():
+    """The purchases a new delivery can be linked to, for the Add Inventory form."""
+    return jsonify({"purchases": paid_for.open_purchases(db_session, _org())})
 
 
 @costing_bp.route(f"{API}/executions/<execution_id>/cost", methods=["GET"])

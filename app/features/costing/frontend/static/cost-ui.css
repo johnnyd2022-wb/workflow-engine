@@ -18,6 +18,20 @@ html[data-spa-theme="dark"] #page-content .cost-error { color: #f97066; }
 #page-content .cost-facts__row dd { margin: 0; }
 #page-content .cost-entries { list-style: none; margin: 4px 0 8px; padding: 0; display: grid; gap: 4px; }
 #page-content .cost-entries__row { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 14px; }
+#page-content .cost-payers { margin: 12px 0; }
+#page-content .cost-payers .cost-panel__title { margin-bottom: 4px; }
+#page-content .cost-payers .cost-entries__row { flex-wrap: wrap; overflow-wrap: anywhere; }
+#page-content .cost-payers__name { margin-left: auto; text-align: right; }
+#page-content .cost-paid-for-sheet p { margin: 0 0 12px; }
+#page-content select.cost-payers__select { flex: 0 1 220px; min-width: 0; max-width: 100%; }
+#page-content .cost-add-field select { max-width: 100%; min-width: 0; text-overflow: ellipsis; }
+#page-content .co-payers { margin-top: 32px; scroll-margin-top: 96px; }
+#page-content .co-payers[hidden], #page-content .co-payers [hidden] { display: none; }
+#page-content .co-payers .co-overheads__head { margin-bottom: 12px; }
+#page-content .cost-add-field .cost-hint a { color: inherit; text-decoration: underline; }
+#page-content .co-payers__row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 16px; }
+#page-content .co-payers__name { overflow-wrap: anywhere; min-width: 0; font-weight: 600; }
+#page-content .co-payers__name.is-off { font-weight: 400; color: var(--ui-text-muted); }
 #page-content .cost-entry__actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 #page-content .cost-entry__actions[hidden], #page-content .cost-entry__form[hidden] { display: none; }
 #page-content .cost-entry__form { display: grid; gap: 6px; margin-top: 4px; }

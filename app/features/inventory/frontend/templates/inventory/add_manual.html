@@ -233,6 +233,7 @@
 
       // Live cost (8.1e-2): "Total paid" for people who may enter cost; nothing for anyone else.
       var costField = { value: function () { return null; } };
+      var paidForField = { value: function () { return {}; } };
       // Pack size: what one unit holds ("24 × 200 mL"), for everyone adding counted stock.
       var packField = { value: function () { return null; }, text: function () { return ''; } };
       function attachCost() {
@@ -260,6 +261,11 @@
           inputClass: 'spa-inp',
         });
         costField.attached = true;
+        paidForField = window.BizECost.paidForField(unitSel.closest('div'), {
+          total: function () { return costField; },
+          labelClass: 'spa-field-label',
+          inputClass: 'spa-inp',
+        });
       }
       if (window.BizECost) attachCost(); else document.addEventListener('bizecost:ready', attachCost, { once: true });
 
@@ -335,6 +341,7 @@
           return false;
         }
         if (paid != null) payload.total_paid = paid;
+        Object.assign(payload, paidForField.value());
         var pack = packField.value();
         if (pack === false) {
           window.showNotification && window.showNotification('error', 'Check pack size', 'Write the pack size like 24 × 200 mL, 700 mL or 25 kg, or leave it blank.');
@@ -352,7 +359,7 @@
           // was lost, pressing Save again replays it rather than adding the stock twice.
           if (!saveKey) saveKey = window.CoreAPI._newIdempotencyKey();
           if (window.BizeSite) window.BizeSite.into(payload, sitePick);
-          await window.CoreAPI.createInventoryItem(payload, { idempotencyKey: saveKey });
+          var added = await window.CoreAPI.createInventoryItem(payload, { idempotencyKey: saveKey });
           saveKey = null;
 
           window.showNotification && window.showNotification('success', 'Inventory Item Added', 'The item has been added to inventory.');
@@ -360,15 +367,18 @@
           this.reset();
           if (packField.clear) packField.clear();
 
-          try {
-            var sp = new URLSearchParams(window.location.search);
-            var rt = sp.get('return_to');
-            if (typeof rt === 'string' && rt.charAt(0) === '/' && rt.indexOf('//') !== 0 && rt.indexOf('://') === -1) {
-              window.location.href = rt;
-              return;
-            }
-          } catch (eR) {}
-          window.location.href = '/core';
+          var leave = function () {
+            try {
+              var sp = new URLSearchParams(window.location.search);
+              var rt = sp.get('return_to');
+              if (typeof rt === 'string' && rt.charAt(0) === '/' && rt.indexOf('//') !== 0 && rt.indexOf('://') === -1) {
+                window.location.href = rt;
+                return;
+              }
+            } catch (eR) {}
+            window.location.href = '/core';
+          };
+          if (window.BizECost) window.BizECost.paidForProblems(added, leave); else leave();
         } catch (err) {
           // The server said no (bad input, permission): the next attempt is a new request.
           if (err && err.status && err.status < 500 && err.status !== 401) saveKey = null;

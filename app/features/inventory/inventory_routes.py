@@ -774,6 +774,14 @@ def register_routes(bp):
         except CostingError as error:
             raise ValueError(str(error)) from None
 
+    def _paid_for(payload, org_id):
+        """Who paid and with which purchase; empty for someone who may not enter costs, as with total_paid."""
+        from app.features.costing.paid_for import PaidFor
+        from app.features.costing.service import may_enter_cost
+
+        said = PaidFor(payload.paid_for_choice_id or None, payload.purchase_line_id or None)
+        return said if said and may_enter_cost(db_session, getattr(g, "current_user", None), org_id) else PaidFor()
+
     @bp.route("/api/core/inventory", methods=["POST"])
     @requires_auth
     @idempotent_write("inventory_create")  # GL-U03: a retried receipt can't add the stock twice
@@ -841,6 +849,8 @@ def register_routes(bp):
                     # 8.1e-2: what this delivery cost prices the new ``added`` flow, in the same
                     # transaction as the add; the lot's earlier prices stay as they were.
                     added_paid = _costing_total_paid(data, org_id)
+                    paid_for = _paid_for(payload, org_id)
+                    settles = added_paid is not None or bool(paid_for)
                     if added_paid is not None:
                         try:
                             if Decimal(str(quantity)) <= 0:
@@ -848,11 +858,15 @@ def register_routes(bp):
                         except (InvalidOperation, ValueError):
                             return jsonify({"error": "total_paid needs a quantity above zero"}), 400
                     before_flows = set()
-                    if added_paid is not None:
+                    paid_for_problems = []
+                    if settles:
+                        from app.features.costing import paid_for as costing_paid_for
+                        from app.features.costing import service as costing_service
                         from app.features.costing.models import CostFlow
 
                         # Lock the lot first, so a concurrent delivery can't add its flow between
                         # this snapshot and ours (the add itself locks the same row again).
+                        costing_paid_for.lock_purchase(db_session, org_id, paid_for)
                         repo.get_inventory_item_by_id_for_update(existing.id, org_id)
                         before_flows = {
                             fid
@@ -867,15 +881,12 @@ def register_routes(bp):
                         org_id,
                         str(quantity),
                         extra_data_merge=extra_merge,
-                        commit=added_paid is None,
+                        commit=not settles,
                     )
                     if not updated:
                         db_session.rollback()
                         return jsonify({"error": "Failed to add quantity to existing item"}), 500
-                    if added_paid is not None:
-                        from app.features.costing import service as costing_service
-                        from app.features.costing.models import CostFlow
-
+                    if settles:
                         try:
                             db_session.flush()
                             new_flows = [
@@ -887,16 +898,13 @@ def register_routes(bp):
                                 )
                                 if f.id not in before_flows
                             ]
-                            if len(new_flows) != 1:
-                                raise costing_service.CostingError("This delivery can't take a price")
-                            costing_service.set_lot_price(
+                            paid_for_problems = costing_paid_for.settle_receipt(
                                 db_session,
                                 org_id,
-                                existing.id,
-                                amount=added_paid,
-                                quantity=new_flows[0].quantity,
-                                kind="manual",
-                                cost_flow_id=new_flows[0].id,
+                                updated,
+                                new_flows[0] if len(new_flows) == 1 else None,
+                                paid_for,
+                                added_paid,
                                 user_id=getattr(g, "user_id", None) and UUID(str(g.user_id)),
                             )
                             db_session.commit()
@@ -917,6 +925,7 @@ def register_routes(bp):
                                 "expiry_date": updated.expiry_date.isoformat() if updated.expiry_date else None,
                                 "created_at": updated.created_at.isoformat() if updated.created_at else None,
                                 "quantity_added": True,
+                                **({"paid_for_problems": paid_for_problems} if paid_for_problems else {}),
                             }
                         ),
                         200,
@@ -977,6 +986,9 @@ def register_routes(bp):
             # Live cost (8.1e-1): an optional "total paid" prices the new lot in the same
             # transaction, for people who manage costs in an org with costing switched on.
             total_paid = _costing_total_paid(data, org_id)
+            paid_for = _paid_for(payload, org_id)
+            paid_for_problems = []
+            settles = total_paid is not None or bool(paid_for)
             if total_paid is not None:
                 # Checked before anything is written: a batch's output takes its cost from the
                 # batch, and a price needs a quantity to divide by.
@@ -989,7 +1001,7 @@ def register_routes(bp):
                     return jsonify({"error": "total_paid needs a quantity above zero"}), 400
             try:
                 item = repo.create_inventory_item(
-                    commit=total_paid is None,
+                    commit=not settles,
                     org_id=org_id,
                     name=name,
                     quantity=str(quantity),
@@ -1011,23 +1023,21 @@ def register_routes(bp):
                 return jsonify(
                     {"error": "Duplicate barcode for this organisation; try again or add quantity to existing item."}
                 ), 409
-            if total_paid is not None:
+            if settles:
                 from app.features.costing.actions import get_created_cost_flow
-                from app.features.costing.service import CostingError, set_lot_price
+                from app.features.costing.paid_for import settle_receipt
+                from app.features.costing.service import CostingError
 
                 # One transaction: the lot and its price land together or not at all.
                 try:
-                    flow = get_created_cost_flow(db_session, org_id, item.id)
-                    if flow is None:
-                        raise CostingError("This lot can't take a price when it's added")
-                    set_lot_price(
+                    db_session.flush()
+                    paid_for_problems = settle_receipt(
                         db_session,
                         org_id,
-                        item.id,
-                        amount=total_paid,
-                        quantity=item.quantity,
-                        kind="manual",
-                        cost_flow_id=flow.id,
+                        item,
+                        get_created_cost_flow(db_session, org_id, item.id),
+                        paid_for,
+                        total_paid,
                         user_id=getattr(g, "user_id", None) and UUID(str(g.user_id)),
                     )
                     db_session.commit()
@@ -1049,6 +1059,7 @@ def register_routes(bp):
                         "expiry_date": item.expiry_date.isoformat() if item.expiry_date else None,
                         "created_at": item.created_at.isoformat() if item.created_at else None,
                         "pack": lot_pack(item),
+                        **({"paid_for_problems": paid_for_problems} if paid_for_problems else {}),
                     }
                 ),
                 201,
