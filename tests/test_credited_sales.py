@@ -16,8 +16,9 @@ from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from app.features.crm.models.xero_credit_note import XeroCreditNote
 from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
 from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
+from tests.sale_alerts import sale_alerts
 from tests.test_compliant_routes import flask_app  # noqa: F401
-from tests.test_sales_matching import world  # noqa: F401
+from tests.test_sales_matching import PRODUCT, world  # noqa: F401
 
 SOLD, MADE = date(2026, 8, 3), date(2026, 8, 20)
 
@@ -130,6 +131,55 @@ def test_the_answer_decides_what_comes_off_stock_and_a_later_run_leaves_it(shop,
         _run(shop)
     (answered,) = _queue(shop)["answered_credits"]
     assert (answered["credited"], answered["not_sent"]) == (str(credited), "0" if went_out else str(credited))
+
+
+def _go_live(shop, day):
+    response = shop["client"].put("/api/core/go-live", json={"go_live_date": day.isoformat()})
+    assert response.status_code == 200, response.get_json()
+
+
+def test_notifications_stop_asking_once_the_answer_is_that_nothing_went_out(shop, waiting):
+    """An answer that takes no stock writes no event, so the cached findings were never marked old."""
+    _go_live(shop, date(2026, 8, 1))
+    invoice, line, _note = waiting(100)
+    assert sale_alerts(shop["client"]) == [
+        (f"Sale {invoice.invoice_number} needs a batch match", "Reason: credited. Match or correct this sale line.")
+    ]
+
+    assert _answer(shop, invoice, line, False).status_code == 200
+    assert _taken(shop, invoice) == 0
+    assert sale_alerts(shop["client"]) == []
+
+
+def test_notifications_follow_the_go_live_date(shop):
+    """Sales before the go-live date need no match, so moving it past a sale ends that alert."""
+    _go_live(shop, date(2026, 8, 1))
+    shop["invoice"](SOLD, 100)
+    assert len(sale_alerts(shop["client"])) == 1
+
+    _go_live(shop, MADE)
+    assert sale_alerts(shop["client"]) == []
+
+
+def test_notifications_follow_a_new_product_mapping(shop):
+    """Saving a mapping moves no stock but changes why the sale waits."""
+    _go_live(shop, date(2026, 8, 1))
+    shop["invoice"](SOLD, 100, description="Solstice 700ml")
+    ((_title, before),) = sale_alerts(shop["client"])
+    assert before == "Reason: unmapped. Match or correct this sale line."
+
+    saved = shop["client"].post(
+        "/api/crm/product-mappings",
+        json={
+            "biz_e_product_name": PRODUCT,
+            "biz_e_source_output_id": shop["output_id"],
+            "xero_description_pattern": "Solstice 700ml",
+            "match_type": "exact",
+        },
+    )
+    assert saved.status_code == 201, saved.get_json()
+    ((_title, after),) = sale_alerts(shop["client"])
+    assert after == "Reason: no_stock. Match or correct this sale line."
 
 
 def test_an_answer_can_be_changed(shop, waiting):

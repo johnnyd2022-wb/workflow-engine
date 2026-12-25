@@ -1302,7 +1302,12 @@ class SalesTraceabilityService:
             raise ValueError("This sale has no credit to ask about now. Reload and check it again")
         save_answer(self.db, org_id, key, sale, went_out=went_out, user_id=user_id)
         invoice = self.db.query(XeroInvoice).filter_by(org_id=org_id, xero_invoice_id=invoice_id).one()
-        return self._reconcile_invoice(org_id, invoice, only=frozenset({line_key}))
+        summary = self._reconcile_invoice(org_id, invoice, only=frozenset({line_key}))
+        # "They never left" takes no stock, so no event says this sale has stopped waiting.
+        from app.features.compliance_checks.system_findings_cache import invalidate
+
+        invalidate(self.db, org_id)
+        return summary
 
     def _answered_credits(self, org_id: UUID, limit: int, credited: dict[tuple[str, str], CreditedSale]) -> list[dict]:
         """The credited sales somebody has answered about, newest first, so an answer can be changed."""

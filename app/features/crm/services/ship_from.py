@@ -174,4 +174,9 @@ def save(db: Session, org_id: UUID, wanted: dict[str, UUID | None]) -> list[dict
             }
         )
     db.flush()
+    if changes:
+        # The site a waiting sale draws from decides why it is waiting, and no event is written here.
+        from app.features.compliance_checks.system_findings_cache import invalidate
+
+        invalidate(db, org_id)
     return changes

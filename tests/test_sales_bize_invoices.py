@@ -43,6 +43,7 @@ from tests.costing_helpers import user_client
 from tests.dag_traversal_helpers import clear_org_synthetic_data
 from tests.factories import OrganisationFactory
 from tests.product_outputs import link_product
+from tests.sale_alerts import sale_alerts
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- fixture re-export
 
 D = Decimal
@@ -369,6 +370,21 @@ def test_ac4_voiding_puts_the_stock_back_on_its_batches_and_a_paid_invoice_canno
     assert shop.client.post(f"/api/crm/invoices/{paid['id']}/mark-paid", json={"confirm": True}).status_code == 200
     assert shop.client.post(f"/api/crm/invoices/{paid['id']}/void").status_code == 409
     assert _stock(db, shop) == [D("4"), D("20")]
+
+
+def test_voiding_an_invoice_that_never_took_stock_ends_its_notification(db, shop):
+    """Nothing to put back, so no stock event: the invoice's own event has to mark the findings old."""
+    db.query(Organisation).filter_by(id=shop.org_id).update({Organisation.go_live_date: sales_today()})
+    db.commit()
+    invoice = _draft(shop, lines=[_line(shop, quantity=30)])  # 25 units in stock
+    approved = shop.client.post(f"/api/crm/invoices/{invoice['id']}/approve")
+    assert approved.status_code == 200, approved.get_json()
+    assert _allocations(db, shop.org_id) == []
+    assert len(sale_alerts(shop.client)) == 1
+
+    voided = shop.client.post(f"/api/crm/invoices/{invoice['id']}/void")
+    assert voided.status_code == 200, voided.get_json()
+    assert sale_alerts(shop.client) == []
 
 
 def test_mark_paid_needs_a_confirmation_and_leaves_the_invoice_read_only(db, shop):

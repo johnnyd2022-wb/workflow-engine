@@ -10,6 +10,7 @@ import pytest
 
 from app.core.db.models.audit_log import AuditLog
 from app.core.db.models.inventory_item import InventoryItem
+from app.core.db.models.organisation import Organisation
 from app.core.db.models.site import Site
 from app.core.security.tenant_scope import unscoped
 from app.features.crm.models.product_mapping import ProductMapping
@@ -23,6 +24,7 @@ from app.features.crm.services.sales_traceability_service import SalesTraceabili
 from app.features.crm.services.xero_sync_service import _tracking_entry
 from tests.factories import InventoryItemFactory
 from tests.product_outputs import link_product
+from tests.sale_alerts import sale_alerts
 from tests.test_site_operations import released  # noqa: F401
 from tests.test_sites import flask_app, world  # noqa: F401
 
@@ -230,6 +232,19 @@ def test_an_option_on_a_sale_can_be_linked_and_unlinked(shop):
     assert log.meta_data["changes"][0]["to_site_id"] == str(shop.bond)
 
     assert _put(shop.admin, (DOOR, None)).get_json()["channels"][0]["site_id"] is None
+
+
+def test_notifications_follow_a_saved_link(shop):
+    """Saving a link moves no stock and writes no event, but changes why a waiting sale waits."""
+    shop.db.query(Organisation).filter_by(id=shop.org_id).update({Organisation.go_live_date: date(2026, 8, 1)})
+    shop.db.commit()
+    shop.sell(DOOR, SOUTH)  # two channels on one line
+    ((_title, before),) = sale_alerts(shop.admin)
+    assert before == "Reason: awaiting_replay. Match or correct this sale line."
+
+    assert _put(shop.admin, (DOOR, shop.main), (SOUTH, shop.bond)).status_code == 200
+    ((_title, after),) = sale_alerts(shop.admin)
+    assert after == "Reason: site_unclear. Match or correct this sale line."
 
 
 def test_a_link_shows_the_name_xero_uses_now(shop):
