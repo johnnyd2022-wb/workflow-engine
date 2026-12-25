@@ -2,9 +2,12 @@
 
 Margins date a sale by its invoice and cost it from today's records. A closed month's stock value dates
 it by the day the stock left, at the cost when the month was closed, and never moves. Margins also take
-every credited return off the cost, while the close takes off only goods put back into the batch they were
-sold from: damaged, destroyed or moved goods are a lot of their own, booked as stock added. Both are right,
-so neither is changed to match: for each closed month this gives the two costs and the gap between them.
+every credited return that is still stock off the cost, while the close takes off only goods put back into
+the batch they were sold from: damaged or moved goods are a lot of their own, booked as stock added. Both are
+right, so neither is changed to match: for each closed month this gives the two costs and the gap between them.
+
+Goods returned destroyed come off neither: the sale's cost already carries the loss. The close also books them
+as a lot added and wasted at once, which nets to nothing, so its wastage isn't a second loss to add on.
 """
 
 from __future__ import annotations

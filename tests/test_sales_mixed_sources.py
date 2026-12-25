@@ -249,8 +249,8 @@ def test_another_organisation_sees_none_of_it(db, shop, mixed):
 BACK = {"condition": "resaleable", "quantity": "1", "received_on": sales_today().isoformat()}
 
 
-def _back(shop, line_id):
-    return shop.client.post("/api/crm/returns", json={**BACK, "credit_note_line_id": str(line_id)})
+def _back(shop, line_id, **over):
+    return shop.client.post("/api/crm/returns", json={**BACK, "credit_note_line_id": str(line_id), **over})
 
 
 def _credit_lines(db, shop):
@@ -305,6 +305,35 @@ def test_goods_back_on_one_copy_of_a_credit_are_not_put_back_again(db, shop, cre
     assert (item["line_id"], item["returned"]) == (str(second), "0")
     assert _back(shop, second).status_code == 201
     assert _stock(db, shop) == 24
+
+
+@pytest.fixture
+def written_off(db, shop, credited):
+    """``credited``, clearing the write-off a destroyed return leaves, which the shop's own purge doesn't expect."""
+    from app.core.db.models.inventory_movement import InventoryMovement
+    from app.core.db.models.inventory_wastage import InventoryWastage
+    from app.features.crm.models.sales_return import SalesReturn
+
+    yield credited
+    db.rollback()
+    for model in (SalesReturn, InventoryMovement, InventoryWastage):
+        db.query(model).filter(model.org_id == shop.org_id).delete(synchronize_session=False)
+    db.commit()
+
+
+@pytest.mark.parametrize("first", ["xero", "bize"])
+def test_a_bottle_destroyed_on_one_copy_of_a_credit_keeps_its_cost(db, shop, written_off, first):
+    """Whichever copy the return was recorded on, the credit that counts knows the bottle is gone."""
+    if first == "xero":
+        assert _back(shop, _credit_lines(db, shop)["xero"], condition="destroyed").status_code == 201
+        _credit_in_biz_e(shop, written_off["id"])
+    else:
+        _credit_in_biz_e(shop, written_off["id"])
+        assert _back(shop, _credit_lines(db, shop)["bize"], condition="destroyed").status_code == 201
+    assert _get(shop, "/api/crm/returns/pending")["items"] == [], "it is answered on both copies"
+    today = sales_today()
+    (credit,) = margins._credits(db, shop.org_id, today, today + timedelta(days=1))
+    assert (credit["units"], credit["returned_units"], credit["destroyed_units"]) == (1, 0, 1)
 
 
 def test_both_copies_returned_at_once_put_one_bottle_back(db, shop, credited):

@@ -431,23 +431,39 @@ def test_inclusive_credit_note_reduces_revenue_ex_gst(world, db):
     assert D(row["revenue"]) == D("400")
 
 
-def _record_credit_return(world, db, line, batch, quantity="2"):
+def _record_credit_return(world, db, line, batch, quantity="2", condition="resaleable"):
     from app.features.crm.models.sales_return import SalesReturn
 
-    db.add(
-        SalesReturn(
-            org_id=world["org"].id,
-            credit_note_line_id=line.id,
-            product_name=GIN,
-            quantity=D(quantity),
-            unit="bottles",
-            condition="resaleable",
-            received_on=date(2026, 10, 21),
-            original_lot_id=batch.id,
-            resulting_lot_id=batch.id,
-        )
+    returned = SalesReturn(
+        org_id=world["org"].id,
+        credit_note_line_id=line.id,
+        product_name=GIN,
+        quantity=D(quantity),
+        unit="bottles",
+        condition=condition,
+        received_on=date(2026, 10, 21),
+        original_lot_id=batch.id,
+        resulting_lot_id=batch.id,
+        wastage_id=_waste(db, batch, quantity) if condition == "destroyed" else None,
     )
+    db.add(returned)
     db.commit()
+    return returned
+
+
+def _waste(db, item, quantity):
+    from app.core.db.models.inventory_wastage import InventoryWastage
+
+    record = InventoryWastage(
+        org_id=item.org_id,
+        inventory_item_id=item.id,
+        quantity_wasted=str(quantity),
+        unit=item.unit,
+        reason="Customer return destroyed",
+    )
+    db.add(record)
+    db.flush()
+    return record.id
 
 
 def test_credit_without_return_keeps_all_production_cost(world, db):
@@ -469,6 +485,57 @@ def test_partial_credit_return_reverses_only_returned_units_cost(world, db):
 
     row = _row(world)
     assert D(row["cost"]) == D("40")
+
+
+@pytest.mark.parametrize(
+    ("returns", "cost", "destroyed"),
+    [
+        ([], "50", "0"),  # credited, nobody has said yet what came back
+        ([("destroyed", "3")], "50", "3"),
+        ([("destroyed", "2")], "50", "2"),  # the third isn't answered for
+        ([("resaleable", "1"), ("destroyed", "2")], "45", "2"),
+        ([("damaged", "1"), ("destroyed", "1"), ("resaleable", "1")], "40", "1"),
+    ],
+)
+def test_destroyed_returns_keep_their_cost(world, db, returns, cost, destroyed):
+    """Ten sold at $5 a bottle, three credited for $120: only what is stock again comes off the $50."""
+    batch = world["lot"]("B1", unit_cost="5")
+    inv = world["sell"]([("Wildflower Gin 700ml", 10, "400", "0")])
+    world["allocate"](inv, "l1", batch, 10)
+    line = _credit(world, db, amount="120", quantity="3")
+    for condition, quantity in returns:
+        _record_credit_return(world, db, line, batch, quantity=quantity, condition=condition)
+
+    row = _row(world)
+    assert (D(row["cost"]), D(row["revenue"]), D(row["units"])) == (D(cost), D("280"), D("7"))
+    credit = next(entry for entry in row["lines"] if entry.get("credit_note"))
+    assert D(credit["destroyed_units"]) == D(destroyed)
+
+
+def test_margins_follow_a_returns_condition_when_it_changes(world, db):
+    batch = world["lot"]("B1", unit_cost="5")
+    inv = world["sell"]([("Wildflower Gin 700ml", 10, "400", "0")])
+    world["allocate"](inv, "l1", batch, 10)
+    line = _credit(world, db, amount="120", quantity="3")
+    returned = _record_credit_return(world, db, line, batch, quantity="3", condition="damaged")
+    assert D(_row(world)["cost"]) == D("35")
+
+    returned.condition, returned.wastage_id = "destroyed", _waste(db, batch, "3")
+    db.commit()
+    assert D(_row(world)["cost"]) == D("50")
+
+
+def test_a_destroyed_return_in_a_later_month_moves_no_cost(world, db):
+    """The cost stays in the month of the sale; the credit's own month only loses the revenue."""
+    batch = world["lot"]("B1", unit_cost="5")
+    inv = world["sell"]([("Wildflower Gin 700ml", 10, "400", "0")])
+    world["allocate"](inv, "l1", batch, 10)
+    line = _credit(world, db, amount="120", quantity="3", day=date(2026, 11, 20))
+    _record_credit_return(world, db, line, batch, quantity="3", condition="destroyed")
+
+    body = world["client"].get(f"{API}?from=2026-10&to=2026-11").get_json()
+    figures = {row["month"]: (D(row["cost"]), D(row["margin"])) for row in body["rows"]}
+    assert figures == {"2026-10": (D("50"), D("350")), "2026-11": (D("0"), D("-120"))}
 
 
 def test_partial_return_still_reverses_cost_after_no_return_decision(world, db):

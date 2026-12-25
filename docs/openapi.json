@@ -9367,7 +9367,7 @@
                       "type": "string"
                     },
                     "closed_months": {
-                      "description": "Months in the range whose stock value is closed, newest first. Margins date a sale by its invoice at today's costs; a closed month dates it by the day the stock left, at the cost when it was closed. Margins take returned goods off the cost; a closed month does so only when they went back into the batch they were sold from. A month is listed only when the month before it is closed too.",
+                      "description": "Months in the range whose stock value is closed, newest first. Margins date a sale by its invoice at today's costs; a closed month dates it by the day the stock left, at the cost when it was closed. Margins take returned goods off the cost; a closed month does so only when they went back into the batch they were sold from. Goods returned destroyed stay in the cost in both. A month is listed only when the month before it is closed too.",
                       "items": {
                         "additionalProperties": false,
                         "properties": {

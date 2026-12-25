@@ -364,3 +364,20 @@ def test_units_say_after_credits_only_where_a_credit_took_some_off(margins_user,
     months = page.locator(".mg-months > tbody > tr:not(.mg-lines)")
     expect(months.nth(0).locator("td").nth(1)).to_have_text("12 after credits")
     expect(months.nth(1).locator("td").nth(1)).to_have_text("3")
+
+
+def test_a_credit_says_when_goods_came_back_destroyed(margins_user, page, app_url):
+    """Their cost stays in the margin, so the credit says why it took no cost off (wb COGS-DESTROYED-RETURNS)."""
+    credit = {"reference": "CN-9", "sold_on": "2026-01-20", "units": "-3", "revenue": "-120.00", "credit_note": True}
+    row = {
+        **_report()["rows"][0],
+        "lines": [{**credit, "destroyed_units": "2"}, {**credit, "reference": "CN-10", "destroyed_units": "0"}],
+    }
+    page.route("**/api/core/costing/margins**", lambda route: route.fulfill(json={**_report(), "rows": [row]}))
+    page.goto(app_url + PAGE)
+    page.locator("[data-margins-root][aria-busy='false']").wait_for()
+    page.locator(".mg-product__head").click()
+    page.locator(".mg-month").click()
+    sales = page.locator(".mg-sale")
+    expect(sales.nth(0)).to_contain_text("2 came back destroyed, so the cost stays in")
+    expect(sales.nth(1)).not_to_contain_text("destroyed")

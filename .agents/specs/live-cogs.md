@@ -1578,7 +1578,8 @@ can't be measured.
 
 **Returns.** Credit notes (ACCRECCREDIT, `AUTHORISED`/`PAID`) on mapped lines reduce revenue in
 their month by the line amount; returned units reduce cost at that month's average unit cost
-(`estimated`) unless the line was marked "not returned to stock".
+(`estimated`) unless the line was marked "not returned to stock" or the goods came back destroyed
+(the stock is gone, so its cost stays; Johnny, 2026-12-25).
 
 **Report.** `GET /margins?from=YYYY-MM&to=YYYY-MM` (default: the last 6 months). Per product
 per month: units, revenue, production cost, cost status, duty (or null), gross margin $ (revenue
