@@ -10,12 +10,13 @@ The orgs:
   Demo · Kōwhai Distillery (new)        signed up a minute ago: no stock, no workflows. For
                                         "how fast do I get value": the setup guide, opening
                                         stock, the first workflow, the first batch.
-  Demo · Harbour Spirits (established)  months of history: stock with suppliers and expiries,
-                                        gin and limoncello batches traced to Xero sales, excise
-                                        periods (two lodged, a backlog), a sale to a duty free
-                                        shop, NP3 evidence, licences, contract orders, a
-                                        stocktake, and the exception loop: a lot on quality
-                                        hold, a credit note with goods back damaged, and a
+  Demo · Harbour Spirits (established)  months of history: two sites, stock with suppliers,
+                                        prices and expiries, batches costed and traced to Xero
+                                        sales, excise periods (two lodged, a backlog), a sale to
+                                        a duty free shop, tastings, purchases, NP3 evidence,
+                                        licences, contract orders, stocktakes, a team, and the
+                                        exception loop: a lot on quality hold, a credit note with
+                                        goods back damaged, a credited sale to answer, and a
                                         recall drill half worked. For specific questions.
 
 Both are built from the screenshot harness's seeds (scripts/ui_shots.py), which are realistic
@@ -38,6 +39,7 @@ import json
 import secrets
 import sys
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -50,12 +52,17 @@ from app.admin_site.demo_companies import ESTABLISHED as ESTABLISHED_COMPANY  # 
 from app.admin_site.demo_companies import NEW as NEW_COMPANY  # noqa: E402
 
 PREFIX = "Demo · "
+BRAND = "Harbour"  # on every product: a prospect should never see another producer's name
 NEW, ESTABLISHED = NEW_COMPANY.name, ESTABLISHED_COMPANY.name
 # The established org's history, in the order the seeds depend on each other.
 ESTABLISHED_SEEDS = (
     "stock", "lineage", "sales", "customers", "suppliers", "compliance", "excise", "transfers",
-    "production", "planner", "contracts", "np3", "licensing", "tasks",
+    "production", "planner", "board", "contracts", "contract_dispatch", "commitments", "stocktake",
+    "tastings", "purchases", "np3", "licensing", "tasks", "people", "cases",
 )  # fmt: skip
+# After the exceptions, which credit a Xero sale. The second site comes last: from then on stock can't simply
+# leave the licensed area, which other seeds do.
+LATER_SEEDS = ("bize_invoices", "premises", "moves")
 
 
 def _seed_exceptions(db, org_id, user) -> None:
@@ -216,6 +223,228 @@ def _seed_exceptions(db, org_id, user) -> None:
     db.commit()
 
 
+# What a unit costs to buy, by the words in its name, first match wins; and what a bottle sells for, ex GST.
+UNIT_COSTS = (
+    ("neutral grain spirit", "4.20"), ("juniper", "38"), ("coriander", "16"), ("angelica", "95"), ("orris", "140"),
+    ("orange peel", "42"), ("cardamom", "88"), ("kawakawa", "60"), ("lemon myrtle", "120"), ("lemons", "4.50"),
+    ("sugar", "2.10"), ("water", "0.02"), ("bottle", "1.85"), ("cork", "0.42"), ("label", "0.35"), ("seal", "0.08"),
+    ("carton", "2.40"), ("gift box", "3.80"),
+)  # fmt: skip
+BOTTLE_COST = "13.50"  # finished stock bought or brought in, so with no batch to cost it from
+SELLS_FOR = (("dry gin", "52"), ("limoncello", "38"), ("wildflower", "64"), ("tour", "35"))
+
+
+def _seed_prices(db, org_id) -> None:
+    """Costs for the stock and prices on the Xero sales, so Costs and Margins have figures to show."""
+    from decimal import Decimal
+
+    from app.core.db.models.inventory_item import InventoryItem
+    from app.core.db.repositories.inventory_repo import InventoryRepository
+    from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
+    from app.features.costing.backfill import backfill_flows
+    from app.features.costing.service import CostingError, set_lot_price
+    from app.features.crm.models.product_mapping import ProductMapping
+    from app.features.crm.models.xero_invoice import XeroInvoice
+    from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
+
+    def price_of(name, table):
+        return next((Decimal(price) for word, price in table if word in (name or "").lower()), None)
+
+    # The limoncello's sales come with no product behind them, which would leave every month's margin unknown.
+    limoncello = (
+        db.query(ProductMapping).filter_by(org_id=org_id, biz_e_product_name=f"{BRAND} Limoncello 500 mL").one()
+    )
+    limoncello.biz_e_source_output_id = ui_shots.product_output(db, org_id, limoncello.biz_e_product_name)
+    db.query(AlcoholProductProfile).filter_by(org_id=org_id, inventory_name=limoncello.biz_e_product_name).update(
+        {"output_id": limoncello.biz_e_source_output_id}
+    )
+    InventoryRepository(db).create_inventory_item(
+        org_id,
+        name=limoncello.biz_e_product_name,
+        quantity="180",
+        unit="units",
+        inventory_type="final_product",
+        source_output_id=limoncello.biz_e_source_output_id,
+    )
+    # The pink gin the business invoices from biz-e: the same duty as its dry gin, so its margin is known too.
+    gin = db.query(AlcoholProductProfile).filter_by(org_id=org_id, inventory_name=f"{BRAND} Dry Gin 700 mL").one()
+    pink = db.query(ProductMapping).filter_by(org_id=org_id, biz_e_product_name="Pink gin 700ml").one()
+    db.add(
+        AlcoholProductProfile(
+            org_id=org_id,
+            inventory_name=pink.biz_e_product_name,
+            output_id=pink.biz_e_source_output_id,
+            product_type=gin.product_type,
+            pack_volume_ml=gin.pack_volume_ml,
+            abv_percent=gin.abv_percent,
+            excise_category=gin.excise_category,
+        )
+    )
+    # The seeds say what went into each batch; this records it as used, which is what gives a batch its cost.
+    backfill_flows(db, org_id)
+
+    for lot in db.query(InventoryItem).filter(InventoryItem.org_id == org_id).all():
+        bought = lot.inventory_type == "raw_material"
+        unit_cost = price_of(lot.name, UNIT_COSTS) if bought else Decimal(BOTTLE_COST)
+        if unit_cost is None or lot.inventory_type not in ("raw_material", "final_product"):
+            continue
+        if lot.unit in ("g", "mL"):
+            unit_cost /= 1000
+        try:
+            with db.begin_nested():
+                set_lot_price(db, org_id, lot.id, amount=str(unit_cost * 1000), quantity="1000")
+        except CostingError:
+            continue  # made, moved or a customer's: its cost comes from there, not from a price
+
+    sales = db.query(XeroInvoice).filter(
+        XeroInvoice.org_id == org_id, XeroInvoice.source == "xero", XeroInvoice.invoice_type == "ACCREC"
+    )
+    for sale in sales.all():
+        lines = db.query(XeroInvoiceLineItem).filter_by(org_id=org_id, invoice_id=sale.id).all()
+        prices = [price_of(line.description, SELLS_FOR) for line in lines]
+        if not lines or None in prices:
+            continue
+        for line, price in zip(lines, prices, strict=True):
+            line.unit_amount, line.line_amount = price, price * line.quantity
+        unpaid = sale.status != "PAID" and (sale.amount_due is None or sale.amount_due > 0)
+        sale.sub_total = sum(line.line_amount for line in lines)
+        sale.total_tax = sale.sub_total * Decimal("0.15")
+        sale.total = sale.sub_total + sale.total_tax
+        sale.amount_due = sale.total if unpaid else Decimal(0)
+        sale.amount_paid = sale.total - sale.amount_due
+    db.commit()
+
+
+def _rename_namesake(db, org_id) -> None:
+    """A contract customer in the seeds is also called Harbour Spirits, so the demo would be its own customer."""
+    from app.core.db.models.inventory_item import InventoryItem
+    from app.features.contract_manufacturing.models.dispatch import ContractDispatchLine
+    from app.features.contract_manufacturing.models.orders import ContractCustomer, ContractOrderLine
+
+    customer = db.query(ContractCustomer).filter_by(org_id=org_id, name="Harbour Spirits Co.").one()
+    customer.name = "Halfmoon Spirits Co."
+    for model, column in ((ContractOrderLine, "product_name"), (ContractDispatchLine, "product_name")):
+        for row in db.query(model).filter(model.org_id == org_id, getattr(model, column).like("Harbour %")):
+            setattr(row, column, getattr(row, column).replace("Harbour", "Halfmoon"))
+    db.query(InventoryItem).filter_by(
+        org_id=org_id, name="Harbour Navy Gin 700 mL"
+    ).one().name = "Halfmoon Navy Gin 700 mL"
+    db.commit()
+
+
+def _seed_everyday(db, org_id, user) -> None:
+    """Smaller things a working business has: one name on its invoices, days it is closed, a product that
+    isn't alcohol, and a credited sale still waiting to be answered. Through the real services."""
+    from datetime import date, timedelta
+    from decimal import Decimal
+
+    from app.core.db.models.site import Site
+    from app.core.db.repositories.inventory_repo import InventoryRepository
+    from app.features.compliant.modules.nz_alcohol import not_alcohol
+    from app.features.crm.models.product_mapping import ProductMapping
+    from app.features.crm.models.xero_contact import XeroContact
+    from app.features.crm.models.xero_credit_note import XeroCreditNote
+    from app.features.crm.models.xero_credit_note_line import XeroCreditNoteLine
+    from app.features.crm.models.xero_invoice import XeroInvoice
+    from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
+    from app.features.crm.services.bize_invoices import BizeInvoiceService
+    from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
+    from app.features.planning import capacity_service
+
+    today = date.today()
+    BizeInvoiceService(db).update_settings(
+        org_id, {"legal_name": "Harbour Spirits Limited", "trading_name": "Harbour Spirits"}
+    )
+
+    site = db.query(Site).filter(Site.org_id == org_id, Site.is_default.is_(True)).one()
+    for days, reason in ((9, "Still service"), (23, "Staff training")):
+        day = {"day": (today + timedelta(days=days)).isoformat(), "reason": reason}
+        capacity_service.save_closed_day(db, org_id, site.id, day, today=today)
+
+    # Sold with the gin, but no excise on it.
+    tonic = "Harbour tonic water 200ml"
+    tonic_output = ui_shots.product_output(db, org_id, tonic)
+    lots = InventoryRepository(db)
+    lots.create_inventory_item(
+        org_id,
+        name=tonic,
+        quantity="480",
+        unit="bottles",
+        inventory_type="final_product",
+        source_output_id=tonic_output,
+    )
+    not_alcohol.mark(db, org_id, tonic_output, user.id)
+
+    # Sold and part credited before it took any stock: did the credited bottles ever go out?
+    mapping = (
+        db.query(ProductMapping)
+        .filter(ProductMapping.org_id == org_id, ProductMapping.biz_e_source_output_id.isnot(None))
+        .order_by(ProductMapping.biz_e_product_name)
+        .first()
+    )
+    customer = (
+        db.query(XeroContact)
+        .filter(XeroContact.org_id == org_id, XeroContact.source == "xero")
+        .order_by(XeroContact.name)
+    ).first()
+    sale = XeroInvoice(
+        org_id=org_id,
+        xero_invoice_id=str(uuid.uuid4()),
+        xero_tenant_id="ui-shots",
+        contact_id=customer.id,
+        invoice_type="ACCREC",
+        invoice_number="INV-1064",
+        status="AUTHORISED",
+        date=today - timedelta(days=2),
+        sub_total=Decimal(348),
+        total=Decimal("400.20"),
+        amount_due=Decimal("333.50"),
+        amount_paid=Decimal(0),
+    )
+    db.add(sale)
+    db.flush()
+    db.add(
+        XeroInvoiceLineItem(
+            org_id=org_id,
+            invoice_id=sale.id,
+            description=mapping.xero_description_pattern,
+            quantity=Decimal(6),
+            unit_amount=Decimal(58),
+            line_amount=Decimal(348),
+        )
+    )
+    note = XeroCreditNote(
+        org_id=org_id,
+        xero_credit_note_id=f"demo-cn-{uuid.uuid4().hex[:8]}",
+        xero_tenant_id=sale.xero_tenant_id,
+        number="CN-0009",
+        contact=customer.name,
+        date=today - timedelta(days=1),
+        status="AUTHORISED",
+        total=Decimal("66.70"),
+        allocated_invoice_ids=[sale.xero_invoice_id],
+    )
+    db.add(note)
+    db.flush()
+    db.add(
+        XeroCreditNoteLine(
+            org_id=org_id,
+            credit_note_id=note.id,
+            line_key="demo-line-1",
+            description=mapping.xero_description_pattern,
+            quantity=Decimal(1),
+            line_amount=Decimal(58),
+            product_mapping_id=mapping.id,
+        )
+    )
+    db.commit()
+
+    # As a sync would have: every sale that can be matched takes its stock, so what's left on Batch matching is a
+    # real question.
+    SalesTraceabilityService(db).reconcile_org(org_id)
+    db.commit()
+
+
 def say(*parts) -> None:
     print("demo:", *parts)
 
@@ -259,21 +488,45 @@ def _make_org(db, name: str, email: str, password: str, on_created=None):
     return org, user
 
 
+@contextmanager
+def _own_brand():
+    usual, ui_shots.BRAND = ui_shots.BRAND, BRAND
+    try:
+        yield
+    finally:
+        ui_shots.BRAND = usual
+
+
+def _seed_history(db, org_id, user) -> None:
+    """Everything the established business has beyond an admin and a plan."""
+    from app.core.db.repositories.inventory_repo import InventoryRepository
+
+    inv = InventoryRepository(db)
+
+    def seed(kinds):
+        for kind in kinds:
+            getattr(ui_shots, f"_seed_{kind}")(db, org_id, inv)
+            say(f"seeded {kind}")
+
+    with _own_brand():
+        seed(ESTABLISHED_SEEDS)
+        _seed_exceptions(db, org_id, user)
+        say("seeded exceptions (hold, credit and return, recall drill)")
+        seed(LATER_SEEDS)
+    _rename_namesake(db, org_id)
+    _seed_prices(db, org_id)
+    _seed_everyday(db, org_id, user)
+    say("seeded everyday details (closed days, a product that isn't alcohol, a credited sale)")
+
+
 def build(db, company: str, name: str, email: str, password: str, *, on_created=None):
     """Make one demo org ("new" or "established") with its history. Returns it and its admin.
 
     `on_created` is called with the org as soon as it exists, so a build that fails half way can
     still be found and deleted."""
-    from app.core.db.repositories.inventory_repo import InventoryRepository
-
     org, user = _make_org(db, name, email, password, on_created)
     if company == ESTABLISHED_COMPANY.key:
-        inv = InventoryRepository(db)
-        for kind in ESTABLISHED_SEEDS:
-            getattr(ui_shots, f"_seed_{kind}")(db, org.id, inv)
-            say(f"seeded {kind}")
-        _seed_exceptions(db, org.id, user)
-        say("seeded exceptions (hold, credit and return, recall drill)")
+        _seed_history(db, org.id, user)
     return org, user
 
 

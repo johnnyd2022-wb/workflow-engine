@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import demo_orgs  # noqa: E402
 import ui_shots  # noqa: E402
 
+from app.core.db.repositories.inventory_repo import InventoryRepository  # noqa: E402
 from tests import org_purge  # noqa: E402
 
 
@@ -249,8 +250,10 @@ def test_demo_purge_takes_the_recorded_ids_and_never_a_lookalike_name(db, seed_h
     from app.core.db.models.organisation import Organisation
     from tests.factories import OrganisationFactory
 
-    monkeypatch.setattr(demo_orgs, "ESTABLISHED_SEEDS", ("stock",))
-    monkeypatch.setattr(demo_orgs, "_seed_exceptions", lambda db, org_id, user: None)
+    # Enough history to delete; all of it is built in test_demo_orgs_coverage.py.
+    monkeypatch.setattr(
+        demo_orgs, "_seed_history", lambda db, org_id, user: ui_shots._seed_stock(db, org_id, InventoryRepository(db))
+    )
     lookalike = OrganisationFactory(name=f"{demo_orgs.PREFIX}Real customer {uuid4()}")
     db.commit()
     lookalike_id = lookalike.id
