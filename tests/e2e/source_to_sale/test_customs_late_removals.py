@@ -1,5 +1,5 @@
-"""The Excise entry page says which late removals its totals leave out, which need setup first, and which declared
-sales have changed since."""
+"""The Excise entry page shows each late sale as a line in its totals, which need setup first, and which declared
+sales have changed since. A person can leave a late sale out and put it back."""
 
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -107,13 +107,21 @@ def _open(page, start):
 
 
 @pytest.mark.parametrize("size", [(390, 844), (1280, 800), (1440, 900)], ids=["mobile", "laptop", "desktop"])
-def test_the_page_says_what_the_totals_leave_out_and_what_needs_setup(late_removals, size):
+def test_the_page_says_what_the_totals_include_and_what_needs_setup(late_removals, size):
     page = late_removals["page"]
     page.set_viewport_size({"width": size[0], "height": size[1]})
     carried = _open(page, THIS_MONTH)
     notice = page.locator("[data-excise-late]")
-    expect(notice).to_contain_text("Not in these totals: 1 removal (0.616 LAL) from a period already lodged.")
-    expect(carried.filter(has_text="INV-LATE")).to_contain_text("Not in the totals.")
+    expect(notice).to_contain_text("These totals include 1 late sale")
+    expect(notice).to_contain_text("$39.49 of duty is owed here.")  # 2 x 0.7 L x 44% x $64.10
+    row = page.locator(".customs-entry-table tbody tr")
+    expect(row).to_have_count(1)
+    expect(row).to_contain_text("Late: INV-LATE")
+    expect(row).to_contain_text("$39.49")
+    expect(page.locator(".customs-tile--duty, .customs-summary__row--duty").filter(visible=True)).to_contain_text(
+        "$39.49"
+    )
+    expect(carried.filter(has_text="INV-LATE")).to_contain_text("Included in the totals.")
     expect(carried.filter(has_text="INV-NO-ABV")).to_contain_text("Not in the totals: no ABV recorded")
     expect(page.locator(".customs-attention")).to_contain_text("No ABV recorded for this batch or product (1 removal")
     expect(page.get_by_text("Customs still needs a nil return")).to_have_count(0)
@@ -122,12 +130,45 @@ def test_the_page_says_what_the_totals_leave_out_and_what_needs_setup(late_remov
 
 
 def test_each_carried_removal_says_whether_it_is_in_the_totals(late_removals):
-    """A tasting brings the duty recorded when it left, so it is in; a sale isn't. The lodged page says so too."""
+    """An entry lodged before late sales were added up: the tasting's duty is in its totals and the sale's isn't."""
     page = late_removals["page"]
     carried = _open(page, LAST_MONTH)
     expect(carried.filter(has_text="Cellar tasting")).to_contain_text("Included in the totals.")
     expect(carried.filter(has_text="INV-1")).to_contain_text("Not in the totals.")
-    expect(page.locator("[data-excise-late]")).to_contain_text("1 removal (0.616 LAL)")
+    expect(page.locator("[data-excise-listed-only]")).to_contain_text("Not in these totals: 1 removal (0.616 LAL)")
+    expect(page.locator("[data-excise-late]")).to_contain_text("These totals include 1 late removal")
+    expect(page.get_by_role("button", name="Leave out")).to_have_count(0)  # the entry is locked
+
+
+@pytest.mark.parametrize("size", [(390, 844), (1440, 900)], ids=["mobile", "desktop"])
+def test_leaving_a_late_sale_out_and_putting_it_back(late_removals, size):
+    page = late_removals["page"]
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    page.goto(f"/compliant/nz-alcohol/customs?period={THIS_MONTH.isoformat()}")
+    late, left_out = page.locator("[data-excise-late]"), page.locator("[data-excise-left-out]")
+
+    late.get_by_role("button", name="Leave out INV-LATE").click()
+    sheet = page.get_by_role("dialog")
+    expect(sheet).to_contain_text("Do this only if its duty has been paid another way")
+    sheet.get_by_role("button", name="Cancel").click()
+    expect(sheet).to_have_count(0)
+    expect(late).to_be_visible()  # asking changes nothing
+
+    late.get_by_role("button", name="Leave out INV-LATE").click()
+    sheet.get_by_role("button", name="Leave it out").click()
+    expect(sheet).to_be_visible()  # it needs a reason
+    sheet.get_by_label("Why?").fill("Amended last month's entry")
+    sheet.get_by_role("button", name="Leave it out").click()
+    expect(left_out).to_contain_text("Left out of these totals: 1 late sale")
+    expect(left_out).to_contain_text("Amended last month's entry")
+    expect(late).to_have_count(0)
+    expect(page.locator(".customs-entry-table")).to_have_count(0)
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+    page.reload()
+    left_out.get_by_role("button", name="Put back INV-LATE").click()
+    expect(late).to_contain_text("$39.49 of duty is owed here.")
+    expect(left_out).to_have_count(0)
 
 
 @pytest.fixture

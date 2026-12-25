@@ -69,6 +69,8 @@ ENDPOINT_COVERAGE = {
     ("compliant.compliant_api.list_excise_rates", "GET"): "blocked",
     ("compliant.compliant_api.list_records", "GET"): "blocked",
     ("compliant.compliant_api.lodge_excise_period", "POST"): "blocked",
+    ("compliant.compliant_api.leave_out_late_sale", "POST"): "blocked",
+    ("compliant.compliant_api.put_back_late_sale", "DELETE"): "blocked",
     ("compliant.compliant_api.download_np3_record_file", "GET"): "blocked",
     ("compliant.compliant_api.np3_audit", "GET"): "blocked",
     ("compliant.compliant_api.np3_audit_check", "GET"): "blocked",

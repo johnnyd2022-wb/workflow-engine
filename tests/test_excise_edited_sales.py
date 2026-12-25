@@ -13,7 +13,7 @@ from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.organisation import Organisation
 from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
 from app.features.compliant.models.excise import ExciseLodgement, ExciseRate
-from app.features.compliant.modules.nz_alcohol import excise
+from app.features.compliant.modules.nz_alcohol import excise, late_removals
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from app.features.crm.models.sales_traceability_config import SalesTraceabilityConfig
 from app.features.crm.models.xero_invoice import XeroInvoice
@@ -273,3 +273,53 @@ def test_lodged_entries_never_change(books):
         db.expire_all()
         for entry in db.query(ExciseLodgement).filter(ExciseLodgement.id.in_(snapshots)):
             assert entry.snapshot == snapshots[entry.id]
+
+
+def test_only_the_extra_units_of_a_declared_sale_are_in_the_totals_and_a_credit_takes_nothing_off(books):
+    books.lodge(DECEMBER)  # 6 bottles
+    books.edit(9)
+    january = books.draft(JANUARY)
+    (line,) = january["entry"]["lines"]
+    assert (line["duty"], january["entry"]["total_duty"]) == ("59.23", "59.23")  # 3 x 0.7 L x 44% x $64.10
+    books.edit(4)
+    assert books.credits(JANUARY) == [Decimal(2)] and Decimal(books.draft(JANUARY)["entry"]["total"]) == 0
+
+
+def test_a_late_sale_comes_off_stock_like_any_other(books):
+    def in_stock():
+        books.db.expire_all()
+        return sum(i.quantity for i in books.db.query(InventoryItem).filter_by(org_id=books.org.id))
+
+    books.edit(6, "VOIDED")
+    books.lodge(DECEMBER)
+    assert in_stock() == 40
+    books.edit(6)  # the December sale arrives after December was lodged
+    assert in_stock() == 34 and Decimal(books.draft(JANUARY)["entry"]["total_duty"]) == Decimal("118.46")
+    books.lodge(JANUARY)
+    assert in_stock() == 34
+
+
+def test_a_sale_left_out_and_then_edited_owes_only_what_was_added(books):
+    books.edit(6, "VOIDED")
+    books.lodge(DECEMBER)
+    books.edit(6)
+    (whole,) = books.draft(JANUARY)["adjustments"]
+    row = late_removals.leave_out(
+        books.db,
+        books.org.id,
+        JANUARY,
+        "monthly",
+        record=whole["record"],
+        belongs_to=DECEMBER,
+        quantity=Decimal(6),
+        reason="Amended December",
+        user_id=None,
+        today=date(2027, 6, 1),
+    )
+    books.db.commit()
+    assert books.owed(JANUARY) == []
+    books.edit(8)  # its stock is taken again in new records
+    assert books.owed(JANUARY) == [Decimal(2)]
+    late_removals.put_back(books.db, books.org.id, row.id, None)
+    books.db.commit()
+    assert sum(books.owed(JANUARY)) == Decimal(8)

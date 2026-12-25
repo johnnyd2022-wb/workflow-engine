@@ -4905,7 +4905,7 @@
                       "additionalProperties": true,
                       "properties": {
                         "adjustments": {
-                          "description": "Removals that belong to a period already lodged and were recorded after it. For a sale that entry declared and that is larger now, only the extra units, with `already_declared`.",
+                          "description": "Removals that belong to a period already lodged and were recorded after it. Each is owed on this entry: `duty` at the rate on the day it left, in the totals and in its own `entry` line (marked `late`). For a sale that entry declared and that is larger now, only the extra units, with `already_declared`. `unresolved` ones aren't in the totals and stop the entry; `reason` says why. In an entry lodged before late sales were added to totals, one with no `duty` was only listed.",
                           "items": {
                             "additionalProperties": true,
                             "type": "object"
@@ -4957,6 +4957,14 @@
                         },
                         "label": {
                           "type": "string"
+                        },
+                        "left_out": {
+                          "description": "Late sales a person left out of the totals because their duty was paid another way, with their `reason`, who and when. `put_back_at` is set once one is put back, which makes it owed on the next entry lodged.",
+                          "items": {
+                            "additionalProperties": true,
+                            "type": "object"
+                          },
+                          "type": "array"
                         },
                         "lines": {
                           "items": {
@@ -5106,6 +5114,14 @@
             },
             {
               "origin": "xero",
+              "path": "draft.entry.lines[].late.reference"
+            },
+            {
+              "origin": "xero",
+              "path": "draft.left_out[].reference"
+            },
+            {
+              "origin": "xero",
               "path": "draft.returns[].reference"
             },
             {
@@ -5226,6 +5242,143 @@
           "mcp": false,
           "permission": "compliance.view",
           "schema_status": "skeleton"
+        }
+      }
+    },
+    "/api/compliant/nz-alcohol/excise/left-out": {
+      "post": {
+        "description": "Its units count as declared from then on. Undo it with the matching DELETE.",
+        "operationId": "compliant_compliant_api_leave_out_late_sale",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "draft": {
+                    "adjustments": [],
+                    "label": "November 2026",
+                    "left_out": [
+                      {
+                        "duty": "39.49",
+                        "quantity": "2",
+                        "reason": "Amended October with Customs",
+                        "reference": "INV-1019"
+                      }
+                    ],
+                    "status": "draft",
+                    "total_duty": "0"
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "draft": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "draft"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The entry without that sale, as `compliant_compliant_api_get_excise_period` returns it."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Leave a late sale out of an excise entry",
+        "tags": [
+          "compliance"
+        ],
+        "x-bize": {
+          "domain": "compliance",
+          "feature": "compliant",
+          "mcp": false,
+          "permission": "compliance.manage",
+          "schema_status": "documented"
+        }
+      }
+    },
+    "/api/compliant/nz-alcohol/excise/left-out/{left_out_id}": {
+      "delete": {
+        "operationId": "compliant_compliant_api_put_back_late_sale",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "left_out_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "put_back": true
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "put_back": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "put_back"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "It is owed on the next entry lodged."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Put a left-out late sale back",
+        "tags": [
+          "compliance"
+        ],
+        "x-bize": {
+          "domain": "compliance",
+          "feature": "compliant",
+          "mcp": false,
+          "permission": "compliance.manage",
+          "schema_status": "documented"
         }
       }
     },

@@ -51,6 +51,15 @@ class ExciseLodgementInput(JsonInput):
     cca: UUID | None = None
 
 
+class ExciseLeaveOutInput(JsonInput):
+    period_start: date
+    cca: UUID | None = None
+    record: str = Field(min_length=1, max_length=100)
+    belongs_to: date
+    quantity: Decimal = Field(gt=0)  # what the person saw, so a sale changed since is asked about again
+    reason: CleanName = Field(max_length=500)
+
+
 class ExciseRateInput(JsonInput):
     tariff_item: CleanName = Field(max_length=100)
     rate_per_lal: Decimal = Field(ge=0, max_digits=12, decimal_places=4)
