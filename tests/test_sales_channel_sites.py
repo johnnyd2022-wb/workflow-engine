@@ -249,11 +249,11 @@ def test_notifications_follow_a_saved_link(shop):
     shop.db.commit()
     shop.sell(DOOR, SOUTH)  # two channels on one line, and both sites hold the gin
     ((_title, before),) = sale_alerts(shop.admin)
-    assert before == "Reason: choose_site. Match or correct this sale line."
+    assert before == "More than one site has stock. Choose which site it ships from."
 
     assert _put(shop.admin, (DOOR, shop.main), (SOUTH, shop.bond)).status_code == 200
     ((_title, after),) = sale_alerts(shop.admin)
-    assert after == "Reason: site_unclear. Match or correct this sale line."
+    assert after == "Site needed. Check which site its sales channel ships from."
 
 
 def test_a_link_shows_the_name_xero_uses_now(shop):

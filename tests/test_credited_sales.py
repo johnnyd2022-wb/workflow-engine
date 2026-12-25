@@ -143,7 +143,7 @@ def test_notifications_stop_asking_once_the_answer_is_that_nothing_went_out(shop
     _go_live(shop, date(2026, 8, 1))
     invoice, line, _note = waiting(100)
     assert sale_alerts(shop["client"]) == [
-        (f"Sale {invoice.invoice_number} needs a batch match", "Reason: credited. Match or correct this sale line.")
+        (f"Sale {invoice.invoice_number} needs a batch match", "Credited: did it go out? Say how much of it went out.")
     ]
 
     assert _answer(shop, invoice, line, False).status_code == 200
@@ -166,7 +166,7 @@ def test_notifications_follow_a_new_product_mapping(shop):
     _go_live(shop, date(2026, 8, 1))
     shop["invoice"](SOLD, 100, description="Solstice 700ml")
     ((_title, before),) = sale_alerts(shop["client"])
-    assert before == "Reason: unmapped. Match or correct this sale line."
+    assert before == "Unmapped item. Choose which product it sells."
 
     saved = shop["client"].post(
         "/api/crm/product-mappings",
@@ -179,7 +179,7 @@ def test_notifications_follow_a_new_product_mapping(shop):
     )
     assert saved.status_code == 201, saved.get_json()
     ((_title, after),) = sale_alerts(shop["client"])
-    assert after == "Reason: no_stock. Match or correct this sale line."
+    assert after == "Short on stock. Receive the stock it needs."
 
 
 def test_an_answer_can_be_changed(shop, waiting):

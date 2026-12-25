@@ -170,14 +170,8 @@ function crmMatching() {
     statusLabel(line) {
       if (line.group === 'review') return 'Suggested match';
       if (line.group === 'answered') return Number(line.not_sent) ? this.stayedLabel(line) : this.wentOutLabel(line);
-      if (line.conflict === 'pick_batches') return 'Edited after return';
-      if (line.reason === 'choose_site') return 'More than one site has stock';
-      if (line.group === 'pick') return 'Ready to match';
-      return {
-        credited: 'Credited: did it go out?', no_stock: 'Short on stock', unmapped: 'Unmapped item', ambiguous: 'Two mappings match', mapping_off: 'Mapping turned off', site_unclear: 'Site needed', needs_product: 'Product needed',
-        returned_conflict: 'Check in Xero', invalid_quantity: 'Check quantity',
-        awaiting_replay: 'Stock available', allocation_mismatch: 'Quantity changed',
-      }[line.reason] || 'Needs attention';
+      // The server's words, so an alert about this sale says the same (waiting_words.py).
+      return line.status_label || (line.group === 'pick' ? 'Ready to match' : 'Needs attention');
     },
 
     hasFixLink(line) {
