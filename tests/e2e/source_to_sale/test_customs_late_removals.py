@@ -9,6 +9,7 @@ import pytest
 from playwright.sync_api import expect
 
 from app.core.db.models.inventory_item import InventoryItem
+from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
 from app.features.compliant.models.excise import ExciseLodgement
 from app.features.compliant.models.excise_credit_answer import ExciseCreditAnswer
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
@@ -16,6 +17,7 @@ from app.features.crm.models.sales_return import SalesReturn
 from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.services import sales_returns
 from tests.e2e.source_to_sale.conftest import PRODUCT
+from tests.product_outputs import output_for
 
 pytestmark = pytest.mark.e2e
 
@@ -282,3 +284,65 @@ def test_returned_bottles_sold_again_owe_nothing_until_the_duty_is_claimed(sold_
     answer.get_by_role("button", name="No, not claimed").click()
     expect(duty).to_contain_text("$19.74")
     expect(paid).to_be_visible()
+
+
+@pytest.fixture
+def weak_drink(alcohol_scenario):
+    """Three cans at 0.5% sold this month, with no tariff item, next to three bottles of gin."""
+    db, org_id, repo = (alcohol_scenario[key] for key in ("db", "org_id", "repo"))
+    gin = db.query(InventoryItem).filter_by(id=alcohol_scenario["final"].id).one()
+    output_id = output_for(db, org_id, "Zero G&T", unit="cans")
+    setup = AlcoholProductProfile(
+        org_id=org_id,
+        inventory_name="Zero G&T",
+        output_id=output_id,
+        product_type="spirits",
+        pack_volume_ml=Decimal("250"),
+        abv_percent=Decimal("0.5"),
+        excise_category="spirit_drink",
+    )
+    db.add(setup)
+    cans = repo.create_inventory_item(
+        org_id,
+        "Zero G&T",
+        "10",
+        "cans",
+        "final_product",
+        supplier_batch_number="ZERO-1",
+        source_output_id=output_id,
+        extra_data={"abv_percent": "0.5"},
+        site_id=gin.site_id,
+        location_id=gin.location_id,
+    )
+    _late_sale(db, org_id, gin, "INV-GIN", "3", date.today())
+    _late_sale(db, org_id, cans, "INV-ZERO", "3", date.today())
+    db.commit()
+    yield {**alcohol_scenario, "cans": cans}
+    db.rollback()
+    db.query(SalesFifoAllocation).filter_by(org_id=org_id, inventory_item_id=cans.id).delete()
+    db.query(AlcoholProductProfile).filter_by(org_id=org_id, output_id=output_id).delete()
+    db.commit()
+
+
+@pytest.mark.parametrize("size", [(390, 844), (1280, 800), (1440, 900)], ids=["mobile", "laptop", "desktop"])
+def test_a_drink_too_weak_for_excise_is_listed_and_a_mistyped_strength_stops_the_entry(weak_drink, size):
+    page = weak_drink["page"]
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    page.goto(f"/compliant/nz-alcohol/customs?period={THIS_MONTH.isoformat()}")
+    weak = page.locator("[data-excise-low-strength]")
+    expect(weak).to_contain_text("Too weak for excise, so left out")
+    expect(weak.locator("li")).to_contain_text("0.5% ABV · 3 cans")
+    duty = page.locator(".customs-tile--duty, .customs-summary__row--duty").filter(visible=True)
+    expect(duty).to_contain_text("$59.23")  # the gin alone
+    expect(page.locator(".customs-attention")).to_have_count(0)
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+    db = weak_drink["db"]
+    setup = db.query(AlcoholProductProfile).filter_by(output_id=weak_drink["cans"].source_output_id).one()
+    setup.abv_percent = Decimal("5")
+    db.commit()
+    page.reload()
+    expect(page.locator(".customs-attention")).to_contain_text(
+        "A batch records 0.5% ABV, but the product is set up at 5%. Correct one"
+    )
+    expect(weak).to_have_count(0)

@@ -261,12 +261,15 @@ operations:
               not_alcohol:
                 type: array
                 description: >-
-                  Removals of products a person has marked as not alcohol, by product. They owe nothing and are in no
-                  total; they are listed so a wrong mark can be noticed. A removal with `belongs_to` came in after that
-                  period was lodged.
+                  Removals left out because they owe nothing, by product and `reason`: `not_alcohol` (a person marked
+                  the product) or `low_strength` (1.15% ABV or less with no tariff item, at `abv_percent`). They are in
+                  no total; they are listed so a mistake can be noticed. A row with no `reason` means `not_alcohol`. A
+                  removal with `belongs_to` came in after that period was lodged.
                 items:
                   type: object
                   properties:
+                    reason: {type: string, enum: [not_alcohol, low_strength]}
+                    abv_percent: {type: string}
                     product: {type: string}
                     output_id: {type: string}
                     quantity: {type: string}

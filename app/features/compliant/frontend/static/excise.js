@@ -198,9 +198,26 @@
     return box;
   }
 
+  // Drinks too weak to be dutiable, with no tariff item: in no total, and listed with why.
+  function weakPiece(d) {
+    var rows = (d.not_alcohol || []).filter(function (p) { return p.reason === 'low_strength'; });
+    if (!rows.length) return null;
+    var box = el('div', { className: 'customs-note customs-late-sales', 'data-excise-low-strength': '' });
+    box.append(el('strong', { text: 'Too weak for excise, so left out' }), el('p', { text: 'Drinks at 1.15% ABV or less with no tariff item owe no excise.' }));
+    var ul = el('ul');
+    rows.forEach(function (p) {
+      ul.append(el('li', {}, [
+        el('span', { text: p.product + ' · ' + p.abv_percent + '% ABV · ' + U.amount(p.quantity, p.unit) }),
+        el('a', { href: SETTINGS + '?output=' + encodeURIComponent(p.output_id), text: 'Change', 'aria-label': 'Change ' + p.product + ' in Settings' }),
+      ]));
+    });
+    box.append(ul);
+    return box;
+  }
+
   // Products somebody marked "Not alcohol": in no total, but named, so a wrong mark is noticed.
   function notAlcoholPiece(d) {
-    var rows = d.not_alcohol || [];
+    var rows = (d.not_alcohol || []).filter(function (p) { return p.reason !== 'low_strength'; });
     if (!rows.length) return null;
     var named = rows.map(function (p) { return p.product + ' (' + U.amount(p.quantity, p.unit) + ')'; }).join(', ');
     return el('p', { className: 'customs-note', 'data-excise-not-alcohol': '' }, [
@@ -489,7 +506,7 @@
 
   function lateText(a) {
     var text = a.product + ': ' + a.quantity + ' on ' + fmtDate(a.date) + ' (' + U.displayReference(a.reference) + ')' + (a.lal != null ? ', ' + a.lal + ' LAL' : '') +
-      ', belongs to ' + a.belongs_to_label + (a.was_not_alcohol ? ' but was left out as not alcohol. ' : ' but was recorded after it was lodged. ') +
+      ', belongs to ' + a.belongs_to_label + (a.was_not_alcohol ? ' but was left out as not alcohol. ' : a.was_low_strength ? ' but was left out as too weak for excise. ' : ' but was recorded after it was lodged. ') +
       (a.already_declared ? 'This is only the extra: ' + U.qty(a.already_declared) + ' of this sale ' + (Number(a.already_declared) === 1 ? 'was' : 'were') + ' already declared. ' : '');
     if (a.unresolved) return text + 'Not in the totals: ' + a.reason.charAt(0).toLowerCase() + a.reason.slice(1) + '.';
     return text + (lateInTotal(a) ? 'Included in the totals.' : 'Not in the totals.');
@@ -650,7 +667,7 @@
   function renderDraft(d) {
     draftEl.replaceChildren();
     // The entry sheet: the four figures to copy (tiles when wide, a list on a phone), the lines, then record it.
-    [headPiece(d), problemsPiece(d), creditedPiece(d), tilesPiece(d), summaryListPiece(d), entryTablePiece(d), latePiece(d), dutyPaidPiece(d), listedOnlyPiece(d), leftOutPiece(d), declaredElsewherePiece(d), notAlcoholPiece(d), transfersPiece(d), creditPiece(d), lodgePiece(d), linksPiece(d), breakdownPiece(d)].forEach(function (p) { if (p) draftEl.append(p); });
+    [headPiece(d), problemsPiece(d), creditedPiece(d), tilesPiece(d), summaryListPiece(d), entryTablePiece(d), latePiece(d), dutyPaidPiece(d), listedOnlyPiece(d), leftOutPiece(d), declaredElsewherePiece(d), weakPiece(d), notAlcoholPiece(d), transfersPiece(d), creditPiece(d), lodgePiece(d), linksPiece(d), breakdownPiece(d)].forEach(function (p) { if (p) draftEl.append(p); });
   }
 
   // --- where things stand -----------------------------------------------------------------
