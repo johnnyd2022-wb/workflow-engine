@@ -870,3 +870,41 @@ def test_place_labels_tell_colliding_names_apart_without_ids(db):
     picker_labels = place_labels(db, org_id, locations, outside_suffix=" (outside)")
     for choices in (labels, picker_labels):
         assert len(choices) == len({label.casefold() for label in choices.values()})
+
+
+def test_stale_line_cannot_repeat_a_writeoff_or_recount(st):
+    db, org, client = st["db"], st["org"], st["client"]
+    lot = st["lot"]("VAT44", 50)
+    body = _count(client, _start(client), {(MAIN, "VAT44"): "47"})
+    line_id = UUID(_line(body, "VAT44")["id"])
+    reasons = [{"reason": "unexplained_loss", "quantity": "3"}]
+    with Session(db.get_bind()) as first, Session(db.get_bind()) as second:
+        left = first.get(StocktakeLine, line_id)
+        stale = second.get(StocktakeLine, line_id)
+        stocktake.resolve_line(first, org.id, left, reasons, None, TODAY)
+        first.commit()
+        with pytest.raises(ValueError, match="nothing left"):
+            stocktake.resolve_line(second, org.id, stale, reasons, None, TODAY)
+        second.rollback()
+        with pytest.raises(ValueError, match="already been resolved"):
+            stocktake.record_count(second, stale, "47")
+    db.refresh(lot)
+    assert lot.quantity == 47
+    assert db.query(StocktakeResolution).filter_by(org_id=org.id, line_id=line_id).count() == 1
+    assert db.query(StockTransfer).filter_by(org_id=org.id).count() == 1
+    draft = excise.draft(db, org.id, TODAY.replace(day=1), "monthly", today=TODAY)
+    assert draft["lines"][0]["units"] == "3"
+    assert len(draft["lines"][0]["removals"]) == 1
+
+
+def test_recount_refreshes_a_finished_stocktake(st):
+    db, client = st["db"], st["client"]
+    st["lot"]("VAT44", 50)
+    body = _count(client, _start(client), {(MAIN, "VAT44"): "50"})
+    with Session(db.get_bind()) as other:
+        stale = other.get(Stocktake, UUID(body["id"]))
+        line = other.get(StocktakeLine, UUID(_line(body, "VAT44")["id"]))
+        assert client.post(f"/api/core/stocktakes/{body['id']}/complete").status_code == 200
+        with pytest.raises(ValueError, match="finished"):
+            stocktake.record_count(other, line, "47")
+        assert stale.status == "done"

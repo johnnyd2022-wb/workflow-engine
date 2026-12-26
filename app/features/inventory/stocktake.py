@@ -395,12 +395,38 @@ def _tolerance(unit: str, settings: dict | None) -> Decimal:
     return value if value.is_finite() and value >= 0 else DEFAULT_BULK_TOLERANCE_PERCENT
 
 
+def _lock_line(session, org_id: UUID, line: StocktakeLine) -> tuple[Stocktake, StocktakeLine]:
+    """Share the count lock with other lines. Completion takes it exclusively, in the same order."""
+    count = (
+        session.query(Stocktake)
+        .filter(Stocktake.org_id == org_id, Stocktake.id == line.stocktake_id)
+        .populate_existing()
+        .with_for_update(read=True)
+        .one_or_none()
+    )
+    if count is None:
+        raise ValueError("Stocktake not found")
+    current = (
+        session.query(StocktakeLine)
+        .filter(StocktakeLine.org_id == org_id, StocktakeLine.stocktake_id == count.id, StocktakeLine.id == line.id)
+        .populate_existing()
+        .with_for_update()
+        .one_or_none()
+    )
+    if current is None:
+        raise ValueError("Line not found")
+    return count, current
+
+
 def record_count(session, line: StocktakeLine, counted, settings: dict | None = None) -> None:
     """Record a count against what the system holds right now.
 
     Recounting a line that's under investigation drops the investigation: the new count
     is compared with the stock as it stands after any parts already resolved.
     """
+    count, line = _lock_line(session, line.org_id, line)
+    if count.status == "done" and line.status != "investigating":
+        raise ValueError("This stocktake is finished")
     if line.status == "resolved":
         raise ValueError("This line's difference has already been resolved")
     try:
@@ -513,6 +539,7 @@ def _parse_parts(line: StocktakeLine, parts: list[dict], variance: Decimal) -> l
 
 def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], user_id, today: date) -> list:
     """Apply one or more reasons that together explain the line's difference."""
+    count, line = _lock_line(session, org_id, line)
     if line.counted_quantity is None:
         raise ValueError("Record the count first")
     if line.status != "open":
@@ -546,7 +573,7 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
         reason: _system_place(session, org_id, item.site_id, *SYSTEM_PLACES[reason])
         for reason in sorted(writeoff_reasons)
     }
-    counted_on = session.get(Stocktake, line.stocktake_id).counted_on
+    counted_on = count.counted_on
     by_register = bool(writeoff_reasons) and register_decides(session, org_id)
     repo = InventoryRepository(session)
     records = []
@@ -681,6 +708,7 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
 def serialise(session, stocktake: Stocktake) -> dict:
     rows = (
         session.query(StocktakeLine, InventoryItem)
+        .populate_existing()
         .join(InventoryItem, InventoryItem.id == StocktakeLine.inventory_item_id)
         .filter(StocktakeLine.stocktake_id == stocktake.id)
         .order_by(InventoryItem.name.asc(), InventoryItem.supplier_batch_number.asc())
@@ -1140,12 +1168,15 @@ def _settings() -> dict:
     return (profile.settings or {}) if profile is not None else {}
 
 
-def _load(stocktake_id: str) -> Stocktake | None:
+def _load(stocktake_id: str, *, lock: bool = False) -> Stocktake | None:
     try:
         sid = UUID(stocktake_id)
     except ValueError:
         return None
-    return db_session.query(Stocktake).filter(Stocktake.id == sid, Stocktake.org_id == _org()).one_or_none()
+    query = db_session.query(Stocktake).filter(Stocktake.id == sid, Stocktake.org_id == _org())
+    if lock:
+        query = query.populate_existing().with_for_update()
+    return query.one_or_none()
 
 
 def _line(st: Stocktake | None, line_id: str) -> StocktakeLine | None:
@@ -1325,7 +1356,7 @@ def resolve_stocktake_line(stocktake_id: str, line_id: str):
 @stocktake_bp.route("/api/core/stocktakes/<stocktake_id>/complete", methods=["POST"])
 @requires_auth
 def complete_stocktake(stocktake_id: str):
-    st = _load(stocktake_id)
+    st = _load(stocktake_id, lock=True)
     if st is None:
         return jsonify({"error": "Stocktake not found"}), 404
     if st.status == "done":
