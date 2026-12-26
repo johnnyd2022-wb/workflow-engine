@@ -337,3 +337,28 @@ def test_a_plan_needs_a_price_and_a_future_date(world, db):
     assert plan().billing_day == 31
     with unscoped():
         assert db.query(OrgBilling).filter(OrgBilling.org_id == world.b).count() == 0
+
+
+@pytest.mark.parametrize("period", ["month", "year"])
+@pytest.mark.parametrize("prepaid", [False, True])
+def test_reactivation_between_worker_runs(world, db, monkeypatch, period, prepaid):
+    from app.admin_site.operations import set_organisation_status
+
+    _plan(db, world.a, period=period)
+    if prepaid:
+        assert len(issue.issue_due(db, DAY).issued) == 1
+    due = service.get_billing(db, world.a).next_invoice_on
+    set_organisation_status(db, world.a, OrganisationStatus.SUSPENDED, actor="test")
+    back = DAY + timedelta(days=10)
+    monkeypatch.setattr(service, "nz_today", lambda: back)
+    set_organisation_status(db, world.a, OrganisationStatus.ACTIVE, actor="test")
+    assert service.get_billing(db, world.a).next_invoice_on == max(due, back)
+    # Running several days later must still start on the actual restart day.
+    assert len(issue.issue_due(db, back + timedelta(days=3)).issued) == int(not prepaid)
+    db.rollback()
+    with unscoped():
+        record = db.query(OrgBillingInvoice).filter_by(org_id=world.a).one()
+        assert record.period_start == (DAY if prepaid else back)
+    assert service.get_billing(db, world.a).next_invoice_on == (
+        due if prepaid else issue.next_period(back, period, back.day)
+    )

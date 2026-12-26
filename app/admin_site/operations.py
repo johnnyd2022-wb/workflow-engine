@@ -211,6 +211,10 @@ def set_organisation_status(db: Session, org_id, status: OrganisationStatus, *, 
         # SUSPENDED-ORG-LOCKOUT: every session ends with the status change (one commit), and stays
         # ended if the organisation is reactivated later.
         end_org_sessions(db, org.id)
+    elif before == OrganisationStatus.SUSPENDED and status == OrganisationStatus.ACTIVE:
+        from app.features.billing.service import resume_after_suspension
+
+        resume_after_suspension(db, org.id)
     with unscoped():
         org = OrganisationRepository(db).update_org(org.id, status=status)
     if status == OrganisationStatus.SUSPENDED:
