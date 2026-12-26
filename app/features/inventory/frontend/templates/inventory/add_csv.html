@@ -78,6 +78,11 @@
       var S = window.__csvInventoryPage = window.__csvInventoryPage || {};
       // Live cost (8.1e-2): a Total Paid column / field for people who may enter cost.
       S.canCost = false;
+      // S lives on window and outlasts an in-page visit, so nothing answered last time may carry over.
+      S.paidFor = null;
+      S.commitPaidFor = null;
+      S.commitKey = null;
+      S.lastFile = null;
       function loadCostAccess() {
         window.BizECost.me().then(function (who) {
           S.canCost = !!who.can_manage;
