@@ -449,6 +449,7 @@ html[data-spa-theme="dark"] #page-content .customs-sheet__warning { background: 
 #page-content .customs-late-sales ul { margin: 8px 0 0; padding: 0; list-style: none; }
 #page-content .customs-late-sales li { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 6px 0; border-top: 1px solid var(--ui-border, #e2e8f0); }
 #page-content .customs-late-sales li > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+#page-content .customs-late-sales li > a { flex: none; white-space: nowrap; }
 #page-content .customs-late-sales__why { display: block; color: var(--ui-text-muted, #64748b); }
 #page-content .customs-late-sales .customs-link-button { flex: none; min-height: 40px; font-weight: 600; color: var(--ui-accent-strong, #0f766e); text-decoration: none; white-space: nowrap; }
 #page-content .customs-sheet__field { display: block; margin: 14px 0 0; font-size: 14px; font-weight: 600; }

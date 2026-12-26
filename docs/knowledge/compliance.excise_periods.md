@@ -40,6 +40,7 @@ Periods are monthly, six-monthly or twelve-monthly.
 - Each row of `returns` has `duty`: `paid` (the default), `claimed` (a person said Customs refunded it, so its bottles owe duty again), `unpaid` (its sale never paid any) or `unknown` (no sale on record: owed until a person says it was paid). An answer changed after lodging never changes the lodged entry; what is then owed goes on the next one.
 - With several sites, each CCA licence has its own entry, chosen with `cca`.
 - A product a person has marked **Not alcohol** (a gift box, a tonic) owes nothing and doesn't stop an entry. Its removals are listed under `not_alcohol`. If the mark is undone after an entry was lodged without them, the next entry carries them as adjustments.
+- A drink set up at 1.15% ABV or less with no tariff item is left out the same way, by itself, and listed under `not_alcohol` with `reason: low_strength` and its strength. Its batch must say 1.15% or less too. A stronger drink with no tariff item, one with no strength, or a batch that disagrees with its product still stops the entry.
 - Lines with missing product setup appear as `problems`, and the entry is marked incomplete.
 
 ## Authoritative operations

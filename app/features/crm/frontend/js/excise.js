@@ -57,11 +57,17 @@ function crmExcise() {
       });
     },
 
-    // Products somebody marked "Not alcohol" in Customs settings: sold, but in none of these figures.
+    // Marked "Not alcohol" in Customs settings, or too weak to be dutiable: sold, but in none of these figures.
     get notAlcohol() {
       const rows = (this.report && this.report.not_alcohol) || [];
       if (!rows.length) return '';
-      return 'Left out as not alcohol: ' + rows.map((r) => `${r.product} (${this.num(r.units, 4)} ${r.unit})`).join(', ') + '.';
+      const named = (some) => some.map((r) => `${r.product} (${r.abv_percent ? r.abv_percent + '% ABV, ' : ''}${this.num(r.units, 4)} ${r.unit})`).join(', ');
+      const weak = rows.filter((r) => r.reason === 'low_strength');
+      const marked = rows.filter((r) => r.reason !== 'low_strength');
+      return [
+        marked.length ? `Left out as not alcohol: ${named(marked)}.` : '',
+        weak.length ? `Left out as too weak for excise (1.15% ABV or less): ${named(weak)}.` : '',
+      ].filter(Boolean).join(' ');
     },
 
     shortMonth(m) {

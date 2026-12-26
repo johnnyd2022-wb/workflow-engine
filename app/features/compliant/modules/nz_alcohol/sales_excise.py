@@ -35,7 +35,9 @@ from app.features.compliant.modules.nz_alcohol.excise import (
     _litres,
     _lot_abv,
     _s,
+    _strength_doubt,
     duty_for,
+    is_below_duty,
     resolve_rate,
     tariff_item_for,
 )
@@ -100,7 +102,7 @@ class _Context:
 
 def _report(ctx: _Context, start: date, lines, unmapped, today: date) -> dict:
     rows: dict[tuple[str, str | None], dict] = {}
-    left_out: dict[tuple, dict] = {}  # marked "Not alcohol": named, never counted
+    left_out: dict[tuple, dict] = {}  # marked "Not alcohol", or too weak to be dutiable: named, never counted
     for line in lines:
         parts = []
         covered = Decimal("0")
@@ -129,9 +131,11 @@ def _report(ctx: _Context, start: date, lines, unmapped, today: date) -> dict:
             )
         for qty, unit, abv, output_id, name, profile in parts:
             product = ctx.profiles.label(profile, output_id, _base_name(name))
-            if ctx.profiles.is_not_alcohol(output_id, abv):
-                key = (ctx.profiles.setup_output_id(output_id), normalize_unit(unit))
-                skipped = left_out.setdefault(key, {"product": product, "units": Decimal("0"), "unit": unit})
+            weak = is_below_duty(profile, abv)
+            if weak or ctx.profiles.is_not_alcohol(output_id, abv):
+                why = {"reason": "low_strength", "abv_percent": _s(abv)} if weak else {"reason": "not_alcohol"}
+                key = (ctx.profiles.setup_output_id(output_id), normalize_unit(unit), *why.values())
+                skipped = left_out.setdefault(key, {"product": product, "units": Decimal("0"), "unit": unit, **why})
                 skipped["units"] += qty
                 continue
             key = (ctx.profiles.key(profile, output_id, product), _s(abv) if abv is not None else None)
@@ -185,7 +189,10 @@ def _report(ctx: _Context, start: date, lines, unmapped, today: date) -> dict:
                 problem(product, "Pack volume missing", "customs")
             if abv is None:
                 problem(product, "No ABV on the batch or the product", "customs")
-            if abv is not None and tariff is None:
+            doubt = _strength_doubt(profile, abv)
+            if doubt:
+                problem(product, doubt, "customs")
+            elif abv is not None and tariff is None:
                 problem(product, "Choose a product type so a duty rate applies", "customs")
             if tariff and rate is None and lal is not None:
                 problem(product, f"No duty rate for {tariff} in {start.strftime('%B %Y')}", "customs")
