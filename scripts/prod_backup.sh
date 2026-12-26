@@ -116,18 +116,39 @@ done
 # The database container's own image: already here, and it has tar.
 image="$(docker inspect -f '{{.Image}}' "$CONTAINER")"
 in_files() { docker run --rm -i --network none --user 0 --entrypoint bash "${mounts[@]}" "$@"; }
+# Even failed cleanup must not put erased tenants into fresh backups.
+erased="$(sql "$RESTORED_DB" "select distinct org_id from org_closures where status = 'erased'")" ||
+    fail "reading erased organisations"
 started="$(date +%s.%N)"
 # tar exits 1 when a file changes or goes while it reads; the comparison below is what decides.
-in_files "$image" -c 'tar -C /files --numeric-owner -czf - . || [ $? -eq 1 ]' </dev/null >"$files_archive.partial" ||
+in_files "$image" -c '
+    set -eu
+    while read -r id; do
+        [ -n "$id" ] || continue
+        for volume in evidence process_docs admin_documents; do
+            echo "./$volume/$id"
+        done
+    done >/list
+    tar -C /files --exclude-from=/list --numeric-owner -czf - . || [ $? -eq 1 ]' <<<"$erased"  >"$files_archive.partial" ||
     fail "archiving the uploaded files"
 # Prints path|size|sha256 for every file in the archive.
 archived="$(in_files "$image" -c '
     set -euo pipefail
     mkdir /copy && tar -C /copy -xzf -
     cd /files
+    declare -A excluded=()
+    while read -r id; do
+        [ -z "$id" ] || excluded[$id]=1
+    done <<<"$2"
     # Files that arrived after the archive was started are in the next one.
     find . -type f ! -newerct "@$1" -print0 >/list
     while IFS= read -r -d "" name; do
+        tenant=${name#./*/}
+        tenant=${tenant%%/*}
+        if [[ -n "${excluded[$tenant]:-}" ]]; then
+            [ ! -e "/copy/$name" ] || exit 1
+            continue
+        fi
         [ -e "$name" ] || continue
         cmp -s "$name" "/copy/$name" || { echo "not in the archive as it is on disk: $name" >&2; exit 1; }
     done </list
@@ -135,7 +156,7 @@ archived="$(in_files "$image" -c '
     find . -type f -print0 >/list
     while IFS= read -r -d "" name; do
         printf "%s|%s|%s\n" "${name#./}" "$(stat -c %s "$name")" "$(sha256sum <"$name" | cut -c1-64)"
-    done </list' _ "$started" <"$files_archive.partial")" || fail "the archive does not match the uploaded files"
+    done </list' _ "$started" "$erased" <"$files_archive.partial")" || fail "the archive does not match the uploaded files"
 mv "$files_archive.partial" "$files_archive"
 log "Archive verified: $(printf '%s' "$archived" | grep -c '|' || true) files ($(du -h "$files_archive" | cut -f1))"
 

@@ -585,8 +585,18 @@ def _seed(db, w):
 
 
 @pytest.fixture
-def erasing_on(monkeypatch):
+def erasing_on(monkeypatch, tmp_path):
+    from app.features.execution.evidence import evidence_storage
+    from app.features.process_design.process_docs import process_docs_storage
+
+    monkeypatch.setattr(evidence_storage, "get_storage_root", lambda: tmp_path / "evidence")
+    monkeypatch.setattr(process_docs_storage, "get_storage_root", lambda: tmp_path / "process_docs")
+    monkeypatch.setenv("ADMIN_DOCUMENTS_ROOT", str(tmp_path / "admin_documents"))
+    for name in ("evidence", "process_docs", "admin_documents"):
+        (tmp_path / name).mkdir()
+
     monkeypatch.setattr(service, "erase_enabled", lambda: True)
+    return tmp_path
 
 
 @pytest.mark.parametrize("env", ["local", "test", "prod"])
@@ -673,6 +683,9 @@ def test_ac11_the_erase_waits_for_the_grace_period_and_needs_a_closing_org(world
 
 def test_ac11_a_failed_erase_changes_nothing_and_is_retried(world, db, monkeypatch, erasing_on):
     _seed(db, world)
+    file = erasing_on / "evidence" / str(world.org_id) / "proof"
+    file.parent.mkdir()
+    file.touch()
     _close(_sign_in(world, world.admin), world)
     _end_grace(db, world.org_id)
     before = _counts(db, world.org_id)
@@ -684,6 +697,7 @@ def test_ac11_a_failed_erase_changes_nothing_and_is_retried(world, db, monkeypat
 
     monkeypatch.setattr(service, "delete_org", fail_after_deleting)
     assert service.erase_due(db) == (0, 1)
+    assert file.exists()
     assert _counts(db, world.org_id) == before
     assert service.open_closure(db, world.org_id).status == "closing"
 
@@ -728,11 +742,15 @@ def test_ac13_staff_cancel_a_closure_or_mark_it_for_the_daily_erase(world, db, e
 
 def test_a_closure_marked_for_erasing_can_still_be_cancelled_by_staff(world, db, erasing_on):
     """Marking ends the customer's own way back, but until the daily run staff can undo it."""
+    file = erasing_on / "evidence" / str(world.org_id) / "proof"
+    file.parent.mkdir()
+    file.touch()
     _close(_sign_in(world, world.admin), world)
     closure_id = _open_closure_id(db, world.org_id)
     ops.mark_for_erasing(db, world.org_id, closure_id, world.org_name, actor="staff@example.test")
     ops.cancel_closure(db, world.org_id, closure_id, actor="other@example.test")
     assert service.erase_due(db) == (0, 0)
+    assert file.exists()
     assert _status(db, world.org_id) == OrganisationStatus.ACTIVE
     with unscoped():
         assert db.query(OrgClosure).filter(OrgClosure.id == closure_id).one().erased_by is None
@@ -827,3 +845,24 @@ def test_ac13_erase_reads_the_name_fresh_under_the_lock(world, db, monkeypatch):
         ops.mark_for_erasing(db, world.org_id, closure_id, world.org_name, actor="staff@example.test")
     db.rollback()
     assert service.open_closure(db, world.org_id).erased_by is None
+
+
+def test_upload_cleanup_retries_after_commit_and_preserves_other_tenants(world, db, erasing_on):
+    from uuid import uuid4
+
+    other = str(uuid4())
+    for root in erasing_on.iterdir():
+        for tenant in (str(world.org_id), other):
+            (root / tenant).mkdir()
+            (root / tenant / "proof").touch()
+    _close(_sign_in(world, world.admin), world)
+    _end_grace(db, world.org_id)
+    admin = erasing_on / "admin_documents"
+    admin.rename(erasing_on / "offline")
+    assert service.erase_due(db) == (1, 1)
+    assert not (erasing_on / "evidence" / str(world.org_id)).exists()
+    (erasing_on / "offline").rename(admin)
+    assert service.erase_due(db) == (0, 0)
+    for root in erasing_on.iterdir():
+        assert not (root / str(world.org_id)).exists()
+        assert (root / other / "proof").exists()
