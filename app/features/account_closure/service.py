@@ -358,4 +358,50 @@ def erase_due(db: Session, now: datetime | None = None) -> tuple[int, int]:
             erased += 1
         except Exception:  # noqa: BLE001 -- one org must not stop the rest
             failed += 1
-    return erased, failed
+    return erased, failed + _retry_uploads(db)
+
+
+def _remove_uploads(org_id: UUID) -> None:
+    """Only trust the UUID from the closure, never stored paths or filenames."""
+    import shutil
+
+    from app.admin_site import documents
+    from app.features.execution.evidence import evidence_storage
+    from app.features.process_design.process_docs import process_docs_storage
+
+    for root in (
+        evidence_storage.get_storage_root(),
+        process_docs_storage.get_storage_root(),
+        documents.storage_root(),
+    ):
+        # A missing mount is a retry, an absent tenant under a mounted root is success.
+        target = root / str(org_id)
+        try:
+            target.lstat()
+        except FileNotFoundError:
+            root.stat()
+            continue
+        shutil.rmtree(target)
+
+
+def _retry_uploads(db: Session) -> int:
+    """The erase commit queues cleanup. A crash before the second commit leaves it queued."""
+    failed = 0
+    with unscoped():
+        pending = db.query(OrgClosure).filter(OrgClosure.status == "erased", OrgClosure.uploads_removed_at.is_(None))
+        jobs = pending.with_entities(OrgClosure.id, OrgClosure.org_id).all()
+        db.rollback()
+        for job_id, org_id in jobs:
+            try:
+                job = pending.filter(OrgClosure.id == job_id).with_for_update(skip_locked=True).one_or_none()
+                if job is not None:
+                    if db.get(Organisation, org_id) is not None:
+                        raise RuntimeError("Organisation still exists")
+                    _remove_uploads(org_id)
+                    job.uploads_removed_at = utc_now()
+                db.commit()
+            except Exception:  # noqa: BLE001 -- retry this closure independently
+                db.rollback()
+                failed += 1
+                logger.exception("account_upload_cleanup_failed", org_id=str(org_id))
+    return failed

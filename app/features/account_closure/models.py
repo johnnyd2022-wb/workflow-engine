@@ -37,6 +37,7 @@ class OrgClosure(TenantScoped, Base):
     cancelled_at = Column(DateTime(timezone=True), nullable=True)
     cancelled_by = Column(String(255), nullable=True)  # staff email
     erased_at = Column(DateTime(timezone=True), nullable=True)
+    uploads_removed_at = Column(DateTime(timezone=True), nullable=True)
     # "scheduled", or the staff email that asked for it early (set then, while erased_at is still empty).
     erased_by = Column(String(255), nullable=True)
     row_counts = Column(JSONB, nullable=True)  # {table name: rows deleted}

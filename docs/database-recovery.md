@@ -127,3 +127,15 @@ on 28 September 2026: 51 public tables and 584 constraints restored in 1.8 secon
 with no network or published ports; the rehearsal container was removed. Production was not running on the development host, so no live
 backup schedule was installed. Plan 0.1 remains open until production/test separation,
 production scheduling, off-host retention and a real backup rehearsal are evidenced.
+
+### Closed accounts and historical copies
+
+Before enabling scheduled erasure, install the matching backup script and verify the worker
+has all three upload volumes. Each erased closure with a null `uploads_removed_at` is pending
+cleanup. The next enabled run retries it. A backup whose dump includes the erasure excludes
+that tenant's directories even during retries.
+
+Erasure does not rewrite earlier dumps or archives, including backups already in progress.
+A successful backup prunes older local pairs. Drive retains historical pairs until separately
+removed. Before bringing any restored copy online, reconcile later erasures against the
+current closure records and remove those tenants' records and uploads again.
