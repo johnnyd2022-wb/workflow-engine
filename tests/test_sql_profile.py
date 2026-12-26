@@ -436,10 +436,13 @@ def test_install_keeps_hide_parameters(clean_profiler):
 
 def test_snapshot_never_holds_an_inlined_literal(engine):
     sql_profile.install(engine, "full")
+    number = "4242424242424242424"  # longer than any timing in the snapshot, whose digits can't then contain it
     with sql_profile.operation("raw"):
-        _run(engine, 1, "SELECT 'jane.doe@example.com' AS email, 'b3c1a0e2-0f5d-4c8e-9a51-2f6a3d9e7c10' AS id, 4242")
+        _run(
+            engine, 1, f"SELECT 'jane.doe@example.com' AS email, 'b3c1a0e2-0f5d-4c8e-9a51-2f6a3d9e7c10' AS id, {number}"
+        )
     dumped = json.dumps(sql_profile.snapshot())
-    for literal in ("jane.doe@example.com", "b3c1a0e2", "4242"):
+    for literal in ("jane.doe@example.com", "b3c1a0e2", number):
         assert literal not in dumped
 
 
