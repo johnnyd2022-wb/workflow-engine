@@ -60,6 +60,11 @@ class ExciseLeaveOutInput(JsonInput):
     reason: CleanName = Field(max_length=500)
 
 
+class ExciseCreditAnswerInput(JsonInput):
+    record: str = Field(min_length=1, max_length=255)
+    claimed: StrictBool
+
+
 class ExciseRateInput(JsonInput):
     tariff_item: CleanName = Field(max_length=100)
     rate_per_lal: Decimal = Field(ge=0, max_digits=12, decimal_places=4)

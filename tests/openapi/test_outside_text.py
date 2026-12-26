@@ -386,6 +386,9 @@ UNSEEDED = {
         "draft.entry.lines[].late.reference": "checked at the service level by the excise test below (late_removals.py)",
         "draft.left_out[].reference": "checked at the service level by the excise test below (late_removals.py)",
         "draft.returns[].reference": "checked at the service level by the excise test below (declared_sales.py)",
+        "draft.duty_paid[].reference": "checked at the service level by the excise test below (duty_paid.py)",
+        "draft.duty_paid[].customer": "checked at the service level by the excise test below (duty_paid.py)",
+        "draft.duty_paid[].credit.reference": "checked at the service level by the excise test below (duty_paid.py)",
         "draft.cca_transfers[].customer": "not exercised: app/features/compliant/modules/nz_alcohol/cca_transfers.py:305",
         "draft.cca_transfers[].reference": "not exercised: cca_transfers.py:304 (Xero invoice number)",
         "draft.credited_waiting[].reference": "not exercised: excise.py credited_waiting (Xero invoice number)",
@@ -418,6 +421,7 @@ def test_excise_period_text_from_xero_is_declared(excise_world):  # noqa: F811
     from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
     from app.features.crm.models.xero_contact import XeroContact
     from app.features.crm.models.xero_invoice import XeroInvoice
+    from app.features.crm.services import sales_returns
 
     w = excise_world
     db, org = w["db"], w["org"]
@@ -457,7 +461,22 @@ def test_excise_period_text_from_xero_is_declared(excise_world):  # noqa: F811
         {"quantity": 10}
     )  # and the declared sale made smaller
     db.commit()
+    returned = sales_returns.record_return(
+        db,
+        org.id,
+        None,
+        condition="resaleable",
+        quantity="1",
+        received_on=date(2026, 10, 2),
+        allocation_id=db.query(SalesFifoAllocation.id)
+        .filter_by(org_id=org.id, xero_invoice_id=declared_sale.xero_invoice_id)
+        .scalar(),
+    )
+    db.commit()
+    sell("excise_sold_again_invoice", date(2026, 10, 9), "1")
     october = excise.draft(db, org.id, date(2026, 10, 1), "monthly", today=date(2026, 11, 5))
+    db.delete(returned)
+    db.commit()
 
     op = next(op for oid, _p, op in TOKEN_GETS if oid == "compliant_compliant_api_get_excise_period")
     seen = {}
@@ -472,6 +491,9 @@ def test_excise_period_text_from_xero_is_declared(excise_world):  # noqa: F811
         "draft.left_out[].reference",
         "draft.not_alcohol[].removals[].reference",
         "draft.returns[].reference",
+        "draft.duty_paid[].reference",
+        "draft.duty_paid[].customer",
+        "draft.duty_paid[].credit.reference",
     } <= set(seen), f"the seed no longer reaches the excise text: {seen}"
     undeclared = {path: sorted(kinds) for path, kinds in seen.items() if path not in declared(op)}
     assert not undeclared, f"the excise period returns text from Xero at {undeclared} without declaring it"

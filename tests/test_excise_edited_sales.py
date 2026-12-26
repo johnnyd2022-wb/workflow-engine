@@ -157,14 +157,18 @@ def test_a_sale_first_declared_as_a_late_one_and_then_edited(books):
     assert db.query(ExciseLodgement).filter_by(org_id=org.id).count() == 2
 
 
-def test_a_credit_is_listed_on_one_lodged_entry_and_units_sold_again_after_it_are_owed(books):
+def test_a_credit_is_listed_on_one_lodged_entry_and_the_same_units_sold_again_owe_nothing(books):
+    """Their duty was paid in December and never refunded (EXCISE-RETURNED-DUTY-PAID). Once a person says it was
+    claimed back they are owed: ``test_an_answer_changed_after_lodging_is_owed_on_the_next_entry_once``."""
     books.lodge(DECEMBER)
     books.edit(4)
     books.lodge(JANUARY)
     assert (books.owed(FEBRUARY), books.credits(FEBRUARY)) == ([], [])
     assert books.credits(JANUARY) == [Decimal(2)]  # the lodged entry keeps it
     books.edit(6)
-    assert (books.owed(FEBRUARY), books.credits(FEBRUARY)) == ([Decimal(2)], [])
+    assert (books.owed(FEBRUARY), books.credits(FEBRUARY)) == ([], [])
+    books.edit(7)  # one more than was ever declared
+    assert (books.owed(FEBRUARY), books.credits(FEBRUARY)) == ([Decimal(1)], [])
     books.lodge(FEBRUARY)
     assert (books.owed(MARCH), books.credits(MARCH)) == ([], [])
 

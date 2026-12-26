@@ -10,7 +10,7 @@ How biz-e handles goods that come back from a customer (go-live item GL-P01). It
 |---|---|---|
 | **Credit note** (money) | Xero, synced with your invoices (`ACCRECCREDIT`) | Net sales on the Sales overview. Never stock. |
 | **Customer return** (goods) | You record it: Sales → Overview → *Did stock come back?*, or a customer's invoice → *Record a return* | Stock: back into the batch it was sold from, onto quality hold, or written off as waste. |
-| **Possible duty credit** (duty) | Automatic, from a return that put stock back inside the licensed area | A *possible credit* line on the excise draft (Compliance → Customs). It's never claimed for you. |
+| **Possible duty credit** (duty) | Automatic, from a return that put stock back inside the licensed area | A *possible credit* line on the excise draft (Compliance → Customs). It's never claimed for you, and unless you say you claimed it, the goods owe no duty when sold again. |
 
 ## The cases
 
@@ -68,8 +68,17 @@ lodged, it appears as an adjustment in the next one).
 
 **Re-selling returned stock**
 
-Sell it as normal. A sale from a lot inside the licensed area is a removal again, with duty
-again, which is why the earlier return was listed as a possible credit.
+Sell it as normal. If its duty was paid the first time, it owes none now: the entry leaves it out of
+the totals and lists it under *Duty already paid, so not charged again*, with the return it came from.
+The entry for the month it came back asks *Did you claim this duty back from Customs?* The answer
+starts as *No, not claimed*. Only *Yes, claimed* makes those bottles owe duty when they next leave.
+
+- Bottles from a sale that was voided before any entry declared it never paid duty, so they owe it.
+- Goods with no sale on record owe duty until someone answers that it was already paid.
+- Paid and unpaid bottles of one batch look the same. The ones sold or moved out are taken to be the
+  paid ones first, oldest return first; bottles lost or used in another batch, the unpaid ones first.
+- An answer can change after an entry is lodged. The lodged entry stays as it is, and anything that
+  turns out to be owed goes on the next one.
 
 **Goods back with no credit note** (a swap, a breakage collected by a rep)
 

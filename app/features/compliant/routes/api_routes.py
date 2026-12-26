@@ -43,6 +43,7 @@ from app.features.compliant.routes.validation_payloads import (
     AttestationInput,
     ComplianceProfileInput,
     ComplianceRecordInput,
+    ExciseCreditAnswerInput,
     ExciseLeaveOutInput,
     ExciseLodgementInput,
     ExciseProductInput,
@@ -1143,6 +1144,29 @@ def put_back_late_sale(left_out_id: str):
     db_session.commit()
     log_action("delete", "excise_left_out_removal", row_id, details)
     return jsonify({"put_back": True}), 200
+
+
+@api_bp.route("/api/compliant/nz-alcohol/excise/credits", methods=["POST"])
+@requires_auth
+def answer_excise_credit():
+    """Say whether a possible duty credit was claimed back from Customs. Unclaimed, its bottles owe no duty again.
+
+    It can be changed at any time, and every answer stays on record. Lodged entries don't change: a sale they left
+    out as duty paid is owed on the next entry if its credit turns out to have been claimed."""
+    from app.features.compliant.modules.nz_alcohol import duty_paid
+
+    try:
+        data = read_json(ExciseCreditAnswerInput)
+        row = duty_paid.answer(db_session, _org_id(), data.record, data.claimed, g.current_user.id)
+        row_id = row.id
+        db_session.commit()
+    except InvalidInputError as exc:
+        return exc.response()
+    except duty_paid.CreditNotFoundError as exc:
+        db_session.rollback()
+        return jsonify({"error": str(exc)}), 409
+    log_action("create", "excise_credit_answer", row_id, {"record": data.record, "claimed": data.claimed})
+    return jsonify({"record": data.record, "claimed": data.claimed}), 201
 
 
 def _left_out_details(row) -> dict:
