@@ -74,7 +74,16 @@
         option.textContent = site.name + (site.is_default ? ' (default)' : '');
         select.appendChild(option);
       });
-      select.value = current() || data.default_id;
+      // Someone limited to some sites may not have the default one: their only site, else they choose.
+      var chosen = current() || data.default_id || (data.sites.length === 1 ? data.sites[0].id : '');
+      if (!chosen) {
+        var ask = document.createElement('option');
+        ask.value = '';
+        ask.textContent = 'Choose a site';
+        select.prepend(ask);
+        select.required = true;
+      }
+      select.value = chosen;
       select.addEventListener('change', function () {
         remember(select.value);
         if (opts.onChange) opts.onChange(select.value);

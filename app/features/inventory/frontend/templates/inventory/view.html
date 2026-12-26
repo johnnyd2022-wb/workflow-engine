@@ -16,7 +16,7 @@
       <div><h1>Inventory</h1><p>{% if limited_to_sites %}What is on hand at your sites.{% else %}Everything on hand, with where it came from and where it has been used.{% endif %}</p></div>
       <div class="workspace-header__actions">
         {% if not limited_to_sites %}<a class="workspace-button" href="/core/inventory/live">Live inventory</a>{% endif %}
-        {% if can('inventory.adjust') %}<a class="workspace-button workspace-button--primary" href="/core/inventory/add">Add to inventory</a>{% endif %}
+        {% if can('inventory.adjust') %}<a class="workspace-button workspace-button--primary" href="/core/inventory/add{% if limited_to_sites %}/manual{% endif %}">Add to inventory</a>{% endif %}
       </div>
     </header>
     <div class="inv-moved" role="status" aria-live="polite" data-inv-moved hidden></div>

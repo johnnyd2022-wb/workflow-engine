@@ -17,7 +17,7 @@
 
     {% call primary_card(
       title="Add inventory manually",
-      subtitle="Enter the details for a single inventory item."
+      subtitle="Enter a delivery that arrived at your site." if limited_to_sites else "Enter the details for a single inventory item."
     ) %}
       <p id="add-inv-manual-return-hint" class="add-inv-manual-return-hint" hidden>
         You will be redirected back to record your product step after selecting <strong>Add Inventory Item</strong>.
@@ -173,7 +173,7 @@
               if (ok) ue.value = v;
             }
           }
-          var it = sp.get('inventory_type');
+          var it = {% if limited_to_sites %}null{% else %}sp.get('inventory_type'){% endif %};
           var procName = sp.get('producing_process_name');
           var stepName = sp.get('producing_step_name');
           var rtEl = document.getElementById('add-inventory-resolved-type');
@@ -251,6 +251,9 @@
             onChange: function () { if (costField.refresh) costField.refresh(); },
           });
         }
+        {% if limited_to_sites %}
+        costField.attached = true; // what stock cost isn't part of a role limited to some sites
+        {% else %}
         costField = window.BizECost.totalPaidField(packField.input ? packField.input.closest('div') : unitSel.closest('div'), {
           quantity: function () { return qtyInput.value; },
           unit: function () { return unitSel.value; },
@@ -266,6 +269,7 @@
           labelClass: 'spa-field-label',
           inputClass: 'spa-inp',
         });
+        {% endif %}
       }
       if (window.BizECost) attachCost(); else document.addEventListener('bizecost:ready', attachCost, { once: true });
 
@@ -376,7 +380,7 @@
                 return;
               }
             } catch (eR) {}
-            window.location.href = '/core';
+            window.location.href = {{ ('/core/inventory/view' if limited_to_sites else '/core')|tojson }};
           };
           if (window.BizECost) window.BizECost.paidForProblems(added, leave); else leave();
         } catch (err) {

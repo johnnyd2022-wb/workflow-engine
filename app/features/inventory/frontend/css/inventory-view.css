@@ -526,6 +526,8 @@ body.inv-edit-open .inv-edit-panel { transform: translateY(0); }
   grid-template-columns: 1fr 1fr;
   gap: 12px;
 }
+.inv-edit-field[hidden],
+.inv-edit-row[hidden] { display: none; }
 .inv-edit-actions {
   display: grid;
   grid-template-columns: 1fr 1fr;

@@ -10,6 +10,7 @@
   var panel    = null;
   var backdrop = null;
   var activeItemId = null;
+  var countOnly = false; // someone limited to some sites corrects the quantity and nothing else
 
   function getCsrf() {
     var m = document.querySelector('meta[name="csrf-token"]');
@@ -48,7 +49,7 @@
           '</select>' +
         '</div>' +
         '<div class="inv-edit-row">' +
-          '<div class="inv-edit-field">' +
+          '<div class="inv-edit-field" data-inv-count>' +
             '<label class="inv-edit-label" for="inv-e-qty">Quantity</label>' +
             '<input type="number" id="inv-e-qty" class="inv-edit-input" step="any" min="0">' +
           '</div>' +
@@ -123,13 +124,24 @@
     panel.querySelector('#inv-e-barcode').value  = btn.dataset.barcode  || '';
     panel.querySelector('#inv-edit-msg').textContent = '';
 
+    countOnly = btn.dataset.countOnly === 'true';
+    panel.querySelectorAll('.inv-edit-field').forEach(function (field) {
+      field.hidden = countOnly && !field.hasAttribute('data-inv-count');
+    });
+    panel.querySelectorAll('.inv-edit-row').forEach(function (row) {
+      row.hidden = countOnly && !row.querySelector('[data-inv-count]');
+    });
+    panel.querySelector('#inv-edit-title').textContent = countOnly ? 'Correct the count: ' + btn.dataset.name : 'Edit item';
+    panel.querySelector('label[for="inv-e-qty"]').textContent =
+      countOnly && btn.dataset.unit ? 'Quantity (' + btn.dataset.unit + ')' : 'Quantity';
+
     var saveBtn = panel.querySelector('.inv-edit-save');
     saveBtn.disabled = false;
     saveBtn.textContent = 'Save changes';
 
     adjustBottom();
     document.body.classList.add('inv-edit-open');
-    panel.querySelector('#inv-e-name').focus();
+    panel.querySelector(countOnly ? '#inv-e-qty' : '#inv-e-name').focus();
   }
 
   function closeSheet() {
@@ -154,7 +166,7 @@
     saveBtn.textContent = 'Saving…';
     msgEl.textContent = '';
 
-    var body = {
+    var body = countOnly ? { new_quantity: qty } : {
       name:                  name,
       inventory_type:        panel.querySelector('#inv-e-type').value,
       quantity:              qty,
@@ -168,8 +180,8 @@
 
     var savedId = activeItemId;
     // nosemgrep: raw-fetch-post -- X-CSRFToken already attached below via getCsrf()
-    fetch('/api/core/inventory/' + encodeURIComponent(savedId), {
-      method: 'PUT',
+    fetch('/api/core/inventory/' + encodeURIComponent(savedId) + (countOnly ? '/adjust' : ''), {
+      method: countOnly ? 'POST' : 'PUT',
       credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',

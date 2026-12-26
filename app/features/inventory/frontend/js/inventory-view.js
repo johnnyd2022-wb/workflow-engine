@@ -891,8 +891,9 @@
     els.drawerFoot.hidden = !canAdjust && !canReleaseThis && !canRecallThis;
     if (canAdjust) {
       // inventory-adjust.js opens its edit sheet for any .inv-adj-btn and reads these attributes.
-      var edit = el('button', 'workspace-button workspace-button--primary inv-adj-btn inv-drawer__edit', 'Edit this line');
+      var edit = el('button', 'workspace-button workspace-button--primary inv-adj-btn inv-drawer__edit', limited ? 'Correct the count' : 'Edit this line');
       edit.type = 'button';
+      if (limited) edit.dataset.countOnly = 'true'; // the quantity is all their role can change
       edit.dataset.itemId = item.id;
       edit.dataset.name = item.name || '';
       edit.dataset.type = item.inventory_type || '';
@@ -905,7 +906,7 @@
       edit.dataset.barcode = item.barcode || '';
       els.drawerFoot.appendChild(edit);
       // GL-P02: anyone who adjusts stock can hold a lot (Release is added below, for anyone allowed).
-      if (window.BizeHold && !item.quality_hold) {
+      if (window.BizeHold && !limited && !item.quality_hold) {
         var holdBtn = el('button', 'workspace-button inv-drawer__hold', 'Hold…');
         holdBtn.type = 'button';
         holdBtn.addEventListener('click', function () { window.BizeHold.hold(item, { onDone: function () { load(); } }); });
@@ -913,7 +914,7 @@
       }
       // Moving it: to another area here, or to another site (GL-P07 A4). Offered once there is
       // somewhere to move it to.
-      if (window.BizeMove && sitesShown()) {
+      if (window.BizeMove && !limited && sitesShown()) {
         var move = el('button', 'workspace-button inv-drawer__move', 'Move…');
         move.type = 'button';
         move.dataset.invMove = '';

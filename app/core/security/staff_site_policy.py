@@ -5,7 +5,7 @@ Selected-site assignment remains unavailable until the operation guards are inte
 New/unclassified endpoints are denied independently of the ordinary permission policy.
 """
 
-from flask import g, jsonify, redirect, request
+from flask import g, jsonify, make_response, redirect, render_template, request
 
 from app.core.db import db_session
 from app.core.security.access_policy import has_permission
@@ -65,21 +65,39 @@ def setup_staff_site_policy(app):
         # Only handlers reviewed for this are "scoped"; a code-gate flip alone opens nothing else.
         classification = coverage_for(request.endpoint, request.method)
         code = "site_scope_invalid" if scope.mode == "deny" else "site_scope_not_available"
+        # A page the browser is opening names text/html; a script, picture or API call doesn't.
+        is_page = (
+            method == "GET"
+            and "text/html" in request.headers.get("Accept", "")
+            and not request.path.startswith("/api/")
+        )
+        # A link followed inside the app asks for part of a page and doesn't name text/html.
+        is_link = method == "GET" and "HX-Boosted" in request.headers and not request.path.startswith("/api/")
+        if scope.reason == "empty_site_grants" and SELECTED_SITE_ROLES_ACTIVE:
+            if is_page:
+                return make_response(render_template("staff_no_sites.html"), 403)
+            refused = jsonify({"error": "Your role has no sites yet. Ask an admin to add one.", "code": code})
+            if is_link:
+                refused.headers["HX-Refresh"] = "true"  # loads the page above
+            return refused, 403
+        own_page = None
         if scope.mode == "selected" and SELECTED_SITE_ROLES_ACTIVE:
             if classification == "scoped":
                 return None
-            # A page the browser is opening names text/html; a script, picture or API call doesn't.
-            is_page = "text/html" in request.headers.get("Accept", "") and not request.path.startswith("/api/")
-            if method == "GET" and is_page:
-                # Home and every other page: their stock, or their own account if the role can't see stock.
-                # Never a loop, as they may open it.
-                return redirect(STOCK_PAGE if has_permission(user, "inventory.view") else ACCOUNT_PAGE)
-        return jsonify(
+            # Home and every other page: their stock, or their own account if the role can't see stock.
+            # Never a loop, as they may open it.
+            own_page = STOCK_PAGE if has_permission(user, "inventory.view") else ACCOUNT_PAGE
+            if is_page:
+                return redirect(own_page)
+        refused = jsonify(
             {
                 "error": "Access with this site's role is not available. Ask an admin to use an all-sites role.",
                 "code": code,
             }
-        ), 403
+        )
+        if own_page and is_link:
+            refused.headers["HX-Redirect"] = own_page
+        return refused, 403
 
     @app.teardown_request
     def clear_staff_site_scope(_error):

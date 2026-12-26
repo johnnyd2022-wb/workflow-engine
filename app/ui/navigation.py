@@ -98,6 +98,8 @@ def breadcrumbs(path: str, leaf: str | None = None, extra: list[dict] | None = N
     else:
         crumbs.extend({"label": item["label"], "href": item.get("href")} for item in (extra or []))
         crumbs.append({"label": leaf or "Details", "href": None})
+    if selected_scope() is not None:  # limited to some sites: no trail through pages they can't open
+        crumbs = crumbs[:1] + [c for c in crumbs[1:] if c["href"] in (None, STOCK_PAGE, ACCOUNT_PAGE)]
     return crumbs
 
 

@@ -16,7 +16,7 @@ from app.core.db.models.user import User, UserRole
 
 # What a role limited to some sites can do so far, whatever else the role grants. Each permission joins this set
 # only with the routes that use it, once they answer for the person's own sites alone.
-SELECTED_PERMISSIONS = frozenset({"inventory.view"})
+SELECTED_PERMISSIONS = frozenset({"inventory.view", "inventory.adjust"})
 STOCK_PAGE = "/core/inventory/view"  # where every other page sends them
 ACCOUNT_PAGE = "/core/settings"  # their own password, two-factor and passkeys, whatever the role grants
 

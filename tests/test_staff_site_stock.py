@@ -146,6 +146,10 @@ def test_every_page_leads_to_their_stock_and_the_page_offers_nothing_else(two_si
     staff, _, _ = _staff(flask_app, admin, shed)
     for path in ("/core/dashboard", "/core", "/core/people", "/core/integrations"):
         assert staff.get(path, headers=PAGE).location == "/core/inventory/view", path
+    # A link followed inside the app says where to go in a header instead; a refused request elsewhere doesn't.
+    link = staff.get("/core/dashboard", headers={"Accept": "*/*", "HX-Boosted": "true"})
+    assert (link.status_code, link.headers.get("HX-Redirect")) == (403, "/core/inventory/view")
+    assert "HX-Redirect" not in staff.get("/api/core/executions", headers={"HX-Boosted": "true"}).headers
     # Anything that isn't a page being opened is refused, not answered with a page.
     assert staff.get("/core/people", headers={"Accept": "*/*"}).status_code == 403
     assert staff.get("/api/core/executions", headers=PAGE).status_code == 403
@@ -154,21 +158,27 @@ def test_every_page_leads_to_their_stock_and_the_page_offers_nothing_else(two_si
     for path in ("/core/inventory/live", "/core/notifications", "/core/dashboard"):
         assert f'href="{path}"' not in page, path
         assert f'href="{path}"' in admin.get("/core/inventory/view", headers=PAGE).get_data(as_text=True), path
-    assert 'data-can-adjust="false"' in page and "live-sync.js" not in page
+    assert 'data-can-adjust="true"' in page and 'href="/core/inventory/add/manual"' in page
+    assert "live-sync.js" not in page
+    looking, _, _ = _staff(flask_app, admin, shed, permissions=["inventory.view"])
+    page = looking.get("/core/inventory/view", headers=PAGE).get_data(as_text=True)
+    assert 'data-can-adjust="false"' in page and 'href="/core/inventory/add' not in page
 
 
-def test_the_role_can_only_look_whatever_else_it_grants(two_sites, db, flask_app, switched_on):
+def test_the_role_does_nothing_else_whatever_it_grants(two_sites, db, flask_app, switched_on):
     _o, admin, shed, _bond, mine, _theirs = two_sites
     staff, _, role = _staff(flask_app, admin, shed)
     assert "inventory.adjust" in role["permissions"]
-    assert staff.get("/auth/me").get_json()["user"]["permissions"] == ["inventory.view"]
+    assert staff.get("/auth/me").get_json()["user"]["permissions"] == ["inventory.adjust", "inventory.view"]
     before = mine.quantity
     for method, path in (
-        ("post", "/api/core/inventory"),
         ("put", f"/api/core/inventory/{mine.id}"),
-        ("post", f"/api/core/inventory/{mine.id}/adjust"),
         ("post", f"/api/core/inventory/{mine.id}/move"),
         ("delete", f"/api/core/inventory/{mine.id}"),
+        ("post", "/api/core/inventory/consume-fifo"),
+        ("get", "/core/inventory/add"),
+        ("get", "/core/inventory/add/csv"),
+        ("get", "/core/inventory/add/barcode"),
         ("get", "/api/core/inventory/out-of-stock"),
         ("get", f"/api/core/entities/inventory_item/{mine.id}/story"),
         ("get", "/api/core/executions"),
@@ -203,12 +213,15 @@ def test_with_the_gate_off_even_a_role_set_in_the_database_opens_nothing(two_sit
         if value == "scoped" and (path[0] == "auth.get_current_user" or not path[0].startswith(OWN_SIGN_IN)):
             url = {
                 "auth.get_current_user": "/auth/me",
+                "core.adjust_inventory_item_quantity": f"/api/core/inventory/{uuid4()}/adjust",
+                "core.create_inventory_item": "/api/core/inventory",
+                "core.inventory_add_manual": "/core/inventory/add/manual",
                 "core.inventory_view": "/core/inventory/view",
                 "core.list_inventory": "/api/core/inventory",
                 "serve_ui_shared": "/ui/shared/page-init.js",
                 "sites.site_choices": "/api/core/sites/choices",
             }[path[0]]
-            assert staff.get(url).status_code == 403, url
+            assert staff.open(url, method=path[1], json={}).status_code == 403, url
 
 
 def test_switching_it_on_lets_an_admin_give_someone_the_role(two_sites, flask_app, switched_on):
