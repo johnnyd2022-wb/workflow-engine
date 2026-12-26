@@ -60,8 +60,8 @@
                 <span x-text="fmtDate(line.invoice_date)"></span>
                 <span class="mt-tag" x-show="line.presold">Pre-sold</span>
               </div>
-              <strong class="mt-name" x-text="line.description || line.item_code || productLabel(line)"></strong>
-              <span x-show="line.description && line.product_name && line.description !== productLabel(line)" x-text="productLabel(line)"></span>
+              <strong class="mt-name" x-text="saleName(line)"></strong>
+              <span x-show="!severalLines(line) && line.description && line.product_name && line.description !== productLabel(line)" x-text="productLabel(line)"></span>
             </div>
             <div class="mt-qty"><strong x-text="line.quantity"></strong><span>sold</span></div>
           </div>
@@ -116,6 +116,23 @@
               <a class="crm-btn crm-btn--secondary" x-show="hasFixLink(line)" :href="fixLink(line)" x-text="fixLabel(line)"></a>
             </div>
           </div>
+          <template x-if="asksSite(line)">
+            <form class="mt-sites" hx-boost="false" @submit.prevent="confirmSites(line)">
+              <template x-for="part in line.parts" :key="part.key">
+                <label class="mt-site">
+                  <span x-text="severalLines(line) ? part.quantity + ' × ' + saleName(part) : 'Ships from'"></span>
+                  <select x-model="siteChoice[part.key]"{% if can_pick %} :disabled="busy"{% else %} disabled{% endif %}>
+                    <template x-for="site in part.sites" :key="site.id">
+                      <option :value="site.id" :disabled="!site.enough" :selected="site.id === siteChoice[part.key]" x-text="siteLabel(site)"></option>
+                    </template>
+                  </select>
+                </label>
+              </template>
+              {% if can_pick %}
+              <button type="submit" class="crm-btn crm-btn--primary" :disabled="busy || picker" x-text="severalLines(line) ? 'Confirm sites' : 'Confirm site'"></button>
+              {% endif %}
+            </form>
+          </template>
           {% if can('sales.manage') %}
           <template x-if="line.reason === 'needs_product'">
             <div class="mt-choose">
@@ -142,7 +159,7 @@
                   <div class="mt-pick" :class="b.pick > 0 && 'mt-selected'">
                     <div>
                       <button class="mt-reset" :disabled="busy || b.limit < picker.needed" @click="useBatch(b)" :title="'Match all ' + picker.needed + ' from this batch'" x-text="b.batch || 'No batch ID'"></button>
-                      <div x-text="'Made ' + fmtDate(b.made_on)"></div>
+                      <div x-text="(b.site_name ? b.site_name + ' · ' : '') + 'Made ' + fmtDate(b.made_on)"></div>
                     </div>
                     <span x-text="availableLabel(b)"></span>
                     <input type="number" min="0" :max="b.limit" :step="b.counted ? 1 : 'any'" placeholder="0" x-model="b.pick" :disabled="busy" :aria-label="'Quantity from ' + (b.batch || 'batch')">

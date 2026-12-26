@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import pytest
 
+from app.core.db.models.site import Site
 from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
 from app.features.compliant.models.excise import ExciseLodgement
 from app.features.compliant.modules.nz_alcohol import excise
@@ -206,8 +207,18 @@ def test_every_licence_shows_it_and_only_the_one_it_left_carries_it(two_ccas, cr
         assert [w[0] for w in _waiting(_draft(world, SEPTEMBER, licence_id=licence))] == ["INV-CREDITED"]
         _lodge(world, SEPTEMBER, licence_id=licence)
     _answer(world, invoice, went_out=True)
+    # Both sites hold the gin, so it waits for its site, and neither entry stops naming it or carries it yet.
+    for licence in licences:
+        waiting = _draft(world, SEPTEMBER, licence_id=licence)["credited_waiting"]
+        assert [(w["reference"], w["went_out"]) for w in waiting] == [("INV-CREDITED", "12")]
+        assert _draft(world, OCTOBER, licence_id=licence)["adjustments"] == []
+    main = world["db"].query(Site).filter_by(org_id=world["org"].id, is_default=True).one()
+    lines = [{"line_key": "l1", "site_id": str(main.id)}]
+    body = {"invoice_id": invoice.xero_invoice_id, "lines": lines}
+    assert world["client"].post("/api/crm/matching/sites", json=body).status_code == 200
     carried = [[a["quantity"] for a in _draft(world, OCTOBER, licence_id=x)["adjustments"]] for x in licences]
     assert carried == [["12"], []]
+    assert [_draft(world, SEPTEMBER, licence_id=x)["credited_waiting"] for x in licences] == [[], []]
     assert world["db"].query(ExciseLodgement).filter_by(org_id=world["org"].id).count() == 2
 
 

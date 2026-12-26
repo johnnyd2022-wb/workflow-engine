@@ -26,6 +26,7 @@ function crmMatching() {
     ],
     products: [], // [{ source_output_id, label }]: every finished product, labelled "Workflow – Output" when names collide
     productChoice: {}, // { [mapping id]: chosen source_output_id } for lines whose mapping names no product
+    siteChoice: {}, // { [line key]: site id } for sales several sites have stock for
     picker: null, // { line, batches: [{...candidate, pick}], error }
 
     async init() {
@@ -71,8 +72,9 @@ function crmMatching() {
       for (const line of data.to_assign || []) add(line, 'pick');
       for (const line of data.pending_review || []) add(line, 'review');
       for (const line of data.unmatched || []) {
-        const pick = line.reason === 'awaiting_assignment' || line.conflict === 'pick_batches';
-        add(line, pick ? 'pick' : 'fix');
+        const pick = ['awaiting_assignment', 'choose_site'].includes(line.reason) || line.conflict === 'pick_batches';
+        if (line.reason === 'choose_site' && line.suggested_site_id) this.addToSale(rows, line);
+        else add(line, pick ? 'pick' : 'fix');
       }
       // Only under their own filter: nothing is left to do, but an answer can be changed. Its own key, so a line
       // still waiting for stock keeps its row too.
@@ -83,11 +85,39 @@ function crmMatching() {
       return [...rows.values()];
     },
 
+    // One question per sale: every line of it that several sites have stock for.
+    addToSale(rows, line) {
+      const key = JSON.stringify(['site', line.invoice_id]);
+      const part = { ...line, key: JSON.stringify([line.invoice_id, line.line_key]) };
+      const sale = rows.get(key) || { ...line, key, group: 'pick', quantity: 0, parts: [] };
+      sale.parts.push(part);
+      sale.quantity = matchingQuantity(sale.quantity + Number(line.quantity));
+      this.siteChoice[part.key] = line.suggested_site_id;
+      rows.set(key, sale);
+    },
+
+    asksSite(line) {
+      return Boolean(line.parts);
+    },
+
+    severalLines(line) {
+      return line.parts?.length > 1;
+    },
+
+    saleName(line) {
+      if (this.severalLines(line)) return `${line.parts.length} lines`;
+      return line.description || line.item_code || this.productLabel(line);
+    },
+
+    siteLabel(site) {
+      return `${site.name} (${site.enough ? '' : 'only '}${site.available} in stock)`;
+    },
+
     get results() {
       const term = this.search.trim().toLowerCase();
       if (!term) return this.rows;
       return this.rows.filter(line => [line.invoice_number, line.item_code, line.description,
-        this.productLabel(line), ...(line.batches || []).map(b => b.batch)]
+        this.productLabel(line), ...(line.parts || []).map(p => p.description), ...(line.batches || []).map(b => b.batch)]
         .some(value => value?.toLowerCase().includes(term)));
     },
 
@@ -110,7 +140,7 @@ function crmMatching() {
     },
 
     canChoose(line) {
-      return line.group === 'pick' || (line.reason === 'no_stock' && this.mode === 'manual');
+      return (line.group === 'pick' && !this.asksSite(line)) || (line.reason === 'no_stock' && this.mode === 'manual');
     },
 
     needed(line) {
@@ -141,6 +171,7 @@ function crmMatching() {
       if (line.group === 'review') return 'Suggested match';
       if (line.group === 'answered') return Number(line.not_sent) ? this.stayedLabel(line) : this.wentOutLabel(line);
       if (line.conflict === 'pick_batches') return 'Edited after return';
+      if (line.reason === 'choose_site') return 'More than one site has stock';
       if (line.group === 'pick') return 'Ready to match';
       return {
         credited: 'Credited: did it go out?', no_stock: 'Short on stock', unmapped: 'Unmapped item', ambiguous: 'Two mappings match', mapping_off: 'Mapping turned off', site_unclear: 'Site needed', needs_product: 'Product needed',
@@ -212,6 +243,8 @@ function crmMatching() {
       if (line.group === 'answered') return `${line.credited} of ${line.quantity} credited.`;
       if (line.conflict === 'pick_batches') return `${line.returned} returned · ${line.to_pick} left to match`;
       if (line.group === 'review') return '';
+      if (this.asksSite(line)) return 'Which site does it ship from?';
+      if (line.reason === 'choose_site') return `${line.sites.map(s => `${s.available} at ${s.name}`).join(', ')}. No one site has enough, so choose the batches.`;
       if (line.reason === 'unmapped') return 'No product mapping';
       if (['ambiguous', 'mapping_off', 'site_unclear'].includes(line.reason)) return line.message;
       if (line.reason === 'invalid_quantity') return 'Invoice line has no valid positive quantity';
@@ -256,9 +289,23 @@ function crmMatching() {
         const name = line.invoice_number || 'Sale';
         if (s.never_sent) return `${name} takes no stock.`;
         if (s.allocated || s.already_allocated) return `${name} matched to stock.`;
+        if (s.site_to_choose) return `Saved. Say which site ${name} ships from.`;
         if (s.awaiting_assignment) return `Saved. Choose a batch for ${name}.`;
         if (s.insufficient_stock) return `Saved. ${name} is waiting for stock.`;
         return `Saved the answer for ${name}.`;
+      });
+    },
+
+    confirmSites(line) {
+      return this.update(async () => {
+        await CRMAPI.request('/matching/sites', {
+          method: 'POST',
+          body: {
+            invoice_id: line.invoice_id,
+            lines: line.parts.map(part => ({ line_key: part.line_key, site_id: this.siteChoice[part.key] })),
+          },
+        });
+        return `${line.invoice_number || 'Sale'} matched to stock.`;
       });
     },
 
@@ -380,7 +427,8 @@ function crmMatching() {
         const s = res.summary || {};
         const needs = s.needs_product ? `, ${s.needs_product} need a product picked` : '';
         const credited = s.credited_unanswered ? `, ${s.credited_unanswered} credited and waiting for your answer` : '';
-        return `Matching re-run: ${s.allocated || 0} matched, ${s.awaiting_assignment || 0} waiting for a batch${needs}${credited}, ${s.auto_confirmed || 0} confirmed after review.`;
+        const sites = s.site_to_choose ? `, ${s.site_to_choose} waiting for you to choose a site` : '';
+        return `Matching re-run: ${s.allocated || 0} matched, ${s.awaiting_assignment || 0} waiting for a batch${sites}${needs}${credited}, ${s.auto_confirmed || 0} confirmed after review.`;
       });
     },
   };

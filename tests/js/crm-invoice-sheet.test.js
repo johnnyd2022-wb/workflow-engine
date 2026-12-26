@@ -168,7 +168,7 @@ test('approving sends what it showed, a refusal reloads the sheet, and a failed 
   await s.ask('approve');
   now = { ...DRAFT, updated_at: 'later', total: 345 };
   await s.confirmAction();
-  assert.equal(JSON.stringify(sent), JSON.stringify([{ shown: { updated_at: 'then', gst_registered: true, products_off: [] } }]));
+  assert.equal(JSON.stringify(sent), JSON.stringify([{ shown: { updated_at: 'then', gst_registered: true, products_off: [] }, ship_from: {} }]));
   assert.deepEqual([s.confirming, s.error, s.invoice.total, s.saving], ['', 'It changed.', 345, false]);
   api.getInvoice = async () => { throw new Error('No connection'); };
   await s.ask('approve');

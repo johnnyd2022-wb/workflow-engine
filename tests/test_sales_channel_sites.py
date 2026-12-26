@@ -119,24 +119,31 @@ def shop(released, db):
 # ── Matching ───────────────────────────────────────────────────────────────────
 
 
-def test_a_linked_channel_takes_its_own_sites_stock_and_the_rest_the_main_site(shop):
+def test_a_linked_channel_takes_its_own_sites_stock_and_the_rest_ask(shop):
     shop.link(DOOR, shop.bond)
+    shop.link(ONLINE, shop.main)
     shop.sell(DOOR)
     shop.sell(ONLINE, quantity="1")
     shop.sell(quantity="2")
-    assert shop.match()["allocated"] == 3
-    assert shop.left() == (7, 6)
-    assert shop.match()["already_allocated"] == 3
+    summary = shop.match()
+    assert (summary["allocated"], summary["site_to_choose"]) == (2, 1)
+    assert shop.left() == (9, 6)
+    assert shop.match()["already_allocated"] == 2
 
 
 def test_a_linked_channel_waits_for_its_site_and_never_takes_the_main_sites_stock(shop):
     shop.link(DOOR, shop.bond)
     shop.sell(DOOR, quantity="11")
-    assert shop.match()["insufficient_stock"] == 1
+    assert shop.match()["site_to_choose"] == 1
     assert shop.left() == (10, 10)
     (line,) = shop.waiting()
-    # Both sites together would cover it, and the queue used to say so.
-    assert (line["reason"], line["available"], line["site_name"]) == ("no_stock", "10", "Bond store")
+    # Only both sites together cover it, so a person chooses the batches.
+    assert (line["reason"], line["available"]) == ("choose_site", "20")
+    assert "suggested_site_id" not in line
+    shop.sell(DOOR, quantity="21")
+    assert shop.match()["insufficient_stock"] == 1
+    short = shop.waiting()[-1]
+    assert (short["reason"], short["available"], short["site_name"]) == ("no_stock", "10", "Bond store")
 
 
 def test_changing_a_link_leaves_stock_already_taken_where_it_was(shop):
@@ -170,10 +177,12 @@ def test_a_sale_whose_site_is_unclear_waits_and_says_why(shop, used, why):
         )
 
 
-def test_old_sales_without_ids_match_as_before_until_something_is_linked(shop):
+def test_old_sales_without_ids_are_asked_about_like_any_other_until_something_is_linked(shop):
     shop.sell(tracking=[{"name": "Channel", "option": "Cellar door"}])
-    assert shop.match()["allocated"] == 1
-    assert shop.left() == (6, 10)
+    assert shop.match()["site_to_choose"] == 1
+    shop.link(DOOR, shop.bond)
+    assert shop.match()["site_unclear"] == 1
+    assert shop.left() == (10, 10)
 
 
 def test_a_site_no_longer_in_use_holds_its_sales(shop):
@@ -238,9 +247,9 @@ def test_notifications_follow_a_saved_link(shop):
     """Saving a link moves no stock and writes no event, but changes why a waiting sale waits."""
     shop.db.get(Organisation, shop.org_id).go_live_date = date(2026, 8, 1)
     shop.db.commit()
-    shop.sell(DOOR, SOUTH)  # two channels on one line
+    shop.sell(DOOR, SOUTH)  # two channels on one line, and both sites hold the gin
     ((_title, before),) = sale_alerts(shop.admin)
-    assert before == "Reason: awaiting_replay. Match or correct this sale line."
+    assert before == "Reason: choose_site. Match or correct this sale line."
 
     assert _put(shop.admin, (DOOR, shop.main), (SOUTH, shop.bond)).status_code == 200
     ((_title, after),) = sale_alerts(shop.admin)

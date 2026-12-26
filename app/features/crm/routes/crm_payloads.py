@@ -85,6 +85,16 @@ class CreditedSaleInput(LineRefInput):
     went_out: StrictBool
 
 
+class LineSiteInput(JsonInput):
+    line_key: ExternalId
+    site_id: UUID
+
+
+class ConfirmSitesInput(JsonInput):
+    invoice_id: ExternalId
+    lines: Annotated[list[LineSiteInput], Field(min_length=1, max_length=500)]
+
+
 class AssignMatchingLineInput(LineRefInput):
     picks: Annotated[list[dict[str, JsonValue]], Field(max_length=500)] = Field(default_factory=list)
     site_id: OptionalId = None

@@ -12,7 +12,11 @@ from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from app.core.db.models.inventory_item import InventoryItem
-from app.core.db.repositories.inventory_repo import InventoryRepository, producer_goods_predicate
+from app.core.db.repositories.inventory_repo import (
+    InventoryRepository,
+    physical_stock_predicate,
+    producer_goods_predicate,
+)
 from app.core.services.lot_holds import held_lot_ids_subquery
 from app.core.utils.inventory_quantity import parse_stored_quantity_to_decimal
 from app.core.utils.unit_conversion import is_count_unit
@@ -24,7 +28,7 @@ from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from app.features.crm.repositories.sales_traceability_repo import SalesTraceabilityConfigRepository
 from app.features.crm.services.credited_sales import CreditedSale, credited_sales, save_answer
 from app.features.crm.services.mapping_rules import agreed, text_matches, why_unmatched
-from app.features.crm.services.ship_from import ShipFrom, ShipFromError
+from app.features.crm.services.ship_from import SeveralSitesError, ShipFrom, ShipFromError
 
 _SALE_INVOICE_TYPE = "ACCREC"
 _SALE_STATUSES = {"AUTHORISED", "PAID"}
@@ -296,11 +300,16 @@ class SalesTraceabilityService:
         *,
         sync_job_id: UUID | None = None,
         only: frozenset[str] | None = None,
+        chosen: dict[str, UUID] | None = None,
+        shipped: dict[str, tuple[UUID, UUID]] | None = None,
     ) -> dict[str, int]:
         """Match the invoice's lines to batches. With ``only``, just those lines are matched, reversed
         or counted, and every other line's stock stays exactly as it is: a biz-e edit passes the lines
         whose product or quantity it changed, so an edit never moves another line's stock, whatever
-        changed around the sale since (go-live, free stock, pack size) (!852 review)."""
+        changed around the sale since (go-live, free stock, pack size) (!852 review).
+
+        ``chosen`` is the site a person said each line ships from; ``shipped`` is ``_shipped_from`` for lines
+        whose stock the caller has already put back."""
         line_items = (
             self.db.query(XeroInvoiceLineItem)
             .filter(XeroInvoiceLineItem.org_id == org_id, XeroInvoiceLineItem.invoice_id == invoice.id)
@@ -356,6 +365,7 @@ class SalesTraceabilityService:
             else None
         )
         credited = self._credited_sales(org_id)
+        ships = self._ship_from or ShipFrom(self.db, org_id)
         summary = defaultdict(int)
         for line_key, line in zip(keys, line_items, strict=True):
             match = self._find_mapping(line, mappings, strict)
@@ -444,12 +454,7 @@ class SalesTraceabilityService:
                     self._reverse_allocations(existing)
                 summary["awaiting_assignment"] += 1
                 continue
-            try:
-                site = (self._ship_from or ShipFrom(self.db, org_id)).site_for(line)
-            except ShipFromError:
-                # Which site it ships from isn't settled: it waits on Batch matching, which says why.
-                summary["site_unclear"] += 1
-                continue
+            before = (shipped or {}).get(line_key) or (self._shipped_from(org_id, existing) if ships.on else None)
             # All or nothing per line: if the new quantity can't be taken, the units just put back
             # go back to the customer's sale line (the savepoint is rolled back), so no other sale
             # can take stock the customer still holds. The sale lines stay locked (taken earlier).
@@ -472,6 +477,21 @@ class SalesTraceabilityService:
                 summary["allocated"] += 1
                 continue
             reference = _line_reference(invoice.xero_invoice_id, line_key)
+            site = None
+            if ships.on:
+                try:
+                    site = ships.site((chosen or {}).get(line_key)) or ships.settle(
+                        line,
+                        self.inventory.final_product_stock_by_site(org_id, match.biz_e_source_output_id),
+                        quantity - kept,
+                        shipped=_still_ships_from(ships, before, match),
+                    )
+                except ShipFromError as error:
+                    # Which site it ships from isn't settled, so nothing moves: it waits on Batch matching,
+                    # which asks (several sites have stock) or says why (the links disagree).
+                    line_savepoint.rollback()
+                    summary["site_to_choose" if isinstance(error, SeveralSitesError) else "site_unclear"] += 1
+                    continue
             try:
                 consumed = self.inventory.consume_final_product_fifo(
                     org_id,
@@ -519,6 +539,18 @@ class SalesTraceabilityService:
         return dict(summary)
 
     # --- plan 1.1: pre-sales, hybrid review, manual assignment ----------------------------
+
+    def _shipped_from(self, org_id: UUID, allocations) -> tuple[UUID, UUID] | None:
+        """The product and site a line's stock came from, when it was all one product from one site."""
+        if not allocations:
+            return None
+        places = {
+            (output_id, site_id)
+            for output_id, site_id in self.db.query(InventoryItem.source_output_id, InventoryItem.site_id).filter(
+                InventoryItem.org_id == org_id, InventoryItem.id.in_({a.inventory_item_id for a in allocations})
+            )
+        }
+        return next(iter(places)) if len(places) == 1 else None
 
     def _new_allocation(self, org_id, invoice, line_key, match, row) -> SalesFifoAllocation:
         item_id = UUID(row["inventory_item_id"])
@@ -660,6 +692,72 @@ class SalesTraceabilityService:
         self.db.flush()
         return len(allocations)
 
+    def confirm_sites(self, org_id: UUID, invoice_id: str, chosen: dict[str, UUID]) -> dict[str, int]:
+        """Take each of these waiting lines' stock from the site a person said it ships from: all of them, or none."""
+        # Their own sale lines first, before any batch, as every writer of them takes them.
+        self.lock_invoice_lines(org_id, {(invoice_id, key) for key in chosen})
+        ships = ShipFrom(self.db, org_id)
+        if not ships.on:
+            raise ValueError("Several sites are switched off, so every sale ships from one place")
+        config = self.config_repo.get_for_org(org_id)
+        if config is not None and config.matching_strategy == "manual":
+            raise ValueError("You choose the batches for each sale, so choose them for this one")
+        for line_key, site_id in chosen.items():
+            self._line_and_match(org_id, invoice_id, line_key)  # refuses a line there is nothing to match on
+            if ships.site(site_id) is None:
+                raise ValueError("Choose a site that is in use")
+        invoice = self.db.query(XeroInvoice).filter_by(org_id=org_id, xero_invoice_id=invoice_id).one()
+        summary = self._reconcile_invoice(org_id, invoice, only=frozenset(chosen), chosen=chosen)
+        if summary.get("already_allocated"):
+            raise SaleLinesChangedError("This sale has been matched since you opened it. Reload and check it")
+        if summary.get("fractional_quantity"):
+            raise ValueError("This product is sold in whole units, and this sale isn't. Correct the invoice first")
+        if summary.get("allocated", 0) != len(chosen):
+            raise ValueError("That site doesn't have enough stock for this sale now. Reload and choose again")
+        return summary
+
+    def sites_to_choose(self, org_id: UUID, invoice: XeroInvoice) -> list[dict]:
+        """What approving this biz-e draft has to ask: each line that several sites have stock for."""
+        ships = ShipFrom(self.db, org_id)
+        config = self.config_repo.get_for_org(org_id)
+        if not ships.on or (config is not None and config.matching_strategy == "manual"):
+            return []
+        go_live = self._go_live_date(org_id)
+        if go_live is not None and invoice.date is not None and invoice.date < go_live:
+            return []
+        mappings = (
+            self.db.query(ProductMapping)
+            .filter(ProductMapping.org_id == org_id, ProductMapping.is_active.is_(True))
+            .all()
+        )
+        strict = True if config is None else bool(config.strict_mapping)
+        stock: dict[UUID, dict[UUID, Decimal]] = {}
+        out = []
+        for index, line in enumerate(self._invoice_lines_by_id(org_id, [invoice])[invoice.id]):
+            match, quantity = self._find_mapping(line, mappings, strict), _positive_quantity(line.quantity)
+            if match is None or quantity is None or match.biz_e_source_output_id is None:
+                continue
+            output_id = match.biz_e_source_output_id
+            needed, _size = _line_units(invoice, line, quantity, match, [], False)
+            if output_id not in stock:
+                stock[output_id] = self.inventory.final_product_stock_by_site(org_id, output_id)
+            try:
+                site = ships.settle(line, stock[output_id], needed)
+            except SeveralSitesError as choice:
+                out.append(
+                    {
+                        "line_key": (line.xero_line_item_id or f"position:{index + 1}").strip(),
+                        "description": line.description or match.biz_e_product_name,
+                        "units": f"{needed.normalize():f}",
+                        **choice.as_dict(),
+                    }
+                )
+            except ShipFromError:
+                continue  # Batch matching says why
+            else:
+                _take(stock[output_id], site, needed)
+        return out
+
     def assign_line(
         self, org_id: UUID, invoice_id: str, line_key: str, picks: list[dict], site_id: UUID | None = None
     ) -> list[SalesFifoAllocation]:
@@ -729,13 +827,20 @@ class SalesTraceabilityService:
         if existing:
             self._reverse_allocations(existing, returned=returned, keep_returned=True)
         reference = _line_reference(invoice_id, line_key)
-        if site_id is None and parsed:
-            site = ShipFrom(self.db, org_id).site_for(_line)
-            site_id = site.id if site is not None else None
+        ships = ShipFrom(self.db, org_id)
+        lot_sites: dict[UUID, UUID] = {}
+        if site_id is None and parsed and ships.on:
+            # Choosing a batch says which site it leaves from, so a sale can take from several.
+            ships.linked(_line)
+            lot_sites = dict(
+                self.db.query(InventoryItem.id, InventoryItem.site_id).filter(
+                    InventoryItem.org_id == org_id, InventoryItem.id.in_([item_id for item_id, _qty in parsed])
+                )
+            )
         rows = []
         for item_id, qty in parsed:
             row = self.inventory.consume_final_product_lot(
-                org_id, item_id, qty, reference=reference, commit=False, site_id=site_id
+                org_id, item_id, qty, reference=reference, commit=False, site_id=site_id or lot_sites.get(item_id)
             )
             # The batch must be the mapped product by identity (the output it was made from), never
             # a same-named batch of another workflow. The caller rolls back on refusal.
@@ -772,17 +877,20 @@ class SalesTraceabilityService:
         from app.core.db.site_operations import resolve_site
 
         ships = ShipFrom(self.db, org_id)
+        prefer = line = None
         if site_id is None and invoice_id and line_key and ships.on:
-            _invoice, line, _match, _needed, _size = self._line_and_match(org_id, invoice_id, line_key)
-            site = ships.site_for(line)
-            site_id = site.id if site is not None else None
-        selected_site = resolve_site(self.db, org_id, site_id)
+            _invoice, line, _match, needed, _size = self._line_and_match(org_id, invoice_id, line_key)
+            prefer = ships.linked(line)
+        else:
+            site_id = resolve_site(self.db, org_id, site_id)
         freed: dict[UUID, Decimal] = defaultdict(Decimal)
+        came_back = Decimal("0")
         if invoice_id and line_key:
             existing = [
                 a for a in self._line_allocations(org_id, invoice_id, line_key) if a.tasting_allocation_id is None
             ]
             returned = self._returned_by_allocation(org_id, existing)
+            came_back = _kept(existing, returned)
             for a in existing:
                 sold = parse_stored_quantity_to_decimal(a.quantity)
                 left = sold - min(returned.get(a.id, Decimal("0")), sold)
@@ -799,9 +907,18 @@ class SalesTraceabilityService:
             in_stock,
             InventoryItem.id.not_in(held_lot_ids_subquery(org_id)),
         )
-        if selected_site is not None:
-            items = items.filter(InventoryItem.site_id == selected_site)
+        if site_id is not None:
+            items = items.filter(InventoryItem.site_id == site_id)
+        elif line is not None:
+            items = items.filter(InventoryItem.site_id.in_([site.id for site in ships.in_use]))
         items = items.all()
+        if line is not None:
+            at_prefer = [i for i in items if prefer is not None and i.site_id == prefer.id]
+            held = sum((Decimal(str(i.quantity)) + freed[i.id] for i in at_prefer), Decimal("0"))
+            if held >= needed - came_back:
+                items = at_prefer or items  # the linked site has enough, so only its batches are offered
+        several = line is not None and len({i.site_id for i in items}) > 1
+        first = prefer or ships.main if line is not None else None
         rows = []
         for i in items:
             made = _made_on(self.db, i)
@@ -815,9 +932,12 @@ class SalesTraceabilityService:
                     "unit": i.unit,
                     "counted": is_count_unit(i.unit),
                     "made_on": made.isoformat() if made else None,
+                    **({"site_name": ships.site(i.site_id).name} if several else {}),
                 }
             )
-        return sorted(rows, key=lambda r: (r["made_on"] or "9999", r["batch"] or ""))
+        # One site's batches together, the likeliest site first, so "oldest first" doesn't mix sites for nothing.
+        order = {str(i.id): (i.site_id != first.id, str(i.site_id)) if several and first else () for i in items}
+        return sorted(rows, key=lambda r: (order[r["inventory_item_id"]], r["made_on"] or "9999", r["batch"] or ""))
 
     def review_queue(self, org_id: UUID, limit: int = 200) -> dict:
         """Hybrid matches waiting for review, and (manual mode) lines waiting for a batch."""
@@ -917,6 +1037,7 @@ class SalesTraceabilityService:
         outputs: dict[UUID, UUID | None] = {}
         for row in (
             self.db.query(
+                SalesFifoAllocation.id,
                 SalesFifoAllocation.xero_invoice_id,
                 SalesFifoAllocation.xero_line_key,
                 SalesFifoAllocation.quantity,
@@ -925,6 +1046,7 @@ class SalesTraceabilityService:
                 SalesFifoAllocation.product_mapping_id,
                 SalesFifoAllocation.units_per_line,
                 InventoryItem.source_output_id,
+                InventoryItem.site_id,
             )
             .outerjoin(
                 InventoryItem,
@@ -956,6 +1078,7 @@ class SalesTraceabilityService:
                     InventoryItem.inventory_type == "final_product",
                     InventoryItem.quantity > 0,
                     producer_goods_predicate(),
+                    physical_stock_predicate(),
                     InventoryItem.id.not_in(held_lot_ids_subquery(org_id)),
                 )
                 .all()
@@ -963,7 +1086,20 @@ class SalesTraceabilityService:
             for item in stock_items:
                 stock_items_by_output[item.source_output_id].append(item)
         ships = ShipFrom(self.db, org_id)
-        stock_cache: dict[tuple[UUID, UUID | None], Decimal] = {}
+        # What each site (None while there is one place) can still ship of each product.
+        stock_by_output: dict[UUID, dict[UUID | None, Decimal]] = {}
+
+        def stock_of(output_id: UUID) -> dict[UUID | None, Decimal]:
+            if output_id not in stock_by_output:
+                held: dict[UUID | None, Decimal] = defaultdict(Decimal)
+                for item in stock_items_by_output.get(output_id, []):
+                    item_quantity = parse_stored_quantity_to_decimal(item.quantity)
+                    if is_count_unit(item.unit):
+                        item_quantity = item_quantity.to_integral_value(rounding=ROUND_FLOOR)
+                    held[item.site_id if ships.on else None] += item_quantity
+                stock_by_output[output_id] = held
+            return stock_by_output[output_id]
+
         rows = []
         for invoice in invoices:
             if not _is_active_sale(invoice):
@@ -1020,6 +1156,23 @@ class SalesTraceabilityService:
                     needed, _size = _line_units(invoice, line, quantity, match, sold, same, not_sent)
                     if existing == needed:
                         continue
+                    ask = {}
+                    if ships.on and strategy != "manual" and not _size_unknown(sold, needed, same):
+                        # Putting back what it holds is part of matching it again.
+                        came_back = _kept(sold, returned)
+                        held = defaultdict(Decimal, stock_of(match.biz_e_source_output_id))
+                        for a in sold:
+                            held[a.site_id] += Decimal(str(a.quantity)) - _kept([a], returned)
+                        places = {(a.source_output_id, a.site_id) for a in sold}
+                        before = next(iter(places)) if len(places) == 1 else None
+                        try:
+                            ships.settle(
+                                line, held, needed - came_back, shipped=_still_ships_from(ships, before, match)
+                            )
+                        except SeveralSitesError as choice:
+                            ask = {**choice.as_dict(), "reason": "choose_site"}
+                        except ShipFromError as error:
+                            ask = {"reason": "site_unclear", "message": str(error)}
                     rows.append(
                         {
                             "invoice_id": invoice.xero_invoice_id,
@@ -1033,6 +1186,7 @@ class SalesTraceabilityService:
                             "available": f"{existing.normalize():f}",
                             "reason": "allocation_mismatch",
                             "size_unknown": _size_unknown(sold, needed, same),
+                            **ask,
                         }
                     )
                     if len(rows) >= limit:
@@ -1090,8 +1244,13 @@ class SalesTraceabilityService:
                             return rows
                         continue
                     # Only the stock at the site this sale ships from counts, as FIFO takes it.
+                    stock = stock_of(match.biz_e_source_output_id)
+                    site, ask, linked = None, None, None
                     try:
-                        site = ships.site_for(line)
+                        linked = ships.linked(line) if ships.on else None
+                        site = ships.settle(line, stock, needed)
+                    except SeveralSitesError as choice:
+                        ask = choice
                     except ShipFromError as error:
                         rows.append(
                             {
@@ -1112,26 +1271,22 @@ class SalesTraceabilityService:
                         if len(rows) >= limit:
                             return rows
                         continue
-                    if site is not None:
-                        why = {"site_name": site.name}
-                    stock_key = (match.biz_e_source_output_id, site.id if site is not None else None)
-                    if stock_key not in stock_cache:
-                        available = Decimal("0")
-                        for item in stock_items_by_output.get(match.biz_e_source_output_id, []):
-                            if site is not None and item.site_id != site.id:
-                                continue
-                            item_quantity = parse_stored_quantity_to_decimal(item.quantity)
-                            if is_count_unit(item.unit):
-                                item_quantity = item_quantity.to_integral_value(rounding=ROUND_FLOOR)
-                            available += item_quantity
-                        stock_cache[stock_key] = available
-                    available = stock_cache[stock_key]
+                    usable = [stock[place.id] for place in ships.in_use if stock.get(place.id, 0) > 0]
+                    if ask is not None:
+                        available = sum(usable, Decimal("0"))
+                    elif site is not None and (linked is not None or len(usable) < 2 or stock[site.id] >= needed):
+                        why, available = {"site_name": site.name}, stock.get(site.id, Decimal("0"))
+                    else:  # one place, or several sites that are short even together
+                        available = sum(usable, Decimal("0")) if ships.on else stock[None]
                     if not available.is_finite() or not needed.is_finite():
                         continue
-                    if available >= needed:
+                    if ask is not None:
+                        reason = "awaiting_assignment" if strategy == "manual" else "choose_site"
+                        why = {} if strategy == "manual" else ask.as_dict()
+                    elif available >= needed:
                         # Earlier unallocated invoice lines would consume this stock
                         # first during replay. Reserve it before assessing later lines.
-                        stock_cache[stock_key] = available - needed
+                        _take(stock, site, needed)
                         reason = "awaiting_assignment" if strategy == "manual" else "awaiting_replay"
                     else:
                         reason = "no_stock"
@@ -1153,7 +1308,11 @@ class SalesTraceabilityService:
                         "quantity": f"{needed.normalize():f}",
                         "available": f"{available.normalize():f}",
                         "reason": reason,
-                        **{key: why[key] for key in ("message", "site_name") if why.get(key)},
+                        **{
+                            key: why[key]
+                            for key in ("message", "site_name", "sites", "suggested_site_id")
+                            if why.get(key)
+                        },
                     }
                 )
                 if len(rows) >= limit:
@@ -1861,6 +2020,20 @@ def _sold_units(
             if sold + not_sent == quantity * was:
                 return quantity * was, int(was)
     return quantity * size, size
+
+
+def _still_ships_from(ships: ShipFrom, before: tuple[UUID, UUID] | None, match: ProductMapping):
+    """The site an edited line's stock came from, while it sells the same product and the site is in use."""
+    if before is None or before[0] != match.biz_e_source_output_id:
+        return None
+    return ships.site(before[1])
+
+
+def _take(stock: dict, site, needed: Decimal) -> None:
+    """Set ``needed`` units aside at ``site``, when it has them."""
+    place = site.id if site is not None else None
+    if stock.get(place, Decimal("0")) >= needed:
+        stock[place] -= needed
 
 
 def _needs_size(existing, size: int) -> bool:

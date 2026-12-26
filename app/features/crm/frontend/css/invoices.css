@@ -66,6 +66,8 @@
 #page-content .iv-confirm { gap: 14px; padding: 12px 0 20px; }
 #page-content .iv-confirm h3 { font-size: 18px; }
 #page-content .iv-confirm p { max-width: 36rem; font-size: 15px; line-height: 1.6; color: var(--ui-text, #172033); }
+#page-content .iv-sites { display: grid; gap: 14px; max-width: 36rem; }
+#page-content .iv-sites small { color: var(--ui-text-muted, #64748b); font-size: 14px; line-height: 1.5; }
 #page-content .iv-who { display: grid; gap: 4px; }
 #page-content .iv-who strong { font-size: 20px; line-height: 1.35; overflow-wrap: anywhere; }
 #page-content .iv-who span { color: var(--ui-text-muted, #64748b); font-size: 14px; overflow-wrap: anywhere; }

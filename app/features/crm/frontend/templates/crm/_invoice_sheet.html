@@ -51,6 +51,24 @@
                 {% endif %}
               </div>
             </template>
+            <template x-if="siteQuestions.length && readyToApprove">
+              <div class="iv-sites" role="group" aria-label="Which site does it ship from?" data-invoice-sites>
+                <strong>More than one site has this stock. Which does it ship from?</strong>
+                <template x-for="line in siteQuestions" :key="line.line_key">
+                  <label class="iv-field">
+                    <span x-text="line.units + ' × ' + line.description"></span>
+                    <template x-if="line.suggested_site_id">
+                      <select class="crm-form-input" x-model="shipFrom[line.line_key]" :disabled="saving">
+                        <template x-for="site in line.sites" :key="site.id">
+                          <option :value="site.id" :disabled="!site.enough" :selected="site.id === shipFrom[line.line_key]" x-text="siteLabel(site)"></option>
+                        </template>
+                      </select>
+                    </template>
+                    <template x-if="!line.suggested_site_id"><small x-text="splitNote(line)"></small></template>
+                  </label>
+                </template>
+              </div>
+            </template>
             <label class="iv-field iv-field--short" x-show="confirming === 'mark-paid'">
               <span>Paid on</span>
               <input class="crm-form-input" type="date" x-model="paidOn">

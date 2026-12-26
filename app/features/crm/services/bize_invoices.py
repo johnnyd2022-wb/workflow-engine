@@ -619,6 +619,7 @@ class BizeInvoiceService:
         # the invoice across go-live, so it matches every line.
         redated = "invoice_date" in data and invoice.date != original_date
         rematch: frozenset[str] = frozenset()
+        shipped: dict[str, tuple[UUID, UUID]] = {}  # where each changed line's stock came from
         if approved and invoice.issuer_gst_registered is None:
             # Approved before the registration was kept on the invoice: fix it now, from what the
             # invoice charged, so this edit and every later print read the same registration.
@@ -646,6 +647,8 @@ class BizeInvoiceService:
                 with _returns_conflict():
                     for key in sorted(changed):
                         existing = traceability._line_allocations(org_id, invoice.xero_invoice_id, key)
+                        if (before_edit := traceability._shipped_from(org_id, existing)) is not None:
+                            shipped[key] = before_edit
                         require_held(existing, held)
                         traceability._reverse_allocations(existing, invoice=invoice)
             self._write_lines(invoice, lines)
@@ -655,7 +658,7 @@ class BizeInvoiceService:
         if approved and (redated or rematch):
             with _returns_conflict():
                 summary = SalesTraceabilityService(self.db)._reconcile_invoice(
-                    org_id, invoice, only=None if redated else rematch
+                    org_id, invoice, only=None if redated else rematch, shipped=shipped
                 )
         if approved:
             SaleOverlapService(self.db).settle(org_id)  # it may match a Xero sale now, or no longer
@@ -753,16 +756,25 @@ class BizeInvoiceService:
         self.db.commit()
 
     def approve(
-        self, org_id: UUID, invoice_id: UUID, actor_id: UUID | None, *, shown: Any = None, commit: bool = True
+        self,
+        org_id: UUID,
+        invoice_id: UUID,
+        actor_id: UUID | None,
+        *,
+        shown: Any = None,
+        ship_from: Any = None,
+        commit: bool = True,
     ) -> tuple[XeroInvoice, dict]:
         """Number the draft, fix its totals and take its stock, in one transaction (stored as AUTHORISED,
         the status every Sales report counts). ``shown`` is what the person was looking at when they said
-        yes (``shown.py``); if any of it has changed, nothing happens."""
+        yes (``shown.py``); if any of it has changed, nothing happens. ``ship_from`` is ``{line key: site id}``,
+        their answers to ``sites_to_choose``; a line left out waits on Batch matching if it still has to ask."""
         from app.features.crm.services.mapping_rules import products_off
         from app.features.crm.services.sale_overlaps import SaleOverlapService
         from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
         from app.features.crm.services.shown import require_as_shown
 
+        chosen = _chosen_sites(ship_from)
         with start_span("crm.bize_invoice.approve", attributes={"org_id": str(org_id)}):
             # Look first without locking, so another org's id or a Xero invoice answers 404/409
             # without waiting on this org's sync.
@@ -821,7 +833,7 @@ class BizeInvoiceService:
             )
             self.db.flush()
             SaleOverlapService(self.db).settle(org_id)  # Xero may already have this sale
-            summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice)
+            summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice, chosen=chosen)
             self._emit(invoice, "crm_invoice.approved", actor_id, matching=summary)
             if commit:
                 self.db.commit()
@@ -1077,6 +1089,15 @@ def clear_logo(db: Session, org_id: UUID) -> SalesInvoiceSettings | None:
         settings.updated_at = utc_now()
     db.commit()
     return settings
+
+
+def _chosen_sites(value: Any) -> dict[str, UUID]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise InvoiceError("ship_from must give a site for each line")
+    chosen = {str(key): _uuid(site_id, "ship_from") for key, site_id in value.items()}
+    return {key: site_id for key, site_id in chosen.items() if site_id is not None}
 
 
 def serialise_settings(settings: SalesInvoiceSettings | None) -> dict:

@@ -349,7 +349,7 @@
     <section class="ss-section" id="ship-from" aria-labelledby="ss-ship-title" x-data="crmChannelSites()" @xero-synced.window="afterSync()" :aria-busy="loading ? 'true' : 'false'">
       <div class="ss-intro">
         <h2 id="ss-ship-title">Where sales ship from</h2>
-        <p>Sales take stock from your main site. If you use tracking categories in Xero, link an option to the site those sales leave from.</p>
+        <p>When only one site has a product, sales take it from there. When several do, biz-e asks you which. If you use tracking categories in Xero, link an option to a site and its sales ship from there without asking.</p>
       </div>
       <div class="ss-body">
         <form class="ss-form" @submit.prevent="save()" hx-boost="false" x-show="channels.length" x-cloak>
@@ -358,9 +358,9 @@
             <label class="ss-field">
               <span x-text="channel.category + ': ' + channel.option"></span>
               <select x-model="channel.choice"{% if not can_change_mode %} disabled{% endif %}>
-                <option value="" x-text="mainSite"></option>
+                <option value="">Ask when several sites have stock</option>
                 <template x-for="site in choices(channel)" :key="site.id">
-                  <option :value="site.id" :selected="site.id === channel.choice" x-text="site.name + (site.is_active ? '' : ' (not in use)')"></option>
+                  <option :value="site.id" :selected="site.id === channel.choice" x-text="siteName(site)"></option>
                 </template>
               </select>
             </label>

@@ -30,6 +30,7 @@ from app.features.crm.routes.crm_payloads import (
     AssignMatchingLineInput,
     BulkMappingsInput,
     ChannelSitesInput,
+    ConfirmSitesInput,
     ContactImportInput,
     ContactSyncInput,
     ContactSyncSettingsInput,
@@ -735,6 +736,9 @@ def _bize_invoice_body(invoice) -> dict:
             **_serialise_invoice(invoice, with_line_items=True, db=session),
             "contact_name": name,
             "products_off": products_off(session, invoice),
+            "sites_to_choose": _traceability().sites_to_choose(invoice.org_id, invoice)
+            if invoice.status == "DRAFT"
+            else [],
         }
     }
 
@@ -820,12 +824,15 @@ def approve_invoice(invoice_id: str):
     invoice_uuid = _invoice_uuid(invoice_id)
     if invoice_uuid is None:
         return jsonify({"error": "Invoice not found"}), 404
-    # The body is optional: {"shown": {...}}, what the person agreed to (services/shown.py).
-    shown = read_json(ServicePayload).model_dump().get("shown") if request.get_data() else None
+    # The body is optional: {"shown": {...}}, what the person agreed to (services/shown.py), and
+    # {"ship_from": {line key: site id}}, the site each line in the draft's sites_to_choose leaves from.
+    data = read_json(ServicePayload).model_dump() if request.get_data() else {}
     org_id = UUID(g.org_id)
 
     def action(svc):
-        invoice, summary = svc.approve(org_id, invoice_uuid, _actor(), shown=shown)
+        invoice, summary = svc.approve(
+            org_id, invoice_uuid, _actor(), shown=data.get("shown"), ship_from=data.get("ship_from")
+        )
         return {**_bize_invoice_body(invoice), "matching": summary}
 
     return _bize_invoice_call(action)
@@ -1934,6 +1941,40 @@ def answer_credited_sale():
         "credited_sale_answered",
         "sale_line",
         metadata={"invoice_id": data.invoice_id, "line_key": data.line_key, "went_out": data.went_out},
+    )
+    return jsonify({"summary": summary}), 200
+
+
+# Takes stock from the site named, so it needs what choosing a batch does.
+@api_bp.route("/api/crm/matching/sites", methods=["POST"])
+@requires_auth
+@requires_permission("inventory.adjust")
+def confirm_matching_sites():
+    """Say which site each waiting line of a sale ships from, when more than one has stock, and take it."""
+    from app.core.utils.log_action import log_action
+    from app.features.crm.services import bize_invoices
+    from app.features.crm.services.sales_traceability_service import ReturnedSaleLineError, SaleLinesChangedError
+    from app.features.xero_sync.services.org_lock import take_org_transaction_lock
+
+    data = read_json(ConfirmSitesInput)
+    chosen = {line.line_key: line.site_id for line in data.lines}
+    # Under the org's sync lock, as choosing a batch is: a sync can't match the sale meanwhile.
+    if not take_org_transaction_lock(db_session(), UUID(g.org_id), bize_invoices.SYNC_LOCK_WAIT_MS):
+        db_session.rollback()
+        return jsonify({"error": "A sync is running, try again in a moment"}), 409
+    try:
+        summary = _traceability().confirm_sites(UUID(g.org_id), data.invoice_id, chosen)
+        db_session.commit()
+    except (ReturnedSaleLineError, SaleLinesChangedError) as e:
+        db_session.rollback()
+        return jsonify({"error": str(e)}), 409
+    except ValueError as e:
+        db_session.rollback()
+        return jsonify({"error": str(e)}), 400
+    log_action(
+        "sale_sites_confirmed",
+        "sale",
+        metadata={"invoice_id": data.invoice_id, "sites": {key: str(site) for key, site in chosen.items()}},
     )
     return jsonify({"summary": summary}), 200
 

@@ -130,6 +130,12 @@ schemas:
             product_mapping_id: {type: string, format: uuid}
             name: {type: string}
             lines: {type: integer, description: "How many of the invoice's lines sell it."}
+      sites_to_choose:
+        type: array
+        description: >-
+          On a draft, the lines whose stock is held at more than one site, so approving asks which site each ships
+          from (send the answers as `ship_from`). Empty for a business with one site. Left out of invoice lists.
+        items: {$ref: "#/components/schemas/SiteQuestion"}
       line_items:
         type: array
         items:
@@ -168,6 +174,24 @@ schemas:
             gst: {type: boolean, description: "true adds 15% GST; false adds none. Left out, a kept line keeps its GST and a new line adds GST."}
             product_mapping_id: {type: [string, "null"], format: uuid, description: "The product whose stock the line takes; omit for a free-text line."}
             invoice_item_id: {type: string, format: uuid, description: "Pick the line from an invoice item: a new line takes the item's description, price, GST and product for what it leaves out; a kept line still naming its item keeps what it was saved with."}
+  SiteQuestion:
+    type: object
+    required: [line_key, description, units, sites, suggested_site_id]
+    properties:
+      line_key: {type: string}
+      description: {type: string}
+      units: {type: string, description: "Stock units the line takes."}
+      suggested_site_id: {type: [string, "null"], format: uuid, description: "A site with enough; null when only several together have it."}
+      sites:
+        type: array
+        items:
+          type: object
+          required: [id, name, available, enough]
+          properties:
+            id: {type: string, format: uuid}
+            name: {type: string}
+            available: {type: string}
+            enough: {type: boolean, description: "Has all the units the line needs."}
   MatchingSummary:
     type: object
     description: What stock matching did when the invoice was approved or edited (counts by outcome; empty for a draft).
@@ -897,6 +921,12 @@ operations:
                 type: array
                 description: "The `product_mapping_id` of each entry in the draft's `products_off`, in that order."
                 items: {type: string, format: uuid}
+          ship_from:
+            type: object
+            description: >-
+              The site each line ships from, by `line_key` (see the draft's `sites_to_choose`). A line left out that
+              still has to ask takes no stock yet: it waits on Batch matching.
+            additionalProperties: {type: string, format: uuid}
     errors: [400, 404, 409]
     response:
       description: The approved invoice, and what stock matching did.
@@ -1256,6 +1286,20 @@ operations:
     summary: Get churn risk
   crm_crm_api_confirm_matching_line:
     summary: Confirm matching line
+  crm_crm_api_confirm_matching_sites:
+    summary: Say which site a waiting sale ships from
+    description: >-
+      A sale whose product is in stock at more than one site waits on Batch matching (reason `choose_site`) until
+      somebody says which site it ships from. This takes each line's stock from the site given, for all the lines or
+      none of them. Moves stock, so it also needs `inventory.adjust`.
+    errors: [400, 409]
+    response:
+      description: What stock matching did with the lines.
+      schema:
+        type: object
+        required: [summary]
+        properties:
+          summary: {$ref: "#/components/schemas/MatchingSummary"}
   crm_crm_api_create_mapping:
     summary: Create mapping
   crm_crm_api_create_mappings_bulk:
