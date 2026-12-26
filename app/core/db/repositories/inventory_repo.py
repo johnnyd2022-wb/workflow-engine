@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 from uuid import UUID, uuid4
 
-from sqlalchemy import Integer, and_, exists, func, or_, text, true
+from sqlalchemy import Numeric, and_, case, exists, func, or_, text, true
 from sqlalchemy.orm import Session
 
 from app.core.backend.event_writer import EventWriter
@@ -559,7 +559,10 @@ class InventoryRepository:
                 "reason": InventoryQuantityWriteReason.SALES_FIFO_CONSUMPTION.value,
             },
         ):
-            batch_number_sort = func.coalesce(InventoryItem.extra_data["batch_number"].astext.cast(Integer), 2**31 - 1)
+            # Only whole numbers are read as numbers, of any length: one lot's "WB-26-041", or a date such as
+            # 20261226001, must not stop every sale from matching. The rest follow, oldest first.
+            batch_number = InventoryItem.extra_data["batch_number"].astext
+            batch_number_sort = case((batch_number.op("~")(r"^-?[0-9]+$"), batch_number.cast(Numeric)))
             items = (
                 self.db.query(InventoryItem)
                 .filter(
@@ -573,7 +576,7 @@ class InventoryRepository:
                     InventoryItem.id.not_in(held_lot_ids_subquery(org_id)),
                 )
                 .order_by(
-                    batch_number_sort.asc(),
+                    batch_number_sort.asc().nulls_last(),
                     InventoryItem.purchase_date.asc().nulls_last(),
                     InventoryItem.created_at.asc(),
                 )
