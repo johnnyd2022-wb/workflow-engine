@@ -1,6 +1,8 @@
 (function() {
   'use strict';
 
+  const { keepSavedRow } = window.ProcessModalUtils;
+
   function createInputActions({
     buildNewMaterialExecutionTypeField,
     collapseAllInputs,
@@ -19,12 +21,14 @@
     toggleInputExpand,
     unitGroups
   }) {
+  let inputsAdded = 0; // rows are restored within the same millisecond, so the time alone isn't unique
+
   // Add guided input (startCollapsed: when true, input row starts collapsed; preSelectedItem: when set, item is pre-selected; loadInputData: when set, populate and return container without appending)
   async function addGuidedInput(type, startCollapsed, preSelectedItem, loadInputData) {
     // Collapse all existing inputs before adding a new one
     collapseAllInputs();
 
-    const inputId = `guided-input-${Date.now()}`;
+    const inputId = `guided-input-${Date.now()}-${++inputsAdded}`;
     const inputContainer = document.createElement('div');
     inputContainer.id = inputId;
     inputContainer.dataset.inputType = type; // inventory | new | previous_output — for DB and collectCurrentInputs
@@ -130,6 +134,11 @@
         const displayName = preSelectedItem.displayName || ('Step ' + (preSelectedItem.step_number || '') + ': ' + preSelectedItem.name);
         selectedPreviousOutputs.add(displayName);
         inputContainer.dataset.previousOutputDisplayName = displayName;
+        if (preSelectedItem.source_output_id) inputContainer.dataset.sourceOutputId = preSelectedItem.source_output_id;
+        if (preSelectedItem.expected_inventory_type) {
+          inputContainer.dataset.expectedInventoryType = preSelectedItem.expected_inventory_type;
+        }
+        keepSavedRow(inputContainer, preSelectedItem.saved);
         nameDisplay.textContent = preSelectedItem.name;
         nameDisplay.style.display = 'inline';
         titleSpan.style.display = 'none';
@@ -317,7 +326,8 @@
                           (allCategorizedItems.work_in_progress?.length || 0) +
                           (allCategorizedItems.final_product?.length || 0);
 
-        if (totalItems === 0) {
+        // A row being restored brings its own name, quantity and unit, so it is shown even with no stock.
+        if (totalItems === 0 && !loadInputData) {
           // Show a message if no inventory items are available
           const messageDiv = document.createElement('div');
           messageDiv.style.cssText = 'padding: 12px; background: var(--bg-secondary, #f9fafb); border-radius: var(--radius-md); color: var(--text-secondary); font-size: 13px;';

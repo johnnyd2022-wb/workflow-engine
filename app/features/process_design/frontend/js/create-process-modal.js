@@ -287,6 +287,15 @@
               continue;
             }
           }
+          if (inp.inputType === 'previous_output' && inp.name) {
+            // Restored from the draft alone: the earlier steps may not have loaded yet.
+            await window.addGuidedInput('previous_output', true, {
+              ...inp,
+              displayName: inp.previousOutputDisplayName || inp.name
+            });
+            if (!isCurrent()) return;
+            continue;
+          }
           const apiShape = {
             name: inp.name,
             quantity: inp.quantity,
