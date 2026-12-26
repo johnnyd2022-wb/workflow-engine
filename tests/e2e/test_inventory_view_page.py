@@ -1,8 +1,10 @@
 """The Inventory page (/core/inventory/view): the stock table loads on every visit, filters
 narrow it, and a line opens in the side panel with its details, history and edit form."""
 
+import os
 import re
 from datetime import date, timedelta
+from pathlib import Path
 from uuid import UUID
 
 import pytest
@@ -200,4 +202,46 @@ def test_the_table_becomes_a_list_on_a_phone_without_sideways_scrolling(stocked_
     panel.evaluate("el => Promise.all(el.getAnimations().map(a => a.finished))")
     box = panel.bounding_box()
     assert box["x"] == 0 and round(box["width"]) == 390
+    assert_clean_page(page)
+
+
+@pytest.mark.parametrize("width,height", [(1440, 900), (1280, 800), (390, 844)])
+def test_the_edit_sheet_follows_the_dark_theme(stocked_page, width, height):
+    """[REGRESSION] The sheet hangs off <body>, outside the element that carries the dark palette, so it was a
+    white panel on a dark page. Set EDIT_SHEET_SHOTS to a directory for screenshots of both themes."""
+    page = stocked_page
+    page.set_viewport_size({"width": width, "height": height})
+    page.goto("/core/inventory/view")
+    # Relative luminance behind each part of the sheet, and the contrast of its text against that.
+    measure = """nodes => {
+      const parse = c => c.match(/[\\d.]+/g).map(Number);
+      const light = c => { const [r, g, b] = c.map(v => (v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+      return nodes.map(node => {
+        let behind = node;
+        while (behind.parentElement && parse(getComputedStyle(behind).backgroundColor)[3] === 0) behind = behind.parentElement;
+        const back = light(parse(getComputedStyle(behind).backgroundColor).slice(0, 3));
+        const text = light(parse(getComputedStyle(node).color).slice(0, 3));
+        return { name: node.id || node.className, back, ratio: (Math.max(back, text) + 0.05) / (Math.min(back, text) + 0.05) };
+      });
+    }"""
+    for theme in ("light", "dark"):
+        page.evaluate("theme => localStorage.setItem('spa-theme', theme)", theme)
+        page.goto("/core/inventory/view")
+        _rows(page).filter(has_text="Dry Gin").click()
+        page.locator(".inv-drawer .inv-adj-btn").click()
+        sheet = page.get_by_role("dialog", name="Edit item")
+        sheet.locator("#inv-e-qty").fill("")
+        sheet.get_by_role("button", name="Save changes").click()
+        expect(sheet.get_by_role("alert")).to_have_text("A valid quantity is required.")
+        page.wait_for_timeout(400)  # the sheet slides in
+        if shots := os.environ.get("EDIT_SHEET_SHOTS"):
+            page.screenshot(path=str(Path(shots) / f"edit-{width}-{theme}.png"))
+        parts = page.locator(
+            ".inv-edit-title, .inv-edit-label, .inv-edit-input, .inv-edit-msg, .inv-edit-cancel, .inv-edit-save"
+        ).evaluate_all(measure)
+        assert len(parts) > 15
+        surfaces = [part for part in parts if "save" not in part["name"]]
+        assert [part for part in surfaces if (part["back"] < 0.2) is not (theme == "dark")] == []
+        assert theme == "light" or [part for part in parts if part["ratio"] < 4.5] == []
     assert_clean_page(page)

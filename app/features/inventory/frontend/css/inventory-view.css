@@ -441,6 +441,20 @@ body.inv-edit-open .inv-edit-backdrop { opacity: 1; pointer-events: auto; }
 }
 body.inv-edit-open .inv-edit-panel { transform: translateY(0); }
 
+/* The sheet hangs off <body>, outside the #page-content that carries the dark palette. */
+html[data-spa-theme="dark"] .inv-edit-panel {
+  --bg-card: #17232f;
+  --bg-hover: rgb(255 255 255 / 5%);
+  --border-default: #2c3d4b;
+  --border-light: #2c3d4b;
+  --text-primary: #ffffff;
+  --text-secondary: #d6dee6;
+  --ui-border: #2c3d4b;
+  color-scheme: dark;
+}
+html[data-spa-theme="dark"] .inv-edit-msg { color: #f87171; }
+html[data-spa-theme="dark"] body:has(.inv-view-page) .inv-edit-save { color: #042f2e; }
+
 /* Desktop: align panel left edge with page-content, whatever width the sidebar is */
 @media (min-width: 768px) {
   .inv-edit-panel { left: var(--sidebar-w, 260px); }
