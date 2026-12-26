@@ -46,6 +46,7 @@ class ExciseSettingsInput(JsonInput):
 
 class ExciseLodgementInput(JsonInput):
     period_start: date
+    period_end: OptionalDate = None  # what the person saw, so a changed frequency is asked about again
     lodged_on: OptionalDate = None
     entry_reference: CleanText | None = Field(default=None, max_length=100)
     cca: UUID | None = None

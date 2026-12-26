@@ -119,6 +119,8 @@
     if (state.period !== start) return;
     state.draft = data.draft;
     if (data.draft.cca) state.cca = data.draft.cca.id;
+    // Another CCA's entry can start on a different day, when they last lodged at different times.
+    if (data.draft.period_start !== start) { state.period = data.draft.period_start; renderPeriods(); }
     renderCcas(data.draft);
     renderDraft(data.draft);
   }
@@ -606,7 +608,8 @@
     var wrap = el('p', { className: 'customs-links' });
     wrap.append(el('a', { href: TSW_LOGIN, target: '_blank', rel: 'noopener', 'data-tsw-link': '', text: 'Open Trade Single Window ↗' }));
     box.append(wrap);
-    if (state.frequency === 'monthly') {
+    // The estimate is one month's: a longer entry has none to compare with.
+    if (d.period_start.slice(0, 7) === d.period_end.slice(0, 7)) {
       wrap.append(document.createTextNode(' · '), el('a', {
         href: '/crm/excise?month=' + d.period_start.slice(0, 7),
         'aria-describedby': 'excise-estimate-why',
@@ -637,7 +640,7 @@
     form.addEventListener('submit', async function (e) {
       e.preventDefault(); fail(''); btn.disabled = true;
       try {
-        var body = { period_start: d.period_start, lodged_on: on.value, entry_reference: ref.value };
+        var body = { period_start: d.period_start, period_end: d.period_end, lodged_on: on.value, entry_reference: ref.value };
         if (d.cca) body.cca = d.cca.id;
         var res = await api('POST', '/api/compliant/nz-alcohol/excise/lodge', body);
         state.draft = res.draft; await loadPeriods(); renderCcas(res.draft); renderDraft(res.draft); loadPosition();

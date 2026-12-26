@@ -127,7 +127,8 @@ operations:
     summary: Excise periods, current and last eleven
     description: >-
       The current excise period and the last eleven, newest first, each with whether it is open, lodged or
-      not yet lodged, its due date and, once lodged, its total. With several licences, pass `cca` to see one
+      not yet lodged, its due date and, once lodged, its total. A lodged entry keeps the dates it was
+      lodged for when the business changes how often it lodges, and the days it left are listed as not lodged. With several licences, pass `cca` to see one
       licence's periods.
     parameters:
       - name: cca
