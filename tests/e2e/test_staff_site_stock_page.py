@@ -81,14 +81,20 @@ def test_the_page_is_their_site_and_nothing_they_cannot_open(limited, sales_page
     expect(page.locator("#inv-filter-process")).to_be_hidden()
     page.wait_for_load_state("networkidle")
     links = page.eval_on_selector_all("a[href^='/']", "els => els.map(e => e.getAttribute('href'))")
-    assert set(links) <= {"/core", "/core/inventory/view", "/core/inventory/add/manual", "/core/settings"}, links
+    assert set(links) <= {
+        "/core",
+        "/core/inventory/view",
+        "/core/inventory/add/manual",
+        "/core/site-transfers",
+        "/core/settings",
+    }, links
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     _shot(page, f"list-{size}")
     page.locator(ROWS).first.click()
     drawer = page.locator(".inv-drawer")
     expect(drawer).to_contain_text("Orris")
     expect(drawer.get_by_text("Audit history")).to_have_count(0)
-    expect(drawer.locator(".inv-drawer__foot button")).to_have_text(["Correct the count"])
+    expect(drawer.locator(".inv-drawer__foot button")).to_have_text(["Move…", "Correct the count"])
     page.wait_for_load_state("networkidle")
     page.wait_for_timeout(400)  # the drawer slides in
     _shot(page, f"drawer-{size}")

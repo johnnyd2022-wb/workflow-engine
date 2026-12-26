@@ -87,11 +87,30 @@ before the site and lot locks, so a role change and a write take turns (`tests/t
 | `core.adjust_inventory_item_quantity` | The quantity of a lot whose stored site is theirs. Any other lot is the 404 an unknown one gets. |
 
 Editing the rest of a lot, deleting, moving, holding, CSV and barcode scanning, disposals and FIFO consumption stay
-blocked. Transfers, production and stocktakes are the next steps.
+blocked. Production and stocktakes are the next steps.
+
+## Fourth step built: moving stock between sites
+
+They send only from their own sites, to any active site, and receive only at their own sites. The checks are in
+`app/features/site_transfers/service.py` (`scope`), once before the module looks at the lot and again under the
+organisation's lock (`tests/test_staff_site_transfers.py`).
+
+| Endpoint | What it does |
+| --- | --- |
+| `site_transfers.page`, `site_transfers.list_transfers` | Deliveries that start or end at one of their sites. |
+| `site_transfers.detail`, `site_transfers.docket` | One of those. Any other is the 404 an unknown id gets. |
+| `site_transfers.options` | Their own lots and areas to send from, and the name of every active site to send to. |
+| `site_transfers.dispatch` | A lot at their site. Any other lot is the 404 an unknown one gets. They can't choose an area inside a site that isn't theirs. |
+| `site_transfers.receive` | A delivery to their site, with damage and loss. From the sending end it is refused. More than was sent comes off the sending site's books, so it needs both sites. |
+
+From one end they see the other site's name, the lot, and the delivery's quantities, carrier, reference and date.
+They don't see the other end's lot id, area, address, reason for a loss, or the licence and approval details.
+With the NZ alcohol module on, sending needs `compliance.manage`, which only administrators hold, so they can
+receive but not send.
 
 ## Next activation audit
 
-The Inventory list, adding a delivery and correcting a count are done as above. All of the following remain blocked for selected staff until their reviewed integration.
+The Inventory list, adding a delivery, correcting a count and moving stock between sites are done as above. All of the following remain blocked for selected staff until their reviewed integration.
 Every server mutation must authorize trusted persisted subjects, rather than client tags.
 An explicit selected/default site may narrow scope, never broaden it; an ungranted default
 or unknown/null historical site fails closed. Customer ownership and staff sites intersect.
@@ -102,7 +121,7 @@ or unknown/null historical site fails closed. Customer ownership and staff sites
 | Barcode/CSV | `inventory_upload_routes.py`: barcode matches and CSV preview/commit only resolve authorized sites/lots; no preview or error leaking remote matches. |
 | Production | `ExecutionRepo`, core completion hook: Step → Execution → Order → Org/Site → sorted Inventory. Persisted execution site, all actual/reconciliation inputs and inherited outputs require grants. No partial debit before preflight. |
 | Locations and legacy moves | `stock_locations.py`: site grants checked against persisted location and every source/destination lot, preserving existing physical/owner guards. |
-| Transfers | `features/site_transfers`: source **and destination** grants required for dispatch, receipt, loss, options, list, detail, docket and snapshot projections. Remote execution/stock history must not leak in lineage. Destination-only receiving requires a separate deliberately limited projection later. |
+| Moves within a site | `stock_locations.move_stock`: a move between areas of one site can take stock out of the licensed area. Still blocked, `site_transfers.dispatch` refuses a transfer that starts and ends at one site, and the Move form leaves those choices out. |
 | Evidence and lineage | `core/backend/evidence`, workflow traces and reconciliation: authorize parent execution before file bytes, children, embedded JSON or historic graph traversal. Filtering only the current lot site is insufficient. |
 | Stocktakes and wastage | `stocktake.py`, wastage routes: scope every counted/resolved/debited lot before writes. Existing org-wide stocktake headers cannot be presumed single-site; unproved headers remain blocked. |
 | Planning | `features/planning`: batches/board/start plus material snapshots and dependent executions. Current demand headers are org-wide; narrowing batch rows alone does not secure their aggregates or cancellations. |

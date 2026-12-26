@@ -6,6 +6,7 @@ from uuid import UUID
 
 import qrcode
 from flask import Blueprint, g, jsonify, render_template, request, url_for
+from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 
 from app.core.db import db_session
@@ -17,6 +18,7 @@ from app.core.db.models.stock_location import StockLocation
 from app.core.db.site_entitlement import sites_on
 from app.core.security.access_policy import has_permission
 from app.core.security.permissions import requires_auth
+from app.core.security.staff_site_scope import selected_scope
 from app.features.site_transfers import service
 from app.utils.request_validation import InvalidInputError, read_service_json
 
@@ -67,7 +69,8 @@ def invalid(error):
     db_session.rollback()
     if isinstance(error, InvalidInputError):
         return error.response()
-    return jsonify({"error": str(error)}), 400
+    status = {service.NotFoundError: 404, service.OtherEndError: 403}.get(type(error), 400)
+    return jsonify({"error": str(error)}), status
 
 
 @site_transfers_bp.errorhandler(IntegrityError)
@@ -85,25 +88,33 @@ def page():
 @site_transfers_bp.route("/api/core/site-transfers", methods=["GET"])
 @requires_auth
 def list_transfers():
-    rows = (
-        db_session.query(SiteStockTransfer)
-        .filter(SiteStockTransfer.org_id == _org())
-        .order_by(SiteStockTransfer.created_at.desc(), SiteStockTransfer.id)
-        .limit(200)
-        .all()
-    )
+    scope = selected_scope()
+    query = db_session.query(SiteStockTransfer).filter(SiteStockTransfer.org_id == _org())
+    if scope is not None:
+        query = query.filter(
+            or_(
+                SiteStockTransfer.source_site_id.in_(scope.site_ids),
+                SiteStockTransfer.destination_site_id.in_(scope.site_ids),
+            )
+        )
+    rows = query.order_by(SiteStockTransfer.created_at.desc(), SiteStockTransfer.id).limit(200).all()
     org = db_session.query(Organisation).filter(Organisation.id == _org()).one()
     return jsonify(
         {
             "operations_available": sites_on(db_session, org.id, org.multiple_sites_enabled),
-            "transfers": [service.serialise_transfer(row) for row in rows],
+            "transfers": [service.serialise_for(row, scope) for row in rows],
         }
     )
+
+
+def _own(model, scope):
+    return () if scope is None else (model.site_id.in_(scope.site_ids),)
 
 
 @site_transfers_bp.route("/api/core/site-transfers/options", methods=["GET"])
 @requires_auth
 def options():
+    scope = selected_scope()
     requirements = _requirements()
     permission = requirements.get("authority_permission")
     requirements["can_authorise"] = not requirements.get("blocked") and (
@@ -115,13 +126,13 @@ def options():
     sites = db_session.query(Site).filter(Site.org_id == _org(), Site.is_active.is_(True)).order_by(Site.name).all()
     locations = (
         db_session.query(StockLocation)
-        .filter(StockLocation.org_id == _org(), StockLocation.is_active.is_(True))
+        .filter(StockLocation.org_id == _org(), StockLocation.is_active.is_(True), *_own(StockLocation, scope))
         .order_by(StockLocation.name)
         .all()
     )
     stock = (
         db_session.query(InventoryItem)
-        .filter(InventoryItem.org_id == _org(), InventoryItem.quantity > 0)
+        .filter(InventoryItem.org_id == _org(), InventoryItem.quantity > 0, *_own(InventoryItem, scope))
         .order_by(InventoryItem.name, InventoryItem.id)
         .limit(1000)
         .all()
@@ -129,6 +140,8 @@ def options():
     return jsonify(
         {
             "requirements": requirements,
+            # Any site can be sent to, so every active one is named, even to someone limited to some.
+            "limited_to_sites": scope is not None,
             "sites": [{"id": str(row.id), "name": row.name} for row in sites],
             "locations": [{"id": str(row.id), "site_id": str(row.site_id), "name": row.name} for row in locations],
             "stock": [
@@ -141,7 +154,9 @@ def options():
                     "unit": row.unit,
                     "batch": row.supplier_batch_number,
                     "barcode": row.barcode or (row.extra_data or {}).get("original_barcode"),
-                    "contract_customer_id": str(row.contract_customer_id) if row.contract_customer_id else None,
+                    "contract_customer_id": str(row.contract_customer_id)
+                    if row.contract_customer_id and scope is None
+                    else None,
                 }
                 for row in stock
                 if "contract_customer_id" not in (row.extra_data or {})
@@ -162,17 +177,19 @@ def dispatch():
         read_service_json(),
         _policy,
         _prepare,
+        scope=selected_scope(),
     )
     db_session.commit()
     return jsonify(
-        {"transfer": service.serialise_transfer(transfer), "idempotent_replay": replay}
+        {"transfer": service.serialise_for(transfer, selected_scope()), "idempotent_replay": replay}
     ), 200 if replay else 201
 
 
 @site_transfers_bp.route("/api/core/site-transfers/<transfer_id>", methods=["GET"])
 @requires_auth
 def detail(transfer_id):
-    transfer = service.get_transfer(db_session, _org(), transfer_id)
+    scope = selected_scope()
+    transfer = service.visible_transfer(db_session, _org(), transfer_id, scope)
     if transfer is None:
         return jsonify({"error": "Transfer not found"}), 404
     receipts = (
@@ -191,18 +208,19 @@ def detail(transfer_id):
         if receipts
         else {}
     )
+    receives = scope is None or scope.permits(transfer.destination_site_id)
     return jsonify(
         {
-            "transfer": service.serialise_transfer(transfer),
+            "transfer": service.serialise_for(transfer, scope),
             "receipts": [
                 {
                     "id": str(row.id),
                     "quantity": str(row.quantity),
                     "damaged_quantity": str(row.damaged_quantity),
                     "short_quantity": str(row.short_quantity),
-                    "loss_reason": row.loss_reason,
+                    "loss_reason": row.loss_reason if receives else None,
                     "occurred_on": row.occurred_on.isoformat(),
-                    "stock_item_id": str(fragments[row.id].id) if row.id in fragments else None,
+                    "stock_item_id": str(fragments[row.id].id) if receives and row.id in fragments else None,
                 }
                 for row in receipts
             ],
@@ -213,15 +231,16 @@ def detail(transfer_id):
 @site_transfers_bp.route("/api/core/site-transfers/<transfer_id>/receipts", methods=["POST"])
 @requires_auth
 def receive(transfer_id):
-    if service.get_transfer(db_session, _org(), transfer_id) is None:
+    scope = selected_scope()
+    if service.visible_transfer(db_session, _org(), transfer_id, scope) is None:
         return jsonify({"error": "Transfer not found"}), 404
     data = read_service_json()
     facts = (db_session, _org(), g.current_user.id, transfer_id, request.headers.get("Idempotency-Key"), data, _policy)
     if isinstance(data, dict) and "confirm_extra" in data:
         _authority()  # the extra is dispatched as well as received
-        receipt, replay = service.receive_with_extra(*facts, _prepare)
+        receipt, replay = service.receive_with_extra(*facts, _prepare, scope=scope)
     else:
-        receipt, replay = service.receive(*facts)
+        receipt, replay = service.receive(*facts, scope=scope)
     db_session.commit()
     return jsonify({"receipt_id": str(receipt.id), "idempotent_replay": replay}), 200 if replay else 201
 
@@ -238,7 +257,8 @@ def _docket_code(transfer):
 @site_transfers_bp.route("/core/site-transfers/<transfer_id>/docket", methods=["GET"])
 @requires_auth
 def docket(transfer_id):
-    transfer = service.get_transfer(db_session, _org(), transfer_id)
+    scope = selected_scope()
+    transfer = service.visible_transfer(db_session, _org(), transfer_id, scope)
     if transfer is None:
         return jsonify({"error": "Transfer not found"}), 404
     # Project bounded, generic evidence fields; never render the raw policy payload.
@@ -273,6 +293,10 @@ def docket(transfer_id):
         "site_transfers/docket.html",
         transfer=transfer,
         state=service.serialise_transfer(transfer),
-        evidence=evidence,
+        # Licences and approvals name both ends, and an address is more than the other site's name.
+        evidence=evidence if scope is None else [],
+        limited=scope is not None,
+        show_source_address=scope is None or scope.permits(transfer.source_site_id),
+        show_destination_address=scope is None or scope.permits(transfer.destination_site_id),
         code=_docket_code(transfer),
     )
