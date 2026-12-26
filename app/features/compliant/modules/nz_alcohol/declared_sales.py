@@ -114,6 +114,8 @@ class DeclaredSales:
             else {}
         )
 
+        self._group_sales(lodgements)
+
     def _resolve_invoices(self, facts: list[dict], allocations) -> None:
         """Which invoice each declared sale is, by its id; else by its own sale record; else by a number only it has."""
         from app.features.crm.models.xero_invoice import XeroInvoice
@@ -184,36 +186,55 @@ class DeclaredSales:
         lot = self.lots.get(as_uuid(fact.get("item_id")))
         return lot[0] if lot else as_uuid(fact.get("output_id"))
 
-    def _declared(self, lodgement) -> dict[tuple, list[tuple[int, dict]]]:
-        """The entry's sales by (invoice, product), leaving out any that can't be compared."""
-        end = lodgement.period_end + timedelta(days=1)
-        groups, unclear = defaultdict(list), set()
-        for sign, fact in self.facts.get(lodgement.period_start.isoformat(), []):
-            invoice_id = self._by_fact.get(id(fact))
-            if invoice_id is None:
+    def _group_sales(self, lodgements):
+        """Compare a sale once across this licence's entries, even after repeated date changes."""
+        self.groups = defaultdict(lambda: defaultdict(list))
+        self.origins = {}
+        self.open_dates = set()
+        self.open_units = {}
+        entries = {e.period_start.isoformat(): e for e in lodgements}
+        unclear = set()
+        for start, facts in sorted(self.facts.items()):
+            if start not in entries:
                 continue
-            product = self._product(fact)
-            sold_on = self.invoices[invoice_id].date
-            if product is None or sold_on is None or not lodgement.period_start <= sold_on < end:
-                unclear.add(invoice_id)  # an invoice moved to another period belongs to that one now
-            groups[(invoice_id, product)].append((sign, fact))
-        return {key: facts for key, facts in groups.items() if key[0] not in unclear}
+            for sign, fact in facts:
+                invoice = self._by_fact.get(id(fact))
+                if invoice is None or (day := self.invoices[invoice].date) is None:
+                    continue
+                product = self._product(fact)
+                if product is None:
+                    unclear.add(invoice)
+                    continue
+                key = invoice, product
+                origin = self.origins.setdefault(key, entries[start])
+                destination = next((e for e in lodgements if e.period_start <= day <= e.period_end), None)
+                if destination is None:
+                    self.open_dates.add(day)
+                self.groups[(destination or origin).period_start][key].append((sign, fact))
+        for groups in self.groups.values():
+            for key in list(groups):
+                if key[0] in unclear:
+                    del groups[key]
 
-    def settle(self, lodgement, removals: list, late: list) -> tuple[list, dict, list[dict], set[int]]:
+    def settle(
+        self, lodgement, removals: list, late: list, open_sales: list
+    ) -> tuple[list, dict, list[dict], set[int]]:
         """``(late, already, credits, matched)`` for one lodged period, given every removal in it now.
 
         ``late`` with each sale the entry declared cut to the units it didn't; ``already`` the units it did, by the
         record of each one cut; ``credits`` the sales now smaller than declared; ``matched`` the ``id()`` of the
         carried adjustments counted here."""
-        late_records = {r.record for r in late}
+        groups = self.groups[lodgement.period_start]
+        moved = [r for r in open_sales if (r.invoice_id, r.item.source_output_id) in groups]
+        late_records = {r.record for r in late + moved}
         now = defaultdict(list)
-        for removal in removals:
+        for removal in removals + moved:
             if removal.kind == "sale" and removal.invoice_id:
                 now[(removal.invoice_id, removal.item.source_output_id)].append(removal)
         settled, matched, credits = {}, set(), []
         already = {}
         short = []
-        for key, facts in self._declared(lodgement).items():
+        for key, facts in groups.items():
             lots = {as_uuid(fact.get("item_id")) for _, fact in facts}
             declared, entered = defaultdict(lambda: _ZERO), defaultdict(lambda: _ZERO)
             for sign, fact in facts:
@@ -257,7 +278,7 @@ class DeclaredSales:
 
             def fewer(of, key=key, facts=facts, standing=standing):
                 units = sum(of.values(), _ZERO) - sum(standing.values(), _ZERO) - waiting.get(key, _ZERO)
-                return self._credits(lodgement, facts, of, standing, units)
+                return self._credits(self.origins[key], facts, of, standing, units)
 
             unused = {row["item_id"]: Decimal(row["quantity"]) for row in fewer(declared)}
             for row in fewer(entered):
@@ -276,8 +297,19 @@ class DeclaredSales:
                     listed.append(row)
                 self.cuts.append({"listings": listed, "available": unused.get(row["item_id"], _ZERO)})
 
+        # Open destinations bill their own increase at their own rate, outside late adjustments.
+        for r in moved:
+            key = r.invoice_id, r.item.source_output_id
+            if key in settled:
+                self.open_units[r.record] = _ZERO
         kept = [r for r in late if r.kind != "sale" or (r.invoice_id, r.item.source_output_id) not in settled]
-        return kept + [r for rows in settled.values() for r in rows], already, credits, matched
+        for rows in settled.values():
+            for r in rows:
+                if r.record in self.open_units:
+                    self.open_units[r.record] = r.quantity
+                else:
+                    kept.append(r)
+        return kept, already, credits, matched
 
     def _waiting(self, invoice_ids: list[str]) -> dict[tuple, Decimal]:
         """Units still sold but waiting for someone to choose their batch, by (invoice, product): not a smaller sale."""

@@ -327,3 +327,23 @@ def test_a_sale_left_out_and_then_edited_owes_only_what_was_added(books):
     late_removals.put_back(books.db, books.org.id, row.id, None)
     books.db.commit()
     assert sum(books.owed(JANUARY)) == Decimal(8)
+
+
+@pytest.mark.parametrize("closed", [False, True])
+@pytest.mark.parametrize("quantity", [6, 9, 4])
+def test_redated_sale_reconciles_once(books, closed, quantity):
+    books.lodge(DECEMBER)
+    original = copy.deepcopy(books.draft(DECEMBER)["lines"])
+    if closed:
+        books.lodge(JANUARY)
+    invoice = _xero_sale("AUTHORISED", quantity)
+    invoice.date = JANUARY
+    _sync(books.db, books.org.id, books.monkeypatch, invoice)
+    start = FEBRUARY if closed else JANUARY
+    draft = books.draft(start)
+    assert Decimal(draft["total_lal"]) == max(quantity - 6, 0) * Decimal("0.308")
+    assert books.credits(start) == ([2] if quantity == 4 else [])
+    assert books.draft(DECEMBER)["lines"] == original
+    books.lodge(start)
+    assert not books.owed(MARCH)
+    assert not books.credits(MARCH)
