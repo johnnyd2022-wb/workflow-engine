@@ -193,6 +193,7 @@ def stubbed(repo, monkeypatch, tmp_path_factory):
     """check() on the small repo, without uv or a real test suite."""
     tree, head, _ = repo
     temp = tmp_path_factory.mktemp("temp")
+    monkeypatch.setattr(premerge, "RUNS", temp)
     monkeypatch.setattr(premerge.tempfile, "tempdir", str(temp))
     monkeypatch.setattr(premerge, "REPO", tree)
     real = premerge.run
@@ -222,6 +223,8 @@ def test_a_tree_left_by_a_killed_run_is_swept_after_an_hour(stubbed):
     _, _, temp = stubbed
     for name, age in (("premerge-old", 7200), ("premerge-running", 60)):
         premerge.git("worktree", "add", "-q", "--detach", str(temp / name / "tree"), "HEAD")
+        (temp / name / "owner").write_text((temp / name / "tree/.git").read_text())
+        (temp / name).chmod(0o700)
         when = time.time() - age
         os.utime(temp / name, (when, when))
     premerge.sweep()
@@ -233,3 +236,30 @@ def test_every_consistency_test_exists():
     for target in premerge.CONSISTENCY:
         path, _, name = target.partition("::")
         assert f"def {name}" in (premerge.REPO / path).read_text()
+
+
+def test_sweep_leaves_unrelated_old_folders_alone(stubbed):
+    _, _, temp = stubbed
+    notes = temp / "premerge-notes"
+    notes.mkdir()
+    (notes / "notes.txt").write_text("keep me")
+    notes.chmod(0o700)
+    (notes / "owner").write_text("someone else")
+    os.utime(notes, (1, 1))
+    premerge.sweep()
+    assert (notes / "notes.txt").read_text() == "keep me"
+
+
+def test_sweep_skips_a_long_check_and_failed_git_removal(stubbed, monkeypatch):
+    with premerge._checkout("HEAD") as tree:
+        os.utime(tree.parent, (1, 1))
+        premerge.sweep()
+        assert tree.is_dir()
+        real = premerge.run
+        monkeypatch.setattr(premerge, "run", lambda *cmd, **kw: subprocess.CompletedProcess(cmd, 1))
+    assert tree.is_dir()
+    premerge.sweep()
+    assert tree.is_dir()
+    monkeypatch.setattr(premerge, "run", real)
+    premerge.sweep()
+    assert not tree.parent.exists()
