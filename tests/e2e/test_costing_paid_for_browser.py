@@ -9,6 +9,7 @@ from playwright.sync_api import expect
 
 from app.core.db.models.user import UserRole
 from tests.e2e.conftest import login_through_ui
+from tests.e2e.test_boosted_navigation import _boost
 from tests.e2e.test_costing_purchases_browser import _allocations, _org_with_purchases
 
 pytestmark = pytest.mark.e2e
@@ -163,3 +164,48 @@ def test_the_list_is_changed_on_costs_and_old_stock_reads_the_new_name(org_id, p
     payers.get_by_label("Who paid").select_option(label="Sam’s card")
     expect(payers.locator(".cost-payers__name")).to_have_text("Sam’s card")
     assert _payer(_stock(page, app_url)["Kawakawa leaf"]) == ["Sam’s card"]
+
+
+def _upload(page, name):
+    page.set_input_files(
+        "#csv-file-input",
+        {"name": "stock.csv", "mimeType": "text/csv", "buffer": f"Item Name,Quantity,Unit\n{name},5,kg\n".encode()},
+    )
+    page.locator("#csv-review-accept").click()
+
+
+def test_a_second_in_page_visit_to_the_csv_page_asks_who_paid_again(org_id, page, app_url):
+    """The page kept its first visit's field on window, so a second visit in the same tab showed no
+    "Paid for by" and quietly recorded the first visit's answer (wb E2E-BOOSTED-CSV-UPLOAD-RED)."""
+    page.goto(app_url + "/core/inventory/add/csv")
+    page.get_by_label("Paid for by").select_option(label="Owner personally")
+    _boost(page, "/core/settings")
+    expect(page.get_by_label("Paid for by")).to_have_count(0)
+    _boost(page, "/core/inventory/add/csv")
+
+    expect(page.get_by_label("Paid for by")).to_have_count(1)
+    expect(page.get_by_label("Paid for by")).to_have_value("")
+    _upload(page, "Bay leaf")
+    page.wait_for_url("**/core")
+    assert _payer(_stock(page, app_url)["Bay leaf"]) == [None]
+
+
+def test_a_save_left_unfinished_does_not_answer_for_the_next_visits_file(org_id, page, app_url):
+    page.goto(app_url + "/core/inventory/add/csv")
+    first_answer_lost = []
+
+    def lose_the_first_answer(route):
+        if first_answer_lost:
+            return route.continue_()
+        first_answer_lost.append(route.fetch().status)
+        return route.abort()
+
+    page.route("**/api/core/inventory/csv-commit", lose_the_first_answer)
+    _upload(page, "Bay leaf")
+    expect(page.get_by_role("button", name="Try again")).to_be_visible()
+    _boost(page, "/core/settings")
+    _boost(page, "/core/inventory/add/csv")
+    _upload(page, "Star anise")
+    page.wait_for_url("**/core")
+    assert first_answer_lost == [200]
+    assert set(_stock(page, app_url)) == {"Bay leaf", "Star anise"}
