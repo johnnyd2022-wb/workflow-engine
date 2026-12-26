@@ -81,7 +81,7 @@ Everyone who can sign in to a workspace gets the same findings, whatever their r
     "show": {          # sent in place of the whole entry to anyone without it
         "id": "sales-unmatched:no_stock",
         "title": "2 sales need a batch match",
-        "description": "Reason: no_stock. Someone with sales access can match or correct them.",
+        "description": "Short on stock. Someone with sales access can match or correct them.",
         "area": "Sales",
     },
 }

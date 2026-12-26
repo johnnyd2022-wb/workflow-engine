@@ -163,6 +163,8 @@ def test_sales_work_names_the_sale_only_with_sales_access(browser, app_url, fres
         shown = page.locator("[data-notifications-page]").inner_text()
         if role == UserRole.ADMIN:
             expect(_row(page, "Sale INV-0042 needs a batch match")).to_have_count(1)
+            sale = _row(page, "Sale INV-0042 needs a batch match")
+            expect(sale.locator(".nt-row__detail")).to_have_text("Unmapped item. Choose which product it sells.")
             task = _row(page, "Call Harbour Bottle Store")
             expect(task.get_by_role("link", name="Open the task")).to_have_attribute("href", "/crm/tasks")
         else:
@@ -170,6 +172,8 @@ def test_sales_work_names_the_sale_only_with_sales_access(browser, app_url, fres
             sales = _row(page, "2 sales need a batch match")
             expect(sales).to_have_count(1)
             expect(sales.locator(".nt-row__action")).to_have_count(0)
+            waiting = "Unmapped item. Someone with sales access can match or correct them."
+            expect(sales.locator(".nt-row__detail")).to_have_text(waiting)
             task = _row(page, "A sales task")
             expect(task.locator(".nt-when")).to_have_text("3 days late")
             expect(task.locator(".nt-row__action")).to_have_count(0)

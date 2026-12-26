@@ -124,7 +124,7 @@ def test_without_sales_access_you_still_learn_that_sales_work_is_waiting(world, 
     payload = _findings(world, role)
     (alert,) = _sales_alerts(payload)
     assert alert["title"] == "2 sales need a batch match"
-    assert "Someone with sales access can match or correct them." in alert["description"]
+    assert alert["description"] == "Unmapped item. Someone with sales access can match or correct them."
     assert "href" not in alert
 
     tasks = _data(payload, "tasks_due")

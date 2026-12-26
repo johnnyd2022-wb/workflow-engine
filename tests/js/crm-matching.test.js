@@ -40,6 +40,15 @@ test('a shortage keeps its manual picker, a held edit supersedes review, and sea
   assert.equal(ui.subset('pick').length, 0);
 });
 
+test('a waiting sale shows the words the server sent, which its alert uses too, and never a code', () => {
+  const ui = page();
+  const shown = line => ui.statusLabel(ui.feed({ unmatched: [{ ...sale, ...line }] })[0]);
+  assert.equal(shown({ reason: 'no_stock', status_label: 'Short on stock' }), 'Short on stock');
+  assert.equal(shown({ ...held, status_label: 'Edited after return' }), 'Edited after return');
+  assert.equal(shown({ reason: 'brand_new' }), 'Needs attention');
+  assert.equal(ui.statusLabel(ui.feed({ to_assign: [sale] })[0]), 'Ready to match');
+});
+
 test('assign only the unreturned balance, with whole bottles and no double submission', async () => {
   const writes = [];
   const ui = page(async (url, options) => {

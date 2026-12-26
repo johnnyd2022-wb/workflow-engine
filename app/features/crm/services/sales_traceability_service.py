@@ -26,6 +26,7 @@ from app.features.crm.models.xero_contact import XeroContact
 from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from app.features.crm.repositories.sales_traceability_repo import SalesTraceabilityConfigRepository
+from app.features.crm.services import waiting_words
 from app.features.crm.services.credited_sales import CreditedSale, credited_sales, save_answer
 from app.features.crm.services.mapping_rules import agreed, text_matches, why_unmatched
 from app.features.crm.services.ship_from import SeveralSitesError, ShipFrom, ShipFromError
@@ -1008,6 +1009,8 @@ class SalesTraceabilityService:
             row["product_label"] = labels.get(row.get("source_output_id") or "", row.get("product_name"))
             if row.get("reason") == "needs_product":
                 row["message"] = NEEDS_PRODUCT_MESSAGE
+        for row in unmatched:
+            row["status_label"] = waiting_words.status(row)
         for entry in grouped.values():
             entry["product_label"] = labels.get(entry.get("source_output_id") or "", entry["product_name"])
         return {

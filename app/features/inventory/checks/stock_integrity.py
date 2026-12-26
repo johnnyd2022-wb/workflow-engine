@@ -16,6 +16,7 @@ from app.core.utils.packs import containers_per_unit, convert_for_lot, whole_con
 from app.core.utils.unit_conversion import is_count_unit
 from app.features.compliance_checks.routes.corechecks import CheckResult
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
+from app.features.crm.services import waiting_words
 from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 
 CHECK_ID = "inventory.stock_integrity"
@@ -218,10 +219,10 @@ def run_stock_integrity_check(org_id: UUID, session: Session) -> CheckResult:
     if org is not None and org.go_live_date is not None:
         service = SalesTraceabilityService(session)
         lines = service._unmatched_sales_lines(org_id, limit=1_000_000)
-        by_reason = Counter(line.get("reason") for line in lines)
+        by_code = Counter(waiting_words.code(line) for line in lines)
         for line in lines:
-            reason = line.get("reason")
-            count = by_reason[reason]
+            code = waiting_words.code(line)
+            count = by_code[code]
             alerts.append(
                 {
                     "id": f"sale:{line['invoice_id']}:{line['line_key']}",
@@ -230,7 +231,7 @@ def run_stock_integrity_check(org_id: UUID, session: Session) -> CheckResult:
                         if line.get("invoice_number")
                         else "A sale needs a batch match"
                     ),
-                    "description": f"Reason: {reason or 'missing reason'}. Match or correct this sale line.",
+                    "description": waiting_words.what_to_do(line),
                     "href": "/crm/matching",
                     "action_label": "Match the sale",
                     "area": "Sales",
@@ -239,10 +240,10 @@ def run_stock_integrity_check(org_id: UUID, session: Session) -> CheckResult:
                     "restricted": {
                         "needs": "sales",
                         "show": {
-                            "id": f"sales-unmatched:{reason or 'unknown'}",
+                            "id": f"sales-unmatched:{code}",
                             "title": f"{count} sale{' needs' if count == 1 else 's need'} a batch match",
                             "description": (
-                                f"Reason: {reason or 'missing reason'}. Someone with sales access can match or "
+                                f"{waiting_words.sentence(line)} Someone with sales access can match or "
                                 f"correct {'it' if count == 1 else 'them'}."
                             ),
                             "area": "Sales",
