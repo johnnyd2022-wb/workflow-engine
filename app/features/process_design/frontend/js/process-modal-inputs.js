@@ -1,6 +1,8 @@
 (function() {
   'use strict';
 
+  const { keepSavedRow, selectSavedValue } = window.ProcessModalUtils;
+
   function createInputActions({
     buildNewMaterialExecutionTypeField,
     collapseAllInputs,
@@ -130,6 +132,11 @@
         const displayName = preSelectedItem.displayName || ('Step ' + (preSelectedItem.step_number || '') + ': ' + preSelectedItem.name);
         selectedPreviousOutputs.add(displayName);
         inputContainer.dataset.previousOutputDisplayName = displayName;
+        if (preSelectedItem.source_output_id) inputContainer.dataset.sourceOutputId = preSelectedItem.source_output_id;
+        if (preSelectedItem.expected_inventory_type) {
+          inputContainer.dataset.expectedInventoryType = preSelectedItem.expected_inventory_type;
+        }
+        keepSavedRow(inputContainer, preSelectedItem.saved);
         nameDisplay.textContent = preSelectedItem.name;
         nameDisplay.style.display = 'inline';
         titleSpan.style.display = 'none';
@@ -177,7 +184,7 @@
           option.textContent = unit;
           unitSelect.appendChild(option);
         });
-        if (preSelectedItem.unit) unitSelect.value = preSelectedItem.unit;
+        if (preSelectedItem.unit) selectSavedValue(unitSelect, preSelectedItem.unit);
         unitField.appendChild(unitSelect);
         contentArea.appendChild(unitField);
         inputContainer.appendChild(contentArea);
@@ -317,7 +324,8 @@
                           (allCategorizedItems.work_in_progress?.length || 0) +
                           (allCategorizedItems.final_product?.length || 0);
 
-        if (totalItems === 0) {
+        // A row being restored brings its own name, quantity and unit, so it is shown even with no stock.
+        if (totalItems === 0 && !loadInputData) {
           // Show a message if no inventory items are available
           const messageDiv = document.createElement('div');
           messageDiv.style.cssText = 'padding: 12px; background: var(--bg-secondary, #f9fafb); border-radius: var(--radius-md); color: var(--text-secondary); font-size: 13px;';
