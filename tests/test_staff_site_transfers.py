@@ -156,6 +156,27 @@ def test_where_it_goes_inside_the_other_site_is_not_theirs_to_say(three_sites, d
     assert _send(both, mine, bond, destination_location_id=str(vault.id)).status_code == 201
 
 
+def test_a_transfer_is_not_a_way_to_move_stock_within_a_site(three_sites, db, flask_app, switched_on):
+    """That move is blocked for them (``stock_locations.move_stock``): it can take stock out of a licensed area."""
+    o, admin, _shed, bond, _cellar, _mine, theirs, vault = three_sites
+    shelf = StockLocation(org_id=o.id, name="Shelf", site_id=bond.id)
+    db.add(shelf)
+    db.flush()
+    db.query(InventoryItem).filter(InventoryItem.id == theirs.id).update(
+        {"location_id": vault.id}, synchronize_session=False
+    )
+    db.commit()
+    staff, _, _ = _staff(flask_app, admin, bond)
+    before = _books(db, o.id)
+    for area in ({"destination_location_id": str(shelf.id)}, {}):  # another area, then the site itself
+        refused = _send(staff, theirs, bond, **area)
+        assert (refused.status_code, refused.get_json()["error"]) == (400, "Choose another site to send it to")
+    assert _books(db, o.id) == before
+    everywhere = _login(flask_app, _person(admin, "member")[1])
+    for area in ({"destination_location_id": str(shelf.id)}, {}):
+        assert _send(everywhere, theirs, bond, **area).status_code == 201
+
+
 def test_a_delivery_between_other_sites_is_as_if_it_did_not_exist(three_sites, db, flask_app, switched_on):
     o, admin, shed, bond, cellar, mine, _theirs, _vault = three_sites
     hidden = _sent(admin, mine, bond)["id"]

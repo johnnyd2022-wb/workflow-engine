@@ -298,6 +298,9 @@ def dispatch(session, org_id, actor_id, key, data, policy, prepare_context=None,
     source_site = resolve_site(session, org_id, item.site_id)
     destination_site = resolve_site(session, org_id, _id(data.get("destination_site_id")))
     destination_location = _id(data["destination_location_id"]) if data.get("destination_location_id") else None
+    if held is not None and source_site == destination_site:
+        # A move inside a site can take stock out of its licensed area: stock_locations.move_stock, closed to them.
+        raise TransferError("Choose another site to send it to")
     if held is not None and destination_location and not held.permits(destination_site):
         raise TransferError("Send it to the site itself. Someone there puts it away")
     _location(session, org_id, source_site, item.location_id)
