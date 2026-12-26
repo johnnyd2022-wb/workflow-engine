@@ -23,12 +23,16 @@ demand_clients = fixtures.demand_clients
 board_clients = fixtures.board_clients
 flask_app = fixtures.flask_app
 TODAY = fixtures.TODAY
-VISIT = TODAY + timedelta(days=4)
 
 
-def close(db, org_id, site, day=VISIT, reason="Verification visit"):
+def visit():
+    """Read when used, not at load: ``TODAY`` moves on if the run crosses midnight."""
+    return TODAY + timedelta(days=4)
+
+
+def close(db, org_id, site, day=None, reason="Verification visit"):
     return capacity_service.save_closed_day(
-        db, org_id, site.id, {"day": day.isoformat(), "reason": reason}, today=TODAY
+        db, org_id, site.id, {"day": (day or visit()).isoformat(), "reason": reason}, today=TODAY
     )
 
 
@@ -46,17 +50,17 @@ def test_a_new_batch_is_planned_around_a_closed_day(db, demand_world, resources)
     org_id, site, demand = _batch(db, demand_world, resources=resources)
     close(db, org_id, site)
     ((row,), _) = batch_service.plan_demand(db, org_id, demand.id, {}, today=TODAY)
-    assert row.proposed_start_date == VISIT - timedelta(days=1)
+    assert row.proposed_start_date == visit() - timedelta(days=1)
 
 
 def test_closing_a_day_moves_the_batch_and_says_why(db, demand_world):
     org_id, site, demand = _batch(db, demand_world)
     ((row,), _) = batch_service.plan_demand(db, org_id, demand.id, {}, today=TODAY)
-    assert row.proposed_start_date == VISIT
+    assert row.proposed_start_date == visit()
     close(db, org_id, site)
     (event,) = replan(db, org_id, today=TODAY, trigger="site_day_changed")
-    assert row.proposed_start_date == event.to_date == VISIT - timedelta(days=1)
-    assert event.reason == f"The site is closed on {VISIT.day} {VISIT:%b} (Verification visit)"
+    assert row.proposed_start_date == event.to_date == visit() - timedelta(days=1)
+    assert event.reason == f"The site is closed on {visit().day} {visit():%b} (Verification visit)"
     assert replan(db, org_id, today=TODAY, trigger="again") == []
 
     close(db, org_id, site, reason=None)
@@ -67,8 +71,8 @@ def test_closing_a_day_moves_the_batch_and_says_why(db, demand_world):
 def test_waiting_time_runs_through_a_closed_day(db, demand_world):
     org_id, site, demand = _batch(db, demand_world)
     ((row,), _) = batch_service.plan_demand(db, org_id, demand.id, {}, today=TODAY)
-    close(db, org_id, site, VISIT + timedelta(days=1))
-    assert replan(db, org_id, today=TODAY, trigger="t") == [] and row.proposed_start_date == VISIT
+    close(db, org_id, site, visit() + timedelta(days=1))
+    assert replan(db, org_id, today=TODAY, trigger="t") == [] and row.proposed_start_date == visit()
 
 
 def test_when_every_day_before_is_closed_it_goes_after_and_says_so(db, demand_world):
@@ -101,16 +105,16 @@ def test_only_the_closed_site_is_affected(db, demand_world):
     db.add(other)
     db.flush()
     close(db, org_id, other)
-    assert replan(db, org_id, today=TODAY, trigger="t") == [] and row.proposed_start_date == VISIT
+    assert replan(db, org_id, today=TODAY, trigger="t") == [] and row.proposed_start_date == visit()
 
 
 def test_the_capacity_review_shows_the_closed_day_with_its_reason(db, demand_world):
     org_id, site, demand = _batch(db, demand_world, resources=True)
     ((row,), _) = batch_service.plan_demand(db, org_id, demand.id, {}, today=TODAY)
     close(db, org_id, site)
-    (day,) = capacity_service.review(db, org_id, VISIT, VISIT)["days"]
+    (day,) = capacity_service.review(db, org_id, visit(), visit())["days"]
     assert (day["overloaded"], day["capacity_minutes"], day["calendar_closed"]) == (True, 0, True)
-    assert day["site_closed_reason"] == "Verification visit" and row.proposed_start_date == VISIT
+    assert day["site_closed_reason"] == "Verification visit" and row.proposed_start_date == visit()
 
 
 @pytest.mark.parametrize(
@@ -120,12 +124,12 @@ def test_the_capacity_review_shows_the_closed_day_with_its_reason(db, demand_wor
         {"day": "9999-12-31", "reason": "Far"},
         {"day": "14 January", "reason": "Words"},
         {"day": None, "reason": "None"},
-        {"day": VISIT.isoformat(), "reason": "  "},
-        {"day": VISIT.isoformat(), "reason": "x" * 101},
-        {"day": VISIT.isoformat(), "reason": "a\x00b"},
-        {"day": VISIT.isoformat(), "reason": 5},
-        {"day": VISIT.isoformat()},
-        {"day": VISIT.isoformat(), "reason": "x", "site": "y"},
+        {"day": visit().isoformat(), "reason": "  "},
+        {"day": visit().isoformat(), "reason": "x" * 101},
+        {"day": visit().isoformat(), "reason": "a\x00b"},
+        {"day": visit().isoformat(), "reason": 5},
+        {"day": visit().isoformat()},
+        {"day": visit().isoformat(), "reason": "x", "site": "y"},
         [],
     ],
 )
@@ -165,7 +169,7 @@ def _resources(db, org_id, name="Still", revision=0):
 def test_the_route_saves_audits_and_is_only_for_people_who_record_production(db, demand_clients, shop):
     client, org_id, site_id, _output = shop
     path = f"/api/core/planner/capacity/sites/{site_id}/closed-days"
-    body = {"day": VISIT.isoformat(), "reason": " Stocktake "}
+    body = {"day": visit().isoformat(), "reason": " Stocktake "}
     assert requirement_for("planning.save_closed_day", "POST") == "production.record"
     assert demand_clients[2][0].post(path, json=body).status_code == 403
     assert demand_clients[1][0].post(path, json=body).status_code == 400
@@ -173,7 +177,7 @@ def test_the_route_saves_audits_and_is_only_for_people_who_record_production(db,
 
     saved = client.post(path, json=body)
     assert saved.status_code == 200, saved.get_json()
-    assert saved.get_json()["setting"]["closed_days"] == [{"day": VISIT.isoformat(), "reason": "Stocktake"}]
+    assert saved.get_json()["setting"]["closed_days"] == [{"day": visit().isoformat(), "reason": "Stocktake"}]
     opened = client.post(path, json={**body, "reason": None})
     assert opened.get_json()["setting"]["closed_days"] == []
     logged = db.query(AuditLog).filter(AuditLog.org_id == org_id, AuditLog.action.like("planning_site_day_%"))
@@ -201,14 +205,14 @@ def test_saving_resources_and_closing_days_never_undo_each_other(db, shop):
         assert mine.config == theirs.config and "closed_days" not in mine.config
         other.commit()
 
-        close(db, org_id, site, VISIT, "Verification visit")
+        close(db, org_id, site, visit(), "Verification visit")
         db.commit()
-        close(other, org_id, site, VISIT + timedelta(days=7), "Stocktake")  # their copy is out of date
+        close(other, org_id, site, visit() + timedelta(days=7), "Stocktake")  # their copy is out of date
         other.commit()
         # Resources saved from a form opened before either: accepted, and both days are still closed.
         capacity_service.save_setting(db, org_id, site_id, _resources(db, org_id, "Big still", revision))
         db.commit()
-        close(other, org_id, site, VISIT + timedelta(days=9), "Repairs")  # and the new resources stay
+        close(other, org_id, site, visit() + timedelta(days=9), "Repairs")  # and the new resources stay
         other.commit()
     finally:
         other.rollback()

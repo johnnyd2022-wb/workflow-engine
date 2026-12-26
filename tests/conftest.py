@@ -23,6 +23,7 @@ from sqlalchemy import text
 from app.core.db import db_session
 from app.core.db.models.organisation import Organisation
 from app.core.db.models.user import User
+from tests import midnight
 from tests.factories import OrganisationFactory, UserFactory
 from tests.org_purge import created_org_ids, purge_orgs, track_created_orgs
 
@@ -118,6 +119,12 @@ def pytest_configure_node(node) -> None:
     if not _xdist_template:
         _xdist_template.append(ensure_template())
     clone_for(node.gateway.id, _xdist_template[0])
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    """Before the test's fixtures, which may read ``TODAY`` too."""
+    midnight.roll()
 
 
 @pytest.fixture(autouse=True)
