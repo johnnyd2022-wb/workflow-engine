@@ -169,7 +169,13 @@ def test_the_role_does_nothing_else_whatever_it_grants(two_sites, db, flask_app,
     _o, admin, shed, _bond, mine, _theirs = two_sites
     staff, _, role = _staff(flask_app, admin, shed)
     assert "inventory.adjust" in role["permissions"]
-    assert staff.get("/auth/me").get_json()["user"]["permissions"] == ["inventory.adjust", "inventory.view"]
+    assert "production.design" in role["permissions"]
+    assert staff.get("/auth/me").get_json()["user"]["permissions"] == [
+        "inventory.adjust",
+        "inventory.view",
+        "production.record",
+        "production.view",
+    ]
     before = mine.quantity
     for method, path in (
         ("put", f"/api/core/inventory/{mine.id}"),
@@ -182,6 +188,10 @@ def test_the_role_does_nothing_else_whatever_it_grants(two_sites, db, flask_app,
         ("get", "/api/core/inventory/out-of-stock"),
         ("get", f"/api/core/entities/inventory_item/{mine.id}/story"),
         ("get", "/api/core/executions"),
+        ("get", "/api/core/processes"),
+        ("post", "/api/core/processes"),
+        ("get", "/api/core/inventory/untracked-items"),
+        ("get", "/api/core/inventory/expired-materials"),
         ("get", "/api/core/changes"),
     ):
         response = getattr(staff, method)(path)
@@ -213,11 +223,27 @@ def test_with_the_gate_off_even_a_role_set_in_the_database_opens_nothing(two_sit
         if value == "scoped" and (path[0] == "auth.get_current_user" or not path[0].startswith(OWN_SIGN_IN)):
             url = {
                 "auth.get_current_user": "/auth/me",
+                "compliant.compliant_api.capture_context": "/api/compliant/capture-context",
                 "core.adjust_inventory_item_quantity": f"/api/core/inventory/{uuid4()}/adjust",
+                "core.complete_step": f"/api/core/executions/{uuid4()}/steps/{uuid4()}/complete",
+                "core.create_execution": "/api/core/executions",
                 "core.create_inventory_item": "/api/core/inventory",
+                "core.evidence_config": "/api/core/evidence/config",
+                "core.evidence_delete": f"/api/core/evidence/{uuid4()}",
+                "core.evidence_download": f"/api/core/evidence/{uuid4()}/download",
+                "core.evidence_list": f"/api/core/evidence/list?execution_id={uuid4()}",
+                "core.evidence_upload": "/api/core/evidence/upload",
+                "core.flows_batches_start": f"/core/flows/batches/start?id={uuid4()}",
+                "core.get_execution": f"/api/core/executions/{uuid4()}",
+                "core.get_execution_with_process": f"/api/core/executions/{uuid4()}/with-process",
+                "core.get_process": f"/api/core/processes/{uuid4()}",
                 "core.inventory_add_manual": "/core/inventory/add/manual",
                 "core.inventory_view": "/core/inventory/view",
                 "core.list_inventory": "/api/core/inventory",
+                "core.process_docs_download": f"/api/core/process-docs/{uuid4()}/download",
+                "core.process_docs_list": f"/api/core/process-docs/{uuid4()}",
+                "record_step.get_record_options": "/api/core/record-options",
+                "record_step.record_page": "/core/record",
                 "serve_ui_shared": "/ui/shared/page-init.js",
                 "site_transfers.detail": f"/api/core/site-transfers/{uuid4()}",
                 "site_transfers.dispatch": "/api/core/site-transfers",

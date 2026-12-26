@@ -327,6 +327,11 @@
     return true;
   }
 
+  /** The site the form was opened for, else where this person last worked. */
+  function batchSite(modal) {
+    return modal.dataset.siteId || (window.BizeSite ? window.BizeSite.current() : null);
+  }
+
   async function submitExecution(ctx) {
     var SessionAPI = ctx.SessionAPI;
     var convertUnit = ctx.convertUnit;
@@ -354,7 +359,7 @@
 
     if (draftProcessId) {
       try {
-        var createResult = await CoreAPI.createExecution(draftProcessId, window.BizeSite ? window.BizeSite.current() : null);
+        var createResult = await CoreAPI.createExecution(draftProcessId, batchSite(modal));
         executionId = createResult.id || createResult.execution_id || (createResult.execution && createResult.execution.id);
         if (!executionId) {
           showNotification('error', 'Error', 'Could not create execution.');
@@ -411,7 +416,7 @@
       if (anyPending) {
         // Ensure we have a real execution (draft).
         if (draftProcessId && (!executionId || !executionStepId)) {
-          var createResult = await CoreAPI.createExecution(draftProcessId, window.BizeSite ? window.BizeSite.current() : null);
+          var createResult = await CoreAPI.createExecution(draftProcessId, batchSite(modal));
           executionId = createResult.id || createResult.execution_id || (createResult.execution && createResult.execution.id);
           if (!executionId) throw new Error('Could not create execution for evidence upload.');
           var executionData2 = await CoreAPI.getExecution(executionId);

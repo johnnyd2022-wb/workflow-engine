@@ -1,13 +1,16 @@
 """API routes for evidence upload and download."""
 
 from io import BytesIO
+from pathlib import Path
 from typing import Annotated
 from uuid import UUID
 
 from flask import g, jsonify, request, send_file
 from pydantic import StringConstraints
 
+from app.core.db import db_session
 from app.core.security.permissions import requires_auth
+from app.core.security.staff_site_scope import selected_scope
 from app.core.utils.log_action import log_action
 from app.features.execution.evidence.evidence_service import (
     delete_evidence,
@@ -20,6 +23,7 @@ from app.features.execution.evidence.evidence_validation import (
     get_max_file_size_bytes,
     validate_file_streaming,
 )
+from app.features.execution.site_production import locked_own_batch, own_batch, own_evidence
 from app.observability import get_logger
 from app.utils.request_validation import CleanName, CleanText, InvalidInputError, JsonInput, read_form
 
@@ -72,6 +76,11 @@ def register_routes(bp):
         except ValueError:
             return InvalidInputError({"step_id": "Invalid step_id"}).response()
 
+        # Checked again under the lock below: reading the file can take as long as the connection does.
+        scope = selected_scope()
+        if scope is not None and own_batch(db_session, scope, execution_uuid) is None:
+            return jsonify({"error": "Execution not found or access denied"}), 404
+
         ok, err, temp_path, content_type, original_filename, file_size = validate_file_streaming()
         if not ok:
             logger.warning("Evidence upload validate_file_streaming failed: %s", err)
@@ -84,6 +93,18 @@ def register_routes(bp):
         # g.user_email/g.user_id/g.current_user are ever set (app/api/middleware/tenant_context.py).
         user_email = getattr(g, "user_email", None)
         uploaded_by = str(user_email) if user_email else None
+
+        if scope is not None:
+            try:
+                batch, refusal = locked_own_batch(db_session, scope, execution_uuid), None
+            except ValueError as exc:
+                batch, refusal = None, str(exc)
+            if batch is None:
+                db_session.rollback()
+                Path(temp_path).unlink(missing_ok=True)
+                if refusal:
+                    return jsonify({"error": refusal}), 400
+                return jsonify({"error": "Execution not found or access denied"}), 404
 
         result, err_msg, status = upload_evidence_from_temp(
             org_id=org_uuid,
@@ -126,6 +147,10 @@ def register_routes(bp):
         except (ValueError, TypeError):
             return jsonify({"error": "Invalid evidence ID"}), 400
 
+        scope = selected_scope()
+        if scope is not None and own_evidence(db_session, scope, eid) is None:
+            return jsonify({"error": "Evidence not found or access denied"}), 404
+
         file_bytes, mime_type, file_name, err = get_evidence_for_download(eid, org_uuid)
         if err:
             if "not found" in err.lower() or "access denied" in err.lower():
@@ -162,6 +187,9 @@ def register_routes(bp):
             execution_uuid = UUID(execution_id)
         except (ValueError, TypeError):
             return jsonify({"error": "Invalid execution_id"}), 400
+        scope = selected_scope()
+        if scope is not None and own_batch(db_session, scope, execution_uuid) is None:
+            return jsonify({"evidence": []})
         items = list_evidence_for_execution(execution_uuid, org_uuid)
         return jsonify({"evidence": items})
 
@@ -180,6 +208,16 @@ def register_routes(bp):
             eid = UUID(evidence_id)
         except (ValueError, TypeError):
             return jsonify({"error": "Invalid evidence ID"}), 400
+        scope = selected_scope()
+        if scope is not None:
+            record = own_evidence(db_session, scope, eid)
+            try:
+                if record is None or locked_own_batch(db_session, scope, record.execution_id) is None:
+                    db_session.rollback()
+                    return jsonify({"error": "Evidence not found or access denied"}), 404
+            except ValueError as exc:
+                db_session.rollback()
+                return jsonify({"error": str(exc)}), 400
         success, err_msg, status = delete_evidence(eid, org_uuid)
         if not success:
             return jsonify({"error": err_msg}), status

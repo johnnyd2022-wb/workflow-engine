@@ -248,6 +248,7 @@ window.CoreAPI = window.CoreAPI || {
         if (options.compact) params.append('view', 'compact');
         // The batch the lots are for ('new' before it's saved): adds each lot's input_block_reason.
         if (options.forBatch) params.append('for_batch', options.forBatch);
+        if (options.siteId) params.append('site_id', options.siteId);
         const query = params.toString() ? `?${params.toString()}` : '';
         const signal = options.signal;
         return this.request(`/inventory${query}`, signal ? { signal } : {});

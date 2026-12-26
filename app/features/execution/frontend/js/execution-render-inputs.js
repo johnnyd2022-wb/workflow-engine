@@ -167,7 +167,13 @@
         pickerPanel.appendChild(pickerCards);
         inputSection.appendChild(pickerPanel);
 
-        if (hasNoInventory) {
+        if (hasNoInventory && root.ExecutionStepPageContext && root.ExecutionStepPageContext.limitedToSites) {
+          // Limited to some sites: what they can add is a delivery, on the Inventory page.
+          var nothingHere = document.createElement("p");
+          nothingHere.style.cssText = "font-size: 13px; color: var(--text-secondary); margin: 12px 0 0; line-height: 1.5;";
+          nothingHere.textContent = "Nothing at this site matches this input. Once it’s in Inventory here, you can pick it.";
+          inputSection.appendChild(nothingHere);
+        } else if (hasNoInventory) {
           var missPane = document.createElement("div");
           missPane.className = "execute-missing-inventory-pane";
           missPane.style.cssText =

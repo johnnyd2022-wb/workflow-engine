@@ -7,6 +7,7 @@ other sites, so none of it is here. A lot with no site is at nobody's site and i
 
 from __future__ import annotations
 
+from datetime import UTC, date, datetime
 from uuid import UUID
 
 from app.core.backend.pagination import encode_list_cursor
@@ -16,17 +17,38 @@ from app.core.db.models.stock_location import StockLocation
 from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.core.services.lot_holds import open_holds
 from app.core.utils.inventory_quantity import quantity_to_api_str
+from app.core.utils.time import nz_date_words
 from app.features.compliance_checks.checks.output_ready_date_check import get_operator_ready_instant_for_item
+from app.features.contract_manufacturing.services.goods_as_input import refused_goods
 
 
 def _iso(value):
     return value.isoformat() if value else None
 
 
-def site_stock(session, scope, *, inventory_type=None, site_id: UUID | None = None, limit=None, cursor=None) -> dict:
-    """The body of ``GET /api/core/inventory`` for ``scope``, a selected-site ``StaffSiteScope``."""
+def site_stock(
+    session,
+    scope,
+    *,
+    inventory_type=None,
+    site_id: UUID | None = None,
+    limit=None,
+    cursor=None,
+    for_batch: bool = False,
+    execution_id: UUID | None = None,
+) -> dict:
+    """The body of ``GET /api/core/inventory`` for ``scope``, a selected-site ``StaffSiteScope``.
+
+    ``for_batch``: the lots to pick from when recording a step, with what would stop each one. ``execution_id`` is
+    that batch once it's saved: only lots where it is made, and none for a batch that isn't theirs.
+    """
     org_id = scope.org_id
     site_ids = scope.site_ids if site_id is None else scope.site_ids & {site_id}
+    if execution_id is not None:
+        made_at = (
+            session.query(Execution.site_id).filter(Execution.org_id == org_id, Execution.id == execution_id).scalar()
+        )
+        site_ids = site_ids & {made_at}
     repo = InventoryRepository(session)
     items = repo.list_inventory_items(
         org_id=org_id,
@@ -55,6 +77,21 @@ def site_stock(session, scope, *, inventory_type=None, site_id: UUID | None = No
         )
     }
 
+    refused = refused_goods(session, org_id, [item.id for item in items], execution_id) if for_batch else {}
+    now = datetime.now(UTC)
+
+    def for_recording(item, ready):
+        """What the picker warns about: goods it can't use, not ready yet, or past their date."""
+        return {
+            "input_block_reason": refused.get(item.id),
+            "expired": item.expiry_date is not None and item.expiry_date < date.today(),
+            "system_findings": [
+                {"check_id": "output_ready_date", "reason": f"Can't be used until {nz_date_words(ready)}."}
+            ]
+            if ready is not None and now < ready
+            else [],
+        }
+
     def line(item):
         hold = holds.get(item.id)
         ready = get_operator_ready_instant_for_item(
@@ -82,6 +119,7 @@ def site_stock(session, scope, *, inventory_type=None, site_id: UUID | None = No
             "extra_data": {},
             "system_findings": [],
             "committed": [],
+            **(for_recording(item, ready) if for_batch else {}),
         }
 
     body = {

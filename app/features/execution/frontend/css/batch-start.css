@@ -394,3 +394,13 @@ html.batch-record-confirm--open {
   overflow: hidden;
 }
 
+
+/* Someone limited to some sites says where a new batch is made; the form waits for it. */
+.batch-start-site {
+  margin: 0 0 18px;
+}
+.batch-start-site[hidden],
+.batch-start-spa #execute-step-modal[hidden],
+.batch-start-record-bar[hidden] {
+  display: none !important;
+}

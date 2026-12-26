@@ -23,6 +23,7 @@ from app.core.db.repositories.process_repo import STALE_WRITE, STEP_TIMING_FIELD
 from app.core.db.repositories.product_image_repo import ProductImageRepository
 from app.core.domain.expiry_ready_date_rules import assert_expiry_after_ready_duration
 from app.core.security.permissions import requires_auth, requires_role
+from app.core.security.staff_site_scope import selected_scope
 from app.features.process_design.process_payloads import (
     POSITION_LIMIT,
     CreateProcessInput,
@@ -282,6 +283,12 @@ def _serialize_process(process, *, with_steps: bool = False) -> dict:
     if with_steps:
         out["steps"] = [_serialize_step(s) for s in process.steps]
     return out
+
+
+def workflow_for_recording(process) -> dict:
+    """A workflow as someone limited to some sites sees it: what the recording screen asks for, and no picture."""
+    settings = {k: v for k, v in (process.settings or {}).items() if k == "fifo_auto_select"}
+    return {**_serialize_process(process, with_steps=True), "settings": settings, "product_image_url": None}
 
 
 def _if_match_token() -> str | None:
@@ -779,6 +786,9 @@ def register_routes(bp):
         process = repo.get_process_with_steps(process_uuid, org_id)
         if not process:
             return jsonify({"error": "Process not found"}), 404
+
+        if selected_scope() is not None:
+            return jsonify(workflow_for_recording(process)), 200
 
         image_versions = ProductImageRepository(db_session).workflow_image_versions(g.current_org_id, [process.id])
         return jsonify(
