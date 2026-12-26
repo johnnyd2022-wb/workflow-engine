@@ -116,9 +116,11 @@
         if (questions) questions.disabled = !more;
         reason.required = more; extraCheck.required = more;
         extraTitle.textContent = more ? fmt(over()) + ' ' + t.unit + ' more than was sent' : '';
-        var refused = more && !data.canAuthorise;
+        var elsewhere = more && t.can_record_extra === false;
+        var refused = elsewhere || (more && !data.canAuthorise);
         submit.disabled = refused;
-        if (refused) fail(new Error('Recording extra stock needs someone with compliance permission to authorise it.'));
+        if (elsewhere) fail(new Error('Recording extra stock needs someone who works at ' + placeName(t, 'source') + ' too, because it comes off the books there.'));
+        else if (refused) fail(new Error('Recording extra stock needs someone with compliance permission to authorise it.'));
         else message.hidden = true;
       }
       form.addEventListener('input', sync);
@@ -175,7 +177,7 @@
       if (t.extra_reason) article.append(el('p', 'tr-card__meta', 'Extra found on arrival: ' + t.extra_reason));
       var actions = el('div', 'tr-actions tr-card__actions');
       var transit = Number(t.transit_quantity);
-      if (transit > 0 && canAdjust && data.available) {
+      if (transit > 0 && canAdjust && data.available && receivable(t)) {
         var full = el('button', 'workspace-button workspace-button--primary', transit === Number(t.quantity) ? 'Received in full' : 'Received the rest (' + fmt(transit) + ')');
         full.type = 'button';
         full.dataset.trFull = '';
@@ -200,10 +202,14 @@
       return article;
     }
 
+    // Someone limited to some sites sees what they sent, and receives only what is coming to them.
+    function receivable(t) { return t.can_receive !== false; }
+
     function render() {
       var all = data.transfers;
-      var open = all.filter(function (t) { return Number(t.transit_quantity) > 0; });
-      var closed = all.filter(function (t) { return Number(t.transit_quantity) <= 0; });
+      var open = all.filter(function (t) { return Number(t.transit_quantity) > 0 && receivable(t); });
+      var others = all.filter(function (t) { return open.indexOf(t) === -1; })
+        .sort(function (a, b) { return (Number(b.transit_quantity) > 0) - (Number(a.transit_quantity) > 0); });
       arriving.hidden = true;
       list.replaceChildren();
       arrivingList.replaceChildren();
@@ -215,7 +221,7 @@
       arriving.hidden = !open.length;
       $('[data-transfers-arriving-caption]').textContent = open.length === 1 ? 'One delivery is on its way.' : open.length + ' deliveries are on their way.';
       open.forEach(function (t) { arrivingList.append(card(t)); });
-      closed.forEach(function (t) { list.append(card(t)); });
+      others.forEach(function (t) { list.append(card(t)); });
       if (moveButton) moveButton.hidden = !canMove();
       scanButton.hidden = !(open.length || canMove());
     }
@@ -305,7 +311,7 @@
         found.push({ button: b, act: act });
       }
       data.transfers.forEach(function (t) {
-        if (!(Number(t.transit_quantity) > 0) || [t.barcode, t.batch, t.consignment_reference].map(plain).indexOf(wanted) === -1) return;
+        if (!(Number(t.transit_quantity) > 0) || !receivable(t) || [t.barcode, t.batch, t.consignment_reference].map(plain).indexOf(wanted) === -1) return;
         add('Receive ' + t.product_name, [fmt(t.transit_quantity) + ' ' + t.unit + ' on the way to ' + placeName(t, 'destination'), t.consignment_reference].filter(Boolean).join(' · '),
           function () { showDelivery(t.id); });
       });

@@ -83,6 +83,13 @@ def test_endpoint_registry_covers_live_methods_and_new_routes_deny(flask_app):
         ("passkeys.remove_passkey", "DELETE"),
         ("passkeys.rename_passkey", "PATCH"),
         ("serve_ui_shared", "GET"),  # the app's own scripts and styles, no organisation's data
+        ("site_transfers.detail", "GET"),  # test_staff_site_transfers.py
+        ("site_transfers.dispatch", "POST"),
+        ("site_transfers.docket", "GET"),
+        ("site_transfers.list_transfers", "GET"),
+        ("site_transfers.options", "GET"),
+        ("site_transfers.page", "GET"),
+        ("site_transfers.receive", "POST"),
         ("sites.site_choices", "GET"),
     }
     assert coverage_for("core.new_export", "GET") == "unclassified"

@@ -56,12 +56,19 @@
   function destinations(line) {
     var sites = (options.choices && options.choices.on ? options.choices.sites : []);
     var here = sites.filter(function (s) { return s.id === line.site_id; })[0];
+    if (options.limited_to_sites) {
+      // Someone limited to some sites can send to any site, but sees the areas of their own alone.
+      sites = sites.concat((options.sites || []).filter(function (s) {
+        return !sites.some(function (known) { return known.id === s.id; });
+      }).map(function (s) { return { id: s.id, name: s.name, areas: [] }; }));
+    }
     var groups = [];
     var areas = here ? here.areas : (options.locations || []).filter(function (l) { return l.site_id === line.site_id; });
     var local = [];
     if (line.location_id) local.push({ site: line.site_id, location: '', label: 'At ' + (here ? here.name : 'the site') + ' itself' });
     areas.forEach(function (a) { if (a.id !== line.location_id) local.push({ site: line.site_id, location: a.id, label: a.name }); });
-    if (local.length) groups.push({ label: here ? 'Elsewhere at ' + here.name : 'Elsewhere here', items: local });
+    // Moving within a site isn't open to them yet.
+    if (local.length && !options.limited_to_sites) groups.push({ label: here ? 'Elsewhere at ' + here.name : 'Elsewhere here', items: local });
     sites.forEach(function (s) {
       if (s.id === line.site_id) return;
       var items = [{ site: s.id, location: '', label: s.name }];

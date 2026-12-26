@@ -28,12 +28,25 @@ from app.core.db.transfer_guard import allow_transfer_accounting
 from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
 from app.core.domain.stock_movements import StockMovementContext
 from app.core.security.access_policy import has_permission
+from app.core.security.staff_site_scope import load_staff_site_scope
 from app.core.utils.inventory_quantity import quantity_to_api_str
 from app.core.utils.unit_conversion import is_count_unit
 
 
 class TransferError(ValueError):
     pass
+
+
+class NotFoundError(TransferError):
+    """Not there, or at sites the person has nothing to do with: the answer is the same."""
+
+
+class OtherEndError(TransferError):
+    """A delivery the person can see from one end, and something only the other end may do."""
+
+
+# ``scope`` below is the StaffSiteScope of someone limited to some sites, else None (docs/staff-site-role-foundations.md).
+# They send from their own sites and receive at their own sites.
 
 
 def _id(value):
@@ -98,7 +111,9 @@ def _key_lock(session, org_id, key, operation):
     return key
 
 
-def _actor_and_release(session, org_id, actor_id):
+def _actor_and_release(session, org_id, actor_id, scope=None):
+    """Checks the person may move stock and holds the organisation. Returns ``scope`` read again under that lock,
+    which a role change also takes."""
     org = (
         session.query(Organisation.multiple_sites_enabled)
         .filter(Organisation.id == org_id)
@@ -110,6 +125,7 @@ def _actor_and_release(session, org_id, actor_id):
     actor = session.query(User).filter(User.org_id == org_id, User.id == actor_id).one_or_none()
     if not actor or not has_permission(actor, "inventory.adjust"):
         raise TransferError("Receiving, dispatching and confirming losses require inventory.adjust")
+    return load_staff_site_scope(session, org_id, actor_id) if scope is not None else None
 
 
 def _location(session, org_id, site_id, location_id):
@@ -193,7 +209,37 @@ def get_transfer(session, org_id, transfer_id, lock=False):
     return query.with_for_update().populate_existing().one_or_none() if lock else query.one_or_none()
 
 
-def dispatch(session, org_id, actor_id, key, data, policy, prepare_context=None, extra_for=None):
+def visible_transfer(session, org_id, transfer_id, scope=None):
+    """The transfer, when it starts or ends at one of the person's sites. None for any other, as if unknown."""
+    transfer = get_transfer(session, org_id, transfer_id)
+    if transfer is None or scope is None:
+        return transfer
+    return transfer if scope.permits(transfer.source_site_id) or scope.permits(transfer.destination_site_id) else None
+
+
+def _require_receivable(session, org_id, transfer_id, scope):
+    if scope is None:
+        return
+    transfer = visible_transfer(session, org_id, transfer_id, scope)
+    if transfer is None:
+        raise NotFoundError("Transfer not found")
+    if not scope.permits(transfer.destination_site_id):
+        raise OtherEndError("Someone at the site it is going to records what arrived")
+
+
+def _require_own_source(session, org_id, item_id, scope):
+    if scope is None:
+        return
+    site = (
+        session.query(InventoryItem.site_id)
+        .filter(InventoryItem.org_id == org_id, InventoryItem.id == item_id)
+        .one_or_none()
+    )
+    if site is None or not scope.permits(site.site_id):
+        raise NotFoundError("Source stock not found")
+
+
+def dispatch(session, org_id, actor_id, key, data, policy, prepare_context=None, extra_for=None, scope=None):
     """``extra_for`` is ``receive_with_extra``'s record of the delivery this stock really left with."""
     if not isinstance(data, dict) or set(data) - {
         "source_item_id",
@@ -206,6 +252,8 @@ def dispatch(session, org_id, actor_id, key, data, policy, prepare_context=None,
         "approval",
     }:
         raise TransferError("Unknown dispatch field")
+    # Before the module looks at the lot; asked again under the lock. A lot's site never changes.
+    _require_own_source(session, org_id, _id(data.get("source_item_id")), scope)
     # Keep advisory idempotency serialization before module preparation. Contract
     # preparation may lock Step -> Execution -> Order; the Org/Site/Inventory locks
     # below must never precede those locks.
@@ -217,14 +265,16 @@ def dispatch(session, org_id, actor_id, key, data, policy, prepare_context=None,
         .one_or_none()
     )
     if prior:
-        _actor_and_release(session, org_id, actor_id)
+        held = _actor_and_release(session, org_id, actor_id, scope)
         if prior.request_hash != request_hash:
             raise TransferError("Idempotency key already used for different dispatch details")
+        _require_own_source(session, org_id, prior.source_item_id, held)
         return prior, True
     prepared = prepare_context(session, org_id, _id(data.get("source_item_id"))) if prepare_context else {}
     if not isinstance(prepared, dict):
         raise TransferError("Movement preparation must return a plain evidence object")
-    _actor_and_release(session, org_id, actor_id)
+    held = _actor_and_release(session, org_id, actor_id, scope)
+    _require_own_source(session, org_id, _id(data.get("source_item_id")), held)
     item = (
         session.query(InventoryItem)
         .filter(InventoryItem.org_id == org_id, InventoryItem.id == _id(data.get("source_item_id")))
@@ -248,6 +298,8 @@ def dispatch(session, org_id, actor_id, key, data, policy, prepare_context=None,
     source_site = resolve_site(session, org_id, item.site_id)
     destination_site = resolve_site(session, org_id, _id(data.get("destination_site_id")))
     destination_location = _id(data["destination_location_id"]) if data.get("destination_location_id") else None
+    if held is not None and destination_location and not held.permits(destination_site):
+        raise TransferError("Send it to the site itself. Someone there puts it away")
     _location(session, org_id, source_site, item.location_id)
     _location(session, org_id, destination_site, destination_location)
     if source_site == destination_site and item.location_id == destination_location:
@@ -335,7 +387,7 @@ def dispatch(session, org_id, actor_id, key, data, policy, prepare_context=None,
     return transfer, False
 
 
-def receive(session, org_id, actor_id, transfer_id, key, data, policy, request_hash=None):
+def receive(session, org_id, actor_id, transfer_id, key, data, policy, request_hash=None, scope=None):
     if not isinstance(data, dict) or set(data) - {
         "quantity",
         "damaged_quantity",
@@ -347,7 +399,8 @@ def receive(session, org_id, actor_id, transfer_id, key, data, policy, request_h
         raise TransferError("Unknown receipt field")
     if "confirm_loss" in data and not isinstance(data["confirm_loss"], bool):
         raise TransferError("Confirm loss must be true or false")
-    _actor_and_release(session, org_id, actor_id)
+    held = _actor_and_release(session, org_id, actor_id, scope)
+    _require_receivable(session, org_id, transfer_id, held)
     key = _key_lock(session, org_id, key, "receipt")
     request_hash = request_hash or _hash({"transfer_id": str(_id(transfer_id)), **data})
     prior = (
@@ -480,7 +533,7 @@ def receive(session, org_id, actor_id, transfer_id, key, data, policy, request_h
     return receipt, False
 
 
-def receive_with_extra(session, org_id, actor_id, transfer_id, key, data, policy, prepare_context=None):
+def receive_with_extra(session, org_id, actor_id, transfer_id, key, data, policy, prepare_context=None, scope=None):
     """Receive everything still in transit, plus stock that arrived but was never dispatched.
 
     The extra came off the same shelf, so it is recorded as what it was: a second dispatch of the same lot on the
@@ -493,6 +546,10 @@ def receive_with_extra(session, org_id, actor_id, transfer_id, key, data, policy
     if data.get("confirm_extra") is not True:
         raise TransferError("Confirm the extra came from the same stock")
     reason = _string(data.get("extra_reason"), "Reason for the extra", 500)
+    _require_receivable(session, org_id, transfer_id, scope)
+    if scope is not None and not scope.permits(get_transfer(session, org_id, transfer_id).source_site_id):
+        # Before anything below can say what is left on the other site's books.
+        raise OtherEndError("The extra comes off the books at the site it left, so someone who works there records it")
     # Before any Org/Site/Inventory lock (see dispatch). The extra's receipt carries the caller's key and the whole
     # request; the two records made on the way take keys derived from it.
     key = _key_lock(session, org_id, key, "receipt")
@@ -503,9 +560,10 @@ def receive_with_extra(session, org_id, actor_id, transfer_id, key, data, policy
         .one_or_none()
     )
     if prior:
-        _actor_and_release(session, org_id, actor_id)
+        held = _actor_and_release(session, org_id, actor_id, scope)
         if prior.request_hash != request_hash:
             raise TransferError("Idempotency key already used for different receipt details")
+        _require_receivable(session, org_id, transfer_id, held)
         return prior, True
     transfer = get_transfer(session, org_id, transfer_id)
     if transfer is None:
@@ -551,14 +609,31 @@ def receive_with_extra(session, org_id, actor_id, transfer_id, key, data, policy
         policy,
         prepare_context,
         extra_for={"transfer_id": str(transfer.id), "reason": reason},
+        scope=scope,
     )
     arrival = {"occurred_on": data.get("occurred_on")}
-    receive(session, org_id, actor_id, transfer.id, derived, {**arrival, "quantity": str(remaining)}, policy)
+    receive(
+        session, org_id, actor_id, transfer.id, derived, {**arrival, "quantity": str(remaining)}, policy, scope=scope
+    )
     if transfer.received_quantity + transfer.loss_quantity != transfer.quantity:
         raise TransferError("Someone else has just recorded a receipt for this delivery. Reload and check it")
     return receive(
-        session, org_id, actor_id, follow_up.id, key, {**arrival, "quantity": str(extra)}, policy, request_hash
+        session, org_id, actor_id, follow_up.id, key, {**arrival, "quantity": str(extra)}, policy, request_hash, scope
     )
+
+
+def serialise_for(transfer, scope):
+    """``serialise_transfer`` for ``scope``. From one end, someone limited to some sites sees the other site's name,
+    the lot, and the quantities and docket details of the delivery: not where it sits there or what was said there."""
+    shown = serialise_transfer(transfer)
+    if scope is None:
+        return shown
+    sends, receives = scope.permits(transfer.source_site_id), scope.permits(transfer.destination_site_id)
+    if not sends:
+        shown.update(source_item_id=None, source_location_id=None)
+    if not receives:
+        shown.update(destination_location_id=None, extra_reason=None)
+    return {**shown, "can_receive": receives, "can_record_extra": sends and receives}
 
 
 def serialise_transfer(transfer):

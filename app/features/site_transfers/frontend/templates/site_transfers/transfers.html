@@ -8,7 +8,7 @@
 <div class="transfers-shell workspace-overview workspace-page" data-transfers-root
      data-can-adjust="{{ 'true' if can('inventory.adjust') else 'false' }}" aria-busy="true">
   <header class="workspace-header">
-    <div><h1>Stock transfers</h1><p>Stock moving between your sites: what is on its way, and what has arrived.</p></div>
+    <div><h1>Stock transfers</h1><p>{% if limited_to_sites %}Stock on its way to and from your sites, and what has arrived.{% else %}Stock moving between your sites: what is on its way, and what has arrived.{% endif %}</p></div>
     <div class="workspace-header__actions">
       <a class="workspace-button" href="/core/inventory/view">Inventory</a>
       <button type="button" class="workspace-button" data-transfers-scan hidden>Scan</button>

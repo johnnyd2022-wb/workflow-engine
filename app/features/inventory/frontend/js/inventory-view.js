@@ -914,7 +914,7 @@
       }
       // Moving it: to another area here, or to another site (GL-P07 A4). Offered once there is
       // somewhere to move it to.
-      if (window.BizeMove && !limited && sitesShown()) {
+      if (window.BizeMove && (limited || sitesShown())) {
         var move = el('button', 'workspace-button inv-drawer__move', 'Move…');
         move.type = 'button';
         move.dataset.invMove = '';

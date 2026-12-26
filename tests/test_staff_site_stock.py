@@ -219,6 +219,13 @@ def test_with_the_gate_off_even_a_role_set_in_the_database_opens_nothing(two_sit
                 "core.inventory_view": "/core/inventory/view",
                 "core.list_inventory": "/api/core/inventory",
                 "serve_ui_shared": "/ui/shared/page-init.js",
+                "site_transfers.detail": f"/api/core/site-transfers/{uuid4()}",
+                "site_transfers.dispatch": "/api/core/site-transfers",
+                "site_transfers.docket": f"/core/site-transfers/{uuid4()}/docket",
+                "site_transfers.list_transfers": "/api/core/site-transfers",
+                "site_transfers.options": "/api/core/site-transfers/options",
+                "site_transfers.page": "/core/site-transfers",
+                "site_transfers.receive": f"/api/core/site-transfers/{uuid4()}/receipts",
                 "sites.site_choices": "/api/core/sites/choices",
             }[path[0]]
             assert staff.open(url, method=path[1], json={}).status_code == 403, url
