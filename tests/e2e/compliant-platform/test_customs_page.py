@@ -298,3 +298,48 @@ def test_stock_and_settings_fit_a_phone(browser, app_url, excise_org, path, read
     assert overflow <= 1, f"{path} scrolls sideways by {overflow}px on a phone"
     assert_clean_page(page)
     page.context.close()
+
+
+def test_after_a_change_to_six_monthly_the_months_not_filed_are_still_to_lodge(browser, app_url, excise_org):
+    """The first month of a finished half-year was lodged monthly: the other five are the next entry."""
+    from app.core.db import db_session
+    from app.features.compliant.models import ComplianceProfile
+    from app.features.compliant.modules.nz_alcohol import excise
+
+    org_id = uuid.UUID(excise_org["org_id"])
+    start, end = excise.previous_period(excise.period_for(date.today(), "six_monthly")[0], "six_monthly")
+    rest = excise.period_for(start, "monthly")[1]
+    db = db_session()
+    profile = db.query(ComplianceProfile).filter(ComplianceProfile.org_id == org_id).one()
+    profile.settings = {**profile.settings, "excise_tracking_from": start.isoformat()}
+    excise.lodge(db, org_id, start, "monthly", rest, None, None)
+    db.commit()
+
+    page = _open(browser, app_url, excise_org, query=f"?period={rest.isoformat()}")
+    month = page.locator(".customs-entry-head h3")
+    expect(month).to_have_text(rest.strftime("%B %Y"))
+    # The frequency changes while the page is open: recording what it shows would take four more months with it.
+    profile.settings = {**profile.settings, "excise_frequency": "six_monthly"}
+    db.commit()
+    page.get_by_role("button", name=re.compile("as lodged")).click()
+    expect(
+        page.locator("[data-compliant-error], [role=alert]").filter(has_text="Reload and check").first
+    ).to_be_visible()
+    # The refusal is the one error this page may log.
+    logged = page.probe.console_errors
+    assert len(logged) == 1 and "Reload and check" in logged[0]
+    logged.clear()
+
+    page.goto(PAGE)
+    expect(month).to_have_text(excise.period_label(rest, end))
+    chips = page.locator("[data-period]")
+    expect(page.locator(f"[data-period='{start.isoformat()}']")).to_have_attribute("data-period-status", "lodged")
+    expect(page.locator(f"[data-period='{rest.isoformat()}']")).to_contain_text("Overdue")
+    expect(chips.filter(has_text=start.strftime("%B %Y"))).to_have_count(1)
+    # One month has a sales estimate to compare with; five together don't.
+    expect(page.get_by_text("Compare with the sales estimate")).to_have_count(0)
+    page.get_by_role("button", name=re.compile("as lodged")).click()
+    expect(page.locator(".customs-entry-head .customs-status")).to_contain_text("lodged")
+    expect(month).to_have_text(excise.period_label(rest, end))
+    assert_clean_page(page)
+    page.context.close()
