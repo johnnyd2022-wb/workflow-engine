@@ -7,12 +7,25 @@
     normalisePromptOptions
   } = window.ProcessModalUtils;
 
+  // How a saved input reads on the form. Missing flags mean "pick from stock", as when a batch runs.
+  function executionTypeOfSavedInput(saved) {
+    if (saved.is_variable === false && !saved.requires_inventory_selection) return 'static';
+    return saved.requires_inventory_selection === false ? 'prompt' : 'variable';
+  }
+
+  // A draft row made from a saved step carries that saved row as `saved`. What the form doesn't show is
+  // sent back from it unchanged. Once a different item is picked, the old item's details no longer apply.
+  function savedInputStillApplies(row) {
+    return !!row.saved && (row.inputType === 'new' || summaryInputDisplayName(row.saved) === (row.name || '').trim());
+  }
+
   function mapSessionInputsToApiPayloadFromRows(rows) {
     const inputs = [];
     (rows || []).forEach(function(inputRow) {
       const name = (inputRow.name || '').trim();
       const unit = (inputRow.unit || '').trim();
-      if (!name || !unit) return;
+      const saved = savedInputStillApplies(inputRow) ? inputRow.saved : null;
+      if (!name || (!unit && !saved)) return;
       const executionType = inputRow.executionType || 'variable';
       const isPreviousOutput =
         inputRow.inputType === 'previous_output' ||
@@ -20,6 +33,7 @@
       const isVariable = isPreviousOutput ? true : executionType === 'variable' || executionType === 'prompt';
       const requiresInventorySelection = isPreviousOutput ? true : executionType === 'variable';
       const inputObj = {
+        ...saved,
         name: name,
         quantity:
           inputRow.quantity !== null && inputRow.quantity !== undefined && inputRow.quantity !== ''
@@ -33,9 +47,22 @@
       if (sourceOutputId) inputObj.source_output_id = sourceOutputId;
       const expectedInv = inputRow.expected_inventory_type || inputRow.expectedInventoryType || null;
       if (expectedInv) inputObj.expected_inventory_type = expectedInv;
+      if (saved && executionType === executionTypeOfSavedInput(saved)) {
+        ['is_variable', 'requires_inventory_selection'].forEach(function(flag) {
+          if (flag in saved) inputObj[flag] = saved[flag];
+          else delete inputObj[flag];
+        });
+      }
       inputs.push(inputObj);
     });
     return inputs;
+  }
+
+  function mapSessionOutputsToApiPayload(rows) {
+    return JSON.parse(JSON.stringify(rows || [])).map(function(row) {
+      const { saved, ...output } = row;
+      return { ...saved, ...output };
+    });
   }
 
   function validateInventoryInputsFromSession(session) {
@@ -61,6 +88,12 @@
     return { valid: true };
   }
 
+  function switchPrompts(saved, savedMode, mode, standard) {
+    if (!saved || !saved.length) return [{ ...standard, required: mode === 'required' }];
+    if (mode === savedMode) return saved;
+    return saved.map(function(prompt) { return { ...prompt, required: mode === 'required' }; });
+  }
+
   function buildExecutionPromptsForApiFromSession(session) {
     const collected = [];
     (session.prompts || []).forEach(function(prompt) {
@@ -69,6 +102,7 @@
       const isEvidence = prompt.type === 'evidence' || label === 'evidence';
       if (label === 'batch number' || isEvidence) return;
       collected.push({
+        ...prompt.saved,
         label: prompt.label,
         type: prompt.type || 'text',
         unit: prompt.unit || null,
@@ -83,21 +117,22 @@
       const isEvidence = prompt.type === 'evidence' || label === 'evidence';
       return label !== 'batch number' && !isEvidence;
     });
+    // The form has one switch each for batch number and evidence. A saved step may name its evidence
+    // ("Photo of the label") or ask for several: keep them as they are unless the switch was changed.
+    const savedPrompts = session.savedSwitchPrompts || {};
     if (batchNumberMode === 'required' || batchNumberMode === 'optional') {
-      filtered.unshift({
+      filtered.unshift(...switchPrompts(savedPrompts.batch, savedPrompts.batchMode, batchNumberMode, {
         label: 'Batch number',
         type: 'text',
-        unit: null,
-        required: batchNumberMode === 'required'
-      });
+        unit: null
+      }));
     }
     if (evidenceMode === 'required' || evidenceMode === 'optional') {
-      filtered.push({
+      filtered.push(...switchPrompts(savedPrompts.evidence, savedPrompts.evidenceMode, evidenceMode, {
         label: 'Evidence',
         type: 'evidence',
-        unit: null,
-        required: evidenceMode === 'required'
-      });
+        unit: null
+      }));
     }
     return filtered;
   }
@@ -143,14 +178,7 @@
     }
     const inputType = apiIn.source_output_id ? 'previous_output' : (apiIn.requires_inventory_selection ? 'inventory' : 'new');
     const name = summaryInputDisplayName(apiIn);
-    let executionType = 'variable';
-    if (inputType === 'previous_output') {
-      executionType = apiIn.is_variable !== false ? 'variable' : 'static';
-    } else if (inputType === 'inventory') {
-      executionType = apiIn.requires_inventory_selection ? 'variable' : 'static';
-    } else {
-      executionType = apiIn.is_variable !== false ? 'variable' : 'static';
-    }
+    const executionType = inputType === 'previous_output' ? 'variable' : executionTypeOfSavedInput(apiIn);
     const qty = apiIn.quantity;
     let quantity = null;
     if (qty != null && qty !== '') {
@@ -172,7 +200,8 @@
       expected_inventory_type: apiIn.expected_inventory_type || undefined,
       inventoryPreselected: false,
       is_variable: isVariable,
-      requires_inventory_selection: requiresInventorySelection
+      requires_inventory_selection: requiresInventorySelection,
+      saved: apiIn
     };
   }
 
@@ -199,8 +228,10 @@
       unit: apiOut.unit || '',
       quantity,
       is_variable: apiOut.is_variable !== false,
-      requires_execution_confirmation: apiOut.requires_execution_confirmation !== false
+      requires_execution_confirmation: apiOut.requires_execution_confirmation !== false,
+      saved: apiOut
     };
+    if (apiOut.inventory_type) out.inventory_type = apiOut.inventory_type;
     if (apiOut.extra_data && typeof apiOut.extra_data === 'object') {
       out.extra_data = JSON.parse(JSON.stringify(apiOut.extra_data));
     }
@@ -209,6 +240,7 @@
 
   window.ProcessModalMappers = Object.freeze({
     mapSessionInputsToApiPayloadFromRows,
+    mapSessionOutputsToApiPayload,
     validateInventoryInputsFromSession,
     buildExecutionPromptsForApiFromSession,
     wizardSessionHasDraftStepData,

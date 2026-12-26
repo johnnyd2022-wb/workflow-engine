@@ -1,6 +1,8 @@
 (function() {
   'use strict';
 
+  const { selectSavedValue, keepSavedRow } = window.ProcessModalUtils;
+
   // Populate a guided input container from saved step data (used when loading a step or when adding in parallel with load data).
   async function populateGuidedInputFromLoadData(container, data, type, context) {
     if (!container || !data || !data.name) return;
@@ -20,7 +22,7 @@
           const matchingItem = allItems.find(item => item.name === data.name);
           if (matchingItem) {
             const unitSelect = container.querySelector('.guided-input-unit');
-            if (unitSelect) unitSelect.value = data.unit || matchingItem.unit || '';
+            if (unitSelect) unitSelect.value = matchingItem.unit || '';
             if (!data.expected_inventory_type && type === 'inventory') {
               const cat = matchingItem.inventory_type || matchingItem.category;
               if (cat === 'raw_material' || cat === 'work_in_progress' || cat === 'final_product') {
@@ -43,9 +45,9 @@
       quantityInput.value = data.quantity;
     }
     const unitSelect = container.querySelector('.guided-input-unit');
-    if (unitSelect && data.unit && !unitSelect.value) {
-      unitSelect.value = data.unit;
-    }
+    // A typed input's list starts on kg, so an empty saved unit has to be put back too.
+    if (data.unit || type === 'new') selectSavedValue(unitSelect, data.unit);
+    keepSavedRow(container, data.saved);
     const executionTypeSelect = container.querySelector('.guided-input-execution-type');
     if (executionTypeSelect) {
       if (type === 'inventory') {

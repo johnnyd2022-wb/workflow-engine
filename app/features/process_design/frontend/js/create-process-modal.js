@@ -12,6 +12,7 @@
   } = window.ProcessModalUtils;
   const {
     mapSessionInputsToApiPayloadFromRows,
+    mapSessionOutputsToApiPayload,
     validateInventoryInputsFromSession,
     buildExecutionPromptsForApiFromSession,
     wizardSessionHasDraftStepData,
@@ -271,7 +272,9 @@
             unit: inp.unit,
             is_variable: inp.is_variable,
             requires_inventory_selection: inp.requires_inventory_selection,
-            source_output_id: inp.source_output_id
+            source_output_id: inp.source_output_id,
+            expected_inventory_type: inp.expected_inventory_type,
+            saved: inp.saved
           };
           const container = await window.addGuidedInput(inp.inputType || 'new', true, undefined, apiShape);
           if (!isCurrent()) return;
@@ -2032,7 +2035,7 @@
     const waitMinutes = session.waitMinutes != null ? session.waitMinutes : null;
 
     const inputs = mapSessionInputsToApiPayloadFromRows(session.inputs || []);
-    const outputs = JSON.parse(JSON.stringify(session.outputs || []));
+    const outputs = mapSessionOutputsToApiPayload(session.outputs);
     const executionPrompts = buildExecutionPromptsForApiFromSession(session);
 
     const invResult = validateInventoryInputsFromSession(session);

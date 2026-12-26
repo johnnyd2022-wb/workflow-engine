@@ -39,6 +39,33 @@
     }, []);
   }
 
+  /**
+   * Set a select to a saved value exactly. A value the list doesn't offer (a unit typed in another
+   * editor, or no unit at all) is added to it, so opening and saving a step never swaps it for the
+   * first choice in the list.
+   */
+  function selectSavedValue(select, value) {
+    if (!select) return;
+    const wanted = value == null ? '' : String(value);
+    if (!Array.from(select.options).some(function(option) { return option.value === wanted; })) {
+      const option = document.createElement('option');
+      option.value = wanted;
+      option.textContent = wanted || 'No unit';
+      select.appendChild(option);
+    }
+    select.value = wanted;
+  }
+
+  /** The saved row a form row was filled from (see readSavedRow), kept on its element. */
+  function keepSavedRow(element, saved) {
+    if (saved) element.dataset.savedRow = JSON.stringify(saved);
+  }
+
+  function readSavedRow(element) {
+    const raw = element.dataset.savedRow;
+    return raw ? JSON.parse(raw) : undefined;
+  }
+
   function base64ToBlob(base64, mime) {
     const binary = atob(base64);
     const bytes = new Uint8Array(binary.length);
@@ -59,6 +86,9 @@
     isCustomExecutionPrompt,
     countLabeledExecutionPrompts,
     normalisePromptOptions,
+    selectSavedValue,
+    keepSavedRow,
+    readSavedRow,
     base64ToBlob,
     escapeHtmlForText
   });
