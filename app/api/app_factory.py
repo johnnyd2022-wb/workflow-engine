@@ -269,6 +269,11 @@ def create_app():
     register_material_stock_guard()
     materials.install_material_request_guard(app)
 
+    # The auditor's side of evidence pack links (WB AUDIT-CONNECT): public, no session.
+    from app.features.audit_pack.routes.public import bp as audit_pack_bp
+
+    app.register_blueprint(audit_pack_bp)
+
     from app.features.planning.routes import planning_bp
 
     app.register_blueprint(planning_bp)
@@ -683,6 +688,9 @@ def create_app():
                 "oauth.register",
                 "oauth.token",
                 "oauth.revoke",
+                # An auditor opening an evidence pack link has no session; the link's token is the permission.
+                "audit_pack.details",
+                "audit_pack.file",
             }:
                 csrf.exempt(view)
 

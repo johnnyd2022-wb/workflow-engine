@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>Food safety evidence pack</title>
+<link rel="stylesheet" href="{{ url_for('audit_pack.static', filename='open.css') }}">
+</head>
+<body>
+{% if preview %}
+<p class="preview-note" role="note">{% if preview.shared %}This is what your auditor sees.{% else %}This is what your auditor will see. Nothing is shared yet.{% endif %}</p>
+{% endif %}
+<main class="pack">
+  <p class="brand">biz-e</p>
+  {% if preview %}
+  {% set d = preview.details %}
+  <section data-pack data-details="{{ d | tojson | forceescape }}">
+  {% else %}
+  <p data-loading{% if refused %} hidden{% endif %}>Opening the link…</p>
+  <noscript><p>Turn on JavaScript to open this link.</p></noscript>
+  <section data-refused role="alert"{% if not refused %} hidden{% endif %}>
+    <h1>This link doesn't work</h1>
+    <p data-refused-text>It may have ended or been cancelled. Ask the business for a new one.</p>
+  </section>
+  <section data-pack hidden>
+  {% endif %}
+    <h1 data-business tabindex="-1"></h1>
+    <p class="what">Food safety evidence pack</p>
+    <dl>
+      <div><dt>Copy made</dt><dd data-copied></dd></div>
+      <div><dt>Size</dt><dd data-size></dd></div>
+      <div><dt>Link ends</dt><dd data-ends></dd></div>
+    </dl>
+    {% if preview %}
+    <div class="actions">
+      <a class="primary" href="{{ preview.file_url }}" target="_blank" rel="noopener">Open the pack</a>
+      <a class="secondary" href="{{ preview.file_url }}" download="food-safety-evidence-pack.pdf">Download</a>
+    </div>
+    {% else %}
+    <form method="post" action="{{ url_for('audit_pack.file') }}" target="_blank" class="actions" data-open>
+      <input type="hidden" name="token" autocomplete="off">
+      <button class="primary" type="submit">Open the pack</button>
+      <button class="secondary" type="submit" name="save" value="1">Download</button>
+    </form>
+    {% endif %}
+    <p class="small">This is a copy, so later changes to the records don't show here. The business can see when this pack is opened. biz-e doesn't record who opened it.</p>
+  </section>
+</main>
+<script src="{{ url_for('audit_pack.static', filename='open.js') }}"></script>
+</body>
+</html>

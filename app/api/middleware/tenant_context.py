@@ -53,6 +53,11 @@ PUBLIC_ENDPOINTS = {
     "oauth.register",
     "oauth.token",
     "oauth.revoke",
+    # AUDIT-CONNECT: an auditor's evidence pack link. The token in the request body is the only permission;
+    # whoever is signed in on that browser is never looked up.
+    "audit_pack.page",
+    "audit_pack.details",
+    "audit_pack.file",
 }
 
 

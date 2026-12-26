@@ -62,18 +62,19 @@ def _client(app, email=None):
 
 
 def _compliant_rules(app):
+    adapter = app.url_map.bind("localhost")
     for rule in app.url_map.iter_rules():
         if not rule.endpoint.startswith("compliant"):
             continue
         methods = sorted(rule.methods - {"HEAD", "OPTIONS"})
-        path = rule.rule
+        values = {}
         for arg in rule.arguments:
-            path = path.replace(f"<{arg}>", _PARAM_SAMPLES.get(arg, "x")).replace(
-                f"<path:{arg}>", _PARAM_SAMPLES.get(arg, "x")
-            )
-        # remaining converter syntax e.g. <path:filename>
-        for arg in rule.arguments:
-            path = path.replace(f"<path:{arg}>", _PARAM_SAMPLES.get(arg, "x"))
+            by_type = {"UUIDConverter": uuid4(), "IntegerConverter": 1}
+            values[arg] = by_type.get(type(rule._converters[arg]).__name__, _PARAM_SAMPLES.get(arg, "x"))
+        _, path = rule.build(values)
+        # A path that misses its route is a 404 from routing, which says nothing about the gate or sign-in.
+        for method in methods:
+            assert adapter.match(path, method=method)[0] == rule.endpoint, f"{method} {path} misses {rule.rule}"
         yield path, methods
 
 

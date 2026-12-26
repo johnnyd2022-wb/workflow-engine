@@ -1,0 +1,24 @@
+/* The auditor's page. It stands alone: no app shell, no shared scripts. */
+:root { color-scheme: light dark; --bg: #f4f7f8; --card: #fff; --text: #172033; --muted: #55627a; --line: #e2e8f0; --accent: #0f766e; --on-accent: #fff; --note: #fef0c7; --note-text: #6b4700; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0f1623; --card: #182233; --text: #eef2f7; --muted: #a9b5c8; --line: #2b384d; --accent: #5eead4; --on-accent: #06302c; --note: #43320b; --note-text: #fde3a1; }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--text); font: 16px/1.5 Roboto, system-ui, -apple-system, "Segoe UI", sans-serif; }
+.preview-note { margin: 0; padding: 12px 20px; background: var(--note); color: var(--note-text); text-align: center; font-weight: 600; }
+.pack { width: min(560px, calc(100% - 32px)); margin: clamp(24px, 10vh, 96px) auto; padding: clamp(24px, 6vw, 40px); background: var(--card); border: 1px solid var(--line); border-radius: 20px; }
+.brand { margin: 0 0 28px; color: var(--accent); font-weight: 700; }
+h1 { margin: 0; font-size: clamp(24px, 6vw, 30px); line-height: 1.2; overflow-wrap: anywhere; }
+h1:focus { outline: none; }
+.what { margin: 6px 0 24px; color: var(--muted); font-size: 18px; }
+dl { margin: 0 0 28px; border-top: 1px solid var(--line); }
+dl div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+dt { color: var(--muted); }
+dd { margin: 0; font-weight: 600; }
+.actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 0; }
+.actions > * { flex: 1 1 180px; min-height: 48px; padding: 12px 20px; border: 1px solid var(--accent); border-radius: 12px; font: inherit; font-weight: 600; text-align: center; text-decoration: none; cursor: pointer; }
+.primary { background: var(--accent); color: var(--on-accent); }
+.secondary { background: transparent; color: var(--accent); }
+.actions > *:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.small { margin: 24px 0 0; color: var(--muted); font-size: 14px; }

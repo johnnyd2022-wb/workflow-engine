@@ -101,6 +101,7 @@ from app.features.costing.models import (
     StockValueSnapshot,
     StockReceiptPayer,
 )  # noqa: F401
+from app.features.audit_pack.models.evidence_pack_link import EvidencePackLink  # noqa: F401
 from app.features.crm.models.xero_account import XeroAccount  # noqa: F401
 from app.features.mcp_oauth import models as _mcp_oauth_models  # noqa: F401
 from app.features.hub import models as _hub_models  # noqa: F401

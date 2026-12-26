@@ -256,6 +256,7 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     # --- assistants (public MCP 8.2b): OAuth endpoints and the settings / connected-apps API.
     # authorize is SIGNED_IN, yet a signed-out visitor reaches it: this hook only judges signed-in
     # users, and the route itself sends the visitor to sign in and back.
+    ("audit_pack.*", None, PUBLIC),  # AUDIT-CONNECT: opened by a link's token, never a session
     ("oauth.metadata", None, PUBLIC),
     ("oauth.register", None, PUBLIC),
     ("oauth.token", None, PUBLIC),
@@ -579,6 +580,7 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("compliant.compliant_cca_transfers.add_destination", None, "compliance.manage"),
     ("compliant.compliant_cca_transfers.update_destination", None, "compliance.manage"),
     ("compliant.compliant_cca_transfers.*", None, "compliance.record"),
+    ("compliant.compliant_audit_links.*", None, "compliance.manage"),  # reads too: AUDIT-CONNECT
     ("compliant.compliant_food_registrations.*", _READ, "compliance.view"),
     ("compliant.compliant_food_registrations.*", None, "compliance.manage"),
     ("compliant.compliant_wine.add_record", None, "compliance.record"),

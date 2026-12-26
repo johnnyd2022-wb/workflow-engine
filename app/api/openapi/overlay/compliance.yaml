@@ -297,6 +297,118 @@ operations:
         - {path: "draft.not_alcohol[].removals[].reference", origin: xero}
       concepts: [compliance.excise_periods, compliance.cca_movements]
       related_operations: [compliant_compliant_api_list_excise_periods, compliant_compliant_api_get_excise_position]
+  # ---- evidence pack links (wb AUDIT-CONNECT): a private link that opens one frozen copy of the pack. ----
+  compliant_compliant_audit_links_list_links:
+    summary: List evidence pack links
+    description: Links made to share the evidence pack, newest first, with how often each was opened. Never the link itself.
+    response:
+      description: The business's links.
+      schema:
+        type: object
+        required: [links]
+        properties:
+          links:
+            type: array
+            items:
+              type: object
+              required: [id, state, label, copied_at, shared_at, expires_at, cancelled_at, pages, size_bytes, open_count, last_opened_at]
+              properties:
+                id: {type: string, format: uuid}
+                state: {type: string, enum: [draft, working, ended, cancelled]}
+                label: {type: [string, "null"], description: "The business's own note. The auditor never sees it."}
+                copied_at: {type: string, format: date-time}
+                shared_at: {type: [string, "null"], format: date-time}
+                expires_at: {type: [string, "null"], format: date-time}
+                cancelled_at: {type: [string, "null"], format: date-time}
+                pages: {type: integer}
+                size_bytes: {type: integer}
+                open_count: {type: integer}
+                last_opened_at: {type: [string, "null"], format: date-time}
+  compliant_compliant_audit_links_make_copy:
+    summary: Copy the evidence pack to check it
+    description: Saves today's pack as a private copy. Shares nothing. Replaces your last copy that wasn't shared.
+    errors: [409, 413]
+    response:
+      description: The copy, not shared.
+      schema:
+        type: object
+        required: [link]
+        properties:
+          link:
+            type: object
+            required: [id, state, label, copied_at, shared_at, expires_at, cancelled_at, pages, size_bytes, open_count, last_opened_at]
+            properties:
+              id: {type: string, format: uuid}
+              state: {type: string, enum: [draft, working, ended, cancelled]}
+              label: {type: [string, "null"], description: "The business's own note. The auditor never sees it."}
+              copied_at: {type: string, format: date-time}
+              shared_at: {type: [string, "null"], format: date-time}
+              expires_at: {type: [string, "null"], format: date-time}
+              cancelled_at: {type: [string, "null"], format: date-time}
+              pages: {type: integer}
+              size_bytes: {type: integer}
+              open_count: {type: integer}
+              last_opened_at: {type: [string, "null"], format: date-time}
+  compliant_compliant_audit_links_share:
+    summary: Share a checked copy by private link
+    description: >-
+      Turns a copy into a link that works for `days` (1 to 90). The copy must have been opened first, and `confirmed`
+      must be true. `path` holds the whole link and is in this answer only.
+    errors: [400, 409]
+    response:
+      description: The link.
+      schema:
+        type: object
+        required: [link, path]
+        properties:
+          link:
+            type: object
+            required: [id, state, label, copied_at, shared_at, expires_at, cancelled_at, pages, size_bytes, open_count, last_opened_at]
+            properties:
+              id: {type: string, format: uuid}
+              state: {type: string, enum: [draft, working, ended, cancelled]}
+              label: {type: [string, "null"], description: "The business's own note. The auditor never sees it."}
+              copied_at: {type: string, format: date-time}
+              shared_at: {type: [string, "null"], format: date-time}
+              expires_at: {type: [string, "null"], format: date-time}
+              cancelled_at: {type: [string, "null"], format: date-time}
+              pages: {type: integer}
+              size_bytes: {type: integer}
+              open_count: {type: integer}
+              last_opened_at: {type: [string, "null"], format: date-time}
+          path: {type: string, description: "The link's path and secret. Shown once and not kept."}
+  compliant_compliant_audit_links_cancel:
+    summary: Cancel an evidence pack link
+    description: Stops the link straight away and wipes the copy it opened.
+    errors: [404]
+    response:
+      description: The cancelled link.
+      schema:
+        type: object
+        required: [link]
+        properties:
+          link:
+            type: object
+            required: [id, state, label, copied_at, shared_at, expires_at, cancelled_at, pages, size_bytes, open_count, last_opened_at]
+            properties:
+              id: {type: string, format: uuid}
+              state: {type: string, enum: [draft, working, ended, cancelled]}
+              label: {type: [string, "null"], description: "The business's own note. The auditor never sees it."}
+              copied_at: {type: string, format: date-time}
+              shared_at: {type: [string, "null"], format: date-time}
+              expires_at: {type: [string, "null"], format: date-time}
+              cancelled_at: {type: [string, "null"], format: date-time}
+              pages: {type: integer}
+              size_bytes: {type: integer}
+              open_count: {type: integer}
+              last_opened_at: {type: [string, "null"], format: date-time}
+  compliant_compliant_audit_links_read_copy:
+    summary: Open a copy of the evidence pack
+    errors: [404]
+    response:
+      description: The PDF the link opens.
+      media_type: application/pdf
+      schema: {type: string, format: binary}
   # ---- skeleton summaries: generated starting points, replace as a route is documented ----
   compliant_compliant_api_add_excise_rate:
     summary: Add excise rate
