@@ -948,8 +948,11 @@
     // sign-in, so nobody can finish it later at this browser with the code alone.
     let waitingForSecondStep = false;
     let cancelling = null;
+    let loginGeneration = 0;
+    let passwordFinished = Promise.resolve();
 
     function cancelSecondStep() {
+      loginGeneration++;
       if (!waitingForSecondStep) return;
       waitingForSecondStep = false;
       cancelling = fetch('/auth/2fa/cancel', { method: 'POST', credentials: 'include', keepalive: true }).catch(() => {});
@@ -988,7 +991,9 @@
       
       submitButton.disabled = true;
       errorDiv.style.display = 'none';
-      
+      const generation = loginGeneration;
+      let finishPassword;
+
       try {
         // Check data attribute - this is the source of truth for UI state
         const current2FAMode = login2FASection && login2FASection.getAttribute('data-mode') === 'visible';
@@ -1073,7 +1078,13 @@
           // Collect device fingerprint for "Remember this device" feature
           const deviceFingerprint = collectDeviceFingerprint();
           
-          await cancelling; // its answer clears the session cookie, so it must land before a new sign-in's
+          // The response can install a pending session even after Escape. Serialize retries
+          // through both that response and its cancellation so cookies land in order.
+          const previous = passwordFinished;
+          passwordFinished = new Promise(resolve => { finishPassword = resolve; });
+          await previous;
+          await cancelling;
+          if (generation !== loginGeneration) return;
           const response = await fetch('/auth/login', {
             method: 'POST',
             credentials: 'include',
@@ -1098,6 +1109,12 @@
           
           const data = await response.json();
           
+          if (generation !== loginGeneration) {
+            if (response.ok && data.requires_2fa) {
+              await fetch('/auth/2fa/cancel', { method: 'POST', credentials: 'include', keepalive: true });
+            }
+            return;
+          }
           if (response.ok) {
             waitingForSecondStep = false; // whatever was waiting, this sign-in replaced it
             // Check if 2FA is required
@@ -1145,12 +1162,15 @@
           }
         }
       } catch (error) {
+        if (generation !== loginGeneration) return;
         errorDiv.textContent = 'Network error. Please try again.';
         errorDiv.style.display = 'block';
         submitButton.disabled = false;
         // Determine button text based on data attribute (source of truth)
         const is2FAMode = login2FASection && login2FASection.getAttribute('data-mode') === 'visible';
         submitButton.textContent = is2FAMode ? 'Verify Code' : 'Sign In';
+      } finally {
+        finishPassword?.();
       }
     }
     
@@ -1256,7 +1276,11 @@
 
     async function startConditionalPasskey() {
       if (!passwordlessAvailable() || conditionalAbort) return;
+      const generation = loginGeneration;
       if (!(await window.BizePasskeys.conditionalAvailable())) return;
+      await passwordFinished;
+      await cancelling;
+      if (generation !== loginGeneration || conditionalAbort) return;
       const controller = new AbortController();
       conditionalAbort = controller;
       // The server's challenge lives 120 s; renew the waiting request before it goes stale.
@@ -1302,6 +1326,10 @@
       button.disabled = true;
       label.textContent = 'Waiting for your passkey…';
       try {
+        const generation = loginGeneration;
+        await passwordFinished;
+        await cancelling;
+        if (generation !== loginGeneration) return;
         finishPasswordless(await window.BizePasskeys.passwordless({ csrf: passwordlessBox().dataset.csrf }));
       } catch (err) {
         showPasswordlessError(err);
@@ -1737,52 +1765,7 @@
             e.preventDefault();
             e.stopPropagation();
             
-            // Directly implement close logic to avoid function reference issues
-            const modal = document.getElementById(modalId);
-            if (modal) {
-              modal.classList.remove('active');
-              document.body.style.overflow = '';
-              
-              // Reset login modal if applicable
-              if (modalId === 'loginModal') {
-                // Call resetLoginModalUI directly
-                let resetFn = null;
-                if (typeof resetLoginModalUI === 'function') {
-                  resetFn = resetLoginModalUI;
-                } else if (typeof window._resetLoginModalUI === 'function') {
-                  resetFn = window._resetLoginModalUI;
-                } else if (typeof _resetLoginModalUI === 'function') {
-                  resetFn = _resetLoginModalUI;
-                }
-                
-                if (resetFn) {
-                  resetFn();
-                }
-                
-                // Clear pending 2FA session on backend (fire and forget)
-                fetch('/auth/2fa/cancel', {
-                  method: 'POST',
-                  credentials: 'include',
-                  headers: {
-                    'Content-Type': 'application/json',
-                  }
-                }).catch(() => {});
-              } else if (modalId === 'signupModal') {
-                // Call resetSignupModalUI directly
-                let resetFn = null;
-                if (typeof resetSignupModalUI === 'function') {
-                  resetFn = resetSignupModalUI;
-                } else if (typeof window._resetSignupModalUI === 'function') {
-                  resetFn = window._resetSignupModalUI;
-                } else if (typeof _resetSignupModalUI === 'function') {
-                  resetFn = _resetSignupModalUI;
-                }
-                
-                if (resetFn) {
-                  resetFn();
-                }
-              }
-            }
+            closeModal(modalId);
           });
         }
       });
