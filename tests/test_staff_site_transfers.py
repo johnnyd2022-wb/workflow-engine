@@ -321,6 +321,51 @@ def test_a_repeated_request_after_losing_the_site_says_nothing(three_sites, db, 
     assert _receive(staff, coming, key="get-1").status_code == 404
 
 
+def test_a_repeat_already_past_the_first_check_is_checked_again(three_sites, db, flask_app, switched_on):
+    """The role changes after the request read the person's sites, and the first request has already been recorded."""
+    o, admin, shed, bond, cellar, mine, theirs, _vault = three_sites
+    coming = _sent(admin, theirs, shed)["id"]
+    _, person, role = _staff(flask_app, admin, shed, bond)
+    who = (db, o.id, UUID(person["id"]))
+    stale = load_staff_site_scope(*who)
+    body = {"source_item_id": str(mine.id), "destination_site_id": str(bond.id), "quantity": "1"}
+    body |= {"carrier": "Van", "consignment_reference": "MV-3"}
+    extra = {"quantity": "6", "confirm_extra": True, "extra_reason": "Miscounted"}
+
+    def send():
+        return service.dispatch(*who, "send-2", body, permit, scope=stale)
+
+    def receive_more():
+        return service.receive_with_extra(*who, coming, "get-2", extra, permit, scope=stale)
+
+    for request in (send, receive_more):
+        assert request()[1] is False
+        db.commit()
+        assert request()[1] is True
+        db.commit()
+    lock_role_administration(db, o.id)
+    replace_site_config(db, db.get(OrgRole, UUID(role["id"])), "selected", frozenset([cellar.id]))
+    db.commit()
+    for request in (send, receive_more):
+        with pytest.raises(service.NotFoundError):
+            request()
+        db.rollback()
+
+
+def test_the_module_never_looks_at_another_sites_lot(three_sites, db, flask_app, switched_on):
+    """Its answer could say something about the lot."""
+    o, admin, shed, bond, _cellar, _mine, theirs, _vault = three_sites
+    _, person, _ = _staff(flask_app, admin, shed)
+    who = (db, o.id, UUID(person["id"]))
+    looked = []
+    body = {"source_item_id": str(theirs.id), "destination_site_id": str(shed.id), "quantity": "1"}
+    with pytest.raises(service.NotFoundError):
+        service.dispatch(
+            *who, "k", body, permit, lambda *lot: looked.append(lot) or {}, scope=load_staff_site_scope(*who)
+        )
+    assert looked == []
+
+
 def test_everyone_else_moves_stock_as_before(three_sites, db, flask_app, switched_on):
     o, admin, shed, bond, _cellar, mine, _theirs, _vault = three_sites
     staff = _login(flask_app, _person(admin, "member")[1])
