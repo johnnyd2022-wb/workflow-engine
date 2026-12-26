@@ -1,6 +1,8 @@
 (function() {
   'use strict';
 
+  const { selectSavedValue, keepSavedRow } = window.ProcessModalUtils;
+
   function createPromptRestorer(helpers) {
     function restorePromptList(prompts) {
       const promptsList = document.getElementById('guided-prompts-list');
@@ -17,10 +19,11 @@
           const reqSel = lastP.querySelector('.guided-prompt-required');
           if (labelIn) labelIn.value = p.label || '';
           if (typeSel) {
-            typeSel.value = p.type || 'text';
+            selectSavedValue(typeSel, p.type || 'text');
             typeSel.dispatchEvent(new Event('change'));
           }
-          if (unitSel) unitSel.value = p.unit || '';
+          selectSavedValue(unitSel, p.unit);
+          keepSavedRow(lastP, p.saved);
           if (reqSel) reqSel.value = p.required ? 'true' : 'false';
           const optionsIn = lastP.querySelector('.guided-prompt-options');
           if (optionsIn) optionsIn.value = helpers.normalisePromptOptions(p.options).join('\n');

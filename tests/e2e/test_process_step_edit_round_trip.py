@@ -1,0 +1,194 @@
+"""Opening a saved step in the process wizard and saving it again must change only what the person
+changed (WB BUG-WIZARD-UNIT-TURNS-KG). The wizard used to fill its form from the saved step and then save
+whatever the form happened to show, so litres became kg, and what the form has no field for was dropped."""
+
+import copy
+import uuid
+
+import pytest
+from playwright.sync_api import Page, expect
+
+from tests.e2e.conftest import csrf_headers
+
+pytestmark = pytest.mark.e2e
+
+UNITS = ["kg", "g", "L", "mL", "pcs", "units", "bottles", ""]
+
+
+def _typed(name: str, unit: str, **flags) -> dict:
+    return {
+        "name": name,
+        "quantity": 5,
+        "unit": unit,
+        "is_variable": True,
+        "requires_inventory_selection": False,
+    } | flags
+
+
+def _output(name: str, unit: str, **more) -> dict:
+    row = {"id": str(uuid.uuid4()), "name": name, "quantity": 2.5, "unit": unit, "inventory_type": "work_in_progress"}
+    return row | {"is_variable": True, "requires_execution_confirmation": True} | more
+
+
+def _full_step(stock_item: str) -> dict:
+    """A step using every kind of field the app saves, including ones the wizard has no control for."""
+    picked = {"name": stock_item, "quantity": 0.125, "unit": "g", "is_variable": True}
+    picked |= {"requires_inventory_selection": True, "expected_inventory_type": "final_product"}
+    by_hand = {"mode": "set_at_execution", "enabled": True, "rule_type": "custom_output_expiry", "warning_value": 3}
+    fixed = {"mode": "fixed_duration", "enabled": True, "duration_value": 36, "duration_unit": "hours"}
+    fixed |= {"warning_value": 2, "warning_unit": "hours", "expiry_at": None, "rule_type": "custom_output_expiry"}
+    ready = {"mode": "fixed_duration", "enabled": True, "duration_value": 12, "duration_unit": "hours"}
+    ready |= {"warning_value": 1, "warning_unit": "hours", "rule_type": "custom_ready_date"}
+    return {
+        "name": "Mix",
+        "description": "Stir well",
+        "duration_minutes": 95,
+        "wait_minutes": 1500,
+        "inputs": [
+            *[_typed(f"Typed in {unit or 'no unit'}", unit) for unit in UNITS],
+            _typed("Fixed", "L", is_variable=False),
+            _typed("Prompt without a quantity", "mL", quantity=None),
+            picked,
+            picked | {"name": "Fixed amount from stock", "unit": "L", "is_variable": False},
+            _typed("With a note", "L", note="from the rain tank"),
+        ],
+        "outputs": [
+            *[_output(f"Makes {unit or 'no unit'}", unit) for unit in UNITS],
+            _output("Finished", "units", inventory_type="final_product", extra_data={"custom_expiry": fixed}),
+            _output("Trial", "mL", extra_data={"sample_only": True}),
+            _output("Fixed output", "L", is_variable=False, requires_execution_confirmation=False),
+            _output("Dated by hand", "L", extra_data={"custom_expiry": by_hand, "sample_only": True}),
+            _output("Ready later", "L", extra_data={"ready_date": ready}),
+        ],
+        "execution_prompts": [
+            {"label": "Batch number", "type": "text", "unit": None, "required": False, "help": "On the drum"},
+            {"label": "Temperature", "type": "number", "unit": "°C", "required": True, "help": "Mid-tank"},
+            {"label": "Grade", "type": "select", "unit": None, "required": False, "options": ["A", "B"]},
+            {"label": "Photo of the label", "type": "evidence", "unit": None, "required": True},
+            {"label": "Scale reading", "type": "evidence", "unit": None, "required": False},
+        ],
+    }
+
+
+def _create(page: Page) -> tuple[str, str, dict]:
+    """A workflow with one full step: (process id, step id, the step as saved)."""
+    item = f"E2E juniper {uuid.uuid4().hex[:8]}"
+    headers = csrf_headers(page)
+    stock = {"name": item, "quantity": "9", "unit": "kg", "inventory_type": "raw_material"}
+    assert page.request.post("/api/core/inventory", headers=headers, data=stock).ok
+    made = page.request.post("/api/core/processes", headers=headers, data={"name": f"E2E Edit {uuid.uuid4().hex[:8]}"})
+    assert made.ok, made.text()
+    pid = made.json()["id"]
+    step = page.request.post(
+        f"/api/core/processes/{pid}/steps", headers=headers, data={"step_number": 1, **_full_step(item)}
+    )
+    assert step.ok, step.text()
+    return pid, step.json()["id"], _saved(page, pid)
+
+
+def _saved(page: Page, pid: str) -> dict:
+    (step,) = page.request.get(f"/api/core/processes/{pid}").json()["steps"]
+    return {field: step[field] for field in _full_step("")}
+
+
+def _open_to_edit(page: Page, pid: str, sid: str) -> None:
+    page.goto(f"/core/flows/create/step-name?id={pid}&edit={sid}")
+    page.wait_for_function("Object.values(sessionStorage).some(v => v.includes('Typed in mL'))")
+    page.wait_for_load_state("networkidle")
+
+
+def _next(page: Page, to: str, rows: str | None = None, count: int = 0) -> None:
+    page.get_by_role("button", name="Next").click()
+    _arrived(page, to, rows, count)
+
+
+def _arrived(page: Page, to: str, rows: str | None = None, count: int = 0) -> None:
+    page.wait_for_url(f"**/create/{to}?*")
+    if rows:
+        expect(page.locator(f"{rows} > div")).to_have_count(count)
+    page.wait_for_load_state("networkidle")
+
+
+def _save_step(page: Page) -> None:
+    page.evaluate("window.createProcessFromGuidedFlow()")
+    _arrived(page, "summary")
+    page.evaluate("window.savePendingStepFromFlowWizard()")
+    page.wait_for_url("**/create/next-steps?*")
+
+
+INPUTS, OUTPUTS, PROMPTS = "#guided-inputs-list-unified", "#guided-outputs-list", "#guided-prompts-list"
+
+
+@pytest.mark.parametrize("reload_each_page", [False, True], ids=["straight through", "reloading each page"])
+def test_saving_a_step_without_changing_it_changes_nothing(logged_in_page: Page, reload_each_page: bool):
+    page = logged_in_page
+    pid, sid, before = _create(page)
+    _open_to_edit(page, pid, sid)
+    for to, rows, count in [
+        ("inputs", INPUTS, len(before["inputs"])),
+        ("outputs", OUTPUTS, len(before["outputs"])),
+        ("evidence-and-prompts", PROMPTS, 2),
+    ]:
+        _next(page, to, rows, count)
+        if reload_each_page:
+            page.reload()
+            _arrived(page, to, rows, count)
+    _save_step(page)
+
+    after = _saved(page, pid)
+    for field, value in before.items():
+        assert after[field] == value, field
+
+
+def test_what_the_person_changes_is_saved_and_nothing_else(logged_in_page: Page):
+    page = logged_in_page
+    pid, sid, before = _create(page)
+    want = copy.deepcopy(before)
+    _open_to_edit(page, pid, sid)
+
+    _next(page, "inputs", INPUTS, len(before["inputs"]))
+    litres = page.locator(f"{INPUTS} > div").nth(2)
+    litres.locator(".guided-input-header, .guided-input-name-display").first.click()
+    litres.locator(".guided-input-unit").select_option("mL")
+    litres.locator(".guided-input-quantity").fill("750")
+    litres.locator('[data-guided-input-exec][data-value="static"]').click()
+    want["inputs"][2] |= {"unit": "mL", "quantity": 750, "is_variable": False}
+
+    _next(page, "outputs", OUTPUTS, len(before["outputs"]))
+    finished = page.locator(f"{OUTPUTS} > div").nth(len(UNITS))
+    finished.locator(".guided-output-name-display").first.click()
+    finished.locator('[data-output-type="work_in_progress"]').click()
+    finished.locator(".guided-output-expiry-mode").evaluate(
+        "el => { el.value = 'none'; el.dispatchEvent(new Event('change', { bubbles: true })); }"
+    )
+    want["outputs"][len(UNITS)] |= {"inventory_type": "work_in_progress", "extra_data": {}}
+
+    _next(page, "evidence-and-prompts", PROMPTS, 2)
+    page.locator("#guided-prompt-evidence-mode").evaluate(
+        "el => { el.value = 'optional'; el.dispatchEvent(new Event('change', { bubbles: true })); }"
+    )
+    want["execution_prompts"][3]["required"] = False
+    _save_step(page)
+
+    after = _saved(page, pid)
+    for field, value in want.items():
+        assert after[field] == value, field
+
+
+def test_a_new_typed_input_keeps_its_unit_after_a_reload(logged_in_page: Page):
+    page = logged_in_page
+    pid, _sid, _before = _create(page)
+    page.goto(f"/core/flows/create/step-name?id={pid}")
+    page.wait_for_load_state("networkidle")
+    page.locator("#guided-step-name").fill("Dilute")
+    _next(page, "inputs")
+    page.locator("#input-tab-new").click()
+    page.locator("#add-another-new-btn").click()
+    row = page.locator(f"{INPUTS} > div")
+    row.locator(".guided-input-name").fill("Tap water")
+    row.locator(".guided-input-unit").select_option("L")
+    row.locator('[data-guided-input-exec][data-value="prompt"]').click()
+    page.reload()
+    expect(row.locator(".guided-input-name-display")).to_have_text("Tap water")
+    expect(row.locator(".guided-input-unit")).to_have_value("L")
+    expect(row.locator(".guided-input-execution-type")).to_have_value("prompt")
