@@ -574,6 +574,44 @@ def test_marking_a_poured_product_not_alcohol_clears_the_open_entry_and_keeps_it
     assert excise.draft(db, org.id, start, "monthly", today=today)["problems"]
 
 
+@pytest.mark.parametrize("why", ["low_strength", "not_alcohol"])
+def test_a_drink_the_entry_leaves_out_needs_no_attention_on_the_tasting(db, world, why):
+    """WB TASTING-LOW-STRENGTH: the tasting, the licensed-area record and the excise entry agree, whatever the
+    record frozen at the time says. Once the drink owes duty after all, each of them asks for attention again."""
+    from app.features.compliant.modules.nz_alcohol import not_alcohol
+    from app.features.compliant.product_profiles import ProductProfiles
+
+    org, rep, item, profile, _rate = world
+    october, november = date(2026, 10, 1), date(2026, 11, 1)
+    profile.customs_product_code = profile.excise_category = None
+    profile.abv_percent = Decimal("0.5") if why == "low_strength" else None
+    item.extra_data = {"opening_stock": True, **({"abv_percent": "0.5"} if why == "low_strength" else {})}
+    db.commit()
+    event = dispatched(db, world)
+    if why == "not_alcohol":
+        not_alcohol.mark(db, org.id, item.source_output_id, rep.id)
+        db.commit()
+
+    def seen():
+        db.expire_all()
+        lot = db.query(TastingStockLot).filter_by(org_id=org.id).one()
+        assert lot.snapshot["problems"]  # the record itself is never rewritten
+        (line,) = service.event_dict(db, event)["allocations"]
+        pool = service.pool_dict(lot, ProductProfiles(db, org.id))
+        assert line["duty_status"] == pool["duty_status"]
+        draft = excise.draft(db, org.id, october, "monthly", today=date(2026, 12, 1))
+        register = cca_movement_register(db, org.id, october, november)
+        return pool["duty_status"], [p["reason"] for p in draft["not_alcohol"]], len(register["unresolved_movements"])
+
+    assert seen() == (why, [why], 0)
+    if why == "low_strength":
+        profile.abv_percent = 40
+    else:
+        not_alcohol.unmark(db, org.id, item.source_output_id)
+    db.commit()
+    assert seen() == ("needs_attention", [], 1)
+
+
 def test_rate_rollover_uses_each_physical_dispatch_date_and_metadata_library_is_excluded(db, world):
     org, rep, item, *_ = world
     db.add(ExciseRate(org_id=org.id, tariff_item="TEST-TASTING", rate_per_lal="100", effective_from=date(2026, 10, 1)))

@@ -31,9 +31,12 @@
     }
     function amount(value) { return new Intl.NumberFormat('en-NZ', { maximumFractionDigits: 4 }).format(Number(value || 0)); }
     function statusOf(event) { return event.status || event.state || 'planned'; }
+    // Left out of the excise entry, so nothing about its duty needs settling.
+    var NO_DUTY = { low_strength: 'Too weak for excise, so no duty', not_alcohol: 'Not alcohol, so no duty' };
     function dutyLabel(lot) {
         var basis = lot.basis || {};
         var status = String(lot.duty_status || basis.status || '');
+        if (NO_DUTY[status]) return NO_DUTY[status];
         return /unresolved|missing|review/.test(status) || basis.problems && basis.problems.length ? 'Excise needs review' : 'Removal recorded';
     }
     function init() {
@@ -279,7 +282,7 @@
                     var labels = {occurred_on:'Removal date', product:'Product', tariff_item:'Excise item', abv_percent:'Alcohol strength (%)', litres:'Litres', lal:'Litres of alcohol', duty:'Recorded excise duty ($)', rate_date:'Rate effective', source_location:'Stock source'};
                     Object.keys(labels).forEach(function (key) { if (basis[key] != null) proof.append(el('p', '', labels[key] + ': ' + basis[key])); });
                     if (basis.source_cca) proof.append(el('p', '', 'Source CCA: ' + (basis.source_cca.number || basis.source_cca.name)));
-                    (basis.problems || []).forEach(function (problem) { proof.append(el('p', '', problem)); });
+                    if (!NO_DUTY[poolLot.duty_status]) (basis.problems || []).forEach(function (problem) { proof.append(el('p', '', problem)); });
                     row.append(proof);
                 }
                 stock.append(row);

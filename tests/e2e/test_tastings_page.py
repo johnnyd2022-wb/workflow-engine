@@ -566,3 +566,68 @@ def test_type_switch_keeps_people_missing_from_ordinary_options(logged_in_page, 
     assert sent.value.post_data_json["contact_id"] == contact_id
     assert sent.value.post_data_json["assigned_to_user_id"] == rep_id
     assert_clean_page(page)
+
+
+@pytest.fixture
+def weak_tasting(tasting_world):
+    """A 0.5% drink with no tariff item, sent to a tasting."""
+    from app.core.db import db_session
+    from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
+    from app.features.tastings.services import tasting_service
+    from tests.factories import InventoryItemFactory
+    from tests.product_outputs import output_for
+
+    db = db_session()
+    org_id, user_id = UUID(tasting_world["org_id"]), UUID(tasting_world["rep_id"])
+    name = "Zero G&T " + uuid4().hex[:6]
+    output_id = output_for(db, org_id, name, unit="cans")
+    item = InventoryItemFactory(
+        org_id=org_id,
+        source_output_id=output_id,
+        name=name,
+        quantity="10",
+        unit="cans",
+        inventory_type="final_product",
+        extra_data={"opening_stock": True, "abv_percent": "0.5"},
+    )
+    db.add(
+        AlcoholProductProfile(
+            org_id=org_id,
+            inventory_name=name,
+            output_id=output_id,
+            product_type="spirits",
+            pack_volume_ml=250,
+            abv_percent="0.5",
+            excise_category="spirit_drink",
+        )
+    )
+    data = {
+        **tasting_world["data"],
+        "title": "Zero tasting " + uuid4().hex[:6],
+        "allocations": [{"source_item_id": str(item.id), "quantity": "2"}],
+    }
+    event = tasting_service.save_event(db, org_id, user_id, data)
+    today = datetime.now(NZ).date().isoformat()
+    tasting_service.dispatch(db, org_id, user_id, event.id, {"actual_date": today}, str(uuid4()))
+    db.commit()
+    result = {"task_id": str(event.task_id), "name": name}
+    db_session.remove()
+    return result
+
+
+@pytest.mark.parametrize("size", [(390, 844), (1280, 800), (1440, 900)], ids=["mobile", "laptop", "desktop"])
+def test_a_drink_too_weak_for_excise_needs_no_review(logged_in_page, weak_tasting, size):
+    page = logged_in_page
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    _open(page)
+    page.get_by_role("button", name="Tasting stock", exact=True).click()
+    lot = page.locator("[data-tasting-lot-id]").filter(has_text=weak_tasting["name"])
+    expect(lot).to_contain_text("Too weak for excise, so no duty")
+    expect(lot).not_to_contain_text("Excise needs review")
+    page.goto("/crm/tasks?task_id=" + weak_tasting["task_id"])
+    detail = page.locator("#tasting-detail")
+    expect(detail).to_contain_text("Too weak for excise, so no duty")
+    detail.get_by_text("Removal evidence").click()
+    expect(detail).to_contain_text("Alcohol strength (%): 0.5")
+    expect(detail).not_to_contain_text("Excise classification missing")
+    assert_clean_page(page)

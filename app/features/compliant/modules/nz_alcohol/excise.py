@@ -834,17 +834,28 @@ def _strength_doubt(profile: AlcoholProductProfile | None, abv: Decimal | None) 
 def _left_out(session: Session, removal: Removal, profiles: ProductProfiles) -> dict | None:
     """Why a removal owes no excise and is only listed, or None: its product is marked "Not alcohol" with no strength
     of its own on record, or it is too weak to be dutiable. A sale to another CCA is a movement whatever its strength."""
-    fact = removal.frozen_basis
-    # A tasting's record is never rewritten, only read as its product is set up now.
-    output_id = fact.get("source_output_id") if fact is not None else removal.item.source_output_id
+    if removal.frozen_basis is not None:
+        return tasting_left_out(removal.frozen_basis, profiles)
+    output_id = removal.item.source_output_id
     profile = profiles.for_output(output_id)
     below = removal.kind != "cca_transfer" and set_up_below_duty(profile)
     if not below and not profiles.is_not_alcohol(output_id):
         return None
-    abv = as_decimal(fact.get("abv_percent")) if fact is not None else _removal_abv(session, removal, profile)
+    abv = _removal_abv(session, removal, profile)
     if profiles.is_not_alcohol(output_id, abv):
         return {"reason": "not_alcohol"}
-    if below and is_below_duty(profile, abv) and not (fact or {}).get("tariff_item"):
+    if below and is_below_duty(profile, abv):
+        return {"reason": "low_strength", "abv_percent": _s(abv)}
+    return None
+
+
+def tasting_left_out(fact: dict, profiles: ProductProfiles) -> dict | None:
+    """``_left_out`` for stock a tasting recorded: its record is never rewritten, only read as its product is set up
+    now. The entry, the licensed-area record and the tasting itself all ask here."""
+    output_id, abv = fact.get("source_output_id"), as_decimal(fact.get("abv_percent"))
+    if profiles.is_not_alcohol(output_id, abv):
+        return {"reason": "not_alcohol"}
+    if is_below_duty(profiles.for_output(output_id), abv) and not fact.get("tariff_item"):
         return {"reason": "low_strength", "abv_percent": _s(abv)}
     return None
 
