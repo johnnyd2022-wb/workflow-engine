@@ -4,7 +4,7 @@ Adds one empty table and changes no rows: nothing is shared until somebody makes
 Downgrade drops the table, so every link stops working.
 
 Revision ID: evidence_pack_links_001
-Revises: paid_for_by_001
+Revises: excise_credit_answers_001
 """
 
 import sqlalchemy as sa
@@ -12,7 +12,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import UUID
 
 revision = "evidence_pack_links_001"
-down_revision = "paid_for_by_001"
+down_revision = "excise_credit_answers_001"
 branch_labels = None
 depends_on = None
 
