@@ -257,7 +257,8 @@ def test_leaving_the_2fa_step_ends_the_half_finished_sign_in(page: Page, app_url
     assert not re.search(r"/(core/)?dashboard", page.url), "signed in after cancelling"
 
 
-def test_a_new_sign_in_after_leaving_the_2fa_step_stays_signed_in(page: Page, app_url: str, fresh_user):
+@pytest.mark.parametrize("dismiss_early", [False, True], ids=["challenge", "password-in-flight"])
+def test_a_new_sign_in_after_leaving_the_2fa_step_stays_signed_in(page: Page, app_url: str, fresh_user, dismiss_early):
     """Cancelling clears the session cookie. It must not clear the one a sign-in straight after it gets."""
     first, second = fresh_user(), fresh_user()
     login_through_ui(page, first["email"], first["password"])
@@ -271,8 +272,13 @@ def test_a_new_sign_in_after_leaving_the_2fa_step_stays_signed_in(page: Page, ap
     page.get_by_role("button", name="Sign In").first.click()
     page.locator("#login-email").fill(first["email"])
     page.locator("#login-password").fill(first["password"])
-    page.locator("#login-submit-btn").click()
-    expect(page.locator("#login-2fa-section")).to_be_visible()
+    delayed = []
+    if dismiss_early:
+        page.route("**/auth/login", lambda route: delayed.append(route), times=1)
+    with page.expect_request("**/auth/login"):
+        page.locator("#login-submit-btn").click()
+    if not dismiss_early:
+        expect(page.locator("#login-2fa-section")).to_be_visible()
 
     # The cancel is still on its way when the next person signs in.
     held, sign_ins = [], []
@@ -283,6 +289,11 @@ def test_a_new_sign_in_after_leaving_the_2fa_step_stays_signed_in(page: Page, ap
     page.locator("#login-email").fill(second["email"])
     page.locator("#login-password").fill(second["password"])
     page.locator("#login-submit-btn").click()
+    if dismiss_early:
+        assert not sign_ins
+        with page.expect_request("**/auth/2fa/cancel", timeout=5000):
+            delayed[0].continue_()
+        expect(page.locator("#login-2fa-section")).to_be_hidden()
     page.wait_for_timeout(500)
     assert len(held) == 1 and sign_ins == [], "the new sign-in didn't wait for the cancel"
     held[0].continue_()
