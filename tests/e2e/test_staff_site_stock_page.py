@@ -87,6 +87,7 @@ def test_the_page_is_their_site_and_nothing_they_cannot_open(limited, sales_page
         "/core/inventory/add/manual",
         "/core/record",
         "/core/site-transfers",
+        "/core/stocktake",
         "/core/settings",
     }, links
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")

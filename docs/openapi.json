@@ -20086,6 +20086,79 @@
         }
       }
     },
+    "/api/core/record-options/lots": {
+      "get": {
+        "description": "The lots at the person's own sites that they can pick for a batch, each with what would stop it being used. Only for a role limited to some sites; anyone who works at every site is refused and uses the inventory list.",
+        "operationId": "record_step_get_site_lots",
+        "parameters": [
+          {
+            "description": "The id of the batch the lots would go into, or `new` for one not saved yet. Only lots where it is made.",
+            "in": "query",
+            "name": "for_batch",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only lots held at this site.",
+            "in": "query",
+            "name": "site_id",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "inventory_items": {
+                      "items": {
+                        "$ref": "#/components/schemas/InventoryLot"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "inventory_items"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The lots, newest first."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List the lots to pick from, for a role limited to some sites",
+        "tags": [
+          "production"
+        ],
+        "x-bize": {
+          "domain": "production",
+          "mcp": false,
+          "permission": "production.record",
+          "schema_status": "documented"
+        }
+      }
+    },
     "/api/core/reset-demo-db": {
       "post": {
         "description": "Replaces the demo organisation's data with a fresh demo set. It does nothing for any other organisation, and it is only available in the local and test environments.",

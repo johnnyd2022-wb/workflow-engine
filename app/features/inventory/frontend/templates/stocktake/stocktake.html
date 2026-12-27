@@ -12,13 +12,13 @@
 
 {% block content %}
   <link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='stocktake.css') }}">
-  <main class="st-shell workspace-overview workspace-page" data-stocktake-root
+  <main class="st-shell workspace-overview workspace-page" data-stocktake-root data-limited="{{ '1' if limited_to_sites else '0' }}"
        data-can-adjust="{{ '1' if can('inventory.adjust') else '0' }}"
        data-can-manage="{{ '1' if can('compliance.manage') else '0' }}">
     <header class="workspace-header">
       <div>
         <h1>Stocktake</h1>
-        <p>Where every product is right now, a count against it, and a reason for every difference.</p>
+        <p>{% if limited_to_sites %}Where every product is at your sites, a count against it, and a reason for every difference.{% else %}Where every product is right now, a count against it, and a reason for every difference.{% endif %}</p>
       </div>
       <div class="workspace-header__actions" data-st-home data-st-start-actions hidden>
         <div class="st-site" data-site-pick data-st-site hidden></div>

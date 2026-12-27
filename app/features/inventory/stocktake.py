@@ -37,6 +37,8 @@ moved, so that still needs a recorded dispatch.
 With several sites on, each stocktake counts one site: it only expects, resolves and finishes that
 site's stock, so two sites can count at once, and each has its own due date and reconciliation.
 
+Someone whose role is limited to some sites counts only at those (``site_counting.py``).
+
 Customs' published guidance doesn't cover surpluses; the plan records that their
 treatment should be confirmed with Customs. Bulk liquid can have a measurement tolerance
 (``stocktake_bulk_tolerance_percent``); counted goods never do.
@@ -75,9 +77,12 @@ from app.core.db.models.stock_location import STOCKTAKE_LOSS, STOCKTAKE_REMOVED,
 from app.core.db.models.stocktake import Stocktake, StocktakeLine, StocktakeResolution
 from app.core.db.repositories.inventory_repo import InventoryRepository, linked_stock_lots, physical_stock_predicate
 from app.core.db.repositories.wastage_repo import WastageRepository
+from app.core.db.site_guard import SiteScopeError
 from app.core.db.site_operations import resolve_site
 from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
+from app.core.security import staff_site_roles
 from app.core.security.permissions import requires_auth
+from app.core.security.staff_site_scope import selected_scope
 from app.core.services.product_identity import output_labels
 from app.core.utils.inventory_quantity import coerce_stored_quantity
 from app.core.utils.log_action import log_action
@@ -85,6 +90,8 @@ from app.core.utils.unit_conversion import is_count_unit, normalize_unit, whole_
 from app.features.compliant.platform import stock_measures
 from app.features.compliant.platform.licensed_areas import licensed_map, register_decides, same_licence
 from app.features.inventory.inventory_payloads import OptionalId, PositiveQuantity, Quantity
+from app.features.inventory.site_counting import check_reasons, locked_own_count, own_count
+from app.features.inventory.site_recording import chosen_site, current_scope
 from app.features.inventory.stock_locations import MAIN_PLACE, place_labels
 from app.utils.request_validation import InvalidInputError, JsonInput, read_json
 
@@ -199,8 +206,11 @@ class _Places:
 # --- stock position ------------------------------------------------------------------------
 
 
-def stock_position(session, org_id: UUID, today: date) -> dict:
-    """Finished goods and work in progress by place and batch, e.g. for a regulator's visit."""
+def stock_position(session, org_id: UUID, today: date, only_sites=None) -> dict:
+    """Finished goods and work in progress by place and batch, e.g. for a regulator's visit.
+
+    With ``only_sites``, the stock at those sites, without the workflow that made it or what the
+    business has declared: both are about the whole business."""
     sites = _site_list(session, org_id)
     where = _Places(session, org_id, sites, today)
     items = (
@@ -209,12 +219,14 @@ def stock_position(session, org_id: UUID, today: date) -> dict:
             InventoryItem.org_id == org_id,
             InventoryItem.inventory_type.in_(_COUNTED_TYPES),
             InventoryItem.quantity > 0,
+            *(() if only_sites is None else (InventoryItem.site_id.in_(only_sites),)),
         )
         .order_by(InventoryItem.name.asc(), InventoryItem.supplier_batch_number.asc())
         .all()
     )
-    batch_ids = {i.source_execution_id for i in items if i.source_execution_id}
-    step_ids = {i.source_execution_step_id for i in items if i.source_execution_step_id and not i.source_execution_id}
+    made_by = items if only_sites is None else []
+    batch_ids = {i.source_execution_id for i in made_by if i.source_execution_id}
+    step_ids = {i.source_execution_step_id for i in made_by if i.source_execution_step_id and not i.source_execution_id}
     batch_by_step = (
         dict(
             session.query(ExecutionStep.id, ExecutionStep.execution_id)
@@ -289,7 +301,7 @@ def stock_position(session, org_id: UUID, today: date) -> dict:
         "as_at": today.isoformat(),
         "labels": stock_measures.labels(session, org_id),
         "places": ordered,
-        "declared": stock_measures.declared_periods(session, org_id),
+        "declared": stock_measures.declared_periods(session, org_id) if only_sites is None else None,
     }
 
 
@@ -323,7 +335,7 @@ def position_csv(position: dict) -> str:
             if labels:
                 row += [lot["detail"] or "", lot["measure"] or ""]
             w.writerow(row)
-    if labels:
+    if labels and position["declared"] is not None:
         w.writerow([])
         w.writerow([labels["declared_long"][:1].upper() + labels["declared_long"][1:]])
         w.writerow(["Period start", "Period end", "Declared on", "Reference", labels["measure"], labels["cost"], "Nil"])
@@ -1030,11 +1042,12 @@ def _add_months(day: date, months: int) -> date:
     return date(year, month, min(day.day, days[month - 1]))
 
 
-def schedule(session, org_id: UUID, settings: dict | None, today: date) -> dict:
+def schedule(session, org_id: UUID, settings: dict | None, today: date, only_sites=None) -> dict:
     """When the next stocktake is due. Customs' minimum is once a year.
 
     With several sites on, each active site has its own clock (``sites``), and the top-level
     dates are those of the site due first, so one overdue site is never hidden by another's count.
+    With ``only_sites``, the clocks of those sites alone, and no dates when none of them has one.
     """
     frequency = (settings or {}).get("stocktake_frequency")
     frequency = frequency if frequency in FREQUENCY_MONTHS else "annual"
@@ -1055,12 +1068,19 @@ def schedule(session, org_id: UUID, settings: dict | None, today: date) -> dict:
             "overdue": bool(due and today > due),
         }
 
-    sites = [site for site in _site_list(session, org_id) if site.is_active]
+    sites = [
+        site for site in _site_list(session, org_id) if site.is_active and (only_sites is None or site.id in only_sites)
+    ]
     if sites:
         holding = _sites_holding_stock(session, org_id)
         sites = [site for site in sites if site.is_default or site.id in holding]
     clocks = [clock(site) for site in sites]
-    first = min(clocks, key=lambda c: c["next_due"] or "9999") if clocks else clock(None)
+    if clocks:
+        first = min(clocks, key=lambda c: c["next_due"] or "9999")
+    elif only_sites is None:
+        first = clock(None)
+    else:
+        first = {"site_id": None, "site": None, "last_completed_on": None, "next_due": None, "overdue": False}
     return {
         "frequency": frequency,
         **first,
@@ -1084,8 +1104,8 @@ def _sites_holding_stock(session, org_id: UUID) -> set:
     return {site_id for (site_id,) in rows}
 
 
-def open_variances(session, org_id: UUID, today: date) -> list[dict]:
-    """Lines still open or under investigation, for the alert list."""
+def open_variances(session, org_id: UUID, today: date, only_sites=None) -> list[dict]:
+    """Lines still open or under investigation, for the alert list. With ``only_sites``, in counts of those sites."""
     rows = (
         session.query(StocktakeLine, Stocktake, InventoryItem)
         .join(Stocktake, Stocktake.id == StocktakeLine.stocktake_id)
@@ -1094,6 +1114,7 @@ def open_variances(session, org_id: UUID, today: date) -> list[dict]:
             StocktakeLine.org_id == org_id,
             StocktakeLine.status.in_(("open", "investigating")),
             StocktakeLine.counted_quantity.isnot(None),
+            *(() if only_sites is None else (Stocktake.site_id.in_(only_sites),)),
         )
         .order_by(Stocktake.counted_on.asc(), InventoryItem.name.asc())
         .all()
@@ -1140,12 +1161,47 @@ def _settings() -> dict:
     return (profile.settings or {}) if profile is not None else {}
 
 
+@stocktake_bp.before_request
+def _guard_all_sites_writes():
+    """Selected-site writes lock in chosen_site or locked_own_count. Guard the unrestricted path too."""
+    if request.method in ("GET", "HEAD", "OPTIONS") or not staff_site_roles.SELECTED_SITE_ROLES_ACTIVE:
+        return None
+    scope = getattr(g, "staff_site_scope", None)
+    if scope is not None and scope.mode == "all" and current_scope(db_session, scope) != scope:
+        db_session.rollback()
+        return jsonify({"error": "Your site access changed. Reload the page and try again."}), 403
+    return None
+
+
 def _load(stocktake_id: str) -> Stocktake | None:
     try:
         sid = UUID(stocktake_id)
     except ValueError:
         return None
+    scope = selected_scope()
+    if scope is not None:
+        return (own_count if request.method in ("GET", "HEAD") else locked_own_count)(db_session, scope, sid)
     return db_session.query(Stocktake).filter(Stocktake.id == sid, Stocktake.org_id == _org()).one_or_none()
+
+
+def _only_sites():
+    """The sites this person is limited to, or None when they work at every site."""
+    scope = selected_scope()
+    return None if scope is None else scope.site_ids
+
+
+def _body(st: Stocktake) -> dict:
+    """A count as this person sees it. Someone limited to some sites can't move stock between places, so they are
+    offered none."""
+    body = serialise(db_session, st)
+    return body if selected_scope() is None else {**body, "places": []}
+
+
+@stocktake_bp.errorhandler(SiteScopeError)
+def _site_closed(exc):
+    """Their site was archived, or sites were switched off: ``locked_own_count`` takes no more records there."""
+    db_session.rollback()
+    return jsonify({"error": str(exc)}), 400
 
 
 def _line(st: Stocktake | None, line_id: str) -> StocktakeLine | None:
@@ -1165,13 +1221,15 @@ def _line(st: Stocktake | None, line_id: str) -> StocktakeLine | None:
 @stocktake_bp.route("/core/stocktake", methods=["GET"])
 @requires_auth
 def stocktake_page():
-    return render_template("stocktake/stocktake.html", active_page="core")
+    return render_template(
+        "stocktake/stocktake.html", active_page="core", limited_to_sites=selected_scope() is not None
+    )
 
 
 @stocktake_bp.route("/api/core/stock-position", methods=["GET"])
 @requires_auth
 def get_stock_position():
-    position = stock_position(db_session, _org(), date.today())
+    position = stock_position(db_session, _org(), date.today(), _only_sites())
     if request.args.get("format") == "csv":
         return Response(
             position_csv(position),
@@ -1186,9 +1244,10 @@ def get_stock_position():
 def list_stocktakes():
     today = date.today()
     sites = _site_list(db_session, _org())
+    only = _only_sites()
     rows = (
         db_session.query(Stocktake)
-        .filter(Stocktake.org_id == _org())
+        .filter(Stocktake.org_id == _org(), *(() if only is None else (Stocktake.site_id.in_(only),)))
         .order_by(Stocktake.counted_on.desc(), Stocktake.created_at.desc())
         .limit(20)
         .all()
@@ -1206,8 +1265,8 @@ def list_stocktakes():
                 for s in rows
             ],
             "labels": stock_measures.labels(db_session, _org()),
-            "schedule": schedule(db_session, _org(), _settings(), today),
-            "open_variances": open_variances(db_session, _org(), today),
+            "schedule": schedule(db_session, _org(), _settings(), today, only),
+            "open_variances": open_variances(db_session, _org(), today, only),
         }
     ), 200
 
@@ -1222,7 +1281,11 @@ def create_stocktake():
     counted_on = data.counted_on or date.today()
     if counted_on > date.today():
         return InvalidInputError({"counted_on": "A stocktake can't be dated in the future"}).response()
+    scope = selected_scope()
     try:
+        site_id = data.site_id or None
+        if scope is not None:
+            site_id = chosen_site(db_session, scope, site_id)
         st = start_stocktake(
             db_session,
             _org(),
@@ -1230,7 +1293,7 @@ def create_stocktake():
             data.kind or "scheduled",
             data.location_id or None,
             g.current_user.id,
-            data.site_id or None,
+            site_id,
         )
         db_session.commit()
     except ValueError as e:
@@ -1246,7 +1309,7 @@ def create_stocktake():
             "site_id": str(st.site_id) if st.site_id else None,
         },
     )
-    return jsonify(serialise(db_session, st)), 201
+    return jsonify(_body(st)), 201
 
 
 @stocktake_bp.route("/api/core/stocktakes/<stocktake_id>", methods=["GET"])
@@ -1255,7 +1318,7 @@ def get_stocktake(stocktake_id: str):
     st = _load(stocktake_id)
     if st is None:
         return jsonify({"error": "Stocktake not found"}), 404
-    return jsonify(serialise(db_session, st)), 200
+    return jsonify(_body(st)), 200
 
 
 @stocktake_bp.route("/api/core/stocktakes/<stocktake_id>/reconciliation", methods=["GET"])
@@ -1286,7 +1349,7 @@ def count_stocktake_line(stocktake_id: str, line_id: str):
     except ValueError as e:
         db_session.rollback()
         return jsonify({"error": str(e)}), 400
-    return jsonify(serialise(db_session, st)), 200
+    return jsonify(_body(st)), 200
 
 
 @stocktake_bp.route("/api/core/stocktakes/<stocktake_id>/lines/<line_id>/resolve", methods=["POST"])
@@ -1301,6 +1364,8 @@ def resolve_stocktake_line(stocktake_id: str, line_id: str):
     except InvalidInputError as exc:
         return exc.response()
     try:
+        if selected_scope() is not None:
+            check_reasons(data.reasons)
         records = resolve_line(
             db_session,
             _org(),
@@ -1319,7 +1384,7 @@ def resolve_stocktake_line(stocktake_id: str, line_id: str):
         st.id,
         {"line_id": str(line.id), "reasons": [{"reason": r.reason, "quantity": _s(r.quantity)} for r in records]},
     )
-    return jsonify(serialise(db_session, st)), 200
+    return jsonify(_body(st)), 200
 
 
 @stocktake_bp.route("/api/core/stocktakes/<stocktake_id>/complete", methods=["POST"])
@@ -1337,7 +1402,7 @@ def complete_stocktake(stocktake_id: str):
     st.completed_at = datetime.now(UTC)
     db_session.commit()
     log_action("complete_stocktake", "stocktake", st.id, body["summary"])
-    return jsonify(serialise(db_session, st)), 200
+    return jsonify(_body(st)), 200
 
 
 @stocktake_bp.route("/api/core/stocktake-settings", methods=["PUT"])

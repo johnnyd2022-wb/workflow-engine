@@ -11,7 +11,13 @@ from app.core.db import db_session
 from app.core.security.access_policy import has_permission
 from app.core.security.staff_site_endpoint_registry import ENDPOINT_COVERAGE
 from app.core.security.staff_site_roles import SELECTED_SITE_ROLES_ACTIVE
-from app.core.security.staff_site_scope import ACCOUNT_PAGE, STOCK_PAGE, load_staff_site_scope, selected_scope
+from app.core.security.staff_site_scope import (
+    ACCOUNT_PAGE,
+    RECORD_PAGE,
+    STOCK_PAGE,
+    load_staff_site_scope,
+    selected_scope,
+)
 
 # Authentication and immutable assets only. The ordinary RBAC PUBLIC classification
 # includes /auth/me and broad serve_* handlers; it is not a site-data safety contract.
@@ -42,6 +48,16 @@ PUBLIC_REQUESTS = frozenset(
 
 def coverage_for(endpoint, method):
     return ENDPOINT_COVERAGE.get((endpoint, "GET" if method == "HEAD" else method), "unclassified")
+
+
+def _own_page(user):
+    """Where Home and every other page lead: their stock, else recording production, else their own account.
+    Never a loop, as the person may open it."""
+    if has_permission(user, "inventory.view"):
+        return STOCK_PAGE
+    if has_permission(user, "production.record") and has_permission(user, "production.view"):
+        return RECORD_PAGE
+    return ACCOUNT_PAGE
 
 
 def setup_staff_site_policy(app):
@@ -84,9 +100,7 @@ def setup_staff_site_policy(app):
         if scope.mode == "selected" and SELECTED_SITE_ROLES_ACTIVE:
             if classification == "scoped":
                 return None
-            # Home and every other page: their stock, or their own account if the role can't see stock.
-            # Never a loop, as they may open it.
-            own_page = STOCK_PAGE if has_permission(user, "inventory.view") else ACCOUNT_PAGE
+            own_page = _own_page(user)
             if is_page:
                 return redirect(own_page)
         refused = jsonify(

@@ -97,6 +97,7 @@ def test_endpoint_registry_covers_live_methods_and_new_routes_deny(flask_app):
         ("passkeys.remove_passkey", "DELETE"),
         ("passkeys.rename_passkey", "PATCH"),
         ("record_step.get_record_options", "GET"),
+        ("record_step.get_site_lots", "GET"),
         ("record_step.record_page", "GET"),
         ("serve_ui_shared", "GET"),  # the app's own scripts and styles, no organisation's data
         ("site_transfers.detail", "GET"),  # test_staff_site_transfers.py
@@ -107,6 +108,14 @@ def test_endpoint_registry_covers_live_methods_and_new_routes_deny(flask_app):
         ("site_transfers.page", "GET"),
         ("site_transfers.receive", "POST"),
         ("sites.site_choices", "GET"),
+        ("stocktake.complete_stocktake", "POST"),  # test_staff_site_stocktakes.py
+        ("stocktake.count_stocktake_line", "PUT"),
+        ("stocktake.create_stocktake", "POST"),
+        ("stocktake.get_stock_position", "GET"),
+        ("stocktake.get_stocktake", "GET"),
+        ("stocktake.list_stocktakes", "GET"),
+        ("stocktake.resolve_stocktake_line", "POST"),
+        ("stocktake.stocktake_page", "GET"),
     }
     assert coverage_for("core.new_export", "GET") == "unclassified"
     assert coverage_for("core.get_inventory", "HEAD") == coverage_for("core.get_inventory", "GET")

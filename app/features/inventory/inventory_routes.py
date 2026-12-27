@@ -185,8 +185,6 @@ def register_routes(bp):
                     site_id=site_id,
                     limit=page_limit,
                     cursor=cursor,
-                    for_batch=bool(for_batch),
-                    execution_id=execution_id,
                 )
             )
 

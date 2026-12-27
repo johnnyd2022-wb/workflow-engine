@@ -347,3 +347,26 @@ operations:
     summary: List starter packs
   record_step_get_record_options:
     summary: Get record options
+  record_step_get_site_lots:
+    summary: List the lots to pick from, for a role limited to some sites
+    description: >-
+      The lots at the person's own sites that they can pick for a batch, each with what would stop it being used.
+      Only for a role limited to some sites; anyone who works at every site is refused and uses the inventory list.
+    parameters:
+      - name: for_batch
+        in: query
+        description: The id of the batch the lots would go into, or `new` for one not saved yet. Only lots where it is made.
+        schema: {type: string}
+      - name: site_id
+        in: query
+        description: Only lots held at this site.
+        schema: {type: string, format: uuid}
+    errors: [400, 403]
+    response:
+      description: The lots, newest first.
+      schema:
+        type: object
+        additionalProperties: true
+        required: [inventory_items]
+        properties:
+          inventory_items: {type: array, items: {$ref: "#/components/schemas/InventoryLot"}}

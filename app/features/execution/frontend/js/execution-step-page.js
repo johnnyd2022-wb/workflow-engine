@@ -28,22 +28,49 @@
     }
   }
 
+  // Ask before clearing what was typed (the sheet is in batch-start-fragment.html). Resolves true to go ahead.
+  function askToClear() {
+    return new Promise(function (resolve) {
+      var dialog = qs('batch-site-ask');
+      dialog.returnValue = '';
+      dialog.addEventListener('close', function () { resolve(dialog.returnValue === 'change'); }, { once: true });
+      dialog.showModal();
+    });
+  }
+
   // Someone limited to some sites starts a batch at one of them: the form opens once it's chosen,
   // and opens again when they change it, as what was picked is at the other site.
   async function openAtSite(host, stepDefinition, processId, isStale) {
     var form = qs('execute-step-modal');
     var recordBar = document.querySelector('.batch-start-record-bar');
+    var at = '';
+    var entered = false;
+    ['input', 'change', 'drop'].forEach(function (kind) {
+      if (form) form.addEventListener(kind, function (event) {
+        if (event.target.id !== 'execute-step-occurred-at') entered = true;  // the date stays when the form opens again
+      });
+    });
     async function open(siteId) {
+      at = siteId || '';
       var chosen = !!siteId;
       if (form) form.hidden = !chosen;
       if (recordBar) recordBar.hidden = !chosen;
       if (!chosen) return;
       await window.openExecutionModal(null, null, stepDefinition, { processId: processId, renderMode: 'page', siteId: siteId });
+      entered = false;
+    }
+    async function change(siteId) {
+      if (entered && !(await askToClear())) {
+        host.querySelector('select').value = at;
+        window.BizeSite.remember(at);
+        return;
+      }
+      await open(siteId);
     }
     var pick = window.BizeSite.mount(host, {
       label: 'Made at',
       onChange: function (id) {
-        open(id).catch(function (e) {
+        change(id).catch(function (e) {
           if (window.showNotification) window.showNotification('error', 'Failed to load', (e && e.message) || 'Please try again.');
         });
       },
