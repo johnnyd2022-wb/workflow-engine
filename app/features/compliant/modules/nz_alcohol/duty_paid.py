@@ -13,6 +13,8 @@ in the order it was recorded:
 
 - **Bottles leaving are the paid ones first**, the oldest credit first, and a move within the licensed area takes them
   along.
+- **A declared sale edited onto another batch** of its product swaps bottles: those it put back are paid, and any paid
+  ones it took instead are now its own. So their credit moves to the batch it left.
 - **Bottles lost or used up are the unpaid ones first.** Never more are paid than the lot holds.
 - A bottle can't have left before the day it came back, unless the lot then holds too few for it to be any other.
 
@@ -446,45 +448,53 @@ class DutyPaid:
         return self._replay(credits, leaving)
 
     def _cut_credits(self, cuts: list[dict]) -> list[Credit]:
-        """The credits of cut sales whose bottles really went back on the lot, and that are still unused."""
+        """The credits of cut sales whose bottles really went back, and that are still unused. An entry names one lot
+        for a cut; the bottles may have gone back to others of the product, since the sale was edited onto them."""
         lots = {as_uuid(cut["listings"][0].get("item_id")) for cut in cuts} - {None}
-        _undone, put_back, _out, _swapped = self._sale_history(lots)
+        _undone, put_back, _out, _again = self._sale_history(lots)
+        product_of = self._products(lots) if lots else {}
         out = []
         for cut in cuts:
             row, left = cut["listings"][0], cut["available"]
-            lot = as_uuid(row.get("item_id"))
-            went_back = [list(part) for part in put_back.get((row["invoice_id"], lot), [])]
+            named = as_uuid(row.get("item_id"))
+            alike = {lot for lot, product in product_of.items() if product == product_of.get(named)} - {named}
             # What is unused is what went back last: an entry used the units that went back first.
             for listing in reversed(cut["listings"]):
                 if self.state(listing["record"]) != PAID:
                     continue
                 units = min(_d(listing["quantity"]) - self.used.get(listing["record"], _ZERO), left)
                 facts = {k: listing.get(k) for k in ("kind", "reference", "belongs_to", "belongs_to_label")}
-                while units > 0 and went_back:
-                    at, part = went_back[-1][0], min(units, went_back[-1][1])
-                    went_back[-1][1] -= part
-                    if went_back[-1][1] <= 0:
-                        went_back.pop()
-                    units -= part
-                    left -= part
-                    out.append(Credit(listing["record"], lot, part, at.astimezone(_NZ).date(), at, facts))
+                for lot in [named, *sorted(alike, key=str)]:
+                    went_back = put_back.get((row["invoice_id"], lot), [])
+                    while units > 0 and went_back:
+                        at, part = went_back[-1][0], min(units, went_back[-1][1])
+                        went_back[-1][1] -= part
+                        if went_back[-1][1] <= 0:
+                            went_back.pop()
+                        units -= part
+                        left -= part
+                        out.append(Credit(listing["record"], lot, part, at.astimezone(_NZ).date(), at, facts))
         return sorted(out, key=lambda c: c.at)
 
     def _sale_history(
         self, lots: set[UUID]
     ) -> tuple[list[tuple], dict[tuple, list[list]], dict[tuple, list[list]], list[tuple]]:
-        """What sales took from these lots and gave back, from the stock events:
+        """What sales took from these lots, and others of the same products, and gave back, from the stock events:
         ``(undone, put back, out, taken again)``.
 
         A sale edited in Xero is put back whole and taken again, so one invoice can take and return the same bottles
         several times. ``undone``: ``(taken, back, lot, lot it went back to, units)`` for units back before any entry
         declared them, which are the very bottles taken. ``put back``: ``{(invoice, lot): [[when, units]]}`` for
-        declared units back in stock now, less any the sale has taken again. ``out``: the same for units still out. ``taken again``: ``(put back, taken again, lot, units,
-        what an entry says about the sale)`` for declared units that were back in stock for a while."""
+        declared units back in stock now, less any the sale has taken again. ``out``: the same for units still out.
+        ``taken again``: ``(put back, taken again, lot taken from, lot put back in, units, what an entry says about the
+        sale)`` for declared units that were back in stock for a while. The two lots differ when an edit moved the sale
+        to another batch."""
         from app.features.crm.models.xero_invoice import XeroInvoice
 
         if not lots:
             return [], {}, {}, []
+        product_of = self._products(lots)
+        lots = lots | set(product_of)
         reference = EntityEvent.payload["reference"].astext
         events = (
             self.session.query(
@@ -502,14 +512,15 @@ class DutyPaid:
             )
             .order_by(EntityEvent.seq)
         )
-        history = defaultdict(list)  # {(invoice, lot): [(when, change, lot it went back to, a customer return)]}
+        # {(invoice, product): [(when, lot, change, lot it went back to, a customer return)]}
+        history = defaultdict(list)
         for at, lot, ref, delta in events:
-            history[(ref.split(":", 2)[1], lot)].append((at, _d(delta), lot, False))
+            history[(ref.split(":", 2)[1], product_of.get(lot, lot))].append((at, lot, _d(delta), lot, False))
         # Sent back by the customer, on a sale that has since gone: its reversal left those units out.
         for (invoice_id, lot), credits in self._gone_returns.items():
-            key = (invoice_id, as_uuid(lot))
+            key = (invoice_id, product_of.get(as_uuid(lot), as_uuid(lot)))
             if key in history:
-                history[key] += [(c.at, c.units, c.lot_id, True) for c in credits]
+                history[key] += [(c.at, as_uuid(lot), c.units, c.lot_id, True) for c in credits]
                 history[key].sort(key=lambda step: step[0])
         invoices = (
             self.session.query(XeroInvoice.xero_invoice_id, XeroInvoice.date, XeroInvoice.invoice_number)
@@ -525,19 +536,24 @@ class DutyPaid:
             lodged = [e for e in self.entries if day and e.period_end >= day and e.created_at < back]
             return any(e.period_start <= day for e in lodged) and any(e.created_at > taken for e in lodged)
 
-        undone, put_back, still_out, again = [], defaultdict(list), {}, []
-        for (invoice_id, lot), steps in history.items():
-            out, returned = still_out.setdefault((invoice_id, lot), []), put_back[(invoice_id, lot)]
-            for at, change, to, by_customer in steps:
+        undone, put_back, still_out, again = [], defaultdict(list), defaultdict(list), []
+        for (invoice_id, _product), steps in history.items():
+            touched = {lot for _at, lot, *_ in steps}
+            for at, lot, change, to, by_customer in steps:
+                out, returned = still_out[(invoice_id, lot)], put_back[(invoice_id, lot)]
                 units = abs(change)
                 if change < 0:
-                    while units > 0 and returned:  # taken again: that much was never cut
-                        part = min(units, returned[-1][1])
-                        again.append((returned[-1][0], at, lot, part, self._cut_facts(number, sold_on, invoice_id)))
-                        returned[-1][1] -= part
-                        units -= part
-                        if returned[-1][1] <= 0:
-                            returned.pop()
+                    # Taken again, from this batch or in place of its own in another: that much was never cut.
+                    for own in [lot, *sorted(touched - {lot}, key=str)]:
+                        back = put_back[(invoice_id, own)]
+                        while units > 0 and back:
+                            part = min(units, back[-1][1])
+                            facts = self._cut_facts(number, sold_on, invoice_id)
+                            again.append((back[-1][0], at, lot, own, part, facts))
+                            back[-1][1] -= part
+                            units -= part
+                            if back[-1][1] <= 0:
+                                back.pop()
                     if units > 0:
                         out.append([at, units])
                     continue
@@ -554,6 +570,20 @@ class DutyPaid:
                             out.pop()
         return undone, put_back, still_out, again
 
+    def _products(self, lots: set[UUID]) -> dict[UUID, UUID]:
+        """``{lot: its product's output id}`` for every lot of the products these lots hold."""
+        # Each CCA settles independently. Keep lot-only replay (including cut lookups)
+        # when entries are or have been lodged per licence.
+        if self.licences != [None] or any(entry.licence_id is not None for entry in self.entries):
+            return {}
+        mine = self.session.query(InventoryItem.source_output_id).filter(
+            InventoryItem.org_id == self.org_id, InventoryItem.id.in_(lots)
+        )
+        alike = self.session.query(InventoryItem.id, InventoryItem.source_output_id).filter(
+            InventoryItem.org_id == self.org_id, InventoryItem.source_output_id.in_(mine)
+        )
+        return {lot: output for lot, output in alike}
+
     def _cut_facts(self, numbers: dict, sold_on: dict, invoice_id: str) -> dict:
         from app.features.compliant.modules.nz_alcohol.excise import period_label
 
@@ -568,7 +598,8 @@ class DutyPaid:
     def _replay(self, credits: list[Credit], leaving: list) -> dict[str, list[tuple[Credit, Decimal]]]:
         first = min(c.at for c in credits)
         moves = self._moves(first)
-        lots, grew = {c.lot_id for c in credits}, True
+        lots = {c.lot_id for c in credits}
+        lots, grew = lots | set(self._products({x for x in lots if isinstance(x, UUID)})), True
         while grew:
             reached = {to for _at, source, to, _units in moves if source in lots} - lots
             reached |= {
@@ -585,7 +616,7 @@ class DutyPaid:
             steps += [(taken, 3, "out", (index, lot, units)), (back, 0.5, "back", (index, to))]
         steps += [(c.at, 1, "credit", c) for c in credits]
         steps += [(at, 2, "move", (source, to, units)) for at, source, to, units in moves if source in lots]
-        steps += [(at, 3, "again", (back, lot, units, facts)) for back, at, lot, units, facts in again]
+        steps += [(at, 3, "again", (back, lot, own, units, facts)) for back, at, lot, own, units, facts in again]
         end = datetime.max.replace(tzinfo=UTC)
         for r in sorted(leaving, key=lambda r: (r.occurred_on, r.record or "")):
             lot, units = as_uuid(r.item.id), r.quantity
@@ -646,10 +677,11 @@ class DutyPaid:
                 held[to] += [list(pile) for pile in take(source, units)]
             elif what == "again":
                 # A cut sale's paid bottles were sold as something else before it took some back. If those were paid
-                # ones too, both lots of duty are paid: what left in between owes none.
-                back, lot, units, facts = thing
+                # ones too, both lots of duty are paid: what left in between owes none. Paid ones it took from another
+                # batch in place of its own leave those paid, as far as that batch still holds them.
+                back, lot, own, units, facts = thing
                 since = back.astimezone(_NZ).date()
-                for row in bare[lot]:
+                for row in bare[own]:
                     when, removal, owing = row
                     if when < back or removal.occurred_on < since:
                         continue
@@ -657,6 +689,8 @@ class DutyPaid:
                         out[removal.record].append((replace(credit, on=since, facts=facts), part))
                         row[2] -= part
                         units -= part
+                if own != lot:
+                    held[own] += [list(pile) for pile in take(lot, min(units, max(-spare(own, at), _ZERO)))]
             else:
                 removal, lot, units = thing
                 gone = take(lot, units, removal.occurred_on)
