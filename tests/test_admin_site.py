@@ -433,6 +433,13 @@ def test_inviting_resetting_and_unlocking_people(site, db, org):
     with unscoped():
         refreshed = db.query(User).filter(User.id == admin.id).one()
     assert refreshed.password_hash != old_hash
+    with unscoped():
+        event = (
+            db.query(AuditLog)
+            .filter_by(org_id=org.id, entity_id=admin.id, action="platform_admin.reset_password")
+            .one()
+        )
+        assert event.meta_data["platform_admin"] == JOHNNY
     assert not AuthService.verify_password("a-long-test-password", refreshed.password_hash)
 
 
@@ -539,6 +546,13 @@ def test_resetting_2fa_removes_everything_tied_to_the_enrolment(site, db, org):
     assert browser.post(url).status_code == 200
     admin = _reload(db, admin)
     assert not admin.two_factor_enabled and admin.totp_secret is None
+    with unscoped():
+        event = (
+            db.query(AuditLog)
+            .filter_by(org_id=org.id, entity_id=admin.id, action="platform_admin.reset_two_factor")
+            .one()
+        )
+        assert event.meta_data["platform_admin"] == JOHNNY
     with unscoped():
         assert db.query(TwoFactorBackupCode).filter(TwoFactorBackupCode.user_id == admin.id).count() == 0
 

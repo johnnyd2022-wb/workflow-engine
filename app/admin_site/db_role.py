@@ -11,7 +11,7 @@ invoices, Xero tokens, creating or altering tables) Postgres refuses, whatever t
 **What this does not stop.** Helping people sign in is the site's job, so it can add a person to an
 organisation, change anyone's password, email, role and invite, and clear their 2FA. Someone who took over
 the site could use that to sign in to the customer app as an organisation's admin and see and change what
-that admin can, and could put the old password back afterwards. The role closes the direct route: reading
+that admin can, but cannot read the previous password hash. The role closes the direct route: reading
 or changing customers' records from the admin site itself. It can also mark an organisation that is already
 closing to be erased now; the erasing is done by the customer app's daily job, where that is switched on.
 
@@ -43,12 +43,12 @@ TABLES: dict[str, tuple[str, ...]] = {
     # app's login, so demo.py refuses it on this role.
     "demo_organisations": ("SELECT",),
     "sites": ("SELECT", "INSERT"),
-    "users": ("SELECT", "INSERT"),  # and the changes below
+    "users": ("INSERT",),  # and the changes below
     "feature_subscriptions": ("SELECT", "INSERT", "UPDATE"),
     # No UPDATE or DELETE: the site can't rewrite what it or anyone else did.
     "audit_logs": ("SELECT", "INSERT"),
     # What a person signs in with. Staff remove these; only the customer app creates them.
-    "two_factor_backup_codes": ("SELECT", "DELETE"),
+    "two_factor_backup_codes": ("DELETE",),
     "trusted_devices": ("SELECT", "DELETE"),
     "user_passkeys": ("SELECT", "DELETE"),
     "user_identities": ("SELECT", "DELETE"),
@@ -70,7 +70,28 @@ COLUMNS: dict[str, dict[str, tuple[str, ...]]] = {
     # Renaming, suspending, cancelling a closure, and marking one to be erased at the next daily run.
     "organisations": {"UPDATE": ("name", "status", "updated_at")},
     "org_closures": {"UPDATE": ("status", "cancelled_at", "cancelled_by", "grace_until", "erased_by")},
+    "two_factor_backup_codes": {"SELECT": ("org_id", "user_id")},
     "users": {
+        "SELECT": (
+            "org_id",
+            "id",
+            "email",
+            "phone_number",
+            "first_name",
+            "last_name",
+            "role",
+            "is_active",
+            "created_at",
+            "two_factor_enabled",
+            "session_timeout_minutes",
+            "session_generation",
+            "access_expires_at",
+            "custom_role_id",
+            "invite_token_hash",
+            "invite_expires_at",
+            "failed_login_attempts",
+            "account_locked_until",
+        ),
         "UPDATE": (
             # These can let someone in: see "What this does not stop" above.
             "password_hash",  # reset password
@@ -86,7 +107,7 @@ COLUMNS: dict[str, dict[str, tuple[str, ...]]] = {
             "failed_login_attempts",
             "account_locked_until",
             "session_generation",
-        )
+        ),
     },
     # Setting the plan. The site can't choose whose invoices a customer sees (issuer_contact_id).
     "org_billing": {
@@ -166,6 +187,7 @@ def apply_role(conn, password: str | None) -> None:
             for privilege, columns in grants.items()
         ]
         cur.execute(sql.SQL("; ").join(statements))
+        _support_functions(cur, role)
 
 
 def require_restricted_role(conn) -> None:
@@ -187,6 +209,13 @@ def require_restricted_role(conn) -> None:
                 f"The admin site must sign in to the database as {ROLE}, with no wider rights; it is signed in as "
                 f"{user}. Deploy it with scripts/run_admin.sh, which creates the role."
             )
+        cur.execute("""
+            SELECT has_column_privilege('public.users', 'password_hash', 'SELECT')
+                OR has_column_privilege('public.users', 'totp_secret', 'SELECT')
+                OR has_column_privilege('public.two_factor_backup_codes', 'encrypted_code', 'SELECT')
+        """)
+        if cur.fetchone()[0]:
+            raise RoleError("The staff login can read sign-in secrets. Reapply the admin role.")
         needed = [(table, None, privilege) for table, privileges in TABLES.items() for privilege in privileges]
         needed += [
             (table, column, privilege)
@@ -204,3 +233,42 @@ def require_restricted_role(conn) -> None:
         missing = [name for (name,) in cur.fetchall()]
         if missing:
             raise RoleError(f"{ROLE} is missing permissions: {', '.join(missing)}. Run scripts/run_admin.sh.")
+
+
+def _support_functions(cur, role) -> None:
+    """Owner-only table reads. Only the restricted role gets the two narrow entry points."""
+    cur.execute("""
+        CREATE OR REPLACE FUNCTION public.admin_signin_state(tenant uuid, person uuid)
+        RETURNS TABLE(has_password boolean, has_totp boolean)
+        LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+            SELECT coalesce(password_hash, '') <> '', coalesce(totp_secret, '') <> ''
+              FROM public.users WHERE org_id = tenant AND id = person
+        $$;
+        CREATE OR REPLACE FUNCTION public.admin_recovery_codes(tenant uuid, person uuid, actor text)
+        RETURNS TABLE(encrypted_code varchar, consumed boolean)
+        LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+        BEGIN
+            IF nullif(trim(actor), '') IS NULL THEN
+                RAISE EXCEPTION 'Staff identity required';
+            END IF;
+            RETURN QUERY
+                SELECT c.encrypted_code::varchar, c.consumed FROM public.two_factor_backup_codes c
+                JOIN public.users u ON u.id = c.user_id AND u.org_id = c.org_id
+                WHERE c.org_id = tenant AND c.user_id = person AND u.two_factor_enabled
+                ORDER BY c.created_at, c.id;
+            IF FOUND THEN
+                INSERT INTO public.audit_logs(id, org_id, action, entity, entity_id, meta_data, timestamp)
+                VALUES (gen_random_uuid(), tenant, 'platform_admin.view_backup_codes', 'user', person,
+                        json_build_object('platform_admin', actor), now());
+            END IF;
+        END
+        $$;
+        REVOKE ALL ON FUNCTION public.admin_signin_state(uuid, uuid),
+            public.admin_recovery_codes(uuid, uuid, text) FROM PUBLIC
+    """)
+    cur.execute(
+        sql.SQL("""
+        GRANT EXECUTE ON FUNCTION public.admin_signin_state(uuid, uuid),
+            public.admin_recovery_codes(uuid, uuid, text) TO {}
+    """).format(role)
+    )

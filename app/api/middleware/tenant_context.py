@@ -202,6 +202,7 @@ def setup_tenant_context(app):
             with unscoped():
                 # One query: the user, and whether this session was signed out (FLAKE-LOGOUT-E2E).
                 user, revoked = load_session_user(db, user_uuid)
+                stamp = session_stamp(user) if user else None
             if not user or not getattr(user, "is_active", False):
                 LOGGER.warning("unknown_or_inactive_user_attempt", user_id=str(user_uuid))
                 # A deleted/deactivated account leaves a valid-but-stale cookie in
@@ -216,7 +217,6 @@ def setup_tenant_context(app):
             # in before the user's sessions were ended (session_generation; SESSION-END-ON-ACCOUNT-CHANGE). A session with no
             # stamp predates this check, and nothing on the server says which password it signed in
             # with, so it ends too: deploying this signs everyone out once.
-            stamp = session_stamp(user)
             current = session.get("auth_stamp")
             if current is None or not hmac.compare_digest(str(current), stamp):
                 LOGGER.info(
