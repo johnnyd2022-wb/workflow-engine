@@ -16,7 +16,9 @@ from sqlalchemy.orm import Session
 from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.inventory_movement import InventoryMovement
 from app.core.db.models.org_role import OrgRole
+from app.core.db.models.site import Site
 from app.core.db.models.stock_location import STOCKTAKE_LOSS, StockLocation, StockTransfer
+from app.core.db.repositories.feature_subscription_repo import FeatureSubscriptionRepository
 from app.core.security import staff_site_policy
 from app.core.security.staff_site_roles import lock_role_administration, replace_site_config
 from app.core.security.staff_site_scope import load_staff_site_scope
@@ -130,17 +132,23 @@ def test_they_do_not_move_more_than_there_is(places, db, flask_app, switched_on)
 
 
 @pytest.mark.parametrize("plan", ["paid", "lapsed"])
-def test_nothing_crosses_the_boundary_either_way(places, db, flask_app, switched_on, monkeypatch, plan):
-    """With the plan lapsed, someone at every site may record a crossing in one step. They still may not."""
-    if plan == "lapsed":
-        monkeypatch.setattr("app.core.db.site_entitlement.sites_on", lambda *_: False)
+def test_nothing_crosses_the_boundary_either_way(places, db, flask_app, switched_on, plan):
+    """With the plan lapsed, the default site is the one still working, and there someone at every site records a
+    crossing in one step. They still may not."""
     staff, _, _ = _staff(flask_app, places.admin, places.shed)
+    if plan == "lapsed":
+        of_org = db.query(Site).filter(Site.org_id == places.org_id)
+        of_org.update({"is_default": False}, synchronize_session=False)
+        of_org.filter(Site.id == places.shed.id).update({"is_default": True}, synchronize_session=False)
+        assert FeatureSubscriptionRepository(db).revoke(places.org_id, "multi_site")
+        db.commit()
     before = _lots(db, places.org_id)
     _refused(_move(staff, places.inside, places.porch), 400, BOUNDARY)
     _refused(_move(staff, places.outside, places.rack), 400, BOUNDARY)
     _refused(_move(staff, places.outside, None), 400, BOUNDARY)
     assert _lots(db, places.org_id) == before
-    assert _move(places.admin, places.inside, places.porch).status_code == (201 if plan == "lapsed" else 400)
+    crossed = _move(places.admin, places.inside, places.porch)
+    assert crossed.status_code == (201 if plan == "lapsed" else 400), crossed.get_json()
 
 
 def test_the_register_decides_when_there_is_one(places, register, db, flask_app, switched_on):

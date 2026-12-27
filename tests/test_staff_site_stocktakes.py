@@ -62,7 +62,13 @@ def counts(two_sites, db):
     o, admin, shed, bond, _mine, _theirs = two_sites
     mine, theirs = (
         InventoryItemFactory(
-            org_id=o.id, site_id=site.id, name=name, inventory_type="final_product", quantity="20", unit="bottles"
+            org_id=o.id,
+            site_id=site.id,
+            name=name,
+            inventory_type="final_product",
+            quantity="20",
+            unit="bottles",
+            supplier_batch_number="B-1",
         ).id
         for site, name in ((shed, "Shed gin"), (bond, "Secret bond gin"))
     )

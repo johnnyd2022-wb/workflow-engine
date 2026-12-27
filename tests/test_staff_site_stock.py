@@ -179,7 +179,8 @@ def test_the_role_does_nothing_else_whatever_it_grants(two_sites, db, flask_app,
     before = mine.quantity
     for method, path in (
         ("put", f"/api/core/inventory/{mine.id}"),
-        ("post", f"/api/core/inventory/{mine.id}/move"),
+        ("get", "/api/core/stock-locations"),
+        ("post", "/api/core/stock-locations"),
         ("delete", f"/api/core/inventory/{mine.id}"),
         ("post", "/api/core/inventory/consume-fifo"),
         ("get", "/core/inventory/add"),
