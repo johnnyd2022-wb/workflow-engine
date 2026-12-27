@@ -238,3 +238,29 @@ def test_closing_a_day_over_http_moves_batches_at_once(db, shop):
     assert response.status_code == 200 and response.get_json()["moved"] == 1
     db.expire_all()
     assert db.query(PlanningBatch).filter_by(org_id=org_id).one().proposed_start_date.isoformat() != day
+
+
+@pytest.mark.parametrize("past, future", [(366, 0), (12, 365), (0, 366)])
+def test_closure_limit_counts_today_and_future_only(db, demand_world, past, future):
+    org_id, site, _ = _batch(db, demand_world, resources=True)
+    row = db.query(PlanningCapacitySetting).filter_by(org_id=org_id, site_id=site.id).one()
+    history = {TODAY - timedelta(days=i + 1): "Past" for i in range(past)}
+    upcoming = {TODAY + timedelta(days=i + 1): "Future" for i in range(future)}
+    row.config = {
+        **row.config,
+        "closed_days": [{"day": day.isoformat(), "reason": reason} for day, reason in (history | upcoming).items()],
+    }
+    db.flush()
+    if future == 366:
+        with pytest.raises(ValueError, match="Close at most 366 days"):
+            close(db, org_id, site, TODAY)
+        tomorrow = TODAY + timedelta(days=1)
+        close(db, org_id, site, tomorrow, None)
+        del upcoming[tomorrow]
+    close(db, org_id, site, TODAY, "Closed")
+    assert capacity_service.closed_days(row) == history | upcoming | {TODAY: "Closed"}
+    if len(upcoming) == 365:
+        with pytest.raises(ValueError, match="Close at most 366 days"):
+            close(db, org_id, site, TODAY + timedelta(days=400))
+    close(db, org_id, site, TODAY, None)
+    assert capacity_service.closed_days(row) == history | upcoming

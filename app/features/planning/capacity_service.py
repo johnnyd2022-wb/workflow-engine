@@ -187,7 +187,8 @@ def save_closed_day(db, org_id, site_id, data, *, today):
         days.pop(day, None)
     else:
         days[day] = reason
-    if len(days) > MAX_CLOSED_DAYS:
+    # Preserve the site history, but only today and later consume planning slots.
+    if reason is not None and sum(closed >= today for closed in days) > MAX_CLOSED_DAYS:
         raise ValueError(f"Close at most {MAX_CLOSED_DAYS} days")
     if row is None:
         row = PlanningCapacitySetting(
