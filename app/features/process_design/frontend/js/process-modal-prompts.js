@@ -7,7 +7,7 @@
     // Collapse all existing prompts before adding a new one
     collapseAllPrompts();
 
-    const promptId = `guided-prompt-${Date.now()}`;
+    const promptId = window.ProcessModalUtils.newRowId('prompt');
     const promptContainer = document.createElement('div');
     promptContainer.id = promptId;
     promptContainer.dataset.expanded = 'true'; // New prompt starts expanded

@@ -1061,7 +1061,7 @@
     // Collapse all existing inputs before adding a new one
     collapseAllInputs();
     
-    const inputId = `guided-input-${Date.now()}`;
+    const inputId = window.ProcessModalUtils.newRowId('input');
     const inputContainer = document.createElement('div');
     inputContainer.id = inputId;
     inputContainer.dataset.inputType = type; // inventory | new | previous_output — for DB and collectCurrentInputs
@@ -2857,12 +2857,26 @@
     initGuidedNewInputExecutionSegments();
   }
 
+  /** The form arrives inert: until what was saved is back and its buttons are wired, a click would do nothing and
+   * typing would be overwritten. It opens even if something failed to load, so nobody is locked out. */
+  async function openWizard() {
+    const form = document.querySelector('#workflow-editor .workflow-editor__form');
+    try {
+      await startWizard();
+    } finally {
+      if (form) {
+        form.inert = false;
+        form.removeAttribute('aria-busy');
+      }
+    }
+  }
+
   // The visitor moved on while this visit's scripts were still loading: the page isn't ours.
   if (!document.currentScript.isConnected) return;
 
   // After a boosted visit DOMContentLoaded is long gone, and this script runs once for the new page.
-  if (window.ProcessFlowPage.swappedIn) startWizard();
-  else document.addEventListener('DOMContentLoaded', startWizard);
+  if (window.ProcessFlowPage.swappedIn) openWizard();
+  else document.addEventListener('DOMContentLoaded', openWizard);
 
   function persistOnPageHide() {
     if (!isProcessFlowSpaPage() || !isOnOwnUrl()) return;

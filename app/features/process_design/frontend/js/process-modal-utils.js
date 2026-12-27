@@ -80,7 +80,14 @@
     return div.innerHTML;
   }
 
+  let rowsAdded = 0;
+  /** An id for a row being added. Saved rows go back within one millisecond, so the time alone isn't unique. */
+  function newRowId(kind) {
+    return `guided-${kind}-${Date.now()}-${++rowsAdded}`;
+  }
+
   window.ProcessModalUtils = Object.freeze({
+    newRowId,
     summaryInputDisplayName,
     summaryOutputDisplayName,
     isCustomExecutionPrompt,

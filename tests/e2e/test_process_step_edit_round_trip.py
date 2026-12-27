@@ -107,6 +107,7 @@ def _arrived(page: Page, to: str, rows: str | None = None, count: int = 0) -> No
     if rows:
         expect(page.locator(f"{rows} > div")).to_have_count(count)
     page.wait_for_load_state("networkidle")
+    expect(page.locator(".workflow-editor__form")).to_have_js_property("inert", False)  # the page's own ready sign
 
 
 def _save_step(page: Page) -> None:
@@ -192,3 +193,30 @@ def test_a_new_typed_input_keeps_its_unit_after_a_reload(logged_in_page: Page):
     expect(row.locator(".guided-input-name-display")).to_have_text("Tap water")
     expect(row.locator(".guided-input-unit")).to_have_value("L")
     expect(row.locator(".guided-input-execution-type")).to_have_value("prompt")
+
+
+def test_every_saved_row_opens_and_is_removed_by_itself(logged_in_page: Page):
+    """Rows are put back faster than the clock ticks. Here it stands still, as it does on a quick computer."""
+    page = logged_in_page
+    pid, sid, before = _create(page)
+    page.add_init_script("{ const now = Date.now(); Date.now = () => now; }")
+    _open_to_edit(page, pid, sid)
+    for to, rows, count, content in [
+        ("inputs", INPUTS, len(before["inputs"]), ".guided-input-content"),
+        ("outputs", OUTPUTS, len(before["outputs"]), ".guided-output-content"),
+        ("evidence-and-prompts", PROMPTS, 2, ".guided-prompt-content"),
+    ]:
+        _next(page, to, rows, count)
+        if rows == PROMPTS:
+            page.get_by_role("switch", name="Custom prompts").click()
+            expect(page.locator(PROMPTS)).to_be_visible()
+        last = page.locator(f"{rows} > div").last
+        others = page.locator(f"{rows} > div:not(:last-child) {content}:visible")
+        if not last.locator(content).is_visible():
+            last.get_by_text("(click to expand)").click()
+        expect(last.locator(content)).to_be_visible()
+        expect(others).to_have_count(0)
+        ids = page.locator(f"{rows} > div").evaluate_all("rows => rows.map(row => row.id)")
+        assert len(set(ids)) == count
+        last.get_by_role("button", name="Remove", exact=True).click()
+        assert page.locator(f"{rows} > div").evaluate_all("rows => rows.map(row => row.id)") == ids[:-1]

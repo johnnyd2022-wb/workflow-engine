@@ -109,3 +109,7 @@ html[data-spa-theme="dark"] #page-content .flow-wizard-sticky-bar .btn-secondary
 @media(max-width:700px) {
  #workflow-editor .step-timing__fields { grid-template-columns:minmax(0,1fr); }
 }
+/* Not ready for clicks yet (openWizard). Dims only when it takes long enough to notice. */
+#workflow-editor .workflow-editor__form[inert] { cursor:progress; }
+#workflow-editor .workflow-editor__form[inert] :is(.create-process-step-body, .flow-wizard-sticky-bar__inner) { animation:workflow-editor-waiting .2s .4s both; }
+@keyframes workflow-editor-waiting { from { opacity:1; } to { opacity:.55; } }
