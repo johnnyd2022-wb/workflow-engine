@@ -567,7 +567,7 @@ ENDPOINT_COVERAGE = {
     ("static", "GET"): "blocked",
     ("stock_locations.create_location", "POST"): "blocked",
     ("stock_locations.list_locations", "GET"): "blocked",
-    ("stock_locations.move_stock", "POST"): "blocked",
+    ("stock_locations.move_stock", "POST"): "scoped",
     ("stocktake.complete_stocktake", "POST"): "scoped",
     ("stocktake.count_stocktake_line", "PUT"): "scoped",
     ("stocktake.create_stocktake", "POST"): "scoped",

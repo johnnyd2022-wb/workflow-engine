@@ -147,15 +147,32 @@ person's sites again under the organisation's SHARE lock.
 | `stocktake.stocktake_page`, `stocktake.list_stocktakes` | Counts, due dates and open differences of their sites. A site with no clock of its own shows no date, never the business's. |
 | `stocktake.create_stocktake` | A count of one of their sites. A site left out means their only site, never the business's default. |
 | `stocktake.get_stocktake`, `stocktake.count_stocktake_line`, `stocktake.complete_stocktake` | One of those counts. |
-| `stocktake.resolve_stocktake_line` | Any reason that moves nothing. "Found elsewhere" and "came back" move stock between places, so they wait for moves within a site; any place sent is refused, whether or not it exists. |
+| `stocktake.resolve_stocktake_line` | Any reason. "Found elsewhere" and "came back" move stock, so they follow the rules of the seventh step; each line lists the places it can use (`place_ids`). |
 | `stocktake.get_stock_position` | Lots at their sites, on screen or as a file, without the workflow that made them or what the business has declared. |
 
 The reconciliation stays blocked, as it compares a count with what was declared for a licence, which can cover other
 sites. So does the schedule's setting.
 
+## Seventh step built: moves within a site
+
+`inventory.adjust` moves a lot between places at its own site (`app/features/inventory/site_places.py`,
+`tests/test_staff_site_moves.py`). Crossing the licensed area's boundary changes excise, so it stays with people who
+work at every site.
+
+| Endpoint | What it does |
+| --- | --- |
+| `stock_locations.move_stock` | A lot at their site, to a place there. Any other lot is the 404 an unknown one gets. A place at another site, one that doesn't exist and a stocktake's write-off place get one refusal. |
+
+- Which licence a place is under is the compliance register's answer (`licensed_areas.same_licence_places`). Two
+  licences at one site count as two areas, as each has its own entry. With no register, each place's own flag decides.
+- The day of the move and today must both allow it, so a date from before a licence began isn't a way round.
+- `move_lot` allows a crossing in one step when the multiple-sites plan has lapsed; for these staff it is still refused.
+- The person's sites are read again under the organisation's SHARE lock (`own_lot`). Someone who worked at every site
+  when the request began, and no longer does, is refused (`every_site_still`).
+
 ## Next activation audit
 
-The Inventory list, adding a delivery, correcting a count, moving stock between sites, recording production and stocktakes are done as above. All of the following remain blocked for selected staff until their reviewed integration.
+The Inventory list, adding a delivery, correcting a count, moving stock between sites, recording production, stocktakes and moves within a site are done as above. All of the following remain blocked for selected staff until their reviewed integration.
 Every server mutation must authorize trusted persisted subjects, rather than client tags.
 An explicit selected/default site may narrow scope, never broaden it; an ungranted default
 or unknown/null historical site fails closed. Customer ownership and staff sites intersect.
@@ -165,8 +182,7 @@ or unknown/null historical site fails closed. Customer ownership and staff sites
 | Inventory CRUD, adjust, FIFO/manual sales | `app/core/backend/backend.py`, `inventory_repo.py`: explicit granted shipping site; all consumed/deposited lots checked before writes; selected queries filtered and aggregates recomputed. Carve routes first rather than expand the legacy file. |
 | Barcode/CSV | `inventory_upload_routes.py`: barcode matches and CSV preview/commit only resolve authorized sites/lots; no preview or error leaking remote matches. |
 | Production beyond recording | The batches list and page, `execution_record_routes.py` corrections, and reconciliation: persisted execution site, and every lot an earlier step names, require grants. Lock order Step → Execution → Order → Org/Site → sorted Inventory. |
-| Locations and legacy moves | `stock_locations.py`: site grants checked against persisted location and every source/destination lot, preserving existing physical/owner guards. |
-| Moves within a site | `stock_locations.move_stock`: a move between areas of one site can take stock out of the licensed area. Still blocked, `site_transfers.dispatch` refuses a transfer that starts and ends at one site, and the Move form leaves those choices out. |
+| Locations | `stock_locations.py`: the list of places and adding one. Pages for these staff read their own sites' places from `sites.site_choices` and `site_transfers.options`. |
 | Lineage | Workflow traces and reconciliation: authorize parent execution before file bytes, children, embedded JSON or historic graph traversal. Filtering only the current lot site is insufficient. |
 | Wastage and stocktake reconciliation | Wastage routes: scope every debited lot before writes. The reconciliation: declared figures belong to a licence, not a site. |
 | Planning | `features/planning`: batches/board/start plus material snapshots and dependent executions. Current demand headers are org-wide; narrowing batch rows alone does not secure their aggregates or cancellations. |

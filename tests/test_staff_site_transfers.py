@@ -157,7 +157,7 @@ def test_where_it_goes_inside_the_other_site_is_not_theirs_to_say(three_sites, d
 
 
 def test_a_transfer_is_not_a_way_to_move_stock_within_a_site(three_sites, db, flask_app, switched_on):
-    """That move is blocked for them (``stock_locations.move_stock``): it can take stock out of a licensed area."""
+    """That is ``stock_locations.move_stock``, which keeps them on their side of the licensed area's boundary."""
     o, admin, _shed, bond, _cellar, _mine, theirs, vault = three_sites
     shelf = StockLocation(org_id=o.id, name="Shelf", site_id=bond.id)
     db.add(shelf)
