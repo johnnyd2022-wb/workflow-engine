@@ -245,3 +245,72 @@ def test_the_edit_sheet_follows_the_dark_theme(stocked_page, width, height):
         assert [part for part in surfaces if (part["back"] < 0.2) is not (theme == "dark")] == []
         assert theme == "light" or [part for part in parts if part["ratio"] < 4.5] == []
     assert_clean_page(page)
+
+
+def _sell(db, name, quantity):
+    """A sale recorded somewhere else while this page is open."""
+    from app.core.db.models.inventory_item import InventoryItem
+    from app.core.db.repositories.inventory_repo import InventoryRepository
+
+    lot = db.query(InventoryItem).filter(InventoryItem.name == name).order_by(InventoryItem.created_at.desc()).first()
+    InventoryRepository(db).consume_final_product_lot(lot.org_id, lot.id, quantity)
+
+    def now():
+        db.expire_all()
+        return db.get(InventoryItem, lot.id)
+
+    return now
+
+
+def _open_edit(page):
+    page.goto("/core/inventory/view")
+    _rows(page).filter(has_text="Dry Gin").click()
+    page.locator(".inv-drawer .inv-adj-btn").click()
+    return page.get_by_role("dialog", name="Edit item")
+
+
+def test_saving_a_supplier_keeps_a_sale_made_since_the_sheet_opened(stocked_page, db):
+    """[REGRESSION] The sheet sent every field back, so this put the 46 sold bottles back in stock."""
+    page = stocked_page
+    sheet = _open_edit(page)
+    lot = _sell(db, "Dry Gin 700 mL", "46")
+    sheet.locator("#inv-e-supplier").fill("New supplier")
+    with page.expect_request(lambda r: r.method == "PUT") as sent:
+        sheet.get_by_role("button", name="Save changes").click()
+    assert sent.value.post_data_json == {"supplier": "New supplier"}
+    expect(page.locator("body")).not_to_have_class(re.compile("inv-edit-open"))
+    assert (lot().quantity, lot().supplier) == (2, "New supplier")
+    assert_clean_page(page)
+
+
+@pytest.mark.parametrize("choice", ["keep", "save again"])
+def test_a_typed_quantity_asks_when_the_stock_moved_since(stocked_page, db, choice):
+    page = stocked_page
+    sheet = _open_edit(page)
+    lot = _sell(db, "Dry Gin 700 mL", "46")
+    sheet.locator("#inv-e-supplier").fill("New supplier")
+    sheet.locator("#inv-e-qty").fill("47")
+    sheet.get_by_role("button", name="Save changes").click()
+    expect(sheet.get_by_role("alert")).to_have_text(
+        "This had 48 when you opened it and has 2 units now. Nothing was saved yet. Save again to make it 47."
+    )
+    assert (lot().quantity, lot().supplier) == (2, None)
+    expect(sheet.locator("#inv-e-supplier")).to_have_value("New supplier")
+    expect(sheet.locator("#inv-e-qty")).to_have_value("47")
+    expect(sheet.get_by_role("button", name="Keep 2")).to_be_in_viewport(ratio=1)
+    if shots := os.environ.get("EDIT_SHEET_SHOTS"):
+        page.wait_for_timeout(400)  # the sheet slides in
+        for theme in ("light", "dark"):
+            page.evaluate("theme => { document.documentElement.dataset.spaTheme = theme; }", theme)
+            for width, height in ((1440, 900), (1280, 800), (390, 844)):
+                page.set_viewport_size({"width": width, "height": height})
+                sheet.get_by_role("alert").evaluate("el => el.scrollIntoView({ block: 'center' })")
+                page.wait_for_timeout(300)
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+                page.screenshot(path=str(Path(shots) / f"moved-{width}-{theme}.png"))
+    if choice == "keep":
+        sheet.get_by_role("button", name="Keep 2").click()
+        expect(sheet.locator("#inv-e-qty")).to_have_value("2")
+    sheet.get_by_role("button", name="Save changes").click()
+    expect(page.locator("body")).not_to_have_class(re.compile("inv-edit-open"))
+    assert (lot().quantity, lot().supplier) == (2 if choice == "keep" else 47, "New supplier")

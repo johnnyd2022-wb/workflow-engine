@@ -573,6 +573,8 @@ html[data-spa-theme="dark"] body:has(.inv-view-page) .inv-edit-save { color: #04
   cursor: pointer;
   font-family: inherit;
 }
+.inv-edit-keep { grid-column: 1 / -1; }
+.inv-edit-keep[hidden] { display: none; }
 .inv-edit-cancel:hover { background: var(--bg-hover, #f3f4f6); }
 .inv-edit-msg {
   font-size: 0.8125rem;

@@ -49,13 +49,18 @@ class CreateInventoryInput(LotFields):
 
 
 class UpdateInventoryInput(LotFields):
-    name: LotName
-    unit: LotUnit
-    quantity: Quantity
+    """Only the fields sent are changed. One of these may be left out, but not sent empty."""
+
+    name: LotName = Field(default_factory=lambda: None, validate_default=False)
+    unit: LotUnit = Field(default_factory=lambda: None, validate_default=False)
+    quantity: Quantity = Field(default_factory=lambda: None, validate_default=False)
+    # The quantity the page showed when it was opened: a typed one is refused if the stock moved since.
+    quantity_seen: Quantity | None = None
 
 
 class AdjustQuantityInput(JsonInput):
     new_quantity: Quantity
+    quantity_seen: Quantity | None = None
 
 
 class ConsumeFifoInput(JsonInput):

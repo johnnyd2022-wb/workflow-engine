@@ -638,7 +638,7 @@ def test_adjust_accepts_a_normal_quantity(db, app_client, org):
     item = InventoryItemFactory(org_id=org.id, quantity="10", unit="kg")
     db.commit()
 
-    resp = app_client.post(f"/api/core/inventory/{item.id}/adjust", json={"new_quantity": "2.5"})
+    resp = app_client.post(f"/api/core/inventory/{item.id}/adjust", json={"new_quantity": "2.5", "quantity_seen": "10"})
 
     assert resp.status_code == 200, resp.data
     db.expire_all()
@@ -940,7 +940,7 @@ def test_list_inventory_enriches_items_with_their_own_org_event_summary(db, app_
 
     resp = app_client.post(
         f"/api/core/inventory/{item_id}/adjust",
-        json={"new_quantity": "8"},
+        json={"new_quantity": "8", "quantity_seen": "5"},
     )
     assert resp.status_code == 200, resp.data
 

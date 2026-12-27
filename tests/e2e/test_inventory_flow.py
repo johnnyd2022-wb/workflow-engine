@@ -86,7 +86,7 @@ def test_edit_inventory_item_persists(logged_in_page: Page):
     resp = page.request.put(
         f"/api/core/inventory/{item_id}",
         headers=csrf_headers(page),
-        data={"name": new_name, "quantity": 7, "unit": "kg"},
+        data={"name": new_name, "quantity": 7, "quantity_seen": 10, "unit": "kg"},
     )
     assert resp.status == 200, f"edit failed: {resp.status} {resp.text()}"
     assert new_name in page.request.get("/api/core/inventory").text(), "edit did not persist"
@@ -100,7 +100,7 @@ def test_adjust_inventory_quantity(logged_in_page: Page):
     resp = page.request.post(
         f"/api/core/inventory/{item_id}/adjust",
         headers=csrf_headers(page),
-        data={"new_quantity": 3},
+        data={"new_quantity": 3, "quantity_seen": 10},
     )
     assert resp.status in (200, 201), f"adjust failed: {resp.status} {resp.text()}"
 
@@ -162,7 +162,7 @@ def test_out_of_stock_lists_zero_quantity_raw_materials(logged_in_page: Page):
     adjust = page.request.post(
         f"/api/core/inventory/{item_id}/adjust",
         headers=csrf_headers(page),
-        data={"new_quantity": 0},
+        data={"new_quantity": 0, "quantity_seen": 3},
     )
     assert adjust.status == 200, f"adjust to zero failed: {adjust.status} {adjust.text()}"
 
@@ -196,7 +196,7 @@ def test_out_of_stock_lists_zero_quantity_raw_materials(logged_in_page: Page):
     fp_adjust = page.request.post(
         f"/api/core/inventory/{final_product_id}/adjust",
         headers=csrf_headers(page),
-        data={"new_quantity": 0},
+        data={"new_quantity": 0, "quantity_seen": 2},
     )
     assert fp_adjust.status == 200, f"adjust to zero failed: {fp_adjust.status} {fp_adjust.text()}"
 
