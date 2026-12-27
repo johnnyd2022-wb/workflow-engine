@@ -27,7 +27,7 @@
   var positionEl = page.querySelector('[data-customs-position]');
 
   // With several sites each CCA licence has its own entries (GL-P07 A5); cca is the one shown.
-  var state = { cca: new URLSearchParams(window.location.search).get('cca'), period: null, periods: [], draft: null, frequency: 'monthly', remindersFrom: null, showAll: false, showUntracked: false, position: null };
+  var state = { cca: new URLSearchParams(window.location.search).get('cca'), period: null, periods: [], choices: [], draft: null, frequency: 'monthly', remindersFrom: null, showAll: false, showUntracked: false, position: null };
 
   function rateText(l) {
     if (!l.rate) return 'no rate';
@@ -99,12 +99,19 @@
     state.frequency = s.frequency || 'monthly';
     state.remindersFrom = s.reminders_from || null;
     state.periods = data.periods || [];
+    state.choices = data.ccas || [];
+    var wanted = !state.period && new URLSearchParams(window.location.search).get('period');
+    // A linked entry can be older than the picker, or start elsewhere after a frequency change.
+    if (wanted) {
+      await loadDraft(wanted);
+      if (state.cca && state.cca !== data.cca) await loadPeriods();
+      return;
+    }
+    state.cca = data.cca || state.cca;
     if (!state.period && state.periods.length) {
-      var wanted = new URLSearchParams(window.location.search).get('period');
-      var match = wanted && state.periods.find(function (p) { return p.period_start === wanted; });
       // Land on what needs doing: the oldest finished period not yet lodged, else the latest finished one.
       var todo = state.periods.filter(function (p) { return !p.open && p.status !== 'lodged' && periodStatus(p).key !== 'untracked'; });
-      var pick = match || todo[todo.length - 1] || state.periods.find(function (p) { return !p.open; }) || state.periods[0];
+      var pick = todo[todo.length - 1] || state.periods.find(function (p) { return !p.open; }) || state.periods[0];
       if (periodStatus(pick).key === 'untracked') state.showUntracked = true;
       await loadDraft(pick.period_start);
     } else {
@@ -129,16 +136,20 @@
   function renderCcas(d) {
     if (!ccasEl) return;
     ccasEl.replaceChildren();
-    ccasEl.hidden = !(d.ccas || []).length;
-    (d.ccas || []).forEach(function (c) {
+    var tabs = (d.ccas || []).slice();
+    state.choices.forEach(function (choice) {
+      if (!tabs.some(function (c) { return c.id === choice.id; })) tabs.push(choice);
+    });
+    ccasEl.hidden = !tabs.length;
+    tabs.forEach(function (c) {
       var active = d.cca && d.cca.id === c.id;
       var tab = el('button', { type: 'button', className: 'excise-cca' + (active ? ' excise-cca--active' : ''), 'aria-pressed': active ? 'true' : 'false', 'data-cca': c.id });
       tab.append(el('strong', { text: c.number }), el('span', { className: 'excise-cca__name', text: c.name }),
-        el('span', { className: 'excise-cca__state excise-cca__state--' + (c.lodged ? 'lodged' : 'todo'), text: c.lodged ? 'Lodged' : (d.open ? 'In progress' : 'To lodge') }));
+        el('span', { className: 'excise-cca__state excise-cca__state--' + (c.lodged ? 'lodged' : 'todo'), text: c.period_start ? 'Open ' + fmtDate(c.period_start) : c.lodged ? 'Lodged' : (d.open ? 'In progress' : 'To lodge') }));
       tab.addEventListener('click', async function () {
         if (state.cca === c.id) return;
         state.cca = c.id;
-        try { await loadPeriods(); await loadDraft(state.period); } catch (err) { fail(err.message); }
+        try { await loadPeriods(); await loadDraft(c.period_start || state.period); } catch (err) { fail(err.message); }
       });
       ccasEl.append(tab);
     });

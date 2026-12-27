@@ -135,7 +135,7 @@ def entry_period(day: date, frequency: str, lodged: list) -> tuple[date, date, E
 
 
 def recent_periods(
-    today: date, frequency: str, lodged: list, count: int
+    today: date, frequency: str, lodged: list, count: int, since: date | None = None
 ) -> list[tuple[date, date, ExciseLodgement | None]]:
     """Every entry in the latest ``count`` periods, newest first: a missed month is there however many others were
     lodged in the same period."""
@@ -143,6 +143,10 @@ def recent_periods(
     start = period_for(today, frequency)[0]
     for _ in range(count):
         found |= {period[0]: period for period in periods_within(start, frequency, lodged)}
+        start = previous_period(start, frequency)[0]
+    # A shorter frequency shrinks the history on screen. Keep older tracked gaps until filed.
+    while since and start.year > 1 and start >= period_for(since, frequency)[0]:
+        found.update((a, (a, b, rec)) for a, b, rec in periods_within(start, frequency, lodged) if rec is None)
         start = previous_period(start, frequency)[0]
     return [found[key] for key in sorted(found, reverse=True)]
 
@@ -1368,13 +1372,13 @@ def _in_force(licence, start: date, end: date) -> bool:
 
 def _closing_period(session: Session, org_id: UUID, licence, frequency: str, paid) -> tuple[date, date] | None:
     """Where an ended licence declares sales recorded after its last entry was lodged: the period straight after that
-    entry. It has no later entry of its own to carry them. None when nothing is owed."""
+    entry, whether that is an ordinary unfiled entry or an extra one after expiry. None when nothing is owed."""
     lodged = _lodged_for(paid, licence.id)
     if licence.valid_until is None or not lodged:
         return None
     start = max(entry.period_end for entry in lodged) + timedelta(days=1)
-    # Still in force then: an ordinary entry carries them.
-    if start <= licence.valid_until or not _late_adjustments(session, org_id, start, licence.id, paid)[0]:
+    # This can be an ordinary unfiled entry. Keep it reachable just like an extra closing entry.
+    if not _late_adjustments(session, org_id, start, licence.id, paid)[0]:
         return None
     return entry_period(start, frequency, lodged)[:2]
 
@@ -1414,20 +1418,50 @@ def _licence_periods_within(session: Session, org_id: UUID, day: date, frequency
 def listed_periods(
     session: Session, org_id: UUID, frequency: str, licence_id: UUID | None, today: date
 ) -> list[tuple[date, date, ExciseLodgement | None]]:
-    """The entries to choose from, newest first: those in the latest twelve periods, and for a licence only the ones
-    it has, with its closing one (``_closing_period``) even when that is older."""
+    """Recent entries and any entry needed to carry late sales."""
     from app.features.compliant.modules.nz_alcohol.duty_paid import DutyPaid
 
     paid = DutyPaid(session, org_id)
-    recent = recent_periods(today, frequency, _lodged_for(paid, licence_id), 12)
     licence = next((lic for lic in _all_licences(session, org_id) if lic.id == licence_id), None)
+    return _listed_for(session, org_id, frequency, licence, today, None, paid)
+
+
+def _listed_for(session, org_id, frequency, licence, today, since, paid):
+    lodged = _lodged_for(paid, licence.id if licence else None)
+    recent = recent_periods(today, frequency, lodged, 12, since)
     if licence is None:
         return recent
-    found = _own_periods(session, org_id, licence, recent, frequency, paid)
     closing = _closing_period(session, org_id, licence, frequency, paid)
-    if closing and closing not in [p[:2] for p in found]:
+    found = [p for p in recent if p[2] or _in_force(licence, p[0], p[1])]
+    if closing and closing[0] <= today and closing not in [p[:2] for p in found]:
         found.append((*closing, None))
     return sorted(found, key=lambda p: p[0], reverse=True)
+
+
+def period_picker(session: Session, org_id: UUID, cfg: dict, licence_id: UUID | None, today: date) -> tuple:
+    """Periods for the selected licence and links to outstanding entries on other licences."""
+    from app.features.compliant.modules.nz_alcohol.duty_paid import DutyPaid
+
+    paid = DutyPaid(session, org_id)
+    frequency = cfg["frequency"]
+    since = date.fromisoformat(cfg["reminders_from"]) if cfg["reminders_from"] else None
+    licences = _all_licences(session, org_id) if per_cca(session, org_id) else []
+    if licence_id is None:
+        licence_id = next((lic.id for lic in licences if _in_force(lic, *period_for(today, frequency))), None)
+    choices = []
+    selected = None
+    for lic in licences:
+        rows = _listed_for(session, org_id, frequency, lic, today, since, paid)
+        pending = [a for a, b, rec in rows if not rec and (not since or b > since)]
+        if pending:
+            choices.append({**_licence_dict(lic), "period_start": min(pending).isoformat()})
+            if licence_id is None:
+                licence_id = lic.id
+        if lic.id == licence_id:
+            selected = rows
+    if selected is None:
+        selected = _listed_for(session, org_id, frequency, None, today, since, paid) if licence_id is None else []
+    return selected, choices, licence_id
 
 
 def entry_periods(
@@ -2039,6 +2073,35 @@ def _sum(values) -> str | None:
     return _s(sum((Decimal(str(v)) for v in values), Decimal("0")))
 
 
+def _year_entry(start: date, end: date, frequency: str, year_ago: date) -> bool:
+    """Keep the usual start-date rule for whole periods. A split or former-frequency entry can straddle it."""
+    return start >= year_ago or (end > year_ago and (start, end) != period_for(start, frequency))
+
+
+def _year_duty(result: dict, start: date, end: date, year_ago: date) -> Decimal:
+    """Use the same recorded figures before and after lodging. For a split across the cutoff, allocate each
+    rounded line by its dated LAL (or litres). Keep adjustments, old closing entries and incomplete evidence
+    in full rather than risk understating duty."""
+    entry = result.get("entry") or {}
+    total = Decimal(str(entry.get("total_duty") or result.get("total_duty") or 0))
+    if not start < year_ago < end:
+        return total
+    for line, charge in zip(result.get("lines", []), entry.get("lines", []), strict=False):
+        removals = line.get("removals", [])
+        if not charge.get("duty") or any(not r.get("date") or r.get("lal") is None for r in removals):
+            continue
+        measures = [Decimal(r["lal"]) for r in removals]
+        if charge.get("basis") == excise_tariff.PER_LITRE:
+            if any(not Decimal(r.get("abv_percent") or 0) for r in removals):
+                continue
+            measures = [m / Decimal(r["abv_percent"]) for m, r in zip(measures, removals, strict=True)]
+        if sum(measures):
+            inside = sum(m for m, r in zip(measures, removals, strict=True) if r["date"] >= year_ago.isoformat())
+            duty = Decimal(charge["duty"])
+            total -= duty - (duty * inside / sum(measures)).quantize(_Q2, ROUND_HALF_UP)
+    return total
+
+
 def _finished_estimates(
     session: Session,
     org_id: UUID,
@@ -2074,7 +2137,7 @@ def _finished_estimates(
         (start, end, licence)
         for window, _ in reversed(windows)
         for start, end, licence, entry in entry_periods(session, org_id, window, frequency, paid)
-        if entry is None and year_ago <= start and end <= today
+        if entry is None and end <= today and _year_entry(start, end, frequency, year_ago)
     ]
     # Owed until it is lodged, however long ago the licence ended.
     pending += [p for p in closing_periods(session, org_id, frequency, paid) if p not in pending and p[1] <= today]
@@ -2084,11 +2147,10 @@ def _finished_estimates(
     if current["per_cca"] or len(pending) < 2 or current["status"] == "lodged":
         for start, end, licence_id in pending:
             d = draft(session, org_id, start, frequency, today=today, licence_id=licence_id, paid=paid)
-            duty = (d.get("entry") or {}).get("total_duty") or d.get("total_duty")
+            duty = _year_duty(d, start, end, year_ago)
             licence = (d.get("cca") or {}).get("id")
             repeated = [a for a in d.get("adjustments") or [] if not first_time(a, licence)]
-            if repeated and duty is not None:
-                duty = _s(Decimal(str(duty)) - sum(map(late_removals.duty_of, repeated), Decimal("0")))
+            duty -= sum(map(late_removals.duty_of, repeated), Decimal("0"))
             yield end, date.fromisoformat(d["due"]), duty
         return
 
@@ -2112,7 +2174,7 @@ def _finished_estimates(
         # The current draft contains the same pending set, with a later cutoff.
         adjustments = [a for a in current["adjustments"] if a["belongs_to"] < start.isoformat() and first_time(a, None)]
         late_removals.add_to_totals(result, adjustments)
-        yield end, entry_due(end), result["entry"].get("total_duty") or result["total_duty"]
+        yield end, entry_due(end), _year_duty(result, start, end, year_ago)
 
 
 def position(session: Session, org_id: UUID, profile, today: date | None = None) -> dict:
@@ -2133,18 +2195,14 @@ def position(session: Session, org_id: UUID, profile, today: date | None = None)
     year_ago = _months_before(today, 12)
     lodged_duty = estimated_duty = Decimal("0")
     lodged_count = unlodged = overdue = 0
-    year_lodgements = (
-        session.query(ExciseLodgement)
-        .filter(ExciseLodgement.org_id == org_id, ExciseLodgement.period_start >= year_ago)
-        .all()
-    )
-    for lg in year_lodgements:
-        snap = lg.snapshot or {}
-        lodged_duty += Decimal(str((snap.get("entry") or {}).get("total_duty") or snap.get("total_duty") or 0))
-        lodged_count += 1
+    paid = DutyPaid(session, org_id)
+    for lg in paid.entries:
+        end = lg.period_end + timedelta(days=1)
+        if _year_entry(lg.period_start, end, frequency, year_ago):
+            lodged_duty += _year_duty(lg.snapshot or {}, lg.period_start, end, year_ago)
+            lodged_count += 1
     start = period_for(today, frequency)[0]
     # With several sites the period's figures are the sum of each CCA's entry.
-    paid = DutyPaid(session, org_id)
     currents = [
         draft(session, org_id, first, frequency, today=today, licence_id=licence, paid=paid)
         for first, end, licence, _entry in entry_periods(session, org_id, start, frequency, paid)

@@ -932,7 +932,7 @@ def _cca_param(value):
 @api_bp.route("/api/compliant/nz-alcohol/excise/periods", methods=["GET"])
 @requires_auth
 def list_excise_periods():
-    """The entries in the latest twelve periods, newest first from the one in progress, with lodged status."""
+    """Recent entries and older tracked gaps, with links to other licences that have entries waiting."""
     excise, cfg = _excise_cfg()
     try:
         licence_id = _cca_param(query_text("cca", max_length=36))
@@ -940,12 +940,9 @@ def list_excise_periods():
         return exc.response()
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
-    if licence_id is None and excise.per_cca(db_session, _org_id()):
-        current = excise.period_for(date.today(), cfg["frequency"])
-        first = excise.cca_licences(db_session, _org_id(), current[0], current[1])
-        licence_id = first[0].id if first else None
+    periods, choices, licence_id = excise.period_picker(db_session, _org_id(), cfg, licence_id, date.today())
     rows = []
-    for s0, e0, rec in excise.listed_periods(db_session, _org_id(), cfg["frequency"], licence_id, date.today()):
+    for s0, e0, rec in periods:
         rows.append(
             {
                 "period_start": s0.isoformat(),
@@ -960,7 +957,15 @@ def list_excise_periods():
                 "total": ((rec.snapshot or {}).get("entry") or {}).get("total") if rec else None,
             }
         )
-    return jsonify({"settings": cfg, "periods": rows, "total_count": len(rows)}), 200
+    return jsonify(
+        {
+            "settings": cfg,
+            "periods": rows,
+            "total_count": len(rows),
+            "ccas": choices,
+            "cca": str(licence_id) if licence_id else None,
+        }
+    ), 200
 
 
 @api_bp.route("/api/compliant/nz-alcohol/excise/position", methods=["GET"])

@@ -6171,7 +6171,7 @@
     },
     "/api/compliant/nz-alcohol/excise/periods": {
       "get": {
-        "description": "The entries in the current excise period and the eleven before it, newest first, each with whether it is open, lodged or not yet lodged, its due date and, once lodged, its total. A lodged entry keeps the dates it was lodged for when the business changes how often it lodges, and the days it left are listed as not lodged. With several licences, pass `cca` to see one licence's periods: only those it was in force for or lodged, and one more for sales recorded after its last entry if it has ended.",
+        "description": "The entries in the current excise period and the eleven before it, plus older tracked gaps, newest first, each with whether it is open, lodged or not yet lodged, its due date and, once lodged, its total. A lodged entry keeps the dates it was lodged for when the business changes how often it lodges, and the days it left are listed as not lodged. With several licences, pass `cca` to see one licence's periods: only those it was in force for or lodged, and one more for sales recorded after its last entry if it has ended.",
         "operationId": "compliant_compliant_api_list_excise_periods",
         "parameters": [
           {
@@ -6212,6 +6212,37 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
+                    "cca": {
+                      "description": "Licence selected for the list.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "ccas": {
+                      "description": "Licences with outstanding entries and the first date to open for each.",
+                      "items": {
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "number": {
+                            "type": "string"
+                          },
+                          "period_start": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "periods": {
                       "items": {
                         "additionalProperties": true,
@@ -6307,7 +6338,7 @@
             "bearerToken": []
           }
         ],
-        "summary": "Excise periods, current and last eleven",
+        "summary": "Recent excise periods and outstanding entries",
         "tags": [
           "compliance"
         ],

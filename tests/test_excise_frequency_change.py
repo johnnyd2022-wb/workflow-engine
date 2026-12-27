@@ -367,3 +367,60 @@ def test_the_position_names_the_dates_its_estimate_covers(two_ccas):  # noqa: F8
     assert {d["label"] for d in drafts} == {"Sep 2026 to Dec 2026", "Jul 2026 to Dec 2026"}
     assert Decimal(this["estimate"]) == sum(Decimal(d["entry"]["total"]) for d in drafts) > 0
     assert (this["label"], this["period_start"]) == ("Jul 2026 to Dec 2026", "2026-07-01")
+
+
+def test_picker_keeps_tracked_gap_after_return_to_monthly(world):  # noqa: F811
+    client = world["client"]
+    start = excise.previous_period(excise.period_for(date.today(), "twelve_monthly")[0], "twelve_monthly")[0]
+    month = excise.period_for(start, "monthly")[1]
+    while month < date.today().replace(day=1):
+        _lodge(world, month, "monthly", date.today())
+        month = excise.period_for(month, "monthly")[1]
+    for frequency in ("twelve_monthly", "monthly"):
+        assert (
+            client.put(SETTINGS, json={"frequency": frequency, "tracking_from": start.isoformat()}).status_code == 200
+        )
+        rows = client.get(PERIODS).get_json()["periods"]
+        assert [r["status"] for r in rows if r["period_start"] == start.isoformat()] == ["not lodged"]
+
+
+def test_ordinary_entry_keeps_late_duty_after_expiry(two_ccas):  # noqa: F811
+    db, org, main = two_ccas["db"], two_ccas["org"].id, two_ccas["lma"].id
+    august = _lodge(two_ccas, AUG, "monthly", licence_id=main)
+    snapshot = copy.deepcopy(august.snapshot)
+    _end_licence(two_ccas, date(2026, 9, 30))
+    item = db.query(InventoryItem).filter_by(org_id=org, supplier_batch_number="MAIN").one()
+    two_ccas["sell"](item, "4", date(2026, 8, 20), "INV-LATE")
+    today = date(2027, 10, 20)
+    for frequency in ("six_monthly", "monthly"):
+        profile = _profile(frequency, "2026-08-01")
+        entry = _draft(two_ccas, SEP, frequency, today, licence_id=main)
+        assert [a["reference"] for a in entry["adjustments"]] == ["INV-LATE"]
+        assert SEP in [p[0] for p in excise.listed_periods(db, org, frequency, main, today)]
+        assert f"period=2026-09-01&cca={main}" in excise.reminder(db, org, profile, today)["href"]
+        assert excise.position(db, org, profile, today)["year"]["estimated_duty"] == entry["entry"]["total_duty"]
+    _lodge(two_ccas, SEP, "monthly", today, licence_id=main)
+    assert excise.position(db, org, profile, today)["year"]["estimated_duty"] == "0.00"
+    assert str(main) not in excise.reminder(db, org, profile, today)["href"]
+    db.refresh(august)
+    assert august.snapshot == snapshot
+
+
+def test_split_year_counts_may_before_and_after_lodging(world):  # noqa: F811
+    db, org = world["db"], world["org"].id
+    today = date(2026, 9, 5)
+    profile = _profile("twelve_monthly", "2025-07-01")
+    db.add(
+        ExciseRate(org_id=org, tariff_item="2208.50.00", rate_per_lal=Decimal("60"), effective_from=date(2025, 7, 1))
+    )
+    world["sell"](world["lot"]("EARLY", 100), "100", date(2025, 8, 5), "INV-AUG")
+    world["sell"](world["lot"]("BIG", 6000), "6000", date(2026, 5, 2), "INV-MAY")
+    _lodge(world, date(2025, 7, 1), "monthly", today)
+    for lodged in (False, True):
+        if lodged:
+            _lodge(world, date(2025, 8, 1), "twelve_monthly", today)
+        where = excise.position(db, org, profile, today)
+        assert where["overdue_periods"] == int(not lodged)
+        year = where["year"]
+        assert year["duty"] == year["lodged_duty" if lodged else "estimated_duty"] == "110880.00"
+        assert not year["six_monthly_allowed"] and not year["twelve_monthly_allowed"]

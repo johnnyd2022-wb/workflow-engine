@@ -124,9 +124,9 @@ operations:
       concepts: [compliance.excise_position, compliance.excise_periods]
       related_operations: [compliant_compliant_api_list_excise_periods, compliant_compliant_api_get_excise_period, stocktake_get_stocktake_reconciliation]
   compliant_compliant_api_list_excise_periods:
-    summary: Excise periods, current and last eleven
+    summary: Recent excise periods and outstanding entries
     description: >-
-      The entries in the current excise period and the eleven before it, newest first, each with whether it is
+      The entries in the current excise period and the eleven before it, plus older tracked gaps, newest first, each with whether it is
       open, lodged or not yet lodged, its due date and, once lodged, its total. A lodged entry keeps the dates
       it was lodged for when the business changes how often it lodges, and the days it left are listed as not
       lodged. With several licences, pass `cca` to see one licence's periods: only those it was in force for or
@@ -145,6 +145,18 @@ operations:
         properties:
           total_count: {type: integer, minimum: 0, description: "Matching rows across all pages."}
           settings: {$ref: "#/components/schemas/ExcisePeriodSettings"}
+          cca: {type: [string, "null"], description: "Licence selected for the list."}
+          ccas:
+            type: array
+            description: Licences with outstanding entries and the first date to open for each.
+            items:
+              type: object
+              properties:
+                id: {type: string}
+                name: {type: string}
+                number: {type: string}
+                kind: {type: string}
+                period_start: {type: string}
           periods:
             type: array
             items:

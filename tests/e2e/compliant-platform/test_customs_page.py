@@ -343,3 +343,43 @@ def test_after_a_change_to_six_monthly_the_months_not_filed_are_still_to_lodge(b
     expect(month).to_have_text(excise.period_label(rest, end))
     assert_clean_page(page)
     page.context.close()
+
+
+def test_switch_to_a_licence_with_no_current_entry(browser, app_url, excise_org):
+    from app.core.db import db_session
+    from app.core.db.models.organisation import Organisation
+    from app.features.compliant.models import ComplianceProfile
+    from app.features.compliant.modules.nz_alcohol import excise, premises
+    from tests.test_customs_premises import licence_data
+
+    db, org = db_session(), uuid.UUID(excise_org["org_id"])
+    db.get(Organisation, org).multiple_sites_enabled = True
+    profile = db.query(ComplianceProfile).filter_by(org_id=org).one()
+    profile.settings = {**profile.settings, "excise_tracking_from": _months_back(5).isoformat()}
+    old = premises.add_licence(
+        db,
+        org,
+        licence_data(
+            number="CCA-1",
+            valid_from=_months_back(5).isoformat(),
+            valid_until=(_months_back(3) - timedelta(days=1)).isoformat(),
+        ),
+    )
+    premises.add_licence(db, org, licence_data(number="CCA-2", valid_from=_months_back(3).isoformat()))
+    excise.lodge(db, org, _months_back(4), "monthly", date.today(), None, None, licence_id=old.id)
+    db.commit()
+    page = _open(browser, app_url, excise_org)
+    expect(page.locator('[data-cca][aria-pressed="true"]')).to_contain_text("CCA-2")
+    page.locator("[data-cca]").filter(has_text="CCA-1").click(timeout=3000)
+    expect(page.locator(".customs-entry-head h3")).to_have_text(_months_back(5).strftime("%B %Y"))
+    expect(page.locator('[data-cca][aria-pressed="true"]')).to_contain_text("CCA-1")
+    assert_clean_page(page)
+    page.context.close()
+
+
+def test_explicit_link_outside_recent_periods(browser, app_url, excise_org):
+    old = _months_back(15)
+    page = _open(browser, app_url, excise_org, query=f"?period={old.isoformat()}")
+    expect(page.locator(".customs-entry-head h3")).to_have_text(old.strftime("%B %Y"))
+    assert_clean_page(page)
+    page.context.close()
