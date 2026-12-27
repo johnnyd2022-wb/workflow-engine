@@ -79,8 +79,8 @@
 
     // How a record left open was closed, or the way to close it: say what was done. Both stay on file.
     function closeOut(r, onSaved) {
-      if (r.closed) return el('span', { text: 'Closed ' + fmtDate(window.localIsoDate(new Date(r.closed.at))) + ': ' + r.closed.note });
-      if (!r.closable) return null;
+      if (r.closed) return el('span', { text: 'Closed ' + fmtDate(window.localIsoDate(new Date(r.closed.at))) + ' by ' + r.closed.by + ': ' + r.closed.note });
+      if (!r.closable || page.dataset.canRecord !== '1') return null;
       var note = el('textarea', { rows: '3', required: 'required', maxlength: '2000' });
       var save = el('button', { type: 'submit', className: 'workspace-button', text: 'Close record' });
       var form = el('form', { className: 'customs-rec-form', 'hx-boost': 'false' }, [field('What was done', note), save]);

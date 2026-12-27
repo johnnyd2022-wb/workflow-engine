@@ -20,6 +20,7 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import Image, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
+from app.core.utils.time import nz_date_words
 from app.features.compliant.modules.nz_alcohol.np3_audit import (
     NP3_TRAINING_CATEGORIES,
     training_category_key,
@@ -317,7 +318,11 @@ def _answers(story: list[Any], row: dict[str, Any], styles: dict[str, ParagraphS
         _paragraph(story, f"{title} · {when}" + (f" · {signed}" if signed else ""), styles["body"])
         _paragraph(story, event.get("how_we_meet"), styles["body"])
         if closed := event.get("closed"):
-            _paragraph(story, f"Closed {closed['at']} · {closed['by']}: {closed['note']}", styles["body"])
+            _paragraph(
+                story,
+                f"Closed {nz_date_words(datetime.fromisoformat(str(closed['at'])))} by {closed['by']}: {closed['note']}",
+                styles["body"],
+            )
         for key, value in (event.get("evidence_fields") or {}).items():
             label = str(key).replace("_", " ").capitalize()
             _paragraph(story, f"{label}: {value}", styles["body"])

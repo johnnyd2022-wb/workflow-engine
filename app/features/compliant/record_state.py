@@ -8,7 +8,8 @@ Records are never edited, so what a later one says about an earlier one is worke
 - An open or failed record, or a reading over its limit, stays open until a person **closes** it and says what was
   done. A later good record doesn't: that would hide a problem nobody dealt with.
 
-Closing adds a record whose ``details["resolves"]`` is the id of the one it closes, so both stay in the history.
+Closing adds a record whose ``details["resolves"]`` is the id of the one it closes, so both stay in the history. It
+holds what was done and the name of who closed it, so the name survives that person's account being removed.
 """
 
 from dataclasses import dataclass, field
@@ -52,10 +53,15 @@ def _kind(record: Any) -> tuple:
     return ("proof",)
 
 
+def is_closing(record: Any) -> bool:
+    """A record that only says how another was closed: part of that one's history, not evidence of its own."""
+    return bool(_details(record).get(RESOLVES))
+
+
 def settle(records: list[Any], today: date) -> Settled:
     """``records`` are one check's, in any order."""
     closed = {str(_details(r)[RESOLVES]): r for r in records if r.status == "complete" and _details(r).get(RESOLVES)}
-    own = [r for r in records if not _details(r).get(RESOLVES) and r.status != "superseded"]
+    own = [r for r in records if not is_closing(r) and r.status != "superseded"]
     still_open = [r for r in own if _id(r) not in closed and (r.status in {"open", "failed"} or _over_limit(r))]
     # Closing finishes something left open. It doesn't turn a failure into proof.
     done = [
@@ -66,8 +72,10 @@ def settle(records: list[Any], today: date) -> Settled:
     ]
 
     def past(record: Any) -> bool:
-        # A log entry's date is when its follow-up was due, not when the entry stops being true.
-        return bool(record.due_date and record.due_date < today and "np3_log_type" not in _details(record))
+        # The date on a log entry, or on anything closed, is when its follow-up was due, not when it stops being true.
+        if "np3_log_type" in _details(record) or _id(record) in closed:
+            return False
+        return bool(record.due_date and record.due_date < today)
 
     def replaced(record: Any) -> bool:
         return any(
@@ -92,6 +100,6 @@ def closing(settled: Settled, record: Any) -> dict[str, Any] | None:
         return None
     return {
         "at": by.created_at,
-        "by_user_id": getattr(by, "created_by_user_id", None),
+        "by": _details(by).get("closed_by"),
         "note": _details(by).get("resolution"),
     }

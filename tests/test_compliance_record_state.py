@@ -3,11 +3,14 @@ not before: a later good record never hides a problem nobody dealt with."""
 
 # ruff: noqa: F811 -- re-exported pytest fixtures
 from datetime import UTC, date, datetime, timedelta
+from io import BytesIO
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
+from pypdf import PdfReader
 
+from app.core.utils.time import nz_date_words
 from app.features.compliant.models import ComplianceRecord
 from app.features.compliant.record_state import settle
 from tests.test_compliant_routes import _admin_client, flask_app  # noqa: F401
@@ -66,6 +69,7 @@ def test_what_still_counts(records, expected):
     [
         (_record(1, status="open", due=PAST, details=LOG), 1),  # its follow-up date has done its job
         (_record(1, status="open"), 1),
+        (_record(1, status="open", due=PAST), 1),
         (_record(1, status="failed"), 0),
         (_record(1, measured_value=9, limit_value=5), 0),
         (_record(1, due=PAST, kind="competency"), 0),  # someone who left
@@ -178,7 +182,7 @@ def test_a_customs_check_clears_when_renewed_or_closed(client, db):
     assert _close(client, failed).status_code == 201
     assert _customs_state(client)[0] == "compliant"
     rows = client.get(f"{RECORDS}?framework=customs-alcohol").get_json()["records"]
-    assert [r["closed"]["note"] for r in rows if r["closed"]] == ["Seal replaced"]
+    assert [(r["closed"]["note"], bool(r["closed"]["by"])) for r in rows if r["closed"]] == [("Seal replaced", True)]
     assert not any(r["closable"] for r in rows)
 
 
@@ -210,3 +214,93 @@ def test_home_stops_counting_a_closed_record(client, db):
     assert summary(client.org_id, db)["attention_count"] == 2
     assert _close(client, opened).status_code == 201
     assert summary(client.org_id, db)["attention_count"] == 1
+
+
+def test_a_reported_wine_problem_can_be_closed_and_only_then_clears(client):
+    settings = {"food_control_programme": "np3", "alcohol_product_types": ["wine"]}
+    assert client.put("/api/compliant/profile", json={"enabled": True, "settings": settings}).status_code == 200
+
+    def item():
+        groups = client.get("/api/compliant/wine").get_json()["checklist"]
+        return next(i for g in groups for i in g["items"] if i["control"] == "nonconformance")
+
+    for what in ("Glass in a bottle", "Wrong closure"):
+        done = client.post("/api/compliant/wine/problems", json={"kind": "critical", "description": what})
+        assert done.status_code == 201, done.get_json()
+    # A later record doesn't bury the ones left open.
+    recorded = {"framework": "wine-standards", "control": "nonconformance", "title": "Monthly look, nothing found"}
+    done = client.post("/api/compliant/wine/records", json=recorded | {"done_on": date.today().isoformat()})
+    assert done.status_code == 201, done.get_json()
+    for left in ("(2 open)", ""):
+        assert item()["status"] in ("due", "overdue") and left in item()["detail"]
+        assert _close(client, item()["close_id"], "Told MPI").status_code == 201
+    assert (item()["status"], item()["close_id"]) == ("ok", None)
+
+
+def test_an_auditor_sees_who_closed_it_when_and_why_and_the_original_is_untouched(client, db):
+    from app.core.db.models.user import User
+    from app.features.compliant.np3_pack import current_pack_pdf
+
+    opened = _log(client, "action-required")
+
+    def stored():
+        db.expire_all()
+        row = db.get(ComplianceRecord, UUID(opened))
+        return {column.key: getattr(row, column.key) for column in ComplianceRecord.__table__.columns}
+
+    before = stored()
+    who = db.query(User).filter(User.org_id == client.org_id).one()
+    who.first_name, who.last_name = "Ana", "Smith"
+    db.commit()
+    assert _close(client, opened, "Seal replaced and tested").status_code == 201
+    assert stored() == before
+    how = next(r for r in db.query(ComplianceRecord).filter_by(org_id=client.org_id) if r.id != UUID(opened))
+    assert (how.created_by_user_id, how.details["resolves"]) == (who.id, opened)
+
+    who.first_name, who.last_name = "Someone", "Else"  # the name is as it was on the day, whatever happens since
+    db.commit()
+    closed = next(e for e in _check(client, "maintenance")["history"] if e["id"] == opened)["closed"]
+    assert (closed["by"], closed["note"]) == ("Ana Smith", "Seal replaced and tested")
+    assert datetime.fromisoformat(closed["at"]) == how.created_at
+    pack = "".join(page.extract_text() for page in PdfReader(BytesIO(current_pack_pdf(db, client.org_id))).pages)
+    assert f"Closed {nz_date_words(how.created_at)} by Ana Smith: Seal replaced and tested" in " ".join(pack.split())
+
+
+@pytest.mark.parametrize(("role", "expected"), [("AUDITOR", 403), ("SALES", 403), ("PRODUCTION", 201)])
+def test_closing_needs_the_same_permission_as_recording(client, db, role, expected):
+    from app.core.db.models.user import User, UserRole
+    from app.core.security.access_policy import requirement_for
+
+    assert requirement_for("compliant.compliant_api.close_record", "POST") == "compliance.record"
+    assert requirement_for("compliant.compliant_api.create_record", "POST") == "compliance.record"
+    opened = _customs(client, status="open")
+    who = db.query(User).filter(User.org_id == client.org_id).one()
+    who.role = UserRole[role]
+    if role == "AUDITOR":
+        who.access_expires_at = datetime.now(UTC) + timedelta(days=5)
+    db.commit()
+    assert _close(client, opened).status_code == expected
+
+
+def test_closing_a_certificate_adds_no_training_and_licensing_agrees(client, db):
+    from app.features.compliant.modules.nz_alcohol import licensing
+
+    body = {"framework_slug": "liquor-licence", "control_id": "certified-manager", "record_type": "competency"}
+    body |= {"title": "Ana", "evidence_reference": "Certificate", "due_date": date.today().isoformat()}
+    done = client.post(RECORDS, json=body)
+    assert done.status_code == 201, done.get_json()
+    _lapse(db, done.get_json()["record"]["id"])
+    assert _close(client, done.get_json()["record"]["id"], "Ana has left").status_code == 201
+    assert [r.title for r in licensing.training_records(db, client.org_id)] == ["Ana"]
+
+    training = {"framework_slug": "liquor-licence", "record_type": "attestation", "evidence_reference": "x"}
+    control = next(c["control_id"] for c in licensing.checks(db, client.org_id, date.today()) if not c["from_register"])
+    done = client.post(RECORDS, json=training | {"control_id": control, "title": "Failed", "status": "failed"})
+    assert done.status_code == 201, done.get_json()
+
+    def state():
+        return next(c for c in licensing.checks(db, client.org_id, date.today()) if c["control_id"] == control)["state"]
+
+    assert state() == "attention"
+    assert _close(client, done.get_json()["record"]["id"]).status_code == 201
+    assert state() == "missing"  # closed, but a failure was never proof

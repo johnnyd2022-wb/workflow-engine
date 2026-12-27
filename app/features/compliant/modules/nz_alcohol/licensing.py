@@ -29,6 +29,7 @@ from app.features.compliant.models import ComplianceRecord
 from app.features.compliant.models.licensing import LicensingLogEntry, LiquorLicence, ManagerCertificate
 from app.features.compliant.modules.nz_alcohol.catalogue import framework_by_slug
 from app.features.compliant.modules.nz_alcohol.nz_calendar import working_days_before
+from app.features.compliant.record_state import RESOLVES, settle
 
 FRAMEWORK = "liquor-licence"
 KINDS = {"on": "On-licence", "off": "Off-licence", "club": "Club licence", "special": "Special licence"}
@@ -427,11 +428,15 @@ def checks(session: Session, org_id: UUID, today: date) -> list[dict]:
         .limit(500)
         .all()
     )
-    latest: dict = {}
+    by_control: dict = {}
     for record in records:
-        if record.status == "superseded":
-            continue
-        latest.setdefault(record.control_id, record)
+        by_control.setdefault(record.control_id, []).append(record)
+    latest: dict = {}
+    for control_id, rows in by_control.items():
+        settled = settle(rows, today)
+        counted = [*settled.open, *settled.lapsed, *settled.current]
+        if counted:
+            latest[control_id] = max(counted, key=lambda record: record.created_at)
     out = []
     for control_id, description in framework["controls"]:
         derived = derived_control_state(session, org_id, control_id, today)
@@ -633,6 +638,7 @@ def training_records(session: Session, org_id: UUID) -> list[ComplianceRecord]:
     return (
         session.query(ComplianceRecord)
         .filter(ComplianceRecord.org_id == org_id, ComplianceRecord.record_type == "competency")
+        .filter(ComplianceRecord.details[RESOLVES].astext.is_(None))  # how one was closed isn't more training
         .order_by(ComplianceRecord.created_at.desc())
         .limit(500)
         .all()

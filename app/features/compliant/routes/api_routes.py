@@ -699,7 +699,7 @@ def close_record(record_id: str):
     if not note:
         return InvalidInputError({"note": "Say what was done."}).response()
     try:
-        record = _service().close_record(_org_id(), g.current_user.id, rid, note)
+        record = _service().close_record(_org_id(), g.current_user, rid, note)
     except ValueError as exc:
         db_session.rollback()
         return jsonify({"error": str(exc)}), 409

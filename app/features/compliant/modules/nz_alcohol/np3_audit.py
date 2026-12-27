@@ -10,7 +10,7 @@ from datetime import date
 from typing import Any
 
 from app.features.compliant.modules.nz_alcohol.catalogue import control_reference, framework_by_slug
-from app.features.compliant.record_state import RESOLVES, closing, settle
+from app.features.compliant.record_state import closing, is_closing, settle
 
 NP3_GUIDANCE_VERSION = "2025-v2"
 NP3_GUIDANCE_URL = "https://www.mpi.govt.nz/dmsdocument/21853/direct"
@@ -1723,7 +1723,7 @@ def build_np3_audit_rows(
             failed = settled.open or settled.lapsed
             # A closed record shows how it was closed, so the record that closed it isn't listed as well.
             shown = sorted(
-                (record for record in matched if not (getattr(record, "details", None) or {}).get(RESOLVES)),
+                (record for record in matched if not is_closing(record)),
                 key=lambda record: record.created_at,
                 reverse=True,
             )

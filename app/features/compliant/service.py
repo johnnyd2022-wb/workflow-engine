@@ -46,7 +46,7 @@ from app.features.compliant.modules.nz_alcohol.np3_audit import (
 )
 from app.features.compliant.product_profiles import ProductProfiles
 from app.features.compliant.record_files import files_by_record
-from app.features.compliant.record_state import RESOLVES, closing, settle
+from app.features.compliant.record_state import RESOLVES, closing, is_closing, settle
 from app.features.crm.models.product_mapping import ProductMapping
 
 
@@ -305,7 +305,7 @@ class ComplianceService:
         self.session.commit()
         return record
 
-    def close_record(self, org_id: UUID, user_id: UUID, record_id: UUID, note: str) -> ComplianceRecord | None:
+    def close_record(self, org_id: UUID, user: User, record_id: UUID, note: str) -> ComplianceRecord | None:
         """Close an open or failed record: a new record says what was done, and the first stays as it was.
 
         ``None`` when there is no such record here; ``ValueError`` when it has nothing to close."""
@@ -325,14 +325,18 @@ class ComplianceService:
             raise ValueError("There's nothing to close on this record")
         return self.add_record(
             org_id,
-            user_id,
+            user.id,
             {
                 "framework_slug": record.framework_slug,
                 "control_id": record.control_id,
                 "record_type": record.record_type,
                 "status": "complete",
                 "title": f"Closed: {record.title}"[:255],
-                "details": {RESOLVES: str(record.id), "resolution": note},
+                "details": {
+                    RESOLVES: str(record.id),
+                    "resolution": note,
+                    "closed_by": " ".join(part for part in (user.first_name, user.last_name) if part) or user.email,
+                },
             },
         )
 
@@ -343,13 +347,13 @@ class ComplianceService:
             by_check.setdefault((record.framework_slug, record.control_id), []).append(record)
         settled = {check: settle(rows, date.today()) for check, rows in by_check.items()}
         out = []
-        for record in [r for r in records if not (r.details or {}).get(RESOLVES)][:limit]:
+        for record in [r for r in records if not is_closing(r)][:limit]:
             state = settled[(record.framework_slug, record.control_id)]
             closed = closing(state, record)
             out.append(
                 serialise_record(record)
                 | {
-                    "closed": _iso({"at": closed["at"], "note": closed["note"]}) if closed else None,
+                    "closed": _iso(closed) if closed else None,
                     "closable": state.closable(record),
                 }
             )
@@ -456,6 +460,7 @@ class ComplianceService:
         live = reconciliation if reconciliation is not None else self.customs_reconciliation(org_id)
         if records is None:
             records = self.records(org_id)
+        records = [record for record in records if not is_closing(record)]
         evidence_records = sum(1 for record in records if record.evidence_reference)
         linked_records = sum(1 for record in records if record.source_refs)
         gaps = live["unprofiled_movement_count"] + live["unsupported_unit_movement_count"]
@@ -651,6 +656,7 @@ class ComplianceService:
         relevant = [record for record in records if record.control_id == control_id]
         today = date.today()
         settled = settle(relevant, today)
+        relevant = [record for record in relevant if not is_closing(record)]
         failed = next((record for record in settled.open if record.status in {"failed", "open"}), None)
         overdue = next(
             (record for record in (*settled.open, *settled.lapsed) if record.due_date and record.due_date < today), None
@@ -923,7 +929,7 @@ class ComplianceService:
                 item["files"] = attached.get(item.get("id"), [])
         signer_ids = {
             event["created_by_user_id"] for row in rows for event in row["history"] if event["created_by_user_id"]
-        } | {event["closed"]["by_user_id"] for row in rows for event in row["history"] if event["closed"]}
+        }
         signers = (
             {
                 user.id: " ".join(part for part in (user.first_name, user.last_name) if part) or user.email
@@ -935,9 +941,6 @@ class ComplianceService:
         for row in rows:
             for event in row["history"]:
                 event["signed_off_by"] = signers.get(event.pop("created_by_user_id"), "Former team member")
-            for event in (*row["history"], *row["log_entries"]):
-                if event["closed"]:
-                    event["closed"]["by"] = signers.get(event["closed"].pop("by_user_id"), "Former team member")
         # Recap topics can appear in two navigation sections. They are one underlying
         # control, so health cards and notifications deliberately count them once.
         unique_rows = list({row["control_id"]: row for row in rows}.values())

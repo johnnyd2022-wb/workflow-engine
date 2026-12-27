@@ -487,7 +487,7 @@
     if (record.closed) {
       return text('p', 'Closed ' + shortDate(window.localIsoDate(new Date(record.closed.at))) + ' by ' + record.closed.by + ': ' + record.closed.note, 'np3-entry__closed');
     }
-    if (!record.closable) return null;
+    if (!record.closable || root.dataset.canRecord !== '1') return null;
     var wrap = document.createElement('details');
     wrap.className = 'np3-close';
     wrap.appendChild(text('summary', 'Close this follow-up'));
