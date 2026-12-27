@@ -563,6 +563,12 @@ def test_the_xero_sync_worker_starts_after_the_app_from_the_same_image(deploy):
         if c[:2] == ["docker", "run"] and "--name" in c and c[c.index("--name") + 1] == deploy.app_name
     )
     assert calls.index(run) > app_live
+    for argument in (
+        "ADMIN_DOCUMENTS_ROOT=/data/admin_documents",
+        "workflow-engine-admin-documents:/data/admin_documents",
+    ):
+        assert argument not in calls[app_live]
+        assert (argument in run) == (deploy.kind == "prod")
     key = "XERO_WEBHOOK_KEY" if deploy.kind == "prod" else "XERO_WEBHOOK_KEY_TEST"
     assert key in calls[app_live] and key not in run
     assert "--rm" not in run and not any("alembic" in part for part in run)  # it never migrates

@@ -139,3 +139,6 @@ Erasure does not rewrite earlier dumps or archives, including backups already in
 A successful backup prunes older local pairs. Drive retains historical pairs until separately
 removed. Before bringing any restored copy online, reconcile later erasures against the
 current closure records and remove those tenants' records and uploads again.
+
+If erasure finishes between the dump and archiving, the file check can report missing
+files. Keep the previous pair and check that the next complete run succeeds.

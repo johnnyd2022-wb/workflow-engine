@@ -117,8 +117,14 @@ done
 image="$(docker inspect -f '{{.Image}}' "$CONTAINER")"
 in_files() { docker run --rm -i --network none --user 0 --entrypoint bash "${mounts[@]}" "$@"; }
 # Even failed cleanup must not put erased tenants into fresh backups.
-erased="$(sql "$RESTORED_DB" "select distinct org_id from org_closures where status = 'erased'")" ||
+erased="$(sql "$RESTORED_DB" "select distinct org_id from org_closures where status = 'erased'; select 'complete'")" ||
     fail "reading erased organisations"
+# docker exec can lose stdout even on success. Require a terminator even for zero rows.
+case "$erased" in
+    complete) erased="" ;;
+    *$'\n'complete) erased="${erased%$'\n'complete}" ;;
+    *) fail "incomplete list of erased organisations" ;;
+esac
 started="$(date +%s.%N)"
 # tar exits 1 when a file changes or goes while it reads; the comparison below is what decides.
 in_files "$image" -c '

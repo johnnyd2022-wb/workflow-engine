@@ -52,7 +52,10 @@ elif a[0] == "exec":
     if "pg_dump" in a: print("a dump")
     elif "org_closures" in a[-1]:
         assert "workflow-engine-restored" in a and "erased" in a[-1]
-        print(os.environ.get("FAKE_ERASED", ""))
+        if not os.environ.get("FAKE_LOST_OUTPUT"):
+            if os.environ.get("FAKE_ERASED"):
+                print(os.environ["FAKE_ERASED"])
+            print("complete")
     elif "compliance_record_files" in a[-1]:
         assert "workflow-engine-restored" in a, "the list comes from the restored copy, not from live"
         print((base / "listed").read_text(), end="")
@@ -318,3 +321,11 @@ def test_erased_tenant_excluded_even_while_cleanup_retries(backup):
     assert done.returncode == 0, done.stderr
     with tarfile.open(next(backup.out.glob("*.tar.gz"))) as tar:
         assert {m.name for m in tar if m.isfile()} == {f"./{path}" for path in FILES}
+
+
+def test_lost_erasure_output_stops_before_archiving(backup):
+    done = backup(FAKE_LOST_OUTPUT="1")
+    assert done.returncode != 0
+    assert "erased organisations" in done.stderr
+    assert not list(backup.out.glob("*.tar.gz*"))
+    assert len(uploads(backup)) == 1
