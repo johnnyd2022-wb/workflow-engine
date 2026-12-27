@@ -2,12 +2,13 @@
 (WB SCOUT-20261226-CHANGING-HOW-OFTEN-EXCISE-IS-LODGED-MARK)."""
 
 import copy
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
 
+from app.core.db.models.inventory_item import InventoryItem
 from app.features.compliant.models.customs_premises import CustomsLicence
 from app.features.compliant.models.excise import ExciseLodgement, ExciseRate
 from app.features.compliant.modules.nz_alcohol import excise
@@ -34,6 +35,11 @@ def _lodge(world, day, frequency, today=JAN_2027, **kw):  # noqa: F811
     record = excise.lodge(world["db"], world["org"].id, day, frequency, today, None, None, today=today, **kw)
     world["db"].commit()
     return record
+
+
+def _seen(start, end, on):
+    """What the page sends: the dates of the entry on screen."""
+    return {"period_start": start, "period_end": end, "lodged_on": on}
 
 
 def _sold(draft):
@@ -146,7 +152,7 @@ def test_the_list_shows_lodged_entries_and_what_is_left(year):
     _lodge(year, JUL, "monthly")
     assert year["client"].put(SETTINGS, json={"frequency": "six_monthly"}).status_code == 200
     rows = {r["period_start"]: r for r in year["client"].get(PERIODS).get_json()["periods"]}
-    assert len(rows) == 12
+    assert len(rows) == 13  # twelve periods, one of them in two parts
     assert (rows["2026-07-01"]["label"], rows["2026-07-01"]["status"]) == ("July 2026", "lodged")
     assert (rows["2026-08-01"]["label"], rows["2026-08-01"]["status"]) == ("Aug 2026 to Dec 2026", "not lodged")
     assert rows["2026-01-01"]["label"] == "Jan 2026 to Jun 2026"
@@ -157,7 +163,7 @@ def test_the_list_shows_a_long_entry_once_and_keeps_overlapping_records():
         return SimpleNamespace(period_start=start, period_end=end)
 
     half, august = entry(JUL, date(2026, 12, 31)), entry(AUG, date(2026, 8, 31))
-    rows = excise.recent_periods(date(2027, 2, 10), "monthly", [half], 4)
+    rows = excise.recent_periods(date(2027, 2, 10), "monthly", [half], 9)
     assert rows == [
         (date(2027, 2, 1), date(2027, 3, 1), None),
         (date(2027, 1, 1), date(2027, 2, 1), None),
@@ -165,8 +171,8 @@ def test_the_list_shows_a_long_entry_once_and_keeps_overlapping_records():
         (date(2026, 6, 1), JUL, None),
     ]
     # Lodged twice before this was fixed: both records stay in view, and each opens on its own date.
-    both = excise.recent_periods(date(2027, 2, 10), "monthly", [half, august], 4)
-    assert [r[2] for r in both] == [None, None, august, half]
+    both = excise.recent_periods(date(2027, 2, 10), "monthly", [half, august], 9)
+    assert [r[2] for r in both] == [None, None, august, half, None]
     assert excise.entry_period(AUG, "monthly", [half, august])[2] is august
     assert excise.entry_period(SEP, "monthly", [half, august])[2] is half
 
@@ -226,28 +232,48 @@ def test_the_api_lodges_only_what_was_not_filed(year):
     year["sell"](lot, "2", date(2025, 8, 4), "INV-25")
     client.put(SETTINGS, json={"frequency": "monthly", "tracking_from": "2025-07-01"})
     lodge = "/api/compliant/nz-alcohol/excise/lodge"
-    assert client.post(lodge, json={"period_start": "2025-07-01", "lodged_on": "2025-08-10"}).status_code == 201
+    assert client.post(lodge, json=_seen("2025-07-01", "2025-07-31", "2025-08-10")).status_code == 201
     client.put(SETTINGS, json={"frequency": "six_monthly", "tracking_from": "2025-07-01"})
     db.expire_all()
     assert ComplianceService(db).get_profile(org.id).settings["excise_frequency"] == "six_monthly"
 
-    refused = client.post(lodge, json={"period_start": "2025-07-01", "lodged_on": "2026-01-10"})
+    refused = client.post(lodge, json=_seen("2025-07-01", "2025-07-31", "2026-01-10"))
     assert refused.status_code == 400 and "July 2025 is already recorded as lodged" in refused.get_json()["error"]
-    rest = client.post(lodge, json={"period_start": "2025-08-01", "lodged_on": "2026-01-10"})
+    rest = client.post(lodge, json=_seen("2025-08-01", "2025-12-31", "2026-01-10"))
     assert rest.status_code == 201, rest.get_json()
     assert rest.get_json()["draft"]["label"] == "Aug 2025 to Dec 2025"
     assert _sold(rest.get_json()["draft"]) == ["INV-25"]
 
 
-def test_lodging_from_a_page_opened_before_the_change_is_refused(year):
-    """The page showed August alone: recording it must not take September to December, never filed, with it."""
-    with pytest.raises(ValueError, match="changed since you opened this page"):
-        _lodge(year, AUG, "six_monthly", period_end=date(2026, 8, 31))
-    year["client"].put(SETTINGS, json={"frequency": "six_monthly"})
-    stale = {"period_start": "2025-08-01", "period_end": "2025-08-31", "lodged_on": "2026-01-10"}
-    refused = year["client"].post("/api/compliant/nz-alcohol/excise/lodge", json=stale)
+@pytest.mark.parametrize(
+    ("seen", "frequency"),
+    [
+        (_seen("2025-08-01", "2025-08-31", "2026-01-10"), "six_monthly"),
+        # December ends on the same day as the six months, and so would take July to November with it.
+        (_seen("2025-12-01", "2025-12-31", "2026-01-10"), "six_monthly"),
+        # The other way: the page showed six months, and only one would be recorded.
+        (_seen("2025-07-01", "2025-12-31", "2026-01-10"), "monthly"),
+        # A page opened before it sent the last day can't say what it showed.
+        ({"period_start": "2025-07-01", "lodged_on": "2026-01-10"}, "six_monthly"),
+    ],
+)
+def test_lodging_from_a_page_opened_before_the_change_is_refused(year, seen, frequency):
+    year["client"].put(SETTINGS, json={"frequency": frequency})
+    refused = year["client"].post("/api/compliant/nz-alcohol/excise/lodge", json=seen)
     assert refused.status_code == 400 and "Reload and check the entry again" in refused.get_json()["error"]
     assert year["db"].query(ExciseLodgement).filter(ExciseLodgement.org_id == year["org"].id).count() == 0
+
+
+def test_a_missed_month_is_in_the_list_however_many_were_lodged_since(year):
+    """July 2025 was never filed, the next eleven months were: a yearly list still reaches July."""
+    july = date(2025, 7, 1)
+    lodged = [
+        SimpleNamespace(period_start=start, period_end=excise.period_for(start, "monthly")[1] - timedelta(days=1))
+        for start in [date(2025, m, 1) for m in range(8, 13)] + [date(2026, m, 1) for m in range(1, 7)]
+    ]
+    rows = excise.recent_periods(date(2026, 7, 20), "twelve_monthly", lodged, 12)
+    assert (july, date(2025, 8, 1), None) in rows
+    assert rows[0][0] == date(2026, 7, 1) and len(rows) == 1 + 12 + 10
 
 
 def test_the_position_still_reads_when_no_licence_is_left(two_ccas):  # noqa: F811
@@ -260,3 +286,84 @@ def test_the_position_still_reads_when_no_licence_is_left(two_ccas):  # noqa: F8
     db.commit()
     where = excise.position(db, org.id, _profile("six_monthly", "2026-07-01"), today=date(2026, 10, 20))
     assert where["this_period"]["estimate"] is None and where["unlodged_periods"] == 0
+
+
+def _end_licence(two_ccas, on):  # noqa: F811
+    main = two_ccas["lma"].id
+    two_ccas["db"].query(CustomsLicence).filter(CustomsLicence.id == main).update({"valid_until": on})
+    two_ccas["db"].commit()
+    return main
+
+
+@pytest.mark.parametrize("frequency", ["monthly", "six_monthly"])
+def test_a_late_sale_of_an_ended_licence_is_owed_once(two_ccas, frequency):  # noqa: F811
+    """CCA-1 lodged July and August and ended. A sale it made in August is recorded afterwards."""
+    db, org, main = two_ccas["db"], two_ccas["org"].id, two_ccas["lma"].id
+    for day in (JUL, AUG):
+        _lodge(two_ccas, day, "monthly", licence_id=main)
+        _lodge(two_ccas, day, "monthly", licence_id=two_ccas["oss"].id)
+    _end_licence(two_ccas, date(2026, 8, 31))
+    profile = _profile(frequency, "2026-07-01")
+
+    def owed(today=JAN_2027):
+        found = [d for m in (7, 9, 10, 12) for d in excise.entries(db, org, date(2026, m, 1), frequency, today=today)]
+        return {d["period_start"]: d for d in found if d["cca"]["number"] == "CCA-1" and d["status"] != "lodged"}
+
+    before = excise.position(db, org, profile, today=JAN_2027)
+    assert owed() == {}
+    item = db.query(InventoryItem).filter_by(org_id=org, supplier_batch_number="MAIN").one()
+    two_ccas["sell"](item, "4", date(2026, 8, 20), "INV-LATE")
+
+    # One entry, straight after the last one it lodged, and nothing but the late sale in it.
+    (entry,) = owed().values()
+    assert entry["period_start"] == "2026-09-01" and _sold(entry) == []
+    assert [(a["reference"], a["belongs_to"]) for a in entry["adjustments"]] == [("INV-LATE", "2026-08-01")]
+    after = excise.position(db, org, profile, today=JAN_2027)
+    added = Decimal(after["year"]["estimated_duty"]) - Decimal(before["year"]["estimated_duty"])
+    assert added == Decimal(entry["entry"]["total_duty"]) > 0
+    assert after["unlodged_periods"] == before["unlodged_periods"] + 1
+
+    # Still raised over a year on, when that period is out of the reminder's and the year's reach.
+    much_later = date(2028, 2, 5)
+    alert = excise.reminder(db, org, profile, today=much_later)
+    assert "(CCA-1)" in alert["title"] and "period=2026-09-01" in alert["href"]
+    assert excise.position(db, org, profile, today=much_later)["year"]["estimated_duty"] == entry["entry"]["total_duty"]
+    assert "2026-09-01" in {p[0].isoformat() for p in excise.listed_periods(db, org, frequency, main, much_later)}
+
+    _lodge(two_ccas, SEP, frequency, licence_id=main)
+    assert owed() == {}
+    assert "(CCA-1)" not in ((excise.reminder(db, org, profile, today=JAN_2027) or {}).get("title") or "")
+
+
+def test_every_period_listed_for_a_licence_opens(two_ccas):  # noqa: F811
+    db, client = two_ccas["db"], two_ccas["client"]
+    main, bond = two_ccas["lma"].id, two_ccas["oss"].id
+    _lodge(two_ccas, AUG, "monthly", licence_id=main)
+    _end_licence(two_ccas, date(2026, 8, 31))
+    db.query(CustomsLicence).filter(CustomsLicence.id == bond).update({"valid_from": date(2026, 8, 5)})
+    db.commit()
+    client.put(SETTINGS, json={"frequency": "monthly"})
+    listed = {}
+    for licence in (main, bond):
+        rows = client.get(f"{PERIODS}?cca={licence}").get_json()["periods"]
+        listed[licence] = [r["period_start"] for r in rows]
+        for row in rows:
+            opened = client.get(f"/api/compliant/nz-alcohol/excise?cca={licence}&period={row['period_start']}")
+            assert opened.status_code == 200, (row, opened.get_json())
+            assert opened.get_json()["draft"]["period_start"] == row["period_start"]
+            assert opened.get_json()["draft"]["cca"]["id"] == str(licence)
+    assert "2026-08-01" in listed[main] and max(listed[main]) == "2026-08-01"
+    assert min(listed[bond]) == "2026-08-01"
+
+
+def test_the_position_names_the_dates_its_estimate_covers(two_ccas):  # noqa: F811
+    """CCA-1 lodged August and CCA-2 didn't, so what is left starts on different days."""
+    db, org = two_ccas["db"], two_ccas["org"].id
+    for day in (JUL, AUG):
+        _lodge(two_ccas, day, "monthly", licence_id=two_ccas["lma"].id)
+    today = date(2026, 9, 5)
+    this = excise.position(db, org, _profile("six_monthly", "2026-07-01"), today=today)["this_period"]
+    drafts = [d for d in excise.entries(db, org, SEP, "six_monthly", today=today) if d["status"] == "draft"]
+    assert {d["label"] for d in drafts} == {"Sep 2026 to Dec 2026", "Jul 2026 to Dec 2026"}
+    assert Decimal(this["estimate"]) == sum(Decimal(d["entry"]["total"]) for d in drafts) > 0
+    assert (this["label"], this["period_start"]) == ("Jul 2026 to Dec 2026", "2026-07-01")

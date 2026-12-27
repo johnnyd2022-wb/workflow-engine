@@ -137,13 +137,14 @@ def entry_period(day: date, frequency: str, lodged: list) -> tuple[date, date, E
 def recent_periods(
     today: date, frequency: str, lodged: list, count: int
 ) -> list[tuple[date, date, ExciseLodgement | None]]:
-    """The latest ``count`` entries up to the one in progress, newest first."""
+    """Every entry in the latest ``count`` periods, newest first: a missed month is there however many others were
+    lodged in the same period."""
     found: dict = {}
     start = period_for(today, frequency)[0]
-    while len(found) < count:
+    for _ in range(count):
         found |= {period[0]: period for period in periods_within(start, frequency, lodged)}
         start = previous_period(start, frequency)[0]
-    return [found[key] for key in sorted(found, reverse=True)][:count]
+    return [found[key] for key in sorted(found, reverse=True)]
 
 
 def working_day(month_start: date, n: int) -> date:
@@ -1357,19 +1358,76 @@ def _lodged_for(paid, licence_id: UUID | None) -> list[ExciseLodgement]:
     return [entry for entry in paid.entries if entry.licence_id == licence_id]
 
 
-def _licences_over(session: Session, org_id: UUID, day: date, frequency: str, paid) -> list:
-    """The licences in force in the period containing ``day``, or in any lodged entry reaching into it."""
-    found = [
-        p
-        for lic in {e.licence_id for e in paid.entries}
-        for p in periods_within(day, frequency, _lodged_for(paid, lic))
-    ]
-    start, end = period_for(day, frequency)
-    return cca_licences(session, org_id, min([start, *(p[0] for p in found)]), max([end, *(p[1] for p in found)]))
+def _all_licences(session: Session, org_id: UUID) -> list:
+    return cca_licences(session, org_id, date.min, date.max)
 
 
 def _in_force(licence, start: date, end: date) -> bool:
     return licence.valid_from < end and (licence.valid_until is None or licence.valid_until >= start)
+
+
+def _closing_period(session: Session, org_id: UUID, licence, frequency: str, paid) -> tuple[date, date] | None:
+    """Where an ended licence declares sales recorded after its last entry was lodged: the period straight after that
+    entry. It has no later entry of its own to carry them. None when nothing is owed."""
+    lodged = _lodged_for(paid, licence.id)
+    if licence.valid_until is None or not lodged:
+        return None
+    start = max(entry.period_end for entry in lodged) + timedelta(days=1)
+    # Still in force then: an ordinary entry carries them.
+    if start <= licence.valid_until or not _late_adjustments(session, org_id, start, licence.id, paid)[0]:
+        return None
+    return entry_period(start, frequency, lodged)[:2]
+
+
+def closing_periods(session: Session, org_id: UUID, frequency: str, paid) -> list[tuple[date, date, UUID]]:
+    """``_closing_period`` of every licence that has one, however long ago it ended."""
+    if paid.licences == [None]:
+        return []
+    found = [(lic.id, _closing_period(session, org_id, lic, frequency, paid)) for lic in _all_licences(session, org_id)]
+    return [(*period, licence_id) for licence_id, period in found if period]
+
+
+def _own_periods(session: Session, org_id: UUID, licence, periods: list, frequency: str, paid) -> list:
+    """Those of ``periods`` this licence has an entry for: lodged, in force then, or its closing one."""
+    closing = _closing_period(session, org_id, licence, frequency, paid)
+    return [p for p in periods if p[2] is not None or _in_force(licence, p[0], p[1]) or p[:2] == closing]
+
+
+def _licence_periods_within(session: Session, org_id: UUID, day: date, frequency: str, paid) -> list[tuple]:
+    """``(licence, its entries in the period containing day)`` for each licence, by number."""
+    return [
+        (
+            licence,
+            _own_periods(
+                session,
+                org_id,
+                licence,
+                periods_within(day, frequency, _lodged_for(paid, licence.id)),
+                frequency,
+                paid,
+            ),
+        )
+        for licence in _all_licences(session, org_id)
+    ]
+
+
+def listed_periods(
+    session: Session, org_id: UUID, frequency: str, licence_id: UUID | None, today: date
+) -> list[tuple[date, date, ExciseLodgement | None]]:
+    """The entries to choose from, newest first: those in the latest twelve periods, and for a licence only the ones
+    it has, with its closing one (``_closing_period``) even when that is older."""
+    from app.features.compliant.modules.nz_alcohol.duty_paid import DutyPaid
+
+    paid = DutyPaid(session, org_id)
+    recent = recent_periods(today, frequency, _lodged_for(paid, licence_id), 12)
+    licence = next((lic for lic in _all_licences(session, org_id) if lic.id == licence_id), None)
+    if licence is None:
+        return recent
+    found = _own_periods(session, org_id, licence, recent, frequency, paid)
+    closing = _closing_period(session, org_id, licence, frequency, paid)
+    if closing and closing not in [p[:2] for p in found]:
+        found.append((*closing, None))
+    return sorted(found, key=lambda p: p[0], reverse=True)
 
 
 def entry_periods(
@@ -1383,9 +1441,8 @@ def entry_periods(
         ]
     found = [
         (start, end, licence.id, entry)
-        for licence in _licences_over(session, org_id, day, frequency, paid)
-        for start, end, entry in periods_within(day, frequency, _lodged_for(paid, licence.id))
-        if entry is not None or _in_force(licence, start, end)
+        for licence, periods in _licence_periods_within(session, org_id, day, frequency, paid)
+        for start, end, entry in periods
     ]
     # With no licence at all there is still the period to ask about: its draft says to register them.
     return sorted(found, key=lambda p: p[0]) or [(*period_for(day, frequency), None, None)]
@@ -1456,9 +1513,9 @@ def draft(
     several = per_cca(session, org_id)
     day, chosen, ccas = start, None, []
     if several:
-        for lic in _licences_over(session, org_id, day, frequency, paid):
+        for lic, periods in _licence_periods_within(session, org_id, day, frequency, paid):
             period = entry_period(day, frequency, _lodged_for(paid, lic.id))
-            if period[2] is not None or _in_force(lic, period[0], period[1]):
+            if period in periods:
                 ccas.append((lic, period))
         chosen = next((c for c in ccas if str(c[0].id) == str(licence_id)), None) if licence_id else None
         if licence_id and chosen is None:
@@ -1858,6 +1915,9 @@ def settle_late(session: Session, org_id: UUID, licence_id: UUID | None, paid) -
     )
 
 
+ENTRY_CHANGED = "The dates of this entry have changed since you opened the page. Reload and check the entry again."
+
+
 def lodge(
     session: Session,
     org_id: UUID,
@@ -1870,8 +1930,8 @@ def lodge(
     licence_id: UUID | None = None,
     period_end: date | None = None,
 ) -> ExciseLodgement:
-    """Record an entry as lodged. ``period_end`` is what the person saw: how often the organisation lodges may have
-    changed since, and months they didn't file must not be recorded with the ones they did."""
+    """Record an entry as lodged. ``start`` to ``period_end`` is what the person saw: how often the organisation
+    lodges may have changed since, and months they didn't file must not be recorded with the ones they did."""
     if per_cca(session, org_id) and not licence_id:
         raise ValueError("With several sites, each CCA licence lodges its own entry: choose the licence")
     from app.features.compliant.modules.nz_alcohol import late_removals
@@ -1880,10 +1940,9 @@ def lodge(
     current = draft(session, org_id, start, frequency, today=today, licence_id=licence_id)
     if current["status"] == "lodged":
         raise ValueError(f"{current['label']} is already recorded as lodged.")
-    if period_end is not None and period_end.isoformat() != current["period_end"]:
-        raise ValueError(
-            "How often you lodge has changed since you opened this page. Reload and check the entry again."
-        )
+    seen = (start.isoformat(), period_end.isoformat()) if period_end is not None else None
+    if seen and seen != (current["period_start"], current["period_end"]):
+        raise ValueError(ENTRY_CHANGED)
     if current["open"]:
         raise ValueError(f"{current['label']} hasn't finished yet.")
     if current["problems"] or not (current.get("entry") or {}).get("complete"):
@@ -2017,6 +2076,8 @@ def _finished_estimates(
         for start, end, licence, entry in entry_periods(session, org_id, window, frequency, paid)
         if entry is None and year_ago <= start and end <= today
     ]
+    # Owed until it is lodged, however long ago the licence ended.
+    pending += [p for p in closing_periods(session, org_id, frequency, paid) if p not in pending and p[1] <= today]
 
     # Licence allocation depends on the register in force on each removal date.
     # Keep using the full draft for that path and when no batching is possible.
@@ -2201,8 +2262,8 @@ def reminder(session: Session, org_id: UUID, profile, today: date | None = None)
     On from the period the NZ Alcohol module was switched on (or from "Remind me from" when
     set), so a new org is reminded about the month it is in, not years of history. Only the
     latest finished period is ever raised, with any months missed before the last lodged entry in the period
-    now running (it lodged them more often before). One click opens the figures: Sales -> Excise for
-    that month when lodging monthly, else the Customs page on that period.
+    now running (it lodged them more often before) and any late sales of a CCA licence that has ended. One click
+    opens the figures: Sales -> Excise for that month when lodging monthly, else the Customs page on that period.
     """
     cfg = settings_for(profile)
     today = today or date.today()
@@ -2214,12 +2275,20 @@ def reminder(session: Session, org_id: UUID, profile, today: date | None = None)
     since = date.fromisoformat(cfg["reminders_from"])
     running = period_for(today, frequency)[0]
     paid = DutyPaid(session, org_id)
-    waiting = [
-        draft(session, org_id, start, frequency, today=today, licence_id=licence, paid=paid)
+    periods = [
+        (start, end, licence)
         for window in (previous_period(running, frequency)[0], running)
         if window >= period_for(since, frequency)[0]
         for start, end, licence, entry in entry_periods(session, org_id, window, frequency, paid)
         if entry is None and since < end <= today
+    ]
+    # Older ones first: no later entry will carry what an ended licence still owes.
+    closing = [
+        p for p in closing_periods(session, org_id, frequency, paid) if p not in periods and since < p[1] <= today
+    ]
+    waiting = [
+        draft(session, org_id, start, frequency, today=today, licence_id=licence, paid=paid)
+        for start, _end, licence in sorted(closing) + periods
     ]
     if not waiting:
         return None

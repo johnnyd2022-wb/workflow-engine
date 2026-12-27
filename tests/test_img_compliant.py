@@ -394,7 +394,8 @@ def test_ac2_ac11_excise_photos_follow_each_lot_and_a_lodged_snapshot_never_stor
     assert LOT_URL.match(by_lot[str(island_lot.id)]) and _same_photo(client, by_lot[str(island_lot.id)], island)
 
     lodged = client.post(
-        "/api/compliant/nz-alcohol/excise/lodge", json={"period_start": "2026-09-01", "lodged_on": "2026-10-15"}
+        "/api/compliant/nz-alcohol/excise/lodge",
+        json={"period_start": "2026-09-01", "period_end": "2026-09-30", "lodged_on": "2026-10-15"},
     )
     assert lodged.status_code == 201, lodged.get_json()
     db.expire_all()

@@ -126,10 +126,11 @@ operations:
   compliant_compliant_api_list_excise_periods:
     summary: Excise periods, current and last eleven
     description: >-
-      The current excise period and the last eleven, newest first, each with whether it is open, lodged or
-      not yet lodged, its due date and, once lodged, its total. A lodged entry keeps the dates it was
-      lodged for when the business changes how often it lodges, and the days it left are listed as not lodged. With several licences, pass `cca` to see one
-      licence's periods.
+      The entries in the current excise period and the eleven before it, newest first, each with whether it is
+      open, lodged or not yet lodged, its due date and, once lodged, its total. A lodged entry keeps the dates
+      it was lodged for when the business changes how often it lodges, and the days it left are listed as not
+      lodged. With several licences, pass `cca` to see one licence's periods: only those it was in force for or
+      lodged, and one more for sales recorded after its last entry if it has ended.
     parameters:
       - name: cca
         in: query

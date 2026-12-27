@@ -932,9 +932,7 @@ def _cca_param(value):
 @api_bp.route("/api/compliant/nz-alcohol/excise/periods", methods=["GET"])
 @requires_auth
 def list_excise_periods():
-    """The latest twelve entries, newest first from the one in progress, with lodged status."""
-    from app.features.compliant.models.excise import ExciseLodgement
-
+    """The entries in the latest twelve periods, newest first from the one in progress, with lodged status."""
     excise, cfg = _excise_cfg()
     try:
         licence_id = _cca_param(query_text("cca", max_length=36))
@@ -946,13 +944,8 @@ def list_excise_periods():
         current = excise.period_for(date.today(), cfg["frequency"])
         first = excise.cca_licences(db_session, _org_id(), current[0], current[1])
         licence_id = first[0].id if first else None
-    lodged = (
-        db_session.query(ExciseLodgement)
-        .filter(ExciseLodgement.org_id == _org_id(), ExciseLodgement.licence_id.is_not_distinct_from(licence_id))
-        .all()
-    )
     rows = []
-    for s0, e0, rec in excise.recent_periods(date.today(), cfg["frequency"], lodged, 12):
+    for s0, e0, rec in excise.listed_periods(db_session, _org_id(), cfg["frequency"], licence_id, date.today()):
         rows.append(
             {
                 "period_start": s0.isoformat(),
@@ -1010,6 +1003,8 @@ def lodge_excise_period():
         start = data.period_start
         lodged_on = data.lodged_on or date.today()
         licence_id = data.cca
+        if data.period_end is None:  # a page opened before it sent the last day it shows
+            raise ValueError(excise.ENTRY_CHANGED)
         record = excise.lodge(
             db_session,
             _org_id(),
