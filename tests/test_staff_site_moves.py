@@ -19,9 +19,8 @@ from app.core.db.models.org_role import OrgRole
 from app.core.db.models.site import Site
 from app.core.db.models.stock_location import STOCKTAKE_LOSS, StockLocation, StockTransfer
 from app.core.db.repositories.feature_subscription_repo import FeatureSubscriptionRepository
-from app.core.security import staff_site_policy
+from app.core.security import access_policy
 from app.core.security.staff_site_roles import lock_role_administration, replace_site_config
-from app.core.security.staff_site_scope import load_staff_site_scope
 from app.features.compliant.models.compliance_profile import ComplianceProfile
 from app.features.compliant.models.customs_premises import CustomsCoverage, CustomsLicence
 from app.features.compliant.modules.nz_alcohol import premises
@@ -101,6 +100,23 @@ def register(places, db):
     """With the alcohol module on, the Customs register says what is licensed, not each place's flag."""
     db.add(ComplianceProfile(org_id=places.org_id, enabled=True, industry_module="nz_alcohol"))
     db.commit()
+
+
+def _change_once_let_in(monkeypatch, db, org_id, change):
+    """Make ``change`` on another connection straight after the next request passes the last check before its route."""
+    let_in, changed = access_policy.allows, []
+
+    def allows(user, endpoint, method):
+        allowed = let_in(user, endpoint, method)
+        if allowed and not changed:
+            changed.append(endpoint)
+            with Session(db.bind) as admin:
+                lock_role_administration(admin, org_id)
+                change(admin)
+                admin.commit()
+        return allowed
+
+    monkeypatch.setattr(access_policy, "allows", allows)
 
 
 # ---- around their own site -------------------------------------------------------------------------------------
@@ -250,28 +266,27 @@ def test_a_closed_site_takes_no_moves(places, db, flask_app, switched_on, how):
     assert _lots(db, places.org_id) == before
 
 
+@pytest.mark.parametrize("change", ["sites", "permission"])
 @pytest.mark.parametrize("began", ["selected", "all"])
-def test_a_role_changed_mid_request_moves_nothing(places, db, flask_app, switched_on, monkeypatch, began):
-    """The request read the person's sites, then an admin left them the bond store alone."""
+def test_a_role_changed_mid_request_moves_nothing(places, db, flask_app, switched_on, monkeypatch, began, change):
+    """The request was let in, then an admin left them the bond store alone, or the same sites but only looking."""
     if began == "selected":
-        staff, person, role = _staff(flask_app, places.admin, places.shed)
+        staff, _, role = _staff(flask_app, places.admin, places.shed)
     else:
         role = _role(places.admin)
-        person, email = _person(places.admin, role["value"])
+        _, email = _person(places.admin, role["value"])
         staff = _login(flask_app, email)
     bond = places.bond.id
     before = _lots(db, places.org_id)
 
-    def narrowed_after(session, org_id, user_id):
-        scope = load_staff_site_scope(session, org_id, user_id)
-        assert scope.mode == began and str(user_id) == person["id"]
-        with Session(db.bind) as admin:
-            lock_role_administration(admin, org_id)
-            replace_site_config(admin, admin.get(OrgRole, UUID(role["id"])), "selected", frozenset([bond]))
-            admin.commit()
-        return scope
+    def change_role(admin):
+        held = admin.get(OrgRole, UUID(role["id"]))
+        if change == "sites":
+            replace_site_config(admin, held, "selected", frozenset([bond]))
+        else:
+            held.permissions = ["inventory.view"]
 
-    monkeypatch.setattr(staff_site_policy, "load_staff_site_scope", narrowed_after)
+    _change_once_let_in(monkeypatch, db, places.org_id, change_role)
     assert _move(staff, places.inside, places.rack).status_code == (404 if began == "selected" else 403)
     assert _lots(db, places.org_id) == before
 

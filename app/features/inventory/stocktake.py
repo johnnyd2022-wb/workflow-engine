@@ -177,8 +177,13 @@ class _Places:
     ``name_site`` puts the site first, for a list that mixes sites.
     """
 
-    def __init__(self, session, org_id: UUID, sites: list[Site], on: date, *, name_site: bool = True):
-        self.locations = _locations(session, org_id)
+    def __init__(self, session, org_id: UUID, sites: list[Site], on: date, *, name_site: bool = True, only_sites=None):
+        # Labels tell places apart, so with ``only_sites`` a place elsewhere mustn't have a say in them.
+        self.locations = {
+            loc_id: loc
+            for loc_id, loc in _locations(session, org_id).items()
+            if only_sites is None or loc.site_id in only_sites
+        }
         self.labels = place_labels(session, org_id, self.locations)
         self.sites = {site.id: site for site in sites}
         self.name_site = name_site
@@ -211,7 +216,7 @@ def stock_position(session, org_id: UUID, today: date, only_sites=None) -> dict:
     With ``only_sites``, the stock at those sites, without the workflow that made it or what the
     business has declared: both are about the whole business."""
     sites = _site_list(session, org_id)
-    where = _Places(session, org_id, sites, today)
+    where = _Places(session, org_id, sites, today, only_sites=only_sites)
     items = (
         session.query(InventoryItem)
         .filter(
@@ -689,7 +694,7 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
 # --- reading a stocktake -------------------------------------------------------------------
 
 
-def serialise(session, stocktake: Stocktake) -> dict:
+def serialise(session, stocktake: Stocktake, only_sites=None) -> dict:
     rows = (
         session.query(StocktakeLine, InventoryItem)
         .join(InventoryItem, InventoryItem.id == StocktakeLine.inventory_item_id)
@@ -698,7 +703,14 @@ def serialise(session, stocktake: Stocktake) -> dict:
         .all()
     )
     sites = _site_list(session, stocktake.org_id)
-    where = _Places(session, stocktake.org_id, sites, stocktake.counted_on, name_site=stocktake.site_id is None)
+    where = _Places(
+        session,
+        stocktake.org_id,
+        sites,
+        stocktake.counted_on,
+        name_site=stocktake.site_id is None,
+        only_sites=only_sites,
+    )
     locations, labels = where.locations, where.labels
     # A count of one site only offers that site's places.
     pickable = {
@@ -1188,8 +1200,9 @@ def _only_sites():
 
 def _body(st: Stocktake) -> dict:
     """A count as this person sees it. Someone limited to some sites is offered only places they can move stock to."""
-    body = serialise(db_session, st)
-    return body if selected_scope() is None else with_own_places(db_session, st, body)
+    only = _only_sites()
+    body = serialise(db_session, st, only)
+    return body if only is None else with_own_places(db_session, st, body)
 
 
 @stocktake_bp.errorhandler(SiteScopeError)

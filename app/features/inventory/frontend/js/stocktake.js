@@ -361,7 +361,8 @@
     function reasonOrder(line) {
       var short = line.variance.charAt(0) === '-';
       var list = (short ? SHORT : OVER).slice();
-      var hasPlaces = placesFor(line).length > 0;
+      // Someone at every site is offered these reasons whenever the count has a named place at all.
+      var hasPlaces = (line.place_ids ? placesFor(line) : current.places).length > 0;
       if (!hasPlaces) list = list.filter(function (r) { return !NEEDS_PLACE[r]; });
       if (!short && !hasPlaces) list.unshift(list.splice(list.indexOf('under_recorded'), 1)[0]);
       return list;

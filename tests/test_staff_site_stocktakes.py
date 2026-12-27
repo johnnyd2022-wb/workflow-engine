@@ -336,6 +336,46 @@ def test_a_find_dated_before_the_licence_does_not_cross_it(counts, db, flask_app
     assert _resolve(staff, counts.here, line, "found_elsewhere", **more).get_json() == {"error": BOUNDARY}
 
 
+def test_a_place_with_the_same_name_elsewhere_changes_nothing_they_see(counts, db, flask_app, switched_on):
+    """Labels tell places apart. One that said which Rack would say another site has a Rack."""
+    staff, _, _ = _staff(flask_app, counts.admin, counts.shed)
+    line = _line(staff, counts.here, counts.mine)
+    assert _count(staff, counts.here, line, "17").status_code == 200
+    assert _resolve(staff, counts.here, line, "found_elsewhere", location_id=str(counts.rack)).status_code == 200
+    asked = (f"{API}/{counts.here}", API, POSITION)
+    before = [staff.get(path).get_json() for path in asked]
+    db.add_all([StockLocation(org_id=counts.org_id, name=n, site_id=counts.bond.id) for n in ("Rack", "Porch")])
+    db.commit()
+    assert [staff.get(path).get_json() for path in asked] == before
+    assert f"Rack ({counts.shed.name})" in str(counts.admin.get(asked[0]).get_json())  # as it was for everyone else
+
+
+@pytest.mark.parametrize(("counted", "reason"), [("17", "found_elsewhere"), ("23", "returned")])
+def test_losing_the_permission_mid_request_moves_nothing(
+    counts, db, flask_app, switched_on, monkeypatch, counted, reason
+):
+    """Let in, then an admin leaves them the same site but only looking."""
+    from tests.test_staff_site_moves import _change_once_let_in
+
+    staff, _, role = _staff(flask_app, counts.admin, counts.shed)
+    line = _line(staff, counts.here, counts.mine)
+    assert _count(staff, counts.here, line, counted).status_code == 200
+    if reason == "returned":  # there has to be some there to come back
+        moved = counts.admin.post(
+            f"/api/core/inventory/{counts.mine}/move", json={"quantity": "5", "to_location_id": str(counts.rack)}
+        )
+        assert moved.status_code == 201, moved.get_json()
+    before = _books(db, counts.org_id)
+
+    def only_look(admin):
+        admin.get(OrgRole, UUID(role["id"])).permissions = ["inventory.view"]
+
+    _change_once_let_in(monkeypatch, db, counts.org_id, only_look)
+    refused = _resolve(staff, counts.here, line, reason, location_id=str(counts.rack))
+    assert refused.status_code == 404, refused.get_json()
+    assert _books(db, counts.org_id) == before
+
+
 # ---- roles, the switch and everyone else -----------------------------------------------------------------------
 
 
