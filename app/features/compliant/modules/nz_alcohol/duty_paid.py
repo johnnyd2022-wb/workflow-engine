@@ -572,6 +572,10 @@ class DutyPaid:
 
     def _products(self, lots: set[UUID]) -> dict[UUID, UUID]:
         """``{lot: its product's output id}`` for every lot of the products these lots hold."""
+        # Each CCA settles independently. Keep lot-only replay (including cut lookups)
+        # when entries are or have been lodged per licence.
+        if self.licences != [None] or any(entry.licence_id is not None for entry in self.entries):
+            return {}
         mine = self.session.query(InventoryItem.source_output_id).filter(
             InventoryItem.org_id == self.org_id, InventoryItem.id.in_(lots)
         )

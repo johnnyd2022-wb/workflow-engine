@@ -74,10 +74,10 @@ def two_ccas(world):  # noqa: F811
 
     at_main, at_bond, in_shop = lot("MAIN", 100, main), lot("BOND", 50, bond), lot("SHOP", 20, main, shop)
     db.commit()
-    world["sell"](at_main, "10", date(2026, 8, 10), "INV-MAIN")
+    invoice = world["sell"](at_main, "10", date(2026, 8, 10), "INV-MAIN")
     world["sell"](at_bond, "5", date(2026, 8, 11), "INV-BOND")
     world["sell"](in_shop, "3", date(2026, 8, 12), "INV-SHOP")
-    yield {**world, "lma": lma, "oss": oss}
+    yield {**world, "lma": lma, "oss": oss, "source": at_main, "destination": at_bond, "invoice": invoice}
     db.rollback()
     from sqlalchemy import text
 
@@ -368,3 +368,67 @@ def test_licensed_status_comes_from_the_register_not_the_area_flag(two_ccas):
     main_lot = next(i for i in two_ccas["repo"].list_inventory_items(org.id) if i.supplier_batch_number == "MAIN")
     with pytest.raises(ValueError, match="licensed area"):
         two_ccas["repo"].move_lot(org.id, main_lot.id, "1", shop.id, date(2026, 9, 1))
+
+
+@pytest.mark.parametrize("lodged", [False, True])
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_random_resales_after_a_declared_sale_changes_licence(two_ccas, seed, lodged):
+    import random
+
+    from app.core.backend.event_writer import EventWriter
+    from app.core.domain.inventory_quantity_guard import allow_inventory_quantity_write
+    from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
+    from tests.test_excise_duty_paid import charged, free
+
+    db, org = two_ccas["db"], two_ccas["org"]
+    source, destination = two_ccas["source"], two_ccas["destination"]
+    main, bond = two_ccas["lma"], two_ccas["oss"]
+    invoice = two_ccas["invoice"]
+    sept, later = date(2026, 9, 1), date(2027, 2, 5)
+    rng = random.Random(seed)
+
+    def lodge(month):
+        for licence in rng.sample([main, bond], 2):
+            excise.lodge(db, org.id, month, "monthly", later, None, None, today=later, licence_id=licence.id)
+            db.commit()
+
+    def adjust(item, sale, delta):
+        reason = "sales_fifo_reversal" if delta > 0 else "sales_fifo_consumption"
+        with allow_inventory_quantity_write(reason):
+            item.quantity += delta
+            db.flush()
+        EventWriter(db, org.id).emit(
+            event_type="inventory_item.quantity_adjusted",
+            entity_type="inventory_item",
+            entity_id=item.id,
+            payload={"reason": reason, "delta": str(delta), "reference": f"xero:{sale.xero_invoice_id}:l1"},
+        )
+        db.commit()
+
+    adjust(source, invoice, -10)
+    lodge(AUG)
+    adjust(source, invoice, 10)
+    old = db.query(SalesFifoAllocation).filter_by(org_id=org.id, xero_invoice_id=invoice.xero_invoice_id).one()
+    db.delete(old)
+    db.flush()
+    db.add(
+        SalesFifoAllocation(
+            org_id=org.id,
+            xero_invoice_id=invoice.xero_invoice_id,
+            xero_line_key="l1",
+            inventory_item_id=destination.id,
+            product_name=destination.name,
+            quantity=10,
+            unit=destination.unit,
+        )
+    )
+    adjust(destination, invoice, -10)
+    assert charged(excise.draft(db, org.id, sept, "monthly", today=later, licence_id=bond.id)) == 10
+    if lodged:
+        lodge(sept)
+    first = rng.randint(1, 10)
+    for units in (first, 12 - first):
+        sale = two_ccas["sell"](source, str(units), date(2027, 1, 10))
+        adjust(source, sale, -units)
+    draft = excise.draft(db, org.id, date(2027, 1, 1), "monthly", today=later, licence_id=main.id)
+    assert (charged(draft), free(draft)) == (2, 10)
