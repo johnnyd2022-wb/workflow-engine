@@ -25,7 +25,7 @@ from app.core.security.permissions import requires_auth
 from app.core.security.staff_site_scope import selected_scope
 from app.core.utils.log_action import log_action
 from app.features.inventory.site_places import check_place
-from app.features.inventory.site_recording import NotTheirLotError, every_site_still, only_own_lots
+from app.features.inventory.site_recording import NotTheirLotError, only_own_lots
 from app.utils.request_validation import CleanName, InvalidInputError, JsonInput, read_json
 
 stock_locations_bp = Blueprint("stock_locations", __name__)
@@ -179,9 +179,6 @@ def move_stock(item_id: str):
                 theirs(item)
                 check_place(db_session, item, to_location_id, occurred_on)
 
-        elif not every_site_still(db_session):
-            db_session.rollback()
-            return jsonify({"error": "Your site access changed. Reload the page and try again."}), 403
         new_item, transfer = InventoryRepository(db_session).move_lot(
             _org_id(),
             item_uuid,

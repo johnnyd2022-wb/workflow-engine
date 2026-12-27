@@ -90,7 +90,7 @@ from app.features.compliant.platform import stock_measures
 from app.features.compliant.platform.licensed_areas import licensed_map, register_decides, same_licence
 from app.features.inventory.inventory_payloads import OptionalId, PositiveQuantity, Quantity
 from app.features.inventory.site_counting import check_reasons, locked_own_count, own_count, with_own_places
-from app.features.inventory.site_recording import chosen_site, every_site_still
+from app.features.inventory.site_recording import chosen_site
 from app.features.inventory.stock_locations import MAIN_PLACE, place_labels
 from app.utils.request_validation import InvalidInputError, JsonInput, read_json
 
@@ -1221,15 +1221,6 @@ def _settings() -> dict:
 
     profile = ComplianceService(db_session).get_profile(_org())
     return (profile.settings or {}) if profile is not None else {}
-
-
-@stocktake_bp.before_request
-def _guard_all_sites_writes():
-    """Selected-site writes lock in chosen_site or locked_own_count. Guard the unrestricted path too."""
-    if request.method not in ("GET", "HEAD", "OPTIONS") and not every_site_still(db_session):
-        db_session.rollback()
-        return jsonify({"error": "Your site access changed. Reload the page and try again."}), 403
-    return None
 
 
 def _load(stocktake_id: str, *, finishing: bool = False) -> Stocktake | None:
