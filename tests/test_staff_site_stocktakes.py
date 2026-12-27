@@ -388,3 +388,32 @@ def test_losing_a_site_and_counting_there_take_turns(counts, db, flask_app, swit
         two = future.result(timeout=10)
     assert waited
     assert (two if change_first else one) is (not change_first)
+
+
+@pytest.mark.parametrize("action", ["start", "resolve"])
+def test_all_sites_role_narrowed_after_middleware(counts, db, flask_app, switched_on, monkeypatch, action):
+    from app.core.security import staff_site_policy
+    from tests.test_custom_roles import _login
+    from tests.test_staff_site_roles import _person, _role
+
+    role = _role(counts.admin)
+    person, email = _person(counts.admin, role["value"])
+    staff = _login(flask_app, email)
+    line = _line(counts.admin, counts.there, counts.theirs)
+    assert _count(counts.admin, counts.there, line, "17").status_code == 200
+    shed, bond = counts.shed.id, counts.bond.id
+    before = _books(db, counts.org_id)
+
+    def narrow_after_read(session, org_id, user_id):
+        scope = load_staff_site_scope(session, org_id, user_id)
+        assert scope.mode == "all" and str(user_id) == person["id"]
+        with Session(db.bind) as admin:
+            lock_role_administration(admin, org_id)
+            replace_site_config(admin, admin.get(OrgRole, UUID(role["id"])), "selected", frozenset([shed]))
+            admin.commit()
+        return scope
+
+    monkeypatch.setattr(staff_site_policy, "load_staff_site_scope", narrow_after_read)
+    response = _start(staff, bond) if action == "start" else _resolve(staff, counts.there, line, "broken")
+    assert response.status_code == 403
+    assert _books(db, counts.org_id) == before

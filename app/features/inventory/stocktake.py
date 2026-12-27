@@ -80,6 +80,7 @@ from app.core.db.repositories.wastage_repo import WastageRepository
 from app.core.db.site_guard import SiteScopeError
 from app.core.db.site_operations import resolve_site
 from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
+from app.core.security import staff_site_roles
 from app.core.security.permissions import requires_auth
 from app.core.security.staff_site_scope import selected_scope
 from app.core.services.product_identity import output_labels
@@ -90,7 +91,7 @@ from app.features.compliant.platform import stock_measures
 from app.features.compliant.platform.licensed_areas import licensed_map, register_decides, same_licence
 from app.features.inventory.inventory_payloads import OptionalId, PositiveQuantity, Quantity
 from app.features.inventory.site_counting import check_reasons, locked_own_count, own_count
-from app.features.inventory.site_recording import chosen_site
+from app.features.inventory.site_recording import chosen_site, current_scope
 from app.features.inventory.stock_locations import MAIN_PLACE, place_labels
 from app.utils.request_validation import InvalidInputError, JsonInput, read_json
 
@@ -1158,6 +1159,18 @@ def _settings() -> dict:
 
     profile = ComplianceService(db_session).get_profile(_org())
     return (profile.settings or {}) if profile is not None else {}
+
+
+@stocktake_bp.before_request
+def _guard_all_sites_writes():
+    """Selected-site writes lock in chosen_site or locked_own_count. Guard the unrestricted path too."""
+    if request.method in ("GET", "HEAD", "OPTIONS") or not staff_site_roles.SELECTED_SITE_ROLES_ACTIVE:
+        return None
+    scope = getattr(g, "staff_site_scope", None)
+    if scope is not None and scope.mode == "all" and current_scope(db_session, scope) != scope:
+        db_session.rollback()
+        return jsonify({"error": "Your site access changed. Reload the page and try again."}), 403
+    return None
 
 
 def _load(stocktake_id: str) -> Stocktake | None:
