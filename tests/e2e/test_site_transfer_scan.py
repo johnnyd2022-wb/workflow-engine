@@ -220,3 +220,37 @@ def test_the_sheet_fits(signed_in, stock, width, height, dark):
         assert box["x"] >= 0 and box["y"] >= 0 and abs(box["y"] + box["height"] - height) <= 1
         assert page.evaluate("document.documentElement.scrollWidth") <= width
         _shot(page, "sheet-" + name)
+
+
+def test_hidden_while_camera_permission_is_pending_needs_a_fresh_start(signed_in):
+    with signed_in() as page:
+        page.goto("/core/site-transfers")
+        page.evaluate("""() => {
+          const get = navigator.mediaDevices.getUserMedia;
+          window.decodes = 0;
+          window.BarcodeDetector = class { detect() { window.decodes++; document.body.dataset.decoded = "yes"; return []; } };
+          navigator.mediaDevices.getUserMedia = () => new Promise(resolve => {
+            window.grant = () => { navigator.mediaDevices.getUserMedia = get; resolve(get()); };
+          });
+        }""")
+        page.get_by_role("button", name="Scan", exact=True).click()
+        camera = page.locator("[data-scan-camera]")
+        camera.click()
+        page.evaluate("""() => {
+          Object.defineProperty(document, 'hidden', {value: true, configurable: true});
+          document.dispatchEvent(new Event('visibilitychange'));
+          window.grant();
+        }""")
+        assert page.evaluate("window.__streams.length") == 1
+        assert page.evaluate(LIVE) == 0
+        assert page.locator("[data-scan-view] video").evaluate("v => v.srcObject === null")
+        page.evaluate("""() => {
+          delete document.hidden;
+          document.dispatchEvent(new Event('visibilitychange'));
+        }""")
+        expect(camera).to_be_visible()
+        assert page.evaluate("window.decodes") == 0
+        assert page.evaluate(LIVE) == 0
+        camera.click()
+        expect(page.locator("body")).to_have_attribute("data-decoded", "yes")
+        assert page.evaluate(LIVE) == 1
