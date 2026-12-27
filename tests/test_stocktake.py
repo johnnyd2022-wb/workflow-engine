@@ -6,9 +6,11 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from decimal import Decimal
 from threading import Barrier, current_thread
+from time import monotonic, sleep
 from uuid import UUID
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.db.models.inventory_item import InventoryItem
@@ -908,3 +910,44 @@ def test_recount_refreshes_a_finished_stocktake(st):
         with pytest.raises(ValueError, match="finished"):
             stocktake.record_count(other, line, "47")
         assert stale.status == "done"
+
+
+@pytest.mark.parametrize("operation", ["resolve", "complete"])
+def test_concurrent_request_waits_for_the_uncommitted_edit(st, operation):
+    db, org, client = st["db"], st["org"], st["client"]
+    lot = st["lot"]("VAT44", 50)
+    body = _count(client, _start(client), {(MAIN, "VAT44"): "47" if operation == "resolve" else "50"})
+    line_id = UUID(_line(body, "VAT44")["id"])
+    reasons = [{"reason": "unexplained_loss", "quantity": "3"}]
+    url = f"/api/core/stocktakes/{body['id']}"
+    with ThreadPoolExecutor(max_workers=1) as pool, unscoped(), Session(db.get_bind()) as first:
+        line = first.get(StocktakeLine, line_id)
+        if operation == "resolve":
+            stocktake.resolve_line(first, org.id, line, reasons, None, TODAY)
+            pending = pool.submit(client.post, f"{url}/lines/{line_id}/resolve", json={"reasons": reasons})
+        else:
+            stocktake.record_count(first, line, "47")
+            pending = pool.submit(client.post, f"{url}/complete")
+
+        # Observe a real waiter on our transaction, even on slow CI machines.
+        blocked = text("""
+            SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
+                           AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))
+        """)
+        deadline = monotonic() + 10
+        while not first.scalar(blocked):
+            assert not pending.done(), pending.result().status_code
+            assert monotonic() < deadline, "second request never waited for the edit"
+            sleep(0.02)
+        first.commit()
+        response = pending.result(timeout=10)
+    if operation == "resolve":
+        assert response.status_code == 400
+        assert "nothing left to resolve" in response.get_json()["error"]
+        db.refresh(lot)
+        assert lot.quantity == 47
+        assert db.query(StocktakeResolution).filter_by(org_id=org.id, line_id=line_id).count() == 1
+        assert db.query(StockTransfer).filter_by(org_id=org.id).count() == 1
+    else:
+        assert response.status_code == 409
+        assert "resolve or investigate" in response.get_json()["error"]
