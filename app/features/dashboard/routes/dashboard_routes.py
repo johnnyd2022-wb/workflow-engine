@@ -870,6 +870,7 @@ def _dashboard_build_action_board(
     for result in check_results or []:
         data = result.data if isinstance(getattr(result, "data", None), dict) else {}
         alerts = data.get("system_alerts") if isinstance(data, dict) else None
+        finding = data.get("system_finding") if isinstance(data.get("system_finding"), dict) else {}
         for alert in alerts if isinstance(alerts, list) else []:
             if not isinstance(alert, dict):
                 continue
@@ -887,7 +888,10 @@ def _dashboard_build_action_board(
                     "count": 1,
                     "severity": "high" if due < today else "medium",
                     "href": href,
-                    "workspace": "Compliance",
+                    # The name Notifications gives the same alert (system-findings-notifications.js).
+                    "workspace": str(
+                        alert.get("area") or finding.get("area") or finding.get("category") or "Compliance"
+                    ),
                 }
             )
 
