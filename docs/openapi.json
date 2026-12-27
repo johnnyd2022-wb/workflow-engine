@@ -20057,12 +20057,52 @@
     },
     "/api/core/record-options/lots": {
       "get": {
-        "description": "Recording production is enough to read them. The inventory list needs ``inventory.view``, and still does for\neveryone; someone who works at every site is refused here.",
+        "description": "The lots at the person's own sites that they can pick for a batch, each with what would stop it being used. Only for a role limited to some sites; anyone who works at every site is refused and uses the inventory list.",
         "operationId": "record_step_get_site_lots",
-        "parameters": [],
+        "parameters": [
+          {
+            "description": "The id of the batch the lots would go into, or `new` for one not saved yet. Only lots where it is made.",
+            "in": "query",
+            "name": "for_batch",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only lots held at this site.",
+            "in": "query",
+            "name": "site_id",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "The request succeeded. The response body is not described yet."
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "inventory_items": {
+                      "items": {
+                        "$ref": "#/components/schemas/InventoryLot"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "inventory_items"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The lots, newest first."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -20084,7 +20124,7 @@
           "domain": "production",
           "mcp": false,
           "permission": "production.record",
-          "schema_status": "skeleton"
+          "schema_status": "documented"
         }
       }
     },

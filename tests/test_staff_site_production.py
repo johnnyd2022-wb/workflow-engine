@@ -491,8 +491,8 @@ def test_a_site_lost_while_a_file_uploads_keeps_the_file_out(floor, db, flask_ap
 def test_recording_works_for_a_role_that_cannot_open_inventory(floor, db, flask_app, switched_on):
     staff, _, _ = _staff(flask_app, floor.admin, floor.shed, permissions=["production.view", "production.record"])
     for path in ("/core", "/core/dashboard", "/core/inventory/view"):
-        assert staff.get(path, headers=PAGE).location == "/core/record", path
-    assert staff.get("/core/record", headers=PAGE).status_code == 200
+        landed = staff.get(path, headers=PAGE, follow_redirects=True)
+        assert (landed.request.path, landed.status_code) == ("/core/record", 200), path
     lots = staff.get(f"{LOTS}?for_batch={floor.here}")
     assert [line["id"] for line in lots.get_json()["inventory_items"]] == [str(floor.mine)]
     recorded = _record(staff, floor.here, _ids(db, floor.here)[0], [_used(floor)], [_made()])
