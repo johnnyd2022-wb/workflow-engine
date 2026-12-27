@@ -57,9 +57,14 @@ each merge request.
 `main_green` passes over a cancelled main pipeline while a newer one is still to finish, so the
 newest finished one decides (`scripts/check_main_pipeline.py`).
 
-The nightly can't block anything, so it always passes, and `main_green` reads a commit's newest pipeline.
-When the nightly starts on a commit whose own pipeline failed, `main_queue.py` cancels it, so main still
-counts as red until the next merge starts building. That night has no browser run: repair main first.
+The nightly is advisory. When a schedule or other pipeline is newest, both the MR gate
+and the repair worker look up the push for the exact main commit. The nightly may finish
+before or after the push. Cancellation on red only saves runner time.
+
+Before rollout verify that the job token can list project pipelines with GitLab's
+[READ_PIPELINES permission](https://docs.gitlab.com/ci/jobs/fine_grained_permissions/).
+The gate stops if the lookup is refused or gives no matching push. Do not put a personal
+access token in an MR job.
 
 A cancelled pipeline also leaves out, for its commit:
 

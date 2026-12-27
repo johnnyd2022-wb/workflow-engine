@@ -57,8 +57,8 @@ def _repairs_main() -> bool:
     return FIX_LABEL in {label.strip() for label in labels.split(",")}
 
 
-def _commit(server_host, port, base_path, project_id, ref, job_token) -> dict:
-    path = f"{base_path}/projects/{quote(project_id, safe='')}/repository/commits/{quote(ref, safe='')}"
+def _get(server_host, port, base_path, project_id, resource, job_token):
+    path = f"{base_path}/projects/{quote(project_id, safe='')}/{resource}"
     connection = HTTPSConnection(server_host, port, timeout=20, context=ssl.create_default_context())
     try:
         connection.request("GET", path, headers={"JOB-TOKEN": job_token})
@@ -74,14 +74,41 @@ def _commit(server_host, port, base_path, project_id, ref, job_token) -> dict:
         connection.close()
 
 
-def _commit_when_free(*where) -> dict:
+def _get_when_free(*where):
     for wait in WAITS:
         try:
-            return _commit(*where)
+            return _get(*where)
         except BusyError as exc:
             print(f"GitLab is busy ({exc}); asking again in {wait} seconds.")
             time.sleep(wait)
-    return _commit(*where)
+    return _get(*where)
+
+
+def push_pipeline(commit: dict, target: str, get) -> dict:
+    """Only a push can decide. A schedule may finish before the push or between queue polls."""
+    sha = commit["id"]
+    last = commit.get("last_pipeline") or {}
+    if not last:
+        return {}
+    if last.get("source") == "push" and last.get("sha") == sha and last.get("ref") == target:
+        return last
+    return _lookup_push(sha, target, get)
+
+
+def _lookup_push(sha, target, get):
+    runs = get(f"pipelines?ref={quote(target, safe='')}&source=push&sha={quote(sha, safe='')}&per_page=1")
+    if not isinstance(runs, list) or not runs:
+        raise GateError("Cannot establish the push result behind a different pipeline")
+    push = runs[0]
+    if (
+        not isinstance(push, dict)
+        or push.get("source") != "push"
+        or push.get("sha") != sha
+        or push.get("ref") != target
+        or not push.get("status")
+    ):
+        raise GateError("Unexpected push pipeline response")
+    return push
 
 
 def _blocked(target: str) -> int:
@@ -115,19 +142,31 @@ def main() -> int:
         return 2
     base_path = parsed.path.rstrip("/")
 
+    def get(resource):
+        return _get_when_free(server_host, parsed.port, base_path, project_id, resource, job_token)
+
     ref = target
     undecided = 0
     newer_to_come = False
     for step in range(MAX_COMMITS):
         try:
-            commit = _commit_when_free(server_host, parsed.port, base_path, project_id, ref, job_token)
+            commit = get(f"repository/commits/{quote(ref, safe='')}")
+            pipeline = push_pipeline(commit, target, get)
         except GateError as exc:
             print(f"Could not inspect {target} pipeline: {exc}", file=sys.stderr)
             return 1
         sha = commit.get("id")
-        pipeline = commit.get("last_pipeline") or {}
-        ours = pipeline.get("sha") == sha and pipeline.get("ref") == target
-        status = pipeline.get("status") if ours else None
+        # Detect missing permissions before a schedule hides the push. This diagnostic
+        # only runs when the commit already supplies an authoritative push result.
+        if step == 0 and os.getenv("CI_JOB_ID") and pipeline and pipeline is commit.get("last_pipeline"):
+            try:
+                _lookup_push(
+                    sha, target, lambda path: _get(server_host, parsed.port, base_path, project_id, path, job_token)
+                )
+                print("Push lookup available for scheduled pipelines.")
+            except GateError as exc:
+                print(f"WARNING: push lookup unavailable ({exc}). A nightly will block the gate. Check READ_PIPELINES.")
+        status = pipeline.get("status")
         label = "head" if step == 0 else f"head~{step}"
         print(f"{target} {label} {sha[:8] if isinstance(sha, str) else '?'}: pipeline {status or 'missing'}")
         if status == "success":
