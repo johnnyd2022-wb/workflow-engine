@@ -563,6 +563,8 @@ class InventoryRepository:
             # 20261226001, must not stop every sale from matching. The rest follow, oldest first.
             batch_number = InventoryItem.extra_data["batch_number"].astext
             batch_number_sort = case((batch_number.op("~")(r"^-?[0-9]+$"), batch_number.cast(Numeric)))
+            # Read again under the lock, as get_inventory_item_by_id_for_update explains.
+            self.db.flush()
             items = (
                 self.db.query(InventoryItem)
                 .filter(
@@ -581,6 +583,7 @@ class InventoryRepository:
                     InventoryItem.created_at.asc(),
                 )
                 .with_for_update()
+                .populate_existing()
             )
             if selected_site is not None:
                 items = items.filter(InventoryItem.site_id == selected_site)
@@ -694,6 +697,8 @@ class InventoryRepository:
         from app.core.db.site_operations import resolve_site
 
         selected_site = resolve_site(self.db, org_id, site_id)
+        # Read again under the lock, as get_inventory_item_by_id_for_update explains.
+        self.db.flush()
         item = (
             self.db.query(InventoryItem)
             .filter(
@@ -703,6 +708,7 @@ class InventoryRepository:
                 producer_goods_predicate(),
             )
             .with_for_update()
+            .populate_existing()
             .one_or_none()
         )
         if item is None:
@@ -993,6 +999,8 @@ class InventoryRepository:
         if amount is None or not amount.is_finite() or amount <= 0:
             raise ValueError("quantity must be a positive finite number")
 
+        # Read again under the lock, as get_inventory_item_by_id_for_update explains.
+        self.db.flush()
         item = (
             self.db.query(InventoryItem)
             .filter(
@@ -1002,6 +1010,7 @@ class InventoryRepository:
                 producer_stock_predicate(),
             )
             .with_for_update()
+            .populate_existing()
             .one_or_none()
         )
         if item is None:
