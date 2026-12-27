@@ -56,23 +56,18 @@
     });
   }
 
-  function stepSortKey(step) {
-    // Avoid JS float precision issues: treat position as a string-ish key.
-    // We only need stable ordering; server normalization keeps positions simple.
-    if (!step) return '';
-    if (step.position !== null && step.position !== undefined && step.position !== '') {
-      return String(step.position);
-    }
-    return String(step.step_number || '');
+  // Positions arrive as text ("10000.000…"): compared as text, step 10 would come before step 2.
+  function stepPosition(step) {
+    const position = step && step.position != null && step.position !== '' ? Number(step.position) : NaN;
+    return Number.isFinite(position) ? position : Infinity; // not saved yet, so after the saved ones
   }
 
   function sortStepsForDisplay(steps) {
     return [...(steps || [])].sort(function(a, b) {
-      const ka = stepSortKey(a);
-      const kb = stepSortKey(b);
-      if (ka < kb) return -1;
-      if (ka > kb) return 1;
-      return String(a && a.id || '').localeCompare(String(b && b.id || ''));
+      const pa = stepPosition(a);
+      const pb = stepPosition(b);
+      if (pa !== pb) return pa - pb;
+      return ((a && a.step_number) || 0) - ((b && b.step_number) || 0);
     });
   }
 
@@ -80,7 +75,6 @@
     countNamedStepInputs,
     countNamedStepOutputs,
     mergeDraftCreatedStepsIntoApiSteps,
-    stepSortKey,
     sortStepsForDisplay
   });
 })();
