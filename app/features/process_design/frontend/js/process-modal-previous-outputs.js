@@ -1,10 +1,19 @@
 (function() {
   'use strict';
 
-  // Get outputs from steps already created in this editing session.
-  function getPreviousStepOutputs(createdSteps) {
+  // As a number: compared as text, position 10000 would come before 2000.
+  function stepOrder(step) {
+    return Number(step.position ?? step.step_number) || 0;
+  }
+
+  // The outputs of the steps before the one being edited, or of every step when a new one is being added.
+  // A step can't be fed by itself or by a later one.
+  function getPreviousStepOutputs(createdSteps, editingStepId) {
     const previousOutputs = [];
-    const sortedSteps = [...createdSteps].sort((a, b) => (a.step_number || 0) - (b.step_number || 0));
+    const edited = editingStepId ? createdSteps.find(step => String(step.id) === String(editingStepId)) : null;
+    const sortedSteps = createdSteps
+      .filter(step => !edited || (step !== edited && stepOrder(step) < stepOrder(edited)))
+      .sort((a, b) => (a.step_number || 0) - (b.step_number || 0));
 
     sortedSteps.forEach(step => {
       if (step.outputs && step.outputs.length > 0) {
@@ -12,7 +21,7 @@
           if (output.name) {
             const stepNumber = step.step_number || 0;
             previousOutputs.push({
-              id: output.id || null,
+              source_output_id: output.id || null,
               name: output.name,
               quantity: output.quantity !== null && output.quantity !== undefined ? output.quantity : null,
               unit: output.unit || '',

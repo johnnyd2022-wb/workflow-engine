@@ -102,7 +102,6 @@
   });
   const { updateOutputButtonText } = processModalOutputActions;
   const selectedInventoryItems = new Set(); // Track selected inventory items to prevent duplicates
-  const selectedPreviousOutputs = new Set(); // Track selected previous step outputs (by displayName) to prevent duplicates
   const {
     inventoryCardSummary,
     inventoryExecutionHelperText,
@@ -117,13 +116,13 @@
     escapeHtmlForText,
     getAllGuidedInputElements,
     getCreatedSteps: function() { return createdSteps; },
+    getEditingStepId: function() { return editingStepId; },
     getGuidedInputListElement,
     inventoryCardMetadataHtml,
     inventoryCardSummary,
     inventoryExecutionHelperText,
     loadInventoryItems,
     selectedInventoryItems,
-    selectedPreviousOutputs,
     syncGuidedNewInputExecutionSegments,
     toggleInputExpand,
     unitGroups
@@ -268,7 +267,6 @@
     if (listEl) {
       listEl.innerHTML = '';
       selectedInventoryItems.clear();
-      selectedPreviousOutputs.clear();
       for (const inp of data.inputs || []) {
         if (!isCurrent()) return;
         try {
@@ -984,7 +982,6 @@
     guidedOutputs = [];
     guidedPrompts = [];
     selectedInventoryItems.clear();
-    selectedPreviousOutputs.clear();
 
     // Reset button text to initial state
     updateInputButtonsText();

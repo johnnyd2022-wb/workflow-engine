@@ -357,6 +357,10 @@ class TestCopyTemplate:
         assert len(steps) == 1
         assert steps[0].name == "Receive ingredient lot"
         assert steps[0].outputs[0]["name"] == "Raw material lot"
+        again = compliant_app_client.post("/api/core/process-templates/distillery_receive_ingredient_lot/copy")
+        copied = db.query(Step).filter(Step.process_id == again.get_json()["process_id"]).one()
+        ids = {UUID(step.outputs[0]["id"]) for step in (steps[0], copied)}
+        assert len(ids) == 2  # a later step links to its own copy's output
 
     def test_ac6_copy_404_for_org_without_permitted_family(self, app_client):
         resp = app_client.post("/api/core/process-templates/distillery_receive_ingredient_lot/copy")
