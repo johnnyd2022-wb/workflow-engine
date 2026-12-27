@@ -20,6 +20,7 @@ from app.core.db.models.execution_evidence import ExecutionEvidence
 from app.core.db.models.execution_step import ExecutionStep
 from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.org_role import OrgRole
+from app.core.db.models.process import Process
 from app.core.db.models.process_step_document import ProcessStepDocument
 from app.core.db.models.site import Site
 from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
@@ -274,22 +275,15 @@ def test_a_batch_tells_them_which_step_is_next_and_not_what_was_recorded(floor, 
     assert "Secret note" in floor.admin.get(f"{API}/{floor.here}").get_data(as_text=True)
 
 
-def test_a_workflow_shows_its_steps_and_no_other_settings(floor, flask_app, switched_on):
+def test_a_workflow_shows_its_steps_and_no_other_settings(floor, db, flask_app, switched_on):
     kept = {"fifo_auto_select": True}
-    changed = floor.admin.put(f"/api/core/processes/{floor.process_id}", json={"settings": kept})
-    assert changed.status_code == 200, changed.get_json()
+    db.get(Process, UUID(str(floor.process_id))).settings = {**kept, "secret": 1}
+    db.commit()
     staff, _, _ = _staff(flask_app, floor.admin, floor.shed)
     alone = staff.get(f"/api/core/processes/{floor.process_id}").get_json()
     assert alone == staff.get(f"{API}/{floor.here}/with-process").get_json()["process"]
     assert [s["name"] for s in alone["steps"]] == ["Steep", "Bottle"]
     assert alone["settings"] == kept and alone["product_image_url"] is None
-    process = SimpleNamespace(
-        id=uuid4(), name="x", description=None, category=None, is_draft=False, steps=[],
-        settings={"fifo_auto_select": False, "secret": 1},
-    )  # fmt: skip
-    from app.features.process_design.process_design_routes import workflow_for_recording
-
-    assert workflow_for_recording(process)["settings"] == {"fifo_auto_select": False}
 
 
 def test_they_read_a_steps_instructions(floor, flask_app, switched_on):
@@ -454,6 +448,18 @@ def test_they_add_read_and_remove_files_on_their_batch(floor, db, flask_app, swi
     assert staff.get(f"{EVIDENCE}/{file_id}/download").data == PNG
     assert staff.delete(f"{EVIDENCE}/{file_id}").status_code == 200
     assert staff.get(f"{EVIDENCE}/list?execution_id={floor.here}").get_json()["evidence"] == []
+
+
+def test_a_file_for_a_batch_that_isnt_theirs_is_never_read(floor, db, flask_app, switched_on, monkeypatch):
+    from app.features.execution.evidence import evidence_routes
+
+    staff, _, _ = _staff(flask_app, floor.admin, floor.shed)
+    read = []
+    monkeypatch.setattr(
+        evidence_routes, "validate_file_streaming", lambda: read.append(1) or (False, "no", *[None] * 4)
+    )
+    assert _upload(staff, floor.there).status_code == 404 and read == []
+    assert _upload(staff, floor.here).status_code == 400 and read == [1]
 
 
 def test_a_site_lost_while_a_file_uploads_keeps_the_file_out(floor, db, flask_app, switched_on, monkeypatch, tmp_path):
