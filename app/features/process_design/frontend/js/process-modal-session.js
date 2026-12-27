@@ -1,8 +1,6 @@
 (function() {
   'use strict';
 
-  const PROCESS_FLOW_PENDING_NEW_STEP_KEY = 'processFlowWizardPendingNewStep';
-
   // The session key this page's own URL gives. Browser Back changes the URL before the page goes.
   let ownStorageKey = getProcessFlowSpaStorageKey();
 
@@ -73,7 +71,6 @@
   function clearProcessFlowWizardRecoveryState() {
     try {
       sessionStorage.removeItem(getProcessFlowSpaStorageKey());
-      sessionStorage.removeItem(PROCESS_FLOW_PENDING_NEW_STEP_KEY);
     } catch (e) {}
   }
 
@@ -112,7 +109,6 @@
   }
 
   window.ProcessModalSession = Object.freeze({
-    PROCESS_FLOW_PENDING_NEW_STEP_KEY,
     getDraftKey,
     isProcessFlowSpaPage,
     isProcessFlowWizardPage,
