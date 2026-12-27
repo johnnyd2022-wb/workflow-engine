@@ -385,9 +385,12 @@
         }
         var executionData = await CoreAPI.getExecution(executionId);
         var steps = executionData.execution_steps || [];
-        var readyStep = steps.find(function(es) { return es.status === 'ready' || es.status === 'READY'; });
+        var stepId = modal.dataset.stepDefinitionId;
+        var readyStep = steps.find(function(es) {
+          return stepId && es.step_id === stepId && (es.status === 'ready' || es.status === 'READY');
+        });
         if (!readyStep || !readyStep.id) {
-          showNotification('error', 'Error', 'Could not find step to complete.');
+          showNotification('error', 'This step is no longer ready', 'Reopen the batch to see the current step.');
           return;
         }
         executionStepId = readyStep.id;

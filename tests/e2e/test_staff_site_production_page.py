@@ -295,3 +295,41 @@ def test_a_role_without_inventory_lands_on_recording(limited, gin, sales_page, o
     expect(page.locator(".exec-picker-card")).to_contain_text("Orris")
     page.wait_for_load_state("networkidle")
     assert refused == [] and errors == []
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_retry_after_batch_advanced(limited, gin, sales_page, client, size):  # noqa: F811
+    page = sales_page
+    width, height = SIZES[size]
+    page.set_viewport_size({"width": width, "height": height})
+    page.goto(f"{BASE}/core/record")
+    page.locator(".rs-workflow").click()
+    page.locator(".exec-picker-card").click()
+    page.get_by_role("button", name="Confirm input", exact=True).click()
+    reads, completions = [], []
+
+    def read_batch(route):
+        reads.append(route.request.url)
+        if len(reads) == 1:
+            route.fulfill(status=400, json={"error": "Could not load batch"})
+            return
+        batch = client.get(route.request.url.removeprefix(BASE)).get_json()
+        for step in batch["execution_steps"]:
+            step["status"] = "completed" if step["step_number"] == 1 else "ready"
+        route.fulfill(json=batch)
+
+    def complete(route):
+        completions.append(route.request.url)
+        route.fulfill(status=400, json={"error": "Wrong step"})
+
+    page.route(re.compile(r"/executions/[\da-f-]+$"), read_batch)
+    page.route("**/complete", complete)
+    for attempt in range(2):
+        page.locator("#batch-start-record-btn").click()
+        page.locator("#batch-record-confirm-ok").click()
+        if attempt == 0:
+            expect(page.get_by_text("Could not load batch").first).to_be_visible()
+    expect(page.get_by_text("Reopen the batch to see the current step.").first).to_be_visible()
+    assert len(reads) == 2 and reads[0] == reads[1]
+    assert not completions
+    _shot(page, f"advanced-{size}")
