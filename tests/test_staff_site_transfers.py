@@ -288,7 +288,8 @@ def test_an_extra_needs_both_ends_and_says_nothing_of_the_other_shelf(three_site
 def test_the_move_form_offers_their_stock_and_only_names_other_sites(three_sites, db, flask_app, switched_on):
     _o, admin, shed, bond, cellar, mine, theirs, vault = three_sites
     staff, _, _ = _staff(flask_app, admin, shed)
-    mine.barcode = theirs.barcode = "0123456789012"
+    mine.barcode = "0123456789012"
+    theirs.barcode = "123456789012"
     db.commit()
     scanned = staff.get(f"{API}/options?scan=123456789012").get_json()
     assert [lot["id"] for lot in scanned["stock"]] == [str(mine.id)]
