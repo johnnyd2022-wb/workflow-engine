@@ -14,7 +14,7 @@ from tests.e2e.test_process_wizard_flow import _assert_no_full_load, _create_pro
 pytestmark = pytest.mark.e2e
 
 
-def _process_with_two_outputs(page: Page) -> str:
+def _process_with_two_outputs(page: Page, second: str = "Spent juniper") -> str:
     pid, sid = _create_process_with_step(page, f"E2E Kept {uuid.uuid4().hex[:8]}")
     made = page.request.put(
         f"/api/core/processes/{pid}/steps/{sid}",
@@ -22,7 +22,7 @@ def _process_with_two_outputs(page: Page) -> str:
         data={
             "outputs": [
                 {"id": str(uuid.uuid4()), "name": "Strained base", "quantity": 5, "unit": "L"},
-                {"id": str(uuid.uuid4()), "name": "Spent juniper", "quantity": 0.4, "unit": "kg"},
+                {"id": str(uuid.uuid4()), "name": second, "quantity": 0.4, "unit": "kg"},
             ]
         },
     )
@@ -88,6 +88,8 @@ def test_an_input_from_an_earlier_step_is_kept_and_saved(logged_in_page: Page, w
     steps = page.request.get(f"/api/core/processes/{pid}").json()["steps"]
     (saved,) = next(step for step in steps if step["name"] == "Blend")["inputs"]
     assert (saved["name"], saved["quantity"], saved["unit"]) == ("Strained base", 3, "L")
+    base = next(step for step in steps if step["name"] != "Blend")["outputs"][0]
+    assert saved["source_output_id"] == base["id"]
 
 
 def test_editing_a_step_with_nothing_in_stock_keeps_its_stock_inputs(logged_in_page: Page):
@@ -136,3 +138,125 @@ def test_editing_a_step_keeps_an_earlier_outputs_input_as_saved(logged_in_page: 
     _save_step(page)
     steps = page.request.get(f"/api/core/processes/{pid}").json()["steps"]
     assert next(step for step in steps if step["name"] == "Blend")["inputs"] == inputs
+
+
+def _steps(page: Page, pid: str) -> dict[str, dict]:
+    return {step["name"]: step for step in page.request.get(f"/api/core/processes/{pid}").json()["steps"]}
+
+
+def _add_step(page: Page, pid: str, number: int, name: str, **fields) -> str:
+    made = page.request.post(
+        f"/api/core/processes/{pid}/steps",
+        headers=csrf_headers(page),
+        data={"step_number": number, "name": name, **fields},
+    )
+    assert made.ok, made.text()
+    return made.json()["id"]
+
+
+def _finish(page: Page) -> None:
+    _next(page, "outputs")
+    _next(page, "evidence-and-prompts")
+    _save_step(page)
+
+
+def test_a_picked_output_is_saved_with_its_link_and_reopens_as_one(logged_in_page: Page):
+    page = logged_in_page
+    pid = _process_with_two_outputs(page)
+    (first,) = _steps(page, pid).values()
+    base = first["outputs"][0]["id"]
+    page.goto(f"/core/flows/create/step-name?id={pid}")
+    _arrived(page, "step-name")
+    page.locator("#guided-step-name").fill("Blend")
+    _next(page, "inputs")
+    page.locator("#input-tab-previous-output").click()
+    page.locator("#guided-previous-outputs-container button", has_text="Strained base").click()
+    row = page.locator(f"{INPUTS} > div")
+    row.locator(".guided-input-quantity").fill("750")  # the output itself is 5 L
+    row.locator(".guided-input-unit").select_option("mL")
+    _next(page, "outputs")
+    page.locator("#guided-outputs-list > div .guided-output-name").first.fill("Blended")
+    _next(page, "evidence-and-prompts")
+    _save_step(page)
+    blend = _steps(page, pid)["Blend"]
+    (saved,) = blend["inputs"]
+    assert saved["source_output_id"] == base
+    assert (saved["name"], saved["quantity"], saved["unit"]) == ("Strained base", 750, "mL")
+
+    page.goto(f"/core/flows/create/step-name?id={pid}&edit={blend['id']}")
+    _arrived(page, "step-name")
+    _next(page, "inputs", INPUTS, 1)
+    expect(row).to_have_attribute("data-input-type", "previous_output")  # not as stock
+    expect(row.locator(".guided-input-quantity")).to_have_value("750")
+    expect(row.locator(".guided-input-unit")).to_have_value("mL")
+    _finish(page)
+    assert _steps(page, pid)["Blend"]["inputs"] == [saved]
+
+
+def test_a_reopened_input_is_not_offered_again_until_it_is_removed(logged_in_page: Page):
+    page = logged_in_page
+    pid = _process_with_two_outputs(page)
+    (first,) = _steps(page, pid).values()
+    base = first["outputs"][0]["id"]
+    row = {"quantity": 2, "is_variable": True, "requires_inventory_selection": True}
+    linked = {"name": "Strained base", "unit": "bottles", "source_output_id": base, **row}
+    sid = _add_step(page, pid, 2, "Blend", inputs=[linked])
+    page.goto(f"/core/flows/create/step-name?id={pid}&edit={sid}")
+    _arrived(page, "step-name")
+    _next(page, "inputs", INPUTS, 1)
+    page.locator("#input-tab-previous-output").click()
+    offered = page.locator("#guided-previous-outputs-container button span:first-child")
+    expect(offered).to_have_text(["Step 1: Spent juniper"])
+    page.locator(f"{INPUTS} > div").get_by_role("button", name="Remove").click()
+    expect(offered).to_have_text(["Step 1: Strained base", "Step 1: Spent juniper"])
+    offered.first.click()
+    expect(offered).to_have_text(["Step 1: Spent juniper"])
+    _finish(page)
+    (saved,) = _steps(page, pid)["Blend"]["inputs"]
+    assert (saved["source_output_id"], saved["quantity"], saved["unit"]) == (base, 5, "L")
+
+
+def test_two_outputs_with_the_same_name_can_both_be_picked(logged_in_page: Page):
+    page = logged_in_page
+    pid = _process_with_two_outputs(page, second="Strained base")
+    (first,) = _steps(page, pid).values()
+    page.goto(f"/core/flows/create/step-name?id={pid}")
+    _arrived(page, "step-name")
+    page.locator("#guided-step-name").fill("Blend")
+    _next(page, "inputs")
+    page.locator("#input-tab-previous-output").click()
+    offered = page.locator("#guided-previous-outputs-container button")
+    expect(offered).to_have_count(2)
+    offered.first.click()
+    expect(offered).to_have_count(1)
+    offered.first.click()
+    expect(offered).to_have_count(0)
+    page.locator(f"{INPUTS} > div").first.get_by_role("button", name="Remove").click()
+    expect(offered).to_have_count(1)
+    expect(offered).to_contain_text("L")
+    offered.first.click()
+    _next(page, "outputs")
+    page.locator("#guided-outputs-list > div .guided-output-name").first.fill("Blended")
+    _next(page, "evidence-and-prompts")
+    _save_step(page)
+    saved = _steps(page, pid)["Blend"]["inputs"]
+    assert {row["source_output_id"] for row in saved} == {output["id"] for output in first["outputs"]}
+
+
+def test_a_step_is_offered_only_the_steps_before_it(logged_in_page: Page):
+    """Its own output, or a later one, would link the recipe in a circle. Ten steps, because the tenth's
+    position sorts before the second's when read as text."""
+    page = logged_in_page
+    pid = _process_with_two_outputs(page)
+    ids = {}
+    for number in range(2, 12):
+        output = {"id": str(uuid.uuid4()), "name": f"Made {number}", "quantity": 1, "unit": "L"}
+        ids[number] = _add_step(page, pid, number, f"Stage {number}", outputs=[output])
+    for number in (3, 10):
+        page.goto(f"/core/flows/create/step-name?id={pid}&edit={ids[number]}")
+        _arrived(page, "step-name")
+        _next(page, "inputs")
+        page.locator("#input-tab-previous-output").click()
+        expect(page.locator("#guided-previous-outputs-container button span:first-child")).to_have_text(
+            ["Step 1: Strained base", "Step 1: Spent juniper", *(f"Step {n}: Made {n}" for n in range(2, number))]
+        )

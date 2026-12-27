@@ -1,7 +1,7 @@
 (function() {
   'use strict';
 
-  const { keepSavedRow, selectSavedValue } = window.ProcessModalUtils;
+  const { keepSavedRow, readSavedRow, selectSavedValue } = window.ProcessModalUtils;
 
   function createInputActions({
     buildNewMaterialExecutionTypeField,
@@ -10,17 +10,91 @@
     escapeHtmlForText,
     getAllGuidedInputElements,
     getCreatedSteps,
+    getEditingStepId,
     getGuidedInputListElement,
+    areStepsLoaded,
     inventoryCardMetadataHtml,
     inventoryCardSummary,
     inventoryExecutionHelperText,
     loadInventoryItems,
     selectedInventoryItems,
-    selectedPreviousOutputs,
     syncGuidedNewInputExecutionSegments,
     toggleInputExpand,
     unitGroups
   }) {
+  function previousOutputLabel(item) {
+    return item.displayName || ('Step ' + (item.step_number || '') + ': ' + item.name);
+  }
+
+  // Earlier steps' outputs that no row uses yet. Matched by the output's id; the label only decides
+  // when the row or the output has no id, as in recipes saved before outputs had one.
+  function untakenPreviousOutputs(outputs) {
+    const rows = getAllGuidedInputElements().filter(function(row) { return row.dataset.inputType === 'previous_output'; });
+    return outputs.filter(function(output) {
+      return !rows.some(function(row) {
+        if (row.dataset.sourceOutputId && output.source_output_id) return row.dataset.sourceOutputId === output.source_output_id;
+        return row.dataset.previousOutputDisplayName === previousOutputLabel(output);
+      });
+    });
+  }
+
+  // Point the row at another output. Its own amount and unit stay as typed.
+  function relinkRow(row, output) {
+    row.dataset.sourceOutputId = output.source_output_id;
+    row.dataset.previousOutputDisplayName = previousOutputLabel(output);
+    if (output.inventory_type) row.dataset.expectedInventoryType = output.inventory_type;
+    else delete row.dataset.expectedInventoryType;
+    row.querySelector('.guided-input-name').value = output.name;
+    row.querySelector('.guided-input-name-display').textContent = output.name;
+    if (row.dataset.expanded !== 'true') toggleInputExpand(row.id);
+    window.renderPreviousOutputsList();
+  }
+
+  function linkProblemNotice(row, problem, message, outputs) {
+    const notice = document.createElement('div');
+    notice.className = 'guided-input-link-problem' + (problem.blocks ? ' guided-input-link-problem--blocks' : '');
+    const text = document.createElement('p');
+    text.textContent = message;
+    notice.appendChild(text);
+    if (outputs.length) {
+      const label = document.createElement('label');
+      label.textContent = 'Use instead';
+      const select = document.createElement('select');
+      select.className = 'form-select';
+      select.appendChild(new Option('Choose an output', ''));
+      outputs.forEach(function(output) { select.appendChild(new Option(previousOutputLabel(output), output.source_output_id)); });
+      select.onchange = function() {
+        const output = outputs.find(function(item) { return item.source_output_id === select.value; });
+        if (output) relinkRow(row, output);
+      };
+      label.appendChild(select);
+      notice.appendChild(label);
+    }
+    return notice;
+  }
+
+  // Say on each row that uses an earlier step's output when that link no longer holds.
+  function showLinkProblems(outputs) {
+    getAllGuidedInputElements().forEach(function(row) {
+      row.querySelectorAll('.guided-input-link-problem').forEach(function(notice) { notice.remove(); });
+      delete row.dataset.linkProblem;
+      if (row.dataset.inputType !== 'previous_output' || !areStepsLoaded()) return;
+      const name = row.querySelector('.guided-input-name');
+      const problem = window.ProcessModalPreviousOutputs.linkProblem(
+        { source_output_id: row.dataset.sourceOutputId, name: name && name.value.trim(), saved: readSavedRow(row) },
+        getCreatedSteps(),
+        getEditingStepId()
+      );
+      if (!problem) return;
+      const linkable = outputs.filter(function(output) { return output.source_output_id; });
+      const fixes = [problem.fix, linkable.length && 'pick what to use instead', 'remove this input'].filter(Boolean);
+      const fix = fixes.join(', ').replace(/, (?=[^,]*$)/, ' or ') + '.';
+      const message = problem.why + ' ' + (problem.blocks ? fix[0].toUpperCase() + fix.slice(1) : 'If not, ' + fix);
+      if (problem.blocks) row.dataset.linkProblem = message;
+      row.querySelector('.guided-input-content').before(linkProblemNotice(row, problem, message, linkable));
+    });
+  }
+
   // Add guided input (startCollapsed: when true, input row starts collapsed; preSelectedItem: when set, item is pre-selected; loadInputData: when set, populate and return container without appending)
   async function addGuidedInput(type, startCollapsed, preSelectedItem, loadInputData) {
     // Collapse all existing inputs before adding a new one
@@ -129,9 +203,7 @@
     if (type === 'inventory' || type === 'previous_output') {
       // Pre-selected previous step output (from "Outputs from previous steps" tab): show quantity, unit only; no execution type
       if (type === 'previous_output' && preSelectedItem && preSelectedItem.name) {
-        const displayName = preSelectedItem.displayName || ('Step ' + (preSelectedItem.step_number || '') + ': ' + preSelectedItem.name);
-        selectedPreviousOutputs.add(displayName);
-        inputContainer.dataset.previousOutputDisplayName = displayName;
+        inputContainer.dataset.previousOutputDisplayName = previousOutputLabel(preSelectedItem);
         if (preSelectedItem.source_output_id) inputContainer.dataset.sourceOutputId = preSelectedItem.source_output_id;
         if (preSelectedItem.expected_inventory_type) {
           inputContainer.dataset.expectedInventoryType = preSelectedItem.expected_inventory_type;
@@ -283,7 +355,7 @@
 
       if (type === 'previous_output') {
         // Only get previous step outputs
-        const previousOutputs = window.ProcessModalPreviousOutputs.getPreviousStepOutputs(getCreatedSteps());
+        const previousOutputs = window.ProcessModalPreviousOutputs.getPreviousStepOutputs(getCreatedSteps(), getEditingStepId());
 
         if (previousOutputs.length === 0) {
           const messageDiv = document.createElement('div');
@@ -301,6 +373,7 @@
           work_in_progress: [],
           final_product: [],
           previous_outputs: previousOutputs.map(output => ({
+            source_output_id: output.source_output_id,
             name: output.name,
             unit: output.unit || '',
             category: 'previous_outputs',
@@ -351,7 +424,7 @@
         raw_material: (allCategorizedItems.raw_material || []).filter(item => !selectedInventoryItems.has(item.name)),
         work_in_progress: (allCategorizedItems.work_in_progress || []).filter(item => !selectedInventoryItems.has(item.name)),
         final_product: (allCategorizedItems.final_product || []).filter(item => !selectedInventoryItems.has(item.name)),
-        previous_outputs: (allCategorizedItems.previous_outputs || []).filter(item => !selectedPreviousOutputs.has(item.displayName || item.name))
+        previous_outputs: untakenPreviousOutputs(allCategorizedItems.previous_outputs || [])
       };
 
       const nameDropdown = createInventorySearchableDropdown(
@@ -371,10 +444,9 @@
           }
           // Mark this item as selected (use the actual name, not displayName)
           if (item.is_previous_output) {
-            const displayName = item.displayName || item.name;
-            selectedPreviousOutputs.add(displayName);
-            inputContainer.dataset.previousOutputDisplayName = displayName;
-            if (item.id) inputContainer.dataset.sourceOutputId = item.id;
+            inputContainer.dataset.previousOutputDisplayName = previousOutputLabel(item);
+            if (item.source_output_id) inputContainer.dataset.sourceOutputId = item.source_output_id;
+            else delete inputContainer.dataset.sourceOutputId;
             // Previous outputs carry an explicit type (intermediate/final) from the output definition.
             if (item.inventory_type === 'work_in_progress' || item.inventory_type === 'final_product') {
               inputContainer.dataset.expectedInventoryType = item.inventory_type;
@@ -630,7 +702,6 @@
     const ids = getAllGuidedInputElements().map(function(el) { return el.id; }).filter(Boolean);
     ids.forEach(function(id) { window.removeGuidedInput(id); });
     selectedInventoryItems.clear();
-    selectedPreviousOutputs.clear();
     updateInputButtonsText();
     if (typeof window.renderInventoryItemCards === 'function') window.renderInventoryItemCards();
     if (typeof window.renderPreviousOutputsList === 'function') window.renderPreviousOutputsList();
@@ -880,11 +951,9 @@
     const container = document.getElementById('guided-previous-outputs-container');
     if (!container) return;
     container.innerHTML = '';
-    const outputs = window.ProcessModalPreviousOutputs.getPreviousStepOutputs(getCreatedSteps());
-    const available = outputs.filter(function(item) {
-      const displayName = item.displayName || ('Step ' + (item.step_number || '') + ': ' + item.name);
-      return !selectedPreviousOutputs.has(displayName);
-    });
+    const outputs = window.ProcessModalPreviousOutputs.getPreviousStepOutputs(getCreatedSteps(), getEditingStepId());
+    const available = untakenPreviousOutputs(outputs);
+    showLinkProblems(available);
     if (available.length === 0) {
       const msg = document.createElement('p');
       msg.style.cssText = 'font-size: 13px; color: var(--text-secondary); margin: 0; padding: 8px 0;';
@@ -895,7 +964,7 @@
       return;
     }
     available.forEach(function(item) {
-      const displayName = item.displayName || ('Step ' + (item.step_number || '') + ': ' + item.name);
+      const displayName = previousOutputLabel(item);
       const row = document.createElement('button');
       row.type = 'button';
       row.style.cssText = 'display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; padding: 12px 14px; border: 1px solid var(--border-default, #e5e7eb); border-radius: var(--radius-md); background: var(--bg-card, #fff); color: var(--text-primary); font-size: 13px; text-align: left; cursor: pointer; transition: background 0.15s, border-color 0.15s;';
@@ -934,9 +1003,6 @@
       const nameInput = inputElement.querySelector('.guided-input-name.searchable-dropdown-input');
       if (nameInput && nameInput.value && wasInventory) {
         selectedInventoryItems.delete(nameInput.value.trim());
-      }
-      if (wasPreviousOutput && inputElement.dataset.previousOutputDisplayName) {
-        selectedPreviousOutputs.delete(inputElement.dataset.previousOutputDisplayName);
       }
       inputElement.remove();
       updateInputButtonsText();
