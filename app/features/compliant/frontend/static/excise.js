@@ -165,7 +165,7 @@
     var title = el('h3', { text: d.label + (d.open ? ' so far' : '') });
     var pill = el('span', { className: 'customs-status customs-status--' + st.key, text: st.text });
     var sub;
-    if (d.status === 'lodged') sub = 'Recorded as lodged' + (d.entry_reference ? ' (entry ' + d.entry_reference + ')' : '') + '. These figures are locked.';
+    if (d.status === 'lodged') sub = 'Recorded as lodged' + (d.entry_reference ? ' (entry ' + d.entry_reference + ')' : '') + '.' + (d.whole_business ? ' It covers the whole business, because you lodged it as one site.' : '') + ' These figures are locked.';
     else if (d.open) sub = 'Still running: the figures change as stock leaves the licensed area. Lodge after ' + fmtDate(d.period_end) + '.';
     else sub = 'Lodge by ' + fmtDate(d.due) + ' (15th working day). Pay by the last working day of that month.';
     // GL-P05: this is the filing draft (removals); Sales → Excise is only an estimate from invoices.

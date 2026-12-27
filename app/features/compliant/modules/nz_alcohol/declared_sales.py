@@ -59,9 +59,11 @@ class DeclaredSales:
         credited: list[dict],
         listings: dict[tuple, list[dict]],
         old_rows,
+        elsewhere=None,
     ):
         """``carried``: units declared on another entry, or dealt with without one. ``credited``: declared units whose
-        duty no longer counts for the sale. ``listings``: the credits lodged entries have listed, by ``listing_key``."""
+        duty no longer counts for the sale. ``listings``: the credits lodged entries have listed, by ``listing_key``.
+        ``elsewhere``: whether another entry settles a sale these declared too, when there can be one."""
         from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 
         self.session, self.org_id = session, org_id
@@ -76,7 +78,7 @@ class DeclaredSales:
             start = lodgement.period_start.isoformat()
             for line in (lodgement.snapshot or {}).get("lines", []):
                 for removal in line.get("removals", []):
-                    if removal.get("kind") == "sale":
+                    if removal.get("kind") == "sale" and not (elsewhere and elsewhere(removal)):
                         fact = {**removal, "product": line.get("product"), "output_id": line.get("output_id")}
                         fact |= stock.get(id(removal), {})
                         self._row_of[id(fact)] = id(removal)

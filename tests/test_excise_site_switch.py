@@ -1,0 +1,348 @@
+"""Turning several sites on or off never offers a lodged entry again, and never hides a sale recorded late for it
+(WB EXCISE-SITE-SWITCH-LODGED-AGAIN)."""
+
+# ruff: noqa: F811 -- re-exported pytest fixtures
+from datetime import date
+from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
+
+from app.core.db.models.organisation import Organisation
+from app.core.db.models.site import Site
+from app.features.compliant.models.customs_premises import CustomsCoverage, CustomsLicence
+from app.features.compliant.models.excise import ExciseLodgement
+from app.features.compliant.models.excise_left_out import ExciseLeftOutRemoval
+from app.features.compliant.modules.nz_alcohol import excise, late_removals, premises
+from app.features.sites.service import ensure_default
+from tests.factories import grant_multi_site
+from tests.product_outputs import output_for
+from tests.test_compliant_routes import flask_app  # noqa: F401 -- shared fixture
+from tests.test_customs_premises import coverage_data, licence_data
+from tests.test_excise import GIN, world  # noqa: F401 -- shared fixture
+from tests.test_excise_duty_paid import charged
+
+JUL, AUG, SEP, OCT, NOV = (date(2026, month, 1) for month in (7, 8, 9, 10, 11))
+TODAY = date(2026, 11, 5)
+MONTHS = (JUL, AUG, SEP, OCT)
+
+
+class Switch:
+    def __init__(self, world):
+        self.world, self.db, self.org_id = world, world["db"], world["org"].id
+        self.lot = world["lot"]("MAIN", 500)
+        self.main = ensure_default(self.db, self.org_id)
+        grant_multi_site(self.db, self.org_id)
+        self.db.commit()
+
+    def several(self, on=True):
+        self.db.query(Organisation).filter_by(id=self.org_id).update({"multiple_sites_enabled": on})
+        if on:
+            self.lot.site_id = self.main.id
+        self.db.commit()
+
+    def licence(self, number, site=None, since="2026-01-01", until=None, kind="lma"):
+        row = premises.add_licence(
+            self.db, self.org_id, licence_data(number=number, kind=kind, valid_from=since, valid_until=until)
+        )
+        if site is not None:
+            premises.add_coverage(self.db, self.org_id, coverage_data(row, site, valid_from=since, valid_until=until))
+        self.db.commit()
+        return row
+
+    def second_site(self, name="Bond store"):
+        site = Site(org_id=self.org_id, name=name, kind="storage", is_active=True)
+        self.db.add(site)
+        self.db.commit()
+        return site
+
+    def second_lot(self, site):
+        lot = self.world["repo"].create_inventory_item(
+            org_id=self.org_id,
+            name=GIN,
+            quantity="100",
+            unit="bottles",
+            inventory_type="final_product",
+            supplier_batch_number="BOND",
+            extra_data={"abv_percent": "44"},
+            site_id=site.id,
+            source_output_id=output_for(self.db, self.org_id, GIN),
+        )
+        self.db.commit()
+        return lot
+
+    def sell(self, units, month, lot=None, number=None):
+        return self.world["sell"](lot or self.lot, str(units), month.replace(day=10), number)
+
+    def draft(self, month, licence=None, frequency="monthly"):
+        return excise.draft(
+            self.db, self.org_id, month, frequency, today=TODAY, licence_id=licence.id if licence else None
+        )
+
+    def lodge(self, month, licence=None, frequency="monthly"):
+        row = excise.lodge(
+            self.db,
+            self.org_id,
+            month,
+            frequency,
+            TODAY,
+            None,
+            None,
+            today=TODAY,
+            licence_id=licence.id if licence else None,
+        )
+        self.db.commit()
+        return row
+
+    def waiting(self, frequency="monthly"):
+        """``(first day, last day, licence)`` of every finished entry still to lodge from July."""
+        from app.features.compliant.modules.nz_alcohol.duty_paid import DutyPaid
+
+        paid, found = DutyPaid(self.db, self.org_id), set()
+        numbers = {lic.id: lic.number for lic in self.db.query(CustomsLicence).filter_by(org_id=self.org_id)}
+        for month in MONTHS:
+            for start, end, licence, entry in excise.entry_periods(self.db, self.org_id, month, frequency, paid):
+                if entry is None and end <= TODAY:
+                    found.add((start, end, numbers.get(licence)))
+        return sorted(found, key=lambda p: (p[0], p[1], p[2] or ""))
+
+    def position(self, frequency="monthly"):
+        settings = {"excise_frequency": frequency, "excise_tracking_from": "2026-07-01"}
+        return excise.position(self.db, self.org_id, SimpleNamespace(settings=settings, created_at=None), today=TODAY)
+
+
+@pytest.fixture
+def switch(world):
+    made = Switch(world)
+    yield made
+    db, org_id = made.db, made.org_id
+    db.rollback()
+    for model in (ExciseLeftOutRemoval, ExciseLodgement, CustomsCoverage, CustomsLicence):
+        db.query(model).filter(model.org_id == org_id).delete(synchronize_session=False)
+    db.commit()
+
+
+def test_an_entry_lodged_as_one_site_is_not_offered_again(switch):
+    """INV-J and its duty are on the entry for July. With two licences since, neither is asked for July again."""
+    switch.sell(10, JUL, number="INV-J")
+    before = switch.lodge(JUL)
+    figures = dict(before.snapshot)
+    switch.several()
+    first, second = switch.licence("CCA-1", switch.main), switch.licence("CCA-2", switch.second_site(), kind="oss")
+    for licence in (first, second):
+        july = switch.draft(JUL, licence)
+        assert (july["status"], july["total_duty"], july["whole_business"]) == ("lodged", "197.43", True)
+        with pytest.raises(ValueError, match="already recorded as lodged"):
+            switch.lodge(JUL, licence)
+    assert [w for w in switch.waiting() if w[0] == JUL] == []
+    assert switch.position()["year"]["duty"] == "197.43"
+    switch.db.refresh(before)
+    assert before.snapshot == figures
+
+
+@pytest.mark.parametrize("since", ["2026-01-01", "2026-09-01"])
+def test_a_late_sale_of_the_one_site_entry_is_owed_once(switch, since):
+    """July was lodged with 10 bottles. 3 more turn up later: one licence's next entry carries them, no other does,
+    whether or not a licence was registered back in July."""
+    switch.sell(10, JUL)
+    switch.lodge(JUL)
+    switch.lodge(AUG)
+    switch.several()
+    first = switch.licence("CCA-1", switch.main, since=since)
+    second = switch.licence("CCA-2", switch.second_site(), since=since, kind="oss")
+    switch.sell(3, JUL, number="INV-LATE")
+    assert [charged(switch.draft(SEP, licence)) for licence in (first, second)] == [3, 0]
+    assert switch.position()["year"]["duty"] == "256.66"  # 13 bottles: $197.43 + $59.23
+    entry = switch.lodge(SEP, first)
+    assert [a["reference"] for a in entry.snapshot["adjustments"]] == ["INV-LATE"]
+    switch.lodge(SEP, second)
+    assert [charged(switch.draft(OCT, licence)) for licence in (first, second)] == [0, 0]
+    assert switch.position()["year"]["duty"] == "256.66"
+
+
+def test_a_late_sale_goes_to_the_licence_that_covered_its_stock(switch):
+    """A sale matched to the bond store's own stock belongs to the licence there."""
+    switch.lodge(JUL)
+    switch.several()
+    bond = switch.second_site()
+    first, second = switch.licence("CCA-1", switch.main), switch.licence("CCA-2", bond, kind="oss")
+    switch.sell(4, JUL, lot=switch.second_lot(bond))
+    assert [charged(switch.draft(AUG, licence)) for licence in (first, second)] == [0, 4]
+
+
+def test_duty_paid_stock_at_an_unlicensed_site_stays_out(switch):
+    switch.lodge(JUL)
+    switch.several()
+    first = switch.licence("CCA-1", switch.main)
+    switch.sell(4, JUL, lot=switch.second_lot(switch.second_site("Shop")))
+    assert charged(switch.draft(AUG, first)) == 0
+
+
+def test_a_licence_that_began_later_shows_no_earlier_entry_to_lodge(switch):
+    """Only CCA-1 existed when July was lodged. CCA-2 began in September: it has nothing before then."""
+    switch.lodge(JUL)
+    switch.lodge(AUG)
+    switch.several()
+    switch.licence("CCA-1", switch.main)
+    second = switch.licence("CCA-2", switch.second_site(), since="2026-09-01", kind="oss")
+    assert switch.waiting() == [
+        (SEP, OCT, "CCA-1"),
+        (SEP, OCT, "CCA-2"),
+        (OCT, NOV, "CCA-1"),
+        (OCT, NOV, "CCA-2"),
+    ]
+    listed = excise.listed_periods(switch.db, switch.org_id, "monthly", second.id, TODAY)
+    assert min(start for start, _end, _entry in listed) == SEP
+
+
+def test_months_not_lodged_before_the_switch_are_still_owed(switch):
+    switch.sell(5, AUG)
+    switch.lodge(JUL)
+    switch.several()
+    first = switch.licence("CCA-1", switch.main)
+    assert switch.waiting()[0] == (AUG, SEP, "CCA-1") and charged(switch.draft(AUG, first)) == 5
+
+
+def test_a_longer_one_site_entry_covers_only_its_own_days(switch):
+    """July lodged on its own, then yearly with a licence: what is left starts in August."""
+    switch.lodge(JUL)
+    switch.several()
+    first = switch.licence("CCA-1", switch.main)
+    draft = switch.draft(AUG, first, "twelve_monthly")
+    assert (draft["period_start"], draft["period_end"]) == ("2026-08-01", "2027-06-30")
+
+
+@pytest.mark.parametrize("units, owed, credit", [(14, 4, 0), (6, 0, 4)])
+def test_a_declared_sale_changed_after_the_switch(switch, units, owed, credit):
+    """10 bottles were declared as one site. Now 14: 4 more are owed. Now 6: 4 are a possible credit. Once each."""
+    from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
+
+    invoice = switch.sell(10, JUL)
+    switch.lodge(JUL)
+    switch.several()
+    licences = [switch.licence("CCA-1", switch.main), switch.licence("CCA-2", switch.second_site(), kind="oss")]
+    sale = switch.db.query(SalesFifoAllocation).filter_by(xero_invoice_id=invoice.xero_invoice_id).one()
+    switch.db.delete(sale)
+    switch.db.flush()
+    switch.db.add(
+        SalesFifoAllocation(
+            org_id=switch.org_id,
+            xero_invoice_id=invoice.xero_invoice_id,
+            xero_line_key="l1",
+            inventory_item_id=switch.lot.id,
+            product_name=switch.lot.name,
+            quantity=units,
+            unit=switch.lot.unit,
+        )
+    )
+    switch.db.commit()
+    for month in (AUG, SEP):
+        drafts = [switch.draft(month, licence) for licence in licences]
+        assert sum(map(charged, drafts)) == (owed if month == AUG else 0)
+        listed = [Decimal(r["quantity"]) for d in drafts for r in d["returns"]]
+        assert sum(listed) == (credit if month == AUG else 0)
+        for licence in licences:
+            switch.lodge(month, licence)
+
+
+@pytest.mark.parametrize("lodged", [False, True])
+def test_a_declared_sale_moved_to_a_later_month_is_not_charged_again(switch, lodged):
+    invoice = switch.sell(10, JUL)
+    switch.lodge(JUL)
+    switch.several()
+    first = switch.licence("CCA-1", switch.main)
+    if lodged:
+        switch.lodge(AUG, first)
+    invoice.date = AUG.replace(day=12)
+    switch.db.commit()
+    assert charged(switch.draft(SEP if lodged else AUG, first)) == 0
+
+
+# --- several sites back to one ------------------------------------------------------------------
+
+
+def test_entries_lodged_by_licence_are_not_offered_again_as_one_site(switch):
+    switch.several()
+    first = switch.licence("CCA-1", switch.main)
+    switch.sell(10, JUL)
+    switch.lodge(JUL, first)
+    switch.several(False)
+    assert switch.draft(JUL)["status"] == "lodged"
+    assert switch.waiting() == [(AUG, SEP, None), (SEP, OCT, None), (OCT, NOV, None)]
+    assert switch.position()["year"]["duty"] == "197.43"
+    switch.sell(3, JUL)
+    assert charged(switch.draft(AUG)) == 3
+    switch.lodge(AUG)
+    assert charged(switch.draft(SEP)) == 0 and switch.position()["year"]["duty"] == "256.66"
+
+
+def test_the_licence_that_had_not_lodged_still_owes_its_entry(switch):
+    """CCA-1 lodged July and CCA-2 didn't. As one site again, CCA-2's 5 bottles are still to lodge."""
+    switch.several()
+    bond = switch.second_site()
+    first, second = switch.licence("CCA-1", switch.main), switch.licence("CCA-2", bond, kind="oss")
+    switch.sell(10, JUL)
+    switch.sell(5, JUL, lot=switch.second_lot(bond))
+    switch.lodge(JUL, first)
+    switch.several(False)
+    assert switch.waiting() == [(JUL, AUG, "CCA-2"), (AUG, SEP, None), (SEP, OCT, None), (OCT, NOV, None)]
+    assert switch.position()["year"]["duty"] == "296.14"  # $197.43 + $98.71: 15 bottles, once each
+    assert charged(switch.draft(JUL, second)) == 5
+    with pytest.raises(ValueError, match="choose the licence"):
+        switch.lodge(JUL)
+    switch.lodge(JUL, second)
+    assert switch.waiting()[0] == (AUG, SEP, None) and charged(switch.draft(AUG)) == 0
+
+
+def test_on_and_off_again_leaves_every_entry_where_it_was(switch):
+    switch.sell(1, JUL)
+    switch.lodge(JUL)
+    switch.several()
+    first = switch.licence("CCA-1", switch.main)
+    switch.sell(2, AUG)
+    switch.lodge(AUG, first)
+    switch.several(False)
+    switch.sell(4, SEP)
+    switch.lodge(SEP)
+    assert switch.waiting() == [(OCT, NOV, None)]
+    switch.sell(8, JUL)
+    switch.sell(16, AUG)
+    assert charged(switch.draft(OCT)) == 24
+    switch.several()
+    assert switch.waiting() == [(OCT, NOV, "CCA-1")] and charged(switch.draft(OCT, first)) == 24
+
+
+def test_a_late_sale_left_out_after_the_switch_stays_out_until_it_is_put_back(switch):
+    switch.sell(10, JUL)
+    switch.lodge(JUL)
+    first = switch.licence("CCA-1", switch.main)
+    switch.several()
+    switch.sell(3, JUL)
+    (late,) = switch.draft(AUG, first)["adjustments"]
+    row = late_removals.leave_out(
+        switch.db,
+        switch.org_id,
+        AUG,
+        "monthly",
+        record=late["record"],
+        belongs_to=JUL,
+        quantity=Decimal(late["quantity"]),
+        reason="Duty paid by hand",
+        user_id=None,
+        licence_id=first.id,
+        today=TODAY,
+    )
+    switch.db.commit()
+    august = switch.draft(AUG, first)
+    assert (august["adjustments"], [r["id"] for r in august["left_out"]]) == ([], [str(row.id)])
+
+    # Back at one site it is still out, and named once.
+    switch.several(False)
+    assert [r["id"] for r in switch.draft(AUG)["left_out"]] == [str(row.id)]
+    switch.lodge(AUG)
+    assert (switch.draft(SEP)["left_out"], switch.draft(SEP)["adjustments"]) == ([], [])
+
+    late_removals.put_back(switch.db, switch.org_id, row.id, None)
+    switch.db.commit()
+    (owed,) = switch.draft(SEP)["adjustments"]
+    assert Decimal(owed["quantity"]) == 3

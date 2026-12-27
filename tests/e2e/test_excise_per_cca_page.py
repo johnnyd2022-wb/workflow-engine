@@ -170,3 +170,30 @@ def test_customs_rate_enforces_decimal_storage_limit(sales_page, two_ccas):  # n
     assert rate.evaluate("(field) => field.validity.rangeOverflow")
     rate.fill("99999999.9999")
     assert rate.evaluate("(field) => field.checkValidity()")
+
+
+def test_an_entry_lodged_as_one_site_says_so_under_every_licence(sales_page, two_ccas, org, db):  # noqa: F811
+    """EXCISE-SITE-SWITCH-LODGED-AGAIN: turning several sites on doesn't ask for a lodged month again."""
+    from app.core.db.models.organisation import Organisation
+    from app.features.compliant.modules.nz_alcohol import excise
+
+    period = _last_month()
+
+    def several(on):
+        db.query(Organisation).filter_by(id=org.id).update({"multiple_sites_enabled": on})
+        db.commit()
+
+    with unscoped():
+        several(False)
+        excise.lodge(db, org.id, period, "monthly", date.today(), None, None)
+        db.commit()
+        several(True)
+    sales_page.set_viewport_size({"width": 1440, "height": 900})
+    sales_page.goto(f"{BASE}/compliant/nz-alcohol/customs?period={period.isoformat()}")
+    tabs, draft = sales_page.locator(".excise-cca"), sales_page.locator("[data-excise-draft]")
+    expect(tabs).to_have_count(2)
+    for tab in (0, 1):
+        expect(tabs.nth(tab)).to_contain_text("Lodged")
+        tabs.nth(tab).click()
+        expect(draft).to_contain_text("It covers the whole business, because you lodged it as one site.")
+    expect(sales_page.get_by_role("button", name="Record as lodged")).to_have_count(0)
