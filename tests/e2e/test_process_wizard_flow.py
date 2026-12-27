@@ -14,10 +14,12 @@ that snapshot independently, so per-test session-cookie mutations here (the whol
 of this file) never leak into other tests.
 """
 
+import re
 import uuid
 
 import pytest
 from playwright.sync_api import Page, expect
+from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 from tests.e2e.conftest import csrf_headers
 
@@ -520,3 +522,106 @@ def test_a_second_visit_before_the_first_has_loaded_starts_the_wizard_once(logge
     expect(page.locator("#guided-outputs-list > div")).to_have_count(2)
     assert _saves_when_the_page_goes(page) == 1
     assert errors == []
+
+
+def test_a_click_while_the_stage_is_still_loading_is_not_lost(logged_in_page: Page):
+    """Its buttons are on screen before the workflow has loaded. They wait, rather than do nothing."""
+    page = logged_in_page
+    pid, sid = _create_process_with_step(page, f"E2E Early {uuid.uuid4().hex[:8]}")
+    page.goto(f"/core/flows/create/outputs?id={pid}")
+    page.wait_for_load_state("networkidle")
+    waiting: list = []
+    held = [True]
+    page.route(f"**/api/core/processes/{pid}", lambda r: waiting.append(r) if held[0] else r.continue_())
+
+    _follow_link_in_page(page, f"/core/flows/create/evidence-and-prompts?id={pid}")
+    page.wait_for_url("**/core/flows/create/evidence-and-prompts?*")
+    form = page.locator(".workflow-editor__form")
+    required = page.locator('[data-step4-mode-target="evidence"][data-value="required"]')
+    expect(required).to_be_visible()
+    _until(page, waiting)
+    expect(form).to_have_js_property("inert", True)
+    with pytest.raises(PlaywrightTimeout):
+        required.click(timeout=700)
+    _let_go(waiting)
+    required.click()
+    expect(required).to_have_attribute("aria-pressed", "true")
+
+    # Opening a saved step puts its own name in, so nothing can be typed there first and then overwritten.
+    page.goto(f"/core/flows/create/step-name?id={pid}&edit={sid}", wait_until="commit")
+    name = page.locator("#guided-step-name")
+    _until(page, waiting)
+    expect(form).to_have_js_property("inert", True)
+    page.evaluate("document.getElementById('guided-step-name').focus()")
+    page.keyboard.type("Lost")
+    expect(name).to_have_value("")
+    held[0] = False
+    _let_go(waiting)
+    expect(form).to_have_js_property("inert", False)
+    expect(form).not_to_have_attribute("aria-busy", "true")
+    expect(name).not_to_have_value("")
+    name.click()
+    page.keyboard.press("End")
+    page.keyboard.type(" again")
+    expect(name).to_have_value(re.compile("again$"))
+
+
+def test_the_stage_opens_when_the_workflow_cannot_be_loaded(logged_in_page: Page):
+    page = logged_in_page
+    pid, _sid = _create_process_with_step(page, f"E2E Offline {uuid.uuid4().hex[:8]}")
+    page.route(f"**/api/core/processes/{pid}", lambda route: route.abort())
+    page.goto(f"/core/flows/create/evidence-and-prompts?id={pid}")
+    required = page.locator('[data-step4-mode-target="evidence"][data-value="required"]')
+    required.click()
+    expect(required).to_have_attribute("aria-pressed", "true")
+
+
+def test_a_slow_stage_says_so_and_opens_when_the_answer_comes(logged_in_page: Page):
+    page = logged_in_page
+    pid, _sid = _create_process_with_step(page, f"E2E Slow {uuid.uuid4().hex[:8]}")
+    waiting: list = []
+    page.clock.install()
+    page.route(f"**/api/core/processes/{pid}", lambda route: waiting.append(route))
+    page.goto(f"/core/flows/create/evidence-and-prompts?id={pid}", wait_until="commit")
+    status = page.get_by_role("status").filter(has_text="this stage")
+    expect(status).to_have_text(re.compile("Loading this stage"))
+    _until(page, waiting)
+    retry = page.get_by_role("button", name="Try again")
+    expect(retry).to_be_hidden()
+    page.clock.fast_forward(15_000)
+    expect(page.locator("#workflow-editor-status")).to_contain_text("taking longer than usual")
+    expect(retry).to_be_visible()
+    form = page.locator(".workflow-editor__form")
+    expect(form).to_have_js_property("inert", True)
+    _let_go(waiting)
+    expect(form).to_have_js_property("inert", False)
+    expect(retry).to_be_hidden()
+
+
+def test_a_step_that_cannot_be_loaded_is_not_opened_empty(logged_in_page: Page):
+    page = logged_in_page
+    pid, sid = _create_process_with_step(page, f"E2E Broken {uuid.uuid4().hex[:8]}")
+    broken = [True]
+    page.route(f"**/api/core/processes/{pid}", lambda r: r.abort() if broken[0] else r.continue_())
+    page.goto(f"/core/flows/create/step-name?id={pid}&edit={sid}")
+    expect(page.locator("#workflow-editor-status")).to_contain_text("This step couldn't be loaded")
+    form = page.locator(".workflow-editor__form")
+    expect(form).to_have_js_property("inert", True)
+    broken[0] = False
+    page.get_by_role("button", name="Try again").click()
+    expect(form).to_have_js_property("inert", False)
+    expect(page.locator("#guided-step-name")).to_have_value("Mix")
+
+
+def _until(page: Page, waiting: list) -> None:
+    """The page has asked for the workflow and is waiting for the answer."""
+    for _ in range(200):
+        if waiting:
+            return
+        page.wait_for_timeout(50)
+    raise AssertionError("the page never asked for the workflow")
+
+
+def _let_go(waiting: list) -> None:
+    while waiting:
+        waiting.pop().continue_()

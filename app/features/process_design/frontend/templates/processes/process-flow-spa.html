@@ -34,7 +34,11 @@
               {% set current_stage = stage_slugs.index(flow_wizard_page) if flow_wizard_page in stage_slugs else 0 %}
               <ol data-progress="Stage {{ current_stage + 1 }} of {{ stages | length }}">{% for slug, label in stages %}<li {% if slug == flow_wizard_page %}aria-current="step"{% elif loop.index0 < current_stage %}data-stage-done{% endif %}><span>{{ loop.index }}</span>{{ label }}{% if loop.index0 < current_stage %}<span class="sr-only"> (done)</span>{% endif %}</li>{% endfor %}</ol>
             </section>
-            <section class="card spa-primary-flat process-flow-card notifications-card workspace-card workflow-editor__form" aria-labelledby="modal-title">
+            <div id="workflow-editor-status" class="workflow-editor__status" role="status">{# spoken while loading; shown when it is slow or fails #}
+              <p></p>
+              <button type="button" id="workflow-editor-retry" class="btn btn-secondary btn-sm" hidden>Try again</button>
+            </div>
+            <section class="card spa-primary-flat process-flow-card notifications-card workspace-card workflow-editor__form" aria-labelledby="modal-title" inert aria-busy="true">{# opened by openWizard() #}
               {% block wizard_pre_card %}{% endblock %}
               <div class="card-content process-flow-card__content notifications-card__content">
                 {% block wizard_card_body %}{% endblock %}

@@ -1,7 +1,7 @@
 (function() {
   'use strict';
 
-  const { normalisePromptOptions } = window.ProcessModalUtils;
+  const { normalisePromptOptions, readSavedRow } = window.ProcessModalUtils;
 
   function getGuidedInputListElement(type) {
     return document.getElementById('guided-inputs-list-unified');
@@ -96,7 +96,8 @@
           label: label,
           type: type,
           unit: unit || null,
-          required: required
+          required: required,
+          saved: readSavedRow(promptEl)
         };
         if (type === 'select') prompt.options = normalisePromptOptions(optionsInput ? optionsInput.value : []);
         prompts.push(prompt);

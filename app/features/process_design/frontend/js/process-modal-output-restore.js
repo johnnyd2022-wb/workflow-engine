@@ -1,6 +1,8 @@
 (function() {
   'use strict';
 
+  const { selectSavedValue, keepSavedRow } = window.ProcessModalUtils;
+
   function createOutputPayloadRestorer(helpers) {
   async function applyOutputPayloadToLastContainer(output) {
     const outputContainers = document.querySelectorAll('#guided-outputs-list > div');
@@ -17,7 +19,21 @@
       quantityInput.value = output.quantity;
     }
     const unitSelect = lastOutputContainer.querySelector('.guided-output-unit');
-    if (unitSelect && output.unit) unitSelect.value = output.unit;
+    selectSavedValue(unitSelect, output.unit);
+    keepSavedRow(lastOutputContainer, output.saved);
+    const typeButton = lastOutputContainer.querySelector(
+      '.flow-mode-segment[data-output-type="' + output.inventory_type + '"]'
+    );
+    if (typeButton) {
+      typeButton.click();
+    } else if (output.inventory_type) {
+      // A type the form doesn't offer stays as it was saved, with neither choice pressed.
+      lastOutputContainer.dataset.outputInventoryType = output.inventory_type;
+      lastOutputContainer.querySelectorAll('[data-output-type]').forEach(function(button) {
+        button.classList.remove('flow-mode-segment--active');
+        button.setAttribute('aria-pressed', 'false');
+      });
+    }
     if (output.id) lastOutputContainer.dataset.outputId = output.id;
     const nameDisplay = lastOutputContainer.querySelector('.guided-output-name-display');
     const titleSpan = lastOutputContainer.querySelector('.guided-output-title');
@@ -52,12 +68,12 @@
       const durVal = ce.duration_value != null ? ce.duration_value : ce.expiry_days;
       const durUnit = ce.duration_unit || 'days';
       if (expiryValueEl && durVal != null) expiryValueEl.value = String(durVal);
-      if (expiryUnitEl && durUnit) expiryUnitEl.value = durUnit;
+      selectSavedValue(expiryUnitEl, durUnit);
       if (mode === 'fixed_duration') {
         const warnVal = ce.warning_value != null ? ce.warning_value : ce.warning_days;
         const warnUnit = ce.warning_unit || 'days';
         if (warningValueEl && warnVal != null) warningValueEl.value = String(warnVal);
-        if (warningUnitEl && warnUnit) warningUnitEl.value = warnUnit;
+        selectSavedValue(warningUnitEl, warnUnit);
       } else {
         if (warningValueEl) warningValueEl.value = '';
         if (warningUnitEl) warningUnitEl.value = 'days';
@@ -90,11 +106,11 @@
       const rdVal = rd.duration_value != null ? rd.duration_value : null;
       const rdUnit = rd.duration_unit || 'days';
       if (readyDateValueEl && rdVal != null) readyDateValueEl.value = String(rdVal);
-      if (readyDateUnitEl && rdUnit) readyDateUnitEl.value = rdUnit;
+      selectSavedValue(readyDateUnitEl, rdUnit);
       const rwVal = rd.warning_value != null ? rd.warning_value : 0;
       const rwUnit = rd.warning_unit || 'days';
       if (readyDateWarnValueEl) readyDateWarnValueEl.value = String(rwVal);
-      if (readyDateWarnUnitEl) readyDateWarnUnitEl.value = rwUnit;
+      selectSavedValue(readyDateWarnUnitEl, rwUnit);
     }
     const complianceWrapEl = lastOutputContainer.querySelector('.guided-output-compliance-wrap');
     if (complianceWrapEl) {

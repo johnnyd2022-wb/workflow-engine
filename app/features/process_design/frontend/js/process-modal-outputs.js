@@ -14,7 +14,7 @@
     // Collapse all existing outputs before adding a new one
     collapseAllOutputs();
 
-    const outputId = `guided-output-${Date.now()}`;
+    const outputId = window.ProcessModalUtils.newRowId('output');
     const outputContainer = document.createElement('div');
     outputContainer.id = outputId;
     outputContainer.dataset.expanded = 'true'; // New output starts expanded

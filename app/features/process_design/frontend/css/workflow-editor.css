@@ -109,3 +109,12 @@ html[data-spa-theme="dark"] #page-content .flow-wizard-sticky-bar .btn-secondary
 @media(max-width:700px) {
  #workflow-editor .step-timing__fields { grid-template-columns:minmax(0,1fr); }
 }
+/* Not ready for clicks yet (openWizard). Dims only when it takes long enough to notice. */
+#workflow-editor .workflow-editor__form[inert] { cursor:progress; }
+#workflow-editor .workflow-editor__form[inert] :is(.create-process-step-body, .flow-wizard-sticky-bar__inner) { animation:workflow-editor-waiting .2s .4s both; }
+@keyframes workflow-editor-waiting { from { opacity:1; } to { opacity:.55; } }
+/* Spoken only, until the load is slow or fails. */
+#workflow-editor .workflow-editor__status:not(.workflow-editor__status--shown) { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+#workflow-editor .workflow-editor__status--shown { grid-column:1 / -1; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px 24px; padding:16px 24px; border:1px solid var(--ui-border); border-radius:12px; background:var(--ui-surface); color:var(--ui-text); }
+#workflow-editor .workflow-editor__status [hidden] { display:none; }
+#workflow-editor .workflow-editor__status p { margin:0; font-size:14px; line-height:1.5; }

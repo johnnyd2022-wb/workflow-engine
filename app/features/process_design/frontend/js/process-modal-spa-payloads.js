@@ -1,8 +1,35 @@
 (function() {
   'use strict';
 
-  const { countLabeledExecutionPrompts } = window.ProcessModalUtils;
+  const { countLabeledExecutionPrompts, readSavedRow } = window.ProcessModalUtils;
   const { countNamedStepInputs, countNamedStepOutputs } = window.ProcessModalStepData;
+
+  /**
+   * A date rule (expiry or ready date) read from the form, keeping what the form doesn't show from the
+   * saved one. A rule nobody changed goes back exactly as it was saved, however old its shape.
+   * `mode` is the choice on the form, and `defaultWarning` what it sends when no warning is given.
+   */
+  function keepSavedDateRule(saved, current, mode, defaultWarning) {
+    if (!saved || !saved.enabled) return current || saved;
+    const savedMode = saved.mode || (saved.expiry_days == null && (saved.set_at_execution || saved.set_during_execution)
+      ? 'set_at_execution'
+      : 'fixed_duration');
+    const duration = saved.duration_value ?? saved.expiry_days ?? null;
+    // Fixed, but saved with no length: the form can't read that as a rule.
+    if (!current) return mode === savedMode && duration === null ? saved : undefined;
+    if (savedMode !== current.mode) return current;
+    if (current.mode === 'set_at_execution') return saved;
+    const shown = {
+      duration_value: duration,
+      duration_unit: saved.duration_unit || 'days',
+      warning_value: saved.warning_value ?? saved.warning_days ?? defaultWarning,
+      warning_unit: saved.warning_unit || 'days'
+    };
+    if (Object.keys(shown).every(function(field) { return String(shown[field]) === String(current[field]); })) return saved;
+    // The older day-count fields would contradict the ones the form writes.
+    const { expiry_days, warning_days, ...rest } = saved;
+    return { ...rest, ...current };
+  }
 
   function collectSpaWizardOutputsPayload() {
     const outputs = [];
@@ -13,7 +40,8 @@
       const unit = unitSelect ? (unitSelect.value || '').trim() : '';
       const quantityInput = outputEl.querySelector('.guided-output-quantity');
       const quantity = quantityInput ? (quantityInput.value || '').trim() : '';
-      if (!name || !unit) return;
+      const saved = readSavedRow(outputEl);
+      if (!name || (!unit && !saved)) return;
       const existingId = outputEl.dataset.outputId || null;
       const outputId = existingId || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : 'out-' + Date.now() + '-' + Math.random().toString(36).slice(2, 11));
       const expiryModeEl = outputEl.querySelector('.guided-output-expiry-mode');
@@ -34,7 +62,9 @@
       const warningValueRaw = warningValueEl && expiryMode === 'fixed_duration' ? warningValueEl.value.trim() : '';
       const warningValue = warningValueRaw !== '' ? parseInt(warningValueRaw, 10) : 7;
       const warningUnit = warningUnitEl && expiryMode === 'fixed_duration' ? ((warningUnitEl.value || 'days') + '').trim() : 'days';
-      const extra_data = {};
+      // What this form doesn't show (such as sample_only) stays as it was saved.
+      const savedExtra = (saved && saved.extra_data) || {};
+      const { custom_expiry: savedExpiry, ready_date: savedReady, ...extra_data } = savedExtra;
       if (expiryMode === 'fixed_duration' && expiryValue > 0) {
         extra_data.custom_expiry = {
           enabled: true,
@@ -58,6 +88,7 @@
           rule_type: 'custom_output_expiry'
         };
       }
+      extra_data.custom_expiry = keepSavedDateRule(savedExpiry, extra_data.custom_expiry, expiryMode, 7);
       if (readyDateMode === 'fixed_duration' && readyDateValueEl && readyDateValueEl.value.trim()) {
         const rdVal = parseInt(readyDateValueEl.value, 10);
         if (!isNaN(rdVal) && rdVal > 0) {
@@ -85,16 +116,19 @@
           rule_type: 'custom_ready_date'
         };
       }
+      extra_data.ready_date = keepSavedDateRule(savedReady, extra_data.ready_date, readyDateMode, 0);
+      const outputType = (outputEl.dataset && outputEl.dataset.outputInventoryType) || 'work_in_progress';
       const outObj = {
         id: outputId,
         name: name,
         unit: unit,
         quantity: quantity ? parseFloat(quantity) : null,
-        inventory_type: (outputEl.dataset && outputEl.dataset.outputInventoryType) ? outputEl.dataset.outputInventoryType : 'work_in_progress',
-        is_variable: true,
-        requires_execution_confirmation: true
+        is_variable: !saved || saved.is_variable !== false,
+        requires_execution_confirmation: !saved || saved.requires_execution_confirmation !== false
       };
-      if (Object.keys(extra_data).length > 0) outObj.extra_data = extra_data;
+      if (!saved || saved.inventory_type || outputType !== 'work_in_progress') outObj.inventory_type = outputType;
+      if (saved) outObj.saved = saved;
+      if ((saved && saved.extra_data) || Object.values(extra_data).some(Boolean)) outObj.extra_data = extra_data;
       outputs.push(outObj);
     });
     return outputs;
@@ -181,6 +215,7 @@
           const requiresInventorySelection = isPreviousOutput ? true : (executionType === 'variable');
           const expectedInventoryType = inputEl.dataset.expectedInventoryType || null;
           inputs.push({
+            saved: readSavedRow(inputEl),
             inputType,
             name,
             quantity: quantity ? parseFloat(quantity) : null,
@@ -216,6 +251,8 @@
       const evEl = document.getElementById('guided-prompt-evidence-mode');
       const batchNumberMode = batchEl ? batchEl.value : (merge ? (prev.batchNumberMode || 'optional') : 'optional');
       const evidenceMode = evEl ? evEl.value : (merge ? (prev.evidenceMode || 'optional') : 'optional');
+
+      const savedSwitchPrompts = merge ? prev.savedSwitchPrompts : undefined;
 
       let inputTab = 'inventory';
       const activeTab = document.querySelector('.flow-mode-segment[data-input-tab].flow-mode-segment--active');
@@ -290,6 +327,7 @@
         prompts,
         batchNumberMode,
         evidenceMode,
+        savedSwitchPrompts,
         inputTab,
         editingStepId: helpers.getEditingStepId() || null,
         createdSteps: createdStepsOut,
