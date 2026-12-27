@@ -2,7 +2,8 @@
    app/ui/navigation.py, which reads app/ui/page_registry.py: same tabs, same order, same gating
    everywhere. A page that should not show it (a focused, full-screen flow) overrides the
    `section_tabs` block in base_spa.html with nothing. #}
-{% if section_tabs %}
+{% set home = active_section in ('dashboard', 'production') and not limited_to_sites %}
+{% if section_tabs or home %}
 {# The section's head: its name, then its tabs with a divider under them, directly above the page.
    `section_head_is_page_title` (set by a page with no title of its own, such as the Production
    overview) makes the name the page's h1; elsewhere the page keeps its own h1 beneath.
@@ -12,6 +13,9 @@
   <div class="section-head__row">
     <nav class="section-tabs" aria-label="{{ section_label }} sections">
       <div class="flow-mode-segmented ui-tabs" role="tablist" aria-label="{{ section_label }} pages">
+        {% if home %}
+        <a href="/core/dashboard" role="tab" data-section-tab="home" aria-selected="{{ 'true' if active_section == 'dashboard' else 'false' }}" class="flow-mode-segment{% if active_section == 'dashboard' %} flow-mode-segment--active{% endif %}">Overview</a>
+        {% endif %}
         {% for tab in section_tabs %}
         <a href="{{ tab.href }}" role="tab" data-section-tab="{{ tab.key }}"{% if tab.food_safety %} data-food-safety-tab{% endif %}{% if tab.hidden %} hidden{% endif %} aria-selected="{{ 'true' if tab.active else 'false' }}" class="flow-mode-segment{% if tab.active %} flow-mode-segment--active{% endif %}">{{ tab.label }}</a>
         {% endfor %}

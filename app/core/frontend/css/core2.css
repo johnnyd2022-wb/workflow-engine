@@ -2361,8 +2361,7 @@ body.core2-sheet-open {
 @media (max-width: 640px) {
   .core2-inv-sheet {
     width: 100vw;
-    max-height: calc(100dvh - var(--spa-mobile-bottom-tab-height, 66px) - env(safe-area-inset-bottom, 0px));
-    margin-bottom: calc(var(--spa-mobile-bottom-tab-height, 66px) + env(safe-area-inset-bottom, 0px));
+    max-height: 92dvh;
   }
 }
 
@@ -2393,8 +2392,7 @@ body.core2-sheet-open {
   }
   .core2-health-sheet {
     width: 100vw;
-    max-height: calc(100dvh - var(--spa-mobile-bottom-tab-height, 66px) - env(safe-area-inset-bottom, 0px));
-    margin-bottom: calc(var(--spa-mobile-bottom-tab-height, 66px) + env(safe-area-inset-bottom, 0px));
+    max-height: 92dvh;
   }
 }
 

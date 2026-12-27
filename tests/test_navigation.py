@@ -1,4 +1,4 @@
-"""The five-tab sidebar and the shared section sub-nav (docs/ux-overhaul-plan.md 2.1, 2.2)."""
+"""The four-tab sidebar and the shared section sub-nav (docs/ux-overhaul-plan.md 2.1, 2.2)."""
 
 import re
 from uuid import uuid4
@@ -79,15 +79,15 @@ def _tabs(html: str) -> list[tuple[str, bool]]:
     ]
 
 
-def test_admin_sees_exactly_five_main_tabs_and_the_production_sub_nav(db, flask_app):  # noqa: F811
+def test_admin_sees_exactly_four_main_tabs_and_the_production_sub_nav(db, flask_app):  # noqa: F811
     org, client = _client(flask_app, db, UserRole.ADMIN)
     try:
         html = client.get("/core/planner").get_data(as_text=True)
-        assert _sidebar_labels(html) == ["Home", "Production", "Compliance", "Sales", "Settings"]
+        assert _sidebar_labels(html) == ["Home", "Compliance", "Sales", "Settings"]
         assert 'href="/core/planner"' in html  # a sub-nav tab, not a sidebar item
-        assert re.search(r'class="nav-link active"[^>]*>\s*<div[^>]*>.*?Production', html, re.S) or "active" in html
+        assert 'class="nav-link active" data-nav-section="dashboard"' in html
         tabs = _tabs(html)
-        assert [key for key, _ in tabs] == ["overview", "planner", "workflows", "inventory"]
+        assert [key for key, _ in tabs] == ["home", "overview", "planner", "workflows", "inventory"]
         assert [key for key, active in tabs if active] == ["planner"]
     finally:
         db.query(Organisation).filter(Organisation.id == org.id).delete(synchronize_session=False)
@@ -98,7 +98,11 @@ def test_sub_nav_shows_only_the_tabs_a_role_may_open(db, flask_app):  # noqa: F8
     org, client = _client(flask_app, db, UserRole.SALES)
     try:
         html = client.get("/core/contracts").get_data(as_text=True)
-        assert "Production" in _sidebar_labels(html)
+        dashboard = client.get("/core/dashboard").get_data(as_text=True)
+        assert "data-home-running" not in dashboard
+        assert 'href="/core/record"' not in dashboard
+        assert 'href="/core/flows/create/start"' not in dashboard
+        assert "Home" in _sidebar_labels(html) and "Production" not in _sidebar_labels(html)
         keys = [key for key, _ in _tabs(html)]
         assert "contracts" in keys and "inventory" in keys
         assert not {"planner", "batches", "workflows"} & set(keys)  # need production.view
@@ -147,10 +151,12 @@ def test_sub_nav_follows_the_organisation_setup_and_hides_unconfigured_tabs(db, 
         db.commit()
 
 
-def test_focused_flows_and_the_dashboard_have_no_sub_nav(db, flask_app):  # noqa: F811
+def test_dashboard_opens_on_overview_and_focused_flows_have_no_sub_nav(db, flask_app):  # noqa: F811
     org, client = _client(flask_app, db, UserRole.ADMIN)
     try:
-        assert _tabs(client.get("/core/dashboard").get_data(as_text=True)) == []
+        html = client.get("/core/dashboard").get_data(as_text=True)
+        assert _tabs(html)[:2] == [("home", True), ("overview", False)]
+        assert 'href="/core/record"' in html and 'href="/core/inventory/add"' in html
         assert _tabs(client.get("/core/flows/create/start").get_data(as_text=True)) != []
     finally:
         db.query(Organisation).filter(Organisation.id == org.id).delete(synchronize_session=False)

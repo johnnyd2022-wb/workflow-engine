@@ -160,7 +160,7 @@ def test_an_org_whose_checks_have_not_run_is_told_so(expired_stock_page):
     expect(card.locator("[data-compliance-state]")).to_have_text("No checks run yet")
 
 
-def test_this_week_is_a_full_grid_of_bordered_figures_above_the_days_plan(expired_stock_page):
+def test_this_week_is_a_full_grid_of_bordered_figures_below_the_days_plan(expired_stock_page):
     page = expired_stock_page
 
     def actions(body):
@@ -188,8 +188,8 @@ def test_this_week_is_a_full_grid_of_bordered_figures_above_the_days_plan(expire
 
     planned = page.get_by_role("region", name="Today's planned production", exact=True).bounding_box()
     attention = page.get_by_role("region", name="Needs attention", exact=True).bounding_box()
-    bottom = week.bounding_box()["y"] + week.bounding_box()["height"]
-    assert bottom <= attention["y"] <= planned["y"]
+    assert attention["y"] <= planned["y"]
+    assert max(card["y"] + card["height"] for card in (planned, attention)) <= week.bounding_box()["y"]
 
 
 def test_a_quiet_day_says_so_instead_of_showing_an_empty_list(expired_stock_page):
@@ -364,9 +364,38 @@ def test_the_board_fits_the_first_wall_screen_and_keeps_its_two_lists_level(expi
     assert round(compliance["x"]) == round(attention["x"])
     assert round(week["x"] + week["width"]) == round(plan["x"] + plan["width"])
     assert attention["y"] + attention["height"] <= 1080, "score, week, attention and plan fit one wall screen"
-    # The board is a summary: three lines of activity with the rest one click away, and no
-    # second copy of the menu.
+    # Keep activity and workspace cards available on wall screens too.
     activity = page.get_by_role("region", name="Recent activity", exact=True)
-    expect(activity.locator(".dash-activity__row:visible")).to_have_count(3)
+    expect(activity.locator(".dash-activity__row:visible")).to_have_count(6)
     expect(activity.get_by_role("link", name="All activity")).to_be_visible()
-    expect(page.get_by_role("region", name="Workspaces", exact=True)).to_be_hidden()
+    expect(page.get_by_role("region", name="Workspaces", exact=True)).to_be_visible()
+
+
+def test_home_uses_the_recording_queue_and_preserves_the_step_link(expired_stock_page):
+    page = expired_stock_page
+    batch = {
+        "workflow": "My <strong>special</strong> gin",
+        "label": "Batch 42",
+        "step_name": "Check strength",
+        "step_number": 2,
+        "step_total": 3,
+        "href": "/core/flows/batches/start?id=example&execution_id=batch42&return_to=/core/record",
+    }
+    page.route("**/api/core/record-options", lambda route: route.fulfill(json={"batches": [batch]}))
+    _open(page)
+    link = page.locator("[data-home-steps] a")
+    expect(link).to_have_attribute("href", batch["href"])
+    expect(link).to_contain_text("My <strong>special</strong> gin")
+    expect(link).to_contain_text("Check strength · Step 2 of 3")
+    expect(page.get_by_role("tab", name="Overview", exact=True)).to_have_attribute("aria-selected", "true")
+    expect(page.get_by_role("tab", name="Production", exact=True)).to_have_attribute("href", "/core")
+
+
+def test_home_keeps_actions_and_plan_when_the_queue_is_unavailable(expired_stock_page):
+    page = expired_stock_page
+    page.route("**/api/core/record-options", lambda route: route.fulfill(status=503))
+    _open(page)
+    expect(page.locator("[data-home-steps]")).to_contain_text("We couldn’t load your next steps")
+    expect(page.locator(".home-actions a[href='/core/record']")).to_be_visible()
+    expect(page.locator("[data-planned-work-summary]")).to_be_visible()
+    expect(page.locator("[data-dashboard-error]")).to_be_hidden()

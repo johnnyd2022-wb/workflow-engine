@@ -19,7 +19,7 @@ def _rail(page: str) -> list[tuple[str, str]]:
     """(href, key) for each workspace the side rail shows; the rail calls Home "dashboard"."""
     rail = re.search(r'<aside class="sidebar" id="sidebar">(.*?)</aside>', page, re.S).group(1)
     links = re.findall(r'<a href="([^"]+)" class="nav-link[^"]*" data-nav-section="(\w+)"', rail)
-    return [(href, "home" if key == "dashboard" else key) for href, key in links if key != "settings"]
+    return [(href, "home" if key == "dashboard" else key) for href, key in links]
 
 
 def _hub_only_user(hub):
@@ -38,14 +38,14 @@ def test_bar_one_offers_the_side_rails_workspaces(hub, who):
     page = hub.login(user).get("/hub").get_data(as_text=True)
     assert _workspaces(page) == _rail(page)
     workspaces = [key for _, key in _workspaces(page)]
-    assert workspaces[0] == "home" and workspaces[-1] == "hub"
+    assert workspaces[0] == "home" and workspaces[-1] == "settings"
     if who == "hub_only":
-        assert workspaces == ["home", "hub"]
+        assert workspaces == ["home", "settings"]
     else:
-        assert "production" in workspaces
+        assert "production" not in workspaces and len(workspaces) <= 4
     sheet = re.search(r'<nav class="hub-wslist" aria-label="Workspaces">(.*?)</nav>', page, re.S).group(1)
     assert re.findall(r'data-hub-workspace="(\w+)"', sheet) == workspaces
-    assert re.findall(r'data-hub-workspace="(\w+)" aria-current="page"', page) == ["hub", "hub"]
+    assert re.findall(r'data-hub-workspace="(\w+)" aria-current="page"', page) == ["home", "home"]
 
 
 def test_bar_one_names_the_org_and_bar_two_holds_the_sections(hub):

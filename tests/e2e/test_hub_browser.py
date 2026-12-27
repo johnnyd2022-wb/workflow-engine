@@ -333,10 +333,10 @@ def test_ac42_hub_shell_replaces_topbar_without_changing_settings(two_members, s
     if phone:
         expect(workspaces).to_be_hidden()
     else:
-        expect(workspaces.get_by_role("link", name="Hub")).to_have_attribute("aria-current", "page")
+        expect(workspaces.get_by_role("link", name="Home")).to_have_attribute("aria-current", "page")
         expect(workspaces.get_by_role("link", name="Home")).to_be_visible()
 
-    settings = top.get_by_role("link", name="Settings")
+    settings = top.locator(".hub-top__icons").get_by_role("link", name="Settings")
     icon = settings.bounding_box()
     assert icon["width"] >= 44 and icon["height"] >= 44
     settings.click()
@@ -364,7 +364,7 @@ def test_hub_phone_switches_workspace_from_the_top_bar(two_members):
     sheet_box = sheet.bounding_box()
     assert abs(sheet_box["y"] + sheet_box["height"] - 844) < 2, "dialogs are bottom sheets"
     workspaces = sheet.get_by_role("navigation", name="Workspaces")
-    here = workspaces.get_by_role("link", name="Hub")
+    here = workspaces.get_by_role("link", name="Home")
     expect(here).to_have_attribute("aria-current", "page")
     expect(here).to_be_focused()
     for link in workspaces.get_by_role("link").all():

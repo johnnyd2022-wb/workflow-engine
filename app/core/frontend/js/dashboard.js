@@ -408,6 +408,12 @@
         var insightSeries = data.insight_series || {};
 
         var now = new Date();
+        var hour = now.getHours();
+        setText(root, '[data-greeting]', hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening');
+        if (operations.active_executions != null) {
+            var count = operations.active_executions;
+            setText(root, '[data-home-batches]', ' · ' + count + (count === 1 ? ' batch' : ' batches') + ' underway');
+        }
         setText(root, '[data-dashboard-date]', now.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }));
         setText(root, '[data-dashboard-today]', now.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }));
 
@@ -502,6 +508,37 @@
         }
     }
 
+    // Only show actions the recording screen offers this person, in its priority order.
+    async function showRunningBatches(root, signal) {
+        var panel = root.querySelector('[data-home-running]');
+        if (!panel) return;
+        var steps = panel.querySelector('[data-home-steps]');
+        try {
+            var response = await fetch('/api/core/record-options', { signal: signal });
+            if (!response.ok) throw new Error('Batches unavailable');
+            var data = await response.json();
+            if (signal.aborted || !root.isConnected) return;
+            steps.replaceChildren();
+            data.batches.slice(0, 2).forEach(function (batch) {
+                var link = document.createElement('a');
+                link.href = batch.href;
+                var title = document.createElement('strong');
+                title.textContent = [batch.workflow, batch.label].filter(Boolean).join(' · ');
+                var next = document.createElement('span');
+                next.textContent = batch.step_name + ' · Step ' + batch.step_number + ' of ' + batch.step_total;
+                var action = document.createElement('b');
+                action.textContent = 'Continue →';
+                link.append(title, next, action);
+                steps.append(link);
+            });
+            panel.hidden = !steps.childElementCount;
+        } catch (error) {
+            if (signal.aborted || !root.isConnected) return;
+            steps.textContent = 'We couldn’t load your next steps.';
+            panel.hidden = false;
+        }
+    }
+
     async function loadDashboard(root, options) {
         var loading = byData(root, '[data-dashboard-loading]');
         var error = byData(root, '[data-dashboard-error]');
@@ -521,6 +558,7 @@
             if (!root.isConnected) return;
             renderDashboard(root, data || {});
             if (loading) loading.hidden = true;
+            await showRunningBatches(root, controller.signal);
         } catch (err) {
             // The request was aborted because the page navigated away (hx-boost swaps
             // the dashboard root out mid-flight). Nothing to show an error on.

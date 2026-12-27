@@ -292,7 +292,9 @@ def nav_context() -> dict:
     section, tab_key = resolve(request.path)
     if request.path == "/core" and request.args.get("tab") in {"inventory", "workflows"}:
         tab_key = request.args["tab"]
-    tabs = section_tabs(section, user) if user is not None else []
+    # Home shares Production's permission-filtered destinations, including fallback tabs.
+    group = "production" if section == "dashboard" else section
+    tabs = section_tabs(group, user) if user is not None else []
     conditions = (
         _conditions() if section in ("compliance", "sales", "settings", "production") and user is not None else {}
     )
@@ -300,6 +302,8 @@ def nav_context() -> dict:
     items = []
     for tab in tabs:
         label = tab.label
+        if group == "production" and tab.key == "overview":
+            label = "Production"
         if tab.key == "np3" and conditions.get("programme"):
             label = conditions["programme"].upper()
         items.append(

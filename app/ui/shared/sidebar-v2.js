@@ -67,7 +67,8 @@ function updateSidebarActiveLink() {
   // URL starts /core like Production's). URL prefixes only decide for unregistered pages.
   const marker = document.querySelector('#page-content [data-nav-section]');
   const section = marker ? marker.getAttribute('data-nav-section') : '';
-  const owner = section ? sidebar.querySelector(`a.nav-link[data-nav-section="${section}"]`) : null;
+  const parent = ['production', 'hub'].includes(section) ? 'dashboard' : section;
+  const owner = parent ? sidebar.querySelector(`a.nav-link[data-nav-section="${parent}"]`) : null;
   if (owner) {
     markSidebarActive(links, owner);
     return;

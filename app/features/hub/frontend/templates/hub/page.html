@@ -15,18 +15,16 @@
 {% macro workspaces(cls) -%}
   {%- set icons = {
     'home': '<path d="M3.5 11 12 4l8.5 7"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5h4v5"/>',
-    'production': '<path d="M3 20V10l5 3V10l5 3V6h3l1 7h4v7z"/><path d="M3 20h18"/>',
     'compliance': '<path d="M12 3 5 6v5c0 4.6 3 8 7 10 4-2 7-5.4 7-10V6z"/><path d="m9 12 2 2 4-4"/>',
     'sales': '<path d="M5.5 8h13l-1 12h-11z"/><path d="M9 10V7a3 3 0 0 1 6 0v3"/>',
-    'hub': '<circle cx="12" cy="12" r="3"/><circle cx="5" cy="5" r="2"/><circle cx="19" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M6.5 6.5l3.4 3.4M17.5 6.5l-3.4 3.4M6.5 17.5l3.4-3.4M17.5 17.5l-3.4-3.4"/>',
+    'settings': '<path d="M3 6h4m4 0h10M3 18h10m4 0h4"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="18" r="2"/>',
   } -%}
   {%- set items = [('home', 'Home', '/core/dashboard')] -%}
-  {%- if can('production.view', 'inventory.view', 'sales.view') %}{% set items = items + [('production', 'Production', section_home('production'))] %}{% endif -%}
   {%- if compliant_subscribed and can('compliance.view') %}{% set items = items + [('compliance', 'Compliance', section_home('compliance'))] %}{% endif -%}
   {%- if crm_enabled and can('sales.view') %}{% set items = items + [('sales', 'Sales', section_home('sales'))] %}{% endif -%}
-  {%- set items = items + [('hub', 'Hub', '/hub')] -%}
+  {%- set items = items + [('settings', 'Settings', '/core/settings')] -%}
   {%- for key, label, href in items %}
-  <a href="{{ href }}" class="{{ cls }}" data-hub-workspace="{{ key }}"{% if key == 'hub' %} aria-current="page"{% endif %}{% if key == 'compliance' %} hx-boost="false"{% endif %}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{{ icons[key] | safe }}</svg><span>{{ label }}</span></a>
+  <a href="{{ href }}" class="{{ cls }}" data-hub-workspace="{{ key }}"{% if key == 'home' %} aria-current="page"{% endif %}{% if key == 'compliance' %} hx-boost="false"{% endif %}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{{ icons[key] | safe }}</svg><span>{{ label }}</span></a>
   {%- endfor %}
 {%- endmacro %}
 {% block content %}

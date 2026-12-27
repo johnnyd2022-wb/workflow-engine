@@ -61,6 +61,7 @@
 
   {# Page-level head customisation #}
   {% block head_extras %}{% endblock %}
+  <link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='wave.css') }}">
 </head>
 <body
   class="{% block body_class %}{% endblock %}"
@@ -90,6 +91,7 @@
         >
         <div class="main-header-inner">
           <div style="display:flex; align-items:center; gap: 10px; min-width: 0;">
+            <span class="wave-brand"><svg viewBox="0 0 22 24" aria-hidden="true"><path fill="currentColor" d="M1 6 11 0l10 6v5L11 5 1 11zm0 8 10-6 10 6v5l-10-6-10 6zm0 8 10-6 10 6-4 2-6-3-6 3z"/></svg>biz-e</span>
             {% block topbar %}
             <a
               href="/core"

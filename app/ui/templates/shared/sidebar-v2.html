@@ -7,7 +7,7 @@
         <span class="sidebar-logo-title">biz-e</span>
       </div>
       <div class="sidebar-logo-text" style="padding-left: 0;">
-        <span class="sidebar-logo-subtitle">Production control for manufacturing teams</span>
+        <span class="sidebar-logo-subtitle">Your workspace</span>
       </div>
     </div>
   </div>
@@ -15,57 +15,13 @@
   <nav class="sidebar-nav">
     <div class="nav-label">Navigation</div>
     <ul class="nav-list">
-      {% if not limited_to_sites %}
+      {% if not limited_to_sites or can('inventory.view', 'production.record') %}
       <li class="nav-item">
-        <a href="/core/dashboard" class="nav-link{% if active_section == 'dashboard' %} active{% endif %}" data-nav-section="dashboard">
+        <a href="{{ ('/core/inventory/view' if can('inventory.view') else '/core/record') if limited_to_sites else '/core/dashboard' }}" class="nav-link{% if active_section in ('dashboard', 'production', 'hub') %} active{% endif %}" data-nav-section="dashboard">
           <div class="nav-link-icon-wrapper">
-            <svg class="nav-link-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 68" fill="none">
-              <rect x="0" y="0" width="72" height="72" rx="10" fill="none" stroke="currentColor" stroke-width="2" stroke-opacity="0.4"/>
-              <rect x="3" y="3" width="31" height="28" rx="6" fill="currentColor" fill-opacity="0.1" stroke="currentColor" stroke-width="1.8" stroke-opacity="0.6"/>
-              <polyline points="7,20 13,12 19,17 25,9 31,14 36,8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.7"/>
-              <rect x="38" y="3" width="31" height="28" rx="6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-opacity="0.4"/>
-              <rect x="43" y="11" width="18" height="3.5" rx="1.5" fill="currentColor" fill-opacity="0.45"/>
-              <rect x="43" y="17" width="12" height="2.5" rx="1" fill="currentColor" fill-opacity="0.28"/>
-              <rect x="43" y="22" width="15" height="2.5" rx="1" fill="currentColor" fill-opacity="0.2"/>
-              <rect x="3" y="35" width="31" height="28" rx="6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-opacity="0.3"/>
-              <circle cx="14" cy="49" r="5" fill="currentColor" fill-opacity="0.5"/>
-              <rect x="38" y="35" width="31" height="28" rx="6" fill="currentColor" fill-opacity="0.08" stroke="currentColor" stroke-width="1.8" stroke-opacity="0.4"/>
-              <rect x="43" y="54" width="5" height="7"  rx="1.5" fill="currentColor" fill-opacity="0.35"/>
-              <rect x="50" y="50" width="5" height="11" rx="1.5" fill="currentColor" fill-opacity="0.55"/>
-              <rect x="57" y="46" width="5" height="15" rx="1.5" fill="currentColor" fill-opacity="0.7"/>
-              <rect x="64" y="51" width="5" height="10" rx="1.5" fill="currentColor" fill-opacity="0.45"/>
-            </svg>
+            <svg class="nav-link-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 10l9-7 9 7v11h-6v-7H9v7H3z"/></svg>
           </div>
           <span class="nav-link-text">Home</span>
-          <svg class="nav-link-arrow" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="9 18 15 12 9 6"/>
-          </svg>
-        </a>
-      </li>
-      {% endif %}
-      {% if can('production.view', 'inventory.view', 'sales.view') %}
-      <li class="nav-item">
-        <a href="{{ section_home('production') }}" class="nav-link{% if active_section == 'production' %} active{% endif %}" data-nav-section="production">
-          <div class="nav-link-icon-wrapper">
-            <svg class="nav-link-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 68" fill="none">
-              <rect x="30" y="0"  width="12" height="12" rx="2.5" fill="currentColor" fill-opacity="0.7"/>
-              <rect x="30" y="60" width="12" height="12" rx="2.5" fill="currentColor" fill-opacity="0.7"/>
-              <rect x="0"  y="30" width="12" height="12" rx="2.5" fill="currentColor" fill-opacity="0.7"/>
-              <rect x="60" y="30" width="12" height="12" rx="2.5" fill="currentColor" fill-opacity="0.7"/>
-              <rect x="6"  y="6"  width="12" height="12" rx="2.5" fill="currentColor" fill-opacity="0.7" transform="rotate(-45 12 12)"/>
-              <rect x="54" y="6"  width="12" height="12" rx="2.5" fill="currentColor" fill-opacity="0.7" transform="rotate(45 60 12)"/>
-              <rect x="6"  y="54" width="12" height="12" rx="2.5" fill="currentColor" fill-opacity="0.7" transform="rotate(45 12 60)"/>
-              <rect x="54" y="54" width="12" height="12" rx="2.5" fill="currentColor" fill-opacity="0.7" transform="rotate(-45 60 60)"/>
-              <circle cx="36" cy="36" r="32" fill="none" stroke="currentColor" stroke-width="2.5" stroke-opacity="0.8"/>
-              <circle cx="36" cy="36" r="20" fill="none" stroke="currentColor" stroke-width="2"   stroke-opacity="0.5"/>
-              <circle cx="36" cy="36" r="9"  fill="currentColor" fill-opacity="0.9"/>
-              <line x1="36" y1="16" x2="36" y2="26" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-opacity="0.7"/>
-              <line x1="36" y1="46" x2="36" y2="56" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-opacity="0.7"/>
-              <line x1="16" y1="36" x2="26" y2="36" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-opacity="0.7"/>
-              <line x1="46" y1="36" x2="56" y2="36" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-opacity="0.7"/>
-            </svg>
-          </div>
-          <span class="nav-link-text">Production</span>
           <svg class="nav-link-arrow" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="9 18 15 12 9 6"/>
           </svg>
@@ -79,9 +35,7 @@
            #page-content, leaving the workspace unstyled and inert on first entry. #}
         <a href="{{ section_home('compliance') }}" class="nav-link{% if active_section == 'compliance' %} active{% endif %}" data-nav-section="compliance">
           <div class="nav-link-icon-wrapper">
-            <svg class="nav-link-icon" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-              <path d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
-            </svg>
+            <svg class="nav-link-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M12 2l8 4v6q0 6-8 10-8-4-8-10V6zM8 12l3 3 5-6"/></svg>
           </div>
           <span class="nav-link-text">Compliance</span>
           <svg class="nav-link-arrow" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -94,31 +48,9 @@
       <li class="nav-item">
         <a href="{{ section_home('sales') }}" class="nav-link{% if active_section == 'sales' %} active{% endif %}" data-nav-section="sales">
           <div class="nav-link-icon-wrapper">
-            <svg class="nav-link-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 72" fill="none">
-              <circle cx="26" cy="22" r="13" fill="none" stroke="currentColor" stroke-width="5" stroke-opacity="0.8"/>
-              <path d="M4 62c0-12 10-20 22-20s22 8 22 20" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-opacity="0.8"/>
-              <circle cx="54" cy="20" r="9" fill="currentColor" fill-opacity="0.45"/>
-              <path d="M40 62c0-9 6.3-15 14-15s14 6 14 15" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-opacity="0.5"/>
-            </svg>
+            <svg class="nav-link-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M4 20V4M4 20h17M8 15l4-5 4 2 5-7"/></svg>
           </div>
           <span class="nav-link-text">Sales</span>
-          <svg class="nav-link-arrow" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="9 18 15 12 9 6"/>
-          </svg>
-        </a>
-      </li>
-      {% endif %}
-      {% if hub_visible %}
-      <li class="nav-item">
-        <a href="/hub" class="nav-link{% if active_section == 'hub' %} active{% endif %}" data-nav-section="hub" data-nav-hub>
-          <div class="nav-link-icon-wrapper">
-            <svg class="nav-link-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="3"/>
-              <circle cx="5" cy="5" r="2"/><circle cx="19" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/>
-              <path d="M6.5 6.5l3.4 3.4M17.5 6.5l-3.4 3.4M6.5 17.5l3.4-3.4M17.5 17.5l-3.4-3.4"/>
-            </svg>
-          </div>
-          <span class="nav-link-text">Hub</span>
           <svg class="nav-link-arrow" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="9 18 15 12 9 6"/>
           </svg>
@@ -128,20 +60,7 @@
       <li class="nav-item nav-item--settings">
         <a href="/core/settings" class="nav-link{% if active_section == 'settings' %} active{% endif %}" data-nav-section="settings">
           <div class="nav-link-icon-wrapper">
-            <svg class="nav-link-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 12 72 54" fill="none">
-              <rect x="0" y="15" width="72" height="5.5" rx="2.5" fill="white" fill-opacity="0.1"/>
-              <rect x="0" y="15" width="28" height="5.5" rx="2.5" fill="currentColor" fill-opacity="0.7"/>
-              <circle cx="28" cy="17.5" r="9" fill="none" stroke="currentColor" stroke-width="2.5" stroke-opacity="0.9"/>
-              <circle cx="28" cy="17.5" r="3.5" fill="currentColor" fill-opacity="0.9"/>
-              <rect x="0" y="34" width="72" height="5.5" rx="2.5" fill="white" fill-opacity="0.1"/>
-              <rect x="0" y="34" width="46" height="5.5" rx="2.5" fill="currentColor" fill-opacity="0.7"/>
-              <circle cx="46" cy="36.5" r="9" fill="none" stroke="currentColor" stroke-width="2.5" stroke-opacity="0.9"/>
-              <circle cx="46" cy="36.5" r="3.5" fill="currentColor" fill-opacity="0.9"/>
-              <rect x="0" y="53" width="72" height="5.5" rx="2.5" fill="white" fill-opacity="0.1"/>
-              <rect x="0" y="53" width="16" height="5.5" rx="2.5" fill="currentColor" fill-opacity="0.5"/>
-              <circle cx="16" cy="55.5" r="9" fill="none" stroke="currentColor" stroke-width="2.5" stroke-opacity="0.5"/>
-              <circle cx="16" cy="55.5" r="3.5" fill="currentColor" fill-opacity="0.5"/>
-            </svg>
+            <svg class="nav-link-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 6h4m4 0h10M3 18h10m4 0h4M9 4a2 2 0 1 1 0 4 2 2 0 1 1 0-4M15 16a2 2 0 1 1 0 4 2 2 0 1 1 0-4"/></svg>
           </div>
           <span class="nav-link-text">Settings</span>
           <svg class="nav-link-arrow" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -173,12 +92,12 @@
   </button>
 </aside>
 {# Apply the remembered state before the first paint, so a collapsed sidebar never flashes open.
-   With no choice made yet, a narrow laptop or tablet starts as the rail. sidebar-v2.js owns the rest. #}
+   The default is the bottom dock. sidebar-v2.js owns subsequent changes. #}
 <script nonce="{{ csp_nonce() }}">
   (function () {
     try {
       var saved = window.localStorage.getItem('sidebarCollapsed');
-      var collapsed = saved === null ? window.matchMedia('(min-width: 768px) and (max-width: 1099px)').matches : saved === 'true';
+      var collapsed = saved === 'true';
       if (collapsed) document.getElementById('sidebar').classList.add('collapsed');
     } catch (e) { /* storage blocked: stay open */ }
   })();

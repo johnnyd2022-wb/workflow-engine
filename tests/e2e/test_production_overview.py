@@ -181,7 +181,7 @@ def test_the_page_opens_with_its_title_then_the_tabs_then_the_board(production_p
     expect(title).to_be_visible()
     expect(page.locator("#page-content h1:visible")).to_have_count(1)
     expect(page.locator("#core2-hub-caption")).to_be_hidden()
-    expect(tabs.get_by_role("tab")).to_have_count(4)
+    expect(tabs.get_by_role("tab")).to_have_text(["Overview", "Production", "Planner", "Workflows", "Inventory"])
     health = page.get_by_role("region", name="Production health", exact=True)
     tops = [title.bounding_box()["y"], tabs.bounding_box()["y"], health.bounding_box()["y"]]
     assert tops == sorted(tops)
@@ -216,39 +216,35 @@ def test_the_page_opens_with_its_title_then_the_tabs_then_the_board(production_p
     assert_clean_page(page)
 
 
-def test_the_current_tab_is_marked_by_colour_weight_and_a_bar_the_width_of_the_tab(production_page):
+def test_the_current_tab_is_marked_by_colour_weight_and_a_filled_pill(production_page):
     page = production_page
     _serve(page, BATCHES)
     _open(page)
     _title, tabs, row = _head(page)
-    current = tabs.get_by_role("tab", name="Overview", exact=True)
+    current = tabs.get_by_role("tab", name="Production", exact=True)
     other = tabs.get_by_role("tab", name="Planner", exact=True)
 
     def style(tab, prop):
         return tab.evaluate("(el, prop) => getComputedStyle(el)[prop]", prop)
 
     expect(current).to_have_attribute("aria-selected", "true")
-    assert style(current, "backgroundColor") == "rgba(0, 0, 0, 0)", "a tab, not a filled switch"
+    assert style(current, "backgroundColor") != style(other, "backgroundColor")
     assert style(current, "color") != style(other, "color")
     assert int(style(current, "fontWeight")) > int(style(other, "fontWeight"))
-    assert style(current, "borderBottomColor") != style(other, "borderBottomColor")
-    assert style(current, "borderBottomWidth") == "3px"
-    # The bar is the tab's own bottom edge, sitting on the divider.
-    assert row.evaluate("el => getComputedStyle(el).borderBottomWidth") == "1px"
+    assert style(current, "borderRadius") == "32px"
     box, line = current.bounding_box(), row.bounding_box()
-    assert abs(box["y"] + box["height"] - (line["y"] + line["height"])) <= 1
-    # Tabs touch, so each bar runs to the middle of the gap before the next label.
+    assert line["y"] <= box["y"] and box["y"] + box["height"] <= line["y"] + line["height"]
     boxes = [tab.bounding_box() for tab in tabs.get_by_role("tab").all()]
     for left, right in zip(boxes, boxes[1:], strict=False):
-        assert abs(left["x"] + left["width"] - right["x"]) < 0.5
-    assert abs(boxes[0]["x"] - line["x"]) < 0.5, "the first tab starts at the page's left edge"
+        assert left["x"] + left["width"] <= right["x"] or left["y"] + left["height"] <= right["y"]
+    expect(tabs.get_by_role("tab", name="Overview", exact=True)).to_have_attribute("href", "/core/dashboard")
 
 
 def test_other_production_pages_show_the_section_then_the_tabs_then_their_own_title(production_page):
     page = production_page
     _serve(page, BATCHES)
     _open(page)
-    tabs_at = page.get_by_role("tab", name="Overview", exact=True).bounding_box()
+    tabs_at = page.get_by_role("tab", name="Production", exact=True).bounding_box()
 
     page.get_by_role("tab", name="Workflows", exact=True).click()
     page.wait_for_url(re.compile(r"/core/processes"))
@@ -259,13 +255,13 @@ def test_other_production_pages_show_the_section_then_the_tabs_then_their_own_ti
     expect(name).to_have_text("Production")
     current = page.get_by_role("tab", name="Workflows", exact=True)
     expect(current).to_have_attribute("aria-selected", "true")
-    here = page.get_by_role("tab", name="Overview", exact=True).bounding_box()
+    here = page.get_by_role("tab", name="Production", exact=True).bounding_box()
     # The tabs do not move when the page changes.
     assert abs(here["x"] - tabs_at["x"]) < 1 and abs(here["y"] - tabs_at["y"]) < 1
     assert name.bounding_box()["y"] < here["y"] < own.bounding_box()["y"]
     expect(page.locator(".section-head__actions")).to_have_count(0)
 
-    page.get_by_role("tab", name="Overview", exact=True).click()
+    page.get_by_role("tab", name="Production", exact=True).click()
     page.wait_for_url(re.compile(r"/core/?$"))
     expect(page.locator(".production-health__state")).to_be_visible()
     expect(page.locator("#page-content h1:visible")).to_have_text("Production")

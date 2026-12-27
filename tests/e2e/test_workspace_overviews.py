@@ -61,13 +61,13 @@ def test_ac1_ac4_ac5_four_primary_destinations_and_context_actions(browser, app_
         )
         assert saved.ok, saved.text()
         for name, path, labels, secondary in [
-            ("production", "/core", ["Overview", "Planner", "Workflows", "Inventory"], "Contract orders"),
+            ("production", "/core", ["Overview", "Production", "Planner", "Workflows", "Inventory"], "Contract orders"),
             ("compliance", "/compliant/nz-alcohol", ["Overview", "NP3", "Customs", "Licensing"], "Tools"),
             ("sales", "/crm", ["Overview", "Customers", "Sales tasks", "Analytics"], "Batch matching"),
         ]:
             page.goto(path)
             nav = page.get_by_role("navigation", name=f"{name.title()} sections", exact=True)
-            expect(nav.get_by_role("tab")).to_have_count(4)
+            expect(nav.get_by_role("tab")).to_have_count(len(labels))
             expect(nav.get_by_role("tab")).to_have_text(labels)
             expect(page.get_by_role("heading", name=name.title(), exact=True)).to_be_visible()
             actions = page.get_by_role("region", name=f"{name.title()} workspace actions", exact=True)
@@ -350,14 +350,23 @@ def test_dashboard_stacks_compliance_the_week_and_attention_in_one_column(browse
     try:
         page.goto("/core/dashboard")
         expect(page.locator(".dash-footer-note[data-dashboard-loading]")).to_be_hidden()
-        names = ["Compliance score", "This week", "Needs attention", "Today's planned production"]
+        names = ["Needs attention", "Today's planned production", "Compliance score", "This week"]
         names += ["Workspaces", "Recent activity"]
         regions = {name: page.get_by_role("region", name=name, exact=True) for name in names}
         boxes = {name: region.bounding_box() for name, region in regions.items()}
         assert [boxes[name]["y"] for name in names] == sorted(boxes[name]["y"] for name in names)
-        # Every block spans the content column: nothing sits beside a taller neighbour.
-        assert len({round(box["x"]) for box in boxes.values()}) == 1
-        assert len({round(box["width"]) for box in boxes.values()}) == 1
+        for name, box in boxes.items():
+            assert 0 <= box["x"] and box["x"] + box["width"] <= width, name
+            for other in boxes.values():
+                if other is not box:
+                    assert (
+                        box["y"] + box["height"] <= other["y"]
+                        or other["y"] + other["height"] <= box["y"]
+                        or box["x"] + box["width"] <= other["x"]
+                        or other["x"] + other["width"] <= box["x"]
+                    )
+        if width < 768:
+            assert len({round(box["width"]) for box in boxes.values()}) == 1
         for name, tiles in [("Workspaces", "a, article"), ("This week", "a.dash-figure")]:
             outer = boxes[name]
             visible = [tile.bounding_box() for tile in regions[name].locator(tiles).all() if tile.is_visible()]
