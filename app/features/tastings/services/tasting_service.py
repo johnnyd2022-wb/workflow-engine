@@ -28,7 +28,7 @@ from app.features.compliant.models.excise import ExciseRate
 from app.features.compliant.modules.nz_alcohol import excise, excise_tariff
 from app.features.compliant.modules.nz_alcohol.movement_excise import prepare_dispatch_duty
 from app.features.compliant.modules.nz_alcohol.premises import licence_for_area
-from app.features.compliant.product_profiles import profile_for_output
+from app.features.compliant.product_profiles import ProductProfiles, profile_for_output
 from app.features.crm.models.crm_task import CRMTask
 from app.features.crm.models.xero_contact import XeroContact
 from app.features.tastings.models import Tasting, TastingAllocation, TastingStockLot
@@ -928,7 +928,17 @@ def cancel(db, org_id, actor_id, event_id):
     return event
 
 
-def pool_dict(lot):
+def _duty_status(lot, profiles):
+    """Where this stock stands with excise, as the excise entry sees it."""
+    left_out = excise.tasting_left_out(lot.snapshot, profiles)
+    if left_out:
+        return left_out["reason"]
+    if not lot.creates_removal:
+        return "prior_removal_recorded"
+    return "needs_attention" if lot.snapshot.get("problems") else "liability_recorded"
+
+
+def pool_dict(lot, profiles):
     return {
         "id": str(lot.id),
         "purpose": "tasting",
@@ -941,9 +951,7 @@ def pool_dict(lot):
         "reserved_volume_ml": str(lot.reserved_volume_ml),
         "available_volume_ml": str(lot.remaining_volume_ml - lot.reserved_volume_ml),
         "removed_on": lot.removed_on.isoformat(),
-        "duty_status": "prior_removal_recorded"
-        if not lot.creates_removal
-        else ("needs_attention" if lot.snapshot.get("problems") else "liability_recorded"),
+        "duty_status": _duty_status(lot, profiles),
         "basis": lot.snapshot,
     }
 
@@ -1001,6 +1009,7 @@ def event_dict(db, event, *, detail=True):
                 ),
             )
         }
+        profiles = ProductProfiles(db, event.org_id) if pools else None
         result["allocations"] = []
         for line in lines:
             item = items.get(line.source_item_id)
@@ -1023,7 +1032,7 @@ def event_dict(db, event, *, detail=True):
                     "product": pool.snapshot["product"] if pool else item.name if item else None,
                     "batch": pool.snapshot.get("batch") if pool else item.supplier_batch_number if item else None,
                     "unit": "mL" if line.source_pool_id else item.unit if item else None,
-                    "duty_status": pool_dict(pool)["duty_status"] if pool else None,
+                    "duty_status": _duty_status(pool, profiles) if pool else None,
                     "basis": pool.snapshot if pool else None,
                 }
             )

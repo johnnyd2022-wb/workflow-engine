@@ -11,6 +11,7 @@ from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.user import User
 from app.core.security.access_policy import has_permission
 from app.core.security.permissions import requires_auth
+from app.features.compliant.product_profiles import ProductProfiles
 from app.features.compliant.service import nz_alcohol_active
 from app.features.crm.models.xero_contact import XeroContact
 from app.features.tastings.repositories.tasting_repo import TastingRepository
@@ -210,7 +211,8 @@ def choices():
 @requires_auth
 def pool():
     rows = TastingRepository(db_session()).pool(g.current_org_id, _offset())
-    return jsonify(lots=[service.pool_dict(row) for row in rows[:50]], has_more=len(rows) > 50)
+    profiles = ProductProfiles(db_session(), g.current_org_id)
+    return jsonify(lots=[service.pool_dict(row, profiles) for row in rows[:50]], has_more=len(rows) > 50)
 
 
 @bp.get("/api/crm/tastings/<event_id>")
