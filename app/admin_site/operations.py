@@ -628,6 +628,7 @@ def _signin_state(db: Session, user: User) -> tuple[bool, bool]:
 
 def _audit_reset(db: Session, user: User, actor: str, action: str) -> None:
     """The repository commit must persist both the reset and its audit record."""
+    LOGGER.info("admin_operation", action=action, entity="user", org_id=str(user.org_id), actor=actor)
     db.add(
         AuditLog(
             org_id=user.org_id,
@@ -845,6 +846,7 @@ def get_backup_codes(db: Session, org_id, user_id, *, actor: str) -> tuple[User,
             ).all()
             # Commit the access record before displaying any code.
             db.commit()
+            LOGGER.info("admin_operation", action="view_backup_codes", entity="user", org_id=str(org.id), actor=actor)
         else:
             rows = BackupCodeRepository(db, encryption).get_all_codes_for_user(user.id)
         if not rows:

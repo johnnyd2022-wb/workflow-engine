@@ -259,7 +259,8 @@ def _support_functions(cur, role) -> None:
             IF FOUND THEN
                 INSERT INTO public.audit_logs(id, org_id, action, entity, entity_id, meta_data, timestamp)
                 VALUES (gen_random_uuid(), tenant, 'platform_admin.view_backup_codes', 'user', person,
-                        json_build_object('platform_admin', actor), now());
+                        json_build_object('platform_admin', actor, 'email',
+                                          (SELECT u.email FROM public.users u WHERE u.id = person)), now());
             END IF;
         END
         $$;

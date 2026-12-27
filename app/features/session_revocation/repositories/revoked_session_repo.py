@@ -1,6 +1,5 @@
 from sqlalchemy import exists
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import undefer
 
 from app.core.db.models.user import User
 from app.features.session_revocation.models.revoked_admin_session import RevokedAdminSession
@@ -48,7 +47,7 @@ class RevokedSessionRepository:
             RevokedSession.org_id == User.org_id,
             RevokedSession.user_id == User.id,
         )
-        row = self.db.query(User, revoked).options(undefer(User.password_hash)).filter(User.id == user_id).first()
+        row = self.db.query(User, revoked).filter(User.id == user_id).first()
         return (row[0], bool(row[1])) if row is not None else (None, False)
 
 

@@ -31,6 +31,7 @@ class User(TenantScoped, Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     email = Column(String(255), nullable=False, unique=True, index=True)
+    # Loaded for the customer app and withheld from the admin site by app/core/db/signin_secrets.py, as is totp_secret.
     password_hash = deferred(Column(String(255), nullable=False))
     phone_number = Column(String(15), nullable=True)  # 6-15 digits
     # Optional profile names (used for UI personalization like avatar initials).

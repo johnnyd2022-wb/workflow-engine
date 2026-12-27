@@ -830,6 +830,7 @@ def test_staff_can_read_out_backup_codes_and_each_look_is_audited(site, db, org)
             AuditLog.org_id == org.id, AuditLog.action == "platform_admin.view_backup_codes"
         )
         assert looks.count() == 1 and looks.one().meta_data["platform_admin"] == JOHNNY
+        assert looks.one().meta_data["email"] == admin.email
         assert not any(code in str(looks.one().meta_data) for code in codes)
 
     listed = CliRunner().invoke(cli_admin.get_backup_codes, ["--user-id", str(admin.id)])
