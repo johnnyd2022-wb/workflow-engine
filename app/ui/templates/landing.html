@@ -1110,8 +1110,10 @@
           const data = await response.json();
           
           if (generation !== loginGeneration) {
-            if (response.ok && data.requires_2fa) {
-              await fetch('/auth/2fa/cancel', { method: 'POST', credentials: 'include', keepalive: true });
+            // Dismissed, but the server has already set a session: signed in, waiting for a code, or waiting
+            // for 2FA setup. Logout ends all three, and a queued sign-in waits for it.
+            if (response.ok) {
+              await fetch('/auth/logout', { method: 'POST', credentials: 'include', keepalive: true });
             }
             return;
           }
