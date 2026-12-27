@@ -21,20 +21,22 @@ Exit 0: fine together. 1: they clash (says how). 2: could not check, which is no
 
 from __future__ import annotations
 
+import fcntl
 import os
 import re
-import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 # `wb merge-check` runs main's copy of this file from a temporary place, so it says where the repo is.
 REPO = Path(os.environ.get("PREMERGE_REPO") or Path(__file__).resolve().parent.parent)
 CACHE = Path.home() / ".cache/workflow-engine-premerge"
+RUNS = CACHE / "runs"
 # Whole-codebase tests that need no database. One that does must not go here: this runs before the MR's
 # migrations exist anywhere.
 CONSISTENCY = (
@@ -141,36 +143,85 @@ def pytest(tree: Path, python: str, what: str, *args) -> str | None:
     return f"{what}: " + ", ".join(dict.fromkeys(bad[:5]))
 
 
+def _private(path: Path) -> bool:
+    return (
+        path.is_dir()
+        and not path.is_symlink()
+        and path.lstat().st_uid == os.getuid()
+        and path.stat().st_mode & 0o077 == 0
+    )
+
+
+def _remove(folder: Path, marker) -> None:
+    tree = folder / "tree"
+    marker.seek(0)
+    identity = marker.read()
+    if not identity.startswith("gitdir: "):
+        return
+    if tree.exists():
+        # Check both the worktree identity and registration. Git must remove it itself.
+        if tree.is_symlink() or (tree / ".git").read_text() != identity:
+            return
+        if run("git", "worktree", "remove", "--force", str(tree), cwd=REPO).returncode:
+            return
+    if not tree.exists() and set(folder.iterdir()) == {folder / "owner"}:
+        (folder / "owner").unlink()
+        folder.rmdir()
+
+
 def sweep() -> None:
-    """Remove trees a killed run left behind. None is in use after an hour."""
-    for left in Path(tempfile.gettempdir()).glob("premerge-*"):
-        if left.is_dir() and time.time() - left.stat().st_mtime > 3600:
-            run("git", "worktree", "remove", "--force", str(left / "tree"), cwd=REPO)
-            shutil.rmtree(left, ignore_errors=True)
+    """Age alone never proves a run was abandoned. The kernel releases its lock on exit."""
+    if not RUNS.exists() or not _private(RUNS):
+        return
+    for left in RUNS.glob("premerge-*"):
+        try:
+            if not _private(left) or time.time() - left.stat().st_mtime <= 3600:
+                continue
+            owner = left / "owner"
+            if owner.is_symlink() or not owner.is_file() or owner.stat().st_uid != os.getuid():
+                continue
+            with owner.open() as marker:
+                fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _remove(left, marker)
+        except (OSError, UnicodeError, CheckError):
+            continue  # busy, changed under us, or not ours to remove
+
+
+@contextmanager
+def _checkout(main: str):
+    RUNS.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not _private(RUNS):
+        raise CheckError("unsafe premerge directory")
+    folder = Path(tempfile.mkdtemp(prefix="premerge-", dir=RUNS))
+    tree = folder / "tree"
+    with (folder / "owner").open("x+") as marker:
+        fcntl.flock(marker, fcntl.LOCK_EX)
+        try:
+            git("worktree", "add", "-q", "--detach", str(tree), main)
+            marker.write((tree / ".git").read_text())
+            marker.flush()
+            yield tree
+        finally:
+            _remove(folder, marker)
 
 
 def check(main: str, head: str) -> list[str]:
-    with tempfile.TemporaryDirectory(prefix="premerge-") as tmp:
-        tree = Path(tmp) / "tree"
-        git("worktree", "add", "-q", "--detach", str(tree), main)
-        try:
-            if clash := join(tree, head):
-                return [clash]
-            if clash := stale_plan(tree, main, head):
-                return [clash]
-            sync = run("uv", "sync", "-q", "--frozen", "--extra", "dev", "--extra", "mcp", cwd=tree, timeout=120)
-            if sync.returncode:
-                raise CheckError(f"uv sync: {sync.stderr.strip()[-200:]}")
-            python = str(tree / ".venv/bin/python")
-            with ThreadPoolExecutor() as pool:
-                jobs = [
-                    pool.submit(one_head, tree, python),
-                    pool.submit(pytest, tree, python, "tests that no longer load", "tests", "--collect-only"),
-                    *(pool.submit(pytest, tree, python, "tests that fail", test) for test in CONSISTENCY),
-                ]
-                return [clash for job in jobs if (clash := job.result())]
-        finally:
-            run("git", "worktree", "remove", "--force", str(tree), cwd=REPO)
+    with _checkout(main) as tree:
+        if clash := join(tree, head):
+            return [clash]
+        if clash := stale_plan(tree, main, head):
+            return [clash]
+        sync = run("uv", "sync", "-q", "--frozen", "--extra", "dev", "--extra", "mcp", cwd=tree, timeout=120)
+        if sync.returncode:
+            raise CheckError(f"uv sync: {sync.stderr.strip()[-200:]}")
+        python = str(tree / ".venv/bin/python")
+        with ThreadPoolExecutor() as pool:
+            jobs = [
+                pool.submit(one_head, tree, python),
+                pool.submit(pytest, tree, python, "tests that no longer load", "tests", "--collect-only"),
+                *(pool.submit(pytest, tree, python, "tests that fail", test) for test in CONSISTENCY),
+            ]
+            return [clash for job in jobs if (clash := job.result())]
 
 
 def main(argv: list[str]) -> int:
