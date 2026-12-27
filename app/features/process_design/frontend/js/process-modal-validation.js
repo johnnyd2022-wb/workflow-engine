@@ -1,6 +1,8 @@
 (function() {
   'use strict';
 
+  const { readSavedRow, savedWithoutUnit } = window.ProcessModalUtils;
+
   function validateInventoryInputs() {
     const list = document.getElementById('guided-inputs-list-unified');
     if (!list) return { valid: true };
@@ -12,7 +14,9 @@
       if (!quantityInput && !unitSelect) continue;
       const quantityStr = quantityInput ? (quantityInput.value || '').trim() : '';
       const unit = unitSelect ? (unitSelect.value || '').trim() : '';
-      if (quantityStr === '' || unit === '') {
+      const name = row.querySelector('.guided-input-name');
+      const unitMissing = unit === '' && !savedWithoutUnit(readSavedRow(row), name && name.value);
+      if (quantityStr === '' || unitMissing) {
         return {
           valid: false,
           message: 'Please fill Quantity and Unit for all inventory items. Both are required.'

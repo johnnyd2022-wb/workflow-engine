@@ -576,6 +576,43 @@ def test_the_stage_opens_when_the_workflow_cannot_be_loaded(logged_in_page: Page
     expect(required).to_have_attribute("aria-pressed", "true")
 
 
+def test_a_slow_stage_says_so_and_opens_when_the_answer_comes(logged_in_page: Page):
+    page = logged_in_page
+    pid, _sid = _create_process_with_step(page, f"E2E Slow {uuid.uuid4().hex[:8]}")
+    waiting: list = []
+    page.clock.install()
+    page.route(f"**/api/core/processes/{pid}", lambda route: waiting.append(route))
+    page.goto(f"/core/flows/create/evidence-and-prompts?id={pid}", wait_until="commit")
+    status = page.get_by_role("status").filter(has_text="this stage")
+    expect(status).to_have_text(re.compile("Loading this stage"))
+    _until(page, waiting)
+    retry = page.get_by_role("button", name="Try again")
+    expect(retry).to_be_hidden()
+    page.clock.fast_forward(15_000)
+    expect(page.locator("#workflow-editor-status")).to_contain_text("taking longer than usual")
+    expect(retry).to_be_visible()
+    form = page.locator(".workflow-editor__form")
+    expect(form).to_have_js_property("inert", True)
+    _let_go(waiting)
+    expect(form).to_have_js_property("inert", False)
+    expect(retry).to_be_hidden()
+
+
+def test_a_step_that_cannot_be_loaded_is_not_opened_empty(logged_in_page: Page):
+    page = logged_in_page
+    pid, sid = _create_process_with_step(page, f"E2E Broken {uuid.uuid4().hex[:8]}")
+    broken = [True]
+    page.route(f"**/api/core/processes/{pid}", lambda r: r.abort() if broken[0] else r.continue_())
+    page.goto(f"/core/flows/create/step-name?id={pid}&edit={sid}")
+    expect(page.locator("#workflow-editor-status")).to_contain_text("This step couldn't be loaded")
+    form = page.locator(".workflow-editor__form")
+    expect(form).to_have_js_property("inert", True)
+    broken[0] = False
+    page.get_by_role("button", name="Try again").click()
+    expect(form).to_have_js_property("inert", False)
+    expect(page.locator("#guided-step-name")).to_have_value("Mix")
+
+
 def _until(page: Page, waiting: list) -> None:
     """The page has asked for the workflow and is waiting for the answer."""
     for _ in range(200):

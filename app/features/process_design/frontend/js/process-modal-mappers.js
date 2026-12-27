@@ -4,7 +4,8 @@
   const {
     summaryInputDisplayName,
     summaryOutputDisplayName,
-    normalisePromptOptions
+    normalisePromptOptions,
+    savedWithoutUnit
   } = window.ProcessModalUtils;
 
   // How a saved input reads on the form. Missing flags mean "pick from stock", as when a batch runs.
@@ -74,7 +75,8 @@
       const row = invRows[i];
       const quantity = row.quantity;
       const unit = (row.unit || '').trim();
-      if (unit === '' || quantity === null || quantity === undefined || quantity === '') {
+      const unitMissing = unit === '' && !savedWithoutUnit(row.saved, row.name);
+      if (unitMissing || quantity === null || quantity === undefined || quantity === '') {
         return {
           valid: false,
           message: 'Please fill Quantity and Unit for all inventory items. Both are required.'

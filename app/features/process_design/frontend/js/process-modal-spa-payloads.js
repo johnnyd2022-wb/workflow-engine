@@ -6,16 +6,26 @@
 
   /**
    * A date rule (expiry or ready date) read from the form, keeping what the form doesn't show from the
-   * saved one. "Set when the batch runs" has nothing to edit, so the saved rule is kept whole.
+   * saved one. A rule nobody changed goes back exactly as it was saved, however old its shape.
+   * `mode` is the choice on the form, and `defaultWarning` what it sends when no warning is given.
    */
-  function keepSavedDateRule(saved, current) {
-    if (!current) return saved && !saved.enabled ? saved : undefined;
-    if (!saved || !saved.enabled) return current;
+  function keepSavedDateRule(saved, current, mode, defaultWarning) {
+    if (!saved || !saved.enabled) return current || saved;
     const savedMode = saved.mode || (saved.expiry_days == null && (saved.set_at_execution || saved.set_during_execution)
       ? 'set_at_execution'
       : 'fixed_duration');
+    const duration = saved.duration_value ?? saved.expiry_days ?? null;
+    // Fixed, but saved with no length: the form can't read that as a rule.
+    if (!current) return mode === savedMode && duration === null ? saved : undefined;
     if (savedMode !== current.mode) return current;
     if (current.mode === 'set_at_execution') return saved;
+    const shown = {
+      duration_value: duration,
+      duration_unit: saved.duration_unit || 'days',
+      warning_value: saved.warning_value ?? saved.warning_days ?? defaultWarning,
+      warning_unit: saved.warning_unit || 'days'
+    };
+    if (Object.keys(shown).every(function(field) { return String(shown[field]) === String(current[field]); })) return saved;
     // The older day-count fields would contradict the ones the form writes.
     const { expiry_days, warning_days, ...rest } = saved;
     return { ...rest, ...current };
@@ -78,7 +88,7 @@
           rule_type: 'custom_output_expiry'
         };
       }
-      extra_data.custom_expiry = keepSavedDateRule(savedExpiry, extra_data.custom_expiry);
+      extra_data.custom_expiry = keepSavedDateRule(savedExpiry, extra_data.custom_expiry, expiryMode, 7);
       if (readyDateMode === 'fixed_duration' && readyDateValueEl && readyDateValueEl.value.trim()) {
         const rdVal = parseInt(readyDateValueEl.value, 10);
         if (!isNaN(rdVal) && rdVal > 0) {
@@ -106,7 +116,7 @@
           rule_type: 'custom_ready_date'
         };
       }
-      extra_data.ready_date = keepSavedDateRule(savedReady, extra_data.ready_date);
+      extra_data.ready_date = keepSavedDateRule(savedReady, extra_data.ready_date, readyDateMode, 0);
       const outputType = (outputEl.dataset && outputEl.dataset.outputInventoryType) || 'work_in_progress';
       const outObj = {
         id: outputId,

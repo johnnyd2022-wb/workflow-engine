@@ -126,6 +126,10 @@
   let selectedInventoryItems = new Set(); // Track selected inventory items to prevent duplicates
   let selectedPreviousOutputs = new Set(); // Track selected previous step outputs (by displayName) to prevent duplicates
   let createdSteps = []; // Track steps created in this session
+  const SLOW_LOAD_MS = 15000;
+  let slowLoadTimer = null;
+  let wizardReady = false; // what was saved is back on the page and its buttons work
+  let stepNotLoaded = false; // the step in ?edit= could not be read
   let editingStepId = null; // Track which step is being edited (if resuming draft)
   let isRestoringDraft = false; // Flag to prevent step reset during draft restoration
   let isEditingExistingProcess = false; // True when modal was opened for a non-draft process with steps (show list + Edit / Add new step)
@@ -1471,7 +1475,9 @@
         }
 
         function applyExpectedTypeUI() {
-          const current = normalizeInvCat(inputContainer.dataset.expectedInventoryType || 'raw_material');
+          // A row saved with no kind has none pressed.
+          const kind = inputContainer.dataset.expectedInventoryType;
+          const current = !kind && inputContainer.dataset.savedRow ? '' : normalizeInvCat(kind);
           seg.querySelectorAll('.flow-mode-segment[data-inventory-cat]').forEach(function(btn) {
             const on = btn.getAttribute('data-inventory-cat') === current;
             btn.classList.toggle('flow-mode-segment--active', !!on);
@@ -2689,7 +2695,9 @@
           String(existingSession.editingStepId) === String(urlEditStepId) &&
           // Only treat the session as "already seeded" if it has real wizard data.
           // A stale/empty session would otherwise block loading the DB step into the form.
-          wizardSessionHasDraftStepData(existingSession)
+          wizardSessionHasDraftStepData(existingSession) &&
+          // A draft from before rows carried what was saved would still drop it. Load the step again.
+          !!existingSession.savedSwitchPrompts
         );
       // Only seed from API when starting an edit, not on every wizard page navigation.
       // Otherwise we'd wipe unsaved edits each time (the URL keeps ?edit=... across pages).
@@ -2711,6 +2719,8 @@
         typeof window.applyEditStepFromUrl === 'function'
       ) {
         await window.applyEditStepFromUrl(urlEditStepId, isCurrent);
+        // The step couldn't be loaded, so the form is empty: saving it would lose the step.
+        if (isCurrent() && String(editingStepId) !== String(urlEditStepId)) stepNotLoaded = true;
       }
       if (!isCurrent()) return;
       if (pid && typeof window.persistSpaWizardState === 'function') {
@@ -2858,16 +2868,33 @@
   }
 
   /** The form arrives inert: until what was saved is back and its buttons are wired, a click would do nothing and
-   * typing would be overwritten. It opens even if something failed to load, so nobody is locked out. */
+   * typing would be overwritten. A slow load says so and offers another try; the form still opens if it finishes.
+   * It never opens on a step that couldn't be loaded. */
   async function openWizard() {
     const form = document.querySelector('#workflow-editor .workflow-editor__form');
+    const status = document.getElementById('workflow-editor-status');
+    const retry = document.getElementById('workflow-editor-retry');
+    const say = function(text, canRetry) {
+      if (status) status.querySelector('p').textContent = text;
+      if (status) status.classList.toggle('workflow-editor__status--shown', canRetry);
+      if (retry) retry.hidden = !canRetry;
+    };
+    if (retry) retry.addEventListener('click', function() { window.location.reload(); });
+    say('Loading this stage', false);
+    slowLoadTimer = setTimeout(function() {
+      say('This stage is taking longer than usual to load. Check your connection, then try again.', true);
+    }, SLOW_LOAD_MS);
     try {
       await startWizard();
     } finally {
-      if (form) {
+      clearTimeout(slowLoadTimer);
+      if (form && !stepNotLoaded) {
+        wizardReady = true;
         form.inert = false;
-        form.removeAttribute('aria-busy');
       }
+      if (form) form.removeAttribute('aria-busy');
+      if (stepNotLoaded) say("This step couldn't be loaded. Check your connection, then try again.", true);
+      else say('', false);
     }
   }
 
@@ -2879,7 +2906,8 @@
   else document.addEventListener('DOMContentLoaded', openWizard);
 
   function persistOnPageHide() {
-    if (!isProcessFlowSpaPage() || !isOnOwnUrl()) return;
+    // Until it is ready the page holds only part of the draft. The whole of it is still in the session.
+    if (!wizardReady || !isProcessFlowSpaPage() || !isOnOwnUrl()) return;
     if (typeof window.persistSpaWizardState === 'function') {
       try {
         window.persistSpaWizardState();
@@ -2890,6 +2918,7 @@
 
   window.ProcessFlowPage.onLeave(function() {
     processFlowWizardInitGeneration += 1; // stops a restore still under way
+    clearTimeout(slowLoadTimer);
     window.removeEventListener('pagehide', persistOnPageHide);
   });
 })();

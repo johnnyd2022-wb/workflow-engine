@@ -66,6 +66,11 @@
     return raw ? JSON.parse(raw) : undefined;
   }
 
+  /** A row saved with no unit may go back without one, as long as it is still the same item. */
+  function savedWithoutUnit(saved, name) {
+    return !!saved && !saved.unit && summaryInputDisplayName(saved) === String(name || '').trim();
+  }
+
   function base64ToBlob(base64, mime) {
     const binary = atob(base64);
     const bytes = new Uint8Array(binary.length);
@@ -96,6 +101,7 @@
     selectSavedValue,
     keepSavedRow,
     readSavedRow,
+    savedWithoutUnit,
     base64ToBlob,
     escapeHtmlForText
   });

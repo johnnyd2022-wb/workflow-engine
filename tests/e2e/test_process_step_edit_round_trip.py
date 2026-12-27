@@ -3,6 +3,7 @@ changed (WB BUG-WIZARD-UNIT-TURNS-KG). The wizard used to fill its form from the
 whatever the form happened to show, so litres became kg, and what the form has no field for was dropped."""
 
 import copy
+import re
 import uuid
 
 import pytest
@@ -39,6 +40,11 @@ def _full_step(stock_item: str) -> dict:
     fixed |= {"warning_value": 2, "warning_unit": "hours", "expiry_at": None, "rule_type": "custom_output_expiry"}
     ready = {"mode": "fixed_duration", "enabled": True, "duration_value": 12, "duration_unit": "hours"}
     ready |= {"warning_value": 1, "warning_unit": "hours", "rule_type": "custom_ready_date"}
+    # Shapes older code saved, or an import can.
+    bare = {"name": f"{stock_item} bare", "quantity": 3, "unit": "", "is_variable": True}
+    bare |= {"requires_inventory_selection": True}
+    old_expiry = {"enabled": True, "expiry_days": 30, "warning_days": 5}
+    old_ready = {"enabled": True, "duration_value": 4, "duration_unit": "hours"}
     return {
         "name": "Mix",
         "description": "Stir well",
@@ -51,6 +57,7 @@ def _full_step(stock_item: str) -> dict:
             picked,
             picked | {"name": "Fixed amount from stock", "unit": "L", "is_variable": False},
             _typed("With a note", "L", note="from the rain tank"),
+            bare,
         ],
         "outputs": [
             *[_output(f"Makes {unit or 'no unit'}", unit) for unit in UNITS],
@@ -59,6 +66,8 @@ def _full_step(stock_item: str) -> dict:
             _output("Fixed output", "L", is_variable=False, requires_execution_confirmation=False),
             _output("Dated by hand", "L", extra_data={"custom_expiry": by_hand, "sample_only": True}),
             _output("Ready later", "L", extra_data={"ready_date": ready}),
+            _output("Kept as raw material", "kg", inventory_type="raw_material"),
+            _output("Old date rules", "L", extra_data={"custom_expiry": old_expiry, "ready_date": old_ready}),
         ],
         "execution_prompts": [
             {"label": "Batch number", "type": "text", "unit": None, "required": False, "help": "On the drum"},
@@ -74,8 +83,9 @@ def _create(page: Page) -> tuple[str, str, dict]:
     """A workflow with one full step: (process id, step id, the step as saved)."""
     item = f"E2E juniper {uuid.uuid4().hex[:8]}"
     headers = csrf_headers(page)
-    stock = {"name": item, "quantity": "9", "unit": "kg", "inventory_type": "raw_material"}
-    assert page.request.post("/api/core/inventory", headers=headers, data=stock).ok
+    for name in (item, f"{item} bare"):
+        stock = {"name": name, "quantity": "9", "unit": "kg", "inventory_type": "raw_material"}
+        assert page.request.post("/api/core/inventory", headers=headers, data=stock).ok
     made = page.request.post("/api/core/processes", headers=headers, data={"name": f"E2E Edit {uuid.uuid4().hex[:8]}"})
     assert made.ok, made.text()
     pid = made.json()["id"]
@@ -108,6 +118,21 @@ def _arrived(page: Page, to: str, rows: str | None = None, count: int = 0) -> No
         expect(page.locator(f"{rows} > div")).to_have_count(count)
     page.wait_for_load_state("networkidle")
     expect(page.locator(".workflow-editor__form")).to_have_js_property("inert", False)  # the page's own ready sign
+
+
+def _hold(page: Page, url) -> tuple[list, list]:
+    """Requests to ``url`` wait in the first list until the second is emptied."""
+    waiting, held = [], [True]
+    page.route(url, lambda route: waiting.append(route) if held else route.continue_())
+    return waiting, held
+
+
+def _until(page: Page, met) -> None:
+    for _ in range(300):
+        if met():
+            return
+        page.wait_for_timeout(50)
+    raise AssertionError("it never happened")
 
 
 def _save_step(page: Page) -> None:
@@ -173,6 +198,63 @@ def test_what_the_person_changes_is_saved_and_nothing_else(logged_in_page: Page)
 
     after = _saved(page, pid)
     for field, value in want.items():
+        assert after[field] == value, field
+
+
+@pytest.mark.parametrize("stage", ["inputs", "outputs", "evidence-and-prompts"])
+def test_leaving_while_a_page_is_still_loading_loses_nothing(logged_in_page: Page, stage: str):
+    """The page then holds only some of the rows. They must not replace the whole draft."""
+    page = logged_in_page
+    pid, sid, before = _create(page)
+    _open_to_edit(page, pid, sid)
+    pages = [("inputs", INPUTS, len(before["inputs"])), ("outputs", OUTPUTS, len(before["outputs"]))]
+    pages += [("evidence-and-prompts", PROMPTS, 2)]
+    for to, rows, count in pages:
+        _next(page, to, rows, count)
+        if to != stage:
+            continue
+        # The inputs page waits for the stock list with some rows in; the others wait for the workflow.
+        waiting, held = _hold(page, re.compile(r"/api/core/inventory\?|/api/core/processes/[-0-9a-f]+$"))
+        page.reload(wait_until="commit")
+        _until(page, lambda: waiting)
+        expect(page.locator(".workflow-editor__form")).to_have_js_property("inert", True)
+        if to == "inputs":
+            _until(page, lambda: page.locator(f"{rows} > div").count() >= 8)
+            assert page.locator(f"{rows} > div").count() < count
+        held.clear()
+        page.reload()
+        expect(page.locator(f"{rows} > div")).to_have_count(count)
+        expect(page.locator(".workflow-editor__form")).to_have_js_property("inert", False)
+    _save_step(page)
+
+    after = _saved(page, pid)
+    for field, value in before.items():
+        assert after[field] == value, field
+
+
+def test_a_draft_from_before_this_was_fixed_is_loaded_again(logged_in_page: Page):
+    """It doesn't hold what was saved, so saving it would still drop that."""
+    page = logged_in_page
+    pid, sid, before = _create(page)
+    _open_to_edit(page, pid, sid)
+    page.evaluate(
+        """key => {
+            const draft = JSON.parse(sessionStorage.getItem(key));
+            delete draft.savedSwitchPrompts;
+            [...draft.inputs, ...draft.outputs, ...draft.prompts].forEach(row => { delete row.saved; row.unit = 'kg'; });
+            window.persistSpaWizardState = () => {};
+            sessionStorage.setItem(key, JSON.stringify(draft));
+        }""",
+        f"process-flow-spa-wizard-v1-{pid}",
+    )
+    page.goto(f"/core/flows/create/inputs?id={pid}&edit={sid}")
+    _arrived(page, "inputs", INPUTS, len(before["inputs"]))
+    _next(page, "outputs", OUTPUTS, len(before["outputs"]))
+    _next(page, "evidence-and-prompts", PROMPTS, 2)
+    _save_step(page)
+
+    after = _saved(page, pid)
+    for field, value in before.items():
         assert after[field] == value, field
 
 

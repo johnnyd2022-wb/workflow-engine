@@ -24,7 +24,16 @@
     const typeButton = lastOutputContainer.querySelector(
       '.flow-mode-segment[data-output-type="' + output.inventory_type + '"]'
     );
-    if (typeButton) typeButton.click();
+    if (typeButton) {
+      typeButton.click();
+    } else if (output.inventory_type) {
+      // A type the form doesn't offer stays as it was saved, with neither choice pressed.
+      lastOutputContainer.dataset.outputInventoryType = output.inventory_type;
+      lastOutputContainer.querySelectorAll('[data-output-type]').forEach(function(button) {
+        button.classList.remove('flow-mode-segment--active');
+        button.setAttribute('aria-pressed', 'false');
+      });
+    }
     if (output.id) lastOutputContainer.dataset.outputId = output.id;
     const nameDisplay = lastOutputContainer.querySelector('.guided-output-name-display');
     const titleSpan = lastOutputContainer.querySelector('.guided-output-title');
