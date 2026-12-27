@@ -62,7 +62,7 @@
       }
       return fmtDate(r.period_start) + (r.period_end ? ' – ' + fmtDate(r.period_end) : '');
     }
-    function added(r) { return r.created_at ? fmtDate(String(r.created_at).slice(0, 10)) : ''; }
+    function added(r) { return r.created_at ? fmtDate(window.localIsoDate(new Date(r.created_at))) : ''; }
     function tag(st) { return el('span', { className: 'customs-chip customs-chip--' + ({ good: 'complete', bad: 'failed', warn: 'open' }[st.key]), text: st.text }); }
 
     // One record as a row: what it is, for which period, and the reference Customs would ask for.
@@ -71,15 +71,16 @@
         (r.source_refs || []).length ? U.plural(r.source_refs.length, 'production record') + ' linked' : null].filter(Boolean).join(' · ');
       var shown = r.closed ? 'closed' : r.status;
       return el('li', { className: 'customs-rec-row' }, [
-        el('div', { className: 'customs-rec-row__main' }, [el('strong', { text: r.title }), el('span', { text: meta }), closeOut(r, onSaved)]),
+        el('div', { className: 'customs-rec-row__main' }, [el('strong', { text: r.title }), el('span', { text: meta })]),
         el('span', { className: 'customs-rec-row__date', text: added(r) }),
         el('span', { className: 'customs-chip customs-chip--' + (shown === 'complete' || shown === 'closed' ? 'complete' : shown === 'failed' ? 'failed' : 'open'), text: shown.charAt(0).toUpperCase() + shown.slice(1) }),
+        closeOut(r, onSaved),
       ]);
     }
 
     // How a record left open was closed, or the way to close it: say what was done. Both stay on file.
     function closeOut(r, onSaved) {
-      if (r.closed) return el('span', { text: 'Closed ' + fmtDate(window.localIsoDate(new Date(r.closed.at))) + ' by ' + r.closed.by + ': ' + r.closed.note });
+      if (r.closed) return el('p', { className: 'customs-rec-closed', text: 'Closed ' + fmtDate(window.localIsoDate(new Date(r.closed.at))) + ' by ' + r.closed.by + ': ' + r.closed.note });
       if (!r.closable || page.dataset.canRecord !== '1') return null;
       var note = el('textarea', { rows: '3', required: 'required', maxlength: '2000' });
       var save = el('button', { type: 'submit', className: 'workspace-button', text: 'Close record' });
