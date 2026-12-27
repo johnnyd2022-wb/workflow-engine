@@ -28,18 +28,12 @@
     }
   }
 
-  // Ask before clearing what was typed. Resolves true to go ahead.
+  // Ask before clearing what was typed (the sheet is in batch-start-fragment.html). Resolves true to go ahead.
   function askToClear() {
     return new Promise(function (resolve) {
-      var dialog = document.createElement('dialog');
-      dialog.className = 'batch-start-ask';
-      dialog.setAttribute('aria-labelledby', 'site-change-title');
-      dialog.innerHTML = '<form method="dialog" hx-boost="false"><h2 class="batch-record-confirm__title" id="site-change-title">Change where it’s made?</h2>' +
-        '<p class="batch-record-confirm__text">The amounts, notes and files you’ve added will be cleared.</p>' +
-        '<div class="batch-record-confirm__actions"><button value="" class="btn btn-secondary">Keep this site</button>' +
-        '<button value="change" class="btn btn-primary">Change site</button></div></form>';
-      (qs('page-content') || document.body).append(dialog);
-      dialog.addEventListener('close', function () { dialog.remove(); resolve(dialog.returnValue === 'change'); });
+      var dialog = qs('batch-site-ask');
+      dialog.returnValue = '';
+      dialog.addEventListener('close', function () { resolve(dialog.returnValue === 'change'); }, { once: true });
       dialog.showModal();
     });
   }

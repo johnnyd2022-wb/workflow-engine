@@ -24,6 +24,16 @@
   {% if limited_to_sites and draft %}
   {# Limited to some sites: which of them this batch is made at. The stock to pick from follows it. #}
   <div class="batch-start-site" data-batch-site hidden></div>
+  <dialog class="batch-start-ask" id="batch-site-ask" aria-labelledby="batch-site-ask-title">
+    <form method="dialog" hx-boost="false">
+      <h2 class="batch-record-confirm__title" id="batch-site-ask-title">Change where it’s made?</h2>
+      <p class="batch-record-confirm__text">The amounts, notes and files you’ve added will be cleared.</p>
+      <div class="batch-record-confirm__actions">
+        <button value="" class="btn btn-secondary">Keep this site</button>
+        <button value="change" class="btn btn-primary">Change site</button>
+      </div>
+    </form>
+  </dialog>
   {% endif %}
 
   {# Inline execution UI (no bordered container) #}
