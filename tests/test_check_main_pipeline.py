@@ -8,6 +8,11 @@ import pytest
 from scripts import check_main_pipeline
 
 
+@pytest.fixture(autouse=True)
+def _outside_runner(monkeypatch):
+    monkeypatch.delenv("CI_JOB_ID", raising=False)
+
+
 def test_stacked_mr_checks_default_branch(monkeypatch):
     requested = {}
 
@@ -24,7 +29,7 @@ def test_stacked_mr_checks_default_branch(monkeypatch):
         def getresponse(self):
             payload = {
                 "id": "a" * 40,
-                "last_pipeline": {"sha": "a" * 40, "ref": "main", "status": "success"},
+                "last_pipeline": {"sha": "a" * 40, "ref": "main", "source": "push", "status": "success"},
             }
             return Response(json.dumps(payload).encode())
 
@@ -55,7 +60,10 @@ def _gate(monkeypatch, status, labels=None):
             pass
 
         def getresponse(self):
-            payload = {"id": "a" * 40, "last_pipeline": {"sha": "a" * 40, "ref": "main", "status": status}}
+            payload = {
+                "id": "a" * 40,
+                "last_pipeline": {"sha": "a" * 40, "ref": "main", "source": "push", "status": status},
+            }
             return Response(json.dumps(payload).encode())
 
         def close(self):
@@ -91,7 +99,7 @@ def test_green_main_passes_with_or_without_the_label(monkeypatch):
     assert _gate(monkeypatch, "success", "fixes-main") == 0
 
 
-def _walk(monkeypatch, chain, labels=None, messages=None):
+def _walk(monkeypatch, chain, labels=None, messages=None, nightly_at=None):
     """chain: list of pipeline statuses from main's head backwards (None = no pipeline).
     messages: {place in the chain: commit message}."""
     shas = [str(i) * 40 for i in range(len(chain))]
@@ -109,10 +117,20 @@ def _walk(monkeypatch, chain, labels=None, messages=None):
 
         def getresponse(self):
             ref = requested[-1]
+            if ref.startswith("pipelines?"):
+                from urllib.parse import parse_qs
+
+                params = parse_qs(ref.split("?", 1)[1])
+                assert params["source"] == ["push"] and params["ref"] == ["main"]
+                sha = params["sha"][0]
+                push = {"ref": "main", "sha": sha, "source": "push", "status": chain[shas.index(sha)]}
+                return Response(json.dumps([push]).encode())
             i = 0 if ref == "main" else shas.index(ref)
             payload = {"id": shas[i], "parent_ids": shas[i + 1 : i + 2], "message": (messages or {}).get(i, "Merge")}
             if chain[i] is not None:
-                payload["last_pipeline"] = {"sha": shas[i], "ref": "main", "status": chain[i]}
+                payload["last_pipeline"] = {"sha": shas[i], "ref": "main", "source": "push", "status": chain[i]}
+            if i in (nightly_at or {}):
+                payload["last_pipeline"].update(source="schedule", status=nightly_at[i])
             return Response(json.dumps(payload).encode())
 
         def close(self):
@@ -209,7 +227,7 @@ def test_a_busy_gitlab_is_asked_again_and_never_read_as_green(monkeypatch, refus
     """After a repair many pipelines ask at once and GitLab refuses some (429), as on 2026-12-23."""
     waited, left = [], list(refusals)
     monkeypatch.setattr(check_main_pipeline.time, "sleep", waited.append)
-    answer = {"id": "a" * 40, "last_pipeline": {"sha": "a" * 40, "ref": "main", "status": "success"}}
+    answer = {"id": "a" * 40, "last_pipeline": {"sha": "a" * 40, "ref": "main", "source": "push", "status": "success"}}
 
     class Response(io.BytesIO):
         def __init__(self, body):
@@ -237,3 +255,33 @@ def test_a_busy_gitlab_is_asked_again_and_never_read_as_green(monkeypatch, refus
     monkeypatch.setattr(check_main_pipeline, "HTTPSConnection", Connection)
     assert check_main_pipeline.main() == code
     assert len(waited) == (0 if refusals == [404] else min(len(refusals), 3))
+
+
+@pytest.mark.parametrize(
+    "push, nightly, previous, message, expected",
+    [
+        ("failed", "success", "success", "Merge", 1),
+        ("failed", "running", "success", "Merge", 1),
+        ("running", "success", "failed", "Merge", 1),
+        ("success", "failed", "failed", "Merge", 0),
+        ("running", "success", "failed", REPAIR, 0),
+        ("failed", "success", "success", REPAIR, 1),
+        ("canceled", "success", "success", "Merge", 1),
+    ],
+)
+def test_gate_uses_the_push_even_when_the_nightly_finished_first(
+    monkeypatch, push, nightly, previous, message, expected
+):
+    assert _walk(monkeypatch, [push, previous], messages={0: message}, nightly_at={0: nightly})[0] == expected
+
+
+def test_nightly_does_not_revive_a_superseded_push(monkeypatch):
+    assert _walk(monkeypatch, ["running", "canceled", "failed"], nightly_at={1: "success"})[0] == 1
+    assert _walk(monkeypatch, ["running", "canceled", "success"], nightly_at={1: "success"})[0] == 0
+
+
+@pytest.mark.parametrize("runs", [[], [{"sha": "different", "ref": "main", "source": "push", "status": "success"}]])
+def test_missing_or_mismatched_push_cannot_turn_a_nightly_green(runs):
+    commit = {"id": "abc", "last_pipeline": {"source": "schedule", "status": "success"}}
+    with pytest.raises(check_main_pipeline.GateError):
+        check_main_pipeline.push_pipeline(commit, "main", lambda _: runs)

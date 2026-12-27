@@ -23,7 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from check_main_pipeline import IN_PROGRESS, MAX_COMMITS, REPAIR  # noqa: E402
+from check_main_pipeline import IN_PROGRESS, MAX_COMMITS, REPAIR, push_pipeline  # noqa: E402
 
 PROJECT = "projects/whistlebird%2Fworkflow-engine"
 QUEUED = "waiting_for_resource"
@@ -104,9 +104,8 @@ def thin_out(waiting: list[dict], still_waiting, why_keep, dry: bool) -> None:
 
 
 def stop_nightly_on_red(dry: bool) -> None:
-    """Cancel the nightly when the commit it runs on failed its own pipeline. Nothing in the nightly may block, so
-    it always passes, and main_green reads a commit's newest pipeline: a red main would count as green until the
-    next merge. main_green blocks on a cancelled pipeline, and its job token can't look up the earlier one."""
+    """Cancel the nightly when the commit it runs on failed its own pipeline. This saves runner time.
+    The gate and repair checks read the push independently of this best-effort cancellation."""
     nightly = glab("pipelines?ref=main&source=schedule&per_page=1")
     if not nightly or nightly[0]["status"] not in IN_PROGRESS:
         return
@@ -125,7 +124,7 @@ def repaired_at() -> str | None:
     ref = "main"
     for _ in range(MAX_COMMITS):
         commit = glab(f"repository/commits/{ref}")
-        last = commit.get("last_pipeline") or {}
+        last = push_pipeline(commit, "main", glab)
         status = last.get("status") if last.get("ref") == "main" and last.get("sha") == commit["id"] else None
         if status == "success":
             return glab(f"pipelines/{last['id']}")["finished_at"]

@@ -34,7 +34,11 @@ class GitLab:
             ref = path.rsplit("/", 1)[1]
             i = 0 if ref == "main" else int(ref.removeprefix("main~"))
             status, message = self.commits[i]
-            last = {"id": 900 + i, "sha": f"main~{i}", "ref": "main", "status": status} if status else None
+            last = (
+                {"id": 900 + i, "sha": f"main~{i}", "ref": "main", "source": "push", "status": status}
+                if status
+                else None
+            )
             return {
                 "id": f"main~{i}",
                 "message": message,
@@ -333,3 +337,34 @@ def test_every_path_main_checks_only_when_changed_is_known():
         for path in rule["changes"]["paths"]
     }
     assert paths == set(queue.CHECKED_ONLY_WHEN_CHANGED)
+
+
+@pytest.mark.parametrize(
+    "push, schedule, repaired",
+    [
+        ("failed", "success", False),
+        ("failed", "running", False),
+        ("success", "failed", True),
+    ],
+)
+def test_repair_check_reads_the_same_push_as_the_gate(monkeypatch, push, schedule, repaired):
+    def lookup(path):
+        if path == "repository/commits/main":
+            return {
+                "id": "abc",
+                "message": "Merge",
+                "last_pipeline": {
+                    "id": 50,
+                    "sha": "abc",
+                    "ref": "main",
+                    "source": "schedule",
+                    "status": schedule,
+                },
+            }
+        if path == "pipelines?ref=main&source=push&sha=abc&per_page=1":
+            return [{"id": 40, "sha": "abc", "ref": "main", "source": "push", "status": push}]
+        assert path == "pipelines/40"
+        return {"finished_at": AFTER}
+
+    monkeypatch.setattr(queue, "glab", lookup)
+    assert queue.repaired_at() == (AFTER if repaired else None)
