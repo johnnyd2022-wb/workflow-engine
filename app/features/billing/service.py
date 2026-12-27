@@ -208,6 +208,18 @@ def set_plan(
     return row
 
 
+def resume_after_suspension(db: Session, org_id: UUID) -> None:
+    """Restart overdue plans on the NZ reactivation day, in the status change transaction."""
+    with unscoped():
+        row = (
+            db.query(OrgBilling).filter(OrgBilling.org_id == org_id).populate_existing().with_for_update().one_or_none()
+        )
+    today = nz_today()
+    if row and row.next_invoice_on and row.next_invoice_on < today:
+        row.next_invoice_on = today
+        row.billing_day = today.day
+
+
 def locked_billing(db: Session, org_id: UUID) -> OrgBilling:
     """The customer's row, made if missing and held until the caller's transaction ends."""
     from sqlalchemy.dialects.postgresql import insert
