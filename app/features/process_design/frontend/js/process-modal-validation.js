@@ -9,6 +9,10 @@
     const rows = list.querySelectorAll(':scope > div[data-input-type="inventory"], :scope > div[data-input-type="previous_output"]');
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
+      if (row.dataset.linkProblem) {
+        row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return { valid: false, title: 'Check this input', message: row.dataset.linkProblem };
+      }
       const quantityInput = row.querySelector('.guided-input-quantity');
       const unitSelect = row.querySelector('.guided-input-unit');
       if (!quantityInput && !unitSelect) continue;

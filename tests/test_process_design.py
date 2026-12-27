@@ -550,6 +550,42 @@ def test_ac9_reorder_rejects_invalid_position_type(authed_client):
     assert resp.status_code == 400
 
 
+def test_a_step_cannot_be_moved_before_the_one_it_uses(authed_client):
+    pid = _create_process(authed_client)["id"]
+    base, blended = str(uuid4()), str(uuid4())
+    steps = {}
+    for number, name, made, used in ((1, "Mix", base, []), (2, "Blend", blended, [base]), (3, "Clean", None, [])):
+        body = {
+            "step_number": number,
+            "name": name,
+            "outputs": [{"id": made, "name": f"{name} output"}] if made else [],
+            "inputs": [{"name": "Used", "source_output_id": link} for link in used],
+        }
+        steps[name] = authed_client.post(f"/api/core/processes/{pid}/steps", json=body).get_json()["id"]
+
+    def move(**places):
+        return _reorder(authed_client, pid, [{"id": steps[name], "position": at} for name, at in places.items()])
+
+    def order():
+        found = authed_client.get(f"/api/core/processes/{pid}").get_json()["steps"]
+        return [step["name"] for step in sorted(found, key=lambda step: float(step["position"]))]
+
+    refused = move(Blend=1000, Mix=2000, Clean=3000)
+    assert refused.status_code == 400
+    assert refused.get_json()["errors"]["orders"] == (
+        "Blend uses Mix output, which Mix makes. Keep Blend after Mix, or change what Blend uses first."
+    )
+    assert order() == ["Mix", "Blend", "Clean"]
+    assert move(Clean=1000, Mix=2000, Blend=3000).status_code == 200
+
+    # An order that is already wrong can still be changed, and put right.
+    url = f"/api/core/processes/{pid}/steps/{steps['Mix']}"
+    assert authed_client.put(url, json={"position": 4000}).status_code == 200
+    assert move(Blend=1000, Clean=2000, Mix=3000).status_code == 200
+    assert move(Mix=1000, Blend=2000, Clean=3000).status_code == 200
+    assert order() == ["Mix", "Blend", "Clean"]
+
+
 def test_ac9_reorder_process_not_found_is_404(authed_client):
     resp = _reorder(authed_client, str(uuid4()), [{"id": str(uuid4()), "position": 1000}])
     assert resp.status_code == 404

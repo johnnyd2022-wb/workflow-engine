@@ -19,7 +19,7 @@ from app.core.db.models.execution_step import ExecutionStep
 from app.core.db.models.step import Step
 from app.core.db.models.user import UserRole
 from app.core.db.repositories.execution_repo import ExecutionRepository
-from app.core.db.repositories.process_repo import STALE_WRITE, STEP_TIMING_FIELDS, ProcessRepository
+from app.core.db.repositories.process_repo import STALE_WRITE, STEP_TIMING_FIELDS, ProcessRepository, StepOrderError
 from app.core.db.repositories.product_image_repo import ProductImageRepository
 from app.core.domain.expiry_ready_date_rules import assert_expiry_after_ready_duration
 from app.core.security.permissions import requires_auth, requires_role
@@ -981,6 +981,8 @@ def register_routes(bp):
                 return jsonify({"error": "Step not found"}), 404
 
             return jsonify({"message": "Reordered"}), 200
+        except StepOrderError as exc:
+            return InvalidInputError({"orders": str(exc)}).response()
         except Exception as e:
             try:
                 sess.rollback()

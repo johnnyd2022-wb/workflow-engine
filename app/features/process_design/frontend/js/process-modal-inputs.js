@@ -1,7 +1,7 @@
 (function() {
   'use strict';
 
-  const { keepSavedRow, selectSavedValue } = window.ProcessModalUtils;
+  const { keepSavedRow, readSavedRow, selectSavedValue } = window.ProcessModalUtils;
 
   function createInputActions({
     buildNewMaterialExecutionTypeField,
@@ -12,6 +12,7 @@
     getCreatedSteps,
     getEditingStepId,
     getGuidedInputListElement,
+    areStepsLoaded,
     inventoryCardMetadataHtml,
     inventoryCardSummary,
     inventoryExecutionHelperText,
@@ -34,6 +35,63 @@
         if (row.dataset.sourceOutputId && output.source_output_id) return row.dataset.sourceOutputId === output.source_output_id;
         return row.dataset.previousOutputDisplayName === previousOutputLabel(output);
       });
+    });
+  }
+
+  // Point the row at another output. Its own amount and unit stay as typed.
+  function relinkRow(row, output) {
+    row.dataset.sourceOutputId = output.source_output_id;
+    row.dataset.previousOutputDisplayName = previousOutputLabel(output);
+    if (output.inventory_type) row.dataset.expectedInventoryType = output.inventory_type;
+    else delete row.dataset.expectedInventoryType;
+    row.querySelector('.guided-input-name').value = output.name;
+    row.querySelector('.guided-input-name-display').textContent = output.name;
+    if (row.dataset.expanded !== 'true') toggleInputExpand(row.id);
+    window.renderPreviousOutputsList();
+  }
+
+  function linkProblemNotice(row, problem, message, outputs) {
+    const notice = document.createElement('div');
+    notice.className = 'guided-input-link-problem' + (problem.blocks ? ' guided-input-link-problem--blocks' : '');
+    const text = document.createElement('p');
+    text.textContent = message;
+    notice.appendChild(text);
+    if (outputs.length) {
+      const label = document.createElement('label');
+      label.textContent = 'Use instead';
+      const select = document.createElement('select');
+      select.className = 'form-select';
+      select.appendChild(new Option('Choose an output', ''));
+      outputs.forEach(function(output) { select.appendChild(new Option(previousOutputLabel(output), output.source_output_id)); });
+      select.onchange = function() {
+        const output = outputs.find(function(item) { return item.source_output_id === select.value; });
+        if (output) relinkRow(row, output);
+      };
+      label.appendChild(select);
+      notice.appendChild(label);
+    }
+    return notice;
+  }
+
+  // Say on each row that uses an earlier step's output when that link no longer holds.
+  function showLinkProblems(outputs) {
+    getAllGuidedInputElements().forEach(function(row) {
+      row.querySelectorAll('.guided-input-link-problem').forEach(function(notice) { notice.remove(); });
+      delete row.dataset.linkProblem;
+      if (row.dataset.inputType !== 'previous_output' || !areStepsLoaded()) return;
+      const name = row.querySelector('.guided-input-name');
+      const problem = window.ProcessModalPreviousOutputs.linkProblem(
+        { source_output_id: row.dataset.sourceOutputId, name: name && name.value.trim(), saved: readSavedRow(row) },
+        getCreatedSteps(),
+        getEditingStepId()
+      );
+      if (!problem) return;
+      const linkable = outputs.filter(function(output) { return output.source_output_id; });
+      const fixes = [problem.fix, linkable.length && 'pick what to use instead', 'remove this input'].filter(Boolean);
+      const fix = fixes.join(', ').replace(/, (?=[^,]*$)/, ' or ') + '.';
+      const message = problem.why + ' ' + (problem.blocks ? fix[0].toUpperCase() + fix.slice(1) : 'If not, ' + fix);
+      if (problem.blocks) row.dataset.linkProblem = message;
+      row.querySelector('.guided-input-content').before(linkProblemNotice(row, problem, message, linkable));
     });
   }
 
@@ -895,6 +953,7 @@
     container.innerHTML = '';
     const outputs = window.ProcessModalPreviousOutputs.getPreviousStepOutputs(getCreatedSteps(), getEditingStepId());
     const available = untakenPreviousOutputs(outputs);
+    showLinkProblems(available);
     if (available.length === 0) {
       const msg = document.createElement('p');
       msg.style.cssText = 'font-size: 13px; color: var(--text-secondary); margin: 0; padding: 8px 0;';

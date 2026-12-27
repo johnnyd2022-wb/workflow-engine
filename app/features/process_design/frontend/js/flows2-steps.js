@@ -767,12 +767,15 @@
             headers,
             body: JSON.stringify({ orders })
           });
-          if (!res.ok) throw new Error('Failed to reorder');
+          if (!res.ok) {
+            const refused = await res.json().catch(() => ({}));
+            throw Object.assign(new Error('Failed to reorder'), { reason: refused.errors && refused.errors.orders });
+          }
           
           showNotification('success', 'Steps Reordered', 'Step order has been saved successfully.');
         } catch (error) {
-          console.error('Failed to update step order:', error);
-          showNotification('error', 'Error', 'Failed to save step order. Please try again.');
+          if (!error.reason) console.error('Failed to update step order:', error);
+          showNotification('error', 'Order not changed', error.reason || 'Failed to save step order. Please try again.');
           // Reload steps to restore original order
           await loadProcessData();
         }
