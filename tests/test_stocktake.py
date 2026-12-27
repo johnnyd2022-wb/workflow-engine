@@ -912,6 +912,19 @@ def test_recount_refreshes_a_finished_stocktake(st):
         assert stale.status == "done"
 
 
+def _until_waiting(first, pending):
+    """Return once the pending request waits on our transaction, however slow the machine is."""
+    blocked = text("""
+        SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
+                       AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))
+    """)
+    deadline = monotonic() + 10
+    while not first.scalar(blocked):
+        assert not pending.done(), pending.result().status_code
+        assert monotonic() < deadline, "the request never waited"
+        sleep(0.02)
+
+
 @pytest.mark.parametrize("operation", ["resolve", "complete"])
 def test_concurrent_request_waits_for_the_uncommitted_edit(st, operation):
     db, org, client = st["db"], st["org"], st["client"]
@@ -929,16 +942,7 @@ def test_concurrent_request_waits_for_the_uncommitted_edit(st, operation):
             stocktake.record_count(first, line, "47")
             pending = pool.submit(client.post, f"{url}/complete")
 
-        # Observe a real waiter on our transaction, even on slow CI machines.
-        blocked = text("""
-            SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
-                           AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))
-        """)
-        deadline = monotonic() + 10
-        while not first.scalar(blocked):
-            assert not pending.done(), pending.result().status_code
-            assert monotonic() < deadline, "second request never waited for the edit"
-            sleep(0.02)
+        _until_waiting(first, pending)
         first.commit()
         response = pending.result(timeout=10)
     if operation == "resolve":
@@ -951,3 +955,31 @@ def test_concurrent_request_waits_for_the_uncommitted_edit(st, operation):
     else:
         assert response.status_code == 409
         assert "resolve or investigate" in response.get_json()["error"]
+
+
+@pytest.mark.parametrize("operation", ["count", "resolve", "complete"])
+def test_the_organisation_is_locked_before_the_count(st, operation):
+    """Closing an account or changing its sites holds the organisation. A request that waits for it while already
+    holding the count or the line could leave each waiting on the other."""
+    db, org, client = st["db"], st["org"], st["client"]
+    st["lot"]("VAT44", 50)
+    body = _count(client, _start(client), {(MAIN, "VAT44"): "50" if operation == "complete" else "47"})
+    line_id = _line(body, "VAT44")["id"]
+    url = f"/api/core/stocktakes/{body['id']}"
+    send = {
+        "count": lambda: client.put(f"{url}/lines/{line_id}", json={"counted": "48"}),
+        "resolve": lambda: client.post(
+            f"{url}/lines/{line_id}/resolve", json={"reasons": [{"reason": "unexplained_loss", "quantity": "3"}]}
+        ),
+        "complete": lambda: client.post(f"{url}/complete"),
+    }[operation]
+    with ThreadPoolExecutor(max_workers=1) as pool, unscoped(), Session(db.get_bind()) as first:
+        first.execute(text("SELECT id FROM organisations WHERE id=:id FOR NO KEY UPDATE"), {"id": org.id})
+        pending = pool.submit(send)
+        try:
+            _until_waiting(first, pending)
+            for table, row in (("stocktakes", body["id"]), ("stocktake_lines", line_id)):
+                first.execute(text(f"SELECT id FROM {table} WHERE id=:id FOR UPDATE NOWAIT"), {"id": row})
+        finally:
+            first.rollback()
+        assert pending.result(timeout=10).status_code == 200
