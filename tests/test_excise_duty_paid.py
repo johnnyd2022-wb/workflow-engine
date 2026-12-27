@@ -450,6 +450,24 @@ def test_a_cut_sale_that_grows_again_on_paid_bottles_clears_those_sold_in_betwee
     assert (charged(stock.draft(FEBRUARY)), free(stock.draft(FEBRUARY))) == (0, 0)
 
 
+def test_a_declared_sale_moved_onto_paid_bottles_of_another_batch_leaves_its_own_paid(stock):
+    """INV-900's 9 are declared as 6 of batch 1 and 3 of batch 2. INV-GONE's 14 come back to batch 1, and an edit then
+    takes all 8 INV-900 still needs from there: 2 of them INV-GONE's. The 3 it put back in batch 2 are paid: 1 as the
+    cut, and 2 in place of those. All 40 bottles pay once: 23 in December, 17 now."""
+    gone = stock.sell(14, day=date(2026, 12, 5), number="INV-GONE")  # batch 1 is empty
+    stock.edit(9)
+    stock.lodge(DECEMBER)
+    assert charged(stock.draft(DECEMBER)) == 23
+    stock.void(gone)
+    stock.edit(8)
+    assert (stock.batch(1).quantity, stock.batch(2).quantity) == (12, 20)
+    stock.sell(32)
+    january = stock.draft(JANUARY)
+    assert (charged(january), free(january)) == (17, 15)
+    stock.lodge(JANUARY)
+    assert (charged(stock.draft(FEBRUARY)), free(stock.draft(FEBRUARY))) == (0, 0)
+
+
 def test_goods_with_no_sale_on_record_owe_duty_until_someone_says_it_was_paid(stock):
     ret = stock.back(2, product_name=PRODUCT, unit="bottles")
     assert ret.allocation_id is None
@@ -488,23 +506,37 @@ def test_the_years_duty_leaves_paid_bottles_out(stock):
     assert Decimal(year["estimated_duty"]) == sum(map(Decimal, entries)) == Decimal("59.23") + Decimal("19.74")
 
 
-@pytest.mark.parametrize("seed", range(40))
-def test_every_bottle_pays_exactly_once_whatever_happens(stock, seed):
+def _claim_some(stock, rng, months, chance):
+    for month in months:
+        for record in [row["record"] for row in stock.draft(month)["returns"]]:
+            now = {row["record"]: row["duty"] for row in stock.draft(month)["returns"]}
+            if rng.random() < chance and now[record] == "paid":
+                stock.answer(record, True)
+
+
+def _random_history(stock, seed, plain=True, crowded=False):
     """Sales, edits, voids, returns and lodging in a random order; then everything left is sold and lodged. All 40
-    bottles have gone, so 40 were charged for, plus one more for each whose duty Customs gave back."""
+    bottles have gone, so 40 were charged for, plus one more for each whose duty Customs gave back.
+
+    ``plain``: no edit after a return, and claims only at the end. ``crowded``: batch 1 starts nearly empty and most
+    steps edit or void, so sales keep moving between the two batches."""
     rng = random.Random(seed)
     months = [DECEMBER, JANUARY, FEBRUARY, MARCH]
+    choices = ["sell", "sell", "edit", "return", "return", "void"]
     sales = []
+    if crowded:
+        choices = ["sell", "edit", "edit", "return", "void"]
+        sales.append(stock.sell(rng.randint(9, 14), day=date(2026, 12, 2)))
     for number, month in enumerate(months):
         for step in range(5):
             day = month.replace(day=3 + 5 * step)
-            what = rng.choice(["sell", "sell", "edit", "return", "return", "void"])
+            what = rng.choice(choices)
             if what == "sell":
                 sales.append(stock.sell(rng.randint(1, 5), day=day))
-            elif (
-                what == "edit" and not stock.db.query(sales_returns.SalesReturn).filter_by(org_id=stock.org.id).count()
-            ):
-                stock.edit(rng.randint(1, 9))
+            elif what == "edit":
+                sent_back = stock.db.query(sales_returns.SalesReturn).filter_by(org_id=stock.org.id).count()
+                if not (plain and sent_back):
+                    stock.edit(rng.randint(1, 12 if crowded else 9))
             elif what == "return":
                 sale = stock.sale(rng.choice(sales)) if sales else stock.sale()
                 left = sale and int(
@@ -516,14 +548,12 @@ def test_every_bottle_pays_exactly_once_whatever_happens(stock, seed):
                 stock.void(sales.pop(rng.randrange(len(sales))))
         if number < 3:
             stock.lodge(month)
+        if not plain:
+            _claim_some(stock, rng, months[:number], 0.15)
     left = sum(i.quantity for i in stock.db.query(InventoryItem).filter_by(org_id=stock.org.id))
     if left:
         stock.sell(int(left), day=date(2027, 4, 9))
-    for month in months[:3]:
-        for record in [row["record"] for row in stock.draft(month)["returns"]]:
-            now = {row["record"]: row["duty"] for row in stock.draft(month)["returns"]}
-            if rng.random() < 0.3 and now[record] == "paid":
-                stock.answer(record, True)
+    _claim_some(stock, rng, months[:3], 0.3)
     # A chain of sales and returns of the same bottles paid once, so it can be refunded once.
     refunded = sum(
         Decimal(row.get("duty_was_paid_on", row["quantity"]))
@@ -536,3 +566,14 @@ def test_every_bottle_pays_exactly_once_whatever_happens(stock, seed):
     total = sum(charged(stock.draft(m)) for m in (*months, date(2027, 4, 1)))
     after = charged(stock.draft(date(2027, 5, 1)))
     assert (total, after) == (40 + refunded, 0)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_every_bottle_pays_exactly_once_whatever_happens(stock, seed):
+    _random_history(stock, seed)
+
+
+@pytest.mark.parametrize("seed", [1282, 5002, 5034, 5036, 5069, 5086, 5091, 5108, 5183, 5210, 5236])
+def test_every_bottle_pays_once_when_a_sale_moves_between_batches(stock, seed):
+    """Histories the ledger, or a first attempt at this rule, once charged 1 to 5 bottles too many for."""
+    _random_history(stock, seed, plain=False, crowded=seed >= 5000)
