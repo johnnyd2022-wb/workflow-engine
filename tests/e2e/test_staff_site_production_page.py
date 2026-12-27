@@ -258,8 +258,9 @@ def test_changing_site_asks_and_never_starts_two(limited, gin, second, sales_pag
     expect(page.locator(".exec-picker-card")).to_contain_text("Second lot")
     expect(amount).not_to_have_value("3.5")
     expect(when).to_have_value("2026-01-02T03:04")
-    # Nothing entered since that would be lost: no need to ask.
+    # Only the date changed since, and it stays: no need to ask.
     page.wait_for_load_state("networkidle")
+    when.fill("2026-01-02T04:05")
     picker.select_option(label=limited["name"])
     expect(page.locator(".exec-picker-card")).not_to_contain_text("Second lot")
     expect(sheet).to_have_count(0)
