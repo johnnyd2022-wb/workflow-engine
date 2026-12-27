@@ -878,7 +878,8 @@ def get_excise_period():
         day = _parse_iso(raw_day, "period") if raw_day else None
         licence_id = _cca_param(query_text("cca", max_length=36))
         if day is None:
-            day = excise.previous_period(excise.period_for(date.today(), cfg["frequency"])[0], cfg["frequency"])[0]
+            # The last day of the latest finished period: its first may be in an entry lodged before a change of frequency.
+            day = excise.period_for(date.today(), cfg["frequency"])[0] - timedelta(days=1)
         current = excise.draft(db_session, _org_id(), day, cfg["frequency"], licence_id=licence_id)
     except InvalidInputError as exc:
         return exc.response()
@@ -931,9 +932,7 @@ def _cca_param(value):
 @api_bp.route("/api/compliant/nz-alcohol/excise/periods", methods=["GET"])
 @requires_auth
 def list_excise_periods():
-    """The current period and the last eleven, newest first, with lodged status."""
-    from app.features.compliant.models.excise import ExciseLodgement
-
+    """Recent entries and older tracked gaps, with links to other licences that have entries waiting."""
     excise, cfg = _excise_cfg()
     try:
         licence_id = _cca_param(query_text("cca", max_length=36))
@@ -941,21 +940,9 @@ def list_excise_periods():
         return exc.response()
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
-    if licence_id is None and excise.per_cca(db_session, _org_id()):
-        current = excise.period_for(date.today(), cfg["frequency"])
-        first = excise.cca_licences(db_session, _org_id(), current[0], current[1])
-        licence_id = first[0].id if first else None
-    lodged = {
-        r.period_start: r
-        for r in db_session.query(ExciseLodgement).filter(
-            ExciseLodgement.org_id == _org_id(), ExciseLodgement.licence_id.is_not_distinct_from(licence_id)
-        )
-    }
-    start = excise.period_for(date.today(), cfg["frequency"])[0]
+    periods, choices, licence_id = excise.period_picker(db_session, _org_id(), cfg, licence_id, date.today())
     rows = []
-    for _ in range(12):
-        s0, e0 = excise.period_for(start, cfg["frequency"])
-        rec = lodged.get(s0)
+    for s0, e0, rec in periods:
         rows.append(
             {
                 "period_start": s0.isoformat(),
@@ -970,8 +957,15 @@ def list_excise_periods():
                 "total": ((rec.snapshot or {}).get("entry") or {}).get("total") if rec else None,
             }
         )
-        start = excise.previous_period(s0, cfg["frequency"])[0]
-    return jsonify({"settings": cfg, "periods": rows, "total_count": len(rows)}), 200
+    return jsonify(
+        {
+            "settings": cfg,
+            "periods": rows,
+            "total_count": len(rows),
+            "ccas": choices,
+            "cca": str(licence_id) if licence_id else None,
+        }
+    ), 200
 
 
 @api_bp.route("/api/compliant/nz-alcohol/excise/position", methods=["GET"])
@@ -1014,6 +1008,8 @@ def lodge_excise_period():
         start = data.period_start
         lodged_on = data.lodged_on or date.today()
         licence_id = data.cca
+        if data.period_end is None:  # a page opened before it sent the last day it shows
+            raise ValueError(excise.ENTRY_CHANGED)
         record = excise.lodge(
             db_session,
             _org_id(),
@@ -1023,6 +1019,7 @@ def lodge_excise_period():
             data.entry_reference,
             g.current_user.id,
             licence_id=licence_id,
+            period_end=data.period_end,
         )
         db_session.commit()
     except InvalidInputError as exc:

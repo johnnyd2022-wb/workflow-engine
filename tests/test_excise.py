@@ -263,7 +263,8 @@ def test_nil_return_and_reminder(world):
     assert excise.reminder(db, org.id, profile, today=date(2026, 9, 22))["overdue"] is True
 
     lodged = client.post(
-        "/api/compliant/nz-alcohol/excise/lodge", json={"period_start": "2026-08-01", "lodged_on": "2026-09-06"}
+        "/api/compliant/nz-alcohol/excise/lodge",
+        json={"period_start": "2026-08-01", "period_end": "2026-08-31", "lodged_on": "2026-09-06"},
     )
     assert lodged.status_code == 201, lodged.get_json()
     assert lodged.get_json()["draft"]["nil_return"] is True

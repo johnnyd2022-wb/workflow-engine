@@ -170,11 +170,18 @@ def test_the_reminder_and_api_name_the_licence(two_ccas):
     assert got["cca"]["number"] == "CCA-2" and _references(got) == ["INV-BOND"]
     assert client.get("/api/compliant/nz-alcohol/excise?period=2026-08-01&cca=nope").status_code == 400
     # Lodging needs the licence; the API records it.
-    refused = client.post("/api/compliant/nz-alcohol/excise/lodge", json={"period_start": "2026-08-01"})
+    refused = client.post(
+        "/api/compliant/nz-alcohol/excise/lodge", json={"period_start": "2026-08-01", "period_end": "2026-08-31"}
+    )
     assert refused.status_code == 400
     made = client.post(
         "/api/compliant/nz-alcohol/excise/lodge",
-        json={"period_start": "2026-08-01", "lodged_on": "2026-09-05", "cca": str(oss.id)},
+        json={
+            "period_start": "2026-08-01",
+            "period_end": "2026-08-31",
+            "lodged_on": "2026-09-05",
+            "cca": str(oss.id),
+        },
     )
     assert made.status_code == 201, made.get_json()
     assert made.get_json()["draft"]["status"] == "lodged" and made.get_json()["draft"]["cca"]["number"] == "CCA-2"
