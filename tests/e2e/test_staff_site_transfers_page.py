@@ -65,7 +65,7 @@ def test_they_send_from_their_site_and_receive_at_it(limited, coming, sales_page
     page.locator(ROWS).first.click()
     page.locator(".inv-drawer").get_by_role("button", name="Move…").click()
     dialog = page.locator("[data-move-dialog]")
-    # Another site by name, without the places inside it, and no move within their own.
+    # Another site by name, without the places inside it. Their own has no other place to put it.
     expect(dialog.locator("#mv-to option")).to_have_text(["Choose where…", main])
     dialog.locator("#mv-to").select_option(label=main)
     dialog.locator("#mv-quantity").fill("2")

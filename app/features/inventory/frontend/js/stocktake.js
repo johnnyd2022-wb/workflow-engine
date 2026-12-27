@@ -75,6 +75,8 @@
     var canManage = root.dataset.canManage === '1';
     // Limited to some sites: no reconciliation, as it compares with what the whole business has declared.
     var limited = root.dataset.limited === '1';
+    // They move stock inside one site, so a rep, an event or another store isn't what these mean for them.
+    var reasonText = limited ? Object.assign({}, REASONS, { found_elsewhere: 'Found elsewhere at this site', returned: 'Came back from elsewhere at this site' }) : REASONS;
     var current = null;
     var counting = null;
     var openCounts = [];
@@ -336,7 +338,7 @@
       if (line.resolutions.length) {
         var ul = el('ul', { className: 'st-done-list' });
         line.resolutions.forEach(function (r) {
-          var bits = [r.quantity + ' ' + line.unit + ': ' + (REASONS[r.reason] || r.reason)];
+          var bits = [r.quantity + ' ' + line.unit + ': ' + (reasonText[r.reason] || r.reason)];
           if (r.place) bits.push(r.place);
           if (r.dutiable) bits.push('dutiable removal');
           if (r.raise_with_customs) bits.push(r.reason === 'broken' ? 'claim remission' : 'raise with ' + (labels.authority || 'the regulator'));
@@ -349,10 +351,17 @@
       return box;
     }
 
+    // Someone limited to some sites is offered the places this line's stock can move to (line.place_ids).
+    function placesFor(line) {
+      return current.places.filter(function (p) {
+        return line.place_ids ? line.place_ids.indexOf(p.id) !== -1 : p.id !== line.place_id;
+      });
+    }
+
     function reasonOrder(line) {
       var short = line.variance.charAt(0) === '-';
       var list = (short ? SHORT : OVER).slice();
-      var hasPlaces = current.places.length > 0;
+      var hasPlaces = placesFor(line).length > 0;
       if (!hasPlaces) list = list.filter(function (r) { return !NEEDS_PLACE[r]; });
       if (!short && !hasPlaces) list.unshift(list.splice(list.indexOf('under_recorded'), 1)[0]);
       return list;
@@ -367,10 +376,9 @@
       wrap.append(partsBox);
       var order = reasonOrder(line);
       function addPart(qty) {
-        var reason = el('select', { 'aria-label': 'Reason' }, order.map(function (r) { return el('option', { value: r, text: REASONS[r] }); }));
+        var reason = el('select', { 'aria-label': 'Reason' }, order.map(function (r) { return el('option', { value: r, text: reasonText[r] }); }));
         var quantity = el('input', { type: 'number', min: '0', step: line.whole_units ? '1' : 'any', value: qty || '', 'aria-label': 'Quantity' });
-        var place = el('select', { 'aria-label': 'Place' }, [el('option', { value: '', text: 'Where?' })].concat(current.places
-          .filter(function (p) { return p.id !== line.place_id; })
+        var place = el('select', { 'aria-label': 'Place' }, [el('option', { value: '', text: 'Where?' })].concat(placesFor(line)
           .map(function (p) { return el('option', { value: p.id, text: p.picker_label }); })));
         var when = el('input', { type: 'date', 'aria-label': 'Date it happened', max: window.localIsoDate() });
         var note = el('input', { type: 'text', maxlength: '500', placeholder: 'Note', 'aria-label': 'Note' });

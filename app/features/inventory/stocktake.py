@@ -80,7 +80,6 @@ from app.core.db.repositories.wastage_repo import WastageRepository
 from app.core.db.site_guard import SiteScopeError
 from app.core.db.site_operations import resolve_site
 from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
-from app.core.security import staff_site_roles
 from app.core.security.permissions import requires_auth
 from app.core.security.staff_site_scope import selected_scope
 from app.core.services.product_identity import output_labels
@@ -90,8 +89,8 @@ from app.core.utils.unit_conversion import is_count_unit, normalize_unit, whole_
 from app.features.compliant.platform import stock_measures
 from app.features.compliant.platform.licensed_areas import licensed_map, register_decides, same_licence
 from app.features.inventory.inventory_payloads import OptionalId, PositiveQuantity, Quantity
-from app.features.inventory.site_counting import check_reasons, locked_own_count, own_count
-from app.features.inventory.site_recording import chosen_site, current_scope
+from app.features.inventory.site_counting import check_reasons, locked_own_count, own_count, with_own_places
+from app.features.inventory.site_recording import chosen_site, every_site_still
 from app.features.inventory.stock_locations import MAIN_PLACE, place_labels
 from app.utils.request_validation import InvalidInputError, JsonInput, read_json
 
@@ -1164,10 +1163,7 @@ def _settings() -> dict:
 @stocktake_bp.before_request
 def _guard_all_sites_writes():
     """Selected-site writes lock in chosen_site or locked_own_count. Guard the unrestricted path too."""
-    if request.method in ("GET", "HEAD", "OPTIONS") or not staff_site_roles.SELECTED_SITE_ROLES_ACTIVE:
-        return None
-    scope = getattr(g, "staff_site_scope", None)
-    if scope is not None and scope.mode == "all" and current_scope(db_session, scope) != scope:
+    if request.method not in ("GET", "HEAD", "OPTIONS") and not every_site_still(db_session):
         db_session.rollback()
         return jsonify({"error": "Your site access changed. Reload the page and try again."}), 403
     return None
@@ -1191,10 +1187,9 @@ def _only_sites():
 
 
 def _body(st: Stocktake) -> dict:
-    """A count as this person sees it. Someone limited to some sites can't move stock between places, so they are
-    offered none."""
+    """A count as this person sees it. Someone limited to some sites is offered only places they can move stock to."""
     body = serialise(db_session, st)
-    return body if selected_scope() is None else {**body, "places": []}
+    return body if selected_scope() is None else with_own_places(db_session, st, body)
 
 
 @stocktake_bp.errorhandler(SiteScopeError)
@@ -1365,7 +1360,7 @@ def resolve_stocktake_line(stocktake_id: str, line_id: str):
         return exc.response()
     try:
         if selected_scope() is not None:
-            check_reasons(data.reasons)
+            check_reasons(db_session, line, data.reasons)
         records = resolve_line(
             db_session,
             _org(),

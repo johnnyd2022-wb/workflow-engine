@@ -116,6 +116,7 @@ def test_endpoint_registry_covers_live_methods_and_new_routes_deny(flask_app):
         ("stocktake.list_stocktakes", "GET"),
         ("stocktake.resolve_stocktake_line", "POST"),
         ("stocktake.stocktake_page", "GET"),
+        ("stock_locations.move_stock", "POST"),
     }
     assert coverage_for("core.new_export", "GET") == "unclassified"
     assert coverage_for("core.get_inventory", "HEAD") == coverage_for("core.get_inventory", "GET")

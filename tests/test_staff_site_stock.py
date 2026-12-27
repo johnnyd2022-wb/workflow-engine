@@ -264,6 +264,7 @@ def test_with_the_gate_off_even_a_role_set_in_the_database_opens_nothing(two_sit
                 "stocktake.list_stocktakes": "/api/core/stocktakes",
                 "stocktake.resolve_stocktake_line": f"/api/core/stocktakes/{uuid4()}/lines/{uuid4()}/resolve",
                 "stocktake.stocktake_page": "/core/stocktake",
+                "stock_locations.move_stock": f"/api/core/inventory/{uuid4()}/move",
             }[path[0]]
             assert staff.open(url, method=path[1], json={}).status_code == 403, url
 

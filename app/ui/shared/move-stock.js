@@ -52,6 +52,14 @@
     });
   }
 
+  // Inside the licensed area or not, as the server says (the compliance register when there is one).
+  function licensed(siteId, locationId) {
+    var site = ((options.choices && options.choices.sites) || []).filter(function (s) { return s.id === siteId; })[0];
+    if (!locationId) return site ? site.main_area_licensed !== false : true;
+    var area = site ? site.areas.filter(function (a) { return a.id === locationId; })[0] : null;
+    return area ? !!area.inside_licensed_area : true;
+  }
+
   /** Where this line could go: other areas at its own site, then other sites (and their areas). */
   function destinations(line) {
     var sites = (options.choices && options.choices.on ? options.choices.sites : []);
@@ -67,8 +75,10 @@
     var local = [];
     if (line.location_id) local.push({ site: line.site_id, location: '', label: 'At ' + (here ? here.name : 'the site') + ' itself' });
     areas.forEach(function (a) { if (a.id !== line.location_id) local.push({ site: line.site_id, location: a.id, label: a.name }); });
-    // Moving within a site isn't open to them yet.
-    if (local.length && !options.limited_to_sites) groups.push({ label: here ? 'Elsewhere at ' + here.name : 'Elsewhere here', items: local });
+    // Crossing the licensed area's boundary is for people who work at every site. The server decides; this only
+    // leaves out what it would refuse.
+    if (options.limited_to_sites) local = local.filter(function (d) { return licensed(d.site, d.location) === licensed(line.site_id, line.location_id); });
+    if (local.length) groups.push({ label: here ? 'Elsewhere at ' + here.name : 'Elsewhere here', items: local });
     sites.forEach(function (s) {
       if (s.id === line.site_id) return;
       var items = [{ site: s.id, location: '', label: s.name }];
@@ -143,7 +153,7 @@
       var have = el('p', { className: 'mv-hint', text: fmt(line.quantity) + ' ' + (line.unit || '') + ' here' + (line.where ? ', at ' + line.where : '') + '.' });
       form.append(title, have);
       if (!groups.length) {
-        form.append(el('p', { text: 'There is nowhere else to move it yet: add a stock area or another site in Settings, Sites.' }),
+        form.append(el('p', { text: options.limited_to_sites ? 'There is nowhere else you can move it yet.' : 'There is nowhere else to move it yet: add a stock area or another site in Settings, Sites.' }),
           el('div', { className: 'mv-actions' }, [el('button', { type: 'button', className: 'workspace-button', 'data-mv-cancel': '', text: 'Close' })]));
         form.querySelector('[data-mv-cancel]').addEventListener('click', function () { dialog.close(); });
         return;
@@ -182,13 +192,6 @@
       function chosen() {
         var parts = (to.value || '|').split('|');
         return { site: parts[0], location: parts[1] || null };
-      }
-      // Inside the licensed area or not, as the server says (the compliance register when there is one).
-      function licensed(siteId, locationId) {
-        var site = ((options.choices && options.choices.sites) || []).filter(function (s) { return s.id === siteId; })[0];
-        if (!locationId) return site ? site.main_area_licensed !== false : true;
-        var area = site ? site.areas.filter(function (a) { return a.id === locationId; })[0] : null;
-        return area ? !!area.inside_licensed_area : true;
       }
       function boundary() { var c = chosen(); return !!c.site && licensed(line.site_id, line.location_id) !== licensed(c.site, c.location); }
       // Another site, or across the licensed-area boundary: a recorded dispatch and receipt.

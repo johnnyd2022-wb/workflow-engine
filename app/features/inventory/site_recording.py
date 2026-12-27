@@ -9,10 +9,13 @@ from __future__ import annotations
 
 from uuid import UUID
 
+from flask import g
+
 from app.core.db.models.inventory_item import InventoryItem, InventoryType
 from app.core.db.models.organisation import Organisation
 from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.core.db.site_operations import resolve_site
+from app.core.security import staff_site_roles
 from app.core.security.staff_site_scope import StaffSiteScope, load_staff_site_scope
 
 # What a delivery is. Everything else a full receipt takes reaches past the person's own sites: a barcode is one lot
@@ -38,6 +41,15 @@ def current_scope(session, scope: StaffSiteScope) -> StaffSiteScope:
     """The person's sites now, held steady: role and site grants change under a lock this one waits for."""
     session.query(Organisation.id).filter(Organisation.id == scope.org_id).with_for_update(read=True).one()
     return load_staff_site_scope(session, scope.org_id, scope.user_id)
+
+
+def every_site_still(session) -> bool:
+    """False when someone who worked at every site as this request began no longer does. For a write that
+    isn't limited to some sites; the organisation is left locked, as in ``current_scope``."""
+    scope = getattr(g, "staff_site_scope", None)
+    if not staff_site_roles.SELECTED_SITE_ROLES_ACTIVE or scope is None or scope.mode != "all":
+        return True
+    return current_scope(session, scope) == scope
 
 
 def chosen_site(session, scope: StaffSiteScope, site_id: UUID | None) -> UUID:

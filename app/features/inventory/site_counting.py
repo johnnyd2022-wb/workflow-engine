@@ -7,15 +7,15 @@ one that doesn't exist.
 
 from __future__ import annotations
 
+from datetime import date
 from uuid import UUID
 
+from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.stocktake import Stocktake
 from app.core.db.site_operations import resolve_site
 from app.core.security.staff_site_scope import StaffSiteScope
+from app.features.inventory.site_places import check_place, same_side
 from app.features.inventory.site_recording import current_scope
-
-# These two move stock between places, which can take it out of a licensed area.
-_MOVES = frozenset({"found_elsewhere", "returned"})
 
 
 def own_count(session, scope: StaffSiteScope, stocktake_id: UUID) -> Stocktake | None:
@@ -34,7 +34,28 @@ def locked_own_count(session, scope: StaffSiteScope, stocktake_id: UUID) -> Stoc
     return count
 
 
-def check_reasons(reasons) -> None:
-    """Refuse a reason that names a place: whether the place exists, and where, isn't theirs to learn."""
-    if any(part.reason in _MOVES or part.location_id for part in reasons):
-        raise ValueError("Your role can't record stock moving between places. Ask someone who works at every site.")
+def check_reasons(session, line, reasons) -> None:
+    """Refuse a place that isn't at the counted lot's site, or is across the licensed area's boundary from it."""
+    item = session.get(InventoryItem, line.inventory_item_id)
+    for part in reasons:
+        if part.location_id:
+            check_place(session, item, part.location_id, part.occurred_on or date.today())
+
+
+def with_own_places(session, count: Stocktake, body: dict) -> dict:
+    """``body`` with, on each line, the places its stock could be found in or come back from: those ``check_reasons``
+    allows today."""
+    allowed: dict = {}
+    for line in body["lines"]:
+        here = line["place_id"]
+        if here not in allowed:
+            allowed[here] = [
+                place["id"]
+                for place in body["places"]
+                if place["id"] != here
+                and same_side(
+                    session, count.org_id, count.site_id, UUID(here) if here else None, UUID(place["id"]), date.today()
+                )
+            ]
+        line["place_ids"] = allowed[here]
+    return body
