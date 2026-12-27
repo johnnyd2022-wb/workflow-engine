@@ -2040,25 +2040,19 @@ def redated_since(
 def _carries(session: Session, org_id: UUID, licence_id: UUID | None, paid) -> tuple[list, list, list]:
     """``(owed, credits, left out)`` for this licence's next entry: its own, and what entries lodged before a switch
     left that falls to it. Those say whose they were (``ledger``), so that is where they count as declared."""
-    late = paid.late(licence_id)
+    late, before = paid.late(licence_id), paid.before_switch(licence_id)
     owed, credits, left_out = paid.owed(licence_id), list(late.credits), list(late.left_out)
-    for ledger in paid.before_switch(licence_id):
+    items = {as_uuid(row.get("item_id")) for ledger in before for row in paid.late(ledger).credits} - {None}
+    lots = {}
+    if items:
+        found = session.query(InventoryItem).filter(InventoryItem.org_id == org_id, InventoryItem.id.in_(items))
+        lots = {item.id: item for item in found}
+    for ledger in before:
         late, mark = paid.late(ledger), {"ledger": str(ledger) if ledger else None}
         # Back at one site, its next entry takes everything. With several, each licence takes its own.
         mine = (lambda *_: True) if licence_id is None else (lambda *of: paid.carrier(*of) == licence_id)
         owed = owed + [({**row, **mark}, r) for row, r in paid.owed(ledger) if mine(r.item, r)]
         left_out += [(r, why, period) for r, why, period in late.left_out if mine(r.item, r)]
-        items = {as_uuid(row.get("item_id")) for row in late.credits} - {None}
-        lots = (
-            {
-                i.id: i
-                for i in session.query(InventoryItem).filter(
-                    InventoryItem.org_id == org_id, InventoryItem.id.in_(items)
-                )
-            }
-            if items
-            else {}
-        )
         for row in late.credits:
             lot = lots.get(as_uuid(row.get("item_id")))
             back = late.back.get(row.get("record"))
