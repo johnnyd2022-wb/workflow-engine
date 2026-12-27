@@ -851,6 +851,8 @@ class InventoryRepository:
                 )
                 .exists()
             )
+            # Read as it is once locked: this session may already hold it with an older quantity.
+            self.db.flush()
             existing = (
                 # nosemgrep: name-as-identifier-filter -- name is one of 15 equal lot-identity columns and a recorded StockTransfer must link the two rows
                 self.db.query(InventoryItem)
@@ -877,6 +879,7 @@ class InventoryRepository:
                     InventoryItem.id != item.id,
                 )
                 .with_for_update()
+                .populate_existing()
                 .order_by(InventoryItem.id)
                 .first()
             )

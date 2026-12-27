@@ -445,6 +445,20 @@ def _lock_line(session, org_id: UUID, line: StocktakeLine) -> tuple[Stocktake, S
     return count, current
 
 
+def _lock_stock(session, org_id: UUID, lot_ids: set[UUID]) -> None:
+    """Hold these lots and read them as they are now: a sale may have changed one since it was loaded. Always in the
+    same order, so two corrections of linked lots take turns."""
+    session.flush()
+    (
+        session.query(InventoryItem)
+        .filter(InventoryItem.org_id == org_id, InventoryItem.id.in_(lot_ids))
+        .order_by(InventoryItem.id)
+        .with_for_update()
+        .populate_existing()
+        .all()
+    )
+
+
 def record_count(session, line: StocktakeLine, counted, settings: dict | None = None) -> None:
     """Record a count against what the system holds right now.
 
@@ -577,10 +591,19 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
     cleaned = _parse_parts(line, parts, variance)
     known = _locations(session, org_id)
     item = session.get(InventoryItem, line.inventory_item_id)
+    # Acquire any new system places before stock locks and in the same order in every request.
+    writeoff_reasons = {reason for reason, *_ in cleaned if reason in SYSTEM_PLACES}
+    writeoff_places = {
+        reason: _system_place(session, org_id, item.site_id, *SYSTEM_PLACES[reason])
+        for reason in sorted(writeoff_reasons)
+    }
     siblings: dict = {}
     return_places = {loc_id for reason, _, _, loc_id, _ in cleaned if reason == "returned" and loc_id is not None}
-    if return_places:
+    linked = set()
+    if any(reason in ("found_elsewhere", "returned") for reason, *_ in cleaned):
         linked = linked_stock_lots(session, org_id, item.id)
+    _lock_stock(session, org_id, {item.id, *linked})
+    if return_places:
         lots = (
             session.query(InventoryItem)
             .filter(
@@ -594,12 +617,6 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
         )
         for lot in lots:
             siblings.setdefault(lot.location_id, []).append(lot)
-    # Acquire any new system places before stock locks and in the same order in every request.
-    writeoff_reasons = {reason for reason, *_ in cleaned if reason in SYSTEM_PLACES}
-    writeoff_places = {
-        reason: _system_place(session, org_id, item.site_id, *SYSTEM_PLACES[reason])
-        for reason in sorted(writeoff_reasons)
-    }
     counted_on = count.counted_on
     by_register = bool(writeoff_reasons) and register_decides(session, org_id)
     repo = InventoryRepository(session)
@@ -659,6 +676,8 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
             res.dutiable = transfer.direction == "out"
             res.raise_with_customs = reason == "unexplained_loss"
         elif reason == "broken":
+            if _d(item.quantity) < qty:
+                raise ValueError(f"Only {_s(item.quantity)} {item.unit} of {item.name} left. Count it again first")
             wastage = WastageRepository(session).create_wastage_record(
                 org_id=org_id,
                 inventory_item_id=item.id,
