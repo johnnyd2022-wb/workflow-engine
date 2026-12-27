@@ -193,6 +193,8 @@ def test_the_role_does_nothing_else_whatever_it_grants(two_sites, db, flask_app,
         ("get", "/api/core/inventory/untracked-items"),
         ("get", "/api/core/inventory/expired-materials"),
         ("get", "/api/core/changes"),
+        ("put", "/api/core/stocktake-settings"),
+        ("get", f"/api/core/stocktakes/{uuid4()}/reconciliation"),
     ):
         response = getattr(staff, method)(path)
         assert response.status_code == 403 and response.get_json()["code"] == "site_scope_not_available", path
@@ -253,6 +255,14 @@ def test_with_the_gate_off_even_a_role_set_in_the_database_opens_nothing(two_sit
                 "site_transfers.page": "/core/site-transfers",
                 "site_transfers.receive": f"/api/core/site-transfers/{uuid4()}/receipts",
                 "sites.site_choices": "/api/core/sites/choices",
+                "stocktake.complete_stocktake": f"/api/core/stocktakes/{uuid4()}/complete",
+                "stocktake.count_stocktake_line": f"/api/core/stocktakes/{uuid4()}/lines/{uuid4()}",
+                "stocktake.create_stocktake": "/api/core/stocktakes",
+                "stocktake.get_stock_position": "/api/core/stock-position",
+                "stocktake.get_stocktake": f"/api/core/stocktakes/{uuid4()}",
+                "stocktake.list_stocktakes": "/api/core/stocktakes",
+                "stocktake.resolve_stocktake_line": f"/api/core/stocktakes/{uuid4()}/lines/{uuid4()}/resolve",
+                "stocktake.stocktake_page": "/core/stocktake",
             }[path[0]]
             assert staff.open(url, method=path[1], json={}).status_code == 403, url
 

@@ -73,6 +73,8 @@
     var $ = function (sel) { return root.querySelector(sel); };
     var canAdjust = root.dataset.canAdjust === '1';
     var canManage = root.dataset.canManage === '1';
+    // Limited to some sites: no reconciliation, as it compares with what the whole business has declared.
+    var limited = root.dataset.limited === '1';
     var current = null;
     var counting = null;
     var openCounts = [];
@@ -92,7 +94,7 @@
       var visit = $('[data-st-start="customs_visit"]');
       visit.textContent = labels.authority ? labels.authority + ' is here' : 'Inspector is here';
       $('[data-st-position-hint]').textContent = 'Finished goods and work in progress by place and batch' +
-        (labels.measure_long ? ', with ' + labels.measure_long + '. The download adds your ' + labels.declared_long + '.' : '.');
+        (labels.measure_long ? ', with ' + labels.measure_long + '.' + (limited ? '' : ' The download adds your ' + labels.declared_long + '.') : '.');
     }
 
     function say(text, ok) {
@@ -106,7 +108,7 @@
     function showHome(show) {
       root.querySelectorAll('[data-st-home]').forEach(function (n) { n.hidden = !show; });
       $('[data-st-count-view]').hidden = show;
-      $('[data-st-recon-view]').hidden = show;
+      $('[data-st-recon-view]').hidden = show || limited;
     }
 
     // " at Bond store", or nothing when there is only one place to be.
@@ -435,6 +437,7 @@
     });
 
     async function loadRecon() {
+      if (limited) return;
       var rec = await api('GET', '/api/core/stocktakes/' + current.id + '/reconciliation');
       var perSite = Boolean(rec.site_id);
       $('[data-st-recon-sent]').hidden = !perSite;

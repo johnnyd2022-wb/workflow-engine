@@ -87,7 +87,7 @@ before the site and lot locks, so a role change and a write take turns (`tests/t
 | `core.adjust_inventory_item_quantity` | The quantity of a lot whose stored site is theirs. Any other lot is the 404 an unknown one gets. |
 
 Editing the rest of a lot, deleting, moving, holding, CSV and barcode scanning, disposals and FIFO consumption stay
-blocked. Stocktakes and moves within one site are still to do.
+blocked. Moves within one site are still to do.
 
 ## Fourth step built: moving stock between sites
 
@@ -134,9 +134,28 @@ as that comes from tracing across the business; the lot's own expiry date is sti
 The batches list and page, corrections to a recorded step, untracked stock, wastage, planning and workflow editing
 stay blocked.
 
+## Sixth step built: stocktakes
+
+`inventory.view` reads and `inventory.adjust` counts, at their own sites (`app/features/inventory/site_counting.py`).
+A count is of one site and never changes site, so its stored site answers for the count, its lines and its
+differences. A count of another site, or of the whole business from before sites were on, gets the answer an unknown
+id gets, even for a line that names a lot of theirs (`tests/test_staff_site_stocktakes.py`). Every write reads the
+person's sites again under the organisation's SHARE lock.
+
+| Endpoint | What it does |
+| --- | --- |
+| `stocktake.stocktake_page`, `stocktake.list_stocktakes` | Counts, due dates and open differences of their sites. A site with no clock of its own shows no date, never the business's. |
+| `stocktake.create_stocktake` | A count of one of their sites. A site left out means their only site, never the business's default. |
+| `stocktake.get_stocktake`, `stocktake.count_stocktake_line`, `stocktake.complete_stocktake` | One of those counts. |
+| `stocktake.resolve_stocktake_line` | Any reason that moves nothing. "Found elsewhere" and "came back" move stock between places, so they wait for moves within a site; any place sent is refused, whether or not it exists. |
+| `stocktake.get_stock_position` | Lots at their sites, on screen or as a file, without the workflow that made them or what the business has declared. |
+
+The reconciliation stays blocked, as it compares a count with what was declared for a licence, which can cover other
+sites. So does the schedule's setting.
+
 ## Next activation audit
 
-The Inventory list, adding a delivery, correcting a count, moving stock between sites and recording production are done as above. All of the following remain blocked for selected staff until their reviewed integration.
+The Inventory list, adding a delivery, correcting a count, moving stock between sites, recording production and stocktakes are done as above. All of the following remain blocked for selected staff until their reviewed integration.
 Every server mutation must authorize trusted persisted subjects, rather than client tags.
 An explicit selected/default site may narrow scope, never broaden it; an ungranted default
 or unknown/null historical site fails closed. Customer ownership and staff sites intersect.
@@ -149,7 +168,7 @@ or unknown/null historical site fails closed. Customer ownership and staff sites
 | Locations and legacy moves | `stock_locations.py`: site grants checked against persisted location and every source/destination lot, preserving existing physical/owner guards. |
 | Moves within a site | `stock_locations.move_stock`: a move between areas of one site can take stock out of the licensed area. Still blocked, `site_transfers.dispatch` refuses a transfer that starts and ends at one site, and the Move form leaves those choices out. |
 | Lineage | Workflow traces and reconciliation: authorize parent execution before file bytes, children, embedded JSON or historic graph traversal. Filtering only the current lot site is insufficient. |
-| Stocktakes and wastage | `stocktake.py`, wastage routes: scope every counted/resolved/debited lot before writes. Existing org-wide stocktake headers cannot be presumed single-site; unproved headers remain blocked. |
+| Wastage and stocktake reconciliation | Wastage routes: scope every debited lot before writes. The reconciliation: declared figures belong to a licence, not a site. |
 | Planning | `features/planning`: batches/board/start plus material snapshots and dependent executions. Current demand headers are org-wide; narrowing batch rows alone does not secure their aggregates or cancellations. |
 | Dashboard, activity and feeds | dashboard/activity routes and `changes_feed.py`: raw SQL, cursors, ETags, counts and JSON payloads require scoped sources. Deleted/legacy events lacking trusted site proof cannot be guessed to the default site. |
 | CRM/sales valuation and reconciliation | Sales imports, manual consumption, value/cost reports and matches require granted shipping stock and the ownership guard; global totals can leak inaccessible lots. |
