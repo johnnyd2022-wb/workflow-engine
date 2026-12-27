@@ -283,7 +283,7 @@ def unlodged_removals(session: Session, org_id: UUID, since: date, licence_id: U
         if r.kind != "returned" and not any(start <= r.occurred_on <= end for start, end in lodged)
     ]
     facts = late_removals.declared_facts(session, org_id, licence_id) + paid.dealt_with(licence_id)
-    return late_removals.less_already_declared(removals, facts)
+    return paid.late(licence_id).reconcile(late_removals.less_already_declared(removals, facts))
 
 
 def _cca_removals(
@@ -1466,6 +1466,7 @@ def draft(
         removals, elsewhere + late_removals.belonging_to(start, paid.dealt_with(licence_id))
     )
     period = {"belongs_to": base["period_start"], "belongs_to_label": base["label"]}
+    removals = paid.late(licence_id).reconcile(removals)
     removals, duty_paid = paid.split(removals, ProductProfiles(session, org_id), period)
     current = compute_lines(session, org_id, removals, start)
     # Rates are taken at the period's start; a lodged snapshot above keeps the rates it was filed with.
@@ -1617,6 +1618,15 @@ class _Late:
     left_out: list[tuple[Removal, dict, dict]] = field(default_factory=list)  # as ``_list_left_out`` takes them
     cuts: list[dict] = field(default_factory=list)  # what is left of each cut sale's credits (``DutyPaid``)
 
+    open_units: dict[str, Decimal] = field(default_factory=dict)
+
+    def reconcile(self, removals):
+        return [
+            replace(r, quantity=self.open_units[r.record]) if r.record in self.open_units else r
+            for r in removals
+            if r.record not in self.open_units or self.open_units[r.record] > 0
+        ]
+
 
 def _late_adjustments(
     session: Session, org_id: UUID, before: date, licence_id: UUID | None, paid
@@ -1678,6 +1688,12 @@ def settle_late(session: Session, org_id: UUID, licence_id: UUID | None, paid) -
         paid.not_credits_now(licence_id),
         paid.listings(licence_id),
     )
+    open_sales = [
+        r
+        for day in sorted(declared.open_dates)
+        for r in removals_between(session, org_id, day, day + timedelta(days=1), licence_id)
+        if r.kind == "sale"
+    ]
     out, credits, matched = [], [], set()
     removal_of: dict[int, Removal] = {}
     covered: set[str] = set()
@@ -1727,7 +1743,7 @@ def settle_late(session: Session, org_id: UUID, licence_id: UUID | None, paid) -
             if rest is not None:
                 covered.add(r.record)
                 late = [x for x in late if x is not r] + ([replace(r, quantity=rest)] if rest > 0 else [])
-        removals, already, fewer, counted = declared.settle(lodgement, in_period, late)
+        removals, already, fewer, counted = declared.settle(lodgement, in_period, late, open_sales)
         # After settling, so a sale declared before its product was marked is still set against what was declared:
         # only its extra units are left out, and fewer can still be a credit if alcohol was declared.
         left_out = [(r, why) for r in removals if (why := _left_out(session, r, profiles))]
@@ -1770,6 +1786,7 @@ def settle_late(session: Session, org_id: UUID, licence_id: UUID | None, paid) -
         credits=credits,
         left_out=late_left_out,
         cuts=declared.cuts,
+        open_units=declared.open_units,
     )
 
 
@@ -1959,7 +1976,7 @@ def _finished_estimates(
     for start, end in reversed(pending):
         # Rates, levy and rounding still apply independently to each entry.
         removals = late_removals.less_already_declared(buckets[start], late_removals.belonging_to(start, declared))
-        removals, _duty_paid = paid.split(removals, profiles)
+        removals, _duty_paid = paid.split(paid.late(None).reconcile(removals), profiles)
         result = _period_lines(session, removals, start, profiles, rates)
         # _late_adjustments excludes amounts carried in ANY lodged snapshot.
         # The current draft contains the same pending set, with a later cutoff.
