@@ -111,6 +111,8 @@ deploy_app -e XERO_WEBHOOK_KEY
 # Optional, as be-cache is: a failed start never fails the deploy or rolls the app back. prod.ini ships
 # [xero_sync] enabled = false, so the worker only beats its heartbeat until the founder turns it on.
 echo "== Xero sync worker"
+# Only the cleanup worker needs access to staff uploads.
+APP_ARGS+=(-e ADMIN_DOCUMENTS_ROOT=/data/admin_documents -v workflow-engine-admin-documents:/data/admin_documents)
 start_xero_sync_worker || echo "Note: xero-sync-prod did not start; run the deploy again, or see scripts/deploy_common.sh." >&2
 
 # The public MCP server (bize_mcp, roadmap 8.2d) goes in once the app is healthy, from the same

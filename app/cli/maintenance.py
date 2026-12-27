@@ -80,7 +80,7 @@ def erase_closed_accounts() -> None:
         erased, failed = erase_due(db)
         click.echo(f"erased {erased} closed account(s), failed {failed}")
         if failed:
-            raise click.ClickException(f"Erasing failed for {failed} closed account(s); they stay closing")
+            raise click.ClickException(f"{failed} account erasure or upload cleanup job(s) failed and will retry")
     finally:
         db.close()
 

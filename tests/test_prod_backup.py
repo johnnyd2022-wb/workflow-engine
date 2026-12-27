@@ -50,6 +50,12 @@ elif a[:2] == ["volume", "inspect"]:
     sys.exit(0 if (base / "volumes" / a[2]).is_dir() else 1)
 elif a[0] == "exec":
     if "pg_dump" in a: print("a dump")
+    elif "org_closures" in a[-1]:
+        assert "workflow-engine-restored" in a and "erased" in a[-1]
+        if not os.environ.get("FAKE_LOST_OUTPUT"):
+            if os.environ.get("FAKE_ERASED"):
+                print(os.environ["FAKE_ERASED"])
+            print("complete")
     elif "compliance_record_files" in a[-1]:
         assert "workflow-engine-restored" in a, "the list comes from the restored copy, not from live"
         print((base / "listed").read_text(), end="")
@@ -303,3 +309,23 @@ def test_the_restore_leaves_permissions_out():
     """The admin site's role isn't on a new server, so a restore that names it would stop (ADMIN-DB-ROLE)."""
     restores = [line for line in (ROOT / "scripts/prod_backup.sh").read_text().splitlines() if "pg_restore -U" in line]
     assert restores and all("--no-acl" in line for line in restores)
+
+
+def test_erased_tenant_excluded_even_while_cleanup_retries(backup):
+    erased = "ef65d872-539c-4882-8d14-a715e083c013"
+    for volume in (EVIDENCE, PROCESS_DOCS, ADMIN):
+        folder = backup.base / "volumes" / volume / erased
+        folder.mkdir()
+        (folder / "private").write_bytes(b"pending retry")
+    done = backup(FAKE_ERASED=erased)
+    assert done.returncode == 0, done.stderr
+    with tarfile.open(next(backup.out.glob("*.tar.gz"))) as tar:
+        assert {m.name for m in tar if m.isfile()} == {f"./{path}" for path in FILES}
+
+
+def test_lost_erasure_output_stops_before_archiving(backup):
+    done = backup(FAKE_LOST_OUTPUT="1")
+    assert done.returncode != 0
+    assert "erased organisations" in done.stderr
+    assert not list(backup.out.glob("*.tar.gz*"))
+    assert len(uploads(backup)) == 1
