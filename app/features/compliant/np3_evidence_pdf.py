@@ -316,6 +316,8 @@ def _answers(story: list[Any], row: dict[str, Any], styles: dict[str, ParagraphS
         signed = event.get("signed_off_by") or ""
         _paragraph(story, f"{title} · {when}" + (f" · {signed}" if signed else ""), styles["body"])
         _paragraph(story, event.get("how_we_meet"), styles["body"])
+        if closed := event.get("closed"):
+            _paragraph(story, f"Closed {closed['at']} · {closed['by']}: {closed['note']}", styles["body"])
         for key, value in (event.get("evidence_fields") or {}).items():
             label = str(key).replace("_", " ").capitalize()
             _paragraph(story, f"{label}: {value}", styles["body"])

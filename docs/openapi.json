@@ -7058,6 +7058,49 @@
         }
       }
     },
+    "/api/compliant/records/{record_id}/close": {
+      "post": {
+        "description": "Closes an open or failed record, a reading over its limit, or a person's lapsed certificate, by saying what was done (`note`). The record itself doesn't change: a new one says how it was closed. 409 when there is nothing to close, or it is closed already.",
+        "operationId": "compliant_compliant_api_close_record",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "record_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request succeeded. The response body is not described yet."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Close a record",
+        "tags": [
+          "compliance"
+        ],
+        "x-bize": {
+          "domain": "compliance",
+          "feature": "compliant",
+          "mcp": false,
+          "permission": "compliance.record",
+          "schema_status": "skeleton"
+        }
+      }
+    },
     "/api/compliant/reports/{framework_slug}": {
       "post": {
         "operationId": "compliant_compliant_api_create_report",

@@ -66,14 +66,35 @@
     function tag(st) { return el('span', { className: 'customs-chip customs-chip--' + ({ good: 'complete', bad: 'failed', warn: 'open' }[st.key]), text: st.text }); }
 
     // One record as a row: what it is, for which period, and the reference Customs would ask for.
-    function recordRow(r) {
+    function recordRow(r, onSaved) {
       var meta = [TYPES[r.record_type] || r.record_type, periodText(r), r.evidence_reference ? 'Ref ' + r.evidence_reference : null,
         (r.source_refs || []).length ? U.plural(r.source_refs.length, 'production record') + ' linked' : null].filter(Boolean).join(' · ');
+      var shown = r.closed ? 'closed' : r.status;
       return el('li', { className: 'customs-rec-row' }, [
-        el('div', { className: 'customs-rec-row__main' }, [el('strong', { text: r.title }), el('span', { text: meta })]),
+        el('div', { className: 'customs-rec-row__main' }, [el('strong', { text: r.title }), el('span', { text: meta }), closeOut(r, onSaved)]),
         el('span', { className: 'customs-rec-row__date', text: added(r) }),
-        el('span', { className: 'customs-chip customs-chip--' + (r.status === 'complete' ? 'complete' : r.status === 'failed' ? 'failed' : 'open'), text: r.status.charAt(0).toUpperCase() + r.status.slice(1) }),
+        el('span', { className: 'customs-chip customs-chip--' + (shown === 'complete' || shown === 'closed' ? 'complete' : shown === 'failed' ? 'failed' : 'open'), text: shown.charAt(0).toUpperCase() + shown.slice(1) }),
       ]);
+    }
+
+    // How a record left open was closed, or the way to close it: say what was done. Both stay on file.
+    function closeOut(r, onSaved) {
+      if (r.closed) return el('span', { text: 'Closed ' + fmtDate(window.localIsoDate(new Date(r.closed.at))) + ': ' + r.closed.note });
+      if (!r.closable) return null;
+      var note = el('textarea', { rows: '3', required: 'required', maxlength: '2000' });
+      var save = el('button', { type: 'submit', className: 'workspace-button', text: 'Close record' });
+      var form = el('form', { className: 'customs-rec-form', 'hx-boost': 'false' }, [field('What was done', note), save]);
+      var key = null;
+      form.addEventListener('submit', async function (e) {
+        e.preventDefault(); fail(''); save.disabled = true;
+        key = key || U.saveKey();
+        try {
+          await api('POST', '/api/compliant/records/' + encodeURIComponent(r.id) + '/close', { note: note.value }, { 'Idempotency-Key': key });
+          key = null;
+          await onSaved();
+        } catch (err) { if (!U.keepKeyAfter(err)) key = null; fail(err.message); save.disabled = false; }
+      });
+      return el('details', { className: 'customs-rec-close' }, [el('summary', { text: 'Close this record' }), form]);
     }
 
     // --- the form: only what this check needs -------------------------------------------------
@@ -208,7 +229,7 @@
       evidence.append(facts);
       var record = el('section', { className: 'workspace-card customs-card' }, [el('h2', { text: 'Record evidence' }), evidenceForm(control, onSaved)]);
       var history = el('section', { className: 'workspace-card customs-card' }, [el('h2', { text: 'History' })]);
-      history.append(mine.length ? el('ul', { className: 'customs-rec-list' }, mine.map(recordRow)) : el('p', { className: 'excise-hint', text: 'Nothing recorded for this check yet.' }));
+      history.append(mine.length ? el('ul', { className: 'customs-rec-list' }, mine.map(function (r) { return recordRow(r, onSaved); })) : el('p', { className: 'excise-hint', text: 'Nothing recorded for this check yet.' }));
       return [about, evidence, record, history];
     }
 

@@ -9,7 +9,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from flask import g, jsonify, render_template, request
-from sqlalchemy import false, func, select
+from sqlalchemy import String, cast, false, func, select
 
 from app.core.db import db_session
 from app.core.db.models.entity_event import EntityEvent
@@ -720,6 +720,7 @@ def _dashboard_compliant_workspace_summary(
             return unavailable
 
         from app.features.compliant.models import ComplianceProfile, ComplianceRecord
+        from app.features.compliant.record_state import RESOLVES
 
         profile = session.query(ComplianceProfile).filter(ComplianceProfile.org_id == org_id).one_or_none()
         if profile is None or not profile.enabled:
@@ -745,10 +746,13 @@ def _dashboard_compliant_workspace_summary(
                 "modules": module_summaries,
             }
 
+        closed_id = ComplianceRecord.details[RESOLVES].astext
+        closed = select(closed_id).where(ComplianceRecord.org_id == org_id, closed_id.isnot(None))
         status_counts = dict(
             session.query(ComplianceRecord.status, func.count(ComplianceRecord.id))
             .filter(ComplianceRecord.org_id == org_id)
             .filter(ComplianceRecord.status.in_(["open", "failed"]))
+            .filter(cast(ComplianceRecord.id, String).not_in(closed))
             .group_by(ComplianceRecord.status)
             .all()
         )

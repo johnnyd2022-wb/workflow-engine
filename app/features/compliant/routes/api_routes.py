@@ -36,10 +36,12 @@ from app.features.compliant.modules.nz_alcohol.workflow_rules import (
 from app.features.compliant.np3_pack import pack_pdf
 from app.features.compliant.platform.workflow_rules import workflow_context
 from app.features.compliant.product_profiles import as_uuid, is_marked_not_alcohol
+from app.features.compliant.record_state import RESOLVES
 from app.features.compliant.routes.validation_payloads import (
     ABVRulesInput,
     AlcoholProductInput,
     AttestationInput,
+    CloseRecordInput,
     ComplianceProfileInput,
     ComplianceRecordInput,
     ExciseCreditAnswerInput,
@@ -678,9 +680,33 @@ def list_records():
     if framework_slug and framework_by_slug(framework_slug) is None:
         return jsonify({"error": "Unknown framework"}), 400
     records = _service().records(_org_id(), framework_slug)
-    return jsonify(
-        {"records": [serialise_record(record) for record in records[:200]], "total_count": len(records)}
-    ), 200
+    return jsonify({"records": _service().serialised_records(records, 200), "total_count": len(records)}), 200
+
+
+@api_bp.route("/api/compliant/records/<record_id>/close", methods=["POST"])
+@requires_auth
+@idempotent_write("compliance_record_close")
+def close_record(record_id: str):
+    """Close an open or failed record by saying what was done. It stays in the history."""
+    try:
+        rid = UUID(record_id)
+    except ValueError:
+        return jsonify({"error": "Record not found"}), 404
+    try:
+        note = read_json(CloseRecordInput).note.strip()
+    except InvalidInputError as exc:
+        return exc.response()
+    if not note:
+        return InvalidInputError({"note": "Say what was done."}).response()
+    try:
+        record = _service().close_record(_org_id(), g.current_user.id, rid, note)
+    except ValueError as exc:
+        db_session.rollback()
+        return jsonify({"error": str(exc)}), 409
+    if record is None:
+        return jsonify({"error": "Record not found"}), 404
+    log_action("close", "compliance_record", rid, {"closed_by_record": str(record.id), "control": record.control_id})
+    return jsonify({"record": serialise_record(record)}), 201
 
 
 @api_bp.route("/api/compliant/records", methods=["POST"])
@@ -701,6 +727,8 @@ def create_record():
         return jsonify({"error": "Unknown control for framework"}), 400
     record_data = data.model_dump(exclude={"declared_litres_of_alcohol"})
     details = record_data["details"]
+    if RESOLVES in details:
+        return jsonify({"error": "Close a record from the record itself"}), 400
     if data.declared_litres_of_alcohol is not None:
         details["declared_litres_of_alcohol"] = str(data.declared_litres_of_alcohol)
     if "declared_litres_of_alcohol" in details:

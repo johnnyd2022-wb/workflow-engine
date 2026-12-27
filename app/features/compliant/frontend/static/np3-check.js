@@ -482,6 +482,49 @@
     return section;
   }
 
+  // How a record left open was closed, or the way to close it: say what was done. Both stay on file.
+  function closeOut(record) {
+    if (record.closed) {
+      return text('p', 'Closed ' + shortDate(window.localIsoDate(new Date(record.closed.at))) + ' by ' + record.closed.by + ': ' + record.closed.note, 'np3-entry__closed');
+    }
+    if (!record.closable) return null;
+    var wrap = document.createElement('details');
+    wrap.className = 'np3-close';
+    wrap.appendChild(text('summary', 'Close this follow-up'));
+    var form = document.createElement('form');
+    form.setAttribute('hx-boost', 'false');
+    var note = document.createElement('textarea');
+    note.rows = 3;
+    note.required = true;
+    note.maxLength = 2000;
+    form.appendChild(reviewField('What was done', '', '', note));
+    var save = document.createElement('button');
+    save.type = 'submit';
+    save.className = 'workspace-button';
+    save.textContent = 'Close follow-up';
+    form.appendChild(save);
+    var key = null;
+    form.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      save.disabled = true;
+      try {
+        showError('');
+        key = key || newKey();
+        await api('/api/compliant/records/' + encodeURIComponent(record.id) + '/close', {
+          method: 'POST', headers: keyed(key), body: JSON.stringify({ note: note.value }),
+        });
+        key = null;
+        await load();
+      } catch (err) {
+        if (!keepKeyAfter(err)) key = null;
+        showError(err.message);
+        save.disabled = false;
+      }
+    });
+    wrap.appendChild(form);
+    return wrap;
+  }
+
   // Every logged entry, newest first: the evidence a log check builds up. The latest few show;
   // the rest are one click away, so recording more stays near the top.
   var SHOWN = 3;
@@ -502,12 +545,14 @@
     entries.forEach(function (entry, index) {
       var eventDate = entry.event_date ? shortDate(entry.event_date) : (entry.created_at ? shortDate(String(entry.created_at).slice(0, 10)) : 'Date unavailable');
       var item = document.createElement('li');
-      item.className = 'np3-entry' + (entry.status === 'open' ? ' np3-entry--open' : '');
-      if (index >= SHOWN) item.hidden = true;
+      var stillOpen = entry.status === 'open' && !entry.closed;
+      item.className = 'np3-entry' + (stillOpen ? ' np3-entry--open' : '');
+      // One left open always shows, however many came after it.
+      if (index >= SHOWN && !stillOpen) item.hidden = true;
       var head = document.createElement('div');
       head.className = 'np3-entry__head';
       head.appendChild(text('strong', eventDate));
-      head.appendChild(text('span', entry.status === 'open' ? 'Follow-up open' : 'Recorded' + (entry.employee_name ? ' by ' + entry.employee_name : ''), 'np3-tag np3-tag--' + (entry.status === 'open' ? 'bad' : 'good')));
+      head.appendChild(text('span', stillOpen ? 'Follow-up open' : entry.closed ? 'Follow-up closed' : 'Recorded' + (entry.employee_name ? ' by ' + entry.employee_name : ''), 'np3-tag np3-tag--' + (stillOpen ? 'bad' : 'good')));
       item.appendChild(head);
       var details = document.createElement('dl');
       details.className = 'np3-entry__fields';
@@ -520,6 +565,8 @@
       item.appendChild(details);
       var entryFiles = fileLinks(entry.files);
       if (entryFiles) item.appendChild(entryFiles);
+      var entryClose = closeOut(entry);
+      if (entryClose) item.appendChild(entryClose);
       list.appendChild(item);
     });
     wrap.appendChild(list);
@@ -566,6 +613,8 @@
       }
       var eventFiles = fileLinks(event.files);
       if (eventFiles) item.appendChild(eventFiles);
+      var eventClose = closeOut(event);
+      if (eventClose) item.appendChild(eventClose);
       list.appendChild(item);
     });
     section.appendChild(list);
