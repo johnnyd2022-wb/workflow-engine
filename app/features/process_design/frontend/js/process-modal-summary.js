@@ -53,7 +53,7 @@
         '<p style="font-size:0.875rem;color:var(--text-tertiary);margin:0;">No step data to review.</p>';
       return;
     }
-    step = enrichStepForSummaryFromSession(step, sortedSteps);
+    step = enrichStepForSummaryFromSession(step);
 
     const stepName = escHtml(step.name || 'Untitled step');
     const tm = deriveTraceabilityModes(step);

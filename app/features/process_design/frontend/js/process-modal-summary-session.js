@@ -41,7 +41,7 @@
       return hit || null;
     }
 
-    function sessionTopLevelIoAppliesToStep(step, sortedSteps) {
+    function sessionTopLevelIoAppliesToStep(step) {
       const session = helpers.loadWizardSessionMergeBase();
       if (!session || !step) return false;
       if (String(step.id) === '__pending__') return true;
@@ -55,11 +55,7 @@
       if (session.editingStepId != null && session.editingStepId !== '') {
         return String(session.editingStepId) === String(step.id);
       }
-      const sorted = [...sortedSteps].sort(function (a, b) {
-        return (a.step_number || 0) - (b.step_number || 0);
-      });
-      const last = sorted[sorted.length - 1];
-      return !!(last && String(last.id) === String(step.id));
+      return false; // a new step's rows belong to no saved step
     }
 
 
@@ -67,7 +63,7 @@
      * Summary route has no wizard DOM; GET /process may lag. Prefer session.createdSteps (full step
      * snapshot from persist) then top-level session inputs/outputs from merge-serialize.
      */
-    function enrichStepForSummaryFromSession(step, sortedSteps) {
+    function enrichStepForSummaryFromSession(step) {
       if (!step) return step;
       const session = helpers.loadWizardSessionMergeBase();
       if (!session) return step;
@@ -129,7 +125,7 @@
         }
       }
 
-      if (!sessionTopLevelIoAppliesToStep(step, sortedSteps)) {
+      if (!sessionTopLevelIoAppliesToStep(step)) {
         if (
           !(next.documentation_summary || '').trim() &&
           session.editingStepId != null &&

@@ -302,3 +302,77 @@ def test_every_saved_row_opens_and_is_removed_by_itself(logged_in_page: Page):
         assert len(set(ids)) == count
         last.get_by_role("button", name="Remove", exact=True).click()
         assert page.locator(f"{rows} > div").evaluate_all("rows => rows.map(row => row.id)") == ids[:-1]
+
+
+def _type_a_new_step(page: Page) -> None:
+    """From the empty Step name page to a saved step."""
+    page.locator("#guided-step-name").fill("Brand new")
+    for to in ("inputs", "outputs", "evidence-and-prompts"):
+        _next(page, to)
+    _save_step(page)
+
+
+def _add_another(page: Page, pid: str) -> None:
+    page.goto(f"/core/flows/create/next-steps?id={pid}")
+    _arrived(page, "next-steps")
+    page.get_by_role("button", name="Add another step").click()
+    _arrived(page, "step-name")
+
+
+@pytest.mark.parametrize("way", ["refresh", "refresh twice", "back", "in the app", "after an edit", "from the start"])
+def test_a_new_step_never_replaces_a_saved_one(logged_in_page: Page, way: str):
+    """WB BUG-WIZARD-NEW-STEP-REPLACES-LAST: with nothing typed yet, the wizard took the last saved step as the one
+    being edited."""
+    page = logged_in_page
+    pid, sid, before = _create(page)
+    if way == "from the start":  # and in a tab that has no draft
+        page.goto(f"/core/flows/create/process-overview?id={pid}")
+        _arrived(page, "process-overview")
+        page.locator("[data-action=goFromProcessOverviewToStepName]").click()
+        _arrived(page, "step-name")
+    elif way == "after an edit":
+        _open_to_edit(page, pid, sid)
+        for to in ("inputs", "outputs", "evidence-and-prompts"):
+            _next(page, to)
+        _save_step(page)
+        page.goto(f"/core/flows/create/step-name?id={pid}")
+        _arrived(page, "step-name")
+    else:
+        _add_another(page, pid)
+    if way.startswith("refresh"):
+        for _ in range(2 if "twice" in way else 1):
+            page.reload()
+            _arrived(page, "step-name")
+    elif way == "back":
+        page.goto(f"/core/flows/create/next-steps?id={pid}")
+        _arrived(page, "next-steps")
+        page.go_back()
+        _arrived(page, "step-name")
+    elif way == "in the app":
+        page.locator("#workflow-editor a.workspace-link").first.click()
+        page.wait_for_url("**/core/processes*")
+        page.go_back()
+        _arrived(page, "step-name")
+    expect(page.locator("#guided-step-name")).to_have_value("")
+    _type_a_new_step(page)
+
+    first, second = page.request.get(f"/api/core/processes/{pid}").json()["steps"]
+    assert (first["id"], first["name"], second["name"]) == (sid, "Mix", "Brand new")
+    for field, value in before.items():
+        assert first[field] == value, field
+
+
+def test_adding_a_step_while_one_is_open_for_editing_starts_empty(logged_in_page: Page):
+    page = logged_in_page
+    pid, sid, before = _create(page)
+    _open_to_edit(page, pid, sid)
+    for to in ("inputs", "outputs", "evidence-and-prompts"):
+        _next(page, to)
+    page.evaluate("window.createProcessFromGuidedFlow()")
+    _arrived(page, "summary")
+    page.evaluate("window.addAnotherStep()")
+    _arrived(page, "step-name")
+    expect(page.locator("#guided-step-name")).to_have_value("")
+    _type_a_new_step(page)
+    first, second = page.request.get(f"/api/core/processes/{pid}").json()["steps"]
+    assert (first["id"], first["inputs"], second["name"]) == (sid, before["inputs"], "Brand new")

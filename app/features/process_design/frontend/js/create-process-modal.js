@@ -33,8 +33,7 @@
     migrateProcessFlowSpaStorage,
     shouldMergePersistSpaFormFields,
     replaceWizardUrl,
-    isOnOwnUrl,
-    PROCESS_FLOW_PENDING_NEW_STEP_KEY
+    isOnOwnUrl
   } = window.ProcessModalSession;
   const {
     formatStep4ModeLabel,
@@ -233,7 +232,8 @@
       createdSteps = data.createdSteps;
     }
     if (Object.prototype.hasOwnProperty.call(data, 'editingStepId')) {
-      editingStepId = data.editingStepId || null;
+      // With nothing in the draft there is no step being edited, only one that was.
+      editingStepId = (wizardSessionHasDraftStepData(data) && data.editingStepId) || null;
     }
     if (data.processId && typeof data.processId === 'string' && !new URLSearchParams(window.location.search || '').get('id')) {
       try {
@@ -2291,55 +2291,15 @@
 
 
 
-  function setPendingNewStepIntent() {
-    try {
-      sessionStorage.setItem(PROCESS_FLOW_PENDING_NEW_STEP_KEY, '1');
-    } catch (e) {}
-  }
-
-  function consumePendingNewStepIntent() {
-    try {
-      if (sessionStorage.getItem(PROCESS_FLOW_PENDING_NEW_STEP_KEY) === '1') {
-        sessionStorage.removeItem(PROCESS_FLOW_PENDING_NEW_STEP_KEY);
-        return true;
-      }
-    } catch (e) {}
-    return false;
-  }
-
+  /**
+   * A saved step is edited only when the person chose it, and then the draft holds its rows. Anything else is a
+   * new step. Never guess: guessing "the last step" made a new step replace it on save.
+   */
   function reconcileEditingStepIdAfterStepsSync() {
-    if (consumePendingNewStepIntent()) {
-      editingStepId = null;
-      return;
-    }
-    if (!Array.isArray(createdSteps) || createdSteps.length === 0) {
-      editingStepId = null;
-      return;
-    }
-    if (editingStepId != null && editingStepId !== '' && createdSteps.some(s => String(s.id) === String(editingStepId))) {
-      return;
-    }
     const session = loadWizardSessionMergeBase();
-    // User is composing a new unsaved step (modal draft save always uses createStep for that case).
-    // Do not default to "last saved step" — that made Save on summary call updateStep on step N−1.
-    // When editing an existing step, editingStepId is already set from restoreSpaWizardState above.
-    if (wizardSessionHasDraftStepData(session)) {
-      // Editing an existing step fills the session with I/O rows too — must not clear editingStepId or
-      // commitGuidedStepToProcessApiFromSessionSnapshot would create a new step instead of updateStep.
-      const sid =
-        session && session.editingStepId != null && session.editingStepId !== ''
-          ? session.editingStepId
-          : null;
-      if (sid != null && createdSteps.some(s => String(s.id) === String(sid))) {
-        editingStepId = sid;
-        return;
-      }
-      editingStepId = null;
-      return;
-    }
-    const sorted = [...createdSteps].sort((a, b) => (a.step_number || 0) - (b.step_number || 0));
-    const last = sorted[sorted.length - 1];
-    editingStepId = last && last.id ? last.id : null;
+    const chosen = editingStepId || (session && session.editingStepId);
+    const step = wizardSessionHasDraftStepData(session) && createdSteps.find(s => String(s.id) === String(chosen));
+    editingStepId = step ? step.id : null;
   }
 
   /**
@@ -2501,10 +2461,17 @@
     if (modalDescription) modalDescription.textContent = '';
   };
   
+  /** The first page for a new step: this workflow, without the ?edit= of a step edited before. */
+  function newStepUrl() {
+    const params = new URLSearchParams(window.location.search || '');
+    params.delete('edit');
+    const query = params.toString();
+    return '/core/flows/create/step-name' + (query ? '?' + query : '');
+  }
+
   // Add another step
   window.addAnotherStep = function() {
     editingStepId = null;
-    setPendingNewStepIntent();
     const summarySticky = document.getElementById('flow-wizard-summary-sticky');
     if (summarySticky) summarySticky.style.display = 'none';
     const postCreationOptions = document.getElementById('post-creation-options');
@@ -2515,14 +2482,14 @@
     if (isProcessFlowWizardPage()) {
       resetForm(true);
       persistClearedWizardDraftState();
-      window.location.href = '/core/flows/create/step-name' + (window.location.search || '');
+      window.location.href = newStepUrl();
       return;
     }
 
     if (isProcessFlowSpaPage() && document.body.getAttribute('data-flow-wizard-page') === 'summary') {
       resetForm(true);
       persistClearedWizardDraftState();
-      window.location.href = '/core/flows/create/step-name' + (window.location.search || '');
+      window.location.href = newStepUrl();
       return;
     }
 
